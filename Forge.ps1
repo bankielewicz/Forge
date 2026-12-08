@@ -902,7 +902,10 @@ function Get-Models([string]$dir) {
             <ScrollViewer VerticalScrollBarVisibility="Auto"><StackPanel x:Name="SetupRows"/></ScrollViewer>
           </DockPanel>
         </Border>
-        <TextBlock Grid.Row="4" x:Name="SetupDiskText" Text="" Style="{StaticResource Hint}" Margin="2,10,0,0"/>
+        <StackPanel Grid.Row="4">
+          <TextBox x:Name="SetupLog" Visibility="Collapsed" IsReadOnly="True" FontFamily="{StaticResource Mono}" FontSize="12" Height="96" Margin="0,12,0,0" Padding="12,8" TextWrapping="NoWrap" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Auto"/>
+          <TextBlock x:Name="SetupDiskText" Text="" Style="{StaticResource Hint}" Margin="2,10,0,0"/>
+        </StackPanel>
       </Grid>
 
       <!-- Chat and Code -->
@@ -1778,6 +1781,12 @@ $script:pre = @()
 $script:gitExe = (Get-Command git.exe -ErrorAction Ignore).Source
 
 function Add-UpdLog([string]$line) {
+    if ($script:setupBusy) {
+        # winget draws progress bars with block characters; they are not useful in a log
+        if ($line.IndexOf([char]0x2588) -ge 0 -or $line.IndexOf([char]0x2592) -ge 0 -or $line -notmatch '[A-Za-z0-9]') { return }
+        if ($ui.SetupLog.Text.Length -gt 100000) { $ui.SetupLog.Text = $ui.SetupLog.Text.Substring(50000) }
+        $ui.SetupLog.AppendText($line + "`r`n"); $ui.SetupLog.ScrollToEnd()
+    }
     if ($ui.UpdLog.Text.Length -gt 400000) { $ui.UpdLog.Text = $ui.UpdLog.Text.Substring(200000) }
     $ui.UpdLog.AppendText($line + "`r`n")
     $ui.UpdLog.ScrollToEnd()
@@ -2210,12 +2219,16 @@ function Show-SetupRows($rows) {
         [Windows.Controls.Grid]::SetColumn($mid, 1); $grid.Children.Add($mid) | Out-Null
         if ($r.Needed -and $r.State -ne 'found' -and ($r.Command -or $r.Page)) {
             $b = [Windows.Controls.Button]::new(); $b.Margin = [Windows.Thickness]::new(0); $b.VerticalAlignment = 'Center'
-            $b.Content = if ($r.Command) { 'Copy the command' } else { 'Open the download page' }
+            $canRun = [bool]($r.Command -and $script:wingetExe)
+            $b.Content = if ($canRun) { if ($r.State -eq 'old') { 'Update' } else { 'Install' } } elseif ($r.Command) { 'Copy the command' } else { 'Open the download page' }
+            if ($canRun) { $b.Style = $win.FindResource('Pri') }
+            $b.IsEnabled = -not $script:setupBusy
             $b.Tag = $r
             $b.Add_Click({
                 param($sender, $e)
                 $row = $sender.Tag
-                if ($row.Command) { [Windows.Clipboard]::SetText($row.Command); $ui.SetupText.Text = "The command for $($row.Name) is on the clipboard. Run it in a terminal, then press Check again." }
+                if ($row.Command -and $script:wingetExe) { Start-ToolInstall $row }
+                elseif ($row.Command) { [Windows.Clipboard]::SetText($row.Command); $ui.SetupText.Text = "The command for $($row.Name) is on the clipboard. Run it in a terminal, then press Check again." }
                 elseif ($row.Page -match '^https://') { Start-Process $row.Page }
             })
             [Windows.Controls.Grid]::SetColumn($b, 2); $grid.Children.Add($b) | Out-Null
@@ -2264,6 +2277,84 @@ function Update-Setup {
         ('Disk space for the open steps: approximately {0:N1} GB, without a model. Free: {1:N0} GB. {2}' -f $need, $hw.FreeGB, $(if ($ok) { 'That is sufficient.' } else { 'That is not sufficient: make space first.' }))
     } else { '' }
     Save-SetupState ([string]$sum.Step) ($sum.Step -eq 4)
+}
+
+# ---- Setup: install or update one tool with winget ----
+
+$script:setupBusy = $false
+$script:wingetExe = (Get-Command winget.exe -ErrorAction Ignore).Source
+if ($script:setupSim['winget'] -eq 'none') { $script:wingetExe = '' }
+
+# The arguments for winget. The package name comes from the table only, never from typed text.
+function Get-InstallArgs([string]$toolName, [string]$state) {
+    $t = $script:setupTools | Where-Object { $_.Name -eq $toolName } | Select-Object -First 1
+    if (-not $t -or -not $t.Winget) { return @() }
+    $verb = if ($state -eq 'old') { 'upgrade' } else { 'install' }
+    $list = @($verb, '--id', $t.Winget, '-e', '--source', 'winget', '--accept-source-agreements', '--accept-package-agreements', '--disable-interactivity')
+    if ($t.Name -eq 'Visual Studio C++ tools') { $list += @('--override', '--passive --wait --add Microsoft.VisualStudio.Workload.VCTools --includeRecommended') }
+    return $list
+}
+
+# What an exit code of winget means (winget-cli, doc "returnCodes.md"): ok, restart, cancelled or failed.
+function Get-InstallOutcome([int]$code) {
+    switch ($code) {
+        0           { return 'ok' }
+        -1978335189 { return 'ok' }          # no applicable update found
+        -1978335135 { return 'ok' }          # the package is installed already
+        -1978334963 { return 'ok' }          # another version is installed already
+        -1978334967 { return 'restart' }     # restart to finish the installation
+        -1978334966 { return 'restart' }     # restart, then try again
+        -1978334965 { return 'restart' }     # the installer starts a restart
+        -1978334964 { return 'cancelled' }   # the user cancelled the installer
+        default     { return 'failed' }
+    }
+}
+
+function Complete-ToolInstall([string]$name, [int]$code) {
+    $script:setupBusy = $false
+    $outcome = Get-InstallOutcome $code
+    try { Update-ProcessPath; Update-Setup } catch { }
+    $now = $script:setupRows | Where-Object { $_.Name -eq $name } | Select-Object -First 1
+    if ($outcome -eq 'restart') {
+        $ui.SetupText.Text = "Restart Windows to complete the install of $name. Then start Forge again: Setup continues here."
+    } elseif ($outcome -eq 'cancelled') {
+        $ui.SetupText.Text = "The install of $name was cancelled. Nothing changed."
+    } elseif ($outcome -eq 'failed') {
+        $ui.SetupText.Text = "The install of $name failed (winget code $code). The log below has the reason."
+    } elseif ($now -and $now.State -ne 'found') {
+        # winget says it is done, but this window does not find the tool yet
+        $ui.SetupText.Text = "$name is installed, but Forge does not find it yet. Close Forge and start it again."
+    }
+}
+
+function Start-ToolInstall($row, [switch]$Confirmed) {
+    if ($script:setupBusy -or $script:step -or $script:upd -in $script:updBusy) { $ui.SetupText.Text = 'Another task runs now. Try again when it is complete.'; return }
+    $list = Get-InstallArgs $row.Name $row.State
+    if (-not $list.Count -or -not $script:wingetExe) { return }
+    $show = 'winget ' + (($list | ForEach-Object { if ($_ -match '\s') { '"' + $_ + '"' } else { $_ } }) -join ' ')
+    if (-not $Confirmed) {
+        $size = if ($row.SizeGB) { "`n`nThis tool needs approximately $($row.SizeGB) GB on the disk." } else { '' }
+        if (-not (Confirm-User "Install $($row.Name)?`n`nForge runs this command:`n$show`n`nThe command accepts the licence terms of the package for you. Windows can ask for permission.$size" 'Setup')) { return }
+    }
+    $exe = $script:wingetExe; $arguments = [string[]]$list
+    if ($script:setupSim['fake']) {
+        # a test run: no install, only an exit code
+        $exe = $env:ComSpec; $arguments = [string[]]@('/d', '/c', "echo fake install of $($row.Name)& exit /b $([int]$script:setupSim['fakecode'])")
+    }
+    $script:setupBusy = $true
+    $script:setupTool = $row.Name
+    $ui.SetupLog.Visibility = 'Visible'
+    $ui.SetupText.Text = "Installing $($row.Name)... Do not close this window."
+    Show-SetupRows $script:setupRows                 # the buttons go off while the install runs
+    # an installer must run to its end, so this step cannot be cancelled
+    Start-Steps @(New-Step $show $exe $arguments ([System.IO.Path]::GetPathRoot($env:SystemRoot)) $null $null -noCancel) {
+        Complete-ToolInstall $script:setupTool 0
+    } {
+        param($s, $code)
+        Complete-ToolInstall $script:setupTool ([int]$code)
+    } {
+        Complete-ToolInstall $script:setupTool -1978334964
+    }
 }
 
 # ---- the step runner ----
@@ -2369,6 +2460,7 @@ function Get-FetchArgs {
 }
 
 function Start-Check {
+    if ($script:setupBusy) { Add-UpdLog 'Setup installs a tool now. Try again when it is complete.'; return }
     if ($script:upd -in $script:updBusy -or -not $script:RepoDir) { return }
     if (-not $script:gitExe) { Add-UpdLog 'Git is not installed, so the remote check cannot run.'; return }
     Set-Upd 'checking' 'Checking the remote...'
@@ -2484,6 +2576,7 @@ function Restore-Programs {
 }
 
 function Start-Build([switch]$Checked) {
+    if ($script:setupBusy) { Add-UpdLog 'Setup installs a tool now. Try again when it is complete.'; return }
     if ($script:upd -in $script:updBusy -and -not $Checked) { return }
     if (-not $Checked -and -not (Test-BuildReady)) { Update-Versions; return }
     try { Backup-Programs } catch { Add-UpdLog "Not built: could not copy the programs first: $_"; Update-Versions; return }
@@ -2517,6 +2610,7 @@ function Start-Build([switch]$Checked) {
 # ---- update ----
 
 function Start-Update {
+    if ($script:setupBusy) { Add-UpdLog 'Setup installs a tool now. Try again when it is complete.'; return }
     if ($script:upd -in $script:updBusy) { return }
     $s = Get-SourceVersion
     if (-not $s -or -not $s.Default) { Add-UpdLog 'Not updated: cannot read the repository.'; return }
@@ -2568,6 +2662,7 @@ function Start-Update {
 # ---- clone ----
 
 function Start-Clone {
+    if ($script:setupBusy) { Add-UpdLog 'Setup installs a tool now. Try again when it is complete.'; return }
     if ($script:upd -in $script:updBusy) { return }
     $target = $ui.RepoBox.Text.Trim().TrimEnd('\')
     if (-not [System.IO.Path]::IsPathFullyQualified($target)) { Add-UpdLog 'Type a full folder path for the clone, for example C:\llama.cpp'; return }
@@ -2823,6 +2918,11 @@ $taskTimer.Add_Tick({ try { Update-Tasks } catch { Add-UpdLog "Task error: $_" }
 $win.Add_Closing({
     param($sender, $e)
     $loadProg.Stop()
+    if ($script:setupBusy) {
+        [void][Windows.MessageBox]::Show($win, 'Setup installs a tool now. Wait until it is complete, then close the window.', 'Close', 'OK', 'Information')
+        $e.Cancel = $true
+        return
+    }
     if ($script:step -and $script:step.NoCancel) {
         [void][Windows.MessageBox]::Show($win, 'Git writes the source files now. Wait a moment, then close the window.', 'Close', 'OK', 'Information')
         $e.Cancel = $true
@@ -2907,6 +3007,23 @@ if ($SelfTest) {
     "setup hardware: $($hwReal.Maker) | $(Format-Hardware $hwReal)"
     "setup tools: $(($rowsReal | ForEach-Object { "$($_.Name)=$($_.State) $($_.Version)" }) -join ' | ')"
     "setup winget names: $((@($script:setupTools | Where-Object { $_.Winget -and $_.Winget -notmatch '^[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+$' }).Count)) bad"
+    "install args: $((Get-InstallArgs 'CMake' 'missing') -join ' ') | old: $((Get-InstallArgs 'CMake' 'old')[0]) | no package: [$((Get-InstallArgs 'NVIDIA driver' 'missing') -join ' ')] | unknown tool: [$((Get-InstallArgs 'x; calc' 'missing') -join ' ')]"
+    "install outcomes: 0 $(Get-InstallOutcome 0) | installed already $(Get-InstallOutcome -1978335135) | no update $(Get-InstallOutcome -1978335189) | restart $(Get-InstallOutcome -1978334967) | cancelled $(Get-InstallOutcome -1978334964) | other $(Get-InstallOutcome 1)"
+    # a fake install through the real step runner: exit code 0, then a restart code
+    $keepSim2 = $script:setupSim; $keepWinget = $script:wingetExe
+    $waitTask = { for ($i = 0; $i -lt 100 -and ($script:step -or $script:setupBusy); $i++) { Start-Sleep -Milliseconds 100; Update-Tasks } }
+    $fakeRow = [pscustomobject]@{ Name = 'CMake'; State = 'missing'; SizeGB = 0 }
+    $script:wingetExe = 'winget.exe'
+    $script:setupSim = @{ fake = '1'; fakecode = '0' }
+    Start-ToolInstall $fakeRow -Confirmed; $busyDuring = $script:setupBusy; & $waitTask
+    $t1 = "busy during $busyDuring, after $($script:setupBusy) | log has the line: $($ui.SetupLog.Text -match 'fake install of CMake')"
+    $script:setupSim = @{ fake = '1'; fakecode = '-1978334967' }
+    Start-ToolInstall $fakeRow -Confirmed; & $waitTask
+    $t2 = $ui.SetupText.Text
+    $script:setupBusy = $true; $before = $ui.UpdLog.Text.Length; Start-Check; Start-Clone; $script:setupBusy = $false
+    "fake install: $t1 | restart code says: $t2"
+    "update waits for an install: $($ui.UpdLog.Text.Substring($before) -match 'Setup installs a tool now')"
+    $script:setupSim = $keepSim2; $script:wingetExe = $keepWinget
     # every control the script uses must be in the window; the timers swallow errors, so check here
     $text = Get-Content -LiteralPath $PSCommandPath -Raw
     $used = @([regex]::Matches($text, '\$ui\.([A-Za-z_][A-Za-z_0-9]*)') | ForEach-Object { $_.Groups[1].Value }) + @([regex]::Matches($text, "\`$ui\['([A-Za-z_0-9]+)'\]") | ForEach-Object { $_.Groups[1].Value }) | Sort-Object -Unique
