@@ -2334,6 +2334,8 @@ function Get-Hardware([string]$dir) {
     $ram = try { [math]::Round((Get-CimInstance Win32_ComputerSystem -ErrorAction Stop).TotalPhysicalMemory / 1GB) } catch { 0 }
     $h = [pscustomobject]@{ Maker = $maker; Gpus = $names; GpuName = $gpuName; VramMiB = $vram; Offload = $offload; RamGB = $ram; FreeGB = (Get-FreeGB $dir) }
     if ($script:setupSim['gpu']) { $h.Maker = $script:setupSim['gpu']; if ($h.Maker -ne 'nvidia') { $h.VramMiB = 0; $h.GpuName = ''; $h.Offload = $null } }
+    # an AMD or Intel card with no llama.cpp program yet: its memory is not known (-1), not zero
+    if ($h.VramMiB -eq 0 -and $null -eq $h.Offload -and $h.Maker -in 'amd', 'intel') { $h.VramMiB = -1 }
     return $h
 }
 
@@ -2446,10 +2448,10 @@ function Show-SetupRows($rows) {
         $detail = if ($r.State -eq 'found') { "version $($r.Version)" }
                   elseif ($r.State -eq 'old') { "version $($r.Version), necessary $($r.Min) or newer" }
                   elseif (-not $r.Needed) { 'not necessary for the GPU of this computer' }
-                  elseif ($r.Installer) { "Visual Studio is in $($r.VsPath) without the C++ tools. In the Visual Studio Installer, press Modify and select Desktop development with C++." }
+                  elseif ($r.Installer) { 'no C++ tools: press the button, then Modify, and add Desktop development with C++' }
                   elseif ($r.Command) { $r.Command }
                   else { $r.Page }
-        if ($r.State -eq 'missing' -and $r.Needed -and $r.SizeGB) { $detail += ('   ({0:N1} GB on the disk)' -f $r.SizeGB) }
+        if ($r.State -eq 'missing' -and $r.Needed -and $r.SizeGB -and -not $r.Installer) { $detail += ('   ({0:N1} GB on the disk)' -f $r.SizeGB) }
         $dt = [Windows.Controls.TextBlock]::new(); $dt.Text = $detail; $dt.FontSize = 12; $dt.TextTrimming = 'CharacterEllipsis'
         $dt.FontFamily = $win.FindResource('Mono'); $dt.Foreground = $win.FindResource('Muted'); $dt.Margin = [Windows.Thickness]::new(0, 2, 12, 0)
         $mid.Children.Add($dt) | Out-Null
@@ -2489,7 +2491,7 @@ function Get-SetupSummary($rows, [bool]$hasRepo, [bool]$hasPrograms, [int]$model
     $mk = { param($step, $text, $next) [pscustomobject]@{ Step = $step; Text = $text; Next = $next; BuildNeeds = $buildNeeds } }
     if ($blocking.Count) { return (& $mk 1 "$($blocking.Count) of $($rows.Count) items need your attention: $(($blocking | ForEach-Object { $_.Name }) -join ', ')." '') }
     if (-not $hasPrograms) {
-        $what = if ($buildNeeds.Count) { "Get llama.cpp next. A build needs $($buildNeeds.Count) more tools; ready programs need none." }
+        $what = if ($buildNeeds.Count) { "Get llama.cpp next. A build needs $(if ($buildNeeds.Count -eq 1) { '1 more tool' } else { "$($buildNeeds.Count) more tools" }); ready programs need none." }
                 elseif ($hasRepo) { 'The tools are ready. llama.cpp is not built yet.' }
                 else { 'The tools are ready. Get llama.cpp next.' }
         return (& $mk 2 $what 'Start')
@@ -3221,7 +3223,7 @@ function Get-ModelFit([long]$bytes, [int]$vramMiB, [int]$ramGB) {
     $gpu = [math]::Max(0.0, ([double]$vramMiB * 1MB) - 1GB)          # the desktop uses approximately 1 GB
     $ram = [math]::Max(0.0, ([double]$ramGB * 1GB) * 0.8)
     if ($vramMiB -gt 0 -and $need -le $gpu) { return [pscustomobject]@{ State = 'fits'; Text = 'all of it goes on the GPU' } }
-    if ($need -le $gpu + $ram) { return [pscustomobject]@{ State = 'partly'; Text = $(if ($vramMiB -gt 0) { 'part of it goes to the RAM, slower' } else { 'runs from the RAM on the CPU' }) } }
+    if ($need -le $gpu + $ram) { return [pscustomobject]@{ State = 'partly'; Text = $(if ($vramMiB -gt 0) { 'part of it goes to the RAM, slower' } elseif ($vramMiB -lt 0) { 'the GPU memory is known after llama.cpp is installed' } else { 'runs from the RAM on the CPU' }) } }
     return [pscustomobject]@{ State = 'too large'; Text = 'more than the GPU memory and the RAM together' }
 }
 
@@ -3321,7 +3323,7 @@ function Update-HfJobs {
             if ($script:hfFail.ContainsKey($repo) -and ((Get-Date) - $script:hfFail[$repo].When).TotalMinutes -lt 2) { continue }
             Start-HfJob 'fit' "$($script:hfSite)/api/models/$repo`?blobs=true" {
                 param($a, $repo)
-                Receive-Detail $a $repo
+                Receive-Detail $a $repo -Background
                 if ($repo -eq $script:mSelected -and $script:mShown -ne $repo) { Show-SelectedDetail $repo }
                 Update-ModelsView
             } $repo
@@ -3332,17 +3334,19 @@ function Update-HfJobs {
 
 # Keeps the details of a model, or why they could not be read. A failure never goes into hfCache:
 # a new selection asks again, and after a 429 the background requests wait one minute.
-function Receive-Detail($a, [string]$repo) {
+function Receive-Detail($a, [string]$repo, [switch]$Background) {
     $d = $null
     if ($a.Ok) { try { $d = Convert-HfDetail ($a.Text | ConvertFrom-Json) } catch { } }
     if ($d -and $d.Repo -ne $repo) { $d = $null }
     if ($d) { $script:hfCache[$repo] = $d; [void]$script:hfFail.Remove($repo); return }
+    if ($a.Code -eq 429) {
+        # the queue waits one minute and then goes on; a background request goes back in the queue
+        $script:hfSlowUntil = (Get-Date).AddMinutes(1)
+        Set-ModelsStatus 'Hugging Face asks to slow down. Forge waits one minute before it reads more file sizes; a model that you select is read at once.'
+        if ($Background) { $script:fitQueue.Enqueue($repo); return }
+    }
     $why = if ($a.Ok) { 'Hugging Face gave an answer that Forge cannot read.' } else { Get-HfProblem $a }
     $script:hfFail[$repo] = [pscustomobject]@{ Problem = $why; Code = $a.Code; When = Get-Date }
-    if ($a.Code -eq 429) {
-        $script:fitQueue.Clear(); $script:hfSlowUntil = (Get-Date).AddMinutes(1)
-        Set-ModelsStatus 'Hugging Face asks to slow down. Forge waits one minute before it reads more file sizes; a model that you select is read at once.'
-    }
 }
 
 # Keeps the start of a model page. Only a 404 means "no description"; another failure is not kept,
@@ -4633,6 +4637,7 @@ if ($SelfTest) {
     "not a model: $(Test-NotAModelName 'Lynx-E4B-CyberAgent.imatrix.gguf') $(Test-NotAModelName 'imatrix.gguf') | a model: $(Test-NotAModelName 'Lynx-E4B-CyberAgent.i1-Q4_K_M.gguf') $(Test-NotAModelName 'm-Q4.gguf')"
     "hf list without it: $((Group-HfModels (Select-HfFiles @((& $mkF 'x.imatrix.gguf' 5MB $sha), (& $mkF 'x.i1-Q4_K_M.gguf' 4GB $sha))) | ForEach-Object { $_.Name }) -join ', ')"
     "hf files: $(($gm | ForEach-Object { '{0}={1:N0}GB/{2}' -f $_.Name, ($_.Bytes / 1GB), $_.Files.Count }) -join ' | ') (not listed: a part set with parts missing, mmproj, a file with no checksum)"
+    "gpu memory not known yet: 8 GB -> $((Get-ModelFit 8GB -1 32).State), $((Get-ModelFit 8GB -1 32).Text)"
     "model fit on 12 GB + 96 GB: 8 GB $((Get-ModelFit 8GB 12288 96).State) | 14 GB $((Get-ModelFit 14GB 12288 96).State) | 120 GB $((Get-ModelFit 120GB 12288 96).State) | no GPU, 8 GB: $((Get-ModelFit 8GB 0 32).State), $((Get-ModelFit 8GB 0 32).Text)"
     # the Models page: its rules, with made-up answers (no network)
     $tplTools = '{%- if tools %}tools here{%- endif %}'
@@ -4677,9 +4682,12 @@ if ($SelfTest) {
     $script:hfJobs.Clear()
     Receive-Detail (& $ans $true 200 ($fakeDetail | ConvertTo-Json -Depth 6)) 'a/coder-GGUF'
     "a failure, then a new try: $f1 | after a new selection: $f2 | a later success: $(Get-ListState 'a/coder-GGUF' $hwT2)"
-    $script:fitQueue.Enqueue('c/one'); $script:fitQueue.Enqueue('c/two')
-    Receive-Detail (& $ans $false 429 '') 'c/one'
-    "a 429: queue cleared $($script:fitQueue.Count -eq 0) | wait $([int]($script:hfSlowUntil - (Get-Date)).TotalSeconds) s | no fit request starts: $(Update-HfJobs; -not $script:hfJobs.ContainsKey('fit'))"
+    $script:fitQueue.Clear(); $script:fitQueue.Enqueue('c/two')
+    Receive-Detail (& $ans $false 429 '') 'c/one' -Background
+    "a 429 in the background: queue [$($script:fitQueue.ToArray() -join ', ')] | marked as failed $($script:hfFail.ContainsKey('c/one')) | wait $([int]($script:hfSlowUntil - (Get-Date)).TotalSeconds) s | no fit request starts: $(Update-HfJobs; -not $script:hfJobs.ContainsKey('fit'))"
+    Receive-Detail (& $ans $false 429 '') 'c/sel'
+    "a 429 for a selected model: the pane can show it $($script:hfFail.ContainsKey('c/sel'))"
+    $script:fitQueue.Clear()
     $script:hfSlowUntil = [datetime]::MinValue; $script:hfSite = $keepSite; $script:mSelected = ''; $script:mTab = ''
     $now = [datetime]::UtcNow
     $jsonDate = ('{"d":"' + $now.AddDays(-3).ToString('yyyy-MM-ddTHH:mm:ss.fffZ') + '"}' | ConvertFrom-Json).d
@@ -5093,6 +5101,10 @@ if ($Snapshot) {
         $script:setupSim = @{ repo = 'none'; models = 'none'; 'Visual Studio C++ tools' = 'missing'; CMake = 'missing'; 'CUDA toolkit' = 'missing' }
         $script:setupShown = $false
         Show-Page 'Setup'; & $shoot 'Setup'
+        if ($SetupTest -match 'vsnocpp') {
+            $script:setupSim = @{ repo = 'none'; models = 'none'; vsnocpp = 'C:\VS\BuildTools'; 'Visual Studio C++ tools' = 'missing' }
+            Update-Setup; & $shoot 'Setup-VS'
+        }
         $script:setupSim = @{ repo = 'none'; models = 'none' }
         $ui.SetupSrcDownload.IsChecked = $false
         Update-Setup; & $shoot 'Setup-Source'
