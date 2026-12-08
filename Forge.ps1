@@ -1122,7 +1122,8 @@ function Show-Page([string]$name) {
         $sig = Get-HwSignature (Get-ModelsHw)
         try {
             if ($script:mTab -and $script:mListSig -ne $sig) { Update-ModelsView }
-            if ($script:mShown -and $script:mDetailSig -ne $sig -and $script:hfCache.ContainsKey($script:mShown)) { Show-ModelDetail $script:hfCache[$script:mShown] }
+            # only the model that is still selected: a model the user left is not shown again
+            if ($script:mShown -and $script:mShown -eq $script:mSelected -and $script:mDetailSig -ne $sig -and $script:hfCache.ContainsKey($script:mShown)) { Show-ModelDetail $script:hfCache[$script:mShown] }
         } catch { }
         $ui.ModelsDirText.Text = "Models folder: $ModelsDir"
         if (-not $script:mTab) { try { Open-ModelsTab 'Coding' } catch { $ui.ModelsText.Text = "Failed: $_" } }
@@ -3462,7 +3463,8 @@ function Show-ModelsTabs {
 function Open-ModelsTab([string]$tab, [string]$query = '') {
     $script:mTab = $tab; $script:mQuery = $query; $script:mCursor = ''; $script:mItems = @(); $script:mSelected = ''
     $script:fitQueue.Clear(); [void]$script:hfJobs.Remove('list'); [void]$script:hfJobs.Remove('fit')
-    $ui.ModelsDetail.Children.Clear()
+    # the pane is empty now: no model is shown, so nothing may draw its details again
+    $ui.ModelsDetail.Children.Clear(); $script:mShown = ''; $script:mExcerpt = $null; $script:mExcerptRepo = ''; $script:mDetailSig = ''
     Show-ModelsTabs
     if ($tab -eq 'Local') { Update-ModelsView; Set-ModelsStatus "The models in $ModelsDir."; return }
     if ($tab -eq 'Favorites') {
@@ -4744,7 +4746,17 @@ if ($SelfTest) {
     $script:setupHw = $realHw; $script:hwKey = Get-ProgramKey $script:ServerExe       # what Check again on the Setup page does
     Show-Page 'Models'; $after2 = & $rowState
     "Setup saw the GPU first, then the Models page opens: list before [$before2] after [$after2]"
-    Show-Page 'Server'; $script:mTab = ''; $script:mItems = @()
+    # a model the user left: after a change of tab, a change of facts must not show its details again
+    $script:mSelected = 'a/coder-GGUF'; Show-ModelDetail $script:hfCache['a/coder-GGUF']; $shownBefore = $script:mShown
+    Open-ModelsTab 'Local'
+    $script:setupHw = [pscustomobject]@{ Maker = 'nvidia'; Gpus = @(); GpuName = ''; VramMiB = 0; Shared = $false; Offload = $false; RamGB = 4; FreeGB = 1 }; $script:hwKey = Get-ProgramKey $script:ServerExe
+    Show-Page 'Models'
+    $leftShown = $script:mShown; $leftRows = $ui.ModelsDetail.Children.Count
+    $script:mTab = 'Search'; $script:mSelected = 'b/other-GGUF'; $script:mShown = 'a/coder-GGUF'; $script:mDetailSig = 'old'; $ui.ModelsDetail.Children.Clear()
+    $script:setupHw = $realHw; $script:hwKey = Get-ProgramKey $script:ServerExe
+    Show-Page 'Models'
+    "a model the user left: shown before $shownBefore | after a change of tab: shown [$leftShown], rows $leftRows | another model selected: rows $($ui.ModelsDetail.Children.Count)"
+    Show-Page 'Server'; $script:mTab = ''; $script:mItems = @(); $script:mSelected = ''; $script:mShown = 
     $script:fitQueue.Clear()
     $script:hfSlowUntil = [datetime]::MinValue; $script:hfSite = $keepSite; $script:mSelected = ''; $script:mTab = ''
     $now = [datetime]::UtcNow
