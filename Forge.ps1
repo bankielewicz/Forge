@@ -670,7 +670,7 @@ function Get-Models([string]$dir) {
   <DockPanel><TextBlock DockPanel.Dock="Right" Text="-ngl" Style="{StaticResource Flag}"/><TextBlock Text="Layers on the GPU" FontWeight="Medium"/></DockPanel>
   <DockPanel Margin="0,5,0,3"><TextBox x:Name="NglBox" DockPanel.Dock="Right" Width="90" Margin="12,0,0,0" Text="99" FontFamily="{StaticResource Mono}" TextAlignment="Right"/>
     <Slider x:Name="NglSlider" Minimum="0" Maximum="99" TickFrequency="1" IsSnapToTickEnabled="True" VerticalAlignment="Center"/></DockPanel>
-  <TextBlock Text="99 puts all layers on the GPU." Style="{StaticResource Hint}"/>
+  <TextBlock Text="99 puts all layers on the GPU. auto lets llama.cpp fit the model to the memory; set Expert layers on the CPU to 0 with it." Style="{StaticResource Hint}"/>
 </StackPanel>
                 <StackPanel Margin="0,0,0,12">
   <DockPanel><TextBlock DockPanel.Dock="Right" Text="-fa on" Style="{StaticResource Flag}"/><CheckBox x:Name="FaChk" Content="Flash attention" IsChecked="True" FontWeight="Medium"/></DockPanel>
@@ -2226,18 +2226,65 @@ function Get-ToolLine([string]$exe, [string]$argument) {
     } catch { return '' }
 }
 
-# true when the server program lists a GPU device of this kind ('cuda' or 'vulkan'); a CPU kind needs none
-function Test-ProgramsSeeGpu([string]$exe, [string]$backend) {
-    if ($backend -notin 'cuda', 'vulkan') { return $true }
+# runs a program with one argument and gives all it wrote; '' when it fails or takes too long
+function Get-ToolOutput([string]$exe, [string]$argument, [int]$ms = 8000) {
     try {
         $psi = [System.Diagnostics.ProcessStartInfo]::new($exe)
-        $psi.ArgumentList.Add('--list-devices')
+        $psi.ArgumentList.Add($argument)
         $psi.RedirectStandardOutput = $true; $psi.RedirectStandardError = $true; $psi.UseShellExecute = $false; $psi.CreateNoWindow = $true
         $p = [System.Diagnostics.Process]::Start($psi)
         $out = $p.StandardOutput.ReadToEndAsync(); $err = $p.StandardError.ReadToEndAsync()
-        if (-not $p.WaitForExit(30000)) { try { $p.Kill() } catch { }; return $false }
-        return [bool](($out.Result + "`n" + $err.Result) -match "(?im)^\s*$backend\d+:")
-    } catch { return $false }
+        if (-not $p.WaitForExit($ms)) { try { $p.Kill() } catch { }; return '' }
+        return ($out.Result + "`n" + $err.Result)
+    } catch { return '' }
+}
+
+# The devices in the answer of "llama-server --list-devices", for example:
+#   CUDA0: NVIDIA GeForce RTX 5070 (12199 MiB, 11035 MiB free)
+# A device that does not give its memory has TotalMiB 0.
+function Read-DeviceList([string]$text) {
+    foreach ($l in ($text -split "`r?`n")) {
+        if ($l -match '^\s*([A-Za-z]+)(\d+):\s*(.+?)(?:\s*\((\d+)\s*MiB,\s*(\d+)\s*MiB free\))?\s*$') {
+            [pscustomobject]@{ Backend = $Matches[1]; Index = [int]$Matches[2]; Name = $Matches[3]; TotalMiB = [int]$Matches[4]; FreeMiB = [int]$Matches[5] }
+        }
+    }
+}
+
+# path, size and time of a program file: a new build or download gives a new key
+function Get-ProgramKey([string]$exe) {
+    if (-not $exe -or -not (Test-Path -LiteralPath $exe)) { return '' }
+    $fi = Get-Item -LiteralPath $exe
+    return "$($fi.FullName)|$($fi.Length)|$($fi.LastWriteTimeUtc.Ticks)"
+}
+
+# The GPUs that a server program can use. $null when there is no program: then it is not known.
+# The answer is kept for each program file, because the call takes some seconds.
+$script:devCache = @{}
+function Get-GpuDevices([string]$exe) {
+    $key = Get-ProgramKey $exe
+    if (-not $key) { return $null }
+    if ($script:devCache.ContainsKey($key)) { return $script:devCache[$key] }
+    $text = Get-ToolOutput $exe '--list-devices' 30000
+    $r = [pscustomobject]@{ List = @(Read-DeviceList $text) }
+    # an answer without the list header is a failed call: ask again the next time
+    if ($text -match 'Available devices') { $script:devCache[$key] = $r }
+    return $r
+}
+
+# true when the server program lists a GPU device of this kind ('cuda' or 'vulkan'); a CPU kind needs none
+function Test-ProgramsSeeGpu([string]$exe, [string]$backend) {
+    if ($backend -notin 'cuda', 'vulkan') { return $true }
+    return [bool]@(Read-DeviceList (Get-ToolOutput $exe '--list-devices' 30000) | Where-Object { $_.Backend -eq $backend }).Count
+}
+
+# the name of the card of the maker that was found, not the first card (that can be the GPU in the processor)
+function Select-GpuName($controllers, [string]$maker) {
+    $want = switch ($maker) { 'nvidia' { 'NVIDIA' } 'amd' { 'AMD|Radeon|Advanced Micro' } 'intel' { 'Intel' } default { '' } }
+    $pick = @($controllers | Where-Object { $want -and "$($_.Name) $($_.AdapterCompatibility)" -match $want } | Select-Object -First 1)
+    if ($pick.Count) { return [string]$pick[0].Name }
+    $first = @($controllers | Select-Object -First 1)
+    if ($first.Count) { return [string]$first[0].Name }
+    return ''
 }
 
 # GPU maker and memory, RAM, and the free space of the drive that $dir is on
@@ -2246,18 +2293,33 @@ function Get-Hardware([string]$dir) {
     $names = @($gpus | ForEach-Object { [string]$_.Name })
     $all = ($names + @($gpus | ForEach-Object { [string]$_.AdapterCompatibility })) -join ' '
     $maker = if ($all -match 'NVIDIA') { 'nvidia' } elseif ($all -match 'AMD|Radeon|Advanced Micro') { 'amd' } elseif ($all -match 'Intel') { 'intel' } else { 'none' }
-    # Win32_VideoController stops at 4 GB, so the memory size comes from nvidia-smi only
-    $vram = 0
-    if ($script:nvidiaSmi) { try { $vram = [int]([string](& $script:nvidiaSmi '--query-gpu=memory.total' '--format=csv,noheader,nounits' | Select-Object -First 1)).Trim() } catch { } }
+    # Name and memory of the GPU come from the server program: it is what llama.cpp itself uses,
+    # for NVIDIA, AMD and Intel cards. Win32_VideoController stops at 4 GB, so it gives no memory.
+    $devs = Get-GpuDevices $script:ServerExe
+    $vram = 0; $gpuName = ''
+    if ($devs -and $devs.List.Count) {
+        $top = $devs.List | Sort-Object TotalMiB -Descending | Select-Object -First 1
+        $vram = $top.TotalMiB; $gpuName = $top.Name
+    } elseif (-not $devs -and $script:nvidiaSmi) {
+        # no program yet: nvidia-smi gives the memory of an NVIDIA card
+        try {
+            $top = @(& $script:nvidiaSmi '--query-gpu=name,memory.total' '--format=csv,noheader,nounits' | ForEach-Object { $p = "$_" -split ','; if ($p.Count -ge 2) { [pscustomobject]@{ Name = $p[0].Trim(); MiB = [int]$p[-1].Trim() } } } | Sort-Object MiB -Descending | Select-Object -First 1)
+            if ($top.Count) { $vram = $top[0].MiB; $gpuName = $top[0].Name }
+        } catch { }
+    }
+    if (-not $gpuName) { $gpuName = Select-GpuName $gpus $maker }
+    # Offload: llama.cpp can put layers on a GPU. $null when no program is there yet.
+    $offload = if ($devs) { [bool]$devs.List.Count } else { $null }
     $ram = try { [math]::Round((Get-CimInstance Win32_ComputerSystem -ErrorAction Stop).TotalPhysicalMemory / 1GB) } catch { 0 }
-    $h = [pscustomobject]@{ Maker = $maker; Gpus = $names; VramMiB = $vram; RamGB = $ram; FreeGB = (Get-FreeGB $dir) }
-    if ($script:setupSim['gpu']) { $h.Maker = $script:setupSim['gpu']; if ($h.Maker -ne 'nvidia') { $h.VramMiB = 0 } }
+    $h = [pscustomobject]@{ Maker = $maker; Gpus = $names; GpuName = $gpuName; VramMiB = $vram; Offload = $offload; RamGB = $ram; FreeGB = (Get-FreeGB $dir) }
+    if ($script:setupSim['gpu']) { $h.Maker = $script:setupSim['gpu']; if ($h.Maker -ne 'nvidia') { $h.VramMiB = 0; $h.GpuName = ''; $h.Offload = $null } }
     return $h
 }
 
 function Format-Hardware($h) {
-    $gpu = if ($h.Gpus.Count) { $h.Gpus[0] } else { 'no GPU found' }
+    $gpu = if ($h.GpuName) { $h.GpuName } else { 'no GPU found' }
     if ($h.VramMiB) { $gpu += (' {0:N0} GB' -f ($h.VramMiB / 1024)) }
+    if ($h.GpuName -and $h.Offload -eq $false) { $gpu += ' (the llama.cpp programs do not use it)' }
     return ('{0}  |  {1} GB RAM  |  {2:N0} GB free' -f $gpu, $h.RamGB, $h.FreeGB)
 }
 
@@ -2393,12 +2455,12 @@ function Update-Setup {
     $win.Dispatcher.Invoke([Action]{}, [Windows.Threading.DispatcherPriority]::Render)
     $repo = if ($script:setupSim['repo'] -eq 'none') { '' } else { $script:RepoDir }
     $dir = if ($repo) { $repo } else { [System.IO.Path]::GetPathRoot($env:SystemRoot) }
+    Set-ServerExe
     $hw = Get-Hardware $dir
     $rows = Get-SetupTools $hw
     $script:setupRows = $rows
-    Set-ServerExe
     $hasPrograms = [bool]($script:setupSim['repo'] -ne 'none' -and $script:ServerExe -and (Test-Path -LiteralPath $script:ServerExe))
-    $script:setupHw = $hw; $script:setupHasRepo = [bool]$repo
+    $script:setupHw = $hw; $script:hwKey = Get-ProgramKey $script:ServerExe; $script:setupHasRepo = [bool]$repo
     $models = if ($script:setupSim['models'] -eq 'none') { 0 } else { $ui.ModelBox.Items.Count }
     $sum = Get-SetupSummary $rows ([bool]$repo) $hasPrograms $models
     $ui.SetupHwText.Text = Format-Hardware $hw
@@ -2677,8 +2739,27 @@ $script:testRunner.SplitOnCr = $false
 
 # The test server has a fixed start: one model, this computer only, a free port, a small context.
 # It gets no API key, no tools and no extra options, so the test never sends a key.
-function Get-TestArgs([string]$model, [int]$port, [int]$ngl) {
-    return [string[]]@('-m', $model, '--host', '127.0.0.1', '--port', [string]$port, '-c', '4096', '-ngl', [string]$ngl)
+# No -ngl: llama.cpp then fits the model to the free memory of the GPU itself. Its --fit is on by
+# default, and it stops when the layer count is set. A test run can force a count (0: the CPU only).
+function Get-TestArgs([string]$model, [int]$port, [int]$ngl = -1) {
+    # -lv 4: llama.cpp prints the layer count that it chose ("offloaded N/M layers to GPU") only at this level
+    $a = @('-m', $model, '--host', '127.0.0.1', '--port', [string]$port, '-c', '4096', '-lv', '4')
+    if ($ngl -ge 0) { $a += @('-ngl', [string]$ngl) }
+    return [string[]]$a
+}
+
+# the question goes out in the background, on a client of its own: this computer only, no proxy
+$script:testClient = $null; $script:testCts = $null
+function Start-TestQuestion([int]$port) {
+    if (-not $script:testClient) {
+        $handler = [System.Net.Http.SocketsHttpHandler]::new(); $handler.UseProxy = $false
+        $script:testClient = [System.Net.Http.HttpClient]::new($handler)
+        $script:testClient.Timeout = [TimeSpan]::FromSeconds(200)
+    }
+    $body = @{ messages = @(@{ role = 'user'; content = 'Say hello in one short sentence.' }); max_tokens = 48 } | ConvertTo-Json -Depth 5
+    $content = [System.Net.Http.StringContent]::new($body, [System.Text.Encoding]::UTF8, 'application/json')
+    $script:testCts = [System.Threading.CancellationTokenSource]::new()
+    return $script:testClient.PostAsync("http://127.0.0.1:$port/v1/chat/completions", $content, $script:testCts.Token)
 }
 
 function Get-FreePort {
@@ -2687,13 +2768,16 @@ function Get-FreePort {
     return $p
 }
 
-# starting values for the Performance page, from the hardware and the size of the model
+# Starting values for the Performance page. The layer count is "auto" and no expert layers are put
+# on the CPU by force: llama.cpp then fits the model to the free memory itself (its --fit stops when
+# either one is set). It does not change a context size that is set, so Forge chooses that one.
 function Get-StartSettings($hw, [long]$modelBytes) {
     $cores = try { [int]((Get-CimInstance Win32_Processor -ErrorAction Stop | Measure-Object NumberOfCores -Sum).Sum) } catch { 0 }
     if ($cores -lt 1) { $cores = [Math]::Max(1, [int]([Environment]::ProcessorCount / 2)) }
     $fit = Get-ModelFit $modelBytes $hw.VramMiB $hw.RamGB
     return [pscustomobject]@{
-        Ngl = if ($hw.VramMiB -gt 0) { 99 } else { 0 }
+        Ngl = 'auto'
+        Moe = '0'
         Ctx = if ($fit.State -eq 'fits') { 8192 } else { 4096 }
         Threads = $cores
     }
@@ -2730,6 +2814,7 @@ function Show-TestRows {
 }
 
 function Stop-SetupTest([string]$text, [bool]$passed) {
+    try { if ($script:testCts) { $script:testCts.Cancel() } } catch { }
     try { $script:testRunner.Stop() } catch { }
     $script:test = $null; $script:setupBusy = $false
     Show-TestRows
@@ -2747,7 +2832,6 @@ function Start-SetupTest([string]$modelPath = '', [int]$ngl = -1) {
     if (-not $modelPath) { $modelPath = [string]$ui.ModelBox.SelectedItem.Path }
     if (-not $modelPath -or -not (Test-Path -LiteralPath $modelPath)) { $ui.SetupText.Text = 'Select a model in the box at the top first.'; return }
     $hw = Get-Hardware (Split-Path $modelPath)
-    if ($ngl -lt 0) { $ngl = if ($hw.VramMiB -gt 0) { 99 } else { 0 } }
     $port = Get-FreePort
     $script:testRows = @(); $script:testSettings = $null
     $ui.SetupUseBtn.Visibility = 'Collapsed'
@@ -2755,7 +2839,8 @@ function Start-SetupTest([string]$modelPath = '', [int]$ngl = -1) {
     try { $script:testRunner.Start($exe, (Get-TestArgs $modelPath $port $ngl), (Split-Path $exe), '', @{ LLAMA_API_KEY = '' }) }
     catch { Add-TestRow 'failed' 'llama-server did not start' "$_"; Stop-SetupTest 'The test failed: the server program did not start.' $false; return }
     $bytes = try { [long]((Get-ChildItem -LiteralPath (Split-Path $modelPath) -Filter (((Split-Path $modelPath -Leaf) -replace '-\d{5}-of-\d{5}\.gguf$', '') + '*') -File | Where-Object { $_.Name -notlike 'mmproj*' } | Measure-Object Length -Sum).Sum) } catch { 0 }
-    $script:test = [pscustomobject]@{ Port = $port; Model = $modelPath; Ngl = $ngl; Started = Get-Date; Hw = $hw; Bytes = $bytes; Tail = [System.Collections.Generic.List[string]]::new() }
+    $script:test = [pscustomobject]@{ Port = $port; Model = $modelPath; Ngl = $ngl; Started = Get-Date; Hw = $hw; Bytes = $bytes; Tail = [System.Collections.Generic.List[string]]::new()
+        Offloaded = -1; Layers = 0; Ask = $null; Asked = $null }
     $script:setupBusy = $true
     $ui.SetupLog.Visibility = 'Visible'
     Update-SetupNext
@@ -2770,6 +2855,8 @@ function Update-SetupTest {
     if (-not $t) { return }
     $line = $null
     while ($script:testRunner.Lines.TryDequeue([ref]$line)) {
+        # the layer count that llama.cpp chose; read as the lines come, because the tail keeps only 40
+        if ($line -match 'offloaded (\d+)/(\d+) layers to GPU') { $t.Offloaded = [int]$Matches[1]; $t.Layers = [int]$Matches[2] }
         $t.Tail.Add($line); if ($t.Tail.Count -gt 40) { $t.Tail.RemoveAt(0) }
         if ($ui.SetupLog.Text.Length -gt 100000) { $ui.SetupLog.Text = $ui.SetupLog.Text.Substring(50000) }
         $ui.SetupLog.AppendText($line + "`r`n"); $ui.SetupLog.ScrollToEnd()
@@ -2780,6 +2867,7 @@ function Update-SetupTest {
         Add-TestRow 'failed' 'The server stopped before the model was ready' $(if ($last.Count) { $last[0] } else { "exit code $($script:testRunner.ExitCode)" })
         Stop-SetupTest 'The test failed. The log below has the reason.' $false; return
     }
+    if ($t.Ask) { Receive-TestAnswer $t; return }
     if ($secs -gt 900) { Add-TestRow 'failed' 'The model did not load in 15 minutes' ''; Stop-SetupTest 'The test failed: the load took too long.' $false; return }
     $h = Get-LlamaHealth ([string]$t.Port)
     if ($h -ne 'ready') { $ui.SetupText.Text = "The test loads the model... $secs s"; return }
@@ -2790,18 +2878,36 @@ function Update-SetupTest {
     }
     Add-TestRow 'ok' 'The model loaded' "$secs seconds"
     $gpuMiB = 0
-    if ($script:nvidiaSmi -and $t.Ngl -gt 0) {
+    if ($script:nvidiaSmi) {
         try { foreach ($l in @(& $script:nvidiaSmi '--query-compute-apps=pid,used_memory' '--format=csv,noheader,nounits')) { $kv = "$l" -split ','; if ($kv.Count -ge 2 -and [int]$kv[0].Trim() -eq $script:testRunner.P.Id) { $gpuMiB = [int]$kv[1].Trim() } } } catch { }
     }
-    if ($t.Ngl -gt 0) {
-        if ($gpuMiB -gt 0) { Add-TestRow 'ok' 'The GPU holds the model' ('{0:N1} GB of GPU memory in use by the test' -f ($gpuMiB / 1024)) }
-        elseif ($script:nvidiaSmi) { Add-TestRow 'note' 'The GPU memory in use could not be read' 'the test goes on' }
-    } else { Add-TestRow 'note' 'The model runs on the CPU' 'no GPU memory size is known for this computer' }
+    $mem = if ($gpuMiB -gt 0) { ', {0:N1} GB of GPU memory in use by the test' -f ($gpuMiB / 1024) } else { '' }
+    if ($t.Layers -gt 0) {
+        if ($t.Offloaded -ge $t.Layers) { Add-TestRow 'ok' 'Layers on the GPU' ("all {0}{1}" -f $t.Layers, $mem) }
+        elseif ($t.Offloaded -gt 0) { Add-TestRow 'note' 'Layers on the GPU' ("{0} of {1}; the others run on the CPU, slower{2}" -f $t.Offloaded, $t.Layers, $mem) }
+        else { Add-TestRow 'note' 'The model runs on the CPU' 'llama.cpp put no layers on the GPU' }
+    } elseif ($t.Hw.Offload -eq $false) {
+        Add-TestRow 'note' 'The model runs on the CPU' 'the llama.cpp programs on this computer use no GPU'
+    } else { Add-TestRow 'note' 'The GPU use could not be read' 'the test goes on' }
+    $t.Ask = Start-TestQuestion $t.Port
+    $t.Asked = Get-Date
     $ui.SetupText.Text = 'The test asks one question...'
-    $win.Dispatcher.Invoke([Action]{}, [Windows.Threading.DispatcherPriority]::Render)
+}
+
+# runs on the task timer while the question of the test is open
+function Receive-TestAnswer($t) {
+    if (-not $t.Ask.IsCompleted) {
+        $wait = [int]((Get-Date) - $t.Asked).TotalSeconds
+        if ($wait -gt 180) { Add-TestRow 'failed' 'The model did not answer in 3 minutes' ''; Stop-SetupTest 'The test failed: the model loaded, but it did not answer.' $false }
+        else { $ui.SetupText.Text = "The test asks one question... $wait s" }
+        return
+    }
     try {
-        $body = @{ messages = @(@{ role = 'user'; content = 'Say hello in one short sentence.' }); max_tokens = 48 } | ConvertTo-Json -Depth 5
-        $r = Invoke-RestMethod -Uri "http://127.0.0.1:$($t.Port)/v1/chat/completions" -Method Post -ContentType 'application/json' -Body $body -TimeoutSec 180
+        if ($t.Ask.IsFaulted -or $t.Ask.IsCanceled) { throw $(if ($t.Ask.Exception) { $t.Ask.Exception.GetBaseException().Message } else { 'the request was stopped' }) }
+        $res = $t.Ask.Result
+        $txt = $res.Content.ReadAsStringAsync().GetAwaiter().GetResult()
+        if (-not $res.IsSuccessStatusCode) { throw "the server answered with code $([int]$res.StatusCode)" }
+        $r = $txt | ConvertFrom-Json
         $msg = $r.choices[0].message
         $text = ([string]$msg.content).Trim(); if (-not $text) { $text = ([string]$msg.reasoning_content).Trim() }
         if ($text.Length -gt 90) { $text = $text.Substring(0, 90) + '...' }
@@ -2812,14 +2918,15 @@ function Update-SetupTest {
         Add-TestRow 'failed' 'The model did not answer' "$_"; Stop-SetupTest 'The test failed: the model loaded, but it did not answer.' $false; return
     }
     $script:testSettings = Get-StartSettings $t.Hw $t.Bytes
-    Add-TestRow 'note' 'Starting settings for this computer' "layers on the GPU $($script:testSettings.Ngl), context $($script:testSettings.Ctx), threads $($script:testSettings.Threads). Press 'Use these settings' to put them on the Performance page."
+    Add-TestRow 'note' 'Starting settings for this computer' "layers on the GPU: auto (llama.cpp fits the model to the memory), expert layers on the CPU: 0, context $($script:testSettings.Ctx), threads $($script:testSettings.Threads). Press 'Use these settings' to put them on the Performance page."
     Stop-SetupTest 'The test passed. This computer runs the model.' $true
 }
 
-# only these three fields change; the API key, the tools and the extra options stay as they are
+# only these four fields change; the API key, the tools and the extra options stay as they are
 function Set-StartSettings {
     if (-not $script:testSettings) { return }
     $ui.NglBox.Text = [string]$script:testSettings.Ngl
+    $ui.MoeBox.Text = [string]$script:testSettings.Moe
     $ui.CtxBox.Text = [string]$script:testSettings.Ctx
     $ui.ThreadsBox.Text = [string]$script:testSettings.Threads
     Save-Settings
@@ -3161,8 +3268,11 @@ function Show-ModelsBusy([bool]$on) {
     if ($on) { $ui.ModelsProgress.Value = 0 }
 }
 
+# read again when the server program changes (a download or a build): its devices give the GPU memory
+$script:hwKey = ''
 function Get-ModelsHw {
-    if (-not $script:setupHw) { $script:setupHw = Get-Hardware ([System.IO.Path]::GetPathRoot($env:SystemRoot)) }
+    $key = Get-ProgramKey $script:ServerExe
+    if (-not $script:setupHw -or $script:hwKey -ne $key) { $script:setupHw = Get-Hardware ([System.IO.Path]::GetPathRoot($env:SystemRoot)); $script:hwKey = $key }
     return $script:setupHw
 }
 
@@ -4481,7 +4591,8 @@ if ($SelfTest) {
             }
             if ($script:setupSim['runtest'] -and $got.Count) {
                 # the real test, on the CPU (-ngl 0), with the small model that was just downloaded
-                Start-SetupTest $got[0].FullName 0
+                # runtest=gpu: no forced layer count, so llama.cpp fits the model to the free GPU memory
+                Start-SetupTest $got[0].FullName $(if ($script:setupSim['runtest'] -eq 'gpu') { -1 } else { 0 })
                 for ($i = 0; $i -lt 3000 -and $script:test; $i++) { Start-Sleep -Milliseconds 200; Update-SetupTest }
                 "setup test rows: $(($script:testRows | ForEach-Object { "[$($_.State)] $($_.Name): $($_.Detail)" }) -join ' || ')"
                 "setup test end: $($ui.SetupText.Text) | test server still runs: $($script:testRunner.Running) | suggested: ngl $($script:testSettings.Ngl) ctx $($script:testSettings.Ctx) threads $($script:testSettings.Threads)"
@@ -4511,7 +4622,14 @@ if ($SelfTest) {
     }
     "setup disk: $(Get-SetupDiskNeed $r1 $false $false) GB with all open | $(Get-SetupDiskNeed $r1 $true $true) GB for the tool only"
     $hwReal = Get-Hardware ([System.IO.Path]::GetPathRoot($env:SystemRoot)); $rowsReal = Get-SetupTools $hwReal
-    "setup hardware: $($hwReal.Maker) | $(Format-Hardware $hwReal)"
+    "setup hardware: $($hwReal.Maker) | $(Format-Hardware $hwReal) | llama.cpp can use a GPU: $($hwReal.Offload)"
+    $dl1 = @(Read-DeviceList "Available devices:`n  CUDA0: NVIDIA GeForce RTX 5070 (12199 MiB, 11035 MiB free)`n  Vulkan1: AMD Radeon(TM) Graphics (2048 MiB, 1900 MiB free)`n  SYCL0: Intel(R) Arc(TM) Graphics`n")
+    "device list: $(($dl1 | ForEach-Object { '{0}{1}={2} {3} MiB' -f $_.Backend, $_.Index, $_.Name, $_.TotalMiB }) -join ' | ') | header only: $(@(Read-DeviceList 'Available devices:').Count)"
+    $ctl = @([pscustomobject]@{ Name = 'AMD Radeon(TM) Graphics'; AdapterCompatibility = 'Advanced Micro Devices, Inc.' }, [pscustomobject]@{ Name = 'NVIDIA GeForce RTX 5070'; AdapterCompatibility = 'NVIDIA' })
+    "gpu name with the GPU of the processor first: nvidia -> $(Select-GpuName $ctl 'nvidia') | amd -> $(Select-GpuName $ctl 'amd') | none -> $(Select-GpuName $ctl 'none')"
+    "test start: auto [$((Get-TestArgs 'C:\m.gguf' 5001) -join ' ')] | forced [$((Get-TestArgs 'C:\m.gguf' 5001 0) -join ' ')]"
+    $ss1 = Get-StartSettings ([pscustomobject]@{ VramMiB = 12288; RamGB = 96 }) 8GB; $ss2 = Get-StartSettings ([pscustomobject]@{ VramMiB = 0; RamGB = 32 }) 8GB
+    "start settings: 12 GB GPU, 8 GB model -> ngl $($ss1.Ngl) moe $($ss1.Moe) ctx $($ss1.Ctx) threads $($ss1.Threads) | no GPU -> ngl $($ss2.Ngl) ctx $($ss2.Ctx)"
     "setup tools: $(($rowsReal | ForEach-Object { "$($_.Name)=$($_.State) $($_.Version)" }) -join ' | ')"
     "setup winget names: $((@($script:setupTools | Where-Object { $_.Winget -and $_.Winget -notmatch '^[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+$' }).Count)) bad"
     $bb = { param($m, $c, $v, $cc, $cv) (Get-BuildBackend $m $c $v $cc $cv).Name }
