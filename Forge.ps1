@@ -1916,6 +1916,11 @@ function Update-ProcessPath {
     $new = @(([Environment]::GetEnvironmentVariable('Path', 'Machine') + ';' + [Environment]::GetEnvironmentVariable('Path', 'User')) -split ';' | Where-Object { $_ })
     $add = @($new | Where-Object { $_ -notin $have })
     if ($add.Count) { $env:Path = (($have + $add) -join ';') }
+    # an installer also sets these; a build needs them
+    foreach ($n in 'VULKAN_SDK', 'CUDA_PATH') {
+        $v = [Environment]::GetEnvironmentVariable($n, 'Machine')
+        if ($v -and -not [Environment]::GetEnvironmentVariable($n, 'Process')) { [Environment]::SetEnvironmentVariable($n, $v, 'Process') }
+    }
     $script:vcEnv = $null
     if (-not $script:gitExe) { $script:gitExe = (Get-Command git.exe -ErrorAction Ignore).Source }
     if (-not $script:nvidiaSmi) { $script:nvidiaSmi = (Get-Command nvidia-smi.exe -ErrorAction SilentlyContinue).Source }
@@ -2053,6 +2058,7 @@ $script:setupTools = @(
     @{ Name = 'CMake';                   Exe = 'cmake.exe';      Winget = 'Kitware.CMake';                     Need = 'build'; Min = '3.14'; SizeGB = 0 }
     @{ Name = 'Ninja';                   Exe = 'ninja.exe';      Winget = 'Ninja-build.Ninja';                 Need = 'build'; Min = '';     SizeGB = 0 }
     @{ Name = 'CUDA toolkit';            Exe = 'nvcc.exe';       Winget = 'Nvidia.CUDA';                       Need = 'nvidia'; Min = '';    SizeGB = 4.8 }
+    @{ Name = 'Vulkan SDK';              Exe = 'glslc.exe';      Winget = 'KhronosGroup.VulkanSDK';            Need = 'vulkan'; Min = '';    SizeGB = 0 }
     @{ Name = 'NVIDIA driver';           Exe = 'nvidia-smi.exe'; Winget = '';                                  Need = 'nvidia'; Min = '';    SizeGB = 0; Page = 'https://www.nvidia.com/drivers' }
 )
 $script:setupSourceGB = 1.0     # the clone of llama.cpp
@@ -2145,7 +2151,7 @@ function Get-SetupTools($hw) {
         }
         $state = if (-not $path) { 'missing' } elseif (Test-VersionOld $ver $t.Min) { 'old' } else { 'found' }
         if ($script:setupSim[$t.Name]) { $state = $script:setupSim[$t.Name]; if ($state -eq 'missing') { $ver = '' } }
-        $needed = $t.Need -ne 'nvidia' -or $hw.Maker -eq 'nvidia'
+        $needed = switch ($t.Need) { 'nvidia' { $hw.Maker -eq 'nvidia' } 'vulkan' { $hw.Maker -in 'amd', 'intel' } default { $true } }
         $command = if ($t.Winget) { "winget $(if ($state -eq 'old') { 'upgrade' } else { 'install' }) --id $($t.Winget) -e --source winget" } else { '' }
         if ($t.Name -eq 'Visual Studio C++ tools' -and $command) { $command += ' --override "--passive --wait --add Microsoft.VisualStudio.Workload.VCTools --includeRecommended"' }
         [pscustomobject]@{ Name = $t.Name; State = $state; Version = $ver; Min = $t.Min; Need = $t.Need; Needed = $needed; Command = $command; Page = [string]$t.Page; SizeGB = $t.SizeGB }
@@ -2209,7 +2215,7 @@ function Show-SetupRows($rows) {
         $mid.Children.Add($nm) | Out-Null
         $detail = if ($r.State -eq 'found') { "version $($r.Version)" }
                   elseif ($r.State -eq 'old') { "version $($r.Version), necessary $($r.Min) or newer" }
-                  elseif (-not $r.Needed) { 'for NVIDIA cards only' }
+                  elseif (-not $r.Needed) { 'not necessary for the GPU of this computer' }
                   elseif ($r.Command) { $r.Command }
                   else { $r.Page }
         if ($r.State -eq 'missing' -and $r.Needed -and $r.SizeGB) { $detail += ('   ({0:N1} GB on the disk)' -f $r.SizeGB) }
@@ -2282,6 +2288,7 @@ function Update-Setup {
 # ---- Setup: install or update one tool with winget ----
 
 $script:setupBusy = $false
+$script:buildCuda = 'OFF'; $script:buildVulkan = 'OFF'    # set by Test-BuildReady before each build
 $script:wingetExe = (Get-Command winget.exe -ErrorAction Ignore).Source
 if ($script:setupSim['winget'] -eq 'none') { $script:wingetExe = '' }
 
@@ -2480,6 +2487,20 @@ function Start-Check {
 # ---- build ----
 
 # all checks before a build; false = the build must not start (the reason is in the log)
+# Which GPU support a build gets: 'cuda', 'vulkan' or 'cpu'. A build that exists keeps its choice.
+# Ask holds a question when the answer is 'cpu' on a computer that has a GPU.
+function Get-BuildBackend([string]$maker, [bool]$hasCuda, [bool]$hasVulkan, [string]$cachedCuda, [string]$cachedVulkan) {
+    $mk = { param($n, $ask) [pscustomobject]@{ Name = $n; Ask = $ask } }
+    if ($cachedCuda -eq 'ON' -and $hasCuda) { return (& $mk 'cuda' '') }
+    if ($cachedVulkan -eq 'ON' -and $hasVulkan) { return (& $mk 'vulkan' '') }
+    if ($cachedCuda -eq 'OFF' -and $cachedVulkan -ne 'ON') { return (& $mk 'cpu' '') }
+    if ($hasCuda -and $maker -in 'nvidia', 'none') { return (& $mk 'cuda' '') }
+    if ($hasVulkan -and $maker -in 'amd', 'intel') { return (& $mk 'vulkan' '') }
+    if ($maker -eq 'nvidia') { return (& $mk 'cpu' "The CUDA toolkit was not found.`n`nBuild for the CPU only? The model then does not use the GPU.") }
+    if ($maker -in 'amd', 'intel') { return (& $mk 'cpu' "The Vulkan SDK was not found.`n`nBuild for the CPU only? The model then does not use the GPU.") }
+    return (& $mk 'cpu' '')
+}
+
 function Test-BuildReady {
     Set-Upd $script:upd 'Checking the tools...'
     $win.Dispatcher.Invoke([Action]{}, [Windows.Threading.DispatcherPriority]::Render)
@@ -2493,13 +2514,13 @@ function Test-BuildReady {
     # keep the choice of the build that exists; a new build uses CUDA when the toolkit is there
     $cache = Join-Path $script:RepoDir 'build-win\CMakeCache.txt'
     $cached = if (Test-Path -LiteralPath $cache) { [string](Select-String -LiteralPath $cache -Pattern '^GGML_CUDA:BOOL=(\w+)' | Select-Object -First 1 | ForEach-Object { $_.Matches[0].Groups[1].Value }) } else { '' }
-    $hasCuda = [bool](Find-Tool 'nvcc.exe')
-    if ($cached -eq 'OFF') { $script:buildCuda = 'OFF' }
-    elseif ($hasCuda) { $script:buildCuda = 'ON' }
-    else {
-        if (-not (Confirm-User "The CUDA toolkit was not found.`n`nBuild for the CPU only? The model then does not use the GPU." 'Build')) { Add-UpdLog 'Not built: no CUDA toolkit.'; return $false }
-        $script:buildCuda = 'OFF'
-    }
+    $cachedV = if (Test-Path -LiteralPath $cache) { [string](Select-String -LiteralPath $cache -Pattern '^GGML_VULKAN:BOOL=(\w+)' | Select-Object -First 1 | ForEach-Object { $_.Matches[0].Groups[1].Value }) } else { '' }
+    $maker = (Get-Hardware $script:RepoDir).Maker
+    $b = Get-BuildBackend $maker ([bool](Find-Tool 'nvcc.exe')) ([bool]((Find-Tool 'glslc.exe') -and $env:VULKAN_SDK)) $cached $cachedV
+    if ($b.Ask -and -not (Confirm-User $b.Ask 'Build')) { Add-UpdLog 'Not built: no GPU toolkit.'; return $false }
+    $script:buildCuda = if ($b.Name -eq 'cuda') { 'ON' } else { 'OFF' }
+    $script:buildVulkan = if ($b.Name -eq 'vulkan') { 'ON' } else { 'OFF' }
+    Add-UpdLog "The build is for: $($b.Name)."
     if ($script:state -in 'Loading', 'Ready') {
         if (-not (Confirm-User "The server must stop before the build, because Windows locks its files.`n`nStop the server now?" 'Build')) { Add-UpdLog 'Not built: the server runs.'; return $false }
         Stop-Server
@@ -2585,7 +2606,7 @@ function Start-Build([switch]$Checked) {
     # the version text has "-dev" unless the folder is exactly at a release tag
     $exact = [string](Invoke-GitText describe --tags --exact-match --match 'v*' | Select-Object -First 1)
     $isDev = if ($exact -match '^v\d+\.\d+\.\d+$') { 'OFF' } else { 'ON' }
-    $configure = @('-S', $dir, '-B', (Join-Path $dir 'build-win'), '-G', 'Ninja', "-DGGML_CUDA=$($script:buildCuda)", '-DCMAKE_BUILD_TYPE=Release', "-DLLAMA_BUILD_IS_DEV=$isDev")
+    $configure = @('-S', $dir, '-B', (Join-Path $dir 'build-win'), '-G', 'Ninja', "-DGGML_CUDA=$($script:buildCuda)", "-DGGML_VULKAN=$($script:buildVulkan)", '-DCMAKE_BUILD_TYPE=Release', "-DLLAMA_BUILD_IS_DEV=$isDev")
     $build = @('--build', (Join-Path $dir 'build-win'), '-j')
     Set-Upd 'building' 'Building...'
     Start-Steps @(
@@ -3007,6 +3028,8 @@ if ($SelfTest) {
     "setup hardware: $($hwReal.Maker) | $(Format-Hardware $hwReal)"
     "setup tools: $(($rowsReal | ForEach-Object { "$($_.Name)=$($_.State) $($_.Version)" }) -join ' | ')"
     "setup winget names: $((@($script:setupTools | Where-Object { $_.Winget -and $_.Winget -notmatch '^[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+$' }).Count)) bad"
+    $bb = { param($m, $c, $v, $cc, $cv) (Get-BuildBackend $m $c $v $cc $cv).Name }
+    "backend: nvidia+cuda $(& $bb 'nvidia' $true $false '' '') | amd+vulkan $(& $bb 'amd' $false $true '' '') | intel no sdk $(& $bb 'intel' $false $false '' '') asks $([bool](Get-BuildBackend 'intel' $false $false '' '').Ask) | nvidia no cuda asks $([bool](Get-BuildBackend 'nvidia' $false $false '' '').Ask) | no gpu $(& $bb 'none' $false $false '' '') | kept cpu build $(& $bb 'nvidia' $true $false 'OFF' '') | kept vulkan build $(& $bb 'amd' $false $true 'OFF' 'ON')"
     "install args: $((Get-InstallArgs 'CMake' 'missing') -join ' ') | old: $((Get-InstallArgs 'CMake' 'old')[0]) | no package: [$((Get-InstallArgs 'NVIDIA driver' 'missing') -join ' ')] | unknown tool: [$((Get-InstallArgs 'x; calc' 'missing') -join ' ')]"
     "install outcomes: 0 $(Get-InstallOutcome 0) | installed already $(Get-InstallOutcome -1978335135) | no update $(Get-InstallOutcome -1978335189) | restart $(Get-InstallOutcome -1978334967) | cancelled $(Get-InstallOutcome -1978334964) | other $(Get-InstallOutcome 1)"
     # a fake install through the real step runner: exit code 0, then a restart code
