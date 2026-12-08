@@ -306,6 +306,16 @@ function Get-CanonicalDir([string]$dir) {
 }
 
 # the server program always comes from the repository folder
+# Ready programs that Setup downloaded from a release are kept here, apart from a llama.cpp folder.
+$script:ProgramsDir = Join-Path $dataDir 'llama'
+
+# A build in the llama.cpp folder comes first. Without one, the downloaded programs are used.
+function Set-ServerExe {
+    $built = if ($script:RepoDir) { Join-Path $script:RepoDir 'build-win\bin\llama-server.exe' } else { '' }
+    $ready = Join-Path $script:ProgramsDir 'bin\llama-server.exe'
+    $script:ServerExe = if ($built -and (Test-Path -LiteralPath $built)) { $built } elseif (Test-Path -LiteralPath $ready) { $ready } else { $built }
+}
+
 function Set-RepoDir([string]$dir) {
     try { $dir = Get-CanonicalDir $dir }
     catch {
@@ -316,7 +326,7 @@ function Set-RepoDir([string]$dir) {
     }
     if ($dir -ne $script:RepoDir) { $script:backupMade = $false }
     $script:RepoDir = $dir
-    $script:ServerExe = if ($dir) { Join-Path $dir 'build-win\bin\llama-server.exe' } else { '' }
+    Set-ServerExe
     return $true
 }
 
@@ -896,6 +906,22 @@ function Get-Models([string]$dir) {
         </Border>
         <Border Grid.Row="3" Style="{StaticResource Card}" Padding="0">
           <DockPanel>
+            <StackPanel x:Name="SetupSourcePanel" DockPanel.Dock="Top" Visibility="Collapsed">
+              <Grid Margin="18,14,18,6">
+                <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="14"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+                <Border Grid.Column="0" BorderBrush="{StaticResource Line2}" BorderThickness="1" CornerRadius="10" Padding="14,12">
+                  <StackPanel><RadioButton x:Name="SetupSrcBuild" GroupName="setupsrc" Foreground="{StaticResource Text}" VerticalContentAlignment="Center" Content="Build for this computer" FontWeight="SemiBold" FontSize="15"/>
+                    <TextBlock x:Name="SetupSrcBuildText" Text="-" Style="{StaticResource Hint}" Margin="0,6,0,0"/></StackPanel></Border>
+                <Border Grid.Column="2" BorderBrush="{StaticResource Line2}" BorderThickness="1" CornerRadius="10" Padding="14,12">
+                  <StackPanel><RadioButton x:Name="SetupSrcDownload" GroupName="setupsrc" Foreground="{StaticResource Text}" VerticalContentAlignment="Center" Content="Download ready programs" FontWeight="SemiBold" FontSize="15"/>
+                    <TextBlock x:Name="SetupSrcDownloadText" Text="-" Style="{StaticResource Hint}" Margin="0,6,0,0"/></StackPanel></Border>
+              </Grid>
+              <DockPanel Margin="18,6,18,14">
+                <TextBlock DockPanel.Dock="Left" Text="Folder for a build" Foreground="{StaticResource Muted}" VerticalAlignment="Center" Margin="0,0,10,0"/>
+                <TextBox x:Name="SetupFolderBox" Text="C:\llama.cpp" FontFamily="{StaticResource Mono}" FontSize="12"/>
+              </DockPanel>
+              <Border BorderBrush="{StaticResource Line}" BorderThickness="0,1,0,0"/>
+            </StackPanel>
             <Border DockPanel.Dock="Top" BorderBrush="{StaticResource Line}" BorderThickness="0,0,0,1" Padding="18,12">
               <DockPanel><TextBlock DockPanel.Dock="Right" x:Name="SetupHwText" Text="-" FontFamily="{StaticResource Mono}" FontSize="12" Foreground="{StaticResource Soft}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
                 <TextBlock Text="This computer" Style="{StaticResource H2}" Margin="0,0,16,0" VerticalAlignment="Center"/></DockPanel></Border>
@@ -1781,7 +1807,7 @@ $script:pre = @()
 $script:gitExe = (Get-Command git.exe -ErrorAction Ignore).Source
 
 function Add-UpdLog([string]$line) {
-    if ($script:setupBusy) {
+    if ($script:setupBusy -or $script:setupFollow) {
         # winget draws progress bars with block characters; they are not useful in a log
         if ($line.IndexOf([char]0x2588) -ge 0 -or $line.IndexOf([char]0x2592) -ge 0 -or $line -notmatch '[A-Za-z0-9]') { return }
         if ($ui.SetupLog.Text.Length -gt 100000) { $ui.SetupLog.Text = $ui.SetupLog.Text.Substring(50000) }
@@ -1991,13 +2017,17 @@ function Update-Versions {
         foreach ($n in 'OriginText', 'BuiltText', 'SourceText', 'RemoteText') { $ui[$n].Text = '-' }
         $ui.OriginText.Text = $repoUrl
         if (-not $ui.RepoBox.Text) { $ui.RepoBox.Text = 'C:\llama.cpp' }
-        $ui.VerText.Text = 'llama.cpp: not found'
+        Set-ServerExe
+        $ready = Get-BuiltVersion
+        $ui.VerText.Text = if ($ready) { "llama.cpp: $($ready.Version) build $($ready.Build) (ready programs)" } else { 'llama.cpp: not found' }
+        $ui.BuiltText.Text = if ($ready) { '{0} | build {1} | ready programs from a release' -f $ready.Version, $ready.Build } else { '-' }
         $ui.CommitsBox.Text = ''
-        Set-Upd 'none' 'No llama.cpp folder. Clone it, or Browse to one that exists.'
+        Set-Upd 'none' $(if ($ready) { 'Ready programs are in use. To build your own, clone llama.cpp.' } else { 'No llama.cpp folder. Clone it, or Browse to one that exists.' })
         if ($script:repoError) { Add-UpdLog $script:repoError; $script:repoError = '' }
         return
     }
     $ui.RepoBox.Text = $script:RepoDir
+    Set-ServerExe
     $script:built = Get-BuiltVersion
     $script:source = Get-SourceVersion
     $b = $script:built; $s = $script:source
@@ -2111,7 +2141,7 @@ function Get-ToolLine([string]$exe, [string]$argument) {
         $out = $p.StandardOutput.ReadToEndAsync()
         $err = $p.StandardError.ReadToEndAsync()
         if (-not $p.WaitForExit(8000)) { try { $p.Kill() } catch { }; return '' }
-        return [string](($out.Result -split "`r?`n") | Where-Object { $_ -match '\d+\.\d+' } | Select-Object -First 1)
+        return [string]((($out.Result + "`n" + $err.Result) -split "`r?`n") | Where-Object { $_ -match '\d+\.\d+' } | Select-Object -First 1)
     } catch { return '' }
 }
 
@@ -2248,15 +2278,19 @@ function Show-SetupRows($rows) {
 # what Setup says for a set of rows; a function of its own, so the self test can read it
 function Get-SetupSummary($rows, [bool]$hasRepo, [bool]$hasPrograms, [int]$models) {
     $open = @($rows | Where-Object { $_.Needed -and $_.State -ne 'found' })
-    # without the programs the build tools matter; with them only the tools to run do
-    $blocking = @($open | Where-Object { $_.Need -eq 'run' -or -not $hasPrograms })
-    if ($blocking.Count) { return [pscustomobject]@{ Step = 1; Text = "$($blocking.Count) of $($rows.Count) items need your attention: $(($blocking | ForEach-Object { $_.Name }) -join ', ')."; Next = '' } }
+    # the tools to run Forge always matter; the build tools only decide if a build is possible
+    $blocking = @($open | Where-Object { $_.Need -eq 'run' })
+    $buildNeeds = @($open | Where-Object { $_.Need -ne 'run' } | ForEach-Object { $_.Name })
+    $mk = { param($step, $text, $next) [pscustomobject]@{ Step = $step; Text = $text; Next = $next; BuildNeeds = $buildNeeds } }
+    if ($blocking.Count) { return (& $mk 1 "$($blocking.Count) of $($rows.Count) items need your attention: $(($blocking | ForEach-Object { $_.Name }) -join ', ')." '') }
     if (-not $hasPrograms) {
-        $what = if ($hasRepo) { 'The tools are ready. llama.cpp is not built yet.' } else { 'The tools are ready. Get llama.cpp next.' }
-        return [pscustomobject]@{ Step = 2; Text = $what; Next = 'Update' }
+        $what = if ($buildNeeds.Count) { "Get llama.cpp next. A build needs $($buildNeeds.Count) more tools; ready programs need none." }
+                elseif ($hasRepo) { 'The tools are ready. llama.cpp is not built yet.' }
+                else { 'The tools are ready. Get llama.cpp next.' }
+        return (& $mk 2 $what 'Start')
     }
-    if ($models -eq 0) { return [pscustomobject]@{ Step = 3; Text = "The programs are ready. No model was found in $ModelsDir."; Next = '' } }
-    return [pscustomobject]@{ Step = 4; Text = 'This computer is ready. Select a model and press Start.'; Next = 'Server' }
+    if ($models -eq 0) { return (& $mk 3 "The programs are ready. No model was found in $ModelsDir." '') }
+    return (& $mk 4 'This computer is ready. Select a model and press Start.' 'Server')
 }
 
 function Update-Setup {
@@ -2267,7 +2301,9 @@ function Update-Setup {
     $hw = Get-Hardware $dir
     $rows = Get-SetupTools $hw
     $script:setupRows = $rows
-    $hasPrograms = [bool]($repo -and $script:ServerExe -and (Test-Path -LiteralPath $script:ServerExe))
+    Set-ServerExe
+    $hasPrograms = [bool]($script:setupSim['repo'] -ne 'none' -and $script:ServerExe -and (Test-Path -LiteralPath $script:ServerExe))
+    $script:setupHw = $hw; $script:setupHasRepo = [bool]$repo
     $models = if ($script:setupSim['models'] -eq 'none') { 0 } else { $ui.ModelBox.Items.Count }
     $sum = Get-SetupSummary $rows ([bool]$repo) $hasPrograms $models
     $ui.SetupHwText.Text = Format-Hardware $hw
@@ -2276,13 +2312,198 @@ function Update-Setup {
     $ui.SetupText.Text = $sum.Text
     $script:setupNext = $sum.Next
     $ui.SetupNextBtn.Visibility = if ($sum.Next) { 'Visible' } else { 'Collapsed' }
-    $ui.SetupNextBtn.Content = if ($sum.Next -eq 'Server') { 'Open the Server page' } else { 'Open the Update page' }
+    $ui.SetupNextBtn.Content = if ($sum.Next -eq 'Server') { 'Open the Server page' } else { 'Start' }
+    # step 2: how to get llama.cpp
+    $ui.SetupSourcePanel.Visibility = if ($sum.Step -eq 2) { 'Visible' } else { 'Collapsed' }
+    if ($sum.Step -eq 2) {
+        $backend = Get-ReadyBackend $hw.Maker
+        $canBuild = -not $sum.BuildNeeds.Count
+        $ui.SetupSrcBuild.IsEnabled = $canBuild
+        $ui.SetupSrcBuildText.Text = if (-not $canBuild) { "Install first: $($sum.BuildNeeds -join ', ')." }
+            elseif ($repo) { "Compiles the llama.cpp folder $repo for this computer. The first build takes 15 to 30 minutes." }
+            else { 'Clones llama.cpp (approximately 700 MB) and compiles it for this computer. The first build takes 15 to 30 minutes.' }
+        $ui.SetupSrcDownloadText.Text = "Gets the newest release, made for $($backend.ToUpper()). No compiler is necessary. Releases only."
+        if (-not $ui.SetupSrcBuild.IsChecked -and -not $ui.SetupSrcDownload.IsChecked) { if ($canBuild) { $ui.SetupSrcBuild.IsChecked = $true } else { $ui.SetupSrcDownload.IsChecked = $true } }
+        if (-not $canBuild -and $ui.SetupSrcBuild.IsChecked) { $ui.SetupSrcDownload.IsChecked = $true }
+        $ui.SetupFolderBox.IsEnabled = -not $repo
+        if ($repo) { $ui.SetupFolderBox.Text = $repo }
+    }
     $need = Get-SetupDiskNeed $rows ([bool]$repo) $hasPrograms
     $ui.SetupDiskText.Text = if ($need -gt 0) {
         $ok = $hw.FreeGB -ge $need
         ('Disk space for the open steps: approximately {0:N1} GB, without a model. Free: {1:N0} GB. {2}' -f $need, $hw.FreeGB, $(if ($ok) { 'That is sufficient.' } else { 'That is not sufficient: make space first.' }))
     } else { '' }
     Save-SetupState ([string]$sum.Step) ($sum.Step -eq 4)
+}
+
+# ---- Setup: ready programs from a llama.cpp release ----
+
+$script:setupFollow = $false      # Setup started a clone or a build; its page shows the progress
+$script:dl = $null                # the download that runs: Assets, Index, Dir, Release, Tag
+$script:releaseApi = 'https://api.github.com/repos/ggml-org/llama.cpp/releases'
+$script:releaseFiles = 'https://github.com/ggml-org/llama.cpp/releases/download/'
+
+# the kind of ready programs for a GPU maker: NVIDIA gets CUDA, AMD and Intel get Vulkan
+function Get-ReadyBackend([string]$maker) {
+    if ($maker -eq 'nvidia') { return 'cuda' }
+    if ($maker -in 'amd', 'intel') { return 'vulkan' }
+    return 'cpu'
+}
+
+# Picks the zip files of one release for a backend. An asset is used only when its name is plain,
+# its address is on the release page of llama.cpp, and it has a SHA-256 digest to compare with.
+# CUDA: the smallest CUDA version on offer, because it runs with the most drivers; its runtime zip comes too.
+function Select-ReleaseAssets($assets, [string]$backend) {
+    $good = @($assets | Where-Object {
+        [string]$_.name -match '^[A-Za-z0-9._-]+\.zip$' -and
+        ([string]$_.browser_download_url).StartsWith($script:releaseFiles, [StringComparison]::Ordinal) -and
+        ([string]$_.browser_download_url).EndsWith('/' + $_.name, [StringComparison]::Ordinal) -and
+        [string]$_.digest -match '^sha256:[0-9a-fA-F]{64}$' -and [long]$_.size -gt 0
+    })
+    if ($backend -eq 'cuda') {
+        $main = @($good | Where-Object { $_.name -match '^llama-.*-bin-win-cuda-(\d+(\.\d+)*)-x64\.zip$' } | Sort-Object { [version](($_.name -replace '^.*-cuda-', '') -replace '-x64\.zip$', '') } | Select-Object -First 1)
+        if (-not $main.Count) { return @() }
+        $ver = ($main[0].name -replace '^.*-cuda-', '') -replace '-x64\.zip$', ''
+        $rt = @($good | Where-Object { $_.name -eq "cudart-llama-bin-win-cuda-$ver-x64.zip" })
+        if (-not $rt.Count) { return @() }
+        return @($main[0], $rt[0])
+    }
+    $kind = if ($backend -eq 'vulkan') { 'vulkan' } else { 'cpu' }
+    return @($good | Where-Object { $_.name -match "^llama-.*-bin-win-$kind-x64\.zip$" } | Select-Object -First 1)
+}
+
+# Asks GitHub for the newest release. Its programs are on a second release that the file nightly-tag.txt names.
+function Get-ReleaseDownloads([string]$backend) {
+    $head = @{ 'User-Agent' = 'Forge'; 'Accept' = 'application/vnd.github+json' }
+    $latest = Invoke-RestMethod -Uri "$($script:releaseApi)/latest" -Headers $head -TimeoutSec 25
+    $release = [string]$latest.tag_name
+    if ($release -notmatch '^v\d+\.\d+\.\d+$') { throw "the newest release has an unknown name: $release" }
+    $assets = @($latest.assets); $tag = $release
+    $pointer = @($assets | Where-Object { $_.name -eq 'nightly-tag.txt' -and ([string]$_.browser_download_url).StartsWith($script:releaseFiles, [StringComparison]::Ordinal) } | Select-Object -First 1)
+    if ($pointer.Count) {
+        $tag = ([string](Invoke-RestMethod -Uri $pointer[0].browser_download_url -Headers @{ 'User-Agent' = 'Forge' } -TimeoutSec 25)).Trim()
+        if ($tag -notmatch '^b\d{1,9}$') { throw 'the release names its programs in a way that Forge does not know' }
+        $assets = @((Invoke-RestMethod -Uri "$($script:releaseApi)/tags/$tag" -Headers $head -TimeoutSec 25).assets)
+    }
+    $pick = @(Select-ReleaseAssets $assets $backend)
+    if (-not $pick.Count) { throw "release $release has no programs for $backend that Forge can check" }
+    return [pscustomobject]@{ Release = $release; Tag = $tag; Backend = $backend; Assets = $pick }
+}
+
+# one message for a network error, in plain words
+function Get-NetworkHelp([string]$site, $err) {
+    return "Forge cannot get data from $site. Check the network connection, a proxy or a firewall, then try again. ($err)"
+}
+
+function Remove-SetupTemp {
+    foreach ($n in 'download', 'bin.new') {
+        $d = Join-Path $script:ProgramsDir $n
+        if (Test-Path -LiteralPath $d) { try { Remove-Item -LiteralPath $d -Recurse -Force } catch { } }
+    }
+}
+
+function Stop-SetupWork([string]$text) {
+    $script:dl = $null; $script:setupBusy = $false
+    Remove-SetupTemp
+    try { Update-Setup } catch { }
+    $ui.SetupText.Text = $text
+}
+
+# The files are down and unpacked in bin.new. Check them, then put them in place as one folder.
+function Complete-ProgramsDownload {
+    $d = $script:dl
+    $new = Join-Path $script:ProgramsDir 'bin.new'; $bin = Join-Path $script:ProgramsDir 'bin'; $old = Join-Path $script:ProgramsDir 'bin.before'
+    $exe = Join-Path $new 'llama-server.exe'
+    if (-not (Test-Path -LiteralPath $exe)) { Stop-SetupWork 'The download holds no llama-server.exe. Nothing changed.'; return }
+    $line = Get-ToolLine $exe '--version'
+    if (-not $line) {
+        $why = if ($d.Backend -eq 'cuda') { ' The NVIDIA driver can be too old for it: update the driver, or build for this computer.' } else { '' }
+        Stop-SetupWork "The downloaded programs do not start on this computer. Nothing changed.$why"; return
+    }
+    if (Test-Path -LiteralPath $old) { Remove-Item -LiteralPath $old -Recurse -Force }
+    if (Test-Path -LiteralPath $bin) { Move-Item -LiteralPath $bin -Destination $old }
+    try { Move-Item -LiteralPath $new -Destination $bin }
+    catch {
+        if ((Test-Path -LiteralPath $old) -and -not (Test-Path -LiteralPath $bin)) { Move-Item -LiteralPath $old -Destination $bin }
+        Stop-SetupWork "The new programs could not be put in place: $_"; return
+    }
+    Set-Content -LiteralPath (Join-Path $script:ProgramsDir 'release.txt') -Value "$($d.Release) $($d.Tag) $($d.Backend)" -Encoding ascii
+    Add-UpdLog "Ready programs of release $($d.Release) ($($d.Backend)) are in $bin"
+    $script:dl = $null; $script:setupBusy = $false
+    Remove-SetupTemp
+    Set-ServerExe
+    try { Update-Versions } catch { }
+    try { Update-Setup } catch { }
+}
+
+function Start-ProgramsDownload([string]$backend, [switch]$Confirmed) {
+    if ($script:setupBusy -or $script:step -or $script:upd -in $script:updBusy) { $ui.SetupText.Text = 'Another task runs now. Try again when it is complete.'; return }
+    $bin = Join-Path $script:ProgramsDir 'bin'
+    if ($script:state -in 'Loading', 'Ready' -and $script:ServerExe -and $script:ServerExe.StartsWith($bin, [StringComparison]::OrdinalIgnoreCase)) { $ui.SetupText.Text = 'Stop the server first: it runs from the programs that the download replaces.'; return }
+    $curl = Join-Path $env:SystemRoot 'System32\curl.exe'; $tar = Join-Path $env:SystemRoot 'System32\tar.exe'
+    if (-not (Test-Path -LiteralPath $curl) -or -not (Test-Path -LiteralPath $tar)) { $ui.SetupText.Text = 'This Windows has no curl.exe or tar.exe. Build for this computer instead.'; return }
+    $ui.SetupText.Text = 'Asking GitHub for the newest release...'
+    $win.Dispatcher.Invoke([Action]{}, [Windows.Threading.DispatcherPriority]::Render)
+    try { $rel = Get-ReleaseDownloads $backend } catch { $ui.SetupText.Text = Get-NetworkHelp 'GitHub' $_; return }
+    $mb = [math]::Round((($rel.Assets | Measure-Object size -Sum).Sum) / 1MB)
+    if ((Get-FreeGB $script:ProgramsDir) * 1024 -lt $mb * 3) { $ui.SetupText.Text = "Not sufficient disk space: the download and its files need approximately $([math]::Round($mb * 3 / 1024, 1)) GB."; return }
+    if (-not $Confirmed -and -not (Confirm-User "Download the ready programs of release $($rel.Release)?`n`nFor: $($backend.ToUpper())`nFiles: $(($rel.Assets | ForEach-Object { $_.name }) -join ', ')`nSize: $mb MB`nFrom: github.com/ggml-org/llama.cpp`n`nForge compares each file with the checksum that GitHub gives." 'Setup')) { try { Update-Setup } catch { }; return }
+    Remove-SetupTemp
+    $down = Join-Path $script:ProgramsDir 'download'; $new = Join-Path $script:ProgramsDir 'bin.new'
+    New-Item -ItemType Directory -Force -Path $down, $new | Out-Null
+    $script:dl = [pscustomobject]@{ Assets = $rel.Assets; Index = 0; Dir = $down; Release = $rel.Release; Tag = $rel.Tag; Backend = $backend }
+    $script:setupBusy = $true
+    $ui.SetupLog.Visibility = 'Visible'
+    $ui.SetupNextBtn.Content = 'Cancel'; $ui.SetupNextBtn.Visibility = 'Visible'
+    $list = [System.Collections.Generic.List[object]]::new()
+    for ($i = 0; $i -lt $rel.Assets.Count; $i++) {
+        $a = $rel.Assets[$i]; $file = Join-Path $down $a.name
+        $list.Add((New-Step "download $($a.name)" $curl ([string[]]@('--location', '--fail', '--silent', '--show-error', '--proto', '=https', '--proto-redir', '=https', '--output', $file, [string]$a.browser_download_url)) $down $null {
+            # the file must be the one that GitHub lists: same size, same SHA-256
+            $a = $script:dl.Assets[$script:dl.Index]; $file = Join-Path $script:dl.Dir $a.name
+            if ((Get-Item -LiteralPath $file).Length -ne [long]$a.size) { throw "$($a.name) has the wrong size" }
+            $ui.SetupText.Text = "Checking $($a.name)..."
+            $win.Dispatcher.Invoke([Action]{}, [Windows.Threading.DispatcherPriority]::Render)
+            if ((Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash -ne ([string]$a.digest).Substring(7).ToUpperInvariant()) { throw "$($a.name) does not match its checksum" }
+            Add-UpdLog "$($a.name): size and checksum are correct."
+            $script:dl.Index++
+        }))
+    }
+    foreach ($a in $rel.Assets) {
+        # tar refuses an entry that points out of the target folder
+        $list.Add((New-Step "unpack $($a.name)" $tar ([string[]]@('-xf', (Join-Path $down $a.name), '-C', $new)) $down $null $null))
+    }
+    Start-Steps $list { Complete-ProgramsDownload } {
+        param($s, $code)
+        $site = if ($s.Show -like 'download*') { Get-NetworkHelp 'GitHub' "curl code $code" } else { "A step failed: $($s.Show)." }
+        Stop-SetupWork "$site Nothing changed."
+    } { Stop-SetupWork 'The download was cancelled. Nothing changed.' }
+}
+
+# runs on the task timer: the size of the file that curl writes, and the state of a clone or build that Setup started
+function Update-SetupProgress {
+    if ($script:dl -and $script:setupBusy -and $script:step -and $script:step.Show -like 'download*') {
+        $a = $script:dl.Assets[[math]::Min($script:dl.Index, $script:dl.Assets.Count - 1)]
+        $have = try { (Get-Item -LiteralPath (Join-Path $script:dl.Dir $a.name) -ErrorAction Stop).Length } catch { 0 }
+        $ui.SetupText.Text = 'Downloading {0}: {1:N0} of {2:N0} MB' -f $a.name, ($have / 1MB), ([long]$a.size / 1MB)
+    }
+    if ($script:setupFollow) {
+        if ($script:upd -in $script:updBusy -or $script:step) { $ui.SetupText.Text = $ui.UpdText.Text }
+        else { $script:setupFollow = $false; try { Update-Setup } catch { } }
+    }
+}
+
+# the Start button of step 2
+function Start-SetupSource {
+    if ($ui.SetupSrcDownload.IsChecked) { Start-ProgramsDownload (Get-ReadyBackend $script:setupHw.Maker); return }
+    if ($script:setupBusy -or $script:step -or $script:upd -in $script:updBusy) { $ui.SetupText.Text = 'Another task runs now. Try again when it is complete.'; return }
+    $ui.SetupLog.Visibility = 'Visible'
+    $script:setupFollow = $true
+    if ($script:RepoDir) { Start-Build }
+    else { $ui.RepoBox.Text = $ui.SetupFolderBox.Text.Trim(); Start-Clone }
+    # a refusal or a "No" leaves nothing running
+    if ($script:upd -notin $script:updBusy -and -not $script:step) { $script:setupFollow = $false; $ui.SetupText.Text = 'Not started. The log below has the reason.' }
+    else { $ui.SetupNextBtn.Content = 'Cancel' }
 }
 
 # ---- Setup: install or update one tool with winget ----
@@ -2923,7 +3144,13 @@ $ui.ChannelBox.Add_SelectionChanged({
     try { Save-Settings; if ($script:upd -notin $script:updBusy) { Update-Versions } } catch { }
 })
 $ui.SetupCheckBtn.Add_Click({ try { Update-ProcessPath; Update-Setup } catch { $ui.SetupText.Text = "The check failed: $_" } })
-$ui.SetupNextBtn.Add_Click({ if ($script:setupNext) { Show-Page $script:setupNext } })
+$ui.SetupNextBtn.Add_Click({
+    try {
+        if ($ui.SetupNextBtn.Content -eq 'Cancel') { Stop-Task }
+        elseif ($script:setupNext -eq 'Start') { Start-SetupSource }
+        elseif ($script:setupNext) { Show-Page $script:setupNext }
+    } catch { $ui.SetupText.Text = "Failed: $_" }
+})
 $ui.CopyFixBtn.Add_Click({
     $fix = @($script:pre | Where-Object { -not $_.Ok } | ForEach-Object { "$($_.Name): $($_.Fix)" })
     if ($fix) { [Windows.Clipboard]::SetText(($fix -join "`r`n")); Add-UpdLog 'The fix commands are on the clipboard.' }
@@ -2935,12 +3162,12 @@ $timer.Interval = [TimeSpan]::FromSeconds(1)
 $timer.Add_Tick({ try { Update-Status } catch { } })
 $taskTimer = [Windows.Threading.DispatcherTimer]::new()
 $taskTimer.Interval = [TimeSpan]::FromMilliseconds(300)
-$taskTimer.Add_Tick({ try { Update-Tasks } catch { Add-UpdLog "Task error: $_" }; try { Update-LoadBar } catch { } })
+$taskTimer.Add_Tick({ try { Update-Tasks } catch { Add-UpdLog "Task error: $_" }; try { Update-LoadBar } catch { }; try { Update-SetupProgress } catch { } })
 $win.Add_Closing({
     param($sender, $e)
     $loadProg.Stop()
     if ($script:setupBusy) {
-        [void][Windows.MessageBox]::Show($win, 'Setup installs a tool now. Wait until it is complete, then close the window.', 'Close', 'OK', 'Information')
+        [void][Windows.MessageBox]::Show($win, 'Setup runs a step now. Wait until it is complete, or cancel it on the Setup page. Then close the window.', 'Close', 'OK', 'Information')
         $e.Cancel = $true
         return
     }
@@ -3022,7 +3249,27 @@ if ($SelfTest) {
     $s1 = Get-SetupSummary $r1 $false $false 0; $s2 = Get-SetupSummary $r1 $true $true 0; $s3 = Get-SetupSummary $r1 $true $true 2
     $r2 = @((& $mk 'Git' 'found' 'clone'), (& $mk 'WebView2 Runtime' 'missing' 'run'))
     $s4 = Get-SetupSummary $r2 $true $true 2; $s5 = Get-SetupSummary @((& $mk 'Git' 'found' 'clone')) $false $false 0
-    "setup steps: build tool missing, no programs $($s1.Step) | same with programs $($s2.Step) | with models $($s3.Step) | run tool missing $($s4.Step) | tools ready, no folder $($s5.Step) -> $($s5.Next)"
+    "setup steps: build tool missing, no programs $($s1.Step) -> $($s1.Next), a build needs [$($s1.BuildNeeds -join ',')] | same with programs $($s2.Step) | with models $($s3.Step) | run tool missing $($s4.Step) | tools ready, no folder $($s5.Step) -> $($s5.Next), a build needs [$($s5.BuildNeeds -join ',')]"
+    $dg = 'sha256:' + ('ab' * 32); $base = $script:releaseFiles + 'b1/'
+    $mkA = { param($n, $url, $digest) [pscustomobject]@{ name = $n; browser_download_url = $(if ($url) { $url } else { $base + $n }); digest = $digest; size = 5 } }
+    $fake = @((& $mkA 'llama-b1-bin-win-cuda-13.5-x64.zip' '' $dg), (& $mkA 'llama-b1-bin-win-cuda-12.4-x64.zip' '' $dg), (& $mkA 'cudart-llama-bin-win-cuda-12.4-x64.zip' '' $dg), (& $mkA 'cudart-llama-bin-win-cuda-13.5-x64.zip' '' $dg),
+              (& $mkA 'llama-b1-bin-win-vulkan-x64.zip' '' $dg), (& $mkA 'llama-b1-bin-win-cpu-x64.zip' 'https://example.com/llama-b1-bin-win-cpu-x64.zip' $dg), (& $mkA 'llama-b1-bin-win-cpu-arm64.zip' '' $dg))
+    "release files: cuda [$((Select-ReleaseAssets $fake 'cuda' | ForEach-Object { $_.name }) -join ', ')] | vulkan [$((Select-ReleaseAssets $fake 'vulkan' | ForEach-Object { $_.name }) -join ', ')] | cpu from another site [$((Select-ReleaseAssets $fake 'cpu' | ForEach-Object { $_.name }) -join ', ')] | no checksum [$((Select-ReleaseAssets @((& $mkA 'llama-b1-bin-win-vulkan-x64.zip' '' '')) 'vulkan' | ForEach-Object { $_.name }) -join ', ')]"
+    "ready backend: nvidia $(Get-ReadyBackend 'nvidia') | amd $(Get-ReadyBackend 'amd') | intel $(Get-ReadyBackend 'intel') | none $(Get-ReadyBackend 'none')"
+    if ($script:setupSim['dltest']) {
+        # a real download of the small CPU programs into a temp folder, through the real steps
+        $keepDir = $script:ProgramsDir; $keepExe = $script:ServerExe
+        $script:ProgramsDir = Join-Path ([System.IO.Path]::GetTempPath()) ('forge-dltest-' + [guid]::NewGuid().ToString('N'))
+        New-Item -ItemType Directory -Force -Path $script:ProgramsDir | Out-Null
+        try { $relReal = Get-ReleaseDownloads 'cuda'; "release lookup: $($relReal.Release) -> $($relReal.Tag) | cuda files: $(($relReal.Assets | ForEach-Object { $_.name }) -join ', ')" } catch { "release lookup failed: $_" }
+        Start-ProgramsDownload $script:setupSim['dltest'] -Confirmed
+        for ($i = 0; $i -lt 1800 -and ($script:step -or $script:setupBusy); $i++) { Start-Sleep -Milliseconds 100; Update-Tasks; Update-SetupProgress }
+        $got = Join-Path $script:ProgramsDir 'bin\llama-server.exe'
+        "download test ($($script:setupSim['dltest'])): server program there: $(Test-Path -LiteralPath $got) | it says: $(if (Test-Path -LiteralPath $got) { Get-ToolLine $got '--version' }) | note: $(Get-Content -LiteralPath (Join-Path $script:ProgramsDir 'release.txt') -ErrorAction Ignore) | temp files left: $(@(Get-ChildItem -LiteralPath $script:ProgramsDir -Directory | Where-Object { $_.Name -in 'download', 'bin.new' }).Count) | page says: $($ui.SetupText.Text)"
+        try { Remove-Item -LiteralPath $script:ProgramsDir -Recurse -Force } catch { }
+        $script:ProgramsDir = $keepDir; $script:ServerExe = $keepExe; Set-ServerExe
+        "after the test the server program is: $($script:ServerExe)"
+    }
     "setup disk: $(Get-SetupDiskNeed $r1 $false $false) GB with all open | $(Get-SetupDiskNeed $r1 $true $true) GB for the tool only"
     $hwReal = Get-Hardware ([System.IO.Path]::GetPathRoot($env:SystemRoot)); $rowsReal = Get-SetupTools $hwReal
     "setup hardware: $($hwReal.Maker) | $(Format-Hardware $hwReal)"
@@ -3252,6 +3499,9 @@ if ($Snapshot) {
         $script:setupSim = @{ repo = 'none'; models = 'none'; 'Visual Studio C++ tools' = 'missing'; CMake = 'missing'; 'CUDA toolkit' = 'missing' }
         $script:setupShown = $false
         Show-Page 'Setup'; & $shoot 'Setup'
+        $script:setupSim = @{ repo = 'none'; models = 'none' }
+        $ui.SetupSrcDownload.IsChecked = $false
+        Update-Setup; & $shoot 'Setup-Source'
         $script:setupSim = $keepSim; $script:setupShown = $false
         # the lower part of the Performance page
         Show-Page 'Perf'
