@@ -4770,14 +4770,21 @@ if ($SelfTest) {
     $script:mSelected = 'a/coder-GGUF'; $script:mShown = 'a/coder-GGUF'; $script:mDetailSig = 'old'; $ui.ModelsDetail.Children.Clear()
     Show-Page 'Models'
     Assert-Check ($ui.ModelsDetail.Children.Count -gt 0 -and $script:mDetailSig -eq (Get-HwSignature $hwNew)) 'the selected model is drawn again with the new facts'
-    # 6. Setup's download choice, with the stored facts empty (the worst case): it must take the build for the GPU
-    $realMakerBackend = Get-ReadyBackend (Get-Hardware ([System.IO.Path]::GetPathRoot($env:SystemRoot))).Maker
+    # 6. Setup's download choice, with the stored facts empty (the worst case). The GPU maker is made up
+    #    (setupSim gpu), so the check does not depend on this computer: a choice that ignores the GPU, or
+    #    that always takes the CPU build, fails at least one of the two makers.
     $origDownload = ${function:Start-ProgramsDownload}
     ${function:Start-ProgramsDownload} = { param([string]$backend, [switch]$Confirmed) $script:seenBackend = $backend }
-    $script:seenBackend = ''; $keepSrc = $ui.SetupSrcDownload.IsChecked; $ui.SetupSrcDownload.IsChecked = $true
-    $script:setupHw = $null
-    try { Start-SetupSource } finally { ${function:Start-ProgramsDownload} = $origDownload; $ui.SetupSrcDownload.IsChecked = $keepSrc }
-    Assert-Check ($script:seenBackend -eq $realMakerBackend) "Setup's ready programs follow the GPU even with no stored facts (took [$($script:seenBackend)], want [$realMakerBackend])"
+    $keepSim6 = $script:setupSim; $keepSrc = $ui.SetupSrcDownload.IsChecked; $ui.SetupSrcDownload.IsChecked = $true
+    $seen6 = @{}
+    try {
+        foreach ($maker in 'nvidia', 'amd') {
+            $script:setupSim = @{ gpu = $maker }; $script:setupHw = $null; $script:seenBackend = ''
+            Start-SetupSource
+            $seen6[$maker] = $script:seenBackend
+        }
+    } finally { ${function:Start-ProgramsDownload} = $origDownload; $ui.SetupSrcDownload.IsChecked = $keepSrc; $script:setupSim = $keepSim6 }
+    Assert-Check ($seen6['nvidia'] -eq 'cuda' -and $seen6['amd'] -eq 'vulkan') "Setup's ready programs follow the GPU with no stored facts (nvidia took [$($seen6['nvidia'])], amd took [$($seen6['amd'])])"
     $script:setupHw = Get-Hardware ([System.IO.Path]::GetPathRoot($env:SystemRoot)); $script:hwKey = $key
     Show-Page 'Server'; $script:mTab = ''; $script:mItems = @(); $script:mSelected = ''; $script:mShown = ''
     $script:fitQueue.Clear()
