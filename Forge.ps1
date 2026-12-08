@@ -2232,11 +2232,11 @@ function Get-ToolLine([string]$exe, [string]$argument) {
     } catch { return '' }
 }
 
-# runs a program with one argument and gives all it wrote; '' when it fails or takes too long
-function Get-ToolOutput([string]$exe, [string]$argument, [int]$ms = 8000) {
+# runs a program with its arguments and gives all it wrote; '' when it fails or takes too long
+function Get-ToolOutput([string]$exe, [string[]]$arguments, [int]$ms = 8000) {
     try {
         $psi = [System.Diagnostics.ProcessStartInfo]::new($exe)
-        $psi.ArgumentList.Add($argument)
+        foreach ($x in $arguments) { $psi.ArgumentList.Add($x) }
         $psi.RedirectStandardOutput = $true; $psi.RedirectStandardError = $true; $psi.UseShellExecute = $false; $psi.CreateNoWindow = $true
         $p = [System.Diagnostics.Process]::Start($psi)
         $out = $p.StandardOutput.ReadToEndAsync(); $err = $p.StandardError.ReadToEndAsync()
@@ -2245,15 +2245,29 @@ function Get-ToolOutput([string]$exe, [string]$argument, [int]$ms = 8000) {
     } catch { return '' }
 }
 
-# The devices in the answer of "llama-server --list-devices", for example:
+# The devices in the answer of "llama-server -lv 5 --list-devices", for example:
 #   CUDA0: NVIDIA GeForce RTX 5070 (12199 MiB, 11035 MiB free)
-# A device that does not give its memory has TotalMiB 0.
+# A device that does not give its memory has TotalMiB 0. At -lv 5 the Vulkan part also writes
+#   ggml_vulkan: 1 = AMD Radeon(TM) Graphics (AMD proprietary driver) | uma: 1 | ...
+# and uma 1 marks a GPU in the processor: it shares the system memory and reports a part of it.
 function Read-DeviceList([string]$text) {
-    foreach ($l in ($text -split "`r?`n")) {
+    $lines = $text -split "`r?`n"
+    $uma = @{}
+    foreach ($l in $lines) { if ($l -match 'ggml_vulkan: (\d+) = .*\| uma: (\d)') { $uma["Vulkan$($Matches[1])"] = ($Matches[2] -eq '1') } }
+    foreach ($l in $lines) {
         if ($l -match '^\s*([A-Za-z]+)(\d+):\s*(.+?)(?:\s*\((\d+)\s*MiB,\s*(\d+)\s*MiB free\))?\s*$') {
-            [pscustomobject]@{ Backend = $Matches[1]; Index = [int]$Matches[2]; Name = $Matches[3]; TotalMiB = [int]$Matches[4]; FreeMiB = [int]$Matches[5] }
+            $key = $Matches[1] + $Matches[2]
+            [pscustomobject]@{ Backend = $Matches[1]; Index = [int]$Matches[2]; Name = $Matches[3]; TotalMiB = [int]$Matches[4]; FreeMiB = [int]$Matches[5]; Integrated = [bool]$uma[$key] }
         }
     }
+}
+
+# The devices that llama.cpp puts layers on: the graphics cards, and a GPU in the processor only
+# when there is no card (src/llama.cpp: "add integrated GPUs only if no discrete GPUs were found").
+function Select-UsedDevices($list) {
+    $cards = @($list | Where-Object { -not $_.Integrated })
+    if ($cards.Count) { return $cards }
+    return @($list)
 }
 
 # path, size and time of a program file: a new build or download gives a new key
@@ -2270,7 +2284,7 @@ function Get-GpuDevices([string]$exe) {
     $key = Get-ProgramKey $exe
     if (-not $key) { return $null }
     if ($script:devCache.ContainsKey($key)) { return $script:devCache[$key] }
-    $text = Get-ToolOutput $exe '--list-devices' 30000
+    $text = Get-ToolOutput $exe @('-lv', '5', '--list-devices') 30000
     $r = [pscustomobject]@{ List = @(Read-DeviceList $text) }
     # an answer without the list header is a failed call: ask again the next time
     if ($text -match 'Available devices') { $script:devCache[$key] = $r }
@@ -2280,7 +2294,7 @@ function Get-GpuDevices([string]$exe) {
 # true when the server program lists a GPU device of this kind ('cuda' or 'vulkan'); a CPU kind needs none
 function Test-ProgramsSeeGpu([string]$exe, [string]$backend) {
     if ($backend -notin 'cuda', 'vulkan') { return $true }
-    return [bool]@(Read-DeviceList (Get-ToolOutput $exe '--list-devices' 30000) | Where-Object { $_.Backend -eq $backend }).Count
+    return [bool]@(Read-DeviceList (Get-ToolOutput $exe @('--list-devices') 30000) | Where-Object { $_.Backend -eq $backend }).Count
 }
 
 # the name of the card of the maker that was found, not the first card (that can be the GPU in the processor)
@@ -2304,8 +2318,9 @@ function Get-Hardware([string]$dir) {
     $devs = Get-GpuDevices $script:ServerExe
     $vram = 0; $gpuName = ''
     if ($devs -and $devs.List.Count) {
-        $top = $devs.List | Sort-Object TotalMiB -Descending | Select-Object -First 1
-        $vram = $top.TotalMiB; $gpuName = $top.Name
+        # llama.cpp spreads the layers over all the cards it uses, so their memory adds up
+        $used = @(Select-UsedDevices $devs.List)
+        $vram = [int](($used | Measure-Object TotalMiB -Sum).Sum); $gpuName = ($used | ForEach-Object { $_.Name }) -join ' + '
     } elseif (-not $devs -and $script:nvidiaSmi) {
         # no program yet: nvidia-smi gives the memory of an NVIDIA card
         try {
@@ -4763,6 +4778,17 @@ if ($SelfTest) {
         "download test ($($script:setupSim['dltest'])): server program there: $(Test-Path -LiteralPath $got) | it says: $(if (Test-Path -LiteralPath $got) { Get-ToolLine $got '--version' }) | note: $(Get-Content -LiteralPath (Join-Path $script:ProgramsDir 'release.txt') -ErrorAction Ignore) | temp files left: $(@(Get-ChildItem -LiteralPath $script:ProgramsDir -Directory | Where-Object { $_.Name -in 'download', 'bin.new' }).Count) | page says: $($ui.SetupText.Text)"
         if (Test-Path -LiteralPath $got) { "sees the GPU: cuda $(Test-ProgramsSeeGpu $got 'cuda') | vulkan $(Test-ProgramsSeeGpu $got 'vulkan') | cpu kind needs none $(Test-ProgramsSeeGpu $got 'cpu')" }
         if (Test-Path -LiteralPath $got) { "download test devices: $((& $got --list-devices 2>&1 | ForEach-Object { "$_".Trim() } | Where-Object { $_ -match 'CUDA|Vulkan|Available devices|error' }) -join ' / ')" }
+        if (Test-Path -LiteralPath $got) {
+            $parsed = @(Read-DeviceList (Get-ToolOutput $got @('-lv', '5', '--list-devices') 30000))
+            "parsed devices: [$(($parsed | ForEach-Object { '{0}{1}={2} {3} MiB{4}' -f $_.Backend, $_.Index, $_.Name, $_.TotalMiB, $(if ($_.Integrated) { ' (in the processor)' }) }) -join ' | ')] | used: [$((Select-UsedDevices $parsed | ForEach-Object { $_.Name }) -join ' + ')]"
+            # a swap that fails: a file held open in bin stops the move of the folder. Setup must not stay busy.
+            $hold = [System.IO.File]::Open($got, 'Open', 'Read', 'None')
+            try {
+                Start-ProgramsDownload $script:setupSim['dltest'] -Confirmed
+                for ($i = 0; $i -lt 1800 -and ($script:step -or $script:setupBusy); $i++) { Start-Sleep -Milliseconds 100; Update-Tasks; Update-SetupProgress }
+                "a swap that fails: busy after it $($script:setupBusy) | a step runs $([bool]$script:step) | page says: $($ui.SetupText.Text) | the old programs are in place: $(Test-Path -LiteralPath $got) | temp folders left: $(@(Get-ChildItem -LiteralPath $script:ProgramsDir -Directory | Where-Object { $_.Name -in 'download', 'bin.new' }).Count)"
+            } finally { $hold.Close() }
+        }
         try { Remove-Item -LiteralPath $script:ProgramsDir -Recurse -Force } catch { }
         $script:ProgramsDir = $keepDir; $script:ServerExe = $keepExe; Set-ServerExe
         "after the test the server program is: $($script:ServerExe)"
@@ -4771,6 +4797,9 @@ if ($SelfTest) {
     $hwReal = Get-Hardware ([System.IO.Path]::GetPathRoot($env:SystemRoot)); $rowsReal = Get-SetupTools $hwReal
     "setup hardware: $($hwReal.Maker) | $(Format-Hardware $hwReal) | llama.cpp can use a GPU: $($hwReal.Offload)"
     $dl1 = @(Read-DeviceList "Available devices:`n  CUDA0: NVIDIA GeForce RTX 5070 (12199 MiB, 11035 MiB free)`n  Vulkan1: AMD Radeon(TM) Graphics (2048 MiB, 1900 MiB free)`n  SYCL0: Intel(R) Arc(TM) Graphics`n")
+    $vkText = "0.00.329.019 D ggml_vulkan: Found 2 Vulkan devices:`n0.00.332.966 D ggml_vulkan: 0 = NVIDIA GeForce RTX 5070 (NVIDIA) | uma: 0 | rebar: 1 | fp16: 1`n0.00.336.146 D ggml_vulkan: 1 = AMD Radeon(TM) Graphics (AMD proprietary driver) | uma: 1 | rebar: 1`nAvailable devices:`n  Vulkan0: NVIDIA GeForce RTX 5070 (11943 MiB, 11175 MiB free)`n  Vulkan1: AMD Radeon(TM) Graphics (78173 MiB, 74264 MiB free)`n"
+    $vk = @(Read-DeviceList $vkText)
+    "vulkan devices: [$(($vk | ForEach-Object { '{0}{1} in the processor: {2}' -f $_.Backend, $_.Index, $_.Integrated }) -join ' | ')] | used with a card: [$((Select-UsedDevices $vk | ForEach-Object { $_.Name }) -join ' + ')] | used with no card: [$((Select-UsedDevices @($vk[1]) | ForEach-Object { $_.Name }) -join ' + ')]"
     "device list: $(($dl1 | ForEach-Object { '{0}{1}={2} {3} MiB' -f $_.Backend, $_.Index, $_.Name, $_.TotalMiB }) -join ' | ') | header only: $(@(Read-DeviceList 'Available devices:').Count)"
     $ctl = @([pscustomobject]@{ Name = 'AMD Radeon(TM) Graphics'; AdapterCompatibility = 'Advanced Micro Devices, Inc.' }, [pscustomobject]@{ Name = 'NVIDIA GeForce RTX 5070'; AdapterCompatibility = 'NVIDIA' })
     "gpu name with the GPU of the processor first: nvidia -> $(Select-GpuName $ctl 'nvidia') | amd -> $(Select-GpuName $ctl 'amd') | none -> $(Select-GpuName $ctl 'none')"
