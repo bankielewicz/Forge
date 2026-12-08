@@ -7,6 +7,7 @@
 ## Why
 
 - **Start from nothing.** Setup finds what is missing, installs it, gets llama.cpp and a first model, then tests it.
+- **Find a model that fits.** Browse coding and chat models from Hugging Face, see which files fit your memory, download with a checksum.
 - **Start, stop, pick a model.** A real progress bar while it loads.
 - **Tune without flags.** GPU layers, context, threads, sampling. Save them as profiles.
 - **Stay current.** Update and build llama.cpp, stable or development. A failed build puts the old one back.

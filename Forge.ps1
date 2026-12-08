@@ -462,6 +462,17 @@ function Get-Models([string]$dir) {
       </ControlTemplate></Setter.Value></Setter>
     </Style>
 
+    <Style x:Key="Row" TargetType="Button">
+      <Setter Property="Foreground" Value="{StaticResource Text}"/><Setter Property="Cursor" Value="Hand"/><Setter Property="Background" Value="Transparent"/>
+      <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="Button">
+        <Border x:Name="bd" Background="{TemplateBinding Background}" BorderBrush="{StaticResource Line}" BorderThickness="0,0,0,1" Padding="14,8">
+          <ContentPresenter HorizontalAlignment="Left"/></Border>
+        <ControlTemplate.Triggers>
+          <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="bd" Property="Background" Value="#23272F"/></Trigger>
+          <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="bd" Property="BorderBrush" Value="#FF8A3D"/></Trigger>
+        </ControlTemplate.Triggers>
+      </ControlTemplate></Setter.Value></Setter>
+    </Style>
     <Style x:Key="Nav" TargetType="RadioButton">
       <Setter Property="Foreground" Value="{StaticResource Soft}"/><Setter Property="Margin" Value="0,0,0,4"/><Setter Property="Cursor" Value="Hand"/>
       <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="RadioButton">
@@ -588,6 +599,7 @@ function Get-Models([string]$dir) {
       <StackPanel>
         <RadioButton x:Name="NavServer" GroupName="nav" Style="{StaticResource Nav}" Tag="M3 4h14v5H3zM3 11h14v5H3zM6 6.5h.1M6 13.5h.1" Content="Server" IsChecked="True"/>
         <RadioButton x:Name="NavPerf" GroupName="nav" Style="{StaticResource Nav}" Tag="M4 14a6 6 0 1 1 12 0M10 14l3-4" Content="Performance"/>
+        <RadioButton x:Name="NavModels" GroupName="nav" Style="{StaticResource Nav}" Tag="M4 6l6-3 6 3-6 3zM4 10l6 3 6-3M4 14l6 3 6-3" Content="Models"/>
         <RadioButton x:Name="NavUpdate" GroupName="nav" Style="{StaticResource Nav}" Tag="M10 3v9M6.5 8.5 10 12l3.5-3.5M4 16h12" Content="Update"/>
         <RadioButton x:Name="NavChat" GroupName="nav" Style="{StaticResource Nav}" Tag="M3.5 4.5h13v9h-7l-3.5 3v-3h-2.5z" Content="Chat and Code"/>
         <RadioButton x:Name="NavSetup" GroupName="nav" Style="{StaticResource Nav}" Tag="M4 10.5l4 4 8-9" Content="Setup"/>
@@ -888,6 +900,41 @@ function Get-Models([string]$dir) {
         </Border>
       </Grid>
 
+      <!-- Models -->
+      <Grid x:Name="PageModels" Visibility="Collapsed" Margin="26,22">
+        <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+        <DockPanel Grid.Row="0" Margin="0,0,0,14">
+          <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Bottom">
+            <TextBox x:Name="ModelsSearchBox" Width="280" FontSize="13" VerticalContentAlignment="Center"/>
+            <Button x:Name="ModelsSearchBtn" Content="Search" Margin="8,0,0,0"/>
+          </StackPanel>
+          <StackPanel><TextBlock Text="Models" Style="{StaticResource H1}"/><TextBlock Text="Find a model on Hugging Face that fits this computer, and download it." Foreground="{StaticResource Muted}" Margin="0,3,0,0"/></StackPanel>
+        </DockPanel>
+        <DockPanel Grid.Row="1" Margin="0,0,0,12">
+          <CheckBox x:Name="ModelsFitsChk" DockPanel.Dock="Right" Content="Fits only" VerticalAlignment="Center"/>
+          <WrapPanel x:Name="ModelsTabs"/>
+        </DockPanel>
+        <Border Grid.Row="2" Background="#2A2F38" BorderBrush="{StaticResource Line}" BorderThickness="1" CornerRadius="12" Padding="18,11" Margin="0,0,0,12">
+          <StackPanel>
+            <DockPanel>
+              <Button x:Name="ModelsCancelBtn" DockPanel.Dock="Right" Content="Stop the download" Visibility="Collapsed" Margin="12,0,0,0" VerticalAlignment="Center"/>
+              <TextBlock x:Name="ModelsText" Text="-" FontWeight="SemiBold" FontSize="14.5" VerticalAlignment="Center" TextWrapping="Wrap"/>
+            </DockPanel>
+            <ProgressBar x:Name="ModelsProgress" Visibility="Collapsed" Height="6" Minimum="0" Maximum="100" Value="0" Background="#2E333D" Foreground="#FF8A3D" BorderThickness="0" Margin="0,9,0,0"/>
+          </StackPanel>
+        </Border>
+        <Grid Grid.Row="3">
+          <Grid.ColumnDefinitions><ColumnDefinition Width="5*"/><ColumnDefinition Width="14"/><ColumnDefinition Width="7*"/></Grid.ColumnDefinitions>
+          <Border Grid.Column="0" Style="{StaticResource Card}" Padding="0"><ScrollViewer VerticalScrollBarVisibility="Auto"><StackPanel x:Name="ModelsList"/></ScrollViewer></Border>
+          <Border Grid.Column="2" Style="{StaticResource Card}" Padding="0"><ScrollViewer VerticalScrollBarVisibility="Auto"><StackPanel x:Name="ModelsDetail"/></ScrollViewer></Border>
+        </Grid>
+        <DockPanel Grid.Row="4" Margin="2,10,0,0">
+          <Button x:Name="ModelsOpenBtn" DockPanel.Dock="Right" Content="Open folder" Margin="8,0,0,0"/>
+          <Button x:Name="ModelsDirBtn" DockPanel.Dock="Right" Content="Change folder" Margin="8,0,0,0"/>
+          <TextBlock x:Name="ModelsDirText" Text="" FontFamily="{StaticResource Mono}" FontSize="12" Foreground="{StaticResource Soft}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
+        </DockPanel>
+      </Grid>
+
       <!-- Setup -->
       <Grid x:Name="PageSetup" Visibility="Collapsed" Margin="26,22">
         <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
@@ -937,13 +984,10 @@ function Get-Models([string]$dir) {
               <Border BorderBrush="{StaticResource Line}" BorderThickness="0,1,0,0"/>
             </StackPanel>
             <StackPanel x:Name="SetupModelPanel" DockPanel.Dock="Top" Visibility="Collapsed">
-              <DockPanel Margin="18,14,18,4">
-                <TextBlock DockPanel.Dock="Left" Text="Get a model" Foreground="{StaticResource Muted}" VerticalAlignment="Center" Margin="0,0,10,0"/>
-                <Button x:Name="SetupHfBtn" DockPanel.Dock="Right" Content="Find" Style="{StaticResource Pri}" Margin="8,0,0,0"/>
-                <TextBox x:Name="SetupHfBox" FontFamily="{StaticResource Mono}" FontSize="12"/>
+              <DockPanel Margin="18,12,18,12">
+                <Button x:Name="SetupModelsBtn" DockPanel.Dock="Right" Content="Open the Models page" Style="{StaticResource Pri}" Margin="12,0,0,0"/>
+                <TextBlock x:Name="SetupModelHint" Text="" Style="{StaticResource Hint}" VerticalAlignment="Center"/>
               </DockPanel>
-              <TextBlock x:Name="SetupModelHint" Text="" Style="{StaticResource Hint}" Margin="18,4,18,10"/>
-              <StackPanel x:Name="SetupModelRows"/>
               <Border BorderBrush="{StaticResource Line}" BorderThickness="0,1,0,0"/>
             </StackPanel>
             <Border DockPanel.Dock="Top" BorderBrush="{StaticResource Line}" BorderThickness="0,0,0,1" Padding="18,12">
@@ -1054,7 +1098,7 @@ function Get-PortOwner([string]$port) {
     return [pscustomobject]@{ Found = $true; Proc = (Get-Process -Id $pick.OwningProcess -ErrorAction SilentlyContinue) }
 }
 
-$script:pages = @{ Server = 'PageServer'; Perf = 'PagePerf'; Update = 'PageUpdate'; Chat = 'PageChat'; Setup = 'PageSetup' }
+$script:pages = @{ Server = 'PageServer'; Perf = 'PagePerf'; Update = 'PageUpdate'; Chat = 'PageChat'; Setup = 'PageSetup'; Models = 'PageModels' }
 $script:preShown = $false
 
 function Show-Page([string]$name) {
@@ -1067,6 +1111,11 @@ function Show-Page([string]$name) {
             if ($script:RepoDir) { Show-Prerequisites (Get-Prerequisites 'build' $script:RepoDir) }
             else { Show-Prerequisites (Get-Prerequisites 'clone' ([System.IO.Path]::GetPathRoot($env:SystemRoot))) }
         } catch { }
+    }
+    # the first request to Hugging Face goes out when the Models page opens, never at the start of Forge
+    if ($name -eq 'Models') {
+        $ui.ModelsDirText.Text = "Models folder: $ModelsDir"
+        if (-not $script:mTab) { try { Open-ModelsTab 'Coding' } catch { $ui.ModelsText.Text = "Failed: $_" } }
     }
     # the Setup checks run when the page opens for the first time (they take a few seconds)
     if ($name -eq 'Setup' -and -not $script:setupShown) {
@@ -1835,6 +1884,7 @@ $script:pre = @()
 $script:gitExe = (Get-Command git.exe -ErrorAction Ignore).Source
 
 function Add-UpdLog([string]$line) {
+    if ($line -match '^\s*([0-9a-fA-F]{64})\s*$') { $script:lastHash = $Matches[1].ToLowerInvariant() }
     if ($script:setupBusy -or $script:setupFollow) {
         # winget draws progress bars with block characters; they are not useful in a log
         if ($line.IndexOf([char]0x2588) -ge 0 -or $line.IndexOf([char]0x2592) -ge 0 -or $line -notmatch '[A-Za-z0-9]') { return }
@@ -2362,7 +2412,7 @@ function Update-Setup {
     # step 3: a first model
     # from step 3 on, also when models are there: the user can get one more at any time
     $ui.SetupModelPanel.Visibility = if ($sum.Step -ge 3) { 'Visible' } else { 'Collapsed' }
-    if ($sum.Step -ge 3) { $ui.SetupModelHint.Text = "Type search words (for example: gemma 4b), or the name of a model on huggingface.co in the form owner/name. Forge shows which files fit this computer. The files go to $ModelsDir." }
+    if ($sum.Step -ge 3) { $ui.SetupModelHint.Text = if ($sum.Step -eq 3) { "Get a first model on the Models page. It shows which files fit this computer. The files go to $ModelsDir." } else { 'To get more models, open the Models page.' } }
     # step 2: how to get llama.cpp
     $ui.SetupSourcePanel.Visibility = if ($sum.Step -eq 2) { 'Visible' } else { 'Collapsed' }
     if ($sum.Step -eq 2) {
@@ -2455,7 +2505,8 @@ function Remove-SetupTemp {
 function Stop-SetupWork([string]$text) {
     $wasModel = [bool]($script:dl -and $script:dl.Backend -eq 'model')
     $script:dl = $null; $script:setupBusy = $false
-    if (-not $wasModel) { Remove-SetupTemp }
+    if ($wasModel) { Set-ModelsStatus $text; Show-ModelsBusy $false; try { Update-ModelsView } catch { }; return }
+    Remove-SetupTemp
     try { Update-Setup } catch { }
     $ui.SetupText.Text = $text
 }
@@ -2541,7 +2592,8 @@ function Update-SetupProgress {
         $a = $script:dl.Assets[[math]::Min($script:dl.Index, $script:dl.Assets.Count - 1)]
         $onDisk = if ($script:dl.Backend -eq 'model') { $a.name + '.part' } else { $a.name }
         $have = try { (Get-Item -LiteralPath (Join-Path $script:dl.Dir $onDisk) -ErrorAction Stop).Length } catch { 0 }
-        $ui.SetupText.Text = 'Downloading {0}: {1:N0} of {2:N0} MB' -f $a.name, ($have / 1MB), ([long]$a.size / 1MB)
+        $line = 'Downloading {0}: {1:N0} of {2:N0} MB' -f $a.name, ($have / 1MB), ([long]$a.size / 1MB)
+        if ($script:dl.Backend -eq 'model') { $ui.ModelsText.Text = $line; $ui.ModelsProgress.Value = 100 * $have / [Math]::Max(1, [long]$a.size) } else { $ui.SetupText.Text = $line }
     }
     if ($script:setupFollow) {
         if ($script:upd -in $script:updBusy -or $script:step) { $ui.SetupText.Text = $ui.UpdText.Text }
@@ -2562,242 +2614,7 @@ function Start-SetupSource {
     else { $ui.SetupNextBtn.Content = 'Cancel' }
 }
 
-# ---- Setup: a first model from Hugging Face ----
 
-$script:hfSite = 'https://huggingface.co'
-$script:hfRepo = ''
-
-# owner/name, with the characters that Hugging Face permits; nothing that can change the address
-function Test-HfName([string]$text) {
-    return [bool]($text -match '^[A-Za-z0-9][A-Za-z0-9._-]{0,95}/[A-Za-z0-9][A-Za-z0-9._-]{0,95}$' -and $text -notmatch '\.\.')
-}
-
-# The GGUF files in the top folder of a model. A file is used only when its name is plain and it has a SHA-256.
-function Select-HfFiles($entries) {
-    return @($entries | Where-Object {
-        $_.type -eq 'file' -and [string]$_.path -match '^[A-Za-z0-9][A-Za-z0-9._-]*\.gguf$' -and [long]$_.size -gt 0 -and [string]$_.lfs.oid -match '^[0-9a-fA-F]{64}$'
-    } | ForEach-Object { [pscustomobject]@{ name = [string]$_.path; size = [long]$_.size; sha = ([string]$_.lfs.oid).ToLowerInvariant() } })
-}
-
-# One entry for each model: the parts of a split model go together. Files for images (mmproj) are not models.
-function Group-HfModels($files) {
-    $groups = [ordered]@{}
-    foreach ($f in ($files | Sort-Object name)) {
-        if ($f.name -like 'mmproj*' -or (Test-NotAModelName $f.name)) { continue }
-        $key = if ($f.name -match '^(.*)-\d{5}-of-(\d{5})\.gguf$') { "$($Matches[1])|$($Matches[2])" } else { $f.name }
-        if (-not $groups.Contains($key)) { $groups[$key] = [System.Collections.Generic.List[object]]::new() }
-        $groups[$key].Add($f)
-    }
-    $out = foreach ($k in $groups.Keys) {
-        $parts = @($groups[$k]); $want = if ($k -match '\|(\d{5})$') { [int]$Matches[1] } else { 1 }
-        if ($parts.Count -ne $want) { continue }          # a split model with a part missing
-        [pscustomobject]@{ Name = ($k -replace '\|\d{5}$', '') -replace '\.gguf$', ''; Files = $parts; Bytes = [long](($parts | Measure-Object size -Sum).Sum) }
-    }
-    return @($out | Sort-Object Bytes)
-}
-
-# 'fits' = all of it on the GPU; 'partly' = GPU and RAM together; 'too large'. The file size plus 15% for the work memory.
-function Get-ModelFit([long]$bytes, [int]$vramMiB, [int]$ramGB) {
-    $need = $bytes * 1.15
-    $gpu = [math]::Max(0.0, ([double]$vramMiB * 1MB) - 1GB)          # the desktop uses approximately 1 GB
-    $ram = [math]::Max(0.0, ([double]$ramGB * 1GB) * 0.8)
-    if ($vramMiB -gt 0 -and $need -le $gpu) { return [pscustomobject]@{ State = 'fits'; Text = 'all of it goes on the GPU' } }
-    if ($need -le $gpu + $ram) { return [pscustomobject]@{ State = 'partly'; Text = $(if ($vramMiB -gt 0) { 'part of it goes to the RAM, slower' } else { 'runs from the RAM on the CPU' }) } }
-    return [pscustomobject]@{ State = 'too large'; Text = 'more than the GPU memory and the RAM together' }
-}
-
-function Get-HfModels([string]$repo) {
-    if (-not (Test-HfName $repo)) { throw 'the name must have the form owner/name' }
-    $entries = Invoke-RestMethod -Uri "$($script:hfSite)/api/models/$repo/tree/main" -Headers @{ 'User-Agent' = 'Forge' } -TimeoutSec 25
-    return @(Group-HfModels (Select-HfFiles $entries))
-}
-
-function Show-ModelRows($models) {
-    $brush = [Windows.Media.BrushConverter]::new()
-    $ui.SetupModelRows.Children.Clear()
-    foreach ($m in $models) {
-        $fit = Get-ModelFit $m.Bytes $script:setupHw.VramMiB $script:setupHw.RamGB
-        $grid = [Windows.Controls.Grid]::new()
-        foreach ($w in '92', '*', 'Auto') {
-            $col = [Windows.Controls.ColumnDefinition]::new()
-            $col.Width = if ($w -eq '*') { [Windows.GridLength]::new(1, 'Star') } elseif ($w -eq 'Auto') { [Windows.GridLength]::Auto } else { [Windows.GridLength]::new([double]$w) }
-            $grid.ColumnDefinitions.Add($col)
-        }
-        $color = switch ($fit.State) { 'fits' { '#5FD39A' } 'partly' { '#F2C14E' } default { '#FF8A7A' } }
-        $st = [Windows.Controls.TextBlock]::new(); $st.Text = $fit.State; $st.FontWeight = 'SemiBold'; $st.VerticalAlignment = 'Center'; $st.Foreground = $brush.ConvertFromString($color)
-        $grid.Children.Add($st) | Out-Null
-        $mid = [Windows.Controls.StackPanel]::new(); $mid.VerticalAlignment = 'Center'
-        $nm = [Windows.Controls.TextBlock]::new(); $nm.Text = $m.Name; $nm.FontWeight = 'Medium'; $nm.TextTrimming = 'CharacterEllipsis'
-        $dt = [Windows.Controls.TextBlock]::new(); $dt.FontSize = 12; $dt.FontFamily = $win.FindResource('Mono'); $dt.Foreground = $win.FindResource('Muted'); $dt.Margin = [Windows.Thickness]::new(0, 2, 12, 0)
-        $dt.Text = '{0:N1} GB{1}   {2}' -f ($m.Bytes / 1GB), $(if ($m.Files.Count -gt 1) { ", $($m.Files.Count) parts" }), $fit.Text
-        $mid.Children.Add($nm) | Out-Null; $mid.Children.Add($dt) | Out-Null
-        [Windows.Controls.Grid]::SetColumn($mid, 1); $grid.Children.Add($mid) | Out-Null
-        if ($fit.State -ne 'too large') {
-            $b = [Windows.Controls.Button]::new(); $b.Margin = [Windows.Thickness]::new(0); $b.VerticalAlignment = 'Center'; $b.Content = 'Download'
-            if ($fit.State -eq 'fits') { $b.Style = $win.FindResource('Pri') }
-            $b.IsEnabled = -not $script:setupBusy
-            $b.Tag = $m
-            $b.Add_Click({ param($sender, $e) try { Start-ModelDownload $sender.Tag } catch { $ui.SetupText.Text = "Failed: $_" } })
-            [Windows.Controls.Grid]::SetColumn($b, 2); $grid.Children.Add($b) | Out-Null
-        }
-        $line = [Windows.Controls.Border]::new(); $line.BorderBrush = $win.FindResource('Line'); $line.BorderThickness = [Windows.Thickness]::new(0, 1, 0, 0)
-        $line.Padding = [Windows.Thickness]::new(18, 9, 18, 9); $line.Child = $grid
-        $ui.SetupModelRows.Children.Add($line) | Out-Null
-    }
-}
-
-# The model of a list that is best for this computer: the largest one that fits on the GPU,
-# else the largest one that fits with the RAM. $null when all are too large.
-function Get-BestFit($models, $hw) {
-    foreach ($want in 'fits', 'partly') {
-        $pick = @($models | Where-Object { (Get-ModelFit $_.Bytes $hw.VramMiB $hw.RamGB).State -eq $want } | Sort-Object Bytes -Descending | Select-Object -First 1)
-        if ($pick.Count) { return [pscustomobject]@{ State = $want; Model = $pick[0] } }
-    }
-    return $null
-}
-
-# search words: letters, digits, spaces and . _ - only, so nothing else gets into the address
-function Test-HfQuery([string]$text) { return [bool]($text -match '^[A-Za-z0-9][A-Za-z0-9 ._-]{1,59}$') }
-
-# Asks Hugging Face for GGUF models with these words, most downloaded first, then reads the
-# file list of the first ones and keeps those that have a file for this computer.
-function Search-HfModels([string]$query, $hw, [int]$look = 8) {
-    if (-not (Test-HfQuery $query)) { throw 'use letters, digits and spaces in the search words' }
-    $uri = "$($script:hfSite)/api/models?search=$([uri]::EscapeDataString($query))&filter=gguf&sort=downloads&direction=-1&limit=20"
-    # the answer is one array object: send it through the pipeline to get its entries
-    $found = @(Invoke-RestMethod -Uri $uri -Headers @{ 'User-Agent' = 'Forge' } -TimeoutSec 25 | ForEach-Object { $_ })
-    $ids = @($found | Where-Object { -not $_.private -and (Test-HfName ([string]$_.id)) } | Select-Object -First $look)
-    $rows = foreach ($m in $ids) {
-        # a model that needs an account, or that has no usable file, is left out
-        $models = try { @(Get-HfModels ([string]$m.id)) } catch { @() }
-        if (-not $models.Count) { continue }
-        $best = Get-BestFit $models $hw
-        [pscustomobject]@{ Repo = [string]$m.id; Downloads = [long]$m.downloads; Count = $models.Count
-            State = if ($best) { $best.State } else { 'too large' }
-            Text = if ($best) { 'best file: {0}, {1:N1} GB' -f $best.Model.Name, ($best.Model.Bytes / 1GB) } else { 'no file fits this computer' } }
-    }
-    # models with a file that fits come first
-    return @($rows | Sort-Object @{ Expression = { [array]::IndexOf(@('fits', 'partly', 'too large'), $_.State) } }, @{ Expression = 'Downloads'; Descending = $true })
-}
-
-function Show-SearchRows($rows) {
-    $brush = [Windows.Media.BrushConverter]::new()
-    $ui.SetupModelRows.Children.Clear()
-    foreach ($r in $rows) {
-        $grid = [Windows.Controls.Grid]::new()
-        foreach ($w in '92', '*', 'Auto') {
-            $col = [Windows.Controls.ColumnDefinition]::new()
-            $col.Width = if ($w -eq '*') { [Windows.GridLength]::new(1, 'Star') } elseif ($w -eq 'Auto') { [Windows.GridLength]::Auto } else { [Windows.GridLength]::new([double]$w) }
-            $grid.ColumnDefinitions.Add($col)
-        }
-        $color = switch ($r.State) { 'fits' { '#5FD39A' } 'partly' { '#F2C14E' } default { '#FF8A7A' } }
-        $st = [Windows.Controls.TextBlock]::new(); $st.Text = $r.State; $st.FontWeight = 'SemiBold'; $st.VerticalAlignment = 'Center'; $st.Foreground = $brush.ConvertFromString($color)
-        $grid.Children.Add($st) | Out-Null
-        $mid = [Windows.Controls.StackPanel]::new(); $mid.VerticalAlignment = 'Center'
-        $nm = [Windows.Controls.TextBlock]::new(); $nm.Text = $r.Repo; $nm.FontWeight = 'Medium'; $nm.TextTrimming = 'CharacterEllipsis'
-        $dt = [Windows.Controls.TextBlock]::new(); $dt.FontSize = 12; $dt.FontFamily = $win.FindResource('Mono'); $dt.Foreground = $win.FindResource('Muted'); $dt.Margin = [Windows.Thickness]::new(0, 2, 12, 0); $dt.TextTrimming = 'CharacterEllipsis'
-        $dt.Text = '{0}   {1} files   {2:N0} downloads' -f $r.Text, $r.Count, $r.Downloads
-        $mid.Children.Add($nm) | Out-Null; $mid.Children.Add($dt) | Out-Null
-        [Windows.Controls.Grid]::SetColumn($mid, 1); $grid.Children.Add($mid) | Out-Null
-        $b = [Windows.Controls.Button]::new(); $b.Margin = [Windows.Thickness]::new(0); $b.VerticalAlignment = 'Center'; $b.Content = 'Show files'
-        $b.IsEnabled = -not $script:setupBusy
-        $b.Tag = $r.Repo
-        $b.Add_Click({ param($sender, $e) try { $ui.SetupHfBox.Text = [string]$sender.Tag; Find-HfModels } catch { $ui.SetupText.Text = "Failed: $_" } })
-        [Windows.Controls.Grid]::SetColumn($b, 2); $grid.Children.Add($b) | Out-Null
-        $line = [Windows.Controls.Border]::new(); $line.BorderBrush = $win.FindResource('Line'); $line.BorderThickness = [Windows.Thickness]::new(0, 1, 0, 0)
-        $line.Padding = [Windows.Thickness]::new(18, 9, 18, 9); $line.Child = $grid
-        $ui.SetupModelRows.Children.Add($line) | Out-Null
-    }
-}
-
-function Find-HfSearch([string]$query) {
-    if (-not (Test-HfQuery $query)) { $ui.SetupText.Text = 'Type search words with letters, digits and spaces, or a name in the form owner/name.'; return }
-    $ui.SetupText.Text = "Searching Hugging Face for '$query'..."
-    $win.Dispatcher.Invoke([Action]{}, [Windows.Threading.DispatcherPriority]::Render)
-    try { $rows = @(Search-HfModels $query $script:setupHw) } catch { $ui.SetupText.Text = Get-NetworkHelp 'Hugging Face' $_; return }
-    Show-SearchRows $rows
-    $ok = @($rows | Where-Object { $_.State -ne 'too large' }).Count
-    $ui.SetupText.Text = if ($rows.Count) { "$ok of $($rows.Count) models for '$query' have a file for this computer. Press Show files." } else { "No open GGUF model was found for '$query'. Try other words." }
-}
-
-function Find-HfModels {
-    $typed = $ui.SetupHfBox.Text.Trim() -replace '^https://huggingface\.co/', ''
-    if (-not $script:setupHw) { $script:setupHw = Get-Hardware ([System.IO.Path]::GetPathRoot($env:SystemRoot)) }
-    if ($typed -and -not (Test-HfName $typed)) { Find-HfSearch $typed; return }
-    $repo = $typed
-    if (-not (Test-HfName $repo)) { $ui.SetupText.Text = 'Type the name in the form owner/name, for example the text after huggingface.co/ on the page of the model.'; return }
-    $ui.SetupText.Text = 'Asking Hugging Face for the files...'
-    $win.Dispatcher.Invoke([Action]{}, [Windows.Threading.DispatcherPriority]::Render)
-    try { $models = @(Get-HfModels $repo) }
-    catch {
-        $ui.SetupText.Text = if ("$_" -match '404|401') { "Hugging Face has no open model with the name $repo. Check the spelling. Models that need an account are not supported." } else { Get-NetworkHelp 'Hugging Face' $_ }
-        return
-    }
-    if (-not $models.Count) {
-        # a name of the original model has no GGUF files: look for GGUF versions of it by its name
-        $ui.SetupText.Text = "$repo has no GGUF files. Searching for GGUF versions..."
-        $win.Dispatcher.Invoke([Action]{}, [Windows.Threading.DispatcherPriority]::Render)
-        $words = (($repo -split '/')[1] -replace '[^A-Za-z0-9._-]', ' ').Trim()
-        $rows = try { @(Search-HfModels $words $script:setupHw) } catch { @() }
-        Show-SearchRows $rows
-        $ui.SetupText.Text = if ($rows.Count) { "$repo has no GGUF files. These $($rows.Count) models with the same name have them." } else { "$repo has no GGUF files that Forge can use, and no GGUF version was found." }
-        return
-    }
-    $script:hfRepo = $repo; $script:hfModels = $models
-    Show-ModelRows $models
-    $ui.SetupText.Text = "$($models.Count) models in $repo. Select one to download."
-}
-
-function Start-ModelDownload($model, [switch]$Confirmed) {
-    if ($script:setupBusy -or $script:step -or $script:upd -in $script:updBusy) { $ui.SetupText.Text = 'Another task runs now. Try again when it is complete.'; return }
-    if (-not (Test-HfName $script:hfRepo)) { return }
-    $curl = Join-Path $env:SystemRoot 'System32\curl.exe'; $cert = Join-Path $env:SystemRoot 'System32\certutil.exe'
-    if (-not (Test-Path -LiteralPath $curl) -or -not (Test-Path -LiteralPath $cert)) { $ui.SetupText.Text = 'This Windows has no curl.exe or certutil.exe. Download the file in a browser, and put it in the models folder.'; return }
-    $dir = Join-Path $ModelsDir (($script:hfRepo -split '/')[1])
-    try { New-Item -ItemType Directory -Force -Path $dir | Out-Null } catch { $ui.SetupText.Text = "Cannot make the folder $dir : $_"; return }
-    $gb = $model.Bytes / 1GB
-    if ((Get-FreeGB $dir) -lt $gb * 1.02) { $ui.SetupText.Text = ('Not sufficient disk space: the model needs {0:N1} GB on the drive of {1}.' -f $gb, $ModelsDir); return }
-    if (-not $Confirmed -and -not (Confirm-User ("Download this model?`n`n{0}`nFrom: huggingface.co/{1}`nTo: {2}`nSize: {3:N1} GB`n`nA download that stops continues at the same place the next time." -f $model.Name, $script:hfRepo, $dir, $gb) 'Setup')) { return }
-    $script:dl = [pscustomobject]@{ Assets = @($model.Files); Index = 0; Dir = $dir; Release = $model.Name; Tag = ''; Backend = 'model' }
-    $script:setupBusy = $true
-    $ui.SetupLog.Visibility = 'Visible'
-    $ui.SetupNextBtn.Content = 'Cancel'; $ui.SetupNextBtn.Visibility = 'Visible'
-    Show-ModelRows $script:hfModels
-    $list = [System.Collections.Generic.List[object]]::new()
-    foreach ($f in $model.Files) {
-        $part = Join-Path $dir ($f.name + '.part')
-        $url = "$($script:hfSite)/$($script:hfRepo)/resolve/main/$($f.name)"
-        # "--continue-at -" goes on where a file on the disk stops
-        $list.Add((New-Step "download $($f.name)" $curl ([string[]]@('--location', '--fail', '--silent', '--show-error', '--proto', '=https', '--proto-redir', '=https', '--continue-at', '-', '--output', $part, $url)) $dir $null {
-            $f = $script:dl.Assets[$script:dl.Index]; $part = Join-Path $script:dl.Dir ($f.name + '.part')
-            if ((Get-Item -LiteralPath $part).Length -ne $f.size) { throw "$($f.name) has the wrong size" }
-            $ui.SetupText.Text = "Checking $($f.name)..."
-        }))
-        # certutil prints the SHA-256 on a line of its own; the check reads it from the log
-        $list.Add((New-Step "checksum of $($f.name)" $cert ([string[]]@('-hashfile', $part, 'SHA256')) $dir $null {
-            $f = $script:dl.Assets[$script:dl.Index]; $part = Join-Path $script:dl.Dir ($f.name + '.part')
-            $found = @([regex]::Matches($ui.SetupLog.Text, '(?m)^\s*([0-9a-fA-F]{64})\s*$') | ForEach-Object { $_.Groups[1].Value.ToLowerInvariant() }) | Select-Object -Last 1
-            if ($found -ne $f.sha) {
-                Remove-Item -LiteralPath $part -Force -ErrorAction Ignore
-                throw "$($f.name) does not match its checksum. The file was removed."
-            }
-            Move-Item -LiteralPath $part -Destination (Join-Path $script:dl.Dir $f.name) -Force
-            Add-UpdLog "$($f.name): size and checksum are correct."
-            $script:dl.Index++
-        }))
-    }
-    Start-Steps $list {
-        $name = $script:dl.Release
-        $script:dl = $null; $script:setupBusy = $false
-        Update-Models
-        try { Update-Setup } catch { }
-        $ui.SetupText.Text = "The model $name is ready."
-    } {
-        param($s, $code)
-        $why = if ($s.Show -like 'download*') { Get-NetworkHelp 'Hugging Face' "curl code $code" } else { "A step failed: $($s.Show)." }
-        Stop-SetupWork "$why The part that is on the disk stays; the next download continues there."
-    } { Stop-SetupWork 'The download was stopped. It continues at the same place the next time.' }
-}
 
 # ---- Setup: the test, the starting settings and the report ----
 
@@ -2992,6 +2809,657 @@ function Save-SetupReport {
     if (-not $dlg.ShowDialog($win)) { return }
     Set-Content -LiteralPath $dlg.FileName -Value (Get-SetupReport) -Encoding utf8
     $ui.SetupText.Text = "The report is in $($dlg.FileName)"
+}
+
+# ---------------------------------------------------------------------------
+# The Models page: lists from Hugging Face, the details of one model, favorites,
+# the models on this computer, and the download of a model.
+# All requests run in the background; the task timer reads the answers.
+# Forge sends no key and no account data to Hugging Face.
+# ---------------------------------------------------------------------------
+
+$script:hfSite = 'https://huggingface.co'
+$script:hfClient = $null
+$script:hfJobs = @{}                # kind -> the one request of that kind that is open
+$script:hfCache = @{}               # repo -> its details, for this session
+$script:fitQueue = [System.Collections.Generic.Queue[string]]::new()
+$script:mTab = ''; $script:mQuery = ''; $script:mCursor = ''; $script:mSelected = ''
+$script:mItems = @()
+$script:lastHash = ''
+$script:modelsFile = Join-Path $dataDir 'models.json'
+$script:mTabs = [ordered]@{ Coding = 'Coding'; Trending = 'Trending'; Downloads = 'Most downloaded'; Likes = 'Most liked'; Updated = 'Updated'; Favorites = 'Favorites'; Local = 'On this computer' }
+
+# owner/name, with the characters that Hugging Face permits; nothing that can change the address
+function Test-HfName([string]$text) {
+    return [bool]($text -match '^[A-Za-z0-9][A-Za-z0-9._-]{0,95}/[A-Za-z0-9][A-Za-z0-9._-]{0,95}$' -and $text -notmatch '\.\.')
+}
+
+# search words: letters, digits, spaces and . _ - only, so nothing else gets into the address
+function Test-HfQuery([string]$text) { return [bool]($text -match '^[A-Za-z0-9][A-Za-z0-9 ._-]{1,59}$') }
+
+# ---- the file with the favorites and the models folder ----
+
+function Get-ModelsData {
+    $d = @{ modelsDir = ''; favorites = @(); parts = @{} }
+    try {
+        $o = Get-Content -LiteralPath $script:modelsFile -Raw -ErrorAction Stop | ConvertFrom-Json -AsHashtable
+        if ($o.modelsDir -is [string]) { $d.modelsDir = $o.modelsDir }
+        # an entry that is not a plain owner/name is dropped
+        $d.favorites = @($o.favorites | Where-Object { $_ -is [System.Collections.IDictionary] -and (Test-HfName ([string]$_.repo)) } | ForEach-Object { @{ repo = [string]$_.repo; saved = [string]$_.saved } })
+        if ($o.parts -is [System.Collections.IDictionary]) { foreach ($k in $o.parts.Keys) { if (Test-HfName ([string]$o.parts[$k])) { $d.parts[[string]$k] = [string]$o.parts[$k] } } }
+    } catch { }
+    return $d
+}
+
+function Save-ModelsData($d) {
+    if ($SelfTest -and $script:modelsFile -eq (Join-Path $dataDir 'models.json')) { return }     # a test run does not write the file of the user
+    $d | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $script:modelsFile -Encoding utf8
+}
+
+function Get-Favorites { return @((Get-ModelsData).favorites | ForEach-Object { $_.repo }) }
+
+function Set-Favorite([string]$repo, [bool]$on) {
+    if (-not (Test-HfName $repo)) { return }
+    $d = Get-ModelsData
+    $d.favorites = @($d.favorites | Where-Object { $_.repo -ne $repo })
+    if ($on) { $d.favorites = @(@{ repo = $repo; saved = (Get-Date -Format 'yyyy-MM-dd') }) + $d.favorites }
+    Save-ModelsData $d
+}
+
+function Set-PartSource([string]$partPath, [string]$repo) {
+    $d = Get-ModelsData
+    if ($repo) { $d.parts[$partPath] = $repo } else { $d.parts.Remove($partPath) }
+    Save-ModelsData $d
+}
+
+# ---- pure helpers: text and numbers ----
+
+function Format-Count([double]$n) {
+    if ($n -ge 1e9) { return ('{0:N1} B' -f ($n / 1e9)) }
+    if ($n -ge 1e6) { return ('{0:N1} M' -f ($n / 1e6)) }
+    if ($n -ge 1e3) { return ('{0:N0} k' -f ($n / 1e3)) }
+    return ('{0:N0}' -f $n)
+}
+
+function Format-Age([string]$when) {
+    $t = [datetime]::MinValue
+    if (-not [datetime]::TryParse($when, [cultureinfo]::InvariantCulture, [System.Globalization.DateTimeStyles]::AdjustToUniversal, [ref]$t)) { return '' }
+    $days = [int]([datetime]::UtcNow - $t).TotalDays
+    if ($days -lt 1) { return 'today' }
+    if ($days -lt 60) { return "$days days ago" }
+    if ($days -lt 730) { return "$([int]($days / 30)) months ago" }
+    return "$([int]($days / 365)) years ago"
+}
+
+# The start of a model page as plain text. The text comes from a stranger:
+# Forge never renders it, and never gives it to the browser part.
+function Get-PlainExcerpt([string]$markdown, [int]$max = 600) {
+    $t = $markdown -replace '(?s)\A\s*---.*?\n---', ' '
+    $t = $t -replace '(?s)<!--.*?-->', ' ' -replace '(?s)```.*?```', ' ' -replace '<[^>]{0,400}>', ' '
+    $t = $t -replace '!\[[^\]]*\]\([^)]*\)', ' ' -replace '\[([^\]]*)\]\([^)]*\)', '$1' -replace '\[([^\]]*)\]\[[^\]]*\]', '$1'
+    $t = $t -replace '[#*_`>|~]', ' ' -replace '[\x00-\x1F\x7F]', ' ' -replace '\s+', ' '
+    $t = $t.Trim()
+    if ($t.Length -gt $max) { $t = $t.Substring(0, $max).TrimEnd() + '...' }
+    return $t
+}
+
+# what to do with a part file before a download: 'download', 'check' (it is complete) or 'restart' (it is not this file)
+function Get-PartAction([long]$have, [long]$size) {
+    if ($have -eq $size) { return 'check' }
+    if ($have -gt $size) { return 'restart' }
+    return 'download'
+}
+
+# ---- pure helpers: the answers of Hugging Face ----
+
+# $sort: trendingScore, downloads, likes or lastModified. The gguf data of each entry comes with the list.
+function Get-HfListUri([string]$sort, [string]$query, [string]$cursor) {
+    if ($sort -notin 'trendingScore', 'downloads', 'likes', 'lastModified') { $sort = 'downloads' }
+    $u = "$($script:hfSite)/api/models?filter=gguf&sort=$sort&direction=-1&limit=30" + '&expand[]=gguf&expand[]=pipeline_tag&expand[]=gated&expand[]=downloads&expand[]=likes&expand[]=lastModified'
+    if ($query -and (Test-HfQuery $query)) { $u += '&search=' + [uri]::EscapeDataString($query) }
+    if ($cursor -match '^[A-Za-z0-9%=_.~+/-]{1,2000}$') { $u += '&cursor=' + $cursor }
+    return $u
+}
+
+# the cursor of the next page, from the Link header: <...&cursor=XYZ>; rel="next"
+function Get-HfNextCursor([string]$link) {
+    if ($link -match '<[^>]*[?&]cursor=([^&>]+)[^>]*>\s*;\s*rel="next"') { return $Matches[1] }
+    return ''
+}
+
+function Get-HfFlags($gguf, [string]$pipeline, $gated) {
+    $tpl = [string]$gguf.chat_template
+    return [pscustomobject]@{
+        Chat = [bool]$tpl
+        Tools = [bool]($tpl -match '\btools?\b|tool_call')      # the chat template has a part for tool calls
+        Vision = $pipeline -eq 'image-text-to-text'
+        Gated = [bool]($gated -and "$gated" -ne 'False')
+        Arch = [string]$gguf.architecture
+        Ctx = [long]$(if ("$($gguf.context_length)" -match '^\d+$') { $gguf.context_length } else { 0 })
+        Params = [double]$(if ("$($gguf.total)" -match '^\d+$') { $gguf.total } else { 0 })
+    }
+}
+
+# The entries of a list that Forge can run as a chat or coding model: they have a chat template.
+# $loose (a search): also keep a model whose list data shows no chat template, unless it is marked as an image, audio or video model.
+function Select-HfList($entries, [bool]$loose = $false) {
+    return @($entries | Where-Object { -not $_.private -and (Test-HfName ([string]$_.id)) } | ForEach-Object {
+        $f = Get-HfFlags $_.gguf ([string]$_.pipeline_tag) $_.gated
+        if ($f.Chat -or ($loose -and [string]$_.pipeline_tag -notmatch 'image|audio|speech|video|embedding|similarity|rank' -or ($loose -and [string]$_.pipeline_tag -eq 'image-text-to-text'))) { [pscustomobject]@{ Repo = [string]$_.id; Downloads = [double]$_.downloads; Likes = [double]$_.likes; Updated = [string]$_.lastModified; Flags = $f } }
+    })
+}
+
+# The GGUF files in the top folder of a model. A file is used only when its name is plain and it has a SHA-256.
+function Select-HfFiles($entries) {
+    return @($entries | Where-Object {
+        $_.type -eq 'file' -and [string]$_.path -match '^[A-Za-z0-9][A-Za-z0-9._-]*\.gguf$' -and [long]$_.size -gt 0 -and [string]$_.lfs.oid -match '^[0-9a-fA-F]{64}$'
+    } | ForEach-Object { [pscustomobject]@{ name = [string]$_.path; size = [long]$_.size; sha = ([string]$_.lfs.oid).ToLowerInvariant() } })
+}
+
+# One entry for each model: the parts of a split model go together. Files for images (mmproj) and imatrix data are not models.
+function Group-HfModels($files) {
+    $groups = [ordered]@{}
+    foreach ($f in ($files | Sort-Object name)) {
+        if ($f.name -like 'mmproj*' -or (Test-NotAModelName $f.name)) { continue }
+        $key = if ($f.name -match '^(.*)-\d{5}-of-(\d{5})\.gguf$') { "$($Matches[1])|$($Matches[2])" } else { $f.name }
+        if (-not $groups.Contains($key)) { $groups[$key] = [System.Collections.Generic.List[object]]::new() }
+        $groups[$key].Add($f)
+    }
+    $out = foreach ($k in $groups.Keys) {
+        $parts = @($groups[$k]); $want = if ($k -match '\|(\d{5})$') { [int]$Matches[1] } else { 1 }
+        if ($parts.Count -ne $want) { continue }          # a split model with a part missing
+        [pscustomobject]@{ Name = ($k -replace '\|\d{5}$', '') -replace '\.gguf$', ''; Files = $parts; Bytes = [long](($parts | Measure-Object size -Sum).Sum) }
+    }
+    return @($out | Sort-Object Bytes)
+}
+
+# 'fits' = all of it on the GPU; 'partly' = GPU and RAM together; 'too large'. The file size plus 15% for the work memory.
+function Get-ModelFit([long]$bytes, [int]$vramMiB, [int]$ramGB) {
+    $need = $bytes * 1.15
+    $gpu = [math]::Max(0.0, ([double]$vramMiB * 1MB) - 1GB)          # the desktop uses approximately 1 GB
+    $ram = [math]::Max(0.0, ([double]$ramGB * 1GB) * 0.8)
+    if ($vramMiB -gt 0 -and $need -le $gpu) { return [pscustomobject]@{ State = 'fits'; Text = 'all of it goes on the GPU' } }
+    if ($need -le $gpu + $ram) { return [pscustomobject]@{ State = 'partly'; Text = $(if ($vramMiB -gt 0) { 'part of it goes to the RAM, slower' } else { 'runs from the RAM on the CPU' }) } }
+    return [pscustomobject]@{ State = 'too large'; Text = 'more than the GPU memory and the RAM together' }
+}
+
+# The model of a list that is best for this computer: the largest one that fits on the GPU,
+# else the largest one that fits with the RAM. $null when all are too large.
+function Get-BestFit($models, $hw) {
+    foreach ($want in 'fits', 'partly') {
+        $pick = @($models | Where-Object { (Get-ModelFit $_.Bytes $hw.VramMiB $hw.RamGB).State -eq $want } | Sort-Object Bytes -Descending | Select-Object -First 1)
+        if ($pick.Count) { return [pscustomobject]@{ State = $want; Model = $pick[0] } }
+    }
+    return $null
+}
+
+# the picture file that goes with a vision model: the f16 one when there is a choice, else the smallest
+function Select-Mmproj($files) {
+    $mm = @($files | Where-Object { $_.name -like 'mmproj*' })
+    if (-not $mm.Count) { return $null }
+    $f16 = @($mm | Where-Object { $_.name -match '(?i)f16' } | Select-Object -First 1)
+    if ($f16.Count) { return $f16[0] }
+    return ($mm | Sort-Object size | Select-Object -First 1)
+}
+
+# The details of one model, from /api/models/<repo>?blobs=true (sizes and SHA-256 of all files in one answer).
+function Convert-HfDetail($o) {
+    $repo = [string]$o.id
+    if (-not (Test-HfName $repo)) { return $null }
+    $entries = @($o.siblings | ForEach-Object { [pscustomobject]@{ type = 'file'; path = [string]$_.rfilename; size = $_.size; lfs = [pscustomobject]@{ oid = [string]$_.lfs.sha256 } } })
+    $files = @(Select-HfFiles $entries)
+    $lic = [string]$o.cardData.license; if ($lic.Length -gt 40) { $lic = $lic.Substring(0, 40) }
+    $base = @($o.cardData.base_model | ForEach-Object { [string]$_ } | Where-Object { Test-HfName $_ } | Select-Object -First 2) -join ', '
+    return [pscustomobject]@{
+        Repo = $repo; Missing = $false; License = ($lic -replace '[^A-Za-z0-9 ._+-]', ''); Base = $base
+        Downloads = [double]$o.downloads; Likes = [double]$o.likes; Updated = [string]$o.lastModified
+        Flags = (Get-HfFlags $o.gguf ([string]$o.pipeline_tag) $o.gated)
+        Models = @(Group-HfModels $files); Mmproj = (Select-Mmproj $files); Excerpt = $null
+    }
+}
+
+# the test runs use this; the page asks in the background
+function Get-HfModels([string]$repo) {
+    if (-not (Test-HfName $repo)) { throw 'the name must have the form owner/name' }
+    $o = Invoke-RestMethod -Uri "$($script:hfSite)/api/models/$repo`?blobs=true" -Headers @{ 'User-Agent' = 'Forge' } -TimeoutSec 25
+    $d = Convert-HfDetail $o
+    if (-not $d) { throw 'the answer names a different model' }
+    $script:hfCache[$repo] = $d
+    return @($d.Models)
+}
+
+# ---- the background requests ----
+
+# One open request for each kind. A new request of a kind replaces the old one: its answer is never read.
+function Start-HfJob([string]$kind, [string]$uri, [scriptblock]$done, $state) {
+    if (-not $script:hfClient) {
+        $script:hfClient = [System.Net.Http.HttpClient]::new()
+        $script:hfClient.Timeout = [TimeSpan]::FromSeconds(25)
+        [void]$script:hfClient.DefaultRequestHeaders.UserAgent.TryParseAdd('Forge')
+    }
+    $script:hfJobs[$kind] = [pscustomobject]@{ Task = $script:hfClient.GetAsync($uri); Done = $done; State = $state }
+}
+
+function Read-HfAnswer($task) {
+    if ($task.IsFaulted -or $task.IsCanceled) {
+        $why = if ($task.Exception) { $task.Exception.GetBaseException().Message } else { 'the request took too long' }
+        return [pscustomobject]@{ Ok = $false; Code = 0; Text = ''; Link = ''; Error = $why }
+    }
+    $r = $task.Result
+    $text = try { $r.Content.ReadAsStringAsync().GetAwaiter().GetResult() } catch { '' }
+    $link = ''; $vals = $null
+    if ($r.Headers.TryGetValues('Link', [ref]$vals)) { $link = ($vals -join ', ') }
+    $code = [int]$r.StatusCode
+    $r.Dispose()
+    return [pscustomobject]@{ Ok = ($code -ge 200 -and $code -lt 300); Code = $code; Text = $text; Link = $link; Error = "Hugging Face answered with code $code" }
+}
+
+# one message for an answer that failed, in plain words
+function Get-HfProblem($a) {
+    if ($a.Code -eq 429) { return 'Hugging Face asks to slow down. Wait a minute, then try again.' }
+    if ($a.Code -in 401, 403) { return 'This model needs a Hugging Face account. Forge sends no account data, so it cannot read it.' }
+    if ($a.Code -eq 404) { return 'Hugging Face does not have this model.' }
+    return "Forge cannot get data from Hugging Face. Check the network connection, a proxy or a firewall, then try again. ($($a.Error))"
+}
+
+# runs on the task timer
+function Update-HfJobs {
+    foreach ($kind in @($script:hfJobs.Keys)) {
+        $j = $script:hfJobs[$kind]
+        if (-not $j.Task.IsCompleted) { continue }
+        $script:hfJobs.Remove($kind)
+        try { & $j.Done (Read-HfAnswer $j.Task) $j.State } catch { $ui.ModelsText.Text = "Failed: $_" }
+    }
+    # the file sizes of the models in the list, one request at a time
+    if (-not $script:hfJobs.ContainsKey('fit')) {
+        while ($script:fitQueue.Count) {
+            $repo = $script:fitQueue.Dequeue()
+            if ($script:hfCache.ContainsKey($repo)) { continue }
+            Start-HfJob 'fit' "$($script:hfSite)/api/models/$repo`?blobs=true" { param($a, $repo) Receive-Detail $a $repo; Update-ModelsView } $repo
+            break
+        }
+    }
+}
+
+function Receive-Detail($a, [string]$repo) {
+    $d = $null
+    if ($a.Ok) { try { $d = Convert-HfDetail ($a.Text | ConvertFrom-Json) } catch { } }
+    if ($d -and $d.Repo -ne $repo) { $d = $null }
+    if (-not $d) { $d = [pscustomobject]@{ Repo = $repo; Missing = $true; Problem = (Get-HfProblem $a); Models = @(); Flags = $null } }
+    $script:hfCache[$repo] = $d
+}
+
+# ---- the page ----
+
+function Set-ModelsStatus([string]$text) { $ui.ModelsText.Text = $text }
+
+function Show-ModelsBusy([bool]$on) {
+    $ui.ModelsCancelBtn.Visibility = if ($on) { 'Visible' } else { 'Collapsed' }
+    $ui.ModelsProgress.Visibility = if ($on) { 'Visible' } else { 'Collapsed' }
+    if ($on) { $ui.ModelsProgress.Value = 0 }
+}
+
+function Get-ModelsHw {
+    if (-not $script:setupHw) { $script:setupHw = Get-Hardware ([System.IO.Path]::GetPathRoot($env:SystemRoot)) }
+    return $script:setupHw
+}
+
+function Show-ModelsTabs {
+    $brush = [Windows.Media.BrushConverter]::new()
+    $ui.ModelsTabs.Children.Clear()
+    $favs = @(Get-Favorites).Count
+    foreach ($k in $script:mTabs.Keys) {
+        $b = [Windows.Controls.Button]::new()
+        $b.Content = if ($k -eq 'Favorites' -and $favs) { "Favorites $favs" } else { $script:mTabs[$k] }
+        $b.Margin = [Windows.Thickness]::new(0, 0, 6, 0); $b.Tag = $k
+        if ($k -eq $script:mTab) { $b.Background = $brush.ConvertFromString('#3D3013'); $b.Foreground = $brush.ConvertFromString('#FFD9B8') }
+        $b.Add_Click({ param($sender, $e) try { Open-ModelsTab ([string]$sender.Tag) } catch { $ui.ModelsText.Text = "Failed: $_" } })
+        $ui.ModelsTabs.Children.Add($b) | Out-Null
+    }
+    if ($script:mTab -eq 'Search') {
+        $t = [Windows.Controls.TextBlock]::new(); $t.Text = "Search: $($script:mQuery)"; $t.VerticalAlignment = 'Center'; $t.Margin = [Windows.Thickness]::new(8, 0, 0, 0)
+        $t.Foreground = $brush.ConvertFromString('#FFD9B8')
+        $ui.ModelsTabs.Children.Add($t) | Out-Null
+    }
+}
+
+function Open-ModelsTab([string]$tab, [string]$query = '') {
+    $script:mTab = $tab; $script:mQuery = $query; $script:mCursor = ''; $script:mItems = @(); $script:mSelected = ''
+    $script:fitQueue.Clear(); [void]$script:hfJobs.Remove('list'); [void]$script:hfJobs.Remove('fit')
+    $ui.ModelsDetail.Children.Clear()
+    Show-ModelsTabs
+    if ($tab -eq 'Local') { Update-ModelsView; Set-ModelsStatus "The models in $ModelsDir."; return }
+    if ($tab -eq 'Favorites') {
+        $script:mItems = @(Get-Favorites | ForEach-Object { [pscustomobject]@{ Repo = $_; Downloads = 0; Likes = 0; Updated = ''; Flags = $null } })
+        foreach ($i in $script:mItems) { $script:fitQueue.Enqueue($i.Repo) }
+        Update-ModelsView
+        Set-ModelsStatus $(if ($script:mItems.Count) { "$($script:mItems.Count) favorites." } else { 'No favorites yet. Select a model and press Favorite.' })
+        return
+    }
+    Request-ModelsPage
+}
+
+function Request-ModelsPage {
+    $sort = switch ($script:mTab) { 'Trending' { 'trendingScore' } 'Likes' { 'likes' } 'Updated' { 'lastModified' } default { 'downloads' } }
+    # Hugging Face has no list of coding models: this tab searches the names for "code" (coder, codegemma, ...)
+    $query = if ($script:mTab -eq 'Coding') { 'code' } else { $script:mQuery }
+    Set-ModelsStatus 'Asking Hugging Face...'
+    Update-ModelsView
+    Start-HfJob 'list' (Get-HfListUri $sort $query $script:mCursor) { param($a, $tab) Receive-ModelsPage $a $tab } $script:mTab
+}
+
+function Receive-ModelsPage($a, [string]$tab) {
+    if ($tab -ne $script:mTab) { return }
+    if (-not $a.Ok) { Set-ModelsStatus (Get-HfProblem $a); return }
+    $new = @(); $all = 0
+    try { $entries = @($a.Text | ConvertFrom-Json | ForEach-Object { $_ }); $all = $entries.Count; $new = @(Select-HfList $entries ($script:mTab -eq 'Search')) } catch { Set-ModelsStatus 'Hugging Face gave an answer that Forge cannot read.'; return }
+    $have = @($script:mItems | ForEach-Object { $_.Repo })
+    $new = @($new | Where-Object { $_.Repo -notin $have })
+    $script:mItems = @($script:mItems) + $new
+    $script:mCursor = Get-HfNextCursor $a.Link
+    foreach ($i in $new) { $script:fitQueue.Enqueue($i.Repo) }
+    Update-ModelsView
+    $what = switch ($script:mTab) { 'Coding' { 'coding models (the name holds "code"), most downloaded first' } 'Trending' { 'models that many people get now' } 'Likes' { 'models with the most likes' } 'Updated' { 'models, newest change first' } 'Search' { "models for '$($script:mQuery)', most downloaded first" } default { 'models, most downloaded first' } }
+    Set-ModelsStatus $(if ($script:mItems.Count) { "$($script:mItems.Count) $what. Select one to see its files." } elseif ($all) { 'This page of the list holds no chat or coding model. Press More.' } else { 'Hugging Face has no model for this.' })
+}
+
+function Start-ModelsSearch {
+    $q = $ui.ModelsSearchBox.Text.Trim() -replace '^https://huggingface\.co/', ''
+    if (Test-HfName $q) { Open-ModelsTab 'Search' (($q -split '/')[1] -replace '[^A-Za-z0-9._-]', ' '); Select-Model $q; return }
+    if (-not (Test-HfQuery $q)) { Set-ModelsStatus 'Type search words with letters, digits and spaces, or a name in the form owner/name.'; return }
+    Open-ModelsTab 'Search' $q
+}
+
+function New-ModelsLine([string]$text, [string]$color, [double]$size, [string]$weight) {
+    $t = [Windows.Controls.TextBlock]::new(); $t.Text = $text; $t.FontSize = $size; $t.TextTrimming = 'CharacterEllipsis'
+    if ($weight) { $t.FontWeight = $weight }
+    if ($color) { $t.Foreground = [Windows.Media.BrushConverter]::new().ConvertFromString($color) }
+    return $t
+}
+
+function Get-FitColor([string]$state) { switch ($state) { 'fits' { '#5FD39A' } 'ready' { '#5FD39A' } 'partly' { '#F2C14E' } 'stopped' { '#F2C14E' } 'too large' { '#FF8A7A' } default { '#A3A9B5' } } }
+
+# the left side: the list of the open tab
+function Update-ModelsView {
+    $ui.ModelsList.Children.Clear()
+    $hw = Get-ModelsHw
+    $favs = @(Get-Favorites)
+    $rows = @()
+    if ($script:mTab -eq 'Local') {
+        $rows = @(Get-LocalModels | ForEach-Object { [pscustomobject]@{ Key = $_.Path; Title = $_.Title; State = $_.State; Sub = $_.Sub } })
+    } else {
+        foreach ($i in $script:mItems) {
+            $d = $script:hfCache[$i.Repo]; $state = '...'
+            if ($d) { if ($d.Missing) { $state = 'not readable' } else { $best = Get-BestFit $d.Models $hw; $state = if ($best) { $best.State } else { 'too large' } } }
+            if ($ui.ModelsFitsChk.IsChecked -and $state -in 'too large', 'not readable') { continue }
+            $f = if ($d -and $d.Flags) { $d.Flags } else { $i.Flags }
+            $bits = @()
+            if ($i.Downloads) { $bits += "$(Format-Count $i.Downloads) downloads" }
+            $age = Format-Age $(if ($i.Updated) { $i.Updated } elseif ($d) { $d.Updated }); if ($age) { $bits += $age }
+            if ($f) { if ($f.Gated) { $bits += 'needs an account' }; if ($f.Tools) { $bits += 'tools' }; if ($f.Vision) { $bits += 'images' } }
+            $rows += [pscustomobject]@{ Key = $i.Repo; Title = $(if ($i.Repo -in $favs) { "* $($i.Repo)" } else { $i.Repo }); State = $state; Sub = ($bits -join '   ') }
+        }
+    }
+    $brush = [Windows.Media.BrushConverter]::new()
+    foreach ($r in $rows) {
+        $sp = [Windows.Controls.StackPanel]::new()
+        $sp.Children.Add((New-ModelsLine $r.Title '' 13.5 'Medium')) | Out-Null
+        $line = [Windows.Controls.StackPanel]::new(); $line.Orientation = 'Horizontal'; $line.Margin = [Windows.Thickness]::new(0, 2, 0, 0)
+        $st = New-ModelsLine $r.State (Get-FitColor $r.State) 12 'SemiBold'; $st.Margin = [Windows.Thickness]::new(0, 0, 10, 0)
+        $line.Children.Add($st) | Out-Null; $line.Children.Add((New-ModelsLine $r.Sub '#A3A9B5' 12 '')) | Out-Null
+        $sp.Children.Add($line) | Out-Null
+        $b = [Windows.Controls.Button]::new(); $b.Content = $sp; $b.Tag = $r.Key
+        $b.Style = $win.FindResource('Row'); $b.Margin = [Windows.Thickness]::new(0)
+        $b.Background = $brush.ConvertFromString($(if ($r.Key -eq $script:mSelected) { '#2A2F38' } else { '#00000000' }))
+        $b.Add_Click({ param($sender, $e) try { Select-Model ([string]$sender.Tag) } catch { $ui.ModelsText.Text = "Failed: $_" } })
+        $ui.ModelsList.Children.Add($b) | Out-Null
+    }
+    if ($script:mCursor -and $script:mTab -notin 'Local', 'Favorites') {
+        $more = [Windows.Controls.Button]::new(); $more.Content = 'More'; $more.Margin = [Windows.Thickness]::new(14, 10, 14, 10)
+        $more.Add_Click({ try { Request-ModelsPage } catch { $ui.ModelsText.Text = "Failed: $_" } })
+        $ui.ModelsList.Children.Add($more) | Out-Null
+    }
+    if (-not $rows.Count -and $script:mTab -eq 'Local') { $ui.ModelsList.Children.Add((New-ModelsLine "  No model in $ModelsDir yet." '#A3A9B5' 13 '')) | Out-Null }
+}
+
+# the models and the stopped downloads in the models folder
+function Get-LocalModels {
+    $out = @()
+    foreach ($m in @(Get-Models $ModelsDir)) { $out += [pscustomobject]@{ Path = [string]$m.Path; Title = [string]$m.Label; State = 'ready'; Sub = (Split-Path (Split-Path $m.Path) -Leaf); Part = $false } }
+    if (Test-Path -LiteralPath $ModelsDir) {
+        foreach ($f in @(Get-ChildItem -LiteralPath $ModelsDir -Recurse -Filter '*.gguf.part' -File -ErrorAction Ignore)) {
+            $out += [pscustomobject]@{ Path = $f.FullName; Title = ($f.Name -replace '\.part$', ''); State = 'stopped'; Sub = ('{0:N1} GB on the disk' -f ($f.Length / 1GB)); Part = $true }
+        }
+    }
+    return $out
+}
+
+function Select-Model([string]$key) {
+    $script:mSelected = $key
+    Update-ModelsView
+    if ($script:mTab -eq 'Local' -and -not (Test-HfName $key)) { Show-LocalDetail $key; return }
+    if (-not (Test-HfName $key)) { return }
+    if ($script:hfCache.ContainsKey($key)) { Show-ModelDetail $script:hfCache[$key] }
+    else {
+        $ui.ModelsDetail.Children.Clear()
+        $ui.ModelsDetail.Children.Add((New-DetailText "Reading $key ..." '#A3A9B5')) | Out-Null
+        Start-HfJob 'detail' "$($script:hfSite)/api/models/$key`?blobs=true" { param($a, $repo) Receive-Detail $a $repo; if ($repo -eq $script:mSelected) { Show-ModelDetail $script:hfCache[$repo] }; Update-ModelsView } $key
+    }
+    $d = $script:hfCache[$key]
+    if (-not $d -or $null -eq $d.Excerpt) {
+        Start-HfJob 'readme' "$($script:hfSite)/$key/raw/main/README.md" {
+            param($a, $repo)
+            $text = if ($a.Ok) { Get-PlainExcerpt $a.Text } else { '' }
+            if ($script:hfCache.ContainsKey($repo) -and -not $script:hfCache[$repo].Missing) { $script:hfCache[$repo].Excerpt = $text }
+            if ($repo -eq $script:mSelected -and $script:mExcerpt) { $script:mExcerpt.Text = $(if ($text) { $text } else { 'This model page has no description.' }) }
+        } $key
+    }
+}
+
+function New-DetailText([string]$text, [string]$color) {
+    $t = [Windows.Controls.TextBlock]::new(); $t.Text = $text; $t.TextWrapping = 'Wrap'; $t.Margin = [Windows.Thickness]::new(18, 6, 18, 6)
+    if ($color) { $t.Foreground = [Windows.Media.BrushConverter]::new().ConvertFromString($color) }
+    return $t
+}
+
+function New-DetailRule {
+    $b = [Windows.Controls.Border]::new(); $b.BorderBrush = $win.FindResource('Line'); $b.BorderThickness = [Windows.Thickness]::new(0, 1, 0, 0); $b.Margin = [Windows.Thickness]::new(0, 6, 0, 0)
+    return $b
+}
+
+# the right side: one model of Hugging Face
+function Show-ModelDetail($d) {
+    $p = $ui.ModelsDetail; $p.Children.Clear(); $script:mExcerpt = $null
+    $head = [Windows.Controls.DockPanel]::new(); $head.Margin = [Windows.Thickness]::new(18, 14, 18, 4)
+    $isFav = $d.Repo -in @(Get-Favorites)
+    $fav = [Windows.Controls.Button]::new(); $fav.Content = if ($isFav) { '* Favorite: on' } else { 'Favorite' }; $fav.Margin = [Windows.Thickness]::new(10, 0, 0, 0); $fav.Tag = $d.Repo
+    $fav.Add_Click({ param($sender, $e) try { $r = [string]$sender.Tag; Set-Favorite $r (-not ($r -in @(Get-Favorites))); Show-ModelsTabs; Update-ModelsView; if ($script:hfCache.ContainsKey($r)) { Show-ModelDetail $script:hfCache[$r] } } catch { $ui.ModelsText.Text = "Failed: $_" } })
+    [Windows.Controls.DockPanel]::SetDock($fav, 'Right'); $head.Children.Add($fav) | Out-Null
+    $name = New-ModelsLine $d.Repo '' 17 'SemiBold'; $name.TextWrapping = 'Wrap'; $name.TextTrimming = 'None'; $name.VerticalAlignment = 'Center'
+    $head.Children.Add($name) | Out-Null
+    $p.Children.Add($head) | Out-Null
+    if ($d.Missing) { $p.Children.Add((New-DetailText $d.Problem '#F2C14E')) | Out-Null; return }
+    $f = $d.Flags
+    $tags = @(); if ($f.Tools) { $tags += 'tool calls (for coding tools)' }; if ($f.Vision -or $d.Mmproj) { $tags += 'images' }; if ($f.Arch) { $tags += "architecture $($f.Arch)" }
+    if ($tags.Count) { $p.Children.Add((New-DetailText ($tags -join '   |   ') '#FFD9B8')) | Out-Null }
+    $facts = @()
+    if ($d.License) { $facts += "Licence: $($d.License)" }
+    if ($f.Params) { $facts += "Parameters: $(Format-Count $f.Params)" }
+    if ($f.Ctx) { $facts += ('Context: {0:N0} tokens' -f $f.Ctx) }
+    $facts += "Downloads: $(Format-Count $d.Downloads)   Likes: $(Format-Count $d.Likes)"
+    $age = Format-Age $d.Updated; if ($age) { $facts += "Updated: $age" }
+    if ($d.Base) { $facts += "Made from: $($d.Base)" }
+    $ft = New-DetailText ($facts -join "`n") '#C9CDD6'; $ft.FontSize = 12.5; $ft.FontFamily = $win.FindResource('Mono'); $ft.LineHeight = 19
+    $p.Children.Add($ft) | Out-Null
+    $ex = New-DetailText $(if ($null -eq $d.Excerpt) { 'Reading the description...' } elseif ($d.Excerpt) { $d.Excerpt } else { 'This model page has no description.' }) '#A3A9B5'; $ex.FontSize = 12.5
+    $script:mExcerpt = $ex; $p.Children.Add($ex) | Out-Null
+    $p.Children.Add((New-DetailRule)) | Out-Null
+    if ($f.Gated) {
+        $p.Children.Add((New-DetailText 'This model needs a Hugging Face account and an agreement on its page. Forge sends no account data, so it cannot download it.' '#F2C14E')) | Out-Null
+    } elseif (-not $d.Models.Count) {
+        $p.Children.Add((New-DetailText 'This model has no GGUF file that Forge can use. Search for its name to find GGUF versions.' '#F2C14E')) | Out-Null
+    } else {
+        $hw = Get-ModelsHw
+        $dir = Join-Path $ModelsDir (($d.Repo -split '/')[1])
+        foreach ($m in $d.Models) {
+            $fit = Get-ModelFit $m.Bytes $hw.VramMiB $hw.RamGB
+            $first = $m.Files[0].name
+            $here = @($m.Files | Where-Object { -not (Test-Path -LiteralPath (Join-Path $dir $_.name)) }).Count -eq 0
+            $part = Test-Path -LiteralPath (Join-Path $dir ($first + '.part'))
+            $grid = [Windows.Controls.Grid]::new()
+            foreach ($w in '84', '*', 'Auto') {
+                $col = [Windows.Controls.ColumnDefinition]::new()
+                $col.Width = if ($w -eq '*') { [Windows.GridLength]::new(1, 'Star') } elseif ($w -eq 'Auto') { [Windows.GridLength]::Auto } else { [Windows.GridLength]::new([double]$w) }
+                $grid.ColumnDefinitions.Add($col)
+            }
+            $state = if ($here) { 'ready' } else { $fit.State }
+            $st = New-ModelsLine $state (Get-FitColor $state) 13 'SemiBold'; $st.VerticalAlignment = 'Center'
+            $grid.Children.Add($st) | Out-Null
+            $mid = [Windows.Controls.StackPanel]::new(); $mid.VerticalAlignment = 'Center'
+            $mn = New-ModelsLine $m.Name '' 13.5 'Medium'; $mn.TextWrapping = 'Wrap'; $mn.TextTrimming = 'None'
+            $mid.Children.Add($mn) | Out-Null
+            $sub = ('{0:N1} GB{1}   {2}' -f ($m.Bytes / 1GB), $(if ($m.Files.Count -gt 1) { ", $($m.Files.Count) parts" }), $(if ($here) { 'on this computer' } else { $fit.Text }))
+            $mid.Children.Add((New-ModelsLine $sub '#A3A9B5' 12 '')) | Out-Null
+            [Windows.Controls.Grid]::SetColumn($mid, 1); $grid.Children.Add($mid) | Out-Null
+            if (-not $here -and $fit.State -ne 'too large') {
+                $b = [Windows.Controls.Button]::new(); $b.Margin = [Windows.Thickness]::new(8, 0, 0, 0); $b.VerticalAlignment = 'Center'
+                $b.Content = if ($part) { 'Continue' } else { 'Download' }
+                if ($fit.State -eq 'fits' -or $part) { $b.Style = $win.FindResource('Pri') }
+                $b.IsEnabled = -not $script:setupBusy
+                $b.Tag = [pscustomobject]@{ Model = $m; Repo = $d.Repo }
+                $b.Add_Click({ param($sender, $e) try { Start-ModelDownload $sender.Tag.Model $sender.Tag.Repo } catch { $ui.ModelsText.Text = "Failed: $_" } })
+                [Windows.Controls.Grid]::SetColumn($b, 2); $grid.Children.Add($b) | Out-Null
+            }
+            $line = [Windows.Controls.Border]::new(); $line.BorderBrush = $win.FindResource('Line'); $line.BorderThickness = [Windows.Thickness]::new(0, 0, 0, 1)
+            $line.Padding = [Windows.Thickness]::new(18, 8, 18, 8); $line.Child = $grid
+            $p.Children.Add($line) | Out-Null
+        }
+    }
+    $open = [Windows.Controls.Button]::new(); $open.Content = 'Open on Hugging Face'; $open.HorizontalAlignment = 'Left'; $open.Margin = [Windows.Thickness]::new(18, 12, 18, 14); $open.Tag = $d.Repo
+    # the address is made from a checked owner/name only
+    $open.Add_Click({ param($sender, $e) $r = [string]$sender.Tag; if (Test-HfName $r) { Start-Process "https://huggingface.co/$r" } })
+    $p.Children.Add($open) | Out-Null
+}
+
+# the right side: one model or one stopped download on this computer
+function Show-LocalDetail([string]$path) {
+    $p = $ui.ModelsDetail; $p.Children.Clear(); $script:mExcerpt = $null
+    $item = Get-LocalModels | Where-Object { $_.Path -eq $path } | Select-Object -First 1
+    if (-not $item) { return }
+    $name = New-ModelsLine $item.Title '' 17 'SemiBold'; $name.TextWrapping = 'Wrap'; $name.TextTrimming = 'None'; $name.Margin = [Windows.Thickness]::new(18, 14, 18, 4)
+    $p.Children.Add($name) | Out-Null
+    $pt = New-DetailText $path '#C9CDD6'; $pt.FontSize = 12; $pt.FontFamily = $win.FindResource('Mono'); $p.Children.Add($pt) | Out-Null
+    $row = [Windows.Controls.StackPanel]::new(); $row.Orientation = 'Horizontal'; $row.Margin = [Windows.Thickness]::new(18, 8, 18, 14)
+    if ($item.Part) {
+        $repo = [string](Get-ModelsData).parts[$path]
+        $p.Children.Add((New-DetailText 'This download stopped before its end. The part on the disk stays; the download continues there.' '#F2C14E')) | Out-Null
+        if (Test-HfName $repo) {
+            $b = [Windows.Controls.Button]::new(); $b.Content = 'Show its model to continue'; $b.Style = $win.FindResource('Pri'); $b.Tag = $repo
+            $b.Add_Click({ param($sender, $e) try { $r = [string]$sender.Tag; Open-ModelsTab 'Search' (($r -split '/')[1] -replace '[^A-Za-z0-9._-]', ' '); Select-Model $r } catch { $ui.ModelsText.Text = "Failed: $_" } })
+            $row.Children.Add($b) | Out-Null
+        } else { $p.Children.Add((New-DetailText 'Forge does not know where this file came from. Search for its model, then press Continue there.' '#A3A9B5')) | Out-Null }
+    } else {
+        $b = [Windows.Controls.Button]::new(); $b.Content = 'Use this model'; $b.Style = $win.FindResource('Pri'); $b.Tag = $path
+        $b.Add_Click({
+            param($sender, $e)
+            foreach ($m in $ui.ModelBox.Items) { if ($m.Path -eq [string]$sender.Tag) { $ui.ModelBox.SelectedItem = $m; Set-ModelsStatus 'This model is selected in the box at the top. Press Start to run it.'; break } }
+        })
+        $row.Children.Add($b) | Out-Null
+    }
+    $o = [Windows.Controls.Button]::new(); $o.Content = 'Open its folder'; $o.Tag = (Split-Path $path)
+    $o.Add_Click({ param($sender, $e) try { Start-Process explorer.exe -ArgumentList ('"' + [string]$sender.Tag + '"') } catch { } })
+    $row.Children.Add($o) | Out-Null
+    $p.Children.Add($row) | Out-Null
+}
+
+function Select-ModelsDir {
+    if ($script:setupBusy) { Set-ModelsStatus 'A download runs now. Change the folder when it is complete.'; return }
+    $dlg = [Microsoft.Win32.OpenFolderDialog]::new()
+    $dlg.Title = 'Folder for the models'
+    if (Test-Path -LiteralPath $ModelsDir) { $dlg.InitialDirectory = $ModelsDir }
+    if (-not $dlg.ShowDialog($win)) { return }
+    $script:ModelsDir = $dlg.FolderName
+    $d = Get-ModelsData; $d.modelsDir = $script:ModelsDir; Save-ModelsData $d
+    $ui.ModelsDirText.Text = "Models folder: $ModelsDir"
+    Update-Models
+    Update-ModelsView
+    Set-ModelsStatus "The models folder is now $ModelsDir. Files in the old folder stay where they are."
+}
+
+# ---- the download of one model ----
+
+function Start-ModelDownload($model, [string]$repo, [switch]$Confirmed) {
+    if ($script:setupBusy -or $script:step -or $script:upd -in $script:updBusy) { Set-ModelsStatus 'Another task runs now. Try again when it is complete.'; return }
+    if (-not (Test-HfName $repo)) { return }
+    $curl = Join-Path $env:SystemRoot 'System32\curl.exe'; $cert = Join-Path $env:SystemRoot 'System32\certutil.exe'
+    if (-not (Test-Path -LiteralPath $curl) -or -not (Test-Path -LiteralPath $cert)) { Set-ModelsStatus 'This Windows has no curl.exe or certutil.exe. Download the file in a browser, and put it in the models folder.'; return }
+    $dir = Join-Path $ModelsDir (($repo -split '/')[1])
+    try { New-Item -ItemType Directory -Force -Path $dir | Out-Null } catch { Set-ModelsStatus "Cannot make the folder $dir : $_"; return }
+    # a vision model also needs its picture file (mmproj); get it when it is not there
+    $files = @($model.Files)
+    $mm = if ($script:hfCache.ContainsKey($repo)) { $script:hfCache[$repo].Mmproj } else { $null }
+    $hasMm = @(Get-ChildItem -LiteralPath $dir -Filter 'mmproj*.gguf' -File -ErrorAction Ignore).Count -gt 0
+    if ($mm -and -not $hasMm) { $files += $mm }
+    $gb = (($files | Measure-Object size -Sum).Sum) / 1GB
+    if ((Get-FreeGB $dir) -lt $gb * 1.02) { Set-ModelsStatus ('Not sufficient disk space: the model needs {0:N1} GB on the drive of {1}.' -f $gb, $ModelsDir); return }
+    if (-not $Confirmed -and -not (Confirm-User ("Download this model?`n`n{0}{4}`nFrom: huggingface.co/{1}`nTo: {2}`nSize: {3:N1} GB`n`nA download that stops continues at the same place the next time." -f $model.Name, $repo, $dir, $gb, $(if ($files.Count -gt $model.Files.Count) { "`nWith: $($mm.name) (for images)" })) 'Models')) { return }
+    $script:dl = [pscustomobject]@{ Assets = $files; Index = 0; Dir = $dir; Release = $model.Name; Tag = $repo; Backend = 'model' }
+    $script:setupBusy = $true
+    Show-ModelsBusy $true
+    Set-ModelsStatus "Starting the download of $($model.Name)..."
+    $list = [System.Collections.Generic.List[object]]::new()
+    foreach ($f in $files) {
+        $part = Join-Path $dir ($f.name + '.part'); $final = Join-Path $dir $f.name
+        if (Test-Path -LiteralPath $final) {
+            # this file is complete from an earlier run
+            $list.Add((New-Step "have $($f.name)" $env:ComSpec ([string[]]@('/d', '/c', 'exit 0')) $dir $null { $script:dl.Index++ }))
+            continue
+        }
+        $have = if (Test-Path -LiteralPath $part) { (Get-Item -LiteralPath $part).Length } else { 0 }
+        $action = Get-PartAction $have $f.size
+        if ($action -eq 'restart') { Remove-Item -LiteralPath $part -Force }
+        Set-PartSource $part $repo
+        if ($action -ne 'check') {
+            $url = "$($script:hfSite)/$repo/resolve/main/$($f.name)"
+            # "--continue-at -" goes on where a file on the disk stops
+            $list.Add((New-Step "download $($f.name)" $curl ([string[]]@('--location', '--fail', '--silent', '--show-error', '--proto', '=https', '--proto-redir', '=https', '--continue-at', '-', '--output', $part, $url)) $dir $null {
+                $f = $script:dl.Assets[$script:dl.Index]; $part = Join-Path $script:dl.Dir ($f.name + '.part')
+                if ((Get-Item -LiteralPath $part).Length -ne $f.size) { throw "$($f.name) has the wrong size" }
+                Set-ModelsStatus "Checking $($f.name)..."
+                $script:lastHash = ''
+            }))
+        }
+        # certutil prints the SHA-256 on a line of its own; Add-UpdLog keeps it in $script:lastHash
+        $list.Add((New-Step "checksum of $($f.name)" $cert ([string[]]@('-hashfile', $part, 'SHA256')) $dir $null {
+            $f = $script:dl.Assets[$script:dl.Index]; $part = Join-Path $script:dl.Dir ($f.name + '.part')
+            if ($script:lastHash -ne $f.sha) {
+                Remove-Item -LiteralPath $part -Force -ErrorAction Ignore
+                Set-PartSource $part ''
+                throw "$($f.name) does not match its checksum. The file was removed."
+            }
+            Move-Item -LiteralPath $part -Destination (Join-Path $script:dl.Dir $f.name) -Force
+            Set-PartSource $part ''
+            Add-UpdLog "$($f.name): size and checksum are correct."
+            $script:lastHash = ''
+            $script:dl.Index++
+        }))
+    }
+    $script:lastHash = ''
+    Start-Steps $list {
+        $name = $script:dl.Release
+        $script:dl = $null; $script:setupBusy = $false
+        Show-ModelsBusy $false
+        Update-Models
+        try { Update-ModelsView; if ($script:mSelected -and $script:hfCache.ContainsKey($script:mSelected)) { Show-ModelDetail $script:hfCache[$script:mSelected] } } catch { }
+        if ($script:setupShown) { try { Update-Setup } catch { } }
+        Set-ModelsStatus "The model $name is ready. Select it in the box at the top, then press Start."
+    } {
+        param($s, $code)
+        $why = if ($s.Show -like 'download*') { "The download stopped (curl code $code). Check the network connection, then press Continue. The part that is on the disk stays." }
+               elseif ($s.Show -like 'checksum*') { 'The file did not match its checksum, so Forge removed it. Download it again.' }
+               else { "A step failed: $($s.Show)." }
+        Stop-SetupWork $why
+    } { Stop-SetupWork 'The download was stopped. Press Continue to go on at the same place.' }
 }
 
 # ---- Setup: install or update one tool with winget ----
@@ -3498,6 +3966,10 @@ function Select-RepoFolder {
     }
 }
 
+if (-not $PSBoundParameters.ContainsKey('ModelsDir')) {
+    $savedDir = [string](Get-ModelsData).modelsDir
+    if ($savedDir -and (Test-Path -LiteralPath $savedDir -PathType Container)) { $ModelsDir = $savedDir }
+}
 Update-Models
 if (-not (Test-Path $settingsFile)) {
     $cores = try { [int]((Get-CimInstance Win32_Processor -ErrorAction Stop | Measure-Object NumberOfCores -Sum).Sum) } catch { 0 }
@@ -3672,7 +4144,13 @@ $ui.SetupAllBtn.Add_Click({ try { Start-AllInstalls } catch { $ui.SetupText.Text
 $ui.SetupTestBtn.Add_Click({ try { Start-SetupTest } catch { $ui.SetupText.Text = "Failed: $_" } })
 $ui.SetupUseBtn.Add_Click({ try { Set-StartSettings } catch { $ui.SetupText.Text = "Failed: $_" } })
 $ui.SetupReportBtn.Add_Click({ try { Save-SetupReport } catch { $ui.SetupText.Text = "Failed: $_" } })
-$ui.SetupHfBtn.Add_Click({ try { Find-HfModels } catch { $ui.SetupText.Text = "Failed: $_" } })
+$ui.SetupModelsBtn.Add_Click({ Show-Page 'Models' })
+$ui.ModelsSearchBtn.Add_Click({ try { Start-ModelsSearch } catch { $ui.ModelsText.Text = "Failed: $_" } })
+$ui.ModelsSearchBox.Add_KeyDown({ param($sender, $e) if ($e.Key -eq 'Return') { $e.Handled = $true; try { Start-ModelsSearch } catch { $ui.ModelsText.Text = "Failed: $_" } } })
+$ui.ModelsFitsChk.Add_Click({ try { Update-ModelsView } catch { } })
+$ui.ModelsCancelBtn.Add_Click({ Stop-Task })
+$ui.ModelsOpenBtn.Add_Click({ try { if (Test-Path -LiteralPath $ModelsDir) { Start-Process explorer.exe -ArgumentList ('"' + $ModelsDir + '"') } else { $ui.ModelsText.Text = "The folder $ModelsDir does not exist yet. A download makes it." } } catch { } })
+$ui.ModelsDirBtn.Add_Click({ try { Select-ModelsDir } catch { $ui.ModelsText.Text = "Failed: $_" } })
 $ui.SetupNextBtn.Add_Click({
     try {
         if ($ui.SetupNextBtn.Content -eq 'Cancel' -and $script:test) { Add-TestRow 'note' 'The test was cancelled' ''; Stop-SetupTest 'The test was cancelled.' $false }
@@ -3692,12 +4170,12 @@ $timer.Interval = [TimeSpan]::FromSeconds(1)
 $timer.Add_Tick({ try { Update-Status } catch { } })
 $taskTimer = [Windows.Threading.DispatcherTimer]::new()
 $taskTimer.Interval = [TimeSpan]::FromMilliseconds(300)
-$taskTimer.Add_Tick({ try { Update-Tasks } catch { Add-UpdLog "Task error: $_" }; try { Update-LoadBar } catch { }; try { Update-SetupProgress } catch { }; try { Update-SetupTest } catch { } })
+$taskTimer.Add_Tick({ try { Update-Tasks } catch { Add-UpdLog "Task error: $_" }; try { Update-LoadBar } catch { }; try { Update-SetupProgress } catch { }; try { Update-SetupTest } catch { }; try { Update-HfJobs } catch { } })
 $win.Add_Closing({
     param($sender, $e)
     $loadProg.Stop()
     if ($script:setupBusy) {
-        [void][Windows.MessageBox]::Show($win, 'Setup runs a step now. Wait until it is complete, or cancel it on the Setup page. Then close the window.', 'Close', 'OK', 'Information')
+        [void][Windows.MessageBox]::Show($win, 'A download, an install or a test runs now. Wait until it is complete, or stop it on its page. Then close the window.', 'Close', 'OK', 'Information')
         $e.Cancel = $true
         return
     }
@@ -3794,24 +4272,84 @@ if ($SelfTest) {
     $hwT = [pscustomobject]@{ VramMiB = 12288; RamGB = 96 }; $ms = @([pscustomobject]@{ Name = 'a'; Bytes = 3GB }, [pscustomobject]@{ Name = 'b'; Bytes = 8GB }, [pscustomobject]@{ Name = 'c'; Bytes = 40GB })
     "best fit: 12 GB GPU -> $((Get-BestFit $ms $hwT).Model.Name) $((Get-BestFit $ms $hwT).State) | no GPU, 8 GB RAM -> $((Get-BestFit $ms ([pscustomobject]@{ VramMiB = 0; RamGB = 8 })).Model.Name) | all too large -> [$(Get-BestFit @([pscustomobject]@{ Name = 'z'; Bytes = 900GB }) $hwT)]"
     "search words: ok $(Test-HfQuery 'gemma 3n e4b') | a slash $(Test-HfQuery 'a/b') | an ampersand $(Test-HfQuery 'a&filter=x') | one letter $(Test-HfQuery 'a')"
-    if ($script:setupSim['hfsearch']) {
-        try { $sr = @(Search-HfModels $script:setupSim['hfsearch'] $hwT 5); "hf search ($($script:setupSim['hfsearch'])): $(($sr | ForEach-Object { "$($_.Repo) [$($_.State)] $($_.Text)" }) -join ' || ')" } catch { "hf search failed: $_" }
-    }
     "not a model: $(Test-NotAModelName 'Lynx-E4B-CyberAgent.imatrix.gguf') $(Test-NotAModelName 'imatrix.gguf') | a model: $(Test-NotAModelName 'Lynx-E4B-CyberAgent.i1-Q4_K_M.gguf') $(Test-NotAModelName 'm-Q4.gguf')"
     "hf list without it: $((Group-HfModels (Select-HfFiles @((& $mkF 'x.imatrix.gguf' 5MB $sha), (& $mkF 'x.i1-Q4_K_M.gguf' 4GB $sha))) | ForEach-Object { $_.Name }) -join ', ')"
     "hf files: $(($gm | ForEach-Object { '{0}={1:N0}GB/{2}' -f $_.Name, ($_.Bytes / 1GB), $_.Files.Count }) -join ' | ') (not listed: a part set with parts missing, mmproj, a file in a folder, a file with no checksum)"
     "model fit on 12 GB + 96 GB: 8 GB $((Get-ModelFit 8GB 12288 96).State) | 14 GB $((Get-ModelFit 14GB 12288 96).State) | 120 GB $((Get-ModelFit 120GB 12288 96).State) | no GPU, 8 GB: $((Get-ModelFit 8GB 0 32).State), $((Get-ModelFit 8GB 0 32).Text)"
+    # the Models page: its rules, with made-up answers (no network)
+    $tplTools = '{%- if tools %}tools here{%- endif %}'
+    $mkL = { param($id, $tpl, $gated, $pipe, $private) [pscustomobject]@{ id = $id; downloads = 1234567; likes = 42; lastModified = '2026-12-01T00:00:00.000Z'; gated = $gated; private = [bool]$private; pipeline_tag = $pipe; gguf = [pscustomobject]@{ chat_template = $tpl; architecture = 'qwen35'; context_length = 262144; total = 35000000000 } } }
+    $fakeList = @((& $mkL 'a/coder-GGUF' $tplTools $false 'text-generation'), (& $mkL 'b/image-GGUF' '' $false 'text-to-image'), (& $mkL 'c/gated-GGUF' 'x' 'manual' 'image-text-to-text'), (& $mkL 'no-owner' 'x' $false ''), (& $mkL 'd/private-GGUF' 'x' $false '' $true))
+    $selL = @(Select-HfList $fakeList)
+    "models list: kept [$(($selL | ForEach-Object { $_.Repo }) -join ', ')] of 5 (no chat template, a bad name and a private one are out) | tools: $($selL[0].Flags.Tools) | needs an account: $($selL[1].Flags.Gated) | images: $($selL[1].Flags.Vision)"
+    "models list for a search: kept [$((Select-HfList $fakeList $true | ForEach-Object { $_.Repo }) -join ', ')] (the image model stays out)"
+    "models uri: $((Get-HfListUri 'trendingScore' 'gemma 4b' 'abc%3D') -replace '&expand\[\]=[a-zA-Z_]+', '') | bad sort -> $(((Get-HfListUri 'x; rm' '' '') -split '&')[1]) | bad query is left out: $(-not ((Get-HfListUri 'likes' 'a&b=c' '') -match 'search='))"
+    "next page: [$(Get-HfNextCursor '<https://huggingface.co/api/models?filter=gguf&cursor=eyJ4IjoxfQ%3D%3D>; rel="next"')] | none: [$(Get-HfNextCursor '')]"
+    "excerpt: [$(Get-PlainExcerpt "---`nlicense: mit`n---`n# Title`n<script>alert(1)</script> **Bold** [a link](https://evil.example/x) ![pic](p.png) text`u{7} end" 80)] | cap: $((Get-PlainExcerpt ('word ' * 400)).Length)"
+    "part file: smaller $(Get-PartAction 5 10) | complete $(Get-PartAction 10 10) | larger $(Get-PartAction 11 10) | none $(Get-PartAction 0 10)"
+    "numbers: $(Format-Count 17046819) | $(Format-Count 2588) | $(Format-Count 35000000000) | age $(Format-Age ([datetime]::UtcNow.AddDays(-3).ToString('o'))) | bad date [$(Format-Age 'x')]"
+    $sha = 'cd' * 32
+    $mkS = { param($n, $size, $h) [pscustomobject]@{ rfilename = $n; size = $size; lfs = [pscustomobject]@{ sha256 = $h } } }
+    $fakeDetail = [pscustomobject]@{ id = 'a/coder-GGUF'; downloads = 5; likes = 1; lastModified = '2026-12-01T00:00:00.000Z'; gated = $false; pipeline_tag = 'image-text-to-text'
+        cardData = [pscustomobject]@{ license = 'apache-2.0<b>'; base_model = @('x/base', 'bad name') }; gguf = [pscustomobject]@{ chat_template = $tplTools; architecture = 'qwen35'; context_length = 262144; total = 9000000000 }
+        siblings = @((& $mkS 'coder-Q4_K_M.gguf' 5GB $sha), (& $mkS 'coder-Q8_0.gguf' 9GB $sha), (& $mkS 'coder.imatrix.gguf' 5MB $sha), (& $mkS 'mmproj-coder-f16.gguf' 800MB $sha), (& $mkS 'mmproj-coder-Q8.gguf' 500MB $sha), (& $mkS 'sub/x.gguf' 1GB $sha), (& $mkS 'README.md' 100 '')) }
+    $cd = Convert-HfDetail $fakeDetail
+    "model detail: $($cd.Repo) | licence [$($cd.License)] | made from [$($cd.Base)] | models [$(($cd.Models | ForEach-Object { $_.Name }) -join ', ')] | picture file [$($cd.Mmproj.name)] | tools $($cd.Flags.Tools)"
+    "a detail with a different name is refused: $($null -eq (Convert-HfDetail ([pscustomobject]@{ id = '../x'; siblings = @() })))"
+    $keepMf = $script:modelsFile; $script:modelsFile = Join-Path ([System.IO.Path]::GetTempPath()) ('forge-models-' + [guid]::NewGuid().ToString('N') + '.json')
+    Set-Favorite 'a/coder-GGUF' $true; Set-Favorite 'b/other-GGUF' $true; Set-Favorite 'bad name' $true; Set-Favorite 'a/coder-GGUF' $false
+    $fav1 = (Get-Favorites) -join ', '
+    Set-Content -LiteralPath $script:modelsFile -Value '{"modelsDir":"C:\\M","favorites":[{"repo":"ok/name"},{"repo":"../../evil"},{"repo":"a/b?x=1"},"text"],"parts":{"C:\\M\\f.part":"ok/name","C:\\M\\g.part":"bad name"}}' -Encoding utf8
+    $md = Get-ModelsData
+    "favorites: after add, add, bad, remove [$fav1] | a changed file keeps [$(($md.favorites | ForEach-Object { $_.repo }) -join ', ')] and parts [$($md.parts.Count)] | folder [$($md.modelsDir)]"
+    Remove-Item -LiteralPath $script:modelsFile -Force -ErrorAction Ignore; $script:modelsFile = $keepMf
+    $pumpHf = { param($max) for ($i = 0; $i -lt $max -and ($script:hfJobs.Count -or $script:fitQueue.Count); $i++) { Start-Sleep -Milliseconds 100; Update-HfJobs } }
+    if ($script:setupSim['mtest']) {
+        # the real page: the Coding tab, the fit of each model, then the details of the first one
+        try {
+            $script:setupHw = Get-Hardware ([System.IO.Path]::GetPathRoot($env:SystemRoot))
+            Open-ModelsTab 'Coding'; & $pumpHf 400
+            $states = @($script:mItems | ForEach-Object { $d = $script:hfCache[$_.Repo]; if ($d -and -not $d.Missing) { $b = Get-BestFit $d.Models $script:setupHw; if ($b) { $b.State } else { 'too large' } } else { 'not readable' } } | Group-Object | ForEach-Object { "$($_.Name) $($_.Count)" }) -join ', '
+            "models page, Coding: $($script:mItems.Count) models | $states | more pages: $([bool]$script:mCursor) | status: $($ui.ModelsText.Text)"
+            "first three: $(($script:mItems | Select-Object -First 3 | ForEach-Object { "$($_.Repo) tools=$($_.Flags.Tools)" }) -join ' | ')"
+            Select-Model $script:mItems[0].Repo; & $pumpHf 200
+            $dd = $script:hfCache[$script:mItems[0].Repo]
+            "details of $($dd.Repo): licence [$($dd.License)] | $($dd.Models.Count) files | description $(([string]$dd.Excerpt).Length) characters: [$(([string]$dd.Excerpt).Substring(0, [Math]::Min(90, ([string]$dd.Excerpt).Length)))] | rows drawn: $($ui.ModelsDetail.Children.Count)"
+            Open-ModelsTab 'Trending'; & $pumpHf 400; $nTrend = $script:mItems.Count
+            Open-ModelsTab 'Search' 'cellgemma e4b'; & $pumpHf 400
+            "other tabs: Trending $nTrend | Search 'cellgemma e4b' $($script:mItems.Count): $(($script:mItems | Select-Object -First 2 | ForEach-Object { $_.Repo }) -join ', ') | On this computer: $(@(Get-LocalModels).Count)"
+            # a late answer for another tab writes nothing
+            Open-ModelsTab 'Likes'; Open-ModelsTab 'Local'; & $pumpHf 100
+            "after a fast change to On this computer: list rows $($ui.ModelsList.Children.Count) = local models $(@(Get-LocalModels).Count) | open requests $($script:hfJobs.Count)"
+        } catch { "models page test failed: $_" }
+        $script:mTab = ''
+    }
     if ($script:setupSim['hftest']) {
         # a real file list, and a real download of the smallest model into a temp folder
         try {
             $real = @(Get-HfModels $script:setupSim['hftest'])
             "hf lookup ($($script:setupSim['hftest'])): $($real.Count) models, smallest $($real[0].Name) $([math]::Round($real[0].Bytes / 1MB)) MB"
             $keepModels = $ModelsDir; $ModelsDir = Join-Path ([System.IO.Path]::GetTempPath()) ('forge-hftest-' + [guid]::NewGuid().ToString('N'))
-            $script:hfRepo = $script:setupSim['hftest']; $script:hfModels = $real; $script:setupHw = Get-Hardware ([System.IO.Path]::GetTempPath())
-            Start-ModelDownload $real[0] -Confirmed
-            for ($i = 0; $i -lt 6000 -and ($script:step -or $script:setupBusy); $i++) { Start-Sleep -Milliseconds 100; Update-Tasks; Update-SetupProgress }
+            $script:setupHw = Get-Hardware ([System.IO.Path]::GetTempPath())
+            $waitDl = { for ($i = 0; $i -lt 6000 -and ($script:step -or $script:setupBusy); $i++) { Start-Sleep -Milliseconds 100; Update-Tasks; Update-SetupProgress } }
+            Start-ModelDownload $real[0] $script:setupSim['hftest'] -Confirmed; & $waitDl
             $got = @(Get-ChildItem -LiteralPath $ModelsDir -Recurse -File -ErrorAction Ignore)
-            "hf download test: files [$(($got | ForEach-Object { "$($_.Name) $([math]::Round($_.Length / 1MB)) MB" }) -join ', ')] | page says: $($ui.SetupText.Text)"
+            "hf download test: files [$(($got | ForEach-Object { "$($_.Name) $([math]::Round($_.Length / 1MB)) MB" }) -join ', ')] | page says: $($ui.ModelsText.Text)"
+            if ($got.Count) {
+                # the case of a stop during the checksum: the part file is complete. The next run must go to the check.
+                $logBefore = $ui.UpdLog.Text.Length
+                Move-Item -LiteralPath $got[0].FullName -Destination ($got[0].FullName + '.part')
+                Start-ModelDownload $real[0] $script:setupSim['hftest'] -Confirmed; & $waitDl
+                $logNew = $ui.UpdLog.Text.Substring($logBefore)
+                "a complete part file: downloaded again: $($logNew -match '> download ') | checked: $($logNew -match 'size and checksum are correct') | the model file is back: $(Test-Path -LiteralPath $got[0].FullName) | page says: $($ui.ModelsText.Text)"
+                # a part file that is damaged: the checksum must refuse it and remove it
+                Move-Item -LiteralPath $got[0].FullName -Destination ($got[0].FullName + '.part')
+                $fs = [System.IO.File]::Open($got[0].FullName + '.part', 'Open', 'ReadWrite'); $fs.Position = 1000; $fs.WriteByte(1); $fs.WriteByte(2); $fs.Close()
+                Start-ModelDownload $real[0] $script:setupSim['hftest'] -Confirmed; & $waitDl
+                "a damaged file: part removed: $(-not (Test-Path -LiteralPath ($got[0].FullName + '.part'))) | no model file: $(-not (Test-Path -LiteralPath $got[0].FullName)) | page says: $($ui.ModelsText.Text)"
+                Start-ModelDownload $real[0] $script:setupSim['hftest'] -Confirmed; & $waitDl
+                $got = @(Get-ChildItem -LiteralPath $ModelsDir -Recurse -File -Filter '*.gguf' -ErrorAction Ignore)
+            }
             if ($script:setupSim['runtest'] -and $got.Count) {
                 # the real test, on the CPU (-ngl 0), with the small model that was just downloaded
                 Start-SetupTest $got[0].FullName 0
@@ -3825,9 +4363,6 @@ if ($SelfTest) {
             $ModelsDir = $keepModels; Update-Models
         } catch { "hf test failed: $_" }
     }
-    "test start: $((Get-TestArgs 'C:\m.gguf' 5001 99) -join ' ')"
-    $ss1 = Get-StartSettings ([pscustomobject]@{ VramMiB = 12288; RamGB = 96 }) 8GB; $ss2 = Get-StartSettings ([pscustomobject]@{ VramMiB = 0; RamGB = 32 }) 8GB
-    "start settings: 12 GB GPU, 8 GB model -> ngl $($ss1.Ngl) ctx $($ss1.Ctx) threads $($ss1.Threads) | no GPU -> ngl $($ss2.Ngl) ctx $($ss2.Ctx)"
     "ready backend: nvidia $(Get-ReadyBackend 'nvidia') | amd $(Get-ReadyBackend 'amd') | intel $(Get-ReadyBackend 'intel') | none $(Get-ReadyBackend 'none')"
     if ($script:setupSim['dltest']) {
         # a real download of the small CPU programs into a temp folder, through the real steps
@@ -4085,6 +4620,13 @@ if ($Snapshot) {
             $enc.Frames.Add([Windows.Media.Imaging.BitmapFrame]::Create($bmp))
             $fs = [System.IO.File]::Create((Join-Path $dir "$p.png")); $enc.Save($fs); $fs.Close()
         }
+        Show-Page 'Models'
+        for ($i = 0; $i -lt 100 -and (-not $script:mItems.Count -or $script:hfJobs.Count -or $script:fitQueue.Count); $i++) { Start-Sleep -Milliseconds 150; Update-HfJobs }
+        if ($script:mItems.Count) {
+            Select-Model $script:mItems[0].Repo
+            for ($i = 0; $i -lt 60 -and $script:hfJobs.Count; $i++) { Start-Sleep -Milliseconds 150; Update-HfJobs }
+        }
+        & $shoot 'Models'
         # Setup, as a new user sees it (the states are made up, no tool is changed)
         $keepSim = $script:setupSim
         $script:setupSim = @{ repo = 'none'; models = 'none'; 'Visual Studio C++ tools' = 'missing'; CMake = 'missing'; 'CUDA toolkit' = 'missing' }
