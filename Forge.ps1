@@ -3121,7 +3121,8 @@ function Format-Age($when) {
 # Forge never renders it, and never gives it to the browser part.
 function Get-PlainExcerpt([string]$markdown, [int]$max = 600) {
     $t = $markdown -replace '(?s)\A\s*---.*?\n---', ' '
-    $t = $t -replace '(?s)<!--.*?-->', ' ' -replace '(?s)```.*?```', ' ' -replace '<[^>]{0,400}>', ' '
+    # an HTML tag can be long (a picture with a long address); [^>]* has no limit and no backtracking
+    $t = $t -replace '(?s)<!--.*?-->', ' ' -replace '(?s)```.*?```', ' ' -replace '<[A-Za-z/!][^>]*>', ' ' -replace '<[A-Za-z/!][^>]*$', ' '
     $t = $t -replace '!\[[^\]]*\]\([^)]*\)', ' ' -replace '\[([^\]]*)\]\([^)]*\)', '$1' -replace '\[([^\]]*)\]\[[^\]]*\]', '$1'
     $t = $t -replace '[#*_`>|~]', ' ' -replace '[\x00-\x1F\x7F]', ' ' -replace '\s+', ' '
     $t = $t.Trim()
@@ -4644,6 +4645,7 @@ if ($SelfTest) {
     "models list for a search: kept [$((Select-HfList $fakeList $true | ForEach-Object { $_.Repo }) -join ', ')] (the image model stays out)"
     "models uri: $((Get-HfListUri 'trendingScore' 'gemma 4b' 'abc%3D') -replace '&expand\[\]=[a-zA-Z_]+', '') | bad sort -> $(((Get-HfListUri 'x; rm' '' '') -split '&')[1]) | bad query is left out: $(-not ((Get-HfListUri 'likes' 'a&b=c' '') -match 'search='))"
     "next page: [$(Get-HfNextCursor '<https://huggingface.co/api/models?filter=gguf&cursor=eyJ4IjoxfQ%3D%3D>; rel="next"')] | none: [$(Get-HfNextCursor '')]"
+    "long tag: [$(Get-PlainExcerpt ('Run it here: <img width="900" alt="x" src="https://example.com/' + ('a' * 900) + '"> Done.'))] | open tag at the end: [$(Get-PlainExcerpt ('Text <img src="' + ('b' * 50)))]"
     "excerpt: [$(Get-PlainExcerpt "---`nlicense: mit`n---`n# Title`n<script>alert(1)</script> **Bold** [a link](https://evil.example/x) ![pic](p.png) text`u{7} end" 80)] | cap: $((Get-PlainExcerpt ('word ' * 400)).Length)"
     "part file: smaller $(Get-PartAction 5 10) | complete $(Get-PartAction 10 10) | larger $(Get-PartAction 11 10) | none $(Get-PartAction 0 10)"
     "numbers: $(Format-Count 17046819) | $(Format-Count 2588) | $(Format-Count 35000000000) | age $(Format-Age ([datetime]::UtcNow.AddDays(-3).ToString('o'))) | bad date [$(Format-Age 'x')]"
