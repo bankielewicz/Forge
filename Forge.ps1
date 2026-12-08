@@ -347,8 +347,9 @@ function Get-ApiKey([string]$path = $keyFile) {
     return "$line".Trim()
 }
 
-# Some .gguf files are not models: "imatrix" files hold data that was used to make the model files.
-function Test-NotAModelName([string]$name) { return [bool]($name -match '(?i)(^|[._-])imatrix\.gguf$') }
+# Some .gguf files are not models: "imatrix" files hold data that was used to make the model files,
+# and "mtp-" files are a small helper part (a prediction layer) that goes with a model.
+function Test-NotAModelName([string]$name) { return [bool]($name -match '(?i)(^|[._-])imatrix\.gguf$' -or $name -match '(?i)^mtp-') }
 
 function Get-Models([string]$dir) {
     if (-not (Test-Path $dir)) { return @() }
@@ -2957,11 +2958,16 @@ function Select-CodingModels($items) {
     return @($named) + @($tools | Where-Object { $_ -notin $named })
 }
 
-# The GGUF files in the top folder of a model. A file is used only when its name is plain and it has a SHA-256.
+# The GGUF files of a model: in its top folder, or one folder down (some models keep each size in a folder).
+# A file is used only when its path is plain and it has a SHA-256. "name" is the file name on this computer,
+# "rel" is its path on Hugging Face. When two files have the same name, the one in the top folder is used.
 function Select-HfFiles($entries) {
-    return @($entries | Where-Object {
-        $_.type -eq 'file' -and [string]$_.path -match '^[A-Za-z0-9][A-Za-z0-9._-]*\.gguf$' -and [long]$_.size -gt 0 -and [string]$_.lfs.oid -match '^[0-9a-fA-F]{64}$'
-    } | ForEach-Object { [pscustomobject]@{ name = [string]$_.path; size = [long]$_.size; sha = ([string]$_.lfs.oid).ToLowerInvariant() } })
+    $all = @($entries | Where-Object {
+        $_.type -eq 'file' -and [string]$_.path -match '^(?:[A-Za-z0-9][A-Za-z0-9._-]*/)?[A-Za-z0-9][A-Za-z0-9._-]*\.gguf$' -and [string]$_.path -notmatch '\.\.' -and [long]$_.size -gt 0 -and [string]$_.lfs.oid -match '^[0-9a-fA-F]{64}$'
+    } | ForEach-Object { [pscustomobject]@{ name = ([string]$_.path -split '/')[-1]; rel = [string]$_.path; size = [long]$_.size; sha = ([string]$_.lfs.oid).ToLowerInvariant() } })
+    $seen = @{}
+    foreach ($f in ($all | Sort-Object { $_.rel -match '/' }, rel)) { if (-not $seen.ContainsKey($f.name)) { $seen[$f.name] = $f } }
+    return @($seen.Values | Sort-Object name)
 }
 
 # One entry for each model: the parts of a split model go together. Files for images (mmproj) and imatrix data are not models.
@@ -3430,7 +3436,7 @@ function Start-ModelDownload($model, [string]$repo, [switch]$Confirmed) {
         if ($action -eq 'restart') { Remove-Item -LiteralPath $part -Force }
         Set-PartSource $part $repo
         if ($action -ne 'check') {
-            $url = "$($script:hfSite)/$repo/resolve/main/$($f.name)"
+            $url = "$($script:hfSite)/$repo/resolve/main/$(if ($f.rel) { $f.rel } else { $f.name })"
             # "--continue-at -" goes on where a file on the disk stops
             $list.Add((New-Step "download $($f.name)" $curl ([string[]]@('--location', '--fail', '--silent', '--show-error', '--proto', '=https', '--proto-redir', '=https', '--continue-at', '-', '--output', $part, $url)) $dir $null {
                 $f = $script:dl.Assets[$script:dl.Index]; $part = Join-Path $script:dl.Dir ($f.name + '.part')
@@ -4282,9 +4288,11 @@ if ($SelfTest) {
     $hwT = [pscustomobject]@{ VramMiB = 12288; RamGB = 96 }; $ms = @([pscustomobject]@{ Name = 'a'; Bytes = 3GB }, [pscustomobject]@{ Name = 'b'; Bytes = 8GB }, [pscustomobject]@{ Name = 'c'; Bytes = 40GB })
     "best fit: 12 GB GPU -> $((Get-BestFit $ms $hwT).Model.Name) $((Get-BestFit $ms $hwT).State) | no GPU, 8 GB RAM -> $((Get-BestFit $ms ([pscustomobject]@{ VramMiB = 0; RamGB = 8 })).Model.Name) | all too large -> [$(Get-BestFit @([pscustomobject]@{ Name = 'z'; Bytes = 900GB }) $hwT)]"
     "search words: ok $(Test-HfQuery 'gemma 3n e4b') | a slash $(Test-HfQuery 'a/b') | an ampersand $(Test-HfQuery 'a&filter=x') | one letter $(Test-HfQuery 'a')"
+    $sub = Select-HfFiles @((& $mkF 'Q4/big-Q4-00001-of-00002.gguf' 1GB $sha), (& $mkF 'Q4/big-Q4-00002-of-00002.gguf' 40GB $sha), (& $mkF 'MTP/mtp-big-Q8.gguf' 4GB $sha), (& $mkF 'mtp-big-Q8.gguf' 4GB $sha), (& $mkF 'a/b/deep.gguf' 1GB $sha), (& $mkF '../up.gguf' 1GB $sha), (& $mkF 'Q4/..gguf' 1GB $sha))
+    "files in folders: [$(($sub | ForEach-Object { $_.rel }) -join ', ')] | models: [$((Group-HfModels $sub | ForEach-Object { '{0} {1:N0} GB' -f $_.Name, ($_.Bytes / 1GB) }) -join ', ')] | helper file is not a model: $(Test-NotAModelName 'mtp-Qwen3.8-Flash-Next-Q8_0.gguf')"
     "not a model: $(Test-NotAModelName 'Lynx-E4B-CyberAgent.imatrix.gguf') $(Test-NotAModelName 'imatrix.gguf') | a model: $(Test-NotAModelName 'Lynx-E4B-CyberAgent.i1-Q4_K_M.gguf') $(Test-NotAModelName 'm-Q4.gguf')"
     "hf list without it: $((Group-HfModels (Select-HfFiles @((& $mkF 'x.imatrix.gguf' 5MB $sha), (& $mkF 'x.i1-Q4_K_M.gguf' 4GB $sha))) | ForEach-Object { $_.Name }) -join ', ')"
-    "hf files: $(($gm | ForEach-Object { '{0}={1:N0}GB/{2}' -f $_.Name, ($_.Bytes / 1GB), $_.Files.Count }) -join ' | ') (not listed: a part set with parts missing, mmproj, a file in a folder, a file with no checksum)"
+    "hf files: $(($gm | ForEach-Object { '{0}={1:N0}GB/{2}' -f $_.Name, ($_.Bytes / 1GB), $_.Files.Count }) -join ' | ') (not listed: a part set with parts missing, mmproj, a file with no checksum)"
     "model fit on 12 GB + 96 GB: 8 GB $((Get-ModelFit 8GB 12288 96).State) | 14 GB $((Get-ModelFit 14GB 12288 96).State) | 120 GB $((Get-ModelFit 120GB 12288 96).State) | no GPU, 8 GB: $((Get-ModelFit 8GB 0 32).State), $((Get-ModelFit 8GB 0 32).Text)"
     # the Models page: its rules, with made-up answers (no network)
     $tplTools = '{%- if tools %}tools here{%- endif %}'
@@ -4316,6 +4324,12 @@ if ($SelfTest) {
     "favorites: after add, add, bad, remove [$fav1] | a changed file keeps [$(($md.favorites | ForEach-Object { $_.repo }) -join ', ')] and parts [$($md.parts.Count)] | folder [$($md.modelsDir)]"
     Remove-Item -LiteralPath $script:modelsFile -Force -ErrorAction Ignore; $script:modelsFile = $keepMf
     $pumpHf = { param($max) for ($i = 0; $i -lt $max -and ($script:hfJobs.Count -or $script:fitQueue.Count); $i++) { Start-Sleep -Milliseconds 100; Update-HfJobs } }
+    if ($script:setupSim['mrepo']) {
+        try {
+            $mr = @(Get-HfModels $script:setupSim['mrepo']); $hwR = Get-Hardware ([System.IO.Path]::GetPathRoot($env:SystemRoot))
+            "files of $($script:setupSim['mrepo']): $(($mr | ForEach-Object { '{0} {1:N0} GB x{2} [{3}]' -f $_.Name, ($_.Bytes / 1GB), $_.Files.Count, (Get-ModelFit $_.Bytes $hwR.VramMiB $hwR.RamGB).State }) -join ' | ') || picture file: $($script:hfCache[$script:setupSim['mrepo']].Mmproj.name)"
+        } catch { "mrepo failed: $_" }
+    }
     if ($script:setupSim['mtest']) {
         # the real page: the Coding tab, the fit of each model, then the details of the first one
         try {
