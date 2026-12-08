@@ -29,6 +29,7 @@ html{scroll-behavior:smooth}
       </div>
       <a href="#features" style="color: #c9cfdb; text-decoration: none; font-size: 15px; padding: 12px 4px">Features</a>
       <a href="#requirements" style="color: #c9cfdb; text-decoration: none; font-size: 15px; padding: 12px 4px">Requirements</a>
+      <a href="https://github.com/bankielewicz/Forge" style="color: #c9cfdb; text-decoration: none; font-size: 15px; padding: 12px 4px">GitHub</a>
       <a href="#start" style="background: #ff8a3d; color: #1a1205; text-decoration: none; font-size: 15px; font-weight: 600; padding: 12px 18px; border-radius: 8px">Get Forge</a>
     </nav>
 
@@ -46,7 +47,7 @@ html{scroll-behavior:smooth}
           <div style="font-size: 13px; font-weight: 600; letter-spacing: 0.6px; text-transform: uppercase; color: #a9b1c0">Quick start</div>
           <button type="button" id="copy" style="background: transparent; color: #e8eaf0; border: 1px solid #3a4150; border-radius: 7px; font: 500 14px Inter, system-ui, sans-serif; min-width: 84px; min-height: 44px; padding: 0 16px; cursor: pointer">Copy</button>
         </div>
-        <pre style="margin: 0; padding: 18px; font-family: 'JetBrains Mono', Consolas, monospace; font-size: 14.5px; line-height: 1.75; color: #e8eaf0; overflow-x: auto">git clone [YOUR REPOSITORY URL]
+        <pre style="margin: 0; padding: 18px; font-family: 'JetBrains Mono', Consolas, monospace; font-size: 14.5px; line-height: 1.75; color: #e8eaf0; overflow-x: auto">git clone https://github.com/bankielewicz/Forge.git
 cd Forge
 .\Start-Forge.cmd</pre>
         <div style="padding: 0 18px 16px; font-size: 14.5px; color: #a9b1c0">Then pick a model and press Start.</div>
@@ -117,7 +118,7 @@ cd Forge
 
   <div style="border-top: 1px solid #262b36; padding-top: 22px; display: flex; flex-wrap: wrap; gap: 8px 24px; justify-content: space-between; font-size: 14px; color: #a9b1c0">
     <div>Forge is an independent project. It runs llama-server from llama.cpp.</div>
-    <a href="#start" style="color: #ffa868; padding: 4px 0">Get Forge</a>
+    <a href="https://github.com/bankielewicz/Forge" style="color: #ffa868; padding: 4px 0">Source on GitHub</a>
   </div>
 </div>
 </div>
@@ -125,7 +126,7 @@ cd Forge
 (function () {
   var b = document.getElementById('copy');
   b.addEventListener('click', function () {
-    var text = 'git clone [YOUR REPOSITORY URL]\ncd Forge\n.\\Start-Forge.cmd';
+    var text = 'git clone https://github.com/bankielewicz/Forge.git\ncd Forge\n.\\Start-Forge.cmd';
     if (navigator.clipboard) { navigator.clipboard.writeText(text).catch(function () {}); }
     b.textContent = 'Copied';
     setTimeout(function () { b.textContent = 'Copy'; }, 1600);
