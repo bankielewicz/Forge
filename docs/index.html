@@ -1,0 +1,136 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Forge: local AI models on Windows, one window</title>
+<meta name="description" content="Forge runs, tunes and updates llama.cpp on Windows in one window.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap">
+<style>
+body{margin:0;background:#0f1115}
+a{color:#ffa868}a:hover{color:#ffc296}
+a:focus-visible,button:focus-visible{outline:2px solid #ffa868;outline-offset:3px}
+img{display:block;height:auto}
+html{scroll-behavior:smooth}
+[id]{scroll-margin-top:16px}
+@media (prefers-reduced-motion: reduce){html{scroll-behavior:auto}}
+</style>
+</head>
+<body>
+<div style="background: #0f1115; color: #e8eaf0; font-family: Inter, system-ui, sans-serif">
+<div style="max-width: 1120px; margin: 0 auto; padding: 0 24px 56px; box-sizing: border-box; display: flex; flex-direction: column; gap: 72px">
+
+  <div style="display: flex; flex-direction: column; gap: 44px">
+    <nav aria-label="Main" style="display: flex; flex-wrap: wrap; align-items: center; gap: 8px 22px; padding: 18px 0; border-bottom: 1px solid #262b36">
+      <div style="display: flex; align-items: center; gap: 10px; margin-right: auto">
+        <div aria-hidden="true" style="width: 28px; height: 28px; border-radius: 7px; background: #ff8a3d"></div>
+        <div style="font-size: 19px; font-weight: 600">Forge</div>
+      </div>
+      <a href="#features" style="color: #c9cfdb; text-decoration: none; font-size: 15px; padding: 12px 4px">Features</a>
+      <a href="#requirements" style="color: #c9cfdb; text-decoration: none; font-size: 15px; padding: 12px 4px">Requirements</a>
+      <a href="#start" style="background: #ff8a3d; color: #1a1205; text-decoration: none; font-size: 15px; font-weight: 600; padding: 12px 18px; border-radius: 8px">Get Forge</a>
+    </nav>
+
+    <div style="display: flex; flex-wrap: wrap; align-items: center; gap: 36px 48px">
+      <div style="flex: 1 1 420px; min-width: 0; display: flex; flex-direction: column; gap: 18px">
+        <h1 style="margin: 0; font-size: clamp(34px, 5.2vw, 54px); line-height: 1.08; font-weight: 700; letter-spacing: -1px">Local AI models on Windows. One window.</h1>
+        <p style="margin: 0; font-size: 19px; line-height: 1.5; color: #a9b1c0">Forge runs, tunes and updates llama.cpp for you. No command line.</p>
+        <div style="display: flex; flex-wrap: wrap; gap: 12px">
+          <a href="#start" style="background: #ff8a3d; color: #1a1205; text-decoration: none; font-size: 16px; font-weight: 600; padding: 14px 22px; border-radius: 8px">Get Forge</a>
+          <a href="#features" style="color: #e8eaf0; text-decoration: none; font-size: 16px; font-weight: 500; padding: 13px 22px; border-radius: 8px; border: 1px solid #3a4150">See what it does</a>
+        </div>
+      </div>
+      <div id="start" style="flex: 1 1 380px; min-width: 0; background: #171a21; border: 1px solid #262b36; border-radius: 10px; overflow: hidden">
+        <div style="display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 8px 8px 8px 18px; border-bottom: 1px solid #262b36">
+          <div style="font-size: 13px; font-weight: 600; letter-spacing: 0.6px; text-transform: uppercase; color: #a9b1c0">Quick start</div>
+          <button type="button" id="copy" style="background: transparent; color: #e8eaf0; border: 1px solid #3a4150; border-radius: 7px; font: 500 14px Inter, system-ui, sans-serif; min-width: 84px; min-height: 44px; padding: 0 16px; cursor: pointer">Copy</button>
+        </div>
+        <pre style="margin: 0; padding: 18px; font-family: 'JetBrains Mono', Consolas, monospace; font-size: 14.5px; line-height: 1.75; color: #e8eaf0; overflow-x: auto">git clone [YOUR REPOSITORY URL]
+cd Forge
+.\Start-Forge.cmd</pre>
+        <div style="padding: 0 18px 16px; font-size: 14.5px; color: #a9b1c0">Then pick a model and press Start.</div>
+      </div>
+    </div>
+
+    <img src="screenshots/Loading-Server.png" alt="Forge while a model loads: the progress bar shows part 1 of 2 at 84 percent" style="width: 100%; border: 1px solid #262b36; border-radius: 12px">
+  </div>
+
+  <div id="features" style="display: flex; flex-direction: column; gap: 56px">
+    <div style="display: flex; flex-wrap: wrap; gap: 16px">
+      <div style="flex: 1 1 260px; min-width: 0; background: #171a21; border: 1px solid #262b36; border-radius: 10px; padding: 22px; display: flex; flex-direction: column; gap: 8px">
+        <h3 style="margin: 0; font-size: 18px; font-weight: 600">Start, stop, pick a model</h3>
+        <p style="margin: 0; font-size: 15.5px; line-height: 1.55; color: #a9b1c0">Forge finds your models. A real progress bar shows the load, part by part.</p>
+      </div>
+      <div style="flex: 1 1 260px; min-width: 0; background: #171a21; border: 1px solid #262b36; border-radius: 10px; padding: 22px; display: flex; flex-direction: column; gap: 8px">
+        <h3 style="margin: 0; font-size: 18px; font-weight: 600">Chat and code inside</h3>
+        <p style="margin: 0; font-size: 15.5px; line-height: 1.55; color: #a9b1c0">The chat page of the server opens in the same window. Coding tools are one switch, with a clear warning.</p>
+      </div>
+      <div style="flex: 1 1 260px; min-width: 0; background: #171a21; border: 1px solid #262b36; border-radius: 10px; padding: 22px; display: flex; flex-direction: column; gap: 8px">
+        <h3 style="margin: 0; font-size: 18px; font-weight: 600">Keys kept safe</h3>
+        <p style="margin: 0; font-size: 15.5px; line-height: 1.55; color: #a9b1c0">One click makes an API key. It stays out of logs, profiles and saved settings.</p>
+      </div>
+    </div>
+
+    <div style="display: flex; flex-wrap: wrap; flex-direction: row; align-items: center; gap: 40px">
+      <div style="flex: 2 1 480px; min-width: 0"><img src="screenshots/Perf.png" alt="Performance settings page with sliders" style="width: 100%; border: 1px solid #262b36; border-radius: 10px"></div>
+      <div style="flex: 1 1 280px; min-width: 0; display: flex; flex-direction: column; gap: 10px">
+        <h3 style="margin: 0; font-size: 26px; font-weight: 600; letter-spacing: -0.3px">Tune without flags</h3>
+        <p style="margin: 0; font-size: 17px; line-height: 1.55; color: #a9b1c0">Sliders for GPU layers, expert layers, threads and context. Each one shows the option it sets.</p>
+      </div>
+    </div>
+
+    <div style="display: flex; flex-wrap: wrap; flex-direction: row-reverse; align-items: center; gap: 40px">
+      <div style="flex: 2 1 480px; min-width: 0"><img src="screenshots/Perf-Generation.png" alt="Generation defaults and advanced settings" style="width: 100%; border: 1px solid #262b36; border-radius: 10px"></div>
+      <div style="flex: 1 1 280px; min-width: 0; display: flex; flex-direction: column; gap: 10px">
+        <h3 style="margin: 0; font-size: 26px; font-weight: 600; letter-spacing: -0.3px">Save what works</h3>
+        <p style="margin: 0; font-size: 17px; line-height: 1.55; color: #a9b1c0">Set temperature and sampling defaults once. Keep each setup as a profile and switch in one click.</p>
+      </div>
+    </div>
+
+    <div style="display: flex; flex-wrap: wrap; flex-direction: row; align-items: center; gap: 40px">
+      <div style="flex: 2 1 480px; min-width: 0"><img src="screenshots/Update.png" alt="Update page with versions and the tools checklist" style="width: 100%; border: 1px solid #262b36; border-radius: 10px"></div>
+      <div style="flex: 1 1 280px; min-width: 0; display: flex; flex-direction: column; gap: 10px">
+        <h3 style="margin: 0; font-size: 26px; font-weight: 600; letter-spacing: -0.3px">Stay current</h3>
+        <p style="margin: 0; font-size: 17px; line-height: 1.55; color: #a9b1c0">Follow stable releases or development code. Forge updates and builds llama.cpp. A failed build puts the old one back.</p>
+      </div>
+    </div>
+  </div>
+
+  <div id="requirements" style="display: flex; flex-direction: column; gap: 18px">
+    <h2 style="margin: 0; font-size: 30px; font-weight: 600; letter-spacing: -0.4px">Requirements</h2>
+    <div style="display: flex; flex-wrap: wrap; gap: 16px">
+      <div style="flex: 1 1 260px; min-width: 0; background: #171a21; border: 1px solid #262b36; border-radius: 10px; padding: 22px; display: flex; flex-direction: column; gap: 8px">
+        <h3 style="margin: 0; font-size: 18px; font-weight: 600">To run</h3>
+        <p style="margin: 0; font-size: 15.5px; line-height: 1.55; color: #a9b1c0">Windows 10 or 11, PowerShell 7 and the WebView2 Runtime.</p>
+      </div>
+      <div style="flex: 1 1 260px; min-width: 0; background: #171a21; border: 1px solid #262b36; border-radius: 10px; padding: 22px; display: flex; flex-direction: column; gap: 8px">
+        <h3 style="margin: 0; font-size: 18px; font-weight: 600">Models</h3>
+        <p style="margin: 0; font-size: 15.5px; line-height: 1.55; color: #a9b1c0">GGUF files in C:\Models, or any folder you name with -ModelsDir.</p>
+      </div>
+      <div style="flex: 1 1 260px; min-width: 0; background: #171a21; border: 1px solid #262b36; border-radius: 10px; padding: 22px; display: flex; flex-direction: column; gap: 8px">
+        <h3 style="margin: 0; font-size: 18px; font-weight: 600">To build llama.cpp</h3>
+        <p style="margin: 0; font-size: 15.5px; line-height: 1.55; color: #a9b1c0">Git, Visual Studio C++ tools, CMake and Ninja. The CUDA toolkit for NVIDIA cards. Forge checks each one and shows the fix.</p>
+      </div>
+    </div>
+  </div>
+
+  <div style="border-top: 1px solid #262b36; padding-top: 22px; display: flex; flex-wrap: wrap; gap: 8px 24px; justify-content: space-between; font-size: 14px; color: #a9b1c0">
+    <div>Forge is an independent project. It runs llama-server from llama.cpp.</div>
+    <a href="#start" style="color: #ffa868; padding: 4px 0">Get Forge</a>
+  </div>
+</div>
+</div>
+<script>
+(function () {
+  var b = document.getElementById('copy');
+  b.addEventListener('click', function () {
+    var text = 'git clone [YOUR REPOSITORY URL]\ncd Forge\n.\\Start-Forge.cmd';
+    if (navigator.clipboard) { navigator.clipboard.writeText(text).catch(function () {}); }
+    b.textContent = 'Copied';
+    setTimeout(function () { b.textContent = 'Copy'; }, 1600);
+  });
+})();
+</script>
+</body>
+</html>

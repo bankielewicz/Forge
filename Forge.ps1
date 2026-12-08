@@ -1,0 +1,2835 @@
+#requires -Version 7.0
+# Forge: start and stop llama-server, tune it, keep llama.cpp up to date, and show its chat page.
+param(
+    [string]$RepoDir = '',   # llama.cpp folder; empty: the saved one, then the parent folder
+    [string]$ModelsDir = 'C:\Models',
+    [switch]$SelfTest,   # build everything, print the command line, do not show the window
+    [switch]$SmokeTest,  # show the window, start the embedded browser, close after a few seconds
+    [switch]$BuildTest,  # no window: fetch, then configure and build, and print the log
+    [switch]$Snapshot    # show the window, save a picture of each page to docs\screenshots, close
+)
+
+$ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase
+
+$lib = Join-Path $PSScriptRoot 'lib'
+Add-Type -Path (Join-Path $lib 'Microsoft.Web.WebView2.Core.dll')
+Add-Type -Path (Join-Path $lib 'Microsoft.Web.WebView2.Wpf.dll')
+[Microsoft.Web.WebView2.Core.CoreWebView2Environment]::SetLoaderDllFolderPath($lib)
+
+# output handlers run on .NET threads, so they only fill a queue; the UI timer drains it
+Add-Type -TypeDefinition @'
+using System;
+using System.Collections.Concurrent;
+using System.Diagnostics;
+using System.Text;
+
+// Reads the loading progress that llama-server sends on /models/sse while a model loads.
+// With no key given it asks again until the server answers. With a key it makes ONE request and
+// never a second one: the caller gives a key only for the server this window started, after it
+// checked that this server owns the port. This is the only place where Forge sends the key.
+public class LlamaLoadProgress {
+    public volatile int Status;        // 0 = no answer yet, 200 = events arrive, other = the HTTP code of a refusal
+    public volatile string Stage = "";
+    public volatile int StageIndex;
+    public volatile int StageCount;
+    double val;
+    public double Value { get { return System.Threading.Volatile.Read(ref val); } }
+    System.Threading.CancellationTokenSource cts;
+
+    // Each start and each stop makes a new run number. A reader of an older run can still be on
+    // its way out; what it reads is dropped, so the values here are always those of the current run.
+    // The run number changes, and every value is written, only while this lock is held. A reader
+    // gives its own run number with each write; the write happens only if that is still the
+    // current run. So a reader that was stopped cannot write over the values of the next load,
+    // not even when it was between its check and its write at the moment of the stop.
+    int run;
+    readonly object gate = new object();
+
+    void Reset() {
+        Status = 0; Stage = ""; StageIndex = 0; StageCount = 0;
+        System.Threading.Volatile.Write(ref val, 0.0);
+    }
+
+    bool SetStatus(int mine, int code) {
+        lock (gate) { if (mine != run) return false; Status = code; return true; }
+    }
+
+    public void Start(string url) { Start(url, null, null); }
+
+    // key and sock: see Run. Give them only for the server this window started.
+    public void Start(string url, string key, System.Net.Sockets.Socket sock) {
+        Stop();
+        cts = new System.Threading.CancellationTokenSource();
+        var tok = cts.Token;
+        int mine;
+        lock (gate) { mine = run; }
+        System.Threading.Tasks.Task.Run(() => Run(url, key, sock, mine, tok));
+    }
+
+    public void Stop() {
+        try { if (cts != null) cts.Cancel(); } catch { }
+        lock (gate) { run++; Reset(); }
+    }
+
+    bool Current(int mine) { lock (gate) { return mine == run; } }
+
+    // With a key, the caller gives a connection that is open already. The caller looked up which
+    // process holds its server side and gives the key only when that is the server this window
+    // started. The request goes out on that connection and on no other, so a program that takes
+    // the port later cannot receive the key.
+    async System.Threading.Tasks.Task Run(string url, string key, System.Net.Sockets.Socket sock, int mine, System.Threading.CancellationToken tok) {
+        var h = new System.Net.Http.SocketsHttpHandler { AllowAutoRedirect = false, UseProxy = false };
+        if (!string.IsNullOrEmpty(key)) {
+            int used = 0;
+            h.ConnectCallback = (ctx, ct) => {
+                // one use: a second connection is never made with the key
+                if (sock == null || System.Threading.Interlocked.Exchange(ref used, 1) != 0) throw new System.IO.IOException("no checked connection");
+                return new System.Threading.Tasks.ValueTask<System.IO.Stream>(new System.Net.Sockets.NetworkStream(sock, true));
+            };
+        }
+        using (var c = new System.Net.Http.HttpClient(h)) {
+            c.Timeout = System.Threading.Timeout.InfiniteTimeSpan;
+            bool withKey = !string.IsNullOrEmpty(key);
+            while (!tok.IsCancellationRequested) {
+                try {
+                    var req = new System.Net.Http.HttpRequestMessage(System.Net.Http.HttpMethod.Get, url);
+                    if (withKey) { req.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", key); key = null; }
+                    using (var r = await c.SendAsync(req, System.Net.Http.HttpCompletionOption.ResponseHeadersRead, tok)) {
+                        int code = (int)r.StatusCode;
+                        if (!SetStatus(mine, code)) return;
+                        if (code != 200) {
+                            if (code == 401 || code == 403 || code == 404) return;   // refused: do not ask again
+                        } else {
+                            using (var st = await r.Content.ReadAsStreamAsync(tok))
+                            using (var rd = new System.IO.StreamReader(st)) {
+                                string line;
+                                while ((line = await rd.ReadLineAsync(tok)) != null) { if (!Feed(line, mine)) return; }
+                            }
+                        }
+                    }
+                } catch (OperationCanceledException) { return; } catch { if (withKey) { lock (gate) { if (mine == run && Status == 0) Status = -1; } } }
+                if (withKey) return;          // one request with the key, whatever its result
+                try { await System.Threading.Tasks.Task.Delay(400, tok); } catch { return; }
+            }
+        }
+    }
+
+    // one line of the event stream: "data: {json}". For a test: it writes as the current run.
+    public void Feed(string line) { int mine; lock (gate) { mine = run; } Feed(line, mine); }
+
+    // false = this reader is not the current run any more, and nothing was written
+    bool Feed(string line, int mine) {
+        if (!Current(mine)) return false;
+        if (line == null || line.Length > 200000) return true;
+        int i = line.IndexOf('{');
+        if (i < 0) return true;
+        try {
+            using (var doc = System.Text.Json.JsonDocument.Parse(line.Substring(i))) {
+                System.Text.Json.JsonElement data, prog, e;
+                if (!doc.RootElement.TryGetProperty("data", out data) || data.ValueKind != System.Text.Json.JsonValueKind.Object) return true;
+                if (data.TryGetProperty("status", out e) && e.ValueKind == System.Text.Json.JsonValueKind.String && e.GetString() == "loaded") {
+                    lock (gate) {
+                        if (mine != run) return false;
+                        System.Threading.Volatile.Write(ref val, 1.0);
+                        if (StageCount > 0) StageIndex = StageCount - 1;
+                    }
+                    return true;
+                }
+                if (!data.TryGetProperty("progress", out prog) || prog.ValueKind != System.Text.Json.JsonValueKind.Object) return true;
+                string cur = "";
+                if (prog.TryGetProperty("current", out e) && e.ValueKind == System.Text.Json.JsonValueKind.String) cur = e.GetString() ?? "";
+                // a stage name is shown in the window: take only a short plain word
+                if (cur.Length > 40 || !System.Text.RegularExpressions.Regex.IsMatch(cur, "^[a-z_]*$")) cur = "";
+                int count = 0, index = 0;
+                if (prog.TryGetProperty("stages", out e) && e.ValueKind == System.Text.Json.JsonValueKind.Array) {
+                    foreach (var x in e.EnumerateArray()) {
+                        if (x.ValueKind == System.Text.Json.JsonValueKind.String && x.GetString() == cur) index = count;
+                        count++;
+                        if (count >= 16) break;
+                    }
+                }
+                double v = 0.0;
+                if (prog.TryGetProperty("value", out e) && e.ValueKind == System.Text.Json.JsonValueKind.Number) v = e.GetDouble();
+                if (double.IsNaN(v) || v < 0) v = 0; if (v > 1) v = 1;
+                lock (gate) {
+                    if (mine != run) return false;
+                    Stage = cur; StageCount = count; StageIndex = index;
+                    System.Threading.Volatile.Write(ref val, v);
+                }
+            }
+        } catch { }
+        return true;
+    }
+}
+
+public class LlamaProcRunner {
+    public Process P;
+    public ConcurrentQueue<string> Lines = new ConcurrentQueue<string>();
+
+    public void Start(string exe, string[] args, string cwd, string apiKey) {
+        Start(exe, args, cwd, apiKey, null);
+    }
+
+    // env, if given, is added to the environment of the child (used for the Visual Studio variables)
+    public void Start(string exe, string[] args, string cwd, string apiKey, System.Collections.IDictionary env) {
+        var psi = new ProcessStartInfo(exe) {
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            UseShellExecute = false,
+            CreateNoWindow = true,
+            WorkingDirectory = cwd,
+            StandardOutputEncoding = Encoding.UTF8,
+            StandardErrorEncoding = Encoding.UTF8
+        };
+        foreach (var a in args) psi.ArgumentList.Add(a);
+        if (env != null) {
+            foreach (System.Collections.DictionaryEntry e in env) psi.Environment[(string)e.Key] = (string)e.Value;
+        }
+        // the key goes in the child's environment: it does not depend on a file read later
+        if (!string.IsNullOrEmpty(apiKey)) psi.Environment["LLAMA_API_KEY"] = apiKey;
+        P = new Process { StartInfo = psi };
+        P.Start();
+        var o = P.StandardOutput; var er = P.StandardError;
+        t1 = System.Threading.Tasks.Task.Run(() => Pump(o));
+        t2 = System.Threading.Tasks.Task.Run(() => Pump(er));
+    }
+
+    System.Threading.Tasks.Task t1, t2;
+
+    // True: a line also ends at a carriage return alone (git and cmake draw progress that way).
+    // False: a line ends only at a line feed. The server log needs this: one printed line then
+    // stays one line here, whatever characters a value in it holds.
+    public bool SplitOnCr = true;
+
+    void Pump(System.IO.StreamReader r) {
+        var sb = new StringBuilder();
+        try {
+            int c;
+            while ((c = r.Read()) >= 0) {
+                if (c == '\n' || (SplitOnCr && c == '\r')) {
+                    if (c == '\r' && r.Peek() == '\n') r.Read();
+                    Emit(sb);
+                } else sb.Append((char)c);
+            }
+        } catch { }
+        if (sb.Length > 0) Emit(sb);
+    }
+
+    void Emit(StringBuilder sb) {
+        string s = sb.ToString();
+        sb.Clear();
+        if (s.EndsWith("\r")) s = s.Substring(0, s.Length - 1);
+        Lines.Enqueue(s);
+    }
+
+    // waits until both output streams are read to their end, ms at most
+    public void WaitOutput(int ms) {
+        try { if (t1 != null && t2 != null) System.Threading.Tasks.Task.WaitAll(new[] { t1, t2 }, ms); } catch { }
+    }
+
+    public bool Running { get { return P != null && !P.HasExited; } }
+    public int ExitCode { get { return (P != null && P.HasExited) ? P.ExitCode : 0; } }
+
+    // set while a step runs that must not be killed (git writes the source folder)
+    public bool Protected;
+
+    public void Stop() {
+        if (Protected) return;
+        try { if (Running) P.Kill(true); } catch { }
+    }
+}
+'@
+
+$dataDir = Join-Path $env:LOCALAPPDATA 'Forge'
+$settingsFile = Join-Path $dataDir 'settings.json'
+$profilesFile = Join-Path $dataDir 'profiles.json'
+New-Item -ItemType Directory -Force -Path $dataDir | Out-Null
+
+# First start of Forge: take a copy of what the prototype kept (settings, the API key, the chats of
+# the embedded page). Copy only. Nothing in the old folder changes, and nothing here is replaced.
+$oldDataDir = Join-Path $env:LOCALAPPDATA 'LlamaServerGui'
+foreach ($n in 'settings.json', 'api-key.txt', 'webview') {
+    $from = Join-Path $oldDataDir $n; $to = Join-Path $dataDir $n
+    try { if ((Test-Path -LiteralPath $from) -and -not (Test-Path -LiteralPath $to)) { Copy-Item -LiteralPath $from -Destination $to -Recurse } } catch { }
+}
+
+$keyFile = Join-Path $dataDir 'api-key.txt'
+$repoUrl = 'https://github.com/ggml-org/llama.cpp.git'
+$saved = try { Get-Content $settingsFile -Raw -ErrorAction Stop | ConvertFrom-Json } catch { $null }
+
+function Test-IsRepo([string]$dir) {
+    return [bool]($dir -and (Test-Path -LiteralPath (Join-Path $dir '.git')) -and (Test-Path -LiteralPath (Join-Path $dir 'CMakeLists.txt')) -and (Test-Path -LiteralPath (Join-Path $dir 'tools\server')))
+}
+
+# Windows gives the final path of an open folder: every link and junction in the path is
+# followed, also one in a parent folder, and short names and letter case are made the real ones.
+Add-Type -Namespace LlamaGui -Name FinalPath -MemberDefinition @'
+[DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+static extern Microsoft.Win32.SafeHandles.SafeFileHandle CreateFileW(string name, uint access, uint share, IntPtr security, uint disposition, uint flags, IntPtr template);
+
+[DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+static extern uint GetFinalPathNameByHandleW(Microsoft.Win32.SafeHandles.SafeFileHandle handle, System.Text.StringBuilder path, uint size, uint flags);
+
+public static string Get(string dir) {
+    // access 0 (attributes only), share all, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS (needed for a folder)
+    using (var h = CreateFileW(dir, 0, 7, IntPtr.Zero, 3, 0x02000000, IntPtr.Zero)) {
+        if (h.IsInvalid) return null;
+        var sb = new System.Text.StringBuilder(1024);
+        uint n = GetFinalPathNameByHandleW(h, sb, (uint)sb.Capacity, 0);
+        if (n == 0) return null;
+        if (n > sb.Capacity) { sb = new System.Text.StringBuilder((int)n + 1); if (GetFinalPathNameByHandleW(h, sb, (uint)sb.Capacity, 0) == 0) return null; }
+        string p = sb.ToString();
+        if (p.StartsWith(@"\\?\UNC\")) return @"\\" + p.Substring(8);
+        if (p.StartsWith(@"\\?\")) return p.Substring(4);
+        return p;
+    }
+}
+'@
+
+# One spelling for one folder. Checks that compare folders then cannot be passed with a second
+# path to the same place.
+function Get-CanonicalDir([string]$dir) {
+    if (-not $dir) { return '' }
+    $full = [System.IO.Path]::GetFullPath($dir)
+    if (Test-Path -LiteralPath $full) {
+        # A folder that exists must get its final path. Without it, two paths to one folder
+        # could look like two folders, so the caller gets an error and does not use the folder.
+        $final = [LlamaGui.FinalPath]::Get($full)
+        if (-not $final) { throw "Windows did not give the real path of $full" }
+        $full = $final
+    }
+    $root = [System.IO.Path]::GetPathRoot($full)
+    if ($full.Length -gt $root.Length) { $full = $full.TrimEnd('\', '/') }
+    return $full
+}
+
+# the server program always comes from the repository folder
+function Set-RepoDir([string]$dir) {
+    try { $dir = Get-CanonicalDir $dir }
+    catch {
+        # no folder is better than a folder this window cannot identify
+        $script:repoError = "Not used: $_"
+        $script:RepoDir = ''; $script:ServerExe = ''; $script:backupMade = $false
+        return $false
+    }
+    if ($dir -ne $script:RepoDir) { $script:backupMade = $false }
+    $script:RepoDir = $dir
+    $script:ServerExe = if ($dir) { Join-Path $dir 'build-win\bin\llama-server.exe' } else { '' }
+    return $true
+}
+
+$script:repoError = ''
+$found = @($RepoDir, $saved.RepoDir, (Split-Path $PSScriptRoot -Parent), $PSScriptRoot) | Where-Object { $_ -and (Test-IsRepo $_) } | Select-Object -First 1
+[void](Set-RepoDir ([string]$found))
+
+# One random key, as plain ASCII with no BOM: the server uses each line of the file as it is.
+function New-ApiKey([string]$path = $keyFile) {
+    $key = [Convert]::ToHexString([System.Security.Cryptography.RandomNumberGenerator]::GetBytes(32)).ToLowerInvariant()
+    [System.IO.File]::WriteAllText($path, $key + "`n", [System.Text.ASCIIEncoding]::new())
+}
+
+# the first key in the file, or '' when there is none
+function Get-ApiKey([string]$path = $keyFile) {
+    if (-not (Test-Path $path)) { return '' }
+    $line = Get-Content -Path $path | Where-Object { $_ -and -not $_.StartsWith('#') } | Select-Object -First 1
+    return "$line".Trim()
+}
+
+function Get-Models([string]$dir) {
+    if (-not (Test-Path $dir)) { return @() }
+    $all = Get-ChildItem -Path $dir -Recurse -Filter *.gguf -File
+    foreach ($f in $all) {
+        if ($f.Name -like 'mmproj*') { continue }
+        $parts = @($f)
+        $name = $f.BaseName
+        if ($f.Name -match '^(.*)-(\d{5})-of-(\d{5})\.gguf$') {
+            if ($Matches[2] -ne '00001') { continue }
+            $name = $Matches[1]
+            $parts = @($all | Where-Object { $_.DirectoryName -eq $f.DirectoryName -and $_.Name -like "$name-*-of-$($Matches[3]).gguf" })
+        }
+        $mmproj = $all | Where-Object { $_.DirectoryName -eq $f.DirectoryName -and $_.Name -like 'mmproj*' } | Select-Object -First 1
+        $gb = ($parts | Measure-Object Length -Sum).Sum / 1GB
+        $label = '{0}  ({1:N1} GB, {2} part{3}{4})' -f $name, $gb, $parts.Count, $(if ($parts.Count -ne 1) { 's' }), $(if ($mmproj) { ', vision' })
+        [pscustomobject]@{ Label = $label; Path = $f.FullName; Mmproj = $mmproj.FullName }
+    }
+}
+
+[xml]$xaml = @'
+<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Forge" Width="1360" Height="900" MinWidth="1000" MinHeight="640"
+        Background="#14161A" Foreground="#F2F3F5" FontFamily="Inter, Segoe UI Variable Text, Segoe UI" FontSize="13.5" UseLayoutRounding="True">
+  <Window.Resources>
+    <SolidColorBrush x:Key="Bg" Color="#14161A"/>
+    <SolidColorBrush x:Key="Panel" Color="#1C1F25"/>
+    <SolidColorBrush x:Key="Raised" Color="#23272F"/>
+    <SolidColorBrush x:Key="Line" Color="#2E333D"/>
+    <SolidColorBrush x:Key="Line2" Color="#3A404C"/>
+    <SolidColorBrush x:Key="Text" Color="#F2F3F5"/>
+    <SolidColorBrush x:Key="Soft" Color="#C9CDD6"/>
+    <SolidColorBrush x:Key="Muted" Color="#A3A9B5"/>
+    <SolidColorBrush x:Key="Ember" Color="#FF8A3D"/>
+    <SolidColorBrush x:Key="EmberText" Color="#1A1206"/>
+    <FontFamily x:Key="Mono">JetBrains Mono, Cascadia Mono, Consolas</FontFamily>
+    <FontFamily x:Key="Head">Space Grotesk, Segoe UI Variable Display, Segoe UI</FontFamily>
+
+    <Style x:Key="Flag" TargetType="TextBlock">
+      <Setter Property="FontFamily" Value="{StaticResource Mono}"/><Setter Property="FontSize" Value="11.5"/>
+      <Setter Property="Foreground" Value="{StaticResource Muted}"/><Setter Property="VerticalAlignment" Value="Center"/><Setter Property="Margin" Value="8,0,0,0"/>
+    </Style>
+    <Style x:Key="Hint" TargetType="TextBlock">
+      <Setter Property="Foreground" Value="{StaticResource Muted}"/><Setter Property="FontSize" Value="12.5"/><Setter Property="TextWrapping" Value="Wrap"/>
+    </Style>
+    <Style x:Key="Cap" TargetType="TextBlock">
+      <Setter Property="Foreground" Value="{StaticResource Muted}"/><Setter Property="FontSize" Value="11.5"/>
+    </Style>
+    <Style x:Key="H1" TargetType="TextBlock">
+      <Setter Property="FontFamily" Value="{StaticResource Head}"/><Setter Property="FontSize" Value="24"/><Setter Property="FontWeight" Value="SemiBold"/>
+    </Style>
+    <Style x:Key="H2" TargetType="TextBlock">
+      <Setter Property="FontFamily" Value="{StaticResource Head}"/><Setter Property="FontSize" Value="15.5"/><Setter Property="FontWeight" Value="SemiBold"/><Setter Property="Margin" Value="0,0,0,12"/>
+    </Style>
+    <Style x:Key="Card" TargetType="Border">
+      <Setter Property="Background" Value="{StaticResource Panel}"/><Setter Property="BorderBrush" Value="{StaticResource Line}"/>
+      <Setter Property="BorderThickness" Value="1"/><Setter Property="CornerRadius" Value="12"/><Setter Property="Padding" Value="18,16"/>
+    </Style>
+
+    <Style TargetType="Button">
+      <Setter Property="Background" Value="{StaticResource Raised}"/><Setter Property="Foreground" Value="{StaticResource Text}"/>
+      <Setter Property="BorderBrush" Value="{StaticResource Line2}"/><Setter Property="BorderThickness" Value="1"/>
+      <Setter Property="Padding" Value="16,0"/><Setter Property="MinHeight" Value="36"/><Setter Property="Margin" Value="0,0,8,0"/><Setter Property="FontWeight" Value="Medium"/>
+      <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="Button">
+        <Border Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="8" Padding="{TemplateBinding Padding}">
+          <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/></Border>
+      </ControlTemplate></Setter.Value></Setter>
+      <Style.Triggers>
+        <Trigger Property="IsMouseOver" Value="True"><Setter Property="Background" Value="#2D323C"/></Trigger>
+        <Trigger Property="IsPressed" Value="True"><Setter Property="Background" Value="#1F2329"/></Trigger>
+        <Trigger Property="IsEnabled" Value="False"><Setter Property="Opacity" Value="0.42"/></Trigger>
+      </Style.Triggers>
+    </Style>
+    <Style x:Key="Pri" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
+      <Setter Property="Background" Value="{StaticResource Ember}"/><Setter Property="Foreground" Value="{StaticResource EmberText}"/>
+      <Setter Property="BorderBrush" Value="{StaticResource Ember}"/><Setter Property="FontWeight" Value="SemiBold"/>
+      <Style.Triggers>
+        <Trigger Property="IsMouseOver" Value="True"><Setter Property="Background" Value="#FFA061"/></Trigger>
+        <Trigger Property="IsPressed" Value="True"><Setter Property="Background" Value="#E87424"/></Trigger>
+      </Style.Triggers>
+    </Style>
+
+    <Style TargetType="TextBox">
+      <Setter Property="Background" Value="{StaticResource Bg}"/><Setter Property="Foreground" Value="{StaticResource Text}"/>
+      <Setter Property="BorderBrush" Value="{StaticResource Line2}"/><Setter Property="CaretBrush" Value="{StaticResource Text}"/>
+      <Setter Property="SelectionBrush" Value="{StaticResource Ember}"/><Setter Property="Padding" Value="8,7"/><Setter Property="BorderThickness" Value="1"/>
+      <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="TextBox">
+        <Border x:Name="b" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="8">
+          <ScrollViewer x:Name="PART_ContentHost" Margin="0"/></Border>
+        <ControlTemplate.Triggers>
+          <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="b" Property="BorderBrush" Value="{StaticResource Ember}"/></Trigger>
+          <Trigger Property="IsEnabled" Value="False"><Setter Property="Opacity" Value="0.5"/></Trigger>
+        </ControlTemplate.Triggers>
+      </ControlTemplate></Setter.Value></Setter>
+    </Style>
+
+    <Style TargetType="CheckBox">
+      <Setter Property="Foreground" Value="{StaticResource Text}"/><Setter Property="MinHeight" Value="24"/>
+      <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="CheckBox">
+        <StackPanel Orientation="Horizontal" Background="Transparent">
+          <Border x:Name="box" Width="18" Height="18" CornerRadius="4" BorderThickness="1" BorderBrush="{StaticResource Line2}" Background="{StaticResource Bg}" VerticalAlignment="Center">
+            <Path x:Name="tick" Data="M3.5 9.2 7.2 12.6 14 5.2" Stroke="#1A1206" StrokeThickness="2.2" Visibility="Collapsed"/></Border>
+          <ContentPresenter Margin="10,0,0,0" VerticalAlignment="Center"/>
+        </StackPanel>
+        <ControlTemplate.Triggers>
+          <Trigger Property="IsChecked" Value="True"><Setter TargetName="box" Property="Background" Value="{StaticResource Ember}"/><Setter TargetName="box" Property="BorderBrush" Value="{StaticResource Ember}"/><Setter TargetName="tick" Property="Visibility" Value="Visible"/></Trigger>
+          <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="box" Property="BorderBrush" Value="#FFC79A"/></Trigger>
+          <Trigger Property="IsEnabled" Value="False"><Setter Property="Opacity" Value="0.45"/></Trigger>
+        </ControlTemplate.Triggers>
+      </ControlTemplate></Setter.Value></Setter>
+    </Style>
+
+    <Style x:Key="Nav" TargetType="RadioButton">
+      <Setter Property="Foreground" Value="{StaticResource Soft}"/><Setter Property="Margin" Value="0,0,0,4"/><Setter Property="Cursor" Value="Hand"/>
+      <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="RadioButton">
+        <Border x:Name="b" CornerRadius="8" Padding="12,10" Background="Transparent">
+          <StackPanel Orientation="Horizontal">
+            <Path x:Name="ico" Data="{Binding Tag, RelativeSource={RelativeSource TemplatedParent}}" Stroke="{StaticResource Soft}" StrokeThickness="1.6" StrokeLineJoin="Round" StrokeStartLineCap="Round" StrokeEndLineCap="Round" Width="20" Height="20" Margin="0,0,12,0"/>
+            <ContentPresenter VerticalAlignment="Center"/>
+          </StackPanel></Border>
+        <ControlTemplate.Triggers>
+          <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="b" Property="Background" Value="#20242B"/></Trigger>
+          <Trigger Property="IsChecked" Value="True"><Setter TargetName="b" Property="Background" Value="#2A2F38"/><Setter TargetName="ico" Property="Stroke" Value="{StaticResource Ember}"/><Setter Property="Foreground" Value="#FFFFFF"/><Setter Property="FontWeight" Value="SemiBold"/></Trigger>
+          <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="b" Property="Background" Value="#262B33"/></Trigger>
+        </ControlTemplate.Triggers>
+      </ControlTemplate></Setter.Value></Setter>
+    </Style>
+
+    <Style TargetType="ComboBoxItem">
+      <Setter Property="Foreground" Value="{StaticResource Text}"/>
+      <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="ComboBoxItem">
+        <Border x:Name="b" Padding="10,7" Background="Transparent" CornerRadius="6"><ContentPresenter/></Border>
+        <ControlTemplate.Triggers>
+          <Trigger Property="IsHighlighted" Value="True"><Setter TargetName="b" Property="Background" Value="#2D323C"/></Trigger>
+          <Trigger Property="IsSelected" Value="True"><Setter Property="FontWeight" Value="SemiBold"/></Trigger>
+        </ControlTemplate.Triggers>
+      </ControlTemplate></Setter.Value></Setter>
+    </Style>
+    <Style TargetType="ComboBox">
+      <Setter Property="Foreground" Value="{StaticResource Text}"/><Setter Property="MinHeight" Value="36"/>
+      <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="ComboBox">
+        <Grid>
+          <ToggleButton x:Name="tb" Focusable="False" ClickMode="Press" IsChecked="{Binding IsDropDownOpen, Mode=TwoWay, RelativeSource={RelativeSource TemplatedParent}}">
+            <ToggleButton.Template><ControlTemplate TargetType="ToggleButton">
+              <Border x:Name="b" Background="#14161A" BorderBrush="#3A404C" BorderThickness="1" CornerRadius="8">
+                <Path HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,0,12,0" Data="M0 0 5 5 10 0" Stroke="#A3A9B5" StrokeThickness="1.6"/></Border>
+              <ControlTemplate.Triggers>
+                <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="b" Property="BorderBrush" Value="#596170"/></Trigger>
+                <Trigger Property="IsChecked" Value="True"><Setter TargetName="b" Property="BorderBrush" Value="#FF8A3D"/></Trigger>
+              </ControlTemplate.Triggers>
+            </ControlTemplate></ToggleButton.Template>
+          </ToggleButton>
+          <ContentPresenter IsHitTestVisible="False" Margin="12,0,32,0" VerticalAlignment="Center" Content="{TemplateBinding SelectionBoxItem}" ContentTemplate="{TemplateBinding SelectionBoxItemTemplate}" ContentTemplateSelector="{TemplateBinding ItemTemplateSelector}" ContentStringFormat="{TemplateBinding SelectionBoxItemStringFormat}"/>
+          <Popup x:Name="PART_Popup" Placement="Bottom" AllowsTransparency="True" Focusable="False" IsOpen="{TemplateBinding IsDropDownOpen}" PopupAnimation="None">
+            <Border Background="#23272F" BorderBrush="#3A404C" BorderThickness="1" CornerRadius="8" Padding="4" Margin="0,4,0,0" MinWidth="{Binding ActualWidth, RelativeSource={RelativeSource TemplatedParent}}" MaxHeight="320">
+              <ScrollViewer VerticalScrollBarVisibility="Auto"><ItemsPresenter/></ScrollViewer></Border>
+          </Popup>
+        </Grid>
+        <ControlTemplate.Triggers><Trigger Property="IsEnabled" Value="False"><Setter Property="Opacity" Value="0.5"/></Trigger></ControlTemplate.Triggers>
+      </ControlTemplate></Setter.Value></Setter>
+    </Style>
+
+    <Style x:Key="SliderThumb" TargetType="Thumb">
+      <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="Thumb"><Ellipse Width="16" Height="16" Fill="#FF8A3D"/></ControlTemplate></Setter.Value></Setter>
+    </Style>
+    <Style x:Key="SliderPage" TargetType="RepeatButton">
+      <Setter Property="Focusable" Value="False"/>
+      <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="RepeatButton"><Border Background="Transparent"/></ControlTemplate></Setter.Value></Setter>
+    </Style>
+    <Style TargetType="Slider">
+      <Setter Property="MinHeight" Value="24"/>
+      <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="Slider">
+        <Grid VerticalAlignment="Center">
+          <Border Height="4" CornerRadius="2" Background="#3A404C"/>
+          <Track x:Name="PART_Track">
+            <Track.DecreaseRepeatButton><RepeatButton Style="{StaticResource SliderPage}" Command="Slider.DecreaseLarge"/></Track.DecreaseRepeatButton>
+            <Track.Thumb><Thumb Style="{StaticResource SliderThumb}"/></Track.Thumb>
+            <Track.IncreaseRepeatButton><RepeatButton Style="{StaticResource SliderPage}" Command="Slider.IncreaseLarge"/></Track.IncreaseRepeatButton>
+          </Track>
+        </Grid>
+      </ControlTemplate></Setter.Value></Setter>
+    </Style>
+
+    <Style x:Key="BarThumb" TargetType="Thumb">
+      <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="Thumb"><Border CornerRadius="4" Background="#4A5160" Margin="2"/></ControlTemplate></Setter.Value></Setter>
+    </Style>
+    <Style TargetType="ScrollBar">
+      <Setter Property="Width" Value="12"/><Setter Property="Background" Value="Transparent"/>
+      <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="ScrollBar">
+        <Track x:Name="PART_Track" IsDirectionReversed="True">
+          <Track.DecreaseRepeatButton><RepeatButton Style="{StaticResource SliderPage}" Command="ScrollBar.PageUpCommand"/></Track.DecreaseRepeatButton>
+          <Track.Thumb><Thumb Style="{StaticResource BarThumb}"/></Track.Thumb>
+          <Track.IncreaseRepeatButton><RepeatButton Style="{StaticResource SliderPage}" Command="ScrollBar.PageDownCommand"/></Track.IncreaseRepeatButton>
+        </Track>
+      </ControlTemplate></Setter.Value></Setter>
+      <Style.Triggers>
+        <Trigger Property="Orientation" Value="Horizontal">
+          <Setter Property="Width" Value="Auto"/><Setter Property="Height" Value="12"/>
+          <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="ScrollBar">
+            <Track x:Name="PART_Track">
+              <Track.DecreaseRepeatButton><RepeatButton Style="{StaticResource SliderPage}" Command="ScrollBar.PageLeftCommand"/></Track.DecreaseRepeatButton>
+              <Track.Thumb><Thumb Style="{StaticResource BarThumb}"/></Track.Thumb>
+              <Track.IncreaseRepeatButton><RepeatButton Style="{StaticResource SliderPage}" Command="ScrollBar.PageRightCommand"/></Track.IncreaseRepeatButton>
+            </Track>
+          </ControlTemplate></Setter.Value></Setter>
+        </Trigger>
+      </Style.Triggers>
+    </Style>
+  </Window.Resources>
+
+  <DockPanel Background="{StaticResource Bg}">
+    <Border DockPanel.Dock="Top" Background="{StaticResource Panel}" BorderBrush="{StaticResource Line}" BorderThickness="0" Padding="18,11">
+      <DockPanel>
+        <StackPanel DockPanel.Dock="Left" Orientation="Horizontal" Margin="0,0,24,0" VerticalAlignment="Center">
+          <Border Width="28" Height="28" CornerRadius="7" Background="{StaticResource Ember}"><Path Fill="#1A1206" Data="M7 10h14v3h-4v2.5c0 1.4 1.1 2.5 2.5 2.5H21v2H9v-2h1.5c1.4 0 2.5-1.1 2.5-2.5V13H7z"/></Border>
+          <TextBlock Text="Forge" FontFamily="{StaticResource Head}" FontSize="20" FontWeight="Bold" Margin="10,0,0,0" VerticalAlignment="Center"/>
+        </StackPanel>
+        <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+          <Border x:Name="StatePill" Background="#2A2F38" CornerRadius="14" Padding="12,5" Margin="0,0,12,0" VerticalAlignment="Center"><TextBlock x:Name="StateText" Text="Stopped" FontWeight="Medium"/></Border>
+          <Button x:Name="StartBtn" Content="Start" Style="{StaticResource Pri}"/>
+          <Button x:Name="StopBtn" Content="Stop" IsEnabled="False" Margin="0"/>
+        </StackPanel>
+        <Button x:Name="RescanBtn" DockPanel.Dock="Right" Content="Rescan" Margin="8,0,20,0"/>
+        <ComboBox x:Name="ModelBox" DisplayMemberPath="Label" VerticalAlignment="Center" MaxWidth="560" HorizontalAlignment="Stretch"/>
+      </DockPanel>
+    </Border>
+    <ProgressBar x:Name="TopLoadBar" DockPanel.Dock="Top" Height="3" Minimum="0" Maximum="100" Value="0" Background="{StaticResource Line}" Foreground="{StaticResource Ember}" BorderThickness="0"/>
+    <Border DockPanel.Dock="Bottom" Background="{StaticResource Panel}" BorderBrush="{StaticResource Line}" BorderThickness="0,1,0,0" Padding="18,7">
+      <DockPanel TextElement.FontFamily="{StaticResource Mono}" TextElement.FontSize="12" TextElement.Foreground="{StaticResource Soft}">
+        <TextBlock x:Name="VramText" DockPanel.Dock="Right" Text="GPU memory: -"/>
+        <TextBlock x:Name="VerText" DockPanel.Dock="Right" Text="llama.cpp: -" Margin="0,0,28,0"/>
+        <TextBlock x:Name="SpeedText" Text="Speed: -"/>
+      </DockPanel>
+    </Border>
+    <Border DockPanel.Dock="Left" Width="212" BorderBrush="{StaticResource Line}" BorderThickness="0,0,1,0" Padding="12,16">
+      <StackPanel>
+        <RadioButton x:Name="NavServer" GroupName="nav" Style="{StaticResource Nav}" Tag="M3 4h14v5H3zM3 11h14v5H3zM6 6.5h.1M6 13.5h.1" Content="Server" IsChecked="True"/>
+        <RadioButton x:Name="NavPerf" GroupName="nav" Style="{StaticResource Nav}" Tag="M4 14a6 6 0 1 1 12 0M10 14l3-4" Content="Performance"/>
+        <RadioButton x:Name="NavUpdate" GroupName="nav" Style="{StaticResource Nav}" Tag="M10 3v9M6.5 8.5 10 12l3.5-3.5M4 16h12" Content="Update"/>
+        <RadioButton x:Name="NavChat" GroupName="nav" Style="{StaticResource Nav}" Tag="M3.5 4.5h13v9h-7l-3.5 3v-3h-2.5z" Content="Chat and Code"/>
+      </StackPanel>
+    </Border>
+    <Grid>
+      <!-- Server -->
+      <Grid x:Name="PageServer" Margin="26,22">
+        <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
+        <StackPanel Grid.Row="0" Margin="0,0,0,16"><TextBlock Text="Server" Style="{StaticResource H1}"/><TextBlock Text="Start the model, watch it load, and read what the server says." Foreground="{StaticResource Muted}" Margin="0,3,0,0"/></StackPanel>
+        <Border Grid.Row="1" Style="{StaticResource Card}" Margin="0,0,0,14">
+          <DockPanel>
+            <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center"><Button x:Name="OpenBrowserBtn" Content="Open in browser"/><Button x:Name="OpenChatBtn" Content="Open chat" Margin="0"/></StackPanel>
+            <StackPanel DockPanel.Dock="Right" Margin="0,0,36,0" VerticalAlignment="Center"><TextBlock Text="ADDRESS" Style="{StaticResource Cap}"/><TextBlock x:Name="AddrText" Text="http://127.0.0.1:8080" FontFamily="{StaticResource Mono}" FontSize="14" Margin="0,4,0,0"/></StackPanel>
+            <StackPanel><TextBlock Text="STATE" Style="{StaticResource Cap}"/>
+              <StackPanel Orientation="Horizontal" Margin="0,7,0,0"><Border x:Name="ChipStopped" CornerRadius="13" Padding="12,4" Margin="0,0,8,0" BorderThickness="1" BorderBrush="{StaticResource Line}"><TextBlock x:Name="ChipTextStopped" Text="Stopped" Foreground="{StaticResource Muted}"/></Border><Border x:Name="ChipLoading" CornerRadius="13" Padding="12,4" Margin="0,0,8,0" BorderThickness="1" BorderBrush="{StaticResource Line}"><TextBlock x:Name="ChipTextLoading" Text="Loading" Foreground="{StaticResource Muted}"/></Border><Border x:Name="ChipReady" CornerRadius="13" Padding="12,4" Margin="0,0,8,0" BorderThickness="1" BorderBrush="{StaticResource Line}"><TextBlock x:Name="ChipTextReady" Text="Ready" Foreground="{StaticResource Muted}"/></Border><Border x:Name="ChipFailed" CornerRadius="13" Padding="12,4" Margin="0,0,8,0" BorderThickness="1" BorderBrush="{StaticResource Line}"><TextBlock x:Name="ChipTextFailed" Text="Failed" Foreground="{StaticResource Muted}"/></Border></StackPanel>
+              <StackPanel x:Name="LoadPanel" Visibility="Hidden" Margin="0,12,28,0">
+                <ProgressBar x:Name="LoadBar" Height="8" Minimum="0" Maximum="100" Value="0" Background="#2E333D" Foreground="#FF8A3D" BorderThickness="0"/>
+                <TextBlock x:Name="LoadText" Text=" " Style="{StaticResource Hint}" Margin="0,6,0,0"/>
+              </StackPanel></StackPanel>
+          </DockPanel>
+        </Border>
+        <Border Grid.Row="2" Style="{StaticResource Card}" Margin="0,0,0,14">
+          <DockPanel>
+            <Button x:Name="GoPerfBtn" DockPanel.Dock="Right" Content="Change settings" Margin="0" VerticalAlignment="Bottom"/>
+            <Button x:Name="CopyBtn" DockPanel.Dock="Right" Content="Copy" Margin="12,0,8,0" VerticalAlignment="Bottom"/>
+            <StackPanel><TextBlock Text="COMMAND LINE" Style="{StaticResource Cap}"/>
+              <TextBox x:Name="CmdBox" IsReadOnly="True" FontFamily="{StaticResource Mono}" FontSize="12" TextWrapping="Wrap" MaxHeight="74" VerticalScrollBarVisibility="Auto" Margin="0,6,0,0"/></StackPanel>
+          </DockPanel>
+        </Border>
+        <Border Grid.Row="3" Style="{StaticResource Card}" Padding="0">
+          <DockPanel>
+            <Border DockPanel.Dock="Top" BorderBrush="{StaticResource Line}" BorderThickness="0,0,0,1" Padding="18,10">
+              <DockPanel><Button x:Name="ClearBtn" DockPanel.Dock="Right" Content="Clear" Margin="14,0,0,0"/>
+                <CheckBox x:Name="HideChk" DockPanel.Dock="Right" Content="Hide 'unused tensor' lines" IsChecked="True" VerticalAlignment="Center"/>
+                <TextBlock Text="Log" Style="{StaticResource H2}" Margin="0" VerticalAlignment="Center"/></DockPanel></Border>
+            <TextBox x:Name="LogBox" IsReadOnly="True" FontFamily="{StaticResource Mono}" FontSize="12" Background="Transparent" BorderThickness="0" Padding="14,10" TextWrapping="NoWrap" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Auto"/>
+          </DockPanel>
+        </Border>
+      </Grid>
+
+      <!-- Performance -->
+      <ScrollViewer x:Name="PagePerf" Visibility="Collapsed" VerticalScrollBarVisibility="Auto">
+        <StackPanel Margin="26,22">
+          <DockPanel Margin="0,0,0,16">
+            <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Bottom">
+              <TextBlock Text="Profile" Foreground="{StaticResource Muted}" VerticalAlignment="Center" Margin="0,0,8,0"/>
+              <ComboBox x:Name="ProfileBox" Width="190" Margin="0,0,8,0"/>
+              <TextBox x:Name="ProfileName" Width="150" Margin="0,0,8,0" VerticalContentAlignment="Center"/>
+              <Button x:Name="SaveProfileBtn" Content="Save profile"/>
+              <Button x:Name="DeleteProfileBtn" Content="Delete" Margin="0"/>
+            </StackPanel>
+            <StackPanel><TextBlock Text="Performance settings" Style="{StaticResource H1}"/><TextBlock Text="Changes take effect at the next start of the server." Foreground="{StaticResource Muted}" Margin="0,3,0,0"/></StackPanel>
+          </DockPanel>
+          <Grid>
+            <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="16"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+            <StackPanel Grid.Column="0">
+              <Border Style="{StaticResource Card}" Margin="0,0,0,16"><StackPanel>
+                <TextBlock Text="GPU and memory" Style="{StaticResource H2}"/>
+                <StackPanel Margin="0,0,0,14">
+  <DockPanel><TextBlock DockPanel.Dock="Right" Text="--n-cpu-moe" Style="{StaticResource Flag}"/><TextBlock Text="Expert layers kept on the CPU" FontWeight="Medium"/></DockPanel>
+  <DockPanel Margin="0,5,0,3"><TextBox x:Name="MoeBox" DockPanel.Dock="Right" Width="90" Margin="12,0,0,0" Text="32" FontFamily="{StaticResource Mono}" TextAlignment="Right"/>
+    <Slider x:Name="MoeSlider" Minimum="0" Maximum="99" TickFrequency="1" IsSnapToTickEnabled="True" VerticalAlignment="Center"/></DockPanel>
+  <TextBlock Text="Lower is faster and uses more GPU memory." Style="{StaticResource Hint}"/>
+</StackPanel>
+                <StackPanel Margin="0,0,0,14">
+  <DockPanel><TextBlock DockPanel.Dock="Right" Text="-ngl" Style="{StaticResource Flag}"/><TextBlock Text="Layers on the GPU" FontWeight="Medium"/></DockPanel>
+  <DockPanel Margin="0,5,0,3"><TextBox x:Name="NglBox" DockPanel.Dock="Right" Width="90" Margin="12,0,0,0" Text="99" FontFamily="{StaticResource Mono}" TextAlignment="Right"/>
+    <Slider x:Name="NglSlider" Minimum="0" Maximum="99" TickFrequency="1" IsSnapToTickEnabled="True" VerticalAlignment="Center"/></DockPanel>
+  <TextBlock Text="99 puts all layers on the GPU." Style="{StaticResource Hint}"/>
+</StackPanel>
+                <StackPanel Margin="0,0,0,12">
+  <DockPanel><TextBlock DockPanel.Dock="Right" Text="-fa on" Style="{StaticResource Flag}"/><CheckBox x:Name="FaChk" Content="Flash attention" IsChecked="True" FontWeight="Medium"/></DockPanel>
+  <TextBlock Text="Less memory and more speed on CUDA." Style="{StaticResource Hint}" Margin="28,2,0,0"/>
+</StackPanel>
+                <StackPanel Margin="0,0,0,12">
+  <DockPanel><TextBlock DockPanel.Dock="Right" Text="--mmproj" Style="{StaticResource Flag}"/><CheckBox x:Name="VisionChk" Content="Images" IsChecked="True" FontWeight="Medium"/></DockPanel>
+  <TextBlock Text="Uses the mmproj file beside the model. Off frees GPU memory." Style="{StaticResource Hint}" Margin="28,2,0,0"/>
+</StackPanel>
+              </StackPanel></Border>
+              <Border Style="{StaticResource Card}" Margin="0,0,0,16"><StackPanel>
+                <TextBlock Text="Coding tools" Style="{StaticResource H2}"/>
+                <StackPanel Margin="0,0,0,12">
+  <DockPanel><TextBlock DockPanel.Dock="Right" Text="--tools all" Style="{StaticResource Flag}"/><CheckBox x:Name="ToolsChk" Content="Let the model use files and commands" FontWeight="Medium"/></DockPanel>
+  <TextBlock Text="The model can read and write files and run commands as your Windows user." Style="{StaticResource Hint}" Margin="28,2,0,0"/>
+</StackPanel>
+                <Border Background="#2B2211" BorderBrush="#6B4A16" BorderThickness="1" CornerRadius="10" Padding="12,10"><StackPanel>
+                  <TextBlock Text="Risk" Foreground="#F5CD6B" FontWeight="SemiBold"/>
+                  <TextBlock Text="Do not give the server a public address (a tunnel) while the tools are on. Each request can then change this computer." Foreground="#E6D9B8" TextWrapping="Wrap"/></StackPanel></Border>
+              </StackPanel></Border>
+              <Border Style="{StaticResource Card}" Margin="0,0,0,16"><StackPanel>
+                <TextBlock Text="API key" Style="{StaticResource H2}"/>
+                <StackPanel Margin="0,0,0,12">
+  <DockPanel><TextBlock DockPanel.Dock="Right" Text="--api-key-file" Style="{StaticResource Flag}"/><CheckBox x:Name="KeyChk" Content="Require an API key" FontWeight="Medium"/></DockPanel>
+  <TextBlock Text="Apps must send the key. The chat page asks for it one time." Style="{StaticResource Hint}" Margin="28,2,0,0"/>
+</StackPanel>
+                <DockPanel Margin="0,0,0,8"><Button x:Name="CopyKeyBtn" DockPanel.Dock="Right" Content="Copy key" Margin="0"/><Button x:Name="NewKeyBtn" DockPanel.Dock="Right" Content="New key"/>
+                  <TextBlock x:Name="KeyPathText" Text="-" FontFamily="{StaticResource Mono}" FontSize="12" Foreground="{StaticResource Soft}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/></DockPanel>
+                <TextBlock Text="With a key, the status bar does not show the speed. Forge sends the key in one place only: one request for the loading progress, to the server it started." Style="{StaticResource Hint}"/>
+              </StackPanel></Border>
+            </StackPanel>
+            <StackPanel Grid.Column="2">
+              <Border Style="{StaticResource Card}" Margin="0,0,0,16"><StackPanel>
+                <TextBlock Text="CPU and context" Style="{StaticResource H2}"/>
+                <StackPanel Margin="0,0,0,14">
+  <DockPanel><TextBlock DockPanel.Dock="Right" Text="-t" Style="{StaticResource Flag}"/><TextBlock Text="Threads" FontWeight="Medium"/></DockPanel>
+  <DockPanel Margin="0,5,0,3"><TextBox x:Name="ThreadsBox" DockPanel.Dock="Right" Width="90" Margin="12,0,0,0" Text="12" FontFamily="{StaticResource Mono}" TextAlignment="Right"/>
+    <Slider x:Name="ThreadsSlider" Minimum="1" Maximum="64" TickFrequency="1" IsSnapToTickEnabled="True" VerticalAlignment="Center"/></DockPanel>
+  <TextBlock Text="One for each physical core is a good start." Style="{StaticResource Hint}"/>
+</StackPanel>
+                <StackPanel Margin="0,0,0,14">
+  <DockPanel><TextBlock DockPanel.Dock="Right" Text="-c" Style="{StaticResource Flag}"/><TextBlock Text="Context size" FontWeight="Medium"/></DockPanel>
+  <DockPanel Margin="0,5,0,3"><TextBox x:Name="CtxBox" DockPanel.Dock="Right" Width="90" Margin="12,0,0,0" Text="32768" FontFamily="{StaticResource Mono}" TextAlignment="Right"/>
+    <Slider x:Name="CtxSlider" Minimum="4096" Maximum="262144" TickFrequency="4096" IsSnapToTickEnabled="True" VerticalAlignment="Center"/></DockPanel>
+  <TextBlock Text="How much text the model holds at one time." Style="{StaticResource Hint}"/>
+</StackPanel>
+                <DockPanel Margin="0,0,0,6">
+                  <StackPanel DockPanel.Dock="Left" Width="110" Margin="0,0,12,0"><TextBlock Text="Port" FontWeight="Medium"/><TextBox x:Name="PortBox" Text="8080" Margin="0,5,0,0" FontFamily="{StaticResource Mono}"/></StackPanel>
+                  <StackPanel><DockPanel><TextBlock DockPanel.Dock="Right" Text="any other option" Style="{StaticResource Flag}"/><TextBlock Text="Extra options" FontWeight="Medium"/></DockPanel><TextBox x:Name="ExtraBox" Margin="0,5,0,0" FontFamily="{StaticResource Mono}"/></StackPanel>
+                </DockPanel>
+                <TextBlock Text="A key or token in the extra options stops the start. Use the API key card." Style="{StaticResource Hint}" Margin="0,0,0,12"/>
+                <StackPanel Margin="0,0,0,12">
+  <DockPanel><TextBlock DockPanel.Dock="Right" Text="--spec-type draft-mtp" Style="{StaticResource Flag}"/><CheckBox x:Name="MtpChk" Content="Speculative decoding" FontWeight="Medium"/></DockPanel>
+  <TextBlock Text="Experimental. Uses the prediction layer in the model." Style="{StaticResource Hint}" Margin="28,2,0,0"/>
+</StackPanel>
+              </StackPanel></Border>
+              <Border Style="{StaticResource Card}" Margin="0,0,0,16"><StackPanel>
+                <TextBlock Text="Generation defaults" Style="{StaticResource H2}" Margin="0,0,0,4"/>
+                <TextBlock Text="Empty = the default of the server. The settings in the chat page, and an app that sends its own, come first." Style="{StaticResource Hint}" Margin="0,0,0,12"/>
+                <WrapPanel>
+<StackPanel Width="218" Margin="0,0,16,14">
+  <DockPanel><TextBlock DockPanel.Dock="Right" Text="--temp" Style="{StaticResource Flag}"/><TextBlock Text="Temperature" FontWeight="Medium"/></DockPanel>
+  <TextBox x:Name="T_Temp" Margin="0,5,0,3" FontFamily="{StaticResource Mono}"/>
+  <TextBlock Text="default 0.80; lower = more exact" Style="{StaticResource Hint}"/>
+</StackPanel>
+<StackPanel Width="218" Margin="0,0,16,14">
+  <DockPanel><TextBlock DockPanel.Dock="Right" Text="--top-k" Style="{StaticResource Flag}"/><TextBlock Text="Top-k" FontWeight="Medium"/></DockPanel>
+  <TextBox x:Name="T_TopK" Margin="0,5,0,3" FontFamily="{StaticResource Mono}"/>
+  <TextBlock Text="default 40; 0 = off" Style="{StaticResource Hint}"/>
+</StackPanel>
+<StackPanel Width="218" Margin="0,0,16,14">
+  <DockPanel><TextBlock DockPanel.Dock="Right" Text="--top-p" Style="{StaticResource Flag}"/><TextBlock Text="Top-p" FontWeight="Medium"/></DockPanel>
+  <TextBox x:Name="T_TopP" Margin="0,5,0,3" FontFamily="{StaticResource Mono}"/>
+  <TextBlock Text="default 0.95; 1.0 = off" Style="{StaticResource Hint}"/>
+</StackPanel>
+<StackPanel Width="218" Margin="0,0,16,14">
+  <DockPanel><TextBlock DockPanel.Dock="Right" Text="--min-p" Style="{StaticResource Flag}"/><TextBlock Text="Min-p" FontWeight="Medium"/></DockPanel>
+  <TextBox x:Name="T_MinP" Margin="0,5,0,3" FontFamily="{StaticResource Mono}"/>
+  <TextBlock Text="default 0.05; 0.0 = off" Style="{StaticResource Hint}"/>
+</StackPanel>
+<StackPanel Width="218" Margin="0,0,16,14">
+  <TextBlock Text="Repeat penalty" FontWeight="Medium"/>
+  <TextBox x:Name="T_RepeatPenalty" Margin="0,5,0,3" FontFamily="{StaticResource Mono}"/>
+  <DockPanel><TextBlock DockPanel.Dock="Right" Text="--repeat-penalty" Style="{StaticResource Flag}" VerticalAlignment="Top"/><TextBlock Text="1.0 = off" Style="{StaticResource Hint}"/></DockPanel>
+</StackPanel>
+<StackPanel Width="218" Margin="0,0,16,14">
+  <TextBlock Text="Presence penalty" FontWeight="Medium"/>
+  <TextBox x:Name="T_PresencePenalty" Margin="0,5,0,3" FontFamily="{StaticResource Mono}"/>
+  <DockPanel><TextBlock DockPanel.Dock="Right" Text="--presence-penalty" Style="{StaticResource Flag}"/><TextBlock Text="0.0 = off" Style="{StaticResource Hint}"/></DockPanel>
+</StackPanel>
+<StackPanel Width="218" Margin="0,0,16,14">
+  <DockPanel><TextBlock DockPanel.Dock="Right" Text="-n" Style="{StaticResource Flag}"/><TextBlock Text="Maximum reply length" FontWeight="Medium"/></DockPanel>
+  <TextBox x:Name="T_Predict" Margin="0,5,0,3" FontFamily="{StaticResource Mono}"/>
+  <TextBlock Text="tokens; -1 = no limit" Style="{StaticResource Hint}"/>
+</StackPanel>
+<StackPanel Width="218" Margin="0,0,16,14">
+  <DockPanel><TextBlock DockPanel.Dock="Right" Text="--reasoning" Style="{StaticResource Flag}"/><TextBlock Text="Reasoning" FontWeight="Medium"/></DockPanel>
+  <ComboBox x:Name="T_Reasoning" SelectedIndex="0" Margin="0,5,0,3"><ComboBoxItem Content="(default)"/><ComboBoxItem Content="auto"/><ComboBoxItem Content="on"/><ComboBoxItem Content="off"/></ComboBox>
+  <TextBlock Text="how the model thinks before it answers" Style="{StaticResource Hint}"/>
+</StackPanel>
+<StackPanel Width="218" Margin="0,0,16,14">
+  <TextBlock Text="Reasoning budget" FontWeight="Medium"/>
+  <TextBox x:Name="T_ReasoningBudget" Margin="0,5,0,3" FontFamily="{StaticResource Mono}"/>
+  <DockPanel><TextBlock DockPanel.Dock="Right" Text="--reasoning-budget" Style="{StaticResource Flag}" VerticalAlignment="Top"/><TextBlock Text="tokens; -1 = no limit, 0 = none" Style="{StaticResource Hint}"/></DockPanel>
+</StackPanel>
+                </WrapPanel>
+              </StackPanel></Border>
+              <Border Style="{StaticResource Card}" Margin="0,0,0,16"><StackPanel>
+                <DockPanel><CheckBox x:Name="AdvChk" DockPanel.Dock="Right" Content="Show"/><TextBlock Text="Advanced" Style="{StaticResource H2}" Margin="0"/></DockPanel>
+                <TextBlock Text="Batch sizes, caches, parallel requests, priority and idle unload. Empty = the default of the server." Style="{StaticResource Hint}" Margin="0,4,0,0"/>
+                <WrapPanel x:Name="AdvPanel" Visibility="Collapsed" Margin="0,12,0,0">
+<StackPanel Width="218" Margin="0,0,16,14">
+  <DockPanel><TextBlock DockPanel.Dock="Right" Text="-b" Style="{StaticResource Flag}"/><TextBlock Text="Batch size" FontWeight="Medium"/></DockPanel>
+  <TextBox x:Name="T_Batch" Margin="0,5,0,3" FontFamily="{StaticResource Mono}"/>
+  <TextBlock Text="tokens for each prompt batch" Style="{StaticResource Hint}"/>
+</StackPanel>
+<StackPanel Width="218" Margin="0,0,16,14">
+  <DockPanel><TextBlock DockPanel.Dock="Right" Text="-ub" Style="{StaticResource Flag}"/><TextBlock Text="Physical batch size" FontWeight="Medium"/></DockPanel>
+  <TextBox x:Name="T_UBatch" Margin="0,5,0,3" FontFamily="{StaticResource Mono}"/>
+  <TextBlock Text="larger uses more GPU memory" Style="{StaticResource Hint}"/>
+</StackPanel>
+<StackPanel Width="218" Margin="0,0,16,14">
+  <DockPanel><TextBlock DockPanel.Dock="Right" Text="-tb" Style="{StaticResource Flag}"/><TextBlock Text="Batch threads" FontWeight="Medium"/></DockPanel>
+  <TextBox x:Name="T_ThreadsBatch" Margin="0,5,0,3" FontFamily="{StaticResource Mono}"/>
+  <TextBlock Text="empty = same as Threads" Style="{StaticResource Hint}"/>
+</StackPanel>
+<StackPanel Width="218" Margin="0,0,16,14">
+  <TextBlock Text="Prompt cache in RAM" FontWeight="Medium"/>
+  <TextBox x:Name="T_CacheRam" Margin="0,5,0,3" FontFamily="{StaticResource Mono}"/>
+  <DockPanel><TextBlock DockPanel.Dock="Right" Text="--cache-ram" Style="{StaticResource Flag}" VerticalAlignment="Top"/><TextBlock Text="MiB; -1 = no limit, 0 = off" Style="{StaticResource Hint}"/></DockPanel>
+</StackPanel>
+<StackPanel Width="218" Margin="0,0,16,14">
+  <DockPanel><TextBlock DockPanel.Dock="Right" Text="--cache-reuse" Style="{StaticResource Flag}"/><TextBlock Text="Cache reuse" FontWeight="Medium"/></DockPanel>
+  <TextBox x:Name="T_CacheReuse" Margin="0,5,0,3" FontFamily="{StaticResource Mono}"/>
+  <TextBlock Text="smallest chunk to use again" Style="{StaticResource Hint}"/>
+</StackPanel>
+<StackPanel Width="218" Margin="0,0,16,14">
+  <DockPanel><TextBlock DockPanel.Dock="Right" Text="-np" Style="{StaticResource Flag}"/><TextBlock Text="Parallel requests" FontWeight="Medium"/></DockPanel>
+  <TextBox x:Name="T_Parallel" Margin="0,5,0,3" FontFamily="{StaticResource Mono}"/>
+  <TextBlock Text="each one gets a share of the context" Style="{StaticResource Hint}"/>
+</StackPanel>
+<StackPanel Width="218" Margin="0,0,16,14">
+  <TextBlock Text="Unload when idle" FontWeight="Medium"/>
+  <TextBox x:Name="T_SleepIdle" Margin="0,5,0,3" FontFamily="{StaticResource Mono}"/>
+  <DockPanel><TextBlock DockPanel.Dock="Right" Text="--sleep-idle-seconds" Style="{StaticResource Flag}" VerticalAlignment="Top"/><TextBlock Text="seconds; -1 = never" Style="{StaticResource Hint}"/></DockPanel>
+</StackPanel>
+<StackPanel Width="218" Margin="0,0,16,14">
+  <DockPanel><TextBlock DockPanel.Dock="Right" Text="-ctk" Style="{StaticResource Flag}"/><TextBlock Text="Context cache type K" FontWeight="Medium"/></DockPanel>
+  <ComboBox x:Name="T_CacheTypeK" SelectedIndex="0" Margin="0,5,0,3"><ComboBoxItem Content="(default)"/><ComboBoxItem Content="f16"/><ComboBoxItem Content="q8_0"/><ComboBoxItem Content="q4_0"/></ComboBox>
+  <TextBlock Text="q8_0 uses half the memory of f16" Style="{StaticResource Hint}"/>
+</StackPanel>
+<StackPanel Width="218" Margin="0,0,16,14">
+  <DockPanel><TextBlock DockPanel.Dock="Right" Text="-ctv" Style="{StaticResource Flag}"/><TextBlock Text="Context cache type V" FontWeight="Medium"/></DockPanel>
+  <ComboBox x:Name="T_CacheTypeV" SelectedIndex="0" Margin="0,5,0,3"><ComboBoxItem Content="(default)"/><ComboBoxItem Content="f16"/><ComboBoxItem Content="q8_0"/><ComboBoxItem Content="q4_0"/></ComboBox>
+  <TextBlock Text="keep it the same as K" Style="{StaticResource Hint}"/>
+</StackPanel>
+<StackPanel Width="218" Margin="0,0,16,14">
+  <DockPanel><TextBlock DockPanel.Dock="Right" Text="--prio" Style="{StaticResource Flag}"/><TextBlock Text="Process priority" FontWeight="Medium"/></DockPanel>
+  <ComboBox x:Name="T_Prio" SelectedIndex="0" Margin="0,5,0,3"><ComboBoxItem Content="(default)"/><ComboBoxItem Content="low"/><ComboBoxItem Content="normal"/><ComboBoxItem Content="medium"/><ComboBoxItem Content="high"/></ComboBox>
+  <TextBlock Text="high can slow other programs" Style="{StaticResource Hint}"/>
+</StackPanel>
+<StackPanel Width="218" Margin="0,0,16,14">
+  <DockPanel><TextBlock DockPanel.Dock="Right" Text="--load-mode" Style="{StaticResource Flag}"/><TextBlock Text="Load mode" FontWeight="Medium"/></DockPanel>
+  <ComboBox x:Name="T_LoadMode" SelectedIndex="0" Margin="0,5,0,3"><ComboBoxItem Content="(default)"/><ComboBoxItem Content="none"/><ComboBoxItem Content="mmap"/><ComboBoxItem Content="mlock"/><ComboBoxItem Content="mmap+mlock"/><ComboBoxItem Content="dio"/></ComboBox>
+  <TextBlock Text="none gives exact loading progress; (default) is auto" Style="{StaticResource Hint}"/>
+</StackPanel>
+                </WrapPanel>
+              </StackPanel></Border>
+            </StackPanel>
+          </Grid>
+        </StackPanel>
+      </ScrollViewer>
+
+      <!-- Update -->
+      <Grid x:Name="PageUpdate" Visibility="Collapsed" Margin="26,22">
+        <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
+        <DockPanel Grid.Row="0" Margin="0,0,0,16">
+          <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Bottom">
+            <TextBlock Text="Follow" Foreground="{StaticResource Muted}" VerticalAlignment="Center" Margin="0,0,8,0"/>
+            <ComboBox x:Name="ChannelBox" SelectedIndex="0" Width="290" Margin="0,0,18,0">
+              <ComboBoxItem Content="Releases (stable, for example v1.1.1)"/>
+              <ComboBoxItem Content="Development code (newest, not stable)"/>
+            </ComboBox>
+            <CheckBox x:Name="CheckStartChk" Content="Check at each start" IsChecked="True" VerticalAlignment="Center"/>
+          </StackPanel>
+          <StackPanel><TextBlock Text="Update" Style="{StaticResource H1}"/><TextBlock Text="Get a newer llama.cpp and build it for this computer." Foreground="{StaticResource Muted}" Margin="0,3,0,0"/></StackPanel>
+        </DockPanel>
+        <Border Grid.Row="1" x:Name="UpdPill" Background="#2A2F38" BorderBrush="{StaticResource Line}" BorderThickness="1" CornerRadius="12" Padding="18,14" Margin="0,0,0,14">
+          <DockPanel>
+            <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center"><Button x:Name="CheckBtn" Content="Check now"/><Button x:Name="UpdBtn" Content="Update and build" Style="{StaticResource Pri}"/><Button x:Name="CancelBtn" Content="Cancel" IsEnabled="False" Margin="0"/></StackPanel>
+            <TextBlock x:Name="UpdText" Text="-" FontFamily="{StaticResource Head}" FontSize="17" FontWeight="SemiBold" VerticalAlignment="Center" TextWrapping="Wrap" Margin="0,0,16,0"/>
+          </DockPanel>
+        </Border>
+        <Grid Grid.Row="2" Margin="0,0,0,14">
+          <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="16"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+          <Border Grid.Column="0" Style="{StaticResource Card}">
+            <Grid>
+              <Grid.ColumnDefinitions><ColumnDefinition Width="78"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+              <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+              <TextBlock Grid.ColumnSpan="2" Text="Versions" Style="{StaticResource H2}"/>
+              <TextBlock Grid.Row="1" Text="FOLDER" Style="{StaticResource Cap}" VerticalAlignment="Center"/>
+              <DockPanel Grid.Row="1" Grid.Column="1" Margin="0,0,0,8"><Button x:Name="BrowseBtn" DockPanel.Dock="Right" Content="Browse" Margin="8,0,0,0"/><TextBox x:Name="RepoBox" FontFamily="{StaticResource Mono}" FontSize="12"/></DockPanel>
+              <TextBlock Grid.Row="2" Text="FROM" Style="{StaticResource Cap}"/><TextBlock Grid.Row="2" Grid.Column="1" x:Name="OriginText" Text="-" FontFamily="{StaticResource Mono}" FontSize="12" Margin="0,0,0,7" TextWrapping="Wrap"/>
+              <TextBlock Grid.Row="3" Text="BUILT" Style="{StaticResource Cap}"/><TextBlock Grid.Row="3" Grid.Column="1" x:Name="BuiltText" Text="-" FontFamily="{StaticResource Mono}" FontSize="12" Margin="0,0,0,7" TextWrapping="Wrap"/>
+              <TextBlock Grid.Row="4" Text="SOURCE" Style="{StaticResource Cap}"/><TextBlock Grid.Row="4" Grid.Column="1" x:Name="SourceText" Text="-" FontFamily="{StaticResource Mono}" FontSize="12" Margin="0,0,0,7" TextWrapping="Wrap"/>
+              <TextBlock Grid.Row="5" Text="REMOTE" Style="{StaticResource Cap}"/><TextBlock Grid.Row="5" Grid.Column="1" x:Name="RemoteText" Text="-" FontFamily="{StaticResource Mono}" FontSize="12" Margin="0,0,0,7" TextWrapping="Wrap"/>
+              <TextBlock Grid.Row="6" Text="CHECKED" Style="{StaticResource Cap}"/><TextBlock Grid.Row="6" Grid.Column="1" x:Name="CheckedText" Text="not yet" FontSize="12.5" TextWrapping="Wrap"/>
+            </Grid>
+          </Border>
+          <Border Grid.Column="2" Style="{StaticResource Card}">
+            <DockPanel>
+              <DockPanel DockPanel.Dock="Top" Margin="0,0,0,8"><Button x:Name="CopyFixBtn" DockPanel.Dock="Right" Content="Copy the fix commands" Margin="0"/><TextBlock Text="Tools for clone and build" Style="{StaticResource H2}" Margin="0" VerticalAlignment="Center"/></DockPanel>
+              <TextBox x:Name="PreBox" IsReadOnly="True" FontFamily="{StaticResource Mono}" FontSize="12" Background="Transparent" BorderThickness="0" Padding="0" Height="150" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Auto"/>
+            </DockPanel>
+          </Border>
+        </Grid>
+        <Border Grid.Row="3" Style="{StaticResource Card}" Margin="0,0,0,14">
+          <DockPanel><TextBlock DockPanel.Dock="Top" Text="New commits" Style="{StaticResource H2}" Margin="0,0,0,6"/>
+            <TextBox x:Name="CommitsBox" IsReadOnly="True" FontFamily="{StaticResource Mono}" FontSize="12" Background="Transparent" BorderThickness="0" Padding="0" Height="74" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Auto"/></DockPanel>
+        </Border>
+        <Border Grid.Row="4" Style="{StaticResource Card}" Padding="0">
+          <DockPanel>
+            <Border DockPanel.Dock="Top" BorderBrush="{StaticResource Line}" BorderThickness="0,0,0,1" Padding="18,12">
+              <DockPanel><TextBlock Text="Progress" Style="{StaticResource H2}" Margin="0,0,16,0" VerticalAlignment="Center"/>
+                <ProgressBar x:Name="UpdProgress" Height="8" Minimum="0" Maximum="100" Value="0" Background="#2E333D" Foreground="#FF8A3D" BorderThickness="0" VerticalAlignment="Center"/></DockPanel></Border>
+            <TextBox x:Name="UpdLog" IsReadOnly="True" FontFamily="{StaticResource Mono}" FontSize="12" Background="Transparent" BorderThickness="0" Padding="14,10" TextWrapping="NoWrap" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Auto"/>
+          </DockPanel>
+        </Border>
+      </Grid>
+
+      <!-- Chat and Code -->
+      <Grid x:Name="PageChat" Visibility="Collapsed" Margin="26,22">
+        <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
+        <DockPanel Grid.Row="0" Margin="0,0,0,8">
+          <StackPanel DockPanel.Dock="Right" Orientation="Horizontal"><Button x:Name="ReloadBtn" Content="Reload"/><Button x:Name="OpenBrowserBtn2" Content="Open in browser" Margin="0"/></StackPanel>
+          <Border x:Name="ToolsBadge" DockPanel.Dock="Right" CornerRadius="13" Padding="12,4" Margin="0,0,14,0" Background="#2A2F38" VerticalAlignment="Center"><TextBlock x:Name="ToolsBadgeText" Text="Coding tools: not checked"/></Border>
+          <TextBlock Text="Chat and Code" Style="{StaticResource H1}"/>
+        </DockPanel>
+        <TextBlock Grid.Row="1" Text="The page below comes from the server. The system message and the sampling for a chat are set there: open its Settings, then General." Style="{StaticResource Hint}" Margin="0,0,0,12"/>
+        <Border Grid.Row="2" BorderBrush="{StaticResource Line}" BorderThickness="1" CornerRadius="12" Background="#101216" ClipToBounds="True">
+          <Grid x:Name="ChatHost">
+            <TextBlock x:Name="ChatHint" Text="Start the server to use chat." HorizontalAlignment="Center" VerticalAlignment="Center" Foreground="{StaticResource Muted}" FontSize="15"/>
+          </Grid>
+        </Border>
+      </Grid>
+    </Grid>
+  </DockPanel>
+</Window>
+'@
+
+$win = [Windows.Markup.XamlReader]::Load([System.Xml.XmlNodeReader]::new($xaml))
+$ui = @{}
+foreach ($n in $xaml.SelectNodes('//*[@*[local-name()="Name"]]')) { $ui[$n.Name] = $win.FindName($n.Name) }
+
+$runner = [LlamaProcRunner]::new()
+$runner.SplitOnCr = $false
+$handler = [System.Net.Http.HttpClientHandler]::new()
+$handler.AllowAutoRedirect = $false
+$handler.UseProxy = $false
+$http = [System.Net.Http.HttpClient]::new($handler)
+$http.Timeout = [TimeSpan]::FromMilliseconds(700)
+$script:state = 'Stopped'
+$script:stopAsked = $false
+$script:external = $false   # true when the server was started outside this window
+$script:activePort = ''     # port of the server this window tracks
+$script:toolsWarned = $false # the tools warning was shown for the current server
+$loadProg = [LlamaLoadProgress]::new()
+$script:feedStarted = $false   # the progress request for the current start was made
+$script:loadMarks = 0          # 25, 50, 75, 100: the last one written to the log
+$script:loadModeSet = $false   # the load mode was set to none one time for exact progress
+$win.TaskbarItemInfo = [System.Windows.Shell.TaskbarItemInfo]::new()
+$script:loadStart = $null      # when the start of the model began
+$script:loadTimes = @{}        # model file -> seconds its last load took, for the estimate
+$script:speedBlocked = $false # the server refused the speed request (it has a key); ask no more
+$script:keyRequired = $false # the key box, as it was at the last start
+$script:startKey = ''       # key given to the server this window started
+$script:secretValues = @()  # masked in every log line while set
+$script:adopted = $null     # id and start time of the adopted process, the only one Stop may end
+$script:hidden = 0
+$script:tick = 0
+$script:upd = 'unknown'     # state of the Update tab
+$script:updBusy = 'checking', 'updating', 'building', 'cloning'
+$script:lastCheck = ''
+$script:web = $null
+$script:smokeResult = 'webview: not started'
+
+# No request made here carries an API key: the chat page asks for the key itself. The one place
+# that sends the key is the loading progress request (LlamaLoadProgress), to our own server only.
+function Get-Text([string]$url) {
+    $r = $http.GetAsync($url).GetAwaiter().GetResult()
+    return [pscustomobject]@{ Code = [int]$r.StatusCode; Body = $r.Content.ReadAsStringAsync().GetAwaiter().GetResult() }
+}
+
+# 'ready', 'loading', or 'none'. /health needs no API key, so this also works for protected servers.
+function Get-LlamaHealth([string]$port) {
+    try {
+        $r = Get-Text "http://127.0.0.1:$port/health"
+        if ($r.Code -eq 200 -and $r.Body -match '"status"\s*:\s*"ok"') { return 'ready' }
+        if ($r.Code -eq 503 -and $r.Body -match 'Loading model' -and $r.Body -match 'unavailable_error') { return 'loading' }
+    } catch { }
+    return 'none'
+}
+
+# Many services answer /health. True only when the server on the port is known to be llama-server:
+# a Windows process named llama-server owns the port, or (no Windows owner, e.g. WSL) /props has build_info.
+function Test-IsLlamaServer([string]$port, $owner) {
+    if ($owner.Found) { return [bool]($owner.Proc -and $owner.Proc.ProcessName -eq 'llama-server') }
+    try { return ((Get-Text "http://127.0.0.1:$port/props").Body -match '"build_info"') } catch { return $false }
+}
+
+# True only when the process this window started is the one that listens on the port.
+# Extra options can move our server to another port or address; then someone else answers here.
+function Test-PortIsOurs([string]$port) {
+    if ($script:external -or -not $runner.Running) { return $false }
+    $c = @(Get-NetTCPConnection -LocalPort ([int]$port) -State Listen -ErrorAction SilentlyContinue | Where-Object { $_.LocalAddress -in '127.0.0.1', '0.0.0.0', '::' })
+    return [bool]($c.Count -gt 0 -and @($c | Where-Object { $_.OwningProcess -ne $runner.P.Id }).Count -eq 0)
+}
+
+# The process that answers on 127.0.0.1:<port>. Found = a Windows process owns the port.
+function Get-PortOwner([string]$port) {
+    $c = @(Get-NetTCPConnection -LocalPort ([int]$port) -State Listen -ErrorAction SilentlyContinue | Where-Object { $_.LocalAddress -in '127.0.0.1', '0.0.0.0', '::', '::1' })
+    $pick = $c | Sort-Object { [array]::IndexOf(@('127.0.0.1', '0.0.0.0', '::1', '::'), $_.LocalAddress) } | Select-Object -First 1
+    if (-not $pick) { return [pscustomobject]@{ Found = $false; Proc = $null } }
+    return [pscustomobject]@{ Found = $true; Proc = (Get-Process -Id $pick.OwningProcess -ErrorAction SilentlyContinue) }
+}
+
+$script:pages = @{ Server = 'PageServer'; Perf = 'PagePerf'; Update = 'PageUpdate'; Chat = 'PageChat' }
+$script:preShown = $false
+
+function Show-Page([string]$name) {
+    foreach ($k in $script:pages.Keys) { $ui[$script:pages[$k]].Visibility = if ($k -eq $name) { 'Visible' } else { 'Collapsed' } }
+    $ui["Nav$name"].IsChecked = $true
+    # the tools list fills when the Update page opens for the first time (it takes a few seconds)
+    if ($name -eq 'Update' -and -not $script:preShown) {
+        $script:preShown = $true
+        try {
+            if ($script:RepoDir) { Show-Prerequisites (Get-Prerequisites 'build' $script:RepoDir) }
+            else { Show-Prerequisites (Get-Prerequisites 'clone' ([System.IO.Path]::GetPathRoot($env:SystemRoot))) }
+        } catch { }
+    }
+}
+
+function Set-ToolsBadge([string]$text, [string]$color) {
+    $ui.ToolsBadgeText.Text = $text
+    $ui.ToolsBadge.Background = [Windows.Media.BrushConverter]::new().ConvertFromString($color)
+}
+
+# ---- more server options, from one table ----
+# Empty = the option is not passed, so the server uses its own default.
+# Kind: int, float, or enum (Map: shown word -> value for the server).
+$script:tune = @(
+    @{ Name = 'Temp';            Label = 'Temperature';          Flag = '--temp';               Kind = 'float'; Min = 0;    Max = 5 }
+    @{ Name = 'TopK';            Label = 'Top-k';                Flag = '--top-k';              Kind = 'int';   Min = 0;    Max = 100000 }
+    @{ Name = 'TopP';            Label = 'Top-p';                Flag = '--top-p';              Kind = 'float'; Min = 0;    Max = 1 }
+    @{ Name = 'MinP';            Label = 'Min-p';                Flag = '--min-p';              Kind = 'float'; Min = 0;    Max = 1 }
+    @{ Name = 'RepeatPenalty';   Label = 'Repeat penalty';       Flag = '--repeat-penalty';     Kind = 'float'; Min = 0;    Max = 5 }
+    @{ Name = 'PresencePenalty'; Label = 'Presence penalty';     Flag = '--presence-penalty';   Kind = 'float'; Min = -2;   Max = 2 }
+    @{ Name = 'Predict';         Label = 'Maximum reply length'; Flag = '-n';                   Kind = 'int';   Min = -1;   Max = 10000000 }
+    @{ Name = 'Reasoning';       Label = 'Reasoning';            Flag = '--reasoning';          Kind = 'enum';  Map = @{ auto = 'auto'; on = 'on'; off = 'off' } }
+    @{ Name = 'ReasoningBudget'; Label = 'Reasoning budget';     Flag = '--reasoning-budget';   Kind = 'int';   Min = -1;   Max = 10000000 }
+    @{ Name = 'Batch';           Label = 'Batch size';           Flag = '-b';                   Kind = 'int';   Min = 1;    Max = 1000000 }
+    @{ Name = 'UBatch';          Label = 'Physical batch size';  Flag = '-ub';                  Kind = 'int';   Min = 1;    Max = 1000000 }
+    @{ Name = 'ThreadsBatch';    Label = 'Batch threads';        Flag = '-tb';                  Kind = 'int';   Min = 1;    Max = 1024 }
+    @{ Name = 'CacheRam';        Label = 'Prompt cache in RAM';  Flag = '--cache-ram';          Kind = 'int';   Min = -1;   Max = 4194304 }
+    @{ Name = 'CacheReuse';      Label = 'Cache reuse';          Flag = '--cache-reuse';        Kind = 'int';   Min = 0;    Max = 10000000 }
+    @{ Name = 'Parallel';        Label = 'Parallel requests';    Flag = '-np';                  Kind = 'int';   Min = 1;    Max = 256 }
+    @{ Name = 'SleepIdle';       Label = 'Unload when idle';     Flag = '--sleep-idle-seconds'; Kind = 'int';   Min = -1;   Max = 31536000 }
+    @{ Name = 'CacheTypeK';      Label = 'Context cache type K'; Flag = '-ctk';                 Kind = 'enum';  Map = @{ f16 = 'f16'; q8_0 = 'q8_0'; q4_0 = 'q4_0' } }
+    @{ Name = 'CacheTypeV';      Label = 'Context cache type V'; Flag = '-ctv';                 Kind = 'enum';  Map = @{ f16 = 'f16'; q8_0 = 'q8_0'; q4_0 = 'q4_0' } }
+    @{ Name = 'Prio';            Label = 'Process priority';     Flag = '--prio';               Kind = 'enum';  Map = @{ low = '-1'; normal = '0'; medium = '1'; high = '2' } }
+    @{ Name = 'LoadMode';        Label = 'Load mode';            Flag = '--load-mode';          Kind = 'enum';  Map = @{ none = 'none'; mmap = 'mmap'; mlock = 'mlock'; 'mmap+mlock' = 'mmap+mlock'; dio = 'dio' } }
+)
+
+# the text of one of these settings as the user sees it; '' when it is not set
+function Get-TuneText($d) {
+    $c = $ui["T_$($d.Name)"]
+    if ($d.Kind -eq 'enum') { if ($c.SelectedIndex -le 0) { return '' } else { return [string]$c.SelectedItem.Content } }
+    return $c.Text.Trim()
+}
+
+function Get-TuneValues {
+    $h = [ordered]@{}
+    foreach ($d in $script:tune) { $t = Get-TuneText $d; if ($t) { $h[$d.Name] = $t } }
+    return $h
+}
+
+function Set-TuneValues($values) {
+    foreach ($d in $script:tune) {
+        $v = if ($null -ne $values) { [string]$values.($d.Name) } else { '' }
+        $c = $ui["T_$($d.Name)"]
+        if ($d.Kind -eq 'enum') {
+            $c.SelectedIndex = 0
+            for ($i = 1; $i -lt $c.Items.Count; $i++) { if ([string]$c.Items[$i].Content -eq $v) { $c.SelectedIndex = $i } }
+        } else { $c.Text = $v }
+    }
+}
+
+# Args = what goes on the command line. Errors = one text for each value that is not valid.
+# Numbers use a point as the decimal sign, on every Windows language setting.
+function Get-TuneArgs {
+    $list = @(); $errors = @()
+    $inv = [System.Globalization.CultureInfo]::InvariantCulture
+    foreach ($d in $script:tune) {
+        $t = Get-TuneText $d
+        if (-not $t) { continue }
+        if ($d.Kind -eq 'enum') {
+            # the load mode goes on the command line one time: the extra options win if they name it
+            if ($d.Name -eq 'LoadMode' -and $ui.ExtraBox.Text -match '(^|\s)(--load[-_]mode|-lm)(\s|=|$)') { continue }
+            if ($d.Map.ContainsKey($t)) { $list += @($d.Flag, $d.Map[$t]) } else { $errors += "$($d.Label): '$t' is not a choice." }
+            continue
+        }
+        $v = 0.0
+        $style = if ($d.Kind -eq 'int') { [System.Globalization.NumberStyles]::AllowLeadingSign } else { [System.Globalization.NumberStyles]'AllowLeadingSign, AllowDecimalPoint' }
+        if (-not [double]::TryParse($t, $style, $inv, [ref]$v) -or $v -lt $d.Min -or $v -gt $d.Max) {
+            $errors += "$($d.Label): use a $(if ($d.Kind -eq 'int') { 'whole number' } else { 'number with a point, for example 0.7,' }) from $($d.Min) to $($d.Max)."
+            continue
+        }
+        $list += @($d.Flag, $(if ($d.Kind -eq 'int') { ([long]$v).ToString($inv) } else { $v.ToString('0.####', $inv) }))
+    }
+    return [pscustomobject]@{ Args = $list; Errors = $errors }
+}
+
+# ---- profiles: a named set of the performance settings ----
+# The API key choice and the coding tools are not in a profile, so a switch of profile cannot
+# take the key away or turn the tools on. The extra options are kept without a key or token.
+# True when the text holds a word that looks like an option that gives the model tools, or says
+# where the tools run. Forge does not know which options take a value, so it cannot tell an option
+# from the value of another one (an alias named "--agent"). So the text is never taken apart:
+# extra options with such a word are left out of a profile as a whole, and a profile never
+# replaces extra options that hold one.
+function Test-HasToolsWord([string]$text) {
+    foreach ($t in ($text.Trim() -split '\s+' | Where-Object { $_ })) {
+        $name = ($t.Trim('"', "'") -split '=', 2)[0].Trim('"', "'").Replace('_', '-').ToLowerInvariant()
+        if ($name -match '^-{1,2}(no-)?(ag|agent|tools|tools-runtime|ui-agent|mcp-[a-z-]+|ui-mcp-[a-z-]+|webui-mcp-[a-z-]+)$') { return $true }
+        # options that load more options from another place: a preset file, or a Hugging Face
+        # repository that can hold a preset. Either can turn tools on.
+        if ($name -match '^-{1,2}(models-preset|hf|hfr|hf-repo)$') { return $true }
+    }
+    return $false
+}
+
+function Get-Profiles {
+    try { $o = Get-Content -LiteralPath $script:profilesFile -Raw -ErrorAction Stop | ConvertFrom-Json -AsHashtable } catch { $o = $null }
+    if ($o -is [System.Collections.IDictionary]) { return $o } else { return @{} }
+}
+
+function Get-ProfileData {
+    return [ordered]@{
+        Moe = $ui.MoeBox.Text; Ctx = $ui.CtxBox.Text; Ngl = $ui.NglBox.Text; Threads = $ui.ThreadsBox.Text
+        Vision = [bool]$ui.VisionChk.IsChecked; Fa = [bool]$ui.FaChk.IsChecked; Mtp = [bool]$ui.MtpChk.IsChecked
+        Extra = $(if (Test-HasToolsWord $ui.ExtraBox.Text) { '' } else { Get-ExtraForFile $ui.ExtraBox.Text }); Tune = (Get-TuneValues)
+    }
+}
+
+function Set-ProfileData($p) {
+    $ui.MoeBox.Text = [string]$p.Moe; $ui.CtxBox.Text = [string]$p.Ctx; $ui.NglBox.Text = [string]$p.Ngl; $ui.ThreadsBox.Text = [string]$p.Threads
+    $ui.VisionChk.IsChecked = [bool]$p.Vision; $ui.FaChk.IsChecked = [bool]$p.Fa; $ui.MtpChk.IsChecked = [bool]$p.Mtp
+    # the extra options change only when neither side holds a tools word; see Test-HasToolsWord
+    $new = Get-ExtraForFile ([string]$p.Extra)
+    if (Test-HasToolsWord $ui.ExtraBox.Text) { Add-Log 'The extra options hold a tools option, so the profile did not change them.' }
+    elseif (Test-HasToolsWord $new) { Add-Log 'The profile holds a tools option in its extra options. They were not used.' }
+    else { $ui.ExtraBox.Text = $new }
+    Set-TuneValues $p.Tune
+}
+
+function Save-Profile([string]$name) {
+    $all = Get-Profiles
+    $all[$name] = Get-ProfileData
+    $all | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $script:profilesFile -Encoding utf8
+}
+
+function Remove-Profile([string]$name) {
+    $all = Get-Profiles
+    $all.Remove($name)
+    $all | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $script:profilesFile -Encoding utf8
+}
+
+function Update-ProfileBox([string]$select) {
+    $script:profileLoading = $true
+    $ui.ProfileBox.Items.Clear()
+    foreach ($n in ((Get-Profiles).Keys | Sort-Object)) { [void]$ui.ProfileBox.Items.Add([string]$n) }
+    if ($select -and $ui.ProfileBox.Items.Contains($select)) { $ui.ProfileBox.SelectedItem = $select }
+    $script:profileLoading = $false
+}
+
+function Get-ServerArgs([switch]$NoExtra) {
+    $m = $ui.ModelBox.SelectedItem
+    if (-not $m) { return @() }
+    $a = @('-m', $m.Path)
+    if ($ui.VisionChk.IsChecked -and $m.Mmproj) { $a += @('--mmproj', $m.Mmproj) }
+    $a += '--jinja'
+    if ($ui.FaChk.IsChecked) { $a += @('-fa', 'on') }
+    $a += @('-c', $ui.CtxBox.Text.Trim(), '-ngl', $ui.NglBox.Text.Trim(), '--n-cpu-moe', $ui.MoeBox.Text.Trim(), '-t', $ui.ThreadsBox.Text.Trim())
+    $a += @('--host', '127.0.0.1', '--port', $ui.PortBox.Text.Trim(), '--metrics')
+    # always passed when the box is ticked: Start makes sure the file holds a key
+    if ($ui.KeyChk.IsChecked) { $a += @('--api-key-file', $keyFile) }
+    if ($ui.ToolsChk.IsChecked) { $a += @('--tools', 'all') }
+    if ($ui.MtpChk.IsChecked) { $a += @('--spec-type', 'draft-mtp') }
+    $a += @((Get-TuneArgs).Args)
+    $extra = if ($NoExtra) { '' } else { $ui.ExtraBox.Text.Trim() }
+    if ($extra) { $a += ($extra -split '\s+') }
+    return $a
+}
+
+# True when the server will have its file and command tools, however that was asked for:
+# the checkbox, the extra options (--tools, --agent, -ag) or the environment it inherits.
+function Test-ToolsOn($list) {
+    foreach ($t in @($list)) {
+        $name = ("$t".Trim('"', "'") -split '=', 2)[0].Replace('_', '-').ToLowerInvariant()
+        if ($name -in '--tools', '--agent', '-ag', '--mcp-servers-config', '--mcp-servers-json') { return $true }
+    }
+    foreach ($v in $env:LLAMA_ARG_TOOLS, $env:LLAMA_ARG_AGENT) {
+        if ($v -and $v.Trim().ToLowerInvariant() -notin '0', 'false', 'off', 'no') { return $true }
+    }
+    return $false
+}
+
+# Ask the running server itself. This also covers tools turned on by a config.ini file or by
+# MCP servers, which the options and the environment do not show.
+function Show-ToolsWarning([string]$port) {
+    if ($script:toolsWarned) { return }
+    $script:toolsWarned = $true
+    # a server that this window started with a key refuses the question: do not send it
+    $code = if (-not $script:external -and $script:keyRequired) { 401 } else { try { (Get-Text "http://127.0.0.1:$port/tools").Code } catch { 0 } }
+    # the server answers 403 only when it has no tools; every other answer gets a warning
+    if ($code -eq 403) { Add-Log 'Coding tools are off (the server reports none).'; Set-ToolsBadge 'Coding tools are off' '#173A2B'; return }
+    if ($code -eq 200) {
+        Set-ToolsBadge 'Coding tools are on' '#3D3013'
+        Add-Log 'Coding tools are on (the server reports them; check config.ini and the MCP settings): requests to this server can change files and run commands. Do not give it a public address (tunnel) in this state.'
+        return
+    }
+    Set-ToolsBadge 'Coding tools may be on' '#3D3013'
+    $why = if ($code -eq 401) { 'the server has an API key, and this window does not send it' } else { "the server did not answer the question (HTTP $code)" }
+    Add-Log "Coding tools may be on: $why. A config.ini file can turn them on. Check before you give the server a public address (tunnel)."
+}
+
+function Format-CommandLine([switch]$MaskSecrets) {
+    # With a key in the extra options, none of them are shown: a quoted key can span several words,
+    # so masking word by word could leave a part of it. Start refuses these options anyway.
+    $dropExtra = $MaskSecrets -and (Test-HasSecret $ui.ExtraBox.Text)
+    $list = @(Get-ServerArgs -NoExtra:$dropExtra)
+    if ($dropExtra) { $list += '[extra options not shown: they hold a key or token]' }
+    $quoted = $list | ForEach-Object { if ($_ -match '\s') { '"' + $_ + '"' } else { $_ } }
+    $exe = if ($ServerExe -and (Test-Path $ServerExe)) { (Resolve-Path $ServerExe).Path } else { 'llama-server.exe' }
+    return ('"{0}" {1}' -f $exe, ($quoted -join ' '))
+}
+
+function Update-CommandLine { $ui.CmdBox.Text = Format-CommandLine -MaskSecrets }
+
+function Set-State([string]$s, [string]$text) {
+    $script:state = $s
+    $ui.StateText.Text = $text
+    $colors = @{ Stopped = '#2A2F38'; Loading = '#3D3013'; Ready = '#173A2B'; Failed = '#421C19' }
+    $brush = [Windows.Media.BrushConverter]::new()
+    $ui.StatePill.Background = $brush.ConvertFromString($colors[$s])
+    foreach ($n in $colors.Keys) {
+        $ui["Chip$n"].Background = $brush.ConvertFromString($(if ($n -eq $s) { $colors[$n] } else { '#00000000' }))
+        $ui["ChipText$n"].Foreground = $brush.ConvertFromString($(if ($n -eq $s) { '#FFFFFF' } else { '#A3A9B5' }))
+    }
+    if ($s -ne 'Loading') { $loadProg.Stop(); Set-LoadDisplay $false $null '' }
+    $ui.AddrText.Text = "http://127.0.0.1:$(if ($script:activePort) { $script:activePort } else { $ui.PortBox.Text.Trim() })"
+    $busy = $s -in 'Loading', 'Ready'
+    $ui.StartBtn.IsEnabled = -not $busy
+    $ui.StopBtn.IsEnabled = $busy
+    $ui.ModelBox.IsEnabled = -not $busy
+    # stays editable for an outside server: a new port lets go of it
+    $ui.PortBox.IsEnabled = (-not $busy) -or $script:external
+}
+
+# A line that the server printed. The reader ends a server line only at a line feed, so a value
+# with a carriage return in it stays on its line and is masked with it. No line is hidden by a
+# guess. A key with a line feed in it would print over two lines; this window does not start a
+# server with such a key (see Test-KeyHasControlChar), so that case does not occur here.
+function Add-ServerLog([string]$line) { Add-Log $line }
+
+# True when the file is missing or holds no key line at all (only empty lines and comments).
+# Only then may a new key be written without a question: a file with any other content is the
+# user's, and is never replaced by a start.
+function Test-KeyFileEmpty([string]$path) {
+    if (-not (Test-Path -LiteralPath $path)) { return $true }
+    try { $bytes = [System.IO.File]::ReadAllBytes($path) } catch { return $false }
+    # every kind of line end counts here (also a carriage return alone, as old Mac files have), so
+    # a key after a comment is found whatever program wrote the file
+    foreach ($k in ([System.Text.Encoding]::Latin1.GetString($bytes) -split '[\r\n]+')) {
+        if ($k -and -not $k.StartsWith('#')) { return $false }
+    }
+    return $true
+}
+
+# '' when every key line of the file is usable, else what is wrong. The server takes each line
+# that is not empty and does not start with '#' as one key, with all its characters.
+function Get-KeyFileProblem([string]$path) {
+    try { $bytes = [System.IO.File]::ReadAllBytes($path) } catch { return "The key file $path cannot be read." }
+    $bom = ($bytes.Length -ge 3 -and $bytes[0] -eq 0xEF -and $bytes[1] -eq 0xBB -and $bytes[2] -eq 0xBF) -or ($bytes.Length -ge 2 -and (($bytes[0] -eq 0xFF -and $bytes[1] -eq 0xFE) -or ($bytes[0] -eq 0xFE -and $bytes[1] -eq 0xFF)))
+    if ($bom) { return "The key file $path starts with a byte order mark, which becomes a part of the first key. Save it as plain ASCII, or press New key." }
+    if ($bytes -contains 0) { return "The key file $path is not plain text (it holds zero bytes)." }
+    # each byte as one character, so nothing is decoded away before the check
+    $text = [System.Text.Encoding]::Latin1.GetString($bytes)
+    # The server ends a line only at a line feed. A carriage return that is not a part of a Windows
+    # line end stays inside the line: a file with such line ends is one long line to the server.
+    if ($text -match "`r(?!`n)") { return "The key file $path holds a carriage return that is not a part of a Windows line end. The server does not read such a file as separate lines." }
+    $n = 0
+    foreach ($line in ($text -split "`n")) {
+        $n++
+        $k = if ($line.EndsWith("`r")) { $line.Substring(0, $line.Length - 1) } else { $line }   # Windows line end
+        if (-not $k -or $k.StartsWith('#')) { continue }
+        if (Test-KeyHasControlChar $k) { return "Line $n of the key file $path holds a control character (a tab, or a stray carriage return)." }
+        if ($k -ne $k.Trim()) { return "Line $n of the key file $path starts or ends with a space, which becomes a part of the key." }
+    }
+    return ''
+}
+
+# a key or token with a line break or another control character cannot be masked in a log
+function Test-KeyHasControlChar([string]$value) { return [bool]($value -match '[\x00-\x1F\x7F]') }
+
+# A connection to the port whose server side is held by the process $serverPid, or $null.
+# The connection is opened first and looked up after, so the answer is about this very connection
+# and not about who listened a moment before. The caller sends the API key on it and nowhere else.
+function Open-CheckedConnection([int]$port, [int]$serverPid) {
+    $sock = [System.Net.Sockets.Socket]::new([System.Net.Sockets.AddressFamily]::InterNetwork, [System.Net.Sockets.SocketType]::Stream, [System.Net.Sockets.ProtocolType]::Tcp)
+    try {
+        $sock.Connect([System.Net.IPAddress]::Loopback, $port)
+        $mine = $sock.LocalEndPoint.Port
+        $rows = @(Get-NetTCPConnection -LocalPort $port -RemotePort $mine -ErrorAction SilentlyContinue | Where-Object { $_.LocalAddress -eq '127.0.0.1' })
+        if ($rows.Count -eq 1 -and $serverPid -gt 0 -and [int]$rows[0].OwningProcess -eq $serverPid) { return $sock }
+    } catch { }
+    $sock.Dispose()
+    return $null
+}
+
+# The loading bar. Three sources, the best one that is there:
+# 1. the progress the server sends (exact with --load-mode none),
+# 2. the time the last load of the same model and load mode took,
+# 3. only the time that went by.
+# It shows in four places: the thin bar under the top bar (every page), the line in the State
+# card, the text of the Chat page, and the taskbar button.
+function Get-LoadKey { return "$($script:loadModel)|$(Get-TuneText ($script:tune | Where-Object { $_.Name -eq 'LoadMode' }))" }
+
+function Set-LoadDisplay([bool]$on, $pct, [string]$text) {
+    if (-not $on) {
+        $ui.TopLoadBar.IsIndeterminate = $false; $ui.TopLoadBar.Value = 0
+        $ui.LoadBar.IsIndeterminate = $false; $ui.LoadPanel.Visibility = 'Hidden'
+        $win.TaskbarItemInfo.ProgressState = 'None'
+        if (-not $script:web -or $script:web.Visibility -ne 'Visible') { $ui.ChatHint.Text = 'Start the server to use chat.' }
+        return
+    }
+    $ui.LoadPanel.Visibility = 'Visible'
+    $ui.LoadText.Text = $text
+    $ui.ChatHint.Text = $text
+    if ($null -eq $pct) {
+        $ui.TopLoadBar.IsIndeterminate = $true; $ui.LoadBar.IsIndeterminate = $true
+        $win.TaskbarItemInfo.ProgressState = 'Indeterminate'
+    } else {
+        $ui.TopLoadBar.IsIndeterminate = $false; $ui.LoadBar.IsIndeterminate = $false
+        $ui.TopLoadBar.Value = $pct; $ui.LoadBar.Value = $pct
+        $win.TaskbarItemInfo.ProgressState = 'Normal'; $win.TaskbarItemInfo.ProgressValue = $pct / 100
+    }
+}
+
+function Update-LoadBar {
+    if ($script:state -ne 'Loading') {
+        if ($ui.LoadPanel.Visibility -eq 'Visible') { Set-LoadDisplay $false $null '' }
+        return
+    }
+    $sec = if ($script:loadStart) { [int]((Get-Date) - $script:loadStart).TotalSeconds } else { 0 }
+    $names = @{ text_model = 'the model'; mmproj_model = 'the image part'; spec_model = 'the draft model' }
+    if ($loadProg.Status -eq 200 -and $loadProg.StageCount -gt 0) {
+        $pct = [Math]::Min(100, [Math]::Max(0, 100 * ($loadProg.StageIndex + $loadProg.Value) / $loadProg.StageCount))
+        $what = if ($names[$loadProg.Stage]) { $names[$loadProg.Stage] } else { 'the model' }
+        Set-LoadDisplay $true $pct ('Loading {0}: part {1} of {2}, {3:N0}% of this part. {4} s so far.' -f $what, ($loadProg.StageIndex + 1), $loadProg.StageCount, (100 * $loadProg.Value), $sec)
+        $ui.StateText.Text = 'Loading model... {0:N0}%' -f $pct
+        # marks in the log, so a pasted log shows if the figures followed the real load
+        foreach ($m in 25, 50, 75, 100) { if ($pct -ge $m -and $script:loadMarks -lt $m) { $script:loadMarks = $m; Add-Log "Loading: $m% after $sec s (from the server)." } }
+        return
+    }
+    $last = if ($script:loadModel -and -not $script:external) { [double]$script:loadTimes[(Get-LoadKey)] } else { 0 }
+    $why = if ($loadProg.Status -in 401, 403) { ' The server did not give its progress to this window.' } else { '' }
+    if ($last -ge 1) {
+        $pct = [Math]::Min(95, 100 * $sec / $last)
+        Set-LoadDisplay $true $pct "Loading: $sec s so far, approximately $([Math]::Max(0, [int]($last - $sec))) s left. This is an estimate from the last load ($([int]$last) s).$why"
+        $ui.StateText.Text = 'Loading model... about {0:N0}%' -f $pct
+    } else {
+        Set-LoadDisplay $true $null "Loading: $sec s so far.$why"
+    }
+}
+
+function Add-Log([string]$line) {
+    # the server can echo its arguments, for example in an error about one of them
+    foreach ($v in $script:secretValues) { if ($v) { $line = $line.Replace($v, '***') } }
+    # also by name, for a value that is printed in another form than it was typed
+    $line = $line -replace '(?i)(bearer\s+)[^\s"'',;*]{4,}', '$1***'
+    # the server's trace prints "api_keys: ****" and the last 4 characters of each key; a key of
+    # 4 characters shows in full there, so the stars and what follows them are masked as one
+    # A key can hold any character (a semicolon, a space), so after the 4 stars of the server
+    # the rest of the line is masked. The server prints nothing else on that line.
+    $line = $line -replace '(?i)((?:api[-_ ]?keys?|hf[-_ ]?tokens?)["'']?\s*[:=]\s*["'']?)\*{4,}.*$', '$1***'
+    $line = $line -replace '(?i)((?:api[-_ ]?keys?|hf[-_ ]?tokens?)["'']?\s*[:=]\s*["'']?)[^\s"'',;*=:]{4,}', '$1***'
+    $line = $line -replace '(?i)(--(?:api[-_]key|hf[-_]token)\s+["'']?)[^\s"'',;*-][^\s"'',;*]{3,}', '$1***'
+    # A name with no sign after it ("API key abc...", "api keys: ..."): mask only a word that looks
+    # like a key (12 or more characters with a digit), so plain words and file names stay.
+    $line = $line -replace '(?i)((?:api[-_ ]?key|hf[-_ ]?token)(?![-_]file)\w*["'']?\s*[:=]?\s*["'']?)(?=[^\s"'',;*=:]*\d)[^\s"'',;*=:\\/.]{12,}', '$1***'
+    if ($ui.HideChk.IsChecked -and $line -match 'unused tensor') { $script:hidden++; return }
+    if ($ui.LogBox.Text.Length -gt 400000) { $ui.LogBox.Text = $ui.LogBox.Text.Substring(200000) }
+    $ui.LogBox.AppendText($line + "`r`n")
+    $ui.LogBox.ScrollToEnd()
+}
+
+function Show-Chat {
+    if (-not $script:web) {
+        $script:web = [Microsoft.Web.WebView2.Wpf.WebView2]::new()
+        $props = [Microsoft.Web.WebView2.Wpf.CoreWebView2CreationProperties]::new()
+        $props.UserDataFolder = Join-Path $dataDir 'webview'
+        $script:web.CreationProperties = $props
+        $script:web.DefaultBackgroundColor = [System.Drawing.Color]::FromArgb(20, 20, 20)
+        $script:web.Add_CoreWebView2InitializationCompleted({
+            param($s, $e)
+            $script:smokeResult = if ($e.IsSuccess) { 'webview: ok' } else { 'webview: FAILED ' + $e.InitializationException.Message }
+        })
+        [void]$ui.ChatHost.Children.Add($script:web)
+    }
+    $script:web.Visibility = 'Visible'
+    $ui.ChatHint.Visibility = 'Collapsed'
+}
+
+function Open-Chat([string]$url) {
+    Show-Chat
+    $script:web.Source = [Uri]$url
+}
+
+function Hide-Chat {
+    Set-ToolsBadge 'Coding tools: not checked' '#2A2F38'
+    $ui.ChatHint.Text = 'Start the server to use chat.'
+    if ($script:web) { $script:web.Visibility = 'Collapsed' }
+    $ui.ChatHint.Visibility = 'Visible'
+}
+
+# Secret values must not reach the settings file or the log.
+# llama-server reads '_' in an option name as '-', so names are compared the same way.
+$script:secretOptions = '--api-key', '--hf-token', '-hft'
+
+function Test-SecretOption([string]$token) {
+    $name = ($token.Trim('"', "'") -split '=', 2)[0].Trim('"', "'").Replace('_', '-').ToLowerInvariant()
+    return $name -in $script:secretOptions
+}
+
+# $Mode 'mask' keeps the option and shows *** for its value, 'remove' drops both
+function Edit-Secrets([string]$text, [string]$Mode) {
+    $out = [System.Collections.Generic.List[string]]::new()
+    $skipNext = $false
+    foreach ($t in ($text.Trim() -split '\s+' | Where-Object { $_ })) {
+        if ($skipNext) { $skipNext = $false; if ($Mode -eq 'mask') { $out.Add('***') }; continue }
+        if (Test-SecretOption $t) {
+            if ($t.Contains('=')) { if ($Mode -eq 'mask') { $out.Add(($t -split '=', 2)[0] + '=***') } }
+            else { $skipNext = $true; if ($Mode -eq 'mask') { $out.Add($t) } }
+            continue
+        }
+        $out.Add($t)
+    }
+    return ($out -join ' ')
+}
+# the secret values in a list of arguments, so they can be masked wherever they show up
+function Get-SecretValues($list) {
+    $list = @($list)
+    for ($i = 0; $i -lt $list.Count; $i++) {
+        if (-not (Test-SecretOption $list[$i])) { continue }
+        if ($list[$i].Contains('=')) { ($list[$i] -split '=', 2)[1].Trim('"') }
+        elseif ($i + 1 -lt $list.Count) { $list[$i + 1].Trim('"') }
+    }
+}
+# The extra options as they can go into a file. With a key or token in them, nothing is kept:
+# a quoted key can span several words, so a removal word by word could leave a part of it.
+function Get-ExtraForFile([string]$text) { if (Test-HasSecret $text) { return '' } else { return $text.Trim() } }
+function Hide-ApiKey([string]$text) { return Edit-Secrets $text 'mask' }
+function Remove-ApiKey([string]$text) { return Edit-Secrets $text 'remove' }
+function Test-HasSecret([string]$text) { return [bool]@($text.Trim() -split '\s+' | Where-Object { $_ -and (Test-SecretOption $_) }).Count }
+
+# 'release' = the newest release tag (vX.Y.Z). 'dev' = the newest commit of the default branch;
+# that code changes each day and names itself "-dev".
+function Get-Channel { if ($ui.ChannelBox.SelectedIndex -eq 1) { return 'dev' } else { return 'release' } }
+
+# While the box holds a key or token, the file keeps the extra options it had before, so the
+# other options are not lost at the next start. The log says this one time.
+$script:savedExtra = ''
+$script:extraNoteShown = $false
+function Get-ExtraToSave {
+    if (Test-HasSecret $ui.ExtraBox.Text) {
+        if (-not $script:extraNoteShown) {
+            $script:extraNoteShown = $true
+            Add-Log 'The extra options hold a key or token, so they are not saved. The settings file keeps the extra options from before.'
+        }
+        # whatever was kept from before, a text with a key in it never goes to the file
+        if (Test-HasSecret $script:savedExtra) { $script:savedExtra = '' }
+        return $script:savedExtra
+    }
+    $script:extraNoteShown = $false
+    $script:savedExtra = $ui.ExtraBox.Text.Trim()
+    return $script:savedExtra
+}
+
+function Save-Settings {
+    @{
+        Model = $ui.ModelBox.SelectedItem.Path; Moe = $ui.MoeBox.Text; Ctx = $ui.CtxBox.Text; Ngl = $ui.NglBox.Text
+        Threads = $ui.ThreadsBox.Text; Port = $ui.PortBox.Text; Extra = (Get-ExtraToSave)
+        Vision = [bool]$ui.VisionChk.IsChecked; Fa = [bool]$ui.FaChk.IsChecked; Tools = [bool]$ui.ToolsChk.IsChecked; Mtp = [bool]$ui.MtpChk.IsChecked; Key = [bool]$ui.KeyChk.IsChecked
+        RepoDir = $script:RepoDir; CheckAtStart = [bool]$ui.CheckStartChk.IsChecked; LastCheck = $script:lastCheck
+        Channel = (Get-Channel); LoadTimes = $script:loadTimes; LoadModeSet = $true; Tune = (Get-TuneValues); Profile = [string]$ui.ProfileBox.SelectedItem; Advanced = [bool]$ui.AdvChk.IsChecked
+    } | ConvertTo-Json | Set-Content -Path $settingsFile -Encoding utf8
+}
+
+function Restore-Settings {
+    if (-not (Test-Path $settingsFile)) { return }
+    try {
+        $s = Get-Content $settingsFile -Raw | ConvertFrom-Json
+        $ui.MoeBox.Text = $s.Moe; $ui.CtxBox.Text = $s.Ctx; $ui.NglBox.Text = $s.Ngl
+        $ui.ThreadsBox.Text = $s.Threads; $ui.PortBox.Text = $s.Port; $ui.ExtraBox.Text = $s.Extra
+        # an older or hand-changed file can hold a key in its extra options: do not keep it to write back
+        $script:savedExtra = if (Test-HasSecret ([string]$s.Extra)) { '' } else { [string]$s.Extra }
+        $ui.VisionChk.IsChecked = $s.Vision; $ui.FaChk.IsChecked = $s.Fa; $ui.ToolsChk.IsChecked = $s.Tools; $ui.MtpChk.IsChecked = $s.Mtp
+        $ui.KeyChk.IsChecked = [bool]$s.Key
+        if ($null -ne $s.CheckAtStart) { $ui.CheckStartChk.IsChecked = [bool]$s.CheckAtStart }
+        $script:lastCheck = [string]$s.LastCheck
+        $ui.ChannelBox.SelectedIndex = if ($s.Channel -eq 'dev') { 1 } else { 0 }
+        # seconds only, and only for a few models: nothing else from the file is used
+        if ($s.LoadTimes) { foreach ($pr in @($s.LoadTimes.PSObject.Properties | Select-Object -First 50)) { $v = 0.0; if ([double]::TryParse([string]$pr.Value, [ref]$v) -and $v -ge 1 -and $v -lt 86400) { $script:loadTimes[[string]$pr.Name] = $v } } }
+        Set-TuneValues $s.Tune
+        $script:loadModeSet = [bool]$s.LoadModeSet
+        $ui.AdvChk.IsChecked = [bool]$s.Advanced
+        $script:savedProfile = [string]$s.Profile
+        $match = $ui.ModelBox.Items | Where-Object { $_.Path -eq $s.Model } | Select-Object -First 1
+        if ($match) { $ui.ModelBox.SelectedItem = $match }
+    } catch { }
+}
+
+function Update-Models {
+    $ui.ModelBox.Items.Clear()
+    foreach ($m in @(Get-Models $ModelsDir)) { [void]$ui.ModelBox.Items.Add($m) }
+    if ($ui.ModelBox.Items.Count -gt 0) { $ui.ModelBox.SelectedIndex = 0 }
+}
+
+function Start-Server {
+    if ($script:upd -in $script:updBusy) { Add-Log 'Not started: an update or a build runs. See the Update tab.'; return }
+    if (Test-RestoreNeeded) { Add-Log 'Not started: the last build failed and the old programs could not be put back. Press Build again on the Update tab.'; return }
+    if (-not $ServerExe -or -not (Test-Path $ServerExe)) { Add-Log "llama-server.exe not found: $ServerExe. See the Update tab."; return }
+    # A key typed here would be on the command line, where the server and this log can repeat it.
+    # So this window never starts a server with one: the key must come from a file.
+    if (Test-HasSecret $ui.ExtraBox.Text) {
+        Add-Log 'Not started: the extra options hold a key or token (--api-key, --hf-token).'
+        Add-Log 'Put the key in a text file and use --api-key-file <file>. For a Hugging Face token, set HF_TOKEN in Windows.'
+        Set-State 'Failed' 'Not started: key in options'
+        return
+    }
+    $bad = @((Get-TuneArgs).Errors)
+    if ($bad) {
+        foreach ($b in $bad) { Add-Log "Not started: $b" }
+        Add-Log 'Correct the value in Performance settings, or make the field empty.'
+        Set-State 'Failed' 'Not started: a setting is not valid'
+        return
+    }
+    # A ticked box must never give a server without a key. The key is read into memory one time;
+    # that value is what the server gets, so a later change to the file cannot remove it.
+    $script:keyRequired = [bool]$ui.KeyChk.IsChecked
+    $script:startKey = ''
+    if ($script:keyRequired) {
+        if (Test-KeyFileEmpty $keyFile) {
+            try { New-ApiKey; Add-Log "There was no API key. Created one in $keyFile" } catch { }
+        }
+        $script:startKey = Get-ApiKey
+        if (-not $script:startKey) {
+            Add-Log "Not started: an API key is required, and $keyFile holds no usable key. Press New key to replace the file."
+            Set-State 'Failed' 'Not started: no API key'
+            return
+        }
+    }
+    # The keys the server will use: every line of the key file (the server reads each line as it
+    # is, not only the first), and LLAMA_API_KEY from the environment, which the server always
+    # reads. One with a control character is refused; the log could not mask it. HF_TOKEN is not
+    # checked: a start from a local model file does not use it.
+    $problem = ''
+    if ($script:keyRequired) { $problem = Get-KeyFileProblem $keyFile }
+    if (-not $problem -and $env:LLAMA_API_KEY -and (Test-KeyHasControlChar $env:LLAMA_API_KEY)) { $problem = 'The key in the environment value LLAMA_API_KEY holds a line break or another control character.' }
+    if ($problem) {
+        Add-Log "Not started: $problem Use a key of normal characters."
+        Set-State 'Failed' 'Not started: key not usable'
+        return
+    }
+    $a = Get-ServerArgs
+    if ($a.Count -eq 0) { Add-Log "No model found in $ModelsDir"; return }
+    Save-Settings
+    $script:stopAsked = $false
+    $port = $ui.PortBox.Text.Trim()
+    if ((Get-LlamaHealth $port) -ne 'none') { Add-Log "A llama-server already runs on port $port."; return }
+    $script:external = $false
+    $script:activePort = $port
+    $script:warnedPort = $false
+    $script:speedBlocked = $false
+    # --api-key takes a comma-separated list, and the server can print one key at a time.
+    # Keys can also come from the environment the server inherits.
+    $raw = @(Get-SecretValues $a) + @($env:LLAMA_API_KEY, $env:HF_TOKEN)
+    $raw += $script:startKey
+    # the key file can hold more than one key; the server uses each line, so each one is masked
+    if ($script:keyRequired) { try { $raw += @(Get-Content -LiteralPath $keyFile | Where-Object { $_ -and -not $_.StartsWith('#') }) } catch { } }
+    $script:secretValues = @($raw | Where-Object { $_ } | ForEach-Object { $_; $_ -split ',' } | ForEach-Object { $_.Trim() } | Where-Object { $_ } | Select-Object -Unique | Sort-Object Length -Descending)
+    $script:hidden = 0
+    Add-Log ('> ' + (Format-CommandLine -MaskSecrets))
+    $script:toolsWarned = [bool](Test-ToolsOn $a)
+    if ($script:toolsWarned) { Set-ToolsBadge 'Coding tools are on' '#3D3013' }
+    if ($script:toolsWarned) { Add-Log 'Coding tools are on: requests to this server can change files and run commands. Do not give it a public address (tunnel) in this state.' }
+
+    $runner.Start((Resolve-Path $ServerExe).Path, [string[]]$a, (Split-Path (Resolve-Path $ServerExe).Path), $script:startKey)
+    $script:loadStart = Get-Date
+    $script:loadModel = if ($ui.ModelBox.SelectedItem) { [string]$ui.ModelBox.SelectedItem.Path } else { '' }
+    $script:loadMarks = 0
+    $loadProg.Stop()               # also drops what an earlier load left
+    # No key: ask for the progress now; the reader waits until the server answers.
+    # With a key: the request is made later, in Update-Status, after this server owns the port.
+    $script:feedStarted = $false
+    if (-not $script:keyRequired -and $port -match '^\d{1,5}$') { $loadProg.Start("http://127.0.0.1:$port/models/sse"); $script:feedStarted = $true }
+    Set-State 'Loading' 'Loading model...'
+    Update-LoadBar
+}
+
+function Stop-Server {
+    $script:stopAsked = $true
+    if ($script:external) {
+        # end only the process pinned at adoption, if it is still the same one
+        $p = if ($script:adopted) { Get-Process -Id $script:adopted.Id -ErrorAction SilentlyContinue }
+        if (-not $p -or $p.ProcessName -ne 'llama-server' -or $p.StartTime -ne $script:adopted.StartTime) {
+            Add-Log "The server on port $($script:activePort) is not a process this window can stop. Stop it where it was started."
+            $script:stopAsked = $false
+            return
+        }
+        $answer = [Windows.MessageBox]::Show($win, "This server was not started from this window.`n`nStop llama-server (process $($p.Id)) on port $($script:activePort)?", 'Stop server', 'YesNo', 'Warning')
+        if ($answer -ne 'Yes') { $script:stopAsked = $false; return }
+        # only this one process: what an outside server started is not ours to end
+        Add-Log "Stopping llama-server (process $($p.Id))"
+        $p.Kill()
+        $script:external = $false
+        $script:adopted = $null
+    }
+    $runner.Stop()
+    Hide-Chat
+    Set-State 'Stopped' 'Stopped'
+    $ui.SpeedText.Text = 'Speed: -'
+}
+
+function Update-Status {
+    $line = $null
+    while ($runner.Lines.TryDequeue([ref]$line)) { Add-ServerLog $line }
+    $script:tick++
+
+    if ($script:state -in 'Stopped', 'Failed') {
+        # adopt a llama-server that was started outside this window
+        $port = $ui.PortBox.Text.Trim()
+        $h = Get-LlamaHealth $port
+        if ($h -eq 'none') { return }
+        $owner = Get-PortOwner $port
+        if (-not (Test-IsLlamaServer $port $owner)) { return }
+        $script:adopted = if ($owner.Found) { [pscustomobject]@{ Id = $owner.Proc.Id; StartTime = $owner.Proc.StartTime } } else { $null }
+        $script:external = $true
+        $script:speedBlocked = $false
+        # a newly adopted server gets its own tools check, also when it is still loading
+        $script:toolsWarned = $false
+        $script:keyRequired = $false
+        $script:activePort = $port
+        $script:stopAsked = $false
+        Add-Log "Found a llama-server on port $port that this window did not start. Its log is not shown here."
+        if ($h -eq 'ready') {
+            Set-State 'Ready' 'Ready (started outside)'
+            Show-ToolsWarning $port
+            Open-Chat "http://127.0.0.1:$port/"
+        } else {
+            $script:loadStart = Get-Date
+            $script:loadMarks = 0
+            if ($port -match '^\d{1,5}$') { $loadProg.Start("http://127.0.0.1:$port/models/sse") }
+            Set-State 'Loading' 'Loading model... (started outside)'
+        }
+        return
+    }
+    $port = $script:activePort
+
+    if ($script:state -in 'Loading', 'Ready') {
+        if (-not $script:external -and -not $runner.Running) {
+            if (-not $script:stopAsked) {
+                Hide-Chat
+                Set-State 'Failed' ("Exited with code {0}" -f $runner.ExitCode)
+            }
+            return
+        }
+        # The one request that carries the API key: the loading progress of the server this window
+        # started. It is made one time, and only when that server is the owner of the port.
+        if ($script:state -eq 'Loading' -and -not $script:external -and $script:keyRequired -and -not $script:feedStarted -and $script:startKey -and $port -match '^\d{1,5}$') {
+            if (Test-PortIsOurs $port) {
+                $script:feedStarted = $true
+                $sock = Open-CheckedConnection ([int]$port) ([int]$runner.P.Id)
+                if ($sock) { $loadProg.Start("http://127.0.0.1:$port/models/sse", $script:startKey, $sock) }
+                else { Add-Log 'The loading progress was not asked for: the connection was not to the server started here. The bar shows an estimate.' }
+            }
+        }
+        $h = Get-LlamaHealth $port
+        if ($h -eq 'ready' -and $script:state -ne 'Ready') {
+            if (-not $script:external -and -not (Test-PortIsOurs $port)) {
+                if (-not $script:warnedPort) { Add-Log "Port $port is answered by another process, not the server started here. Check --port and --host in the extra options."; $script:warnedPort = $true }
+                return
+            }
+            if (-not $script:external -and $script:keyRequired) {
+                $probe = try { (Get-Text "http://127.0.0.1:$port/v1/models").Code } catch { 0 }
+                if ($probe -ne 401) {
+                    Add-Log "Stopped: an API key is required, but the server answered a request without one (HTTP $probe)."
+                    $script:stopAsked = $true
+                    $runner.Stop()
+                    Hide-Chat
+                    Set-State 'Failed' 'Stopped: key not enforced'
+                    return
+                }
+                # the speed needs /metrics, which a server with a key refuses: do not ask at all
+                $script:speedBlocked = $true
+                $ui.SpeedText.Text = 'Speed: not shown, the server has an API key'
+                Add-Log 'Checked: the server refuses a request without the key. The "Invalid API Key" line above is from this one check.'
+            }
+            if (-not $script:external -and $script:loadStart -and $script:loadModel) {
+                $took = ((Get-Date) - $script:loadStart).TotalSeconds
+                if ($took -ge 1 -and $took -lt 86400) { $script:loadTimes[(Get-LoadKey)] = [Math]::Round($took, 1); try { Save-Settings } catch { } }
+                Add-Log ("The model was ready after {0:N1} s." -f $took)
+            }
+            Set-State 'Ready' $(if ($script:external) { 'Ready (started outside)' } else { 'Ready' })
+            Show-ToolsWarning $port
+            Open-Chat "http://127.0.0.1:$port/"
+        }
+        if ($h -eq 'none' -and $script:external) {
+            $script:external = $false
+            $script:adopted = $null
+            Hide-Chat
+            Set-State 'Stopped' 'Stopped'
+            Add-Log "The outside server on port $port is gone."
+            return
+        }
+        if ($script:state -eq 'Ready' -and $script:tick % 3 -eq 0 -and -not $script:speedBlocked) {
+            try {
+                $m = Get-Text "http://127.0.0.1:$port/metrics"
+                if ($m.Code -eq 401) { $script:speedBlocked = $true; throw 'key' }
+                $t = $m.Body
+                $gen = if ($t -match '(?m)^llamacpp:predicted_tokens_seconds\s+([\d.eE+-]+)') { [double]$Matches[1] } else { 0 }
+                $pr = if ($t -match '(?m)^llamacpp:prompt_tokens_seconds\s+([\d.eE+-]+)') { [double]$Matches[1] } else { 0 }
+                $ui.SpeedText.Text = 'Speed: generation {0:N1} tok/s, prompt {1:N1} tok/s (average){2}' -f $gen, $pr, $(if ($script:hidden) { "   |   $($script:hidden) log lines hidden" })
+            } catch {
+                if ("$_" -match 'key') { $ui.SpeedText.Text = 'Speed: not shown, the server has an API key' }
+            }
+        }
+    }
+    if ($script:tick % 3 -eq 0 -and $script:nvidiaSmi) {
+        try {
+            $v = (& $script:nvidiaSmi '--query-gpu=memory.used,memory.total' '--format=csv,noheader,nounits' | Select-Object -First 1) -split ','
+            $ui.VramText.Text = 'GPU memory: {0:N1} / {1:N1} GB' -f ([int]$v[0].Trim() / 1024), ([int]$v[1].Trim() / 1024)
+        } catch { }
+    }
+}
+
+$script:nvidiaSmi = (Get-Command nvidia-smi.exe -ErrorAction SilentlyContinue).Source
+
+# ---------------------------------------------------------------------------
+# Version check, update, clone and build
+# ---------------------------------------------------------------------------
+
+$task = [LlamaProcRunner]::new()                    # git and cmake run here, one step at a time
+$script:steps = [System.Collections.Generic.List[object]]::new()
+$script:step = $null
+$script:taskCancel = $false
+$script:onDone = $null
+$script:onFail = $null
+$script:onCancel = $null
+$script:vcEnv = $null
+$script:backupMade = $false
+# Repository folders whose rollback failed in this session: bin can be a mix there, and Start is
+# refused until a build completes. Kept for each folder, so one repository does not change another.
+$script:failedDirs = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+# The mark is a file, so a restart of the window does not forget it.
+function Get-RestoreMark { if ($script:RepoDir) { return (Join-Path $script:RepoDir 'build-win\restore-needed.txt') } else { return '' } }
+# Three signs, any one is enough: the flag of this session, the mark beside bin, the mark inside the copy.
+function Test-RestoreNeeded {
+    if (-not $script:RepoDir) { return $false }
+    if ($script:failedDirs.Contains($script:RepoDir)) { return $true }
+    $keep = Join-Path $script:RepoDir 'build-win\bin.before-update\keep-this-copy.txt'
+    return [bool]((Test-Path -LiteralPath (Get-RestoreMark)) -or (Test-Path -LiteralPath $keep))
+}
+function Clear-RestoreMarks {
+    if (-not $script:RepoDir) { return }
+    [void]$script:failedDirs.Remove($script:RepoDir)
+    foreach ($f in (Get-RestoreMark), (Join-Path $script:RepoDir 'build-win\bin.before-update\keep-this-copy.txt'), (Join-Path $script:RepoDir 'build-win\bin\keep-this-copy.txt')) {
+        if (Test-Path -LiteralPath $f) { Remove-Item -LiteralPath $f -Force }
+    }
+}
+$script:cancelAfter = $false
+$script:built = $null
+$script:source = $null
+$script:pre = @()
+$script:gitExe = (Get-Command git.exe -ErrorAction Ignore).Source
+
+function Add-UpdLog([string]$line) {
+    if ($ui.UpdLog.Text.Length -gt 400000) { $ui.UpdLog.Text = $ui.UpdLog.Text.Substring(200000) }
+    $ui.UpdLog.AppendText($line + "`r`n")
+    $ui.UpdLog.ScrollToEnd()
+}
+
+# Yes/No question. A test run has no person to answer, so it gets No.
+function Confirm-User([string]$text, [string]$title) {
+    if ($SelfTest -or $BuildTest) { Add-UpdLog "question (answered No in a test): $text"; return $false }
+    return ([Windows.MessageBox]::Show($win, $text, $title, 'YesNo', 'Question') -eq 'Yes')
+}
+
+# Arguments for every git call. Windows git sees mode-bit changes in a clone made by WSL git;
+# core.filemode=false turns that check off for the call and leaves the repository config alone.
+# core.autocrlf=input keeps the line ends as they are in the repository, so files that an update
+# writes look the same to Windows git and to WSL git.
+function Get-GitArgs { return @('-C', $script:RepoDir, '-c', 'core.filemode=false', '-c', 'core.autocrlf=input') + $args }
+
+function Invoke-GitText {
+    if (-not $script:gitExe -or -not $script:RepoDir) { return @() }
+    $a = Get-GitArgs @args
+    return @(& $script:gitExe @a 2>$null)
+}
+
+# what the program says about itself: version, build number, commit
+function Get-BuiltVersion {
+    if (-not $ServerExe -or -not (Test-Path -LiteralPath $ServerExe)) { return $null }
+    try {
+        $psi = [System.Diagnostics.ProcessStartInfo]::new($ServerExe)
+        $psi.ArgumentList.Add('--version')
+        $psi.RedirectStandardOutput = $true; $psi.RedirectStandardError = $true
+        $psi.UseShellExecute = $false; $psi.CreateNoWindow = $true
+        $p = [System.Diagnostics.Process]::Start($psi)
+        $out = $p.StandardOutput.ReadToEndAsync(); $err = $p.StandardError.ReadToEndAsync()
+        if (-not $p.WaitForExit(20000)) { $p.Kill($true); return $null }
+        $text = $out.GetAwaiter().GetResult() + "`n" + $err.GetAwaiter().GetResult()
+        if ($text -match 'version:\s*(\S+)\s*\(build\s+(\d+),\s*commit\s+([0-9a-fA-F]+)\)') {
+            return [pscustomobject]@{ Version = $Matches[1]; Build = $Matches[2]; Commit = $Matches[3].ToLowerInvariant() }
+        }
+    } catch { }
+    return $null
+}
+
+# what the folder holds; reads local data only
+function Get-SourceVersion {
+    if (-not $script:gitExe -or -not $script:RepoDir) { return $null }
+    $head = [string](Invoke-GitText rev-parse HEAD | Select-Object -First 1)
+    if (-not $head) { return $null }
+    $default = [string](Invoke-GitText symbolic-ref --short refs/remotes/origin/HEAD | Select-Object -First 1)
+    $behind = 0; $log = @()
+    if ($default) {
+        $behind = [int]([string](Invoke-GitText rev-list --count "HEAD..$default" | Select-Object -First 1))
+        if ($behind -gt 0) { $log = @(Invoke-GitText log --oneline -n 20 "HEAD..$default") }
+    }
+    # a release is a tag that is only vX.Y.Z; tags with more text after it are not stable releases
+    $release = [string](Invoke-GitText tag -l 'v*' --sort=-v:refname | Where-Object { $_ -match '^v\d+\.\d+\.\d+$' } | Select-Object -First 1)
+    $relCommit = ''; $relNewer = 0; $relPast = 0; $relLog = @()
+    if ($release) {
+        $relCommit = ([string](Invoke-GitText rev-parse "$release^{commit}" | Select-Object -First 1)).ToLowerInvariant()
+        $relNewer = [int]([string](Invoke-GitText rev-list --count "HEAD..$release" | Select-Object -First 1))
+        $relPast = [int]([string](Invoke-GitText rev-list --count "$release..HEAD" | Select-Object -First 1))
+        if ($relNewer -gt 0) { $relLog = @(Invoke-GitText log --oneline -n 20 "HEAD..$release") }
+    }
+    return [pscustomobject]@{
+        Release   = $release                                  # newest stable release tag, or ''
+        AtRelease = [bool]($release -and $relCommit -eq $head.ToLowerInvariant())
+        RelNewer  = $relNewer                                 # commits the release has and the folder does not
+        RelPast   = $relPast                                  # commits the folder has after the release
+        RelLog    = $relLog
+        Head     = $head.ToLowerInvariant()
+        Describe = [string](Invoke-GitText describe --tags --match 'v*' | Select-Object -First 1)
+        Branch   = [string](Invoke-GitText rev-parse --abbrev-ref HEAD | Select-Object -First 1)
+        Default  = $default                                   # origin/master in the official repository
+        Origin   = [string](Invoke-GitText config --get remote.origin.url | Select-Object -First 1)
+        Dirty    = @(Invoke-GitText status --porcelain -uno)   # tracked files only
+        Behind   = $behind
+        Log      = $log
+    }
+}
+
+# The 64-bit Visual Studio variables, read one time. cmake and ninja need them; the 32-bit
+# environment makes the CUDA compiler check fail.
+function Get-VcEnvironment {
+    if ($script:vcEnv) { return $script:vcEnv }
+    try {
+        $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
+        if (-not (Test-Path -LiteralPath $vswhere)) { return $null }
+        $vs = [string](& $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath | Select-Object -First 1)
+        if (-not $vs) { return $null }
+        $bat = Join-Path $vs.Trim() 'VC\Auxiliary\Build\vcvars64.bat'
+        # the path goes into one cmd line, so it must not hold a character that cmd reads as syntax
+        if (-not (Test-Path -LiteralPath $bat) -or $bat -match '["&|<>^%!]') { return $null }
+        $psi = [System.Diagnostics.ProcessStartInfo]::new($env:ComSpec)
+        $psi.Arguments = '/d /s /c ""' + $bat + '" >nul 2>&1 && set"'
+        $psi.RedirectStandardOutput = $true; $psi.UseShellExecute = $false; $psi.CreateNoWindow = $true
+        $p = [System.Diagnostics.Process]::Start($psi)
+        $text = $p.StandardOutput.ReadToEnd()
+        $p.WaitForExit()
+        $table = @{}
+        foreach ($line in ($text -split "`r?`n")) {
+            $i = $line.IndexOf('=')
+            if ($i -gt 0) { $table[$line.Substring(0, $i)] = $line.Substring($i + 1) }
+        }
+        if ($table['VSCMD_ARG_TGT_ARCH'] -ne 'x64') { return $null }
+        $table['__VsPath'] = $vs.Trim()
+        $script:vcEnv = $table
+        return $table
+    } catch { return $null }
+}
+
+# full path of a tool: first in the Visual Studio environment, then on the normal PATH
+function Find-Tool([string]$name) {
+    $paths = @()
+    if ($script:vcEnv) { $paths += ($script:vcEnv['Path'] -split ';') }
+    $paths += ($env:Path -split ';')
+    foreach ($d in $paths) {
+        if (-not $d) { continue }
+        $f = Join-Path $d $name
+        if (Test-Path -LiteralPath $f -PathType Leaf) { return $f }
+    }
+    return ''
+}
+
+function Get-FreeGB([string]$dir) {
+    try { return [System.IO.DriveInfo]::new([System.IO.Path]::GetPathRoot($dir)).AvailableFreeSpace / 1GB } catch { return 0 }
+}
+
+# The checklist. $for is 'build' or 'clone'. Required = the step cannot run without it.
+function Get-Prerequisites([string]$for, [string]$dir) {
+    $list = [System.Collections.Generic.List[object]]::new()
+    $add = { param($name, $ok, $required, $detail, $fix) $list.Add([pscustomobject]@{ Name = $name; Ok = [bool]$ok; Required = $required; Detail = $detail; Fix = $fix }) }
+    & $add 'Git' $script:gitExe $true $script:gitExe 'winget install --id Git.Git -e'
+    if ($for -eq 'build') {
+        $vc = Get-VcEnvironment
+        & $add 'Visual Studio C++ tools, 64-bit' $vc $true $(if ($vc) { $vc['__VsPath'] }) 'Visual Studio Installer: add the workload "Desktop development with C++"'
+        $cmake = Find-Tool 'cmake.exe'
+        & $add 'CMake' $cmake $true $cmake 'winget install --id Kitware.CMake -e'
+        $ninja = Find-Tool 'ninja.exe'
+        & $add 'Ninja' $ninja $true $ninja 'winget install --id Ninja-build.Ninja -e'
+        $nvcc = Find-Tool 'nvcc.exe'
+        & $add 'CUDA toolkit' $nvcc $false $nvcc 'https://developer.nvidia.com/cuda-downloads (without it: a CPU-only build)'
+        $drv = if ($script:nvidiaSmi) { try { [string](& $script:nvidiaSmi '--query-gpu=driver_version' '--format=csv,noheader' | Select-Object -First 1) } catch { '' } } else { '' }
+        & $add 'NVIDIA driver' $drv $false "driver $drv" 'https://www.nvidia.com/drivers'
+    }
+    $need = if ($for -eq 'clone') { 3 } else { 2 }
+    $free = Get-FreeGB $dir
+    & $add 'Free disk space' ($free -ge $need) $true ('{0:N1} GB free, {1} GB necessary' -f $free, $need) 'Make space on the drive'
+    return $list
+}
+
+function Show-Prerequisites($list) {
+    $script:pre = @($list)
+    $lines = foreach ($x in $script:pre) {
+        $mark = if ($x.Ok) { 'found  ' } elseif ($x.Required) { 'MISSING' } else { 'note   ' }
+        '{0}  {1}: {2}' -f $mark, $x.Name, $(if ($x.Ok) { $x.Detail } else { $x.Fix })
+    }
+    $ui.PreBox.Text = ($lines -join "`r`n")
+}
+
+# programs that run from the build folder; Windows locks their files, so a build would fail
+function Get-BuildFolderUsers {
+    if (-not $script:RepoDir) { return @() }
+    $bin = (Join-Path $script:RepoDir 'build-win\bin') + '\'
+    return @(Get-Process | Where-Object { $_.Path -and $_.Path.StartsWith($bin, [System.StringComparison]::OrdinalIgnoreCase) })
+}
+
+function Set-Upd([string]$state, [string]$text) {
+    $script:upd = $state
+    $ui.UpdText.Text = $text
+    $color = switch ($state) { 'current' { '#173A2B' } 'behind' { '#3D3013' } 'stale' { '#3D3013' } 'failed' { '#421C19' } 'none' { '#421C19' } default { '#2A2F38' } }
+    $ui.UpdPill.Background = [Windows.Media.BrushConverter]::new().ConvertFromString($color)
+    $busy = $state -in $script:updBusy
+    $ui.UpdBtn.Content = switch ($state) { 'none' { 'Clone' } 'stale' { 'Build' } 'failed' { 'Build again' } default { 'Update and build' } }
+    $ui.UpdBtn.IsEnabled = $state -in 'none', 'behind', 'stale', 'failed'
+    $ui.CheckBtn.IsEnabled = (-not $busy) -and $state -ne 'none'
+    $ui.CancelBtn.IsEnabled = $busy
+    $ui.BrowseBtn.IsEnabled = -not $busy
+    $ui.RepoBox.IsReadOnly = $state -ne 'none'
+    if (-not $busy) { $ui.UpdProgress.Value = 0 }
+}
+
+# Read the built and the source version again and set the state from them. No network.
+function Update-Versions {
+    if (-not $script:RepoDir) {
+        $script:built = $null; $script:source = $null
+        foreach ($n in 'OriginText', 'BuiltText', 'SourceText', 'RemoteText') { $ui[$n].Text = '-' }
+        $ui.OriginText.Text = $repoUrl
+        if (-not $ui.RepoBox.Text) { $ui.RepoBox.Text = 'C:\llama.cpp' }
+        $ui.VerText.Text = 'llama.cpp: not found'
+        $ui.CommitsBox.Text = ''
+        Set-Upd 'none' 'No llama.cpp folder. Clone it, or Browse to one that exists.'
+        if ($script:repoError) { Add-UpdLog $script:repoError; $script:repoError = '' }
+        return
+    }
+    $ui.RepoBox.Text = $script:RepoDir
+    $script:built = Get-BuiltVersion
+    $script:source = Get-SourceVersion
+    $b = $script:built; $s = $script:source
+    $ui.BuiltText.Text = if ($b) { '{0} | build {1} | commit {2}' -f $b.Version, $b.Build, $b.Commit } else { 'no build yet' }
+    if (-not $s) {
+        $ui.SourceText.Text = if ($script:gitExe) { 'not readable' } else { 'Git is not installed' }
+        $ui.VerText.Text = 'llama.cpp: ' + $(if ($b) { "$($b.Version) build $($b.Build)" } else { 'no build' })
+        Set-Upd 'unknown' 'Cannot read the source version'
+        return
+    }
+    $ui.OriginText.Text = $s.Origin
+    $ui.SourceText.Text = '{0} | branch {1}{2}' -f $s.Describe, $s.Branch, $(if ($s.Dirty.Count) { " | $($s.Dirty.Count) changed files" })
+    $ch = Get-Channel
+    $ui.RemoteText.Text = '{0}: {1} | newest release: {2}' -f $(if ($s.Default) { $s.Default } else { 'no default branch' }), $(if ($s.Behind) { "$($s.Behind) new commits" } else { 'no new commits' }), $(if ($s.Release) { $s.Release } else { 'none found' })
+    $ui.CheckedText.Text = if ($script:lastCheck) { $script:lastCheck } else { 'not yet (the counts are from the last fetch)' }
+    $stale = (-not $b) -or (-not $s.Head.StartsWith($b.Commit))
+    $name = if ($b) { "$($b.Version) build $($b.Build)" } else { 'no build' }
+    $note = ''; $button = ''
+    if ($ch -eq 'dev') {
+        $ui.CommitsBox.Text = ($s.Log -join "`r`n") + $(if ($s.Behind -gt $s.Log.Count) { "`r`n... $($s.Behind - $s.Log.Count) more" })
+        if ($s.Behind) { $note = " ($($s.Behind) behind)" }
+    } elseif (-not $s.Release) {
+        $ui.CommitsBox.Text = 'No release tag found. Press Check now.'
+    } elseif ($s.AtRelease) {
+        $ui.CommitsBox.Text = "The folder is at release $($s.Release)."
+    } elseif ($s.RelNewer -gt 0 -and $s.RelPast -eq 0) {
+        $ui.CommitsBox.Text = ($s.RelLog -join "`r`n") + $(if ($s.RelNewer -gt $s.RelLog.Count) { "`r`n... $($s.RelNewer - $s.RelLog.Count) more" })
+        $note = " (release $($s.Release) is available)"; $button = "Update to release $($s.Release) and build"
+    } else {
+        $ui.CommitsBox.Text = "The folder holds development code: $($s.RelPast) commits after release $($s.Release).`r`nA switch to the release goes back to $($s.Release). It leaves those $($s.RelPast) commits out.`r`nNo file of yours is deleted."
+        $note = " (development code, after $($s.Release))"; $button = "Switch to release $($s.Release) and build"
+    }
+    $ui.VerText.Text = "llama.cpp: $name" + $(if ($stale -and $b) { ' (source is newer or older than the build)' } else { $note })
+    if (Test-RestoreNeeded) { Set-Upd 'failed' 'The last build failed and the old programs are not back: build again.' }
+    elseif ($stale) { Set-Upd 'stale' $(if ($b) { 'The source and the build are not the same version' } else { 'The source is not built yet' }) }
+    elseif ($ch -eq 'dev') {
+        if ($s.Behind) { Set-Upd 'behind' "$($s.Behind) commits behind the development code" }
+        else { Set-Upd 'current' 'Up to date with the development code (not a stable release)' }
+    }
+    elseif (-not $s.Release) { Set-Upd 'unknown' 'No release found. Press Check now.' }
+    elseif ($s.AtRelease) { Set-Upd 'current' "Up to date: release $($s.Release)" }
+    elseif ($button -like 'Update*') { Set-Upd 'behind' "Release $($s.Release) is available"; $ui.UpdBtn.Content = $button }
+    else { Set-Upd 'behind' "Development code, $($s.RelPast) commits after release $($s.Release)"; $ui.UpdBtn.Content = $button }
+}
+
+# ---- the step runner ----
+
+# $noCancel: the step writes the source folder (git merge). It always runs to its end;
+# a kill in the middle can leave files half written and a lock file in .git.
+function New-Step([string]$show, [string]$exe, [string[]]$arguments, [string]$cwd, $env, [scriptblock]$ok, [switch]$noCancel) {
+    return [pscustomobject]@{ Show = $show; Exe = $exe; Args = $arguments; Cwd = $cwd; Env = $env; Ok = $ok; NoCancel = [bool]$noCancel }
+}
+
+function Start-Steps($list, [scriptblock]$done, [scriptblock]$fail, [scriptblock]$cancel) {
+    $script:steps.Clear()
+    foreach ($x in $list) { $script:steps.Add($x) }
+    $script:onDone = $done; $script:onFail = $fail; $script:onCancel = $cancel
+    $script:taskCancel = $false
+    $script:cancelAfter = $false
+    Start-NextStep
+}
+
+function Start-NextStep {
+    if ($script:steps.Count -eq 0) {
+        $script:step = $null
+        $d = $script:onDone; $script:onDone = $null
+        if ($d) { & $d }
+        return
+    }
+    $s = $script:steps[0]; $script:steps.RemoveAt(0)
+    Add-UpdLog ('> ' + $s.Show)
+    try {
+        $task.Protected = [bool]$s.NoCancel
+        $task.Start($s.Exe, [string[]]$s.Args, $s.Cwd, '', $s.Env)
+        $script:step = $s
+    } catch {
+        $script:step = $null; $script:steps.Clear()
+        $task.Protected = $false
+        Add-UpdLog "Could not start: $_"
+        if ($script:onFail) { & $script:onFail $s -1 }
+    }
+}
+
+# runs on a timer: moves the task output to the log and starts the next step
+function Update-Tasks {
+    $line = $null
+    while ($task.Lines.TryDequeue([ref]$line)) {
+        Add-UpdLog $line
+        if ($script:upd -eq 'building' -and $line -match '^\[(\d+)/(\d+)\]') {
+            $ui.UpdProgress.Value = 100 * [int]$Matches[1] / [Math]::Max(1, [int]$Matches[2])
+            $ui.UpdText.Text = "Building $($Matches[1]) / $($Matches[2])"
+        }
+    }
+    if (-not $script:step -or $task.Running) { return }
+    # lets the last output lines arrive; bounded, because a child that outlives the step can hold the pipe open
+    [void]$task.P.WaitForExit(2000)
+    $task.WaitOutput(2000)
+    while ($task.Lines.TryDequeue([ref]$line)) { Add-UpdLog $line }
+    $s = $script:step; $script:step = $null
+    $task.Protected = $false
+    $code = $task.ExitCode
+    if ($script:taskCancel) {
+        $script:steps.Clear(); $script:taskCancel = $false
+        Add-UpdLog 'Cancelled.'
+        if ($script:onCancel) { & $script:onCancel }
+    } elseif ($code -eq 0 -and $script:cancelAfter) {
+        # Cancel came while a step that must not be killed ran: stop here, after it
+        $script:steps.Clear(); $script:cancelAfter = $false
+        Add-UpdLog 'Cancelled after the source update. The source is complete; it is not built yet.'
+        if ($script:onCancel) { & $script:onCancel }
+    } elseif ($code -eq 0) {
+        try { if ($s.Ok) { & $s.Ok } }
+        catch {
+            $script:steps.Clear()
+            Add-UpdLog "Stopped: $_"
+            if ($script:onFail) { & $script:onFail $s -1 }
+            return
+        }
+        Start-NextStep
+    } else {
+        $script:steps.Clear()
+        Add-UpdLog "Stopped with exit code $code."
+        if ($script:onFail) { & $script:onFail $s $code }
+    }
+}
+
+function Stop-Task {
+    if (-not $script:step) { return }
+    if ($script:step.NoCancel) {
+        $script:cancelAfter = $true
+        Add-UpdLog 'Git writes the source files now. This step runs to its end, then the update stops.'
+        return
+    }
+    $script:taskCancel = $true
+    $task.Stop()                                # the step and all its child processes
+}
+
+# ---- check ----
+
+# only the default branch and the tags: the repository has hundreds of other branches
+function Get-FetchArgs {
+    $default = [string](Invoke-GitText symbolic-ref --short refs/remotes/origin/HEAD | Select-Object -First 1)
+    $branch = $default -replace '^origin/', ''
+    if ($branch -and $branch -match '^[A-Za-z0-9._/-]+$') { return @('fetch', '--tags', 'origin', $branch) }
+    return @('fetch', '--tags', 'origin')
+}
+
+function Start-Check {
+    if ($script:upd -in $script:updBusy -or -not $script:RepoDir) { return }
+    if (-not $script:gitExe) { Add-UpdLog 'Git is not installed, so the remote check cannot run.'; return }
+    Set-Upd 'checking' 'Checking the remote...'
+    $after = {
+        Update-Versions
+    }
+    $fetch = Get-FetchArgs
+    Start-Steps @(New-Step ('git ' + ($fetch -join ' ')) $script:gitExe (Get-GitArgs @fetch) $script:RepoDir $null {
+        $script:lastCheck = (Get-Date).ToString('yyyy-MM-dd HH:mm')
+        Save-Settings
+    }) $after {
+        Update-Versions
+        $ui.CheckedText.Text = 'could not check (no network?). The count is from the last fetch.'
+    } $after
+}
+
+# ---- build ----
+
+# all checks before a build; false = the build must not start (the reason is in the log)
+function Test-BuildReady {
+    Set-Upd $script:upd 'Checking the tools...'
+    $win.Dispatcher.Invoke([Action]{}, [Windows.Threading.DispatcherPriority]::Render)
+    $list = Get-Prerequisites 'build' $script:RepoDir
+    Show-Prerequisites $list
+    $missing = @($list | Where-Object { -not $_.Ok -and $_.Required })
+    if ($missing) {
+        foreach ($m in $missing) { Add-UpdLog "Missing: $($m.Name). Fix: $($m.Fix)" }
+        return $false
+    }
+    # keep the choice of the build that exists; a new build uses CUDA when the toolkit is there
+    $cache = Join-Path $script:RepoDir 'build-win\CMakeCache.txt'
+    $cached = if (Test-Path -LiteralPath $cache) { [string](Select-String -LiteralPath $cache -Pattern '^GGML_CUDA:BOOL=(\w+)' | Select-Object -First 1 | ForEach-Object { $_.Matches[0].Groups[1].Value }) } else { '' }
+    $hasCuda = [bool](Find-Tool 'nvcc.exe')
+    if ($cached -eq 'OFF') { $script:buildCuda = 'OFF' }
+    elseif ($hasCuda) { $script:buildCuda = 'ON' }
+    else {
+        if (-not (Confirm-User "The CUDA toolkit was not found.`n`nBuild for the CPU only? The model then does not use the GPU." 'Build')) { Add-UpdLog 'Not built: no CUDA toolkit.'; return $false }
+        $script:buildCuda = 'OFF'
+    }
+    if ($script:state -in 'Loading', 'Ready') {
+        if (-not (Confirm-User "The server must stop before the build, because Windows locks its files.`n`nStop the server now?" 'Build')) { Add-UpdLog 'Not built: the server runs.'; return $false }
+        Stop-Server
+    }
+    for ($i = 0; $i -lt 10 -and (Get-BuildFolderUsers).Count; $i++) { Start-Sleep -Milliseconds 300 }
+    $users = Get-BuildFolderUsers
+    if ($users.Count) {
+        Add-UpdLog ('Not built: these programs run from the build folder. Close them, then build again: ' + (($users | ForEach-Object { "$($_.ProcessName) (process $($_.Id))" }) -join ', '))
+        return $false
+    }
+    return $true
+}
+
+# a build that stops in the middle leaves new DLLs beside an old program, so keep a copy
+function Backup-Programs {
+    $script:backupMade = $false
+    $bin = Join-Path $script:RepoDir 'build-win\bin'
+    $old = Join-Path $script:RepoDir 'build-win\bin.before-update'
+    # After a rollback that failed, bin can be a mix and the copy is the last build that works.
+    # Keep that copy: it stays the one to put back until a build completes.
+    if (Test-RestoreNeeded) {
+        if (Test-Path -LiteralPath (Join-Path $old 'llama-server.exe')) {
+            $script:backupMade = $true
+            Add-UpdLog "Kept the earlier copy of the programs in $old"
+        } else {
+            Add-UpdLog 'There is no copy that works to keep. This build has no way back.'
+        }
+        return
+    }
+    if (-not (Test-Path -LiteralPath (Join-Path $bin 'llama-server.exe'))) { return }
+    # replace the copy only with programs that run
+    if (-not (Get-BuiltVersion)) {
+        if (Test-Path -LiteralPath (Join-Path $old 'llama-server.exe')) { $script:backupMade = $true; Add-UpdLog "The programs in bin do not run. Kept the earlier copy in $old" }
+        return
+    }
+    if (Test-Path -LiteralPath $old) { Remove-Item -LiteralPath $old -Recurse -Force }
+    Copy-Item -LiteralPath $bin -Destination $old -Recurse
+    $script:backupMade = $true
+    Add-UpdLog "Kept a copy of the programs in $old"
+}
+
+# Put the copy back as the whole folder. A copy over the top would leave the files that only
+# the failed build made, beside the old ones.
+function Restore-Folder([string]$bin, [string]$old) {
+    if (-not (Test-Path -LiteralPath $old)) { throw "the copy $old is gone" }
+    $bad = "$bin.failed-build"
+    if (Test-Path -LiteralPath $bad) { Remove-Item -LiteralPath $bad -Recurse -Force }
+    if (Test-Path -LiteralPath $bin) { [System.IO.Directory]::Move($bin, $bad) }      # fails as a whole if a file is in use
+    try { [System.IO.Directory]::Move($old, $bin) }
+    catch {
+        if (Test-Path -LiteralPath $bad) { [System.IO.Directory]::Move($bad, $bin) }   # nothing lost: the failed build stays in place
+        throw
+    }
+    if (Test-Path -LiteralPath $bad) { Remove-Item -LiteralPath $bad -Recurse -Force }
+}
+
+function Restore-Programs {
+    if (-not $script:backupMade) { return }
+    $script:backupMade = $false
+    $bin = Join-Path $script:RepoDir 'build-win\bin'
+    $old = Join-Path $script:RepoDir 'build-win\bin.before-update'
+    try {
+        Restore-Folder $bin $old
+        Clear-RestoreMarks
+        Add-UpdLog 'The programs from before the build are back.'
+    } catch {
+        Add-UpdLog "Could not put the old programs back: $_"
+        Add-UpdLog "Do not start the server from this build. The copy, if it is still there, is in $old. Press Build again to make a complete build."
+        [void]$script:failedDirs.Add($script:RepoDir)
+        $note = 'The last build failed and the old programs could not be put back. This copy is the last build that works. Build again from the Update tab.'
+        try { $note | Set-Content -LiteralPath (Get-RestoreMark) -Encoding ascii } catch { }
+        try { if (Test-Path -LiteralPath $old) { $note | Set-Content -LiteralPath (Join-Path $old 'keep-this-copy.txt') -Encoding ascii } } catch { }
+    }
+}
+
+function Start-Build([switch]$Checked) {
+    if ($script:upd -in $script:updBusy -and -not $Checked) { return }
+    if (-not $Checked -and -not (Test-BuildReady)) { Update-Versions; return }
+    try { Backup-Programs } catch { Add-UpdLog "Not built: could not copy the programs first: $_"; Update-Versions; return }
+    $cmake = Find-Tool 'cmake.exe'
+    $dir = $script:RepoDir
+    # the version text has "-dev" unless the folder is exactly at a release tag
+    $exact = [string](Invoke-GitText describe --tags --exact-match --match 'v*' | Select-Object -First 1)
+    $isDev = if ($exact -match '^v\d+\.\d+\.\d+$') { 'OFF' } else { 'ON' }
+    $configure = @('-S', $dir, '-B', (Join-Path $dir 'build-win'), '-G', 'Ninja', "-DGGML_CUDA=$($script:buildCuda)", '-DCMAKE_BUILD_TYPE=Release', "-DLLAMA_BUILD_IS_DEV=$isDev")
+    $build = @('--build', (Join-Path $dir 'build-win'), '-j')
+    Set-Upd 'building' 'Building...'
+    Start-Steps @(
+        (New-Step ("cmake " + ($configure -join ' ')) $cmake $configure $dir $script:vcEnv $null),
+        (New-Step ("cmake " + ($build -join ' ')) $cmake $build $dir $script:vcEnv $null)
+    ) {
+        $script:backupMade = $false
+        Clear-RestoreMarks
+        Add-UpdLog 'Build complete.'
+        Update-Versions
+    } {
+        Restore-Programs
+        Update-Versions
+        Set-Upd 'failed' 'Build failed. The error is in the log below.'
+    } {
+        Restore-Programs
+        Update-Versions
+        if (Test-RestoreNeeded) { Set-Upd 'failed' 'Cancelled. The old programs could not be put back: build again.' }
+    }
+}
+
+# ---- update ----
+
+function Start-Update {
+    if ($script:upd -in $script:updBusy) { return }
+    $s = Get-SourceVersion
+    if (-not $s -or -not $s.Default) { Add-UpdLog 'Not updated: cannot read the repository.'; return }
+    if ($s.Dirty.Count) {
+        Add-UpdLog 'Not updated: these tracked files have local changes. The update never overwrites them:'
+        foreach ($d in ($s.Dirty | Select-Object -First 30)) { Add-UpdLog "  $d" }
+        return
+    }
+    $ch = Get-Channel
+    $defaultName = $s.Default -replace '^origin/', ''
+    if ($ch -eq 'dev' -and $s.Branch -ne 'HEAD' -and $s.Branch -ne $defaultName) {
+        Add-UpdLog "Not updated: the folder is on branch '$($s.Branch)'. The update works only on '$defaultName' or on a release."
+        return
+    }
+    if ($ch -eq 'release') {
+        if (-not $s.Release) { Add-UpdLog 'Not updated: no release tag found. Press Check now.'; return }
+        if ($s.RelPast -gt 0 -and -not (Confirm-User "Go back to release $($s.Release)?`n`nThe folder holds development code, $($s.RelPast) commits after that release. The switch leaves those changes out. None of your own files is deleted." 'Switch to the release')) { return }
+    }
+    if (-not (Test-BuildReady)) { Update-Versions; return }
+    Set-Upd 'updating' 'Getting the source...'
+    $back = { Update-Versions }
+    $fetch = Get-FetchArgs
+    $script:updChannel = $ch
+    # No reset, no clean, no stash. Untracked files stay. --no-overwrite-ignore makes git stop, and
+    # change nothing, when a step would replace a file that is ignored (git replaces those by default).
+    Start-Steps @(
+        (New-Step ('git ' + ($fetch -join ' ')) $script:gitExe (Get-GitArgs @fetch) $script:RepoDir $null {
+            # the fetch can bring a newer release or branch tip, so the next steps come from fresh data
+            $now = Get-SourceVersion
+            $name = $now.Default -replace '^origin/', ''
+            if ($script:updChannel -eq 'release') {
+                if ($now.Release -notmatch '^v\d+\.\d+\.\d+$') { throw 'no release tag after the fetch' }
+                $script:steps.Insert(0, (New-Step "git checkout --detach $($now.Release)" $script:gitExe (Get-GitArgs checkout --no-overwrite-ignore --detach $now.Release) $script:RepoDir $null $null -noCancel))
+            } else {
+                $i = 0
+                if ($now.Branch -ne $name) {
+                    $script:steps.Insert($i++, (New-Step "git checkout $name" $script:gitExe (Get-GitArgs checkout --no-overwrite-ignore $name) $script:RepoDir $null $null -noCancel))
+                }
+                $script:steps.Insert($i, (New-Step "git merge --ff-only $($now.Default)" $script:gitExe (Get-GitArgs merge --ff-only --no-overwrite-ignore $now.Default) $script:RepoDir $null $null -noCancel))
+            }
+        })
+    ) {
+        $script:lastCheck = (Get-Date).ToString('yyyy-MM-dd HH:mm')
+        Save-Settings
+        Start-Build -Checked
+    } $back $back
+}
+
+# ---- clone ----
+
+function Start-Clone {
+    if ($script:upd -in $script:updBusy) { return }
+    $target = $ui.RepoBox.Text.Trim().TrimEnd('\')
+    if (-not [System.IO.Path]::IsPathFullyQualified($target)) { Add-UpdLog 'Type a full folder path for the clone, for example C:\llama.cpp'; return }
+    if (Test-IsRepo $target) {
+        if (Set-RepoDir $target) { Save-Settings }
+        Update-Versions
+        return
+    }
+    if ((Test-Path -LiteralPath $target) -and @(Get-ChildItem -LiteralPath $target -Force | Select-Object -First 1).Count) {
+        Add-UpdLog "Not cloned: $target exists and is not empty."
+        return
+    }
+    $parent = Split-Path $target -Parent
+    if (-not $parent -or -not (Test-Path -LiteralPath $parent)) { Add-UpdLog "Not cloned: the folder $parent does not exist."; return }
+    $list = Get-Prerequisites 'clone' $parent
+    Show-Prerequisites $list
+    $missing = @($list | Where-Object { -not $_.Ok -and $_.Required })
+    if ($missing) { foreach ($m in $missing) { Add-UpdLog "Missing: $($m.Name). Fix: $($m.Fix)" }; return }
+    if (-not (Confirm-User "Clone llama.cpp?`n`nFrom: $repoUrl`nTo: $target`n`nThis downloads approximately 700 MB." 'Clone')) { return }
+    Set-Upd 'cloning' 'Cloning...'
+    $script:cloneTarget = $target
+    # a full clone: the build number is the count of all commits, a shallow clone gives a wrong one
+    $script:cloneDone = $false
+    Start-Steps @(New-Step "git clone $repoUrl $target" $script:gitExe @('-c', 'core.autocrlf=input', 'clone', '--progress', $repoUrl, $target) $parent $null {
+        $script:cloneDone = $true
+        Add-UpdLog 'Clone complete.'
+        # the clone is on the disk; if this window cannot identify the folder, stop here
+        if (-not (Set-RepoDir $script:cloneTarget)) { throw "this window cannot use the folder $($script:cloneTarget)" }
+        Save-Settings
+        # a clone holds the development code. With Releases selected, go to the newest release first.
+        if ((Get-Channel) -eq 'release') {
+            $now = Get-SourceVersion
+            if ($now -and $now.Release -match '^v\d+\.\d+\.\d+$' -and -not $now.AtRelease) {
+                $script:steps.Insert(0, (New-Step "git checkout --detach $($now.Release)" $script:gitExe (Get-GitArgs checkout --no-overwrite-ignore --detach $now.Release) $script:RepoDir $null $null -noCancel))
+            } elseif (-not $now -or -not $now.Release) {
+                throw 'no release tag found in the clone. Select "Development code", or press Check now.'
+            }
+        }
+    }) {
+        Update-Versions
+        $what = if ((Get-Channel) -eq 'release' -and $script:source.AtRelease) { "release $($script:source.Release)" } else { 'the development code' }
+        if (Confirm-User "The clone is complete and holds $what.`n`nBuild it now? The first build can take 15 to 30 minutes." 'Build') { Start-Build }
+    } {
+        Update-Versions
+        if ($script:cloneDone) { Add-UpdLog 'The clone is complete, but the next step failed. No build was started.' }
+        else { Add-UpdLog "The clone did not finish. Delete $($script:cloneTarget) before the next try." }
+    } {
+        Update-Versions
+        if ($script:cloneDone) { Add-UpdLog 'Cancelled after the clone. No build was started.' }
+        else { Add-UpdLog "The clone was cancelled. Delete $($script:cloneTarget) before the next try." }
+    }
+}
+
+function Select-RepoFolder {
+    $dlg = [Microsoft.Win32.OpenFolderDialog]::new()
+    $dlg.Title = 'The llama.cpp folder, or an empty folder for a new clone'
+    if (-not $dlg.ShowDialog($win)) { return }
+    $dir = $dlg.FolderName
+    if ($script:state -in 'Loading', 'Ready') { Add-UpdLog 'Stop the server before you change the folder.'; return }
+    if (Test-IsRepo $dir) {
+        $ok = Set-RepoDir $dir
+        if ($ok) { Save-Settings }
+        Update-Versions
+        Update-CommandLine
+        if ($ok) { Add-UpdLog "Now using $($script:RepoDir)" }
+    } else {
+        Add-UpdLog "$dir is not a llama.cpp folder. Clone into it, or Browse again."
+        [void](Set-RepoDir '')
+        Update-Versions
+        $ui.RepoBox.Text = $dir
+    }
+}
+
+Update-Models
+Restore-Settings
+# One time: exact loading progress needs --load-mode none (llama.cpp also names it as the faster
+# mode when expert layers stay on the CPU). The user can set it back in Performance, Advanced.
+if (-not $script:loadModeSet) {
+    $script:loadModeSet = $true
+    if (-not (Get-TuneText ($script:tune | Where-Object { $_.Name -eq 'LoadMode' })) -and $ui.ExtraBox.Text -notmatch '(^|\s)(--load[-_]mode|-lm)(\s|=|$)') {
+        $ui.T_LoadMode.SelectedIndex = 1
+        $script:loadModeNote = $true
+    }
+}
+Update-CommandLine
+Set-State 'Stopped' 'Stopped'
+if ($script:loadModeNote) { Add-Log 'Load mode is now "none", for exact loading progress. To set it back: Performance, Advanced, Load mode.'; try { Save-Settings } catch { } }
+Update-Versions
+# remember the folder, so the window still finds it after the GUI moves out of the repository
+if ($script:RepoDir -and $script:RepoDir -ne [string]$saved.RepoDir) { Save-Settings }
+
+foreach ($name in 'MoeBox', 'CtxBox', 'NglBox', 'ThreadsBox', 'PortBox', 'ExtraBox') { $ui[$name].Add_TextChanged({ Update-CommandLine }) }
+$ui.PortBox.Add_TextChanged({
+    if ($script:external -and $ui.PortBox.Text.Trim() -ne $script:activePort) {
+        Add-Log "Let go of the outside server on port $($script:activePort)."
+        $script:external = $false
+        $script:adopted = $null
+        Hide-Chat
+        Set-State 'Stopped' 'Stopped'
+    }
+})
+foreach ($name in 'VisionChk', 'FaChk', 'ToolsChk', 'MtpChk') { $ui[$name].Add_Click({ Update-CommandLine }) }
+$ui.ModelBox.Add_SelectionChanged({ Update-CommandLine })
+$ui.KeyChk.Add_Click({
+    if ($ui.KeyChk.IsChecked -and (Test-KeyFileEmpty $keyFile)) { New-ApiKey; Add-Log "Created an API key in $keyFile" }
+    if ($script:state -in 'Loading', 'Ready') { Add-Log 'The API key setting takes effect at the next start.' }
+    Update-CommandLine
+})
+$ui.NewKeyBtn.Add_Click({
+    # ask whenever the file holds anything but empty lines and comments, also when its first line
+    # is not a usable key: other lines can be keys that apps use
+    if (-not (Test-KeyFileEmpty $keyFile)) {
+        $answer = [Windows.MessageBox]::Show($win, "Replace the API key file?`n`nEvery key in the file is removed and one new key is written. Apps that use an old key stop working. A running server keeps the old key until it is restarted.", 'New key', 'YesNo', 'Warning')
+        if ($answer -ne 'Yes') { return }
+    }
+    New-ApiKey
+    Add-Log "Created an API key in $keyFile"
+    Update-CommandLine
+})
+$ui.CopyKeyBtn.Add_Click({
+    $k = Get-ApiKey
+    if (-not $k) { Add-Log 'There is no API key yet. Press New key.'; return }
+    [Windows.Clipboard]::SetText($k)
+    Add-Log 'The API key is on the clipboard.'
+})
+$ui.RescanBtn.Add_Click({ Update-Models; Update-CommandLine })
+$ui.CopyBtn.Add_Click({ [Windows.Clipboard]::SetText($ui.CmdBox.Text) })
+$ui.ClearBtn.Add_Click({ $ui.LogBox.Clear() })
+$ui.StartBtn.Add_Click({ try { Start-Server } catch { Add-Log "Start failed: $_"; Set-State 'Failed' 'Start failed' } })
+$ui.StopBtn.Add_Click({ Stop-Server })
+$ui.CheckBtn.Add_Click({ try { Start-Check } catch { Add-UpdLog "Check failed: $_"; Update-Versions } })
+$ui.UpdBtn.Add_Click({
+    try {
+        switch ($script:upd) {
+            'none'   { Start-Clone }
+            'behind' { Start-Update }
+            'stale'  { Start-Build }
+            'failed' { Start-Build }
+        }
+    } catch { Add-UpdLog "Failed: $_"; Update-Versions }
+})
+$ui.CancelBtn.Add_Click({ Stop-Task })
+$ui.BrowseBtn.Add_Click({ try { Select-RepoFolder } catch { Add-UpdLog "Failed: $_" } })
+$ui.CheckStartChk.Add_Click({ Save-Settings })
+
+# pages
+foreach ($k in $script:pages.Keys) { $ui["Nav$k"].Add_Checked({ param($sender, $e) Show-Page ($sender.Name.Substring(3)) }) }
+$ui.OpenChatBtn.Add_Click({ Show-Page 'Chat' })
+$ui.GoPerfBtn.Add_Click({ Show-Page 'Perf' })
+$openBrowser = {
+    $port = $script:activePort
+    if ($script:state -ne 'Ready' -or $port -notmatch '^\d{1,5}$') { Add-Log 'The server is not ready, so there is no page to open.'; return }
+    Start-Process "http://127.0.0.1:$port/"
+}
+$ui.OpenBrowserBtn.Add_Click($openBrowser)
+$ui.OpenBrowserBtn2.Add_Click($openBrowser)
+$ui.ReloadBtn.Add_Click({ if ($script:web -and $script:state -eq 'Ready') { try { $script:web.Reload() } catch { } } })
+$ui.KeyPathText.Text = $keyFile
+$ui.AdvChk.Add_Click({ $ui.AdvPanel.Visibility = if ($ui.AdvChk.IsChecked) { 'Visible' } else { 'Collapsed' }; Save-Settings })
+$ui.AdvPanel.Visibility = if ($ui.AdvChk.IsChecked) { 'Visible' } else { 'Collapsed' }
+
+# a slider writes into its box; the box stays the value that is used
+function Sync-Slider([string]$boxName) {
+    $sl = $ui[$boxName -replace 'Box$', 'Slider']; $n = 0
+    if ([int]::TryParse($ui[$boxName].Text.Trim(), [ref]$n)) {
+        $c = [Math]::Min($sl.Maximum, [Math]::Max($sl.Minimum, $n))
+        if ($sl.Value -ne $c) { $sl.Value = $c }
+    }
+}
+$ui.ThreadsSlider.Maximum = [Math]::Max(2, [Environment]::ProcessorCount)
+foreach ($b in 'MoeBox', 'NglBox', 'ThreadsBox', 'CtxBox') {
+    Sync-Slider $b
+    $ui[$b].Add_TextChanged({ param($sender, $e) Sync-Slider $sender.Name })
+    $ui[$b -replace 'Box$', 'Slider'].Add_ValueChanged({
+        param($sender, $e)
+        # only when the user moves the slider: a typed value that is between two steps must stay
+        if (-not ($sender.IsMouseCaptureWithin -or $sender.IsKeyboardFocusWithin)) { return }
+        $box = $ui[$sender.Name -replace 'Slider$', 'Box']; $v = [string][int]$sender.Value
+        if ($box.Text -ne $v) { $box.Text = $v }
+    })
+}
+
+# the generation and advanced fields
+foreach ($d in $script:tune) {
+    $c = $ui["T_$($d.Name)"]
+    if ($d.Kind -eq 'enum') { $c.Add_SelectionChanged({ param($sender, $e) $e.Handled = $true; Update-CommandLine }) }
+    else { $c.Add_TextChanged({ Update-CommandLine }) }
+}
+
+# profiles
+$script:profileLoading = $false
+Update-ProfileBox $script:savedProfile
+$ui.ProfileBox.Add_SelectionChanged({
+    param($sender, $e)
+    $e.Handled = $true
+    if ($script:profileLoading -or -not $ui.ProfileBox.SelectedItem) { return }
+    $name = [string]$ui.ProfileBox.SelectedItem
+    $p = (Get-Profiles)[$name]
+    if ($p) { Set-ProfileData $p; $ui.ProfileName.Text = $name; Update-CommandLine; Save-Settings; Add-Log "Profile '$name' is set. It takes effect at the next start." }
+})
+$ui.SaveProfileBtn.Add_Click({
+    $name = $ui.ProfileName.Text.Trim()
+    if (-not $name) { $name = [string]$ui.ProfileBox.SelectedItem }
+    if ($name -notmatch '^[\w][\w .\-]{0,39}$') { Add-Log 'Type a name for the profile: letters, digits, spaces, points and hyphens, 40 at most.'; return }
+    if (Test-HasSecret $ui.ExtraBox.Text) {
+        Add-Log 'The profile was not saved: the extra options hold a key or token, and a profile cannot hold one.'
+        Add-Log 'Remove the key from the extra options (the API key card is the place for it), then save again. Your other options stay.'
+        Show-Page 'Server'
+        return
+    }
+    if (Test-HasToolsWord $ui.ExtraBox.Text) {
+        # no option is dropped without a clear answer: the user sees what the profile will not hold
+        # With a key or token in the box, none of the text is shown: a quoted key can span several
+        # words, so masking word by word could leave a part of it on the screen.
+        $shown = if (Test-HasSecret $ui.ExtraBox.Text) { '(not shown here: the extra options also hold a key or token)' } else { $ui.ExtraBox.Text.Trim() }
+        if (-not (Confirm-User "The extra options hold an option that can give the model tools, or that loads other options:`n`n$shown`n`nA profile cannot hold these. Save the profile WITHOUT the extra options?`n`nNo = nothing is saved. Move the other options to the fields above, then save again." 'Profile')) {
+            Add-Log 'The profile was not saved.'
+            return
+        }
+    }
+    try {
+        Save-Profile $name; Update-ProfileBox $name; Save-Settings
+        Add-Log "Profile '$name' is saved. The API key choice and the coding tools are not a part of a profile."
+        if (Test-HasToolsWord $ui.ExtraBox.Text) { Add-Log 'This profile holds no extra options. The extra options in the box did not change.' }
+    }
+    catch { Add-Log "Could not save the profile: $_" }
+})
+$ui.DeleteProfileBtn.Add_Click({
+    $name = [string]$ui.ProfileBox.SelectedItem
+    if (-not $name) { return }
+    if (-not (Confirm-User "Delete the profile '$name'?" 'Profile')) { return }
+    try { Remove-Profile $name; Update-ProfileBox ''; $ui.ProfileName.Text = ''; Save-Settings } catch { Add-Log "Could not delete the profile: $_" }
+})
+$ui.ChannelBox.Add_SelectionChanged({
+    param($sender, $e)
+    $e.Handled = $true                       # must not reach the handler of the tabs
+    try { Save-Settings; if ($script:upd -notin $script:updBusy) { Update-Versions } } catch { }
+})
+$ui.CopyFixBtn.Add_Click({
+    $fix = @($script:pre | Where-Object { -not $_.Ok } | ForEach-Object { "$($_.Name): $($_.Fix)" })
+    if ($fix) { [Windows.Clipboard]::SetText(($fix -join "`r`n")); Add-UpdLog 'The fix commands are on the clipboard.' }
+    else { Add-UpdLog 'No tool is missing.' }
+})
+
+$timer = [Windows.Threading.DispatcherTimer]::new()
+$timer.Interval = [TimeSpan]::FromSeconds(1)
+$timer.Add_Tick({ try { Update-Status } catch { } })
+$taskTimer = [Windows.Threading.DispatcherTimer]::new()
+$taskTimer.Interval = [TimeSpan]::FromMilliseconds(300)
+$taskTimer.Add_Tick({ try { Update-Tasks } catch { Add-UpdLog "Task error: $_" }; try { Update-LoadBar } catch { } })
+$win.Add_Closing({
+    param($sender, $e)
+    $loadProg.Stop()
+    if ($script:step -and $script:step.NoCancel) {
+        [void][Windows.MessageBox]::Show($win, 'Git writes the source files now. Wait a moment, then close the window.', 'Close', 'OK', 'Information')
+        $e.Cancel = $true
+        return
+    }
+    if ($script:upd -in $script:updBusy) {
+        if (-not (Confirm-User "An update or a build runs.`n`nStop it and close the window?" 'Close')) { $e.Cancel = $true; return }
+        if ($script:step -and $script:step.NoCancel) {
+            [void][Windows.MessageBox]::Show($win, 'Git writes the source files now. Wait a moment, then close the window.', 'Close', 'OK', 'Information')
+            $e.Cancel = $true
+            return
+        }
+        $wasBuild = $script:upd -eq 'building'
+        $task.Stop()
+        if ($task.P) { [void]$task.P.WaitForExit(5000) }
+        if ($wasBuild) { Restore-Programs }
+    }
+    $timer.Stop(); $taskTimer.Stop(); $runner.Stop()
+})
+
+if ($SelfTest) {
+    "models: $($ui.ModelBox.Items.Count)"
+    "command: $(Format-CommandLine)"
+    "nvidia-smi: $($script:nvidiaSmi)"
+    $lp = [LlamaLoadProgress]::new()
+    $lp.Feed('data: {"model":"m","event":"model_status","data":{"status":"loading","progress":{"stages":["text_model","mmproj_model"],"current":"text_model","value":0.5}}}')
+    $a1 = "$($lp.Stage) $($lp.StageIndex)/$($lp.StageCount) $($lp.Value)"
+    $lp.Feed('data: {"data":{"status":"loading","progress":{"stages":["text_model","mmproj_model"],"current":"mmproj_model","value":7}}}')
+    $a2 = "$($lp.Stage) $($lp.StageIndex)/$($lp.StageCount) $($lp.Value)"
+    $lp.Feed('data: {"data":{"status":"loading","progress":{"stages":["a"],"current":"<b>bad name</b>","value":"x"}}}'); $a3 = "[$($lp.Stage)] $($lp.Value)"
+    $lp.Feed('not json {'); $lp.Feed(''); $lp.Feed('data: {"data":{"status":"loaded"}}')
+    "load events: [$a1] [$a2] bad name and value: $a3 | after loaded: $($lp.Value)"
+    $lp.Stop(); "after a stop nothing of the old load is left: status=$($lp.Status) stages=$($lp.StageCount) value=$($lp.Value)"
+    # a real listener in this process. Asked for with another process id: no connection is given, so no key can go out
+    $listener = [System.Net.Sockets.TcpListener]::new([System.Net.IPAddress]::Loopback, 0); $listener.Start()
+    $lport = $listener.LocalEndpoint.Port
+    $c1 = Open-CheckedConnection $lport 999999
+    "connection to a listener of another process: given=$([bool]$c1)"
+    if ($listener.Pending()) { $listener.AcceptTcpClient().Close() }
+    # asked for with the right process id (this one): the connection is given and the request goes out on it
+    $c2 = Open-CheckedConnection $lport $PID
+    "connection to a listener of the expected process: given=$([bool]$c2)"
+    $got = ''
+    if ($c2) {
+        $lp.Start("http://127.0.0.1:$lport/models/sse", 'test-key-not-real', $c2)
+        Start-Sleep -Milliseconds 900
+        if ($listener.Pending()) { $cl = $listener.AcceptTcpClient(); $cl.ReceiveTimeout = 500; $buf = [byte[]]::new(2048); try { $n = $cl.GetStream().Read($buf, 0, 2048); $got = [System.Text.Encoding]::ASCII.GetString($buf, 0, $n) } catch { }; $cl.Close() }
+    }
+    "on that connection: request arrived=$($got -match 'GET /models/sse') with the key=$($got -match 'Bearer test-key-not-real') | other connections waiting=$($listener.Pending())"
+    $lp.Stop(); $listener.Stop()
+    $keepTimes = $script:loadTimes; $script:loadTimes = @{}
+    $script:state = 'Loading'; $script:loadStart = (Get-Date).AddSeconds(-5); $script:external = $false; $script:loadMarks = 0
+    $script:loadModel = if ($ui.ModelBox.SelectedItem) { [string]$ui.ModelBox.SelectedItem.Path } else { 'm' }
+    $loadProg.Feed('data: {"data":{"status":"loading","progress":{"stages":["text_model","mmproj_model"],"current":"text_model","value":0.5}}}'); $loadProg.Status = 200
+    $ui.LogBox.Clear(); Update-LoadBar
+    "bar from the server: top=$([int]$ui.TopLoadBar.Value)% card=$([int]$ui.LoadBar.Value)% taskbar=$($win.TaskbarItemInfo.ProgressState) chat=[$($ui.ChatHint.Text)] log=[$($ui.LogBox.Text.Trim())]"
+    $loadProg.Status = 401; $loadProg.StageCount = 0
+    $script:loadTimes[(Get-LoadKey)] = 20.0
+    Update-LoadBar; "bar from the last load: $([int]$ui.TopLoadBar.Value)% | $($ui.LoadText.Text)"
+    $script:loadTimes = @{}
+    Update-LoadBar; "bar with no data: moving=$($ui.TopLoadBar.IsIndeterminate) | $($ui.LoadText.Text)"
+    $loadProg.Status = 0; $script:state = 'Stopped'; $script:loadStart = $null
+    Update-LoadBar; "when not loading: card line=$($ui.LoadPanel.Visibility) top=$([int]$ui.TopLoadBar.Value) taskbar=$($win.TaskbarItemInfo.ProgressState) chat=[$($ui.ChatHint.Text)]"
+    $script:loadTimes = $keepTimes; $ui.LogBox.Clear()
+    "load key holds the model and the mode: $((Get-LoadKey) -replace '^.*\\', '')"
+    $keepExtra2 = $ui.ExtraBox.Text; $keepMode = $ui.T_LoadMode.SelectedIndex
+    $ui.T_LoadMode.SelectedIndex = 1; $ui.ExtraBox.Text = ''; $one = ((Get-TuneArgs).Args -join ' ')
+    $ui.ExtraBox.Text = '--load-mode mmap'; $two = ((Get-TuneArgs).Args -join ' ')
+    $ui.ExtraBox.Text = $keepExtra2; $ui.T_LoadMode.SelectedIndex = $keepMode
+    "load mode from the field: [$one] | not a second time when the extra options name it: [$two]"
+    # every control the script uses must be in the window; the timers swallow errors, so check here
+    $text = Get-Content -LiteralPath $PSCommandPath -Raw
+    $used = @([regex]::Matches($text, '\$ui\.([A-Za-z_][A-Za-z_0-9]*)') | ForEach-Object { $_.Groups[1].Value }) + @([regex]::Matches($text, "\`$ui\['([A-Za-z_0-9]+)'\]") | ForEach-Object { $_.Groups[1].Value }) | Sort-Object -Unique
+    $missing = @($used | Where-Object { $_ -notin 'Keys', 'Values', 'Count' -and -not $ui[$_] })
+    "controls used: $($used.Count) | missing: [$($missing -join ', ')]"
+    $missingTune = @($script:tune | Where-Object { -not $ui["T_$($_.Name)"] } | ForEach-Object { $_.Name })
+    "tune controls: $($script:tune.Count) | missing: [$($missingTune -join ', ')]"
+    $keepTune = Get-TuneValues
+    Set-TuneValues $null
+    $base = Format-CommandLine
+    "empty fields add nothing: $((Get-TuneArgs).Args.Count -eq 0)"
+    Set-TuneValues @{ Temp = '0.7'; TopK = '40'; Reasoning = 'off'; Prio = 'high'; CacheTypeK = 'q8_0'; Predict = '-1'; Parallel = '2'; LoadMode = 'none' }
+    "set fields give: $((Get-TuneArgs).Args -join ' ') | errors: $((Get-TuneArgs).Errors.Count)"
+    $flagArgs = [string[]](@((Get-TuneArgs).Args) + '--version')
+    $fp = Start-Process -FilePath $ServerExe -ArgumentList $flagArgs -NoNewWindow -PassThru -Wait -RedirectStandardOutput ([System.IO.Path]::GetTempFileName()) -RedirectStandardError ([System.IO.Path]::GetTempFileName())
+    "the server accepts these flags: exit code $($fp.ExitCode)"
+    Set-TuneValues @{ Temp = '0,7'; TopP = '1.5'; TopK = 'abc' }
+    "bad values: args=[$((Get-TuneArgs).Args -join ' ')] errors=$((Get-TuneArgs).Errors.Count): $((Get-TuneArgs).Errors -join ' / ')"
+    $keepFile = $script:profilesFile
+    $script:profilesFile = Join-Path ([System.IO.Path]::GetTempPath()) ("forge-profiles-test-{0}.json" -f [guid]::NewGuid().ToString('N'))
+    Set-TuneValues @{ Temp = '0.2'; Reasoning = 'on' }
+    $keepExtra = $ui.ExtraBox.Text; $ui.ExtraBox.Text = '-np 3 --api-key "abc def ghi"'
+    Save-Profile 'Test quoted'
+    $script:savedExtra = '-np 7 --slots'; $ui.ExtraBox.Text = '-np 3 --api-key "abc def ghi"'
+    "settings keep the earlier extra options while a key is in the box: [$(Get-ExtraToSave)]"
+    $ui.ExtraBox.Text = '-np 4'; "and take the new ones when the key is gone: [$(Get-ExtraToSave)]"
+    $ui.ExtraBox.Text = '-np 3 --api-key "abc def ghi"'; $ui.LogBox.Clear()
+    $script:savedExtra = '--slots --api_key old-key'; "a kept text with a key is not written back: [$(Get-ExtraToSave)]"
+    "quoted key leaves nothing in the file: extra=[$(((Get-Profiles)['Test quoted']).Extra)] part of key in file: $((Get-Content $script:profilesFile -Raw) -match 'abc|def|ghi')"
+    Remove-Profile 'Test quoted'
+    $ui.ExtraBox.Text = '-np 3'
+    Save-Profile 'Test one'
+    $ui.ExtraBox.Text = '-np 3 --tools all --api-key s3cret --AGENT --mcp_servers_config C:\m.json -b 64'
+    Save-Profile 'Test two'
+    "profile from extra options with tools: extra=[$(((Get-Profiles)['Test two']).Extra)]"
+    $ui.ExtraBox.Text = '--models-dir C:\models -np 2'
+    Save-Profile 'Test three'; "models-dir and -np stay in a profile: [$(((Get-Profiles)['Test three']).Extra)]"; Remove-Profile 'Test three'
+    $ui.ExtraBox.Text = '-a --agent --slots'
+    Set-ProfileData ([ordered]@{ Moe = '1'; Ctx = '4096'; Ngl = '1'; Threads = '1'; Extra = '-np 9'; Tune = @{} })
+    "words that load other options count: $(Test-HasToolsWord '--models_preset C:\p.ini') $(Test-HasToolsWord '-hf user/repo') $(Test-HasToolsWord '--hf-repo=user/repo') | plain: $(Test-HasToolsWord '-np 2 --slots -hff file.gguf') $(Test-HasToolsWord '--models-dir C:\models -np 2')"
+    "alias named --agent stays whole: [$($ui.ExtraBox.Text)]"
+    $ui.ExtraBox.Text = '--slots'
+    Set-ProfileData ([ordered]@{ Moe = '1'; Ctx = '4096'; Ngl = '1'; Threads = '1'; Extra = '-np 9 --tools all'; Tune = @{} })
+    "profile with a tools option is not used: [$($ui.ExtraBox.Text)]"
+    Set-ProfileData ([ordered]@{ Moe = '1'; Ctx = '4096'; Ngl = '1'; Threads = '1'; Extra = '-np 9'; Tune = @{} })
+    "plain profile is used: [$($ui.ExtraBox.Text)]"
+    $ui.LogBox.Clear()
+    Remove-Profile 'Test two'
+    Set-TuneValues @{ Temp = '0.2'; Reasoning = 'on' }
+    Set-TuneValues $null; $ui.ExtraBox.Text = ''
+    Set-ProfileData (Get-Profiles)['Test one']
+    "profile round trip: tune=[$((Get-TuneArgs).Args -join ' ')] extra=[$($ui.ExtraBox.Text)] file has the key: $((Get-Content $script:profilesFile -Raw) -match 's3cret') | has Key or Tools: $((Get-Content $script:profilesFile -Raw) -match '"(Key|Tools)"')"
+    Remove-Profile 'Test one'; "profiles after delete: $((Get-Profiles).Count)"
+    Remove-Item -LiteralPath $script:profilesFile -Force
+    $script:profilesFile = $keepFile; $ui.ExtraBox.Text = $keepExtra
+    Set-TuneValues $keepTune
+    "command line is as before the test: $((Format-CommandLine) -eq $base -or $keepTune.Count -gt 0)"
+    "repo: $($script:RepoDir) | exe: $ServerExe"
+    "built: $($ui.BuiltText.Text)"
+    "source: $($ui.SourceText.Text)"
+    "remote: $($ui.RemoteText.Text) | origin: $($ui.OriginText.Text)"
+    $keepCh = $ui.ChannelBox.SelectedIndex
+    foreach ($i in 0, 1) {
+        $ui.ChannelBox.SelectedIndex = $i; Update-Versions
+        "channel $(Get-Channel): state=$($script:upd) | pill: $($ui.UpdText.Text) | button: $($ui.UpdBtn.Content) enabled=$($ui.UpdBtn.IsEnabled) | bar: $($ui.VerText.Text)"
+    }
+    "release info: newest=$($script:source.Release) at=$($script:source.AtRelease) newer=$($script:source.RelNewer) past=$($script:source.RelPast)"
+    $ui.ChannelBox.SelectedIndex = $keepCh; Update-Versions
+    Show-Prerequisites (Get-Prerequisites 'build' $script:RepoDir)
+    "tools:`n$($ui.PreBox.Text)"
+    "vc env: arch=$($script:vcEnv['VSCMD_ARG_TGT_ARCH']) vars=$($script:vcEnv.Count)"
+    "build folder users: $((Get-BuildFolderUsers | ForEach-Object { $_.ProcessName }) -join ', ')"
+    "is repo (temp folder): $(Test-IsRepo ([System.IO.Path]::GetTempPath()))"
+    $t = Join-Path ([System.IO.Path]::GetTempPath()) ("llamagui-restore-test-{0}" -f [guid]::NewGuid().ToString('N'))
+    New-Item -ItemType Directory -Path "$t\bin", "$t\old" | Out-Null
+    'new' | Set-Content "$t\bin\a.txt"; 'new only' | Set-Content "$t\bin\c.txt"; 'old' | Set-Content "$t\old\a.txt"; 'old' | Set-Content "$t\old\b.txt"
+    Restore-Folder "$t\bin" "$t\old"
+    "restore: files=[$((Get-ChildItem "$t\bin" -Name) -join ',')] a=$(Get-Content "$t\bin\a.txt") leftovers=[$((Get-ChildItem $t -Name) -join ',')]"
+    Remove-Item -LiteralPath $t -Recurse -Force
+    $task.Protected = $true; $task.Stop(); "protected runner ignores Stop: $($task.Protected)"; $task.Protected = $false
+    "restore mark: $(Get-RestoreMark) present=$(Test-RestoreNeeded)"
+    [void]$script:failedDirs.Add($script:RepoDir); $one = Test-RestoreNeeded
+    $keepDir = $script:RepoDir; $script:RepoDir = 'C:\other-repo'; $other = Test-RestoreNeeded; $script:RepoDir = $keepDir
+    [void]$script:failedDirs.Remove($script:RepoDir)
+    "one spelling: [$(Get-CanonicalDir 'C:\llama.cpp-git\')] [$(Get-CanonicalDir 'c:\LLAMA.CPP-GIT\gui-prototype\..')] [$(Get-CanonicalDir 'C:\LLAMA~1.CPP\.')] [$(Get-CanonicalDir '')]"
+    "failed rollback is per folder: this folder=$one, another folder=$other, after clear=$(Test-RestoreNeeded)"
+    "merge step is not cancellable: $((New-Step 'x' 'x' @('x') 'x' $null $null -noCancel).NoCancel) | other steps: $((New-Step 'x' 'x' @('x') 'x' $null $null).NoCancel)"
+    $f = Get-FetchArgs
+    "fetch step args: $((Get-GitArgs @f | ForEach-Object { "[$_]" }) -join ' ')"
+    "merge step args: $((Get-GitArgs merge --ff-only $script:source.Default | ForEach-Object { "[$_]" }) -join ' ')"
+    "release step args: $((Get-GitArgs checkout --no-overwrite-ignore --detach $script:source.Release | ForEach-Object { "[$_]" }) -join ' ')"
+    $tmp = Join-Path ([System.IO.Path]::GetTempPath()) ("llamagui-key-test-{0}.txt" -f [guid]::NewGuid().ToString('N'))
+    New-ApiKey $tmp
+    $bytes = [System.IO.File]::ReadAllBytes($tmp); $k1 = Get-ApiKey $tmp
+    New-ApiKey $tmp; $k2 = Get-ApiKey $tmp
+    Remove-Item $tmp
+    "key file: {0} bytes, key length {1}, hex only {2}, first byte is hex digit {3}, second key differs {4}" -f $bytes.Length, $k1.Length, ($k1 -match '^[0-9a-f]+$'), ([char]$bytes[0] -match '[0-9a-f]'), ($k1 -ne $k2)
+    "health 8080: $(Get-LlamaHealth '8080')"
+    "health 135 (not llama): $(Get-LlamaHealth '135')"
+    $o = Get-PortOwner '8080'
+    "owner 8080: found=$($o.Found) name=$($o.Proc.ProcessName) id=$($o.Proc.Id)"
+    "is llama-server 8080: $(Test-IsLlamaServer '8080' $o)"
+    foreach ($t in '-np 2 --api-key s3cret --slots', '--api_key s3cret', '--API_KEY=s3cret -np 2', '-hft s3cret', '--hf_token s3cret --api-key') {
+        "secret test: [{0}] | [{1}] | {2}" -f (Hide-ApiKey $t), (Remove-ApiKey $t), (Test-HasSecret $t)
+    }
+    $ui.ExtraBox.Text = '--api_key s3cret --slots'
+    "tools on: {0} {1} {2} {3} | off: {4} {5}" -f (Test-ToolsOn @('--tools', 'all')), (Test-ToolsOn @('--TOOLS=read_file')), (Test-ToolsOn @('-ag')), (Test-ToolsOn @('--agent')), (Test-ToolsOn @('-np', '2', '--no-agent')), (Test-ToolsOn @())
+    $env:LLAMA_ARG_TOOLS = 'all'; "tools on from environment: $(Test-ToolsOn @())"; $env:LLAMA_ARG_TOOLS = $null
+    "refuses quoted: $(Test-HasSecret '"--api_key" "abc def"') $(Test-HasSecret "'--API-KEY=abc'") plain: $(Test-HasSecret '-np 2 --api-key-file C:\k.txt')"
+    "masked command tail: $((Format-CommandLine -MaskSecrets) -replace '^.*--metrics', '...')"
+    $ui.ExtraBox.Text = '-np 2 --api-key "abc def ghi" --slots'
+    "quoted key preview: $($ui.CmdBox.Text -replace '^.*--metrics', '...')"
+    $ui.ExtraBox.Text = '--api_key s3cret --slots'
+    $script:secretValues = @(Get-SecretValues (Get-ServerArgs))
+    Add-Log 'error: invalid argument: --api_key=s3cret and again s3cret'
+    "server echo in log: $($ui.LogBox.Text.Trim())"
+    $ui.ExtraBox.Text = '--api-key=s3cret2,other9'
+    $script:secretValues = @('s3cret2,other9', 's3cret2', 'other9')
+    $ui.LogBox.Clear(); Add-Log 'error while handling argument "--api-key=s3cret2,other9"'
+    Add-Log 'srv: loaded key other9 ; api_key: "unknownA1" ; Authorization: Bearer tok12345 ; --api-key-file C:\keys.txt'
+    Add-Log 'The API key setting takes effect. File C:\Users\x\AppData\Local\Forge\api-key.txt ; --api-key-file C:\Forge\api-key.txt ; --api_key zzzz9999'
+    Add-Log 'srv main: api_keys: ****abcd'
+    Add-Log 'srv main: api_keys: ****;abc'
+    Add-Log 'srv main: api_keys: ****a b,'
+    Add-Log 'srv main: api_keys: 2 keys loaded'
+    Add-ServerLog ("T srv main: api_keys: ****a`rbc")
+    foreach ($l in 'ok', 'ab', 'error: failed to bind port 8080') { Add-ServerLog $l }
+    $kf = Join-Path ([System.IO.Path]::GetTempPath()) ("forge-keyfile-test-{0}.txt" -f [guid]::NewGuid().ToString('N'))
+    $r = foreach ($body in "goodkey123`n", "# note`r`ngoodkey123`r`nsecond-key`r`n", "goodkey123`n`tsecond`n", "good`rkey`n", "goodkey123 `n") { [System.IO.File]::WriteAllText($kf, $body, [System.Text.ASCIIEncoding]::new()); [bool](Get-KeyFileProblem $kf) }
+    "key file problems (want False False True True True): $($r -join ' ')"
+    [System.IO.File]::WriteAllBytes($kf, [byte[]](0xEF, 0xBB, 0xBF, 0x6B, 0x65, 0x79, 0x31, 0x0A)); $bomProblem = [bool](Get-KeyFileProblem $kf)
+    [System.IO.File]::WriteAllText($kf, "   `nrealkey1`n", [System.Text.ASCIIEncoding]::new()); $spaceFirst = Test-KeyFileEmpty $kf
+    [System.IO.File]::WriteAllText($kf, "# only a note`n`n", [System.Text.ASCIIEncoding]::new()); $onlyNote = Test-KeyFileEmpty $kf
+    Remove-Item -LiteralPath $kf -Force
+    [System.IO.File]::WriteAllText($kf, "# note`rrealkey1`rkey2`r", [System.Text.ASCIIEncoding]::new()); "file with carriage-return line ends and keys is not empty: $(-not (Test-KeyFileEmpty $kf)) | a start refuses it: $([bool](Get-KeyFileProblem $kf)) ($(Get-KeyFileProblem $kf))"
+    Remove-Item -LiteralPath $kf -Force
+    "byte order mark is a problem: $bomProblem | file with a blank first line is not empty (not replaced): $(-not $spaceFirst) | file with only a note is empty: $onlyNote | missing file is empty: $(Test-KeyFileEmpty $kf)"
+    $sv = @('aaaa1111', 'bbbb2222', 'cc', 'aaaa1111') | Where-Object { $_ } | Select-Object -Unique | Sort-Object Length -Descending
+    "keys of the same length all stay for masking: $($sv -join ',')"
+    "key check: line feed=$(Test-KeyHasControlChar "ab`ncd") carriage return=$(Test-KeyHasControlChar "ab`rcd") tab=$(Test-KeyHasControlChar "ab`tcd") normal=$(Test-KeyHasControlChar 'Abc-123_xyz.~!')"
+    Add-Log 'API key: onlyletterskey ; api keys = alsoletters ; hf_token:"lettersagain" ; API key: abcd'
+    Add-Log 'loaded API key 3f9a1c0d7e2b4a6c8d0e ; api keys: 77aa88bb99cc00dd ; hf token hf_Abc123Def456Ghi ; API key in C:\Users\b\AppData\Local\Forge\api-key.txt'
+    "server echo in log: $($ui.LogBox.Text.Trim())"
+    $ui.ExtraBox.Text = ''
+    $exe = (Resolve-Path $ServerExe).Path
+    $runner.Start($exe, [string[]]@('--version'), (Split-Path $exe), '')
+    $runner.P.WaitForExit(20000) | Out-Null
+    Start-Sleep -Milliseconds 300
+    $line = $null; $n = 0
+    while ($runner.Lines.TryDequeue([ref]$line)) { if ($n++ -lt 2) { "server says: $line" } }
+    "exit code: $($runner.ExitCode)"
+    return
+}
+
+if ($BuildTest) {
+    # the real steps with no window: fetch, then configure and build. Questions get the answer No.
+    $pump = { $n = 0; while (($script:step -or $script:steps.Count) -and $n++ -lt 12000) { Start-Sleep -Milliseconds 300; Update-Tasks } }
+    Start-Check; & $pump
+    "after check: state=$($script:upd) | $($ui.RemoteText.Text) | checked: $($ui.CheckedText.Text)"
+    Start-Build; & $pump
+    "after build: state=$($script:upd) | pill: $($ui.UpdText.Text) | built: $($ui.BuiltText.Text)"
+    "--- log ---"
+    $ui.UpdLog.Text
+    return
+}
+
+if ($Snapshot) {
+    $win.Add_ContentRendered({
+        $dir = Join-Path $PSScriptRoot 'docs\screenshots'
+        New-Item -ItemType Directory -Force -Path $dir | Out-Null
+        $ui.AdvChk.IsChecked = $true; $ui.AdvPanel.Visibility = 'Visible'
+        $shoot = {
+            param($name)
+            $win.Dispatcher.Invoke([Action]{}, [Windows.Threading.DispatcherPriority]::ApplicationIdle)
+            $root = $win.Content
+            $bmp = [Windows.Media.Imaging.RenderTargetBitmap]::new([int]$root.ActualWidth, [int]$root.ActualHeight, 96, 96, [Windows.Media.PixelFormats]::Pbgra32)
+            $bmp.Render($root)
+            $enc = [Windows.Media.Imaging.PngBitmapEncoder]::new()
+            $enc.Frames.Add([Windows.Media.Imaging.BitmapFrame]::Create($bmp))
+            $fs = [System.IO.File]::Create((Join-Path $dir "$name.png")); $enc.Save($fs); $fs.Close()
+        }
+        # the loading state, drawn from a sample event (no server runs)
+        Set-State 'Loading' 'Loading model...'
+        $script:loadStart = (Get-Date).AddSeconds(-7); $script:loadMarks = 100
+        $loadProg.Feed('data: {"data":{"status":"loading","progress":{"stages":["text_model","mmproj_model"],"current":"text_model","value":0.84}}}'); $loadProg.Status = 200
+        Update-LoadBar
+        Show-Page 'Server'; & $shoot 'Loading-Server'
+        Show-Page 'Chat'; & $shoot 'Loading-Chat'
+        $loadProg.Status = 0; $loadProg.StageCount = 0
+        Set-State 'Stopped' 'Stopped'
+        foreach ($p in 'Server', 'Perf', 'Update', 'Chat') {
+            Show-Page $p
+            $win.Dispatcher.Invoke([Action]{}, [Windows.Threading.DispatcherPriority]::ApplicationIdle)
+            $root = $win.Content
+            $bmp = [Windows.Media.Imaging.RenderTargetBitmap]::new([int]$root.ActualWidth, [int]$root.ActualHeight, 96, 96, [Windows.Media.PixelFormats]::Pbgra32)
+            $bmp.Render($root)
+            $enc = [Windows.Media.Imaging.PngBitmapEncoder]::new()
+            $enc.Frames.Add([Windows.Media.Imaging.BitmapFrame]::Create($bmp))
+            $fs = [System.IO.File]::Create((Join-Path $dir "$p.png")); $enc.Save($fs); $fs.Close()
+        }
+        # the lower part of the Performance page
+        Show-Page 'Perf'
+        $scroll = $win.FindName('PagePerf'); $scroll.UpdateLayout(); $scroll.ScrollToVerticalOffset(520); $scroll.UpdateLayout()
+        & $shoot 'Perf-Generation'
+        $win.Close()
+    })
+}
+
+if ($SmokeTest) {
+    $win.Add_ContentRendered({
+        Show-Page 'Chat'
+        Open-Chat 'about:blank'
+        $close = [Windows.Threading.DispatcherTimer]::new()
+        $close.Interval = [TimeSpan]::FromSeconds(6)
+        $close.Add_Tick({ $win.Close() })
+        $close.Start()
+    })
+}
+
+if (-not $SmokeTest -and -not $Snapshot) {
+    $win.Add_ContentRendered({
+        if ($ui.CheckStartChk.IsChecked -and $script:RepoDir -and $script:gitExe) { try { Start-Check } catch { } }
+    })
+}
+$timer.Start()
+$taskTimer.Start()
+[void]$win.ShowDialog()
+if ($SmokeTest) { $script:smokeResult }
