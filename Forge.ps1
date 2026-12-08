@@ -1278,6 +1278,19 @@ function Update-ProfileBox([string]$select) {
     $script:profileLoading = $false
 }
 
+# The layer count as llama.cpp reads it. llama.cpp knows the words "auto" and "all" only in lower case
+# (common/arg.cpp), and any other word stops the server. A typed "AUTO" or "All" goes in lower case.
+function Get-LayersArg([string]$text) {
+    $t = $text.Trim()
+    if ($t -match '^(auto|all)$') { return $t.ToLowerInvariant() }
+    return $t
+}
+
+# the context size, the layers, the expert layers and the threads, as llama.cpp reads them
+function Get-CoreArgs {
+    return [string[]]@('-c', $ui.CtxBox.Text.Trim(), '-ngl', (Get-LayersArg $ui.NglBox.Text), '--n-cpu-moe', $ui.MoeBox.Text.Trim(), '-t', $ui.ThreadsBox.Text.Trim())
+}
+
 function Get-ServerArgs([switch]$NoExtra) {
     $m = $ui.ModelBox.SelectedItem
     if (-not $m) { return @() }
@@ -1285,7 +1298,7 @@ function Get-ServerArgs([switch]$NoExtra) {
     if ($ui.VisionChk.IsChecked -and $m.Mmproj) { $a += @('--mmproj', $m.Mmproj) }
     $a += '--jinja'
     if ($ui.FaChk.IsChecked) { $a += @('-fa', 'on') }
-    $a += @('-c', $ui.CtxBox.Text.Trim(), '-ngl', $ui.NglBox.Text.Trim(), '--n-cpu-moe', $ui.MoeBox.Text.Trim(), '-t', $ui.ThreadsBox.Text.Trim())
+    $a += @(Get-CoreArgs)
     $a += @('--host', '127.0.0.1', '--port', $ui.PortBox.Text.Trim(), '--metrics')
     # always passed when the box is ticked: Start makes sure the file holds a key
     if ($ui.KeyChk.IsChecked) { $a += @('--api-key-file', $keyFile) }
@@ -3016,8 +3029,10 @@ function Set-StartSettings {
             @{ Box = 'NglBox'; Value = $script:testSettings.Ngl; Name = 'layers on the GPU' },
             @{ Box = 'MoeBox'; Value = $script:testSettings.Moe; Name = 'expert layers on the CPU' },
             @{ Box = 'ThreadsBox'; Value = $script:testSettings.Threads; Name = 'threads' })) {
+        # written each time, and compared with case: llama.cpp does not read "AUTO" as "auto"
         $old = $ui[$f.Box].Text.Trim(); $new = [string]$f.Value
-        if ($old -ne $new) { $changed.Add("$($f.Name) from $(if ($old) { $old } else { 'empty' }) to $new"); $ui[$f.Box].Text = $new }
+        if ($old -cne $new) { $changed.Add("$($f.Name) from $(if ($old) { $old } else { 'empty' }) to $new") }
+        $ui[$f.Box].Text = $new
     }
     Save-Settings
     $ui.SetupUseBtn.Visibility = 'Collapsed'
@@ -4932,8 +4947,14 @@ if ($SelfTest) {
         $ui.NglBox.Text = '99'; $ui.MoeBox.Text = '32'; $ui.CtxBox.Text = '65536'; $ui.ThreadsBox.Text = '1'
         $script:testSettings = $ss1; Set-StartSettings
         $savedCtx = try { [string](Get-Content -LiteralPath $script:settingsFile -Raw | ConvertFrom-Json).Ctx } catch { '' }
-        Assert-Check ($ui.CtxBox.Text -eq '65536' -and $savedCtx -eq '65536' -and $ui.NglBox.Text -eq 'auto' -and $ui.MoeBox.Text -eq '0') "'Use these settings' keeps the context size (box [$($ui.CtxBox.Text)], saved [$savedCtx], ngl [$($ui.NglBox.Text)], moe [$($ui.MoeBox.Text)])"
+        Assert-Check ($ui.CtxBox.Text -ceq '65536' -and $savedCtx -ceq '65536' -and $ui.NglBox.Text -ceq 'auto' -and $ui.MoeBox.Text -ceq '0') "'Use these settings' keeps the context size (box [$($ui.CtxBox.Text)], saved [$savedCtx], ngl [$($ui.NglBox.Text)], moe [$($ui.MoeBox.Text)])"
         "use these settings says: $($ui.SetupText.Text)"
+        # a layer count typed as "AUTO": the button writes "auto" and names the change
+        $ui.NglBox.Text = 'AUTO'; $script:testSettings = $ss1; Set-StartSettings
+        Assert-Check ($ui.NglBox.Text -ceq 'auto' -and $ui.SetupText.Text -clike '*from AUTO to auto*') "'Use these settings' writes the layer word in lower case (box [$($ui.NglBox.Text)], says [$($ui.SetupText.Text)])"
+        # the options that go to llama.cpp have the layer words in lower case, however they were typed
+        $ngl = foreach ($typed in ' AUTO ', 'All', '42') { $ui.NglBox.Text = $typed; $ca = @(Get-CoreArgs); $ca[[array]::IndexOf($ca, '-ngl') + 1] }
+        Assert-Check (($ngl -join ' ') -ceq 'auto all 42') "llama.cpp gets the layer words in lower case (AUTO, All, 42 -> [$($ngl -join ', ')])"
     } finally {
         Remove-Item -LiteralPath $script:settingsFile -Force -ErrorAction Ignore
         $script:settingsFile = $keepSettingsFile; $script:testSettings = $keepTs
