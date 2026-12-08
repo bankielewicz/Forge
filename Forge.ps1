@@ -2329,6 +2329,22 @@ function Format-Hardware($h) {
     return ('{0}  |  {1} GB RAM  |  {2:N0} GB free' -f $gpu, $h.RamGB, $h.FreeGB)
 }
 
+# A Visual Studio that has no C++ tools. winget then says that it is installed, but a build cannot
+# run. The C++ workload is added in the Visual Studio Installer (Modify). That needs administrator
+# rights, so Forge opens the installer and does not run it with arguments.
+function Get-VsWithoutCpp {
+    if ($script:setupSim['vsnocpp']) { return $script:setupSim['vsnocpp'] }
+    try {
+        $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
+        if (-not (Test-Path -LiteralPath $vswhere)) { return '' }
+        $all = @(& $vswhere -products * -property installationPath | ForEach-Object { "$_".Trim() } | Where-Object { $_ })
+        $cpp = @(& $vswhere -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath | ForEach-Object { "$_".Trim() } | Where-Object { $_ })
+        $lack = @($all | Where-Object { $_ -notin $cpp })
+        if ($lack.Count) { return $lack[0] }
+    } catch { }
+    return ''
+}
+
 # One row for each tool: State is 'found', 'missing' or 'old'. Needed says if this computer needs the tool.
 function Get-SetupTools($hw) {
     $vc = Get-VcEnvironment
@@ -2347,7 +2363,13 @@ function Get-SetupTools($hw) {
         $needed = switch ($t.Need) { 'nvidia' { $hw.Maker -eq 'nvidia' } 'vulkan' { $hw.Maker -in 'amd', 'intel' } default { $true } }
         $command = if ($t.Winget) { "winget $(if ($state -eq 'old') { 'upgrade' } else { 'install' }) --id $($t.Winget) -e --source winget" } else { '' }
         if ($t.Name -eq 'Visual Studio C++ tools' -and $command) { $command += ' --override "--passive --wait --add Microsoft.VisualStudio.Workload.VCTools --includeRecommended"' }
-        [pscustomobject]@{ Name = $t.Name; State = $state; Version = $ver; Min = $t.Min; Need = $t.Need; Needed = $needed; Command = $command; Page = [string]$t.Page; SizeGB = $t.SizeGB }
+        $installer = ''; $vsPath = ''
+        if ($t.Name -eq 'Visual Studio C++ tools' -and $state -eq 'missing') {
+            # Visual Studio is there without C++: winget would only answer "installed already"
+            $vsPath = Get-VsWithoutCpp
+            if ($vsPath) { $command = ''; $installer = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vs_installer.exe' }
+        }
+        [pscustomobject]@{ Name = $t.Name; State = $state; Version = $ver; Min = $t.Min; Need = $t.Need; Needed = $needed; Command = $command; Page = [string]$t.Page; SizeGB = $t.SizeGB; Installer = $installer; VsPath = $vsPath }
     }
     return @($rows)
 }
@@ -2409,6 +2431,7 @@ function Show-SetupRows($rows) {
         $detail = if ($r.State -eq 'found') { "version $($r.Version)" }
                   elseif ($r.State -eq 'old') { "version $($r.Version), necessary $($r.Min) or newer" }
                   elseif (-not $r.Needed) { 'not necessary for the GPU of this computer' }
+                  elseif ($r.Installer) { "Visual Studio is in $($r.VsPath) without the C++ tools. In the Visual Studio Installer, press Modify and select Desktop development with C++." }
                   elseif ($r.Command) { $r.Command }
                   else { $r.Page }
         if ($r.State -eq 'missing' -and $r.Needed -and $r.SizeGB) { $detail += ('   ({0:N1} GB on the disk)' -f $r.SizeGB) }
@@ -2416,10 +2439,10 @@ function Show-SetupRows($rows) {
         $dt.FontFamily = $win.FindResource('Mono'); $dt.Foreground = $win.FindResource('Muted'); $dt.Margin = [Windows.Thickness]::new(0, 2, 12, 0)
         $mid.Children.Add($dt) | Out-Null
         [Windows.Controls.Grid]::SetColumn($mid, 1); $grid.Children.Add($mid) | Out-Null
-        if ($r.Needed -and $r.State -ne 'found' -and ($r.Command -or $r.Page)) {
+        if ($r.Needed -and $r.State -ne 'found' -and ($r.Command -or $r.Page -or $r.Installer)) {
             $b = [Windows.Controls.Button]::new(); $b.Margin = [Windows.Thickness]::new(0); $b.VerticalAlignment = 'Center'
             $canRun = [bool]($r.Command -and $script:wingetExe)
-            $b.Content = if ($canRun) { if ($r.State -eq 'old') { 'Update' } else { 'Install' } } elseif ($r.Command) { 'Copy the command' } else { 'Open the download page' }
+            $b.Content = if ($canRun) { if ($r.State -eq 'old') { 'Update' } else { 'Install' } } elseif ($r.Command) { 'Copy the command' } elseif ($r.Installer) { 'Open the Visual Studio Installer' } else { 'Open the download page' }
             if ($canRun) { $b.Style = $win.FindResource('Pri') }
             $b.IsEnabled = -not $script:setupBusy
             $b.Tag = $r
@@ -2428,6 +2451,10 @@ function Show-SetupRows($rows) {
                 $row = $sender.Tag
                 if ($row.Command -and $script:wingetExe) { Start-ToolInstall $row }
                 elseif ($row.Command) { [Windows.Clipboard]::SetText($row.Command); $ui.SetupText.Text = "The command for $($row.Name) is on the clipboard. Run it in a terminal, then press Check again." }
+                elseif ($row.Installer) {
+                    if (Test-Path -LiteralPath $row.Installer) { Start-Process -FilePath $row.Installer; $ui.SetupText.Text = 'In the Visual Studio Installer, press Modify, select Desktop development with C++, and install. Then press Check again.' }
+                    else { $ui.SetupText.Text = 'The Visual Studio Installer was not found. Open it from the Start menu, press Modify, and select Desktop development with C++.' }
+                }
                 elseif ($row.Page -match '^https://') { Start-Process $row.Page }
             })
             [Windows.Controls.Grid]::SetColumn($b, 2); $grid.Children.Add($b) | Out-Null
@@ -2520,6 +2547,14 @@ function Get-ReadyBackend([string]$maker) {
     return 'cpu'
 }
 
+# '13' -> 13.0 and '12.4' -> 12.4: [version] needs two parts. A text that is not a version sorts last.
+function ConvertTo-SortVersion([string]$text) {
+    $v = $null
+    if ($text -match '^\d+$') { $text += '.0' }
+    if ([version]::TryParse($text, [ref]$v)) { return $v }
+    return [version]'99999.0'
+}
+
 # Picks the zip files of one release for a backend. An asset is used only when its name is plain,
 # its address is on the release page of llama.cpp, and it has a SHA-256 digest to compare with.
 # CUDA: the smallest CUDA version on offer, because it runs with the most drivers; its runtime zip comes too.
@@ -2531,7 +2566,7 @@ function Select-ReleaseAssets($assets, [string]$backend) {
         [string]$_.digest -match '^sha256:[0-9a-fA-F]{64}$' -and [long]$_.size -gt 0
     })
     if ($backend -eq 'cuda') {
-        $main = @($good | Where-Object { $_.name -match '^llama-.*-bin-win-cuda-(\d+(\.\d+)*)-x64\.zip$' } | Sort-Object { [version](($_.name -replace '^.*-cuda-', '') -replace '-x64\.zip$', '') } | Select-Object -First 1)
+        $main = @($good | Where-Object { $_.name -match '^llama-.*-bin-win-cuda-(\d+(\.\d+)*)-x64\.zip$' } | Sort-Object { ConvertTo-SortVersion (($_.name -replace '^.*-cuda-', '') -replace '-x64\.zip$', '') } | Select-Object -First 1)
         if (-not $main.Count) { return @() }
         $ver = ($main[0].name -replace '^.*-cuda-', '') -replace '-x64\.zip$', ''
         $rt = @($good | Where-Object { $_.name -eq "cudart-llama-bin-win-cuda-$ver-x64.zip" })
@@ -3746,7 +3781,7 @@ function Get-InstallOutcome([int]$code) {
 # the tools that winget can install or update now, in the order of the list
 function Get-InstallList($rows) {
     if (-not $script:wingetExe) { return @() }
-    return @($rows | Where-Object { $_.Needed -and $_.State -ne 'found' -and (Get-InstallArgs $_.Name $_.State).Count })
+    return @($rows | Where-Object { $_.Needed -and $_.State -ne 'found' -and -not $_.Installer -and (Get-InstallArgs $_.Name $_.State).Count })
 }
 
 # "Install all": one question that shows each command, then the installs run one after the other
@@ -3765,7 +3800,7 @@ function Start-AllInstalls([switch]$Confirmed) {
 function Start-QueuedInstall {
     while ($script:installQueue -and $script:installQueue.Count) {
         $name = $script:installQueue[0]; $script:installQueue.RemoveAt(0)
-        $row = $script:setupRows | Where-Object { $_.Name -eq $name -and $_.Needed -and $_.State -ne 'found' } | Select-Object -First 1
+        $row = $script:setupRows | Where-Object { $_.Name -eq $name -and $_.Needed -and $_.State -ne 'found' -and -not $_.Installer } | Select-Object -First 1
         if ($row) { Start-ToolInstall $row -Confirmed; return }      # a tool that is found now is skipped
     }
 }
@@ -3790,7 +3825,9 @@ function Complete-ToolInstall([string]$name, [int]$code, [string]$why = '') {
         $ui.SetupText.Text = "The install of $name failed (winget code $code). The log below has the reason."
     } elseif ($now -and $now.State -ne 'found') {
         # winget says it is done, but this window does not find the tool yet
-        $ui.SetupText.Text = "$name is installed, but Forge does not find it yet. Close Forge and start it again."
+        if ($now.Installer) { $ui.SetupText.Text = "Visual Studio is installed, but without the C++ tools. Press 'Open the Visual Studio Installer', then Modify, and select Desktop development with C++. Then press Check again." }
+        elseif ($code -in -1978335135, -1978334963) { $ui.SetupText.Text = "winget reports that $name is installed already, but Forge does not find it. Close Forge and start it again. If it is still missing, repair or install $name again." }
+        else { $ui.SetupText.Text = "$name is installed, but Forge does not find it yet. Close Forge and start it again." }
     }
 }
 
@@ -4564,6 +4601,8 @@ if ($SelfTest) {
     $fake = @((& $mkA 'llama-b1-bin-win-cuda-13.5-x64.zip' '' $dg), (& $mkA 'llama-b1-bin-win-cuda-12.4-x64.zip' '' $dg), (& $mkA 'cudart-llama-bin-win-cuda-12.4-x64.zip' '' $dg), (& $mkA 'cudart-llama-bin-win-cuda-13.5-x64.zip' '' $dg),
               (& $mkA 'llama-b1-bin-win-vulkan-x64.zip' '' $dg), (& $mkA 'llama-b1-bin-win-cpu-x64.zip' 'https://example.com/llama-b1-bin-win-cpu-x64.zip' $dg), (& $mkA 'llama-b1-bin-win-cpu-arm64.zip' '' $dg))
     "release files: cuda [$((Select-ReleaseAssets $fake 'cuda' | ForEach-Object { $_.name }) -join ', ')] | vulkan [$((Select-ReleaseAssets $fake 'vulkan' | ForEach-Object { $_.name }) -join ', ')] | cpu from another site [$((Select-ReleaseAssets $fake 'cpu' | ForEach-Object { $_.name }) -join ', ')] | no checksum [$((Select-ReleaseAssets @((& $mkA 'llama-b1-bin-win-vulkan-x64.zip' '' '')) 'vulkan' | ForEach-Object { $_.name }) -join ', ')]"
+    $f13 = @((& $mkA 'llama-b1-bin-win-cuda-13-x64.zip' '' $dg), (& $mkA 'cudart-llama-bin-win-cuda-13-x64.zip' '' $dg), (& $mkA 'llama-b1-bin-win-cuda-12.4-x64.zip' '' $dg), (& $mkA 'cudart-llama-bin-win-cuda-12.4-x64.zip' '' $dg))
+    "cuda versions with one part: with 12.4 [$((Select-ReleaseAssets $f13 'cuda' | ForEach-Object { $_.name }) -join ', ')] | 13 only [$((Select-ReleaseAssets @($f13[0], $f13[1]) 'cuda' | ForEach-Object { $_.name }) -join ', ')] | sort keys $(ConvertTo-SortVersion '13') $(ConvertTo-SortVersion '12.4') $(ConvertTo-SortVersion 'x')"
     "hf names: ok $(Test-HfName 'ggml-org/gemma-3-1b-it-GGUF') | no owner $(Test-HfName 'model') | dots $(Test-HfName 'a/..') | a path $(Test-HfName 'a/b/c') | a query $(Test-HfName 'a/b?x=1') | a space $(Test-HfName 'a/b c')"
     $sha = 'cd' * 32
     $mkF = { param($path, $size, $oid, $type) [pscustomobject]@{ type = $(if ($type) { $type } else { 'file' }); path = $path; size = $size; lfs = [pscustomobject]@{ oid = $oid } } }
@@ -4773,6 +4812,13 @@ if ($SelfTest) {
     for ($i = 0; $i -lt 300 -and ($script:step -or $script:setupBusy); $i++) { Start-Sleep -Milliseconds 100; Update-Tasks }
     $ran2 = @([regex]::Matches($ui.SetupLog.Text, 'fake install of (\w+)') | ForEach-Object { $_.Groups[1].Value })
     "install all: ran [$($ran -join ', ')] | with a failure: ran [$($ran2 -join ', ')], queue left $($script:installQueue.Count), busy $($script:setupBusy)"
+    # Visual Studio without the C++ tools: no winget button, not in Install all, and its own message
+    $script:setupSim = @{ vsnocpp = 'C:\VS\BuildTools'; 'Visual Studio C++ tools' = 'missing' }
+    $vsRow = (Get-SetupTools ([pscustomobject]@{ Maker = 'nvidia' })) | Where-Object { $_.Name -eq 'Visual Studio C++ tools' }
+    $vsList = @(Get-InstallList @($vsRow)).Count
+    Complete-ToolInstall 'Visual Studio C++ tools' -1978335135
+    "visual studio without c++: command [$($vsRow.Command)] | installer $([bool]$vsRow.Installer) | in Install all $vsList | message: $($ui.SetupText.Text.Substring(0, [Math]::Min(70, $ui.SetupText.Text.Length)))"
+    $script:setupSim = @{}
     "update waits for an install: $($ui.UpdLog.Text.Substring($before) -match 'Setup installs a tool now')"
     $script:setupSim = $keepSim2; $script:wingetExe = $keepWinget
     # the busy state of Setup follows what runs
