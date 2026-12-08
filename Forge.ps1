@@ -904,6 +904,7 @@ function Get-Models([string]$dir) {
         <Border Grid.Row="2" x:Name="SetupPill" Background="#2A2F38" BorderBrush="{StaticResource Line}" BorderThickness="1" CornerRadius="12" Padding="18,14" Margin="0,0,0,14">
           <DockPanel>
             <Button x:Name="SetupNextBtn" DockPanel.Dock="Right" Content="Open the Update page" Style="{StaticResource Pri}" Margin="0" VerticalAlignment="Center"/>
+            <Button x:Name="SetupAllBtn" DockPanel.Dock="Right" Content="Install all" Visibility="Collapsed" VerticalAlignment="Center"/>
             <Button x:Name="SetupTestBtn" DockPanel.Dock="Right" Content="Run the test" Visibility="Collapsed" VerticalAlignment="Center"/>
             <Button x:Name="SetupReportBtn" DockPanel.Dock="Right" Content="Save the report" VerticalAlignment="Center"/>
             <TextBlock x:Name="SetupText" Text="-" FontFamily="{StaticResource Head}" FontSize="17" FontWeight="SemiBold" VerticalAlignment="Center" TextWrapping="Wrap" Margin="0,0,16,0"/>
@@ -2355,6 +2356,9 @@ function Update-Setup {
     $ui.SetupNextBtn.Visibility = if ($sum.Next) { 'Visible' } else { 'Collapsed' }
     $ui.SetupNextBtn.Content = if ($sum.Next -eq 'Server') { 'Open the Server page' } else { 'Start' }
     $ui.SetupTestBtn.Visibility = if ($sum.Step -eq 4) { 'Visible' } else { 'Collapsed' }
+    $many = @(Get-InstallList $rows)
+    $ui.SetupAllBtn.Visibility = if ($many.Count -ge 2 -and -not $script:setupBusy) { 'Visible' } else { 'Collapsed' }
+    $ui.SetupAllBtn.Content = "Install all $($many.Count)"
     # step 3: a first model
     $ui.SetupModelPanel.Visibility = if ($sum.Step -eq 3) { 'Visible' } else { 'Collapsed' }
     if ($sum.Step -eq 3) { $ui.SetupModelHint.Text = "Type the name of a model on huggingface.co, in the form owner/name. The files go to $ModelsDir. Or put GGUF files there yourself, then press Check again." }
@@ -2934,10 +2938,42 @@ function Get-InstallOutcome([int]$code) {
     }
 }
 
+# the tools that winget can install or update now, in the order of the list
+function Get-InstallList($rows) {
+    if (-not $script:wingetExe) { return @() }
+    return @($rows | Where-Object { $_.Needed -and $_.State -ne 'found' -and (Get-InstallArgs $_.Name $_.State).Count })
+}
+
+# "Install all": one question that shows each command, then the installs run one after the other
+function Start-AllInstalls([switch]$Confirmed) {
+    $list = @(Get-InstallList $script:setupRows)
+    if (-not $list.Count) { return }
+    if (-not $Confirmed) {
+        $show = ($list | ForEach-Object { "winget " + ((Get-InstallArgs $_.Name $_.State | Select-Object -First 3) -join ' ') + "   ($($_.Name))" }) -join "`n"
+        if (-not (Confirm-User "Install these $($list.Count) tools, one after the other?`n`n$show`n`nEach command accepts the licence terms of its package for you. Windows can ask for permission for each one. If one install fails or needs a restart, the others wait." 'Setup')) { return }
+    }
+    $script:installQueue = [System.Collections.Generic.List[string]]::new()
+    foreach ($r in $list) { $script:installQueue.Add($r.Name) }
+    Start-QueuedInstall
+}
+
+function Start-QueuedInstall {
+    while ($script:installQueue -and $script:installQueue.Count) {
+        $name = $script:installQueue[0]; $script:installQueue.RemoveAt(0)
+        $row = $script:setupRows | Where-Object { $_.Name -eq $name -and $_.Needed -and $_.State -ne 'found' } | Select-Object -First 1
+        if ($row) { Start-ToolInstall $row -Confirmed; return }      # a tool that is found now is skipped
+    }
+}
+
 function Complete-ToolInstall([string]$name, [int]$code) {
     $script:setupBusy = $false
     $outcome = Get-InstallOutcome $code
     try { Update-ProcessPath; Update-Setup } catch { }
+    if ($outcome -eq 'ok' -and $script:installQueue -and $script:installQueue.Count) { Start-QueuedInstall; if ($script:setupBusy) { return } }
+    elseif ($outcome -ne 'ok' -and $script:installQueue -and $script:installQueue.Count) {
+        Add-UpdLog "Not installed after this: $($script:installQueue -join ', ')."
+        $script:installQueue.Clear()
+    }
     $now = $script:setupRows | Where-Object { $_.Name -eq $name } | Select-Object -First 1
     if ($outcome -eq 'restart') {
         $ui.SetupText.Text = "Restart Windows to complete the install of $name. Then start Forge again: Setup continues here."
@@ -3544,6 +3580,7 @@ $ui.ChannelBox.Add_SelectionChanged({
     try { Save-Settings; if ($script:upd -notin $script:updBusy) { Update-Versions } } catch { }
 })
 $ui.SetupCheckBtn.Add_Click({ try { Update-ProcessPath; Update-Setup } catch { $ui.SetupText.Text = "The check failed: $_" } })
+$ui.SetupAllBtn.Add_Click({ try { Start-AllInstalls } catch { $ui.SetupText.Text = "Failed: $_" } })
 $ui.SetupTestBtn.Add_Click({ try { Start-SetupTest } catch { $ui.SetupText.Text = "Failed: $_" } })
 $ui.SetupUseBtn.Add_Click({ try { Set-StartSettings } catch { $ui.SetupText.Text = "Failed: $_" } })
 $ui.SetupReportBtn.Add_Click({ try { Save-SetupReport } catch { $ui.SetupText.Text = "Failed: $_" } })
@@ -3736,6 +3773,22 @@ if ($SelfTest) {
     $t2 = $ui.SetupText.Text
     $script:setupBusy = $true; $before = $ui.UpdLog.Text.Length; Start-Check; Start-Clone; $script:setupBusy = $false
     "fake install: $t1 | restart code says: $t2"
+    # "Install all" with fake installs: three tools in a row; then a failure in the middle stops the rest
+    $script:installQueue = $null
+    $mkR = { param($n) [pscustomobject]@{ Name = $n; State = 'missing'; Needed = $true; SizeGB = 0 } }
+    $ui.SetupLog.Text = ''
+    $script:setupSim = @{ fake = '1'; fakecode = '0'; CMake = 'missing'; Ninja = 'missing'; Git = 'missing' }
+    $script:setupRows = @((& $mkR 'Git'), (& $mkR 'CMake'), (& $mkR 'Ninja'), (& $mkR 'NVIDIA driver'))
+    "install list: $((Get-InstallList $script:setupRows | ForEach-Object { $_.Name }) -join ', ') (the driver has no package)"
+    Start-AllInstalls -Confirmed
+    for ($i = 0; $i -lt 300 -and ($script:step -or $script:setupBusy); $i++) { Start-Sleep -Milliseconds 100; Update-Tasks }
+    $ran = @([regex]::Matches($ui.SetupLog.Text, 'fake install of (\w+)') | ForEach-Object { $_.Groups[1].Value })
+    $ui.SetupLog.Text = ''
+    $script:setupSim['fakecode'] = '5'
+    Start-AllInstalls -Confirmed
+    for ($i = 0; $i -lt 300 -and ($script:step -or $script:setupBusy); $i++) { Start-Sleep -Milliseconds 100; Update-Tasks }
+    $ran2 = @([regex]::Matches($ui.SetupLog.Text, 'fake install of (\w+)') | ForEach-Object { $_.Groups[1].Value })
+    "install all: ran [$($ran -join ', ')] | with a failure: ran [$($ran2 -join ', ')], queue left $($script:installQueue.Count), busy $($script:setupBusy)"
     "update waits for an install: $($ui.UpdLog.Text.Substring($before) -match 'Setup installs a tool now')"
     $script:setupSim = $keepSim2; $script:wingetExe = $keepWinget
     # every control the script uses must be in the window; the timers swallow errors, so check here
