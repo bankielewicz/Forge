@@ -1620,10 +1620,16 @@ function Restore-Settings {
     } catch { }
 }
 
+# The model box keeps the model that was selected, when it is still there: a download or a new
+# folder must not change the model of the next Start without a word.
 function Update-Models {
+    $keep = [string]$ui.ModelBox.SelectedItem.Path
     $ui.ModelBox.Items.Clear()
     foreach ($m in @(Get-Models $ModelsDir)) { [void]$ui.ModelBox.Items.Add($m) }
-    if ($ui.ModelBox.Items.Count -gt 0) { $ui.ModelBox.SelectedIndex = 0 }
+    $pick = -1
+    if ($keep) { for ($i = 0; $i -lt $ui.ModelBox.Items.Count; $i++) { if ($ui.ModelBox.Items[$i].Path -eq $keep) { $pick = $i; break } } }
+    if ($pick -lt 0 -and $ui.ModelBox.Items.Count -gt 0) { $pick = 0 }
+    if ($pick -ge 0) { $ui.ModelBox.SelectedIndex = $pick }
 }
 
 function Start-Server {
@@ -2977,7 +2983,12 @@ function Save-SetupReport {
 $script:hfSite = 'https://huggingface.co'
 $script:hfClient = $null
 $script:hfJobs = @{}                # kind -> the one request of that kind that is open
-$script:hfCache = @{}               # repo -> its details, for this session
+$script:hfCache = @{}               # repo -> its details, for this session (never a failure)
+$script:hfFail = @{}                # repo -> why its details could not be read, and when
+$script:hfReadme = @{}              # repo -> the start of its model page as plain text ('' = it has none)
+$script:hfReadmeFail = @{}          # repo -> $true: the last request for its description failed
+$script:hfSlowUntil = [datetime]::MinValue   # after a 429: no background request before this time
+$script:mExcerpt = $null; $script:mExcerptRepo = ''; $script:mShown = ''
 $script:fitQueue = [System.Collections.Generic.Queue[string]]::new()
 $script:mTab = ''; $script:mQuery = ''; $script:mCursor = ''; $script:mSelected = ''
 $script:mItems = @()
@@ -3037,14 +3048,23 @@ function Format-Count([double]$n) {
     return ('{0:N0}' -f $n)
 }
 
-function Format-Age([string]$when) {
-    $t = [datetime]::MinValue
-    if (-not [datetime]::TryParse($when, [cultureinfo]::InvariantCulture, [System.Globalization.DateTimeStyles]::AdjustToUniversal, [ref]$t)) { return '' }
-    $days = [int]([datetime]::UtcNow - $t).TotalDays
+# The age of a date in words. ConvertFrom-Json gives a DateTime for a date in the answer; a text is read as UTC.
+# Whole days, months and years count, so 14 hours is "today".
+function Format-Age($when) {
+    $t = $null
+    if ($when -is [datetime]) { $t = if ($when.Kind -eq 'Unspecified') { [datetime]::SpecifyKind($when, 'Utc') } else { $when.ToUniversalTime() } }
+    else {
+        $v = [datetime]::MinValue
+        $style = [System.Globalization.DateTimeStyles]::AdjustToUniversal -bor [System.Globalization.DateTimeStyles]::AssumeUniversal
+        if (-not [datetime]::TryParse([string]$when, [cultureinfo]::InvariantCulture, $style, [ref]$v)) { return '' }
+        $t = $v
+    }
+    $days = [int][math]::Floor(([datetime]::UtcNow - $t).TotalDays)
     if ($days -lt 1) { return 'today' }
-    if ($days -lt 60) { return "$days days ago" }
-    if ($days -lt 730) { return "$([int]($days / 30)) months ago" }
-    return "$([int]($days / 365)) years ago"
+    if ($days -lt 60) { return $(if ($days -eq 1) { '1 day ago' } else { "$days days ago" }) }
+    $months = [int][math]::Floor($days / 30)
+    if ($days -lt 730) { return "$months months ago" }
+    return "$([int][math]::Floor($days / 365)) years ago"
 }
 
 # The start of a model page as plain text. The text comes from a stranger:
@@ -3097,11 +3117,13 @@ function Get-HfFlags($gguf, [string]$pipeline, $gated) {
 }
 
 # The entries of a list that Forge can run as a chat or coding model: they have a chat template.
-# $loose (a search): also keep a model whose list data shows no chat template, unless it is marked as an image, audio or video model.
+# $loose (a search): also keep a model whose list data shows no chat template, when its task is one
+# that writes text, or when it gives no task. An allow-list: embedding, image and audio models stay out.
+$script:textTasks = @('', 'text-generation', 'text2text-generation', 'image-text-to-text', 'conversational', 'any-to-any')
 function Select-HfList($entries, [bool]$loose = $false) {
     return @($entries | Where-Object { -not $_.private -and (Test-HfName ([string]$_.id)) } | ForEach-Object {
         $f = Get-HfFlags $_.gguf ([string]$_.pipeline_tag) $_.gated
-        if ($f.Chat -or ($loose -and [string]$_.pipeline_tag -notmatch 'image|audio|speech|video|embedding|similarity|rank' -or ($loose -and [string]$_.pipeline_tag -eq 'image-text-to-text'))) { [pscustomobject]@{ Repo = [string]$_.id; Downloads = [double]$_.downloads; Likes = [double]$_.likes; Updated = [string]$_.lastModified; Flags = $f } }
+        if ($f.Chat -or ($loose -and [string]$_.pipeline_tag -in $script:textTasks)) { [pscustomobject]@{ Repo = [string]$_.id; Downloads = [double]$_.downloads; Likes = [double]$_.likes; Updated = $_.lastModified; Flags = $f } }
     })
 }
 
@@ -3180,10 +3202,10 @@ function Convert-HfDetail($o) {
     $lic = [string]$o.cardData.license; if ($lic.Length -gt 40) { $lic = $lic.Substring(0, 40) }
     $base = @($o.cardData.base_model | ForEach-Object { [string]$_ } | Where-Object { Test-HfName $_ } | Select-Object -First 2) -join ', '
     return [pscustomobject]@{
-        Repo = $repo; Missing = $false; License = ($lic -replace '[^A-Za-z0-9 ._+-]', ''); Base = $base
-        Downloads = [double]$o.downloads; Likes = [double]$o.likes; Updated = [string]$o.lastModified
+        Repo = $repo; License = ($lic -replace '[^A-Za-z0-9 ._+-]', ''); Base = $base
+        Downloads = [double]$o.downloads; Likes = [double]$o.likes; Updated = $o.lastModified
         Flags = (Get-HfFlags $o.gguf ([string]$o.pipeline_tag) $o.gated)
-        Models = @(Group-HfModels $files); Mmproj = (Select-Mmproj $files); Excerpt = $null
+        Models = @(Group-HfModels $files); Mmproj = (Select-Mmproj $files)
     }
 }
 
@@ -3239,23 +3261,77 @@ function Update-HfJobs {
         $script:hfJobs.Remove($kind)
         try { & $j.Done (Read-HfAnswer $j.Task) $j.State } catch { $ui.ModelsText.Text = "Failed: $_" }
     }
-    # the file sizes of the models in the list, one request at a time
-    if (-not $script:hfJobs.ContainsKey('fit')) {
+    # the file sizes of the models in the list, one request at a time; none for a minute after a 429
+    if (-not $script:hfJobs.ContainsKey('fit') -and (Get-Date) -ge $script:hfSlowUntil) {
         while ($script:fitQueue.Count) {
             $repo = $script:fitQueue.Dequeue()
             if ($script:hfCache.ContainsKey($repo)) { continue }
-            Start-HfJob 'fit' "$($script:hfSite)/api/models/$repo`?blobs=true" { param($a, $repo) Receive-Detail $a $repo; Update-ModelsView } $repo
+            # a model that failed a short time ago waits for a new selection or a new list
+            if ($script:hfFail.ContainsKey($repo) -and ((Get-Date) - $script:hfFail[$repo].When).TotalMinutes -lt 2) { continue }
+            Start-HfJob 'fit' "$($script:hfSite)/api/models/$repo`?blobs=true" {
+                param($a, $repo)
+                Receive-Detail $a $repo
+                if ($repo -eq $script:mSelected -and $script:mShown -ne $repo) { Show-SelectedDetail $repo }
+                Update-ModelsView
+            } $repo
             break
         }
     }
 }
 
+# Keeps the details of a model, or why they could not be read. A failure never goes into hfCache:
+# a new selection asks again, and after a 429 the background requests wait one minute.
 function Receive-Detail($a, [string]$repo) {
     $d = $null
     if ($a.Ok) { try { $d = Convert-HfDetail ($a.Text | ConvertFrom-Json) } catch { } }
     if ($d -and $d.Repo -ne $repo) { $d = $null }
-    if (-not $d) { $d = [pscustomobject]@{ Repo = $repo; Missing = $true; Problem = (Get-HfProblem $a); Models = @(); Flags = $null } }
-    $script:hfCache[$repo] = $d
+    if ($d) { $script:hfCache[$repo] = $d; [void]$script:hfFail.Remove($repo); return }
+    $why = if ($a.Ok) { 'Hugging Face gave an answer that Forge cannot read.' } else { Get-HfProblem $a }
+    $script:hfFail[$repo] = [pscustomobject]@{ Problem = $why; Code = $a.Code; When = Get-Date }
+    if ($a.Code -eq 429) {
+        $script:fitQueue.Clear(); $script:hfSlowUntil = (Get-Date).AddMinutes(1)
+        Set-ModelsStatus 'Hugging Face asks to slow down. Forge waits one minute before it reads more file sizes; a model that you select is read at once.'
+    }
+}
+
+# Keeps the start of a model page. Only a 404 means "no description"; another failure is not kept,
+# so the next selection asks again.
+function Receive-Readme($a, [string]$repo) {
+    if ($a.Ok) { $script:hfReadme[$repo] = Get-PlainExcerpt $a.Text; [void]$script:hfReadmeFail.Remove($repo) }
+    elseif ($a.Code -eq 404) { $script:hfReadme[$repo] = ''; [void]$script:hfReadmeFail.Remove($repo) }
+    else { $script:hfReadmeFail[$repo] = $true }
+    if ($script:mExcerpt -and $script:mExcerptRepo -eq $repo) { $script:mExcerpt.Text = Get-ExcerptText $repo }
+}
+
+function Get-ExcerptText([string]$repo) {
+    if ($script:hfReadme.ContainsKey($repo)) { if ($script:hfReadme[$repo]) { return $script:hfReadme[$repo] } else { return 'This model page has no description.' } }
+    if ($script:hfReadmeFail.ContainsKey($repo)) { return 'The description could not be read. Select the model again to try again.' }
+    return 'Reading the description...'
+}
+
+# what the list shows for a model: its fit, 'not readable', or '...' while Forge reads it
+function Get-ListState([string]$repo, $hw) {
+    $d = $script:hfCache[$repo]
+    if ($d) { $best = Get-BestFit $d.Models $hw; if ($best) { return $best.State } else { return 'too large' } }
+    if ($script:hfFail.ContainsKey($repo)) { return 'not readable' }
+    return '...'
+}
+
+# the right side for the selected model: its details, why they could not be read, or a wait
+function Show-SelectedDetail([string]$repo) {
+    if ($repo -ne $script:mSelected) { return }
+    if ($script:hfCache.ContainsKey($repo)) { Show-ModelDetail $script:hfCache[$repo]; return }
+    $p = $ui.ModelsDetail; $p.Children.Clear(); $script:mExcerpt = $null; $script:mExcerptRepo = ''; $script:mShown = ''
+    $name = New-ModelsLine $repo '' 17 'SemiBold'; $name.TextWrapping = 'Wrap'; $name.TextTrimming = 'None'; $name.Margin = [Windows.Thickness]::new(18, 14, 18, 4)
+    $p.Children.Add($name) | Out-Null
+    if ($script:hfFail.ContainsKey($repo)) {
+        $p.Children.Add((New-DetailText $script:hfFail[$repo].Problem '#F2C14E')) | Out-Null
+        $b = [Windows.Controls.Button]::new(); $b.Content = 'Try again'; $b.HorizontalAlignment = 'Left'; $b.Margin = [Windows.Thickness]::new(18, 6, 18, 14); $b.Tag = $repo
+        $b.Add_Click({ param($sender, $e) try { Select-Model ([string]$sender.Tag) } catch { $ui.ModelsText.Text = "Failed: $_" } })
+        $p.Children.Add($b) | Out-Null
+    } else {
+        $p.Children.Add((New-DetailText "Reading $repo ..." '#A3A9B5')) | Out-Null
+    }
 }
 
 # ---- the page ----
@@ -3363,8 +3439,7 @@ function Update-ModelsView {
         $rows = @(Get-LocalModels | ForEach-Object { [pscustomobject]@{ Key = $_.Path; Title = $_.Title; State = $_.State; Sub = $_.Sub } })
     } else {
         foreach ($i in $script:mItems) {
-            $d = $script:hfCache[$i.Repo]; $state = '...'
-            if ($d) { if ($d.Missing) { $state = 'not readable' } else { $best = Get-BestFit $d.Models $hw; $state = if ($best) { $best.State } else { 'too large' } } }
+            $d = $script:hfCache[$i.Repo]; $state = Get-ListState $i.Repo $hw
             if ($ui.ModelsFitsChk.IsChecked -and $state -in 'too large', 'not readable') { continue }
             $f = if ($d -and $d.Flags) { $d.Flags } else { $i.Flags }
             $bits = @()
@@ -3413,21 +3488,16 @@ function Select-Model([string]$key) {
     Update-ModelsView
     if ($script:mTab -eq 'Local' -and -not (Test-HfName $key)) { Show-LocalDetail $key; return }
     if (-not (Test-HfName $key)) { return }
-    if ($script:hfCache.ContainsKey($key)) { Show-ModelDetail $script:hfCache[$key] }
-    else {
-        $ui.ModelsDetail.Children.Clear()
-        $ui.ModelsDetail.Children.Add((New-DetailText "Reading $key ..." '#A3A9B5')) | Out-Null
-        Start-HfJob 'detail' "$($script:hfSite)/api/models/$key`?blobs=true" { param($a, $repo) Receive-Detail $a $repo; if ($repo -eq $script:mSelected) { Show-ModelDetail $script:hfCache[$repo] }; Update-ModelsView } $key
+    if (-not $script:hfCache.ContainsKey($key)) {
+        # a new selection asks again, also after a failure
+        [void]$script:hfFail.Remove($key)
+        Start-HfJob 'detail' "$($script:hfSite)/api/models/$key`?blobs=true" { param($a, $repo) Receive-Detail $a $repo; Show-SelectedDetail $repo; Update-ModelsView } $key
     }
-    $d = $script:hfCache[$key]
-    if (-not $d -or $null -eq $d.Excerpt) {
-        Start-HfJob 'readme' "$($script:hfSite)/$key/raw/main/README.md" {
-            param($a, $repo)
-            $text = if ($a.Ok) { Get-PlainExcerpt $a.Text } else { '' }
-            if ($script:hfCache.ContainsKey($repo) -and -not $script:hfCache[$repo].Missing) { $script:hfCache[$repo].Excerpt = $text }
-            if ($repo -eq $script:mSelected -and $script:mExcerpt) { $script:mExcerpt.Text = $(if ($text) { $text } else { 'This model page has no description.' }) }
-        } $key
+    if (-not $script:hfReadme.ContainsKey($key)) {
+        [void]$script:hfReadmeFail.Remove($key)
+        Start-HfJob 'readme' "$($script:hfSite)/$key/raw/main/README.md" { param($a, $repo) Receive-Readme $a $repo } $key
     }
+    Show-SelectedDetail $key
 }
 
 function New-DetailText([string]$text, [string]$color) {
@@ -3443,7 +3513,7 @@ function New-DetailRule {
 
 # the right side: one model of Hugging Face
 function Show-ModelDetail($d) {
-    $p = $ui.ModelsDetail; $p.Children.Clear(); $script:mExcerpt = $null
+    $p = $ui.ModelsDetail; $p.Children.Clear(); $script:mExcerpt = $null; $script:mExcerptRepo = ''; $script:mShown = $d.Repo
     $head = [Windows.Controls.DockPanel]::new(); $head.Margin = [Windows.Thickness]::new(18, 14, 18, 4)
     $isFav = $d.Repo -in @(Get-Favorites)
     $fav = [Windows.Controls.Button]::new(); $fav.Content = if ($isFav) { '* Favorite: on' } else { 'Favorite' }; $fav.Margin = [Windows.Thickness]::new(10, 0, 0, 0); $fav.Tag = $d.Repo
@@ -3452,7 +3522,6 @@ function Show-ModelDetail($d) {
     $name = New-ModelsLine $d.Repo '' 17 'SemiBold'; $name.TextWrapping = 'Wrap'; $name.TextTrimming = 'None'; $name.VerticalAlignment = 'Center'
     $head.Children.Add($name) | Out-Null
     $p.Children.Add($head) | Out-Null
-    if ($d.Missing) { $p.Children.Add((New-DetailText $d.Problem '#F2C14E')) | Out-Null; return }
     $f = $d.Flags
     $tags = @(); if ($f.Tools) { $tags += 'tool calls (for coding tools)' }; if ($f.Vision -or $d.Mmproj) { $tags += 'images' }; if ($f.Arch) { $tags += "architecture $($f.Arch)" }
     if ($tags.Count) { $p.Children.Add((New-DetailText ($tags -join '   |   ') '#FFD9B8')) | Out-Null }
@@ -3465,8 +3534,8 @@ function Show-ModelDetail($d) {
     if ($d.Base) { $facts += "Made from: $($d.Base)" }
     $ft = New-DetailText ($facts -join "`n") '#C9CDD6'; $ft.FontSize = 12.5; $ft.FontFamily = $win.FindResource('Mono'); $ft.LineHeight = 19
     $p.Children.Add($ft) | Out-Null
-    $ex = New-DetailText $(if ($null -eq $d.Excerpt) { 'Reading the description...' } elseif ($d.Excerpt) { $d.Excerpt } else { 'This model page has no description.' }) '#A3A9B5'; $ex.FontSize = 12.5
-    $script:mExcerpt = $ex; $p.Children.Add($ex) | Out-Null
+    $ex = New-DetailText (Get-ExcerptText $d.Repo) '#A3A9B5'; $ex.FontSize = 12.5
+    $script:mExcerpt = $ex; $script:mExcerptRepo = $d.Repo; $p.Children.Add($ex) | Out-Null
     $p.Children.Add((New-DetailRule)) | Out-Null
     if ($f.Gated) {
         $p.Children.Add((New-DetailText 'This model needs a Hugging Face account and an agreement on its page. Forge sends no account data, so it cannot download it.' '#F2C14E')) | Out-Null
@@ -3517,7 +3586,7 @@ function Show-ModelDetail($d) {
 
 # the right side: one model or one stopped download on this computer
 function Show-LocalDetail([string]$path) {
-    $p = $ui.ModelsDetail; $p.Children.Clear(); $script:mExcerpt = $null
+    $p = $ui.ModelsDetail; $p.Children.Clear(); $script:mExcerpt = $null; $script:mExcerptRepo = ''; $script:mShown = ''
     $item = Get-LocalModels | Where-Object { $_.Path -eq $path } | Select-Object -First 1
     if (-not $item) { return }
     $name = New-ModelsLine $item.Title '' 17 'SemiBold'; $name.TextWrapping = 'Wrap'; $name.TextTrimming = 'None'; $name.Margin = [Windows.Thickness]::new(18, 14, 18, 4)
@@ -4532,6 +4601,41 @@ if ($SelfTest) {
     $cd = Convert-HfDetail $fakeDetail
     "model detail: $($cd.Repo) | licence [$($cd.License)] | made from [$($cd.Base)] | models [$(($cd.Models | ForEach-Object { $_.Name }) -join ', ')] | picture file [$($cd.Mmproj.name)] | tools $($cd.Flags.Tools)"
     "a detail with a different name is refused: $($null -eq (Convert-HfDetail ([pscustomobject]@{ id = '../x'; siblings = @() })))"
+    # the order of answers: a description before the details; a failure, then a new try; a 429
+    $ans = { param($ok, $code, $text) [pscustomobject]@{ Ok = $ok; Code = $code; Text = $text; Link = ''; Error = "code $code" } }
+    $keepSite = $script:hfSite; $script:hfSite = 'http://127.0.0.1:9'     # no request leaves this computer in this test
+    $script:mTab = 'Search'; $script:mSelected = 'a/coder-GGUF'
+    [void]$script:hfCache.Remove('a/coder-GGUF'); [void]$script:hfReadme.Remove('a/coder-GGUF')
+    Show-SelectedDetail 'a/coder-GGUF'
+    Receive-Readme (& $ans $true 200 "# Coder`nA model that writes code.") 'a/coder-GGUF'
+    Receive-Detail (& $ans $true 200 ($fakeDetail | ConvertTo-Json -Depth 6)) 'a/coder-GGUF'
+    Show-SelectedDetail 'a/coder-GGUF'
+    "description before the details: [$($script:mExcerpt.Text)] | shown for: $($script:mExcerptRepo)"
+    [void]$script:hfReadme.Remove('a/coder-GGUF'); Receive-Readme (& $ans $false 0 '') 'a/coder-GGUF'
+    $rf1 = $script:mExcerpt.Text; Receive-Readme (& $ans $false 404 '') 'a/coder-GGUF'
+    "description failures: network [$rf1] | 404 [$($script:mExcerpt.Text)]"
+    $hwT2 = [pscustomobject]@{ VramMiB = 12288; RamGB = 96 }
+    Receive-Detail (& $ans $false 0 '') 'b/fail-GGUF'
+    $f1 = "in hfCache: $($script:hfCache.ContainsKey('b/fail-GGUF')), list: $(Get-ListState 'b/fail-GGUF' $hwT2)"
+    Select-Model 'b/fail-GGUF'; $f2 = "failure cleared: $(-not $script:hfFail.ContainsKey('b/fail-GGUF')), list: $(Get-ListState 'b/fail-GGUF' $hwT2), a request is open: $($script:hfJobs.ContainsKey('detail'))"
+    $script:hfJobs.Clear()
+    Receive-Detail (& $ans $true 200 ($fakeDetail | ConvertTo-Json -Depth 6)) 'a/coder-GGUF'
+    "a failure, then a new try: $f1 | after a new selection: $f2 | a later success: $(Get-ListState 'a/coder-GGUF' $hwT2)"
+    $script:fitQueue.Enqueue('c/one'); $script:fitQueue.Enqueue('c/two')
+    Receive-Detail (& $ans $false 429 '') 'c/one'
+    "a 429: queue cleared $($script:fitQueue.Count -eq 0) | wait $([int]($script:hfSlowUntil - (Get-Date)).TotalSeconds) s | no fit request starts: $(Update-HfJobs; -not $script:hfJobs.ContainsKey('fit'))"
+    $script:hfSlowUntil = [datetime]::MinValue; $script:hfSite = $keepSite; $script:mSelected = ''; $script:mTab = ''
+    $now = [datetime]::UtcNow
+    $jsonDate = ('{"d":"' + $now.AddDays(-3).ToString('yyyy-MM-ddTHH:mm:ss.fffZ') + '"}' | ConvertFrom-Json).d
+    "age: 14 hours [$(Format-Age $now.AddHours(-14))] | 36 hours [$(Format-Age $now.AddHours(-36))] | from JSON, 3 days [$(Format-Age $jsonDate)] | text [$(Format-Age $now.AddDays(-45).ToString('o'))] | 400 days [$(Format-Age $now.AddDays(-400))] | 800 days [$(Format-Age $now.AddDays(-800))] | bad [$(Format-Age 'x')]"
+    "search filter: kept [$((Select-HfList @((& $mkL 'e/embed-GGUF' '' $false 'feature-extraction'), (& $mkL 'f/plain-GGUF' '' $false $null), (& $mkL 'g/sim-GGUF' '' $false 'sentence-similarity'), (& $mkL 'h/tts-GGUF' '' $false 'text-to-speech'), (& $mkL 'i/gen-GGUF' '' $false 'text-generation')) $true | ForEach-Object { $_.Repo }) -join ', ')]"
+    if ($ui.ModelBox.Items.Count -ge 2) {
+        $origSel = $ui.ModelBox.SelectedIndex
+        $ui.ModelBox.SelectedIndex = $ui.ModelBox.Items.Count - 1; $want = $ui.ModelBox.SelectedItem.Path
+        Update-Models
+        "model box after a new scan: the same model $($ui.ModelBox.SelectedItem.Path -eq $want)"
+        $ui.ModelBox.SelectedIndex = $origSel
+    }
     $keepMf = $script:modelsFile; $script:modelsFile = Join-Path ([System.IO.Path]::GetTempPath()) ('forge-models-' + [guid]::NewGuid().ToString('N') + '.json')
     Set-Favorite 'a/coder-GGUF' $true; Set-Favorite 'b/other-GGUF' $true; Set-Favorite 'bad name' $true; Set-Favorite 'a/coder-GGUF' $false
     $fav1 = (Get-Favorites) -join ', '
@@ -4551,12 +4655,13 @@ if ($SelfTest) {
         try {
             $script:setupHw = Get-Hardware ([System.IO.Path]::GetPathRoot($env:SystemRoot))
             Open-ModelsTab 'Coding'; & $pumpHf 400
-            $states = @($script:mItems | ForEach-Object { $d = $script:hfCache[$_.Repo]; if ($d -and -not $d.Missing) { $b = Get-BestFit $d.Models $script:setupHw; if ($b) { $b.State } else { 'too large' } } else { 'not readable' } } | Group-Object | ForEach-Object { "$($_.Name) $($_.Count)" }) -join ', '
+            $states = @($script:mItems | ForEach-Object { Get-ListState $_.Repo $script:setupHw } | Group-Object | ForEach-Object { "$($_.Name) $($_.Count)" }) -join ', '
             "models page, Coding: $($script:mItems.Count) models | $states | more pages: $([bool]$script:mCursor) | status: $($ui.ModelsText.Text)"
             "first three: $(($script:mItems | Select-Object -First 3 | ForEach-Object { "$($_.Repo) tools=$($_.Flags.Tools)" }) -join ' | ')"
             Select-Model $script:mItems[0].Repo; & $pumpHf 200
             $dd = $script:hfCache[$script:mItems[0].Repo]
-            "details of $($dd.Repo): licence [$($dd.License)] | $($dd.Models.Count) files | description $(([string]$dd.Excerpt).Length) characters: [$(([string]$dd.Excerpt).Substring(0, [Math]::Min(90, ([string]$dd.Excerpt).Length)))] | rows drawn: $($ui.ModelsDetail.Children.Count)"
+            $ddx = Get-ExcerptText $dd.Repo
+            "details of $($dd.Repo): licence [$($dd.License)] | $($dd.Models.Count) files | description $($ddx.Length) characters: [$($ddx.Substring(0, [Math]::Min(90, $ddx.Length)))] | shown: $($script:mExcerpt.Text -eq $ddx) | rows drawn: $($ui.ModelsDetail.Children.Count)"
             Open-ModelsTab 'Trending'; & $pumpHf 400; $nTrend = $script:mItems.Count
             Open-ModelsTab 'Search' 'cellgemma e4b'; & $pumpHf 400
             "other tabs: Trending $nTrend | Search 'cellgemma e4b' $($script:mItems.Count): $(($script:mItems | Select-Object -First 2 | ForEach-Object { $_.Repo }) -join ', ') | On this computer: $(@(Get-LocalModels).Count)"
