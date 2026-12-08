@@ -2165,6 +2165,20 @@ function Get-ToolLine([string]$exe, [string]$argument) {
     } catch { return '' }
 }
 
+# true when the server program lists a GPU device of this kind ('cuda' or 'vulkan'); a CPU kind needs none
+function Test-ProgramsSeeGpu([string]$exe, [string]$backend) {
+    if ($backend -notin 'cuda', 'vulkan') { return $true }
+    try {
+        $psi = [System.Diagnostics.ProcessStartInfo]::new($exe)
+        $psi.ArgumentList.Add('--list-devices')
+        $psi.RedirectStandardOutput = $true; $psi.RedirectStandardError = $true; $psi.UseShellExecute = $false; $psi.CreateNoWindow = $true
+        $p = [System.Diagnostics.Process]::Start($psi)
+        $out = $p.StandardOutput.ReadToEndAsync(); $err = $p.StandardError.ReadToEndAsync()
+        if (-not $p.WaitForExit(30000)) { try { $p.Kill() } catch { }; return $false }
+        return [bool](($out.Result + "`n" + $err.Result) -match "(?im)^\s*$backend\d+:")
+    } catch { return $false }
+}
+
 # GPU maker and memory, RAM, and the free space of the drive that $dir is on
 function Get-Hardware([string]$dir) {
     $gpus = @(try { Get-CimInstance Win32_VideoController -ErrorAction Stop | Where-Object { $_.Name -notmatch 'Basic|Remote|Virtual|Parsec|Meta' } } catch { })
@@ -2459,6 +2473,10 @@ function Complete-ProgramsDownload {
     Set-ServerExe
     try { Update-Versions } catch { }
     try { Update-Setup } catch { }
+    if (-not (Test-ProgramsSeeGpu (Join-Path $bin 'llama-server.exe') $d.Backend)) {
+        $ui.SetupText.Text = "The programs run, but they do not see the GPU. Update the graphics driver and press Check again, or build for this computer."
+        Add-UpdLog 'The downloaded programs list no GPU device.'
+    }
 }
 
 function Start-ProgramsDownload([string]$backend, [switch]$Confirmed) {
@@ -3677,6 +3695,8 @@ if ($SelfTest) {
         for ($i = 0; $i -lt 1800 -and ($script:step -or $script:setupBusy); $i++) { Start-Sleep -Milliseconds 100; Update-Tasks; Update-SetupProgress }
         $got = Join-Path $script:ProgramsDir 'bin\llama-server.exe'
         "download test ($($script:setupSim['dltest'])): server program there: $(Test-Path -LiteralPath $got) | it says: $(if (Test-Path -LiteralPath $got) { Get-ToolLine $got '--version' }) | note: $(Get-Content -LiteralPath (Join-Path $script:ProgramsDir 'release.txt') -ErrorAction Ignore) | temp files left: $(@(Get-ChildItem -LiteralPath $script:ProgramsDir -Directory | Where-Object { $_.Name -in 'download', 'bin.new' }).Count) | page says: $($ui.SetupText.Text)"
+        if (Test-Path -LiteralPath $got) { "sees the GPU: cuda $(Test-ProgramsSeeGpu $got 'cuda') | vulkan $(Test-ProgramsSeeGpu $got 'vulkan') | cpu kind needs none $(Test-ProgramsSeeGpu $got 'cpu')" }
+        if (Test-Path -LiteralPath $got) { "download test devices: $((& $got --list-devices 2>&1 | ForEach-Object { "$_".Trim() } | Where-Object { $_ -match 'CUDA|Vulkan|Available devices|error' }) -join ' / ')" }
         try { Remove-Item -LiteralPath $script:ProgramsDir -Recurse -Force } catch { }
         $script:ProgramsDir = $keepDir; $script:ServerExe = $keepExe; Set-ServerExe
         "after the test the server program is: $($script:ServerExe)"
