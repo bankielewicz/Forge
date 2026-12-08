@@ -347,11 +347,14 @@ function Get-ApiKey([string]$path = $keyFile) {
     return "$line".Trim()
 }
 
+# Some .gguf files are not models: "imatrix" files hold data that was used to make the model files.
+function Test-NotAModelName([string]$name) { return [bool]($name -match '(?i)(^|[._-])imatrix\.gguf$') }
+
 function Get-Models([string]$dir) {
     if (-not (Test-Path $dir)) { return @() }
     $all = Get-ChildItem -Path $dir -Recurse -Filter *.gguf -File
     foreach ($f in $all) {
-        if ($f.Name -like 'mmproj*') { continue }
+        if ($f.Name -like 'mmproj*' -or (Test-NotAModelName $f.Name)) { continue }
         $parts = @($f)
         $name = $f.BaseName
         if ($f.Name -match '^(.*)-(\d{5})-of-(\d{5})\.gguf$') {
@@ -1302,7 +1305,11 @@ function Set-State([string]$s, [string]$text) {
 # with a carriage return in it stays on its line and is masked with it. No line is hidden by a
 # guess. A key with a line feed in it would print over two lines; this window does not start a
 # server with such a key (see Test-KeyHasControlChar), so that case does not occur here.
-function Add-ServerLog([string]$line) { Add-Log $line }
+function Add-ServerLog([string]$line) {
+    Add-Log $line
+    if ($line -match "unknown model architecture: ''") { Add-Log 'Forge: this file is not a model (for example an "imatrix" data file). Select a different file.' }
+    elseif ($line -match 'unknown model architecture') { Add-Log 'Forge: this llama.cpp is too old for this model, or the file is not a model. Update llama.cpp, or select a different file.' }
+}
 
 # True when the file is missing or holds no key line at all (only empty lines and comments).
 # Only then may a new key be written without a question: a file with any other content is the
@@ -2571,7 +2578,7 @@ function Select-HfFiles($entries) {
 function Group-HfModels($files) {
     $groups = [ordered]@{}
     foreach ($f in ($files | Sort-Object name)) {
-        if ($f.name -like 'mmproj*') { continue }
+        if ($f.name -like 'mmproj*' -or (Test-NotAModelName $f.name)) { continue }
         $key = if ($f.name -match '^(.*)-\d{5}-of-(\d{5})\.gguf$') { "$($Matches[1])|$($Matches[2])" } else { $f.name }
         if (-not $groups.Contains($key)) { $groups[$key] = [System.Collections.Generic.List[object]]::new() }
         $groups[$key].Add($f)
@@ -3368,6 +3375,10 @@ function Select-RepoFolder {
 }
 
 Update-Models
+if (-not (Test-Path $settingsFile)) {
+    $cores = try { [int]((Get-CimInstance Win32_Processor -ErrorAction Stop | Measure-Object NumberOfCores -Sum).Sum) } catch { 0 }
+    if ($cores -ge 1) { $ui.ThreadsBox.Text = [string]$cores }
+}
 Restore-Settings
 # One time: exact loading progress needs --load-mode none (llama.cpp also names it as the faster
 # mode when expert layers stay on the CPU). The user can set it back in Performance, Advanced.
@@ -3655,6 +3666,8 @@ if ($SelfTest) {
     $ent = @((& $mkF 'm-Q4.gguf' 8GB $sha), (& $mkF 'm-Q8-00001-of-00002.gguf' 10GB $sha), (& $mkF 'm-Q8-00002-of-00002.gguf' 9GB $sha), (& $mkF 'm-F16-00001-of-00003.gguf' 40GB $sha),
              (& $mkF 'mmproj-m.gguf' 1GB $sha), (& $mkF 'sub/m-Q2.gguf' 2GB $sha), (& $mkF 'm-Q3.gguf' 3GB ''), (& $mkF 'README.md' 100 $sha), (& $mkF 'dir.gguf' 5 $sha 'directory'))
     $gm = Group-HfModels (Select-HfFiles $ent)
+    "not a model: $(Test-NotAModelName 'Lynx-E4B-CyberAgent.imatrix.gguf') $(Test-NotAModelName 'imatrix.gguf') | a model: $(Test-NotAModelName 'Lynx-E4B-CyberAgent.i1-Q4_K_M.gguf') $(Test-NotAModelName 'm-Q4.gguf')"
+    "hf list without it: $((Group-HfModels (Select-HfFiles @((& $mkF 'x.imatrix.gguf' 5MB $sha), (& $mkF 'x.i1-Q4_K_M.gguf' 4GB $sha))) | ForEach-Object { $_.Name }) -join ', ')"
     "hf files: $(($gm | ForEach-Object { '{0}={1:N0}GB/{2}' -f $_.Name, ($_.Bytes / 1GB), $_.Files.Count }) -join ' | ') (not listed: a part set with parts missing, mmproj, a file in a folder, a file with no checksum)"
     "model fit on 12 GB + 96 GB: 8 GB $((Get-ModelFit 8GB 12288 96).State) | 14 GB $((Get-ModelFit 14GB 12288 96).State) | 120 GB $((Get-ModelFit 120GB 12288 96).State) | no GPU, 8 GB: $((Get-ModelFit 8GB 0 32).State), $((Get-ModelFit 8GB 0 32).Text)"
     if ($script:setupSim['hftest']) {
