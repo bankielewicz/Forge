@@ -2820,6 +2820,7 @@ function Start-SetupSource {
 $script:test = $null              # the test that runs: Port, Model, Ngl, Started, Rows
 $script:testRows = @()
 $script:testSettings = $null
+$script:testCtx = 4096            # the context size of the test server; the test row names it
 $script:testRunner = [LlamaProcRunner]::new()
 $script:testRunner.SplitOnCr = $false
 
@@ -2829,7 +2830,7 @@ $script:testRunner.SplitOnCr = $false
 # default, and it stops when the layer count is set. A test run can force a count (0: the CPU only).
 function Get-TestArgs([string]$model, [int]$port, [int]$ngl = -1) {
     # -lv 4: llama.cpp prints the layer count that it chose ("offloaded N/M layers to GPU") only at this level
-    $a = @('-m', $model, '--host', '127.0.0.1', '--port', [string]$port, '-c', '4096', '-lv', '4')
+    $a = @('-m', $model, '--host', '127.0.0.1', '--port', [string]$port, '-c', [string]$script:testCtx, '-lv', '4')
     if ($ngl -ge 0) { $a += @('-ngl', [string]$ngl) }
     return [string[]]$a
 }
@@ -2856,15 +2857,14 @@ function Get-FreePort {
 
 # Starting values for the Performance page. The layer count is "auto" and no expert layers are put
 # on the CPU by force: llama.cpp then fits the model to the free memory itself (its --fit stops when
-# either one is set). It does not change a context size that is set, so Forge chooses that one.
-function Get-StartSettings($hw, [long]$modelBytes) {
+# either one is set). The context size is the user's, and Setup does not change it: coding work needs
+# a large context. The fit keeps a context size that is set, and moves layers to the CPU to make room.
+function Get-StartSettings {
     $cores = try { [int]((Get-CimInstance Win32_Processor -ErrorAction Stop | Measure-Object NumberOfCores -Sum).Sum) } catch { 0 }
     if ($cores -lt 1) { $cores = [Math]::Max(1, [int]([Environment]::ProcessorCount / 2)) }
-    $fit = Get-ModelFit $modelBytes $hw.VramMiB $hw.RamGB ([bool]$hw.Shared)
     return [pscustomobject]@{
         Ngl = 'auto'
         Moe = '0'
-        Ctx = if ($fit.State -eq 'fits') { 8192 } else { 4096 }
         Threads = $cores
     }
 }
@@ -2924,8 +2924,7 @@ function Start-SetupTest([string]$modelPath = '', [int]$ngl = -1) {
     $exe = (Resolve-Path -LiteralPath $script:ServerExe).Path
     try { $script:testRunner.Start($exe, (Get-TestArgs $modelPath $port $ngl), (Split-Path $exe), '', @{ LLAMA_API_KEY = '' }) }
     catch { Add-TestRow 'failed' 'llama-server did not start' "$_"; Stop-SetupTest 'The test failed: the server program did not start.' $false; return }
-    $bytes = try { [long]((Get-ChildItem -LiteralPath (Split-Path $modelPath) -Filter (((Split-Path $modelPath -Leaf) -replace '-\d{5}-of-\d{5}\.gguf$', '') + '*') -File | Where-Object { $_.Name -notlike 'mmproj*' } | Measure-Object Length -Sum).Sum) } catch { 0 }
-    $script:test = [pscustomobject]@{ Port = $port; Model = $modelPath; Ngl = $ngl; Started = Get-Date; Hw = $hw; Bytes = $bytes; Tail = [System.Collections.Generic.List[string]]::new()
+    $script:test = [pscustomobject]@{ Port = $port; Model = $modelPath; Ngl = $ngl; Started = Get-Date; Hw = $hw; Tail = [System.Collections.Generic.List[string]]::new()
         Offloaded = -1; Layers = 0; Ask = $null; Asked = $null }
     $script:setupBusy = $true
     $ui.SetupLog.Visibility = 'Visible'
@@ -3003,21 +3002,27 @@ function Receive-TestAnswer($t) {
     } catch {
         Add-TestRow 'failed' 'The model did not answer' "$_"; Stop-SetupTest 'The test failed: the model loaded, but it did not answer.' $false; return
     }
-    $script:testSettings = Get-StartSettings $t.Hw $t.Bytes
-    Add-TestRow 'note' 'Starting settings for this computer' "layers on the GPU: auto (llama.cpp fits the model to the memory), expert layers on the CPU: 0, context $($script:testSettings.Ctx), threads $($script:testSettings.Threads). Press 'Use these settings' to put them on the Performance page."
+    $script:testSettings = Get-StartSettings
+    Add-TestRow 'note' 'Starting settings for this computer' "layers on the GPU: auto (llama.cpp fits the model to the memory), expert layers on the CPU: 0, threads $($script:testSettings.Threads). Press 'Use these settings' to put them on the Performance page. The context size stays at $($ui.CtxBox.Text.Trim()). The test used $($script:testCtx): a larger context leaves less GPU memory for layers, so the speed can be lower."
     Stop-SetupTest 'The test passed. This computer runs the model.' $true
 }
 
-# only these four fields change; the API key, the tools and the extra options stay as they are
+# only these three fields change; the context size, the API key, the tools and the extra options stay
+# as they are. The text names each change, so the user sees the values that were there before.
 function Set-StartSettings {
     if (-not $script:testSettings) { return }
-    $ui.NglBox.Text = [string]$script:testSettings.Ngl
-    $ui.MoeBox.Text = [string]$script:testSettings.Moe
-    $ui.CtxBox.Text = [string]$script:testSettings.Ctx
-    $ui.ThreadsBox.Text = [string]$script:testSettings.Threads
+    $changed = [System.Collections.Generic.List[string]]::new()
+    foreach ($f in @(
+            @{ Box = 'NglBox'; Value = $script:testSettings.Ngl; Name = 'layers on the GPU' },
+            @{ Box = 'MoeBox'; Value = $script:testSettings.Moe; Name = 'expert layers on the CPU' },
+            @{ Box = 'ThreadsBox'; Value = $script:testSettings.Threads; Name = 'threads' })) {
+        $old = $ui[$f.Box].Text.Trim(); $new = [string]$f.Value
+        if ($old -ne $new) { $changed.Add("$($f.Name) from $(if ($old) { $old } else { 'empty' }) to $new"); $ui[$f.Box].Text = $new }
+    }
     Save-Settings
     $ui.SetupUseBtn.Visibility = 'Collapsed'
-    $ui.SetupText.Text = 'The settings are on the Performance page. They apply at the next start of the server.'
+    $ctx = "The context size stays at $($ui.CtxBox.Text.Trim())."
+    $ui.SetupText.Text = if ($changed.Count) { "Performance page: $($changed -join ', '). $ctx This applies at the next start of the server." } else { "The Performance page already has these settings. $ctx" }
 }
 
 # a text for a person who helps: tools, versions, hardware, the test and the end of the log. No key is in it.
@@ -4867,7 +4872,7 @@ if ($SelfTest) {
                 Start-SetupTest $got[0].FullName $(if ($script:setupSim['runtest'] -eq 'gpu') { -1 } else { 0 })
                 for ($i = 0; $i -lt 3000 -and $script:test; $i++) { Start-Sleep -Milliseconds 200; Update-SetupTest }
                 "setup test rows: $(($script:testRows | ForEach-Object { "[$($_.State)] $($_.Name): $($_.Detail)" }) -join ' || ')"
-                "setup test end: $($ui.SetupText.Text) | test server still runs: $($script:testRunner.Running) | suggested: ngl $($script:testSettings.Ngl) ctx $($script:testSettings.Ctx) threads $($script:testSettings.Threads)"
+                "setup test end: $($ui.SetupText.Text) | test server still runs: $($script:testRunner.Running) | suggested: ngl $($script:testSettings.Ngl) moe $($script:testSettings.Moe) threads $($script:testSettings.Threads)"
                 $rep = Get-SetupReport
                 "setup report: $(@($rep -split "`n").Count) lines | has the test: $($rep -match 'The model answered') | has a key word: $($rep -match 'api[-_ ]?key\s*[:=]')"
             }
@@ -4916,8 +4921,24 @@ if ($SelfTest) {
     $ctl = @([pscustomobject]@{ Name = 'AMD Radeon(TM) Graphics'; AdapterCompatibility = 'Advanced Micro Devices, Inc.' }, [pscustomobject]@{ Name = 'NVIDIA GeForce RTX 5070'; AdapterCompatibility = 'NVIDIA' })
     "gpu name with the GPU of the processor first: nvidia -> $(Select-GpuName $ctl 'nvidia') | amd -> $(Select-GpuName $ctl 'amd') | none -> $(Select-GpuName $ctl 'none')"
     "test start: auto [$((Get-TestArgs 'C:\m.gguf' 5001) -join ' ')] | forced [$((Get-TestArgs 'C:\m.gguf' 5001 0) -join ' ')]"
-    $ss1 = Get-StartSettings ([pscustomobject]@{ VramMiB = 12288; RamGB = 96 }) 8GB; $ss2 = Get-StartSettings ([pscustomobject]@{ VramMiB = 0; RamGB = 32 }) 8GB
-    "start settings: 12 GB GPU, 8 GB model -> ngl $($ss1.Ngl) moe $($ss1.Moe) ctx $($ss1.Ctx) threads $($ss1.Threads) | no GPU -> ngl $($ss2.Ngl) ctx $($ss2.Ctx)"
+    $ss1 = Get-StartSettings
+    "start settings: ngl $($ss1.Ngl) moe $($ss1.Moe) threads $($ss1.Threads) | has a context size: $($null -ne $ss1.PSObject.Properties['Ctx'])"
+    # "Use these settings" changes the layers, the expert layers and the threads, never the context size.
+    # Save-Settings writes to a file of this test, not to the user's settings; the boxes are put back after.
+    $keepSettingsFile = $script:settingsFile; $keepTs = $script:testSettings
+    $keepBoxes = @($ui.NglBox.Text, $ui.MoeBox.Text, $ui.CtxBox.Text, $ui.ThreadsBox.Text)
+    $script:settingsFile = Join-Path ([System.IO.Path]::GetTempPath()) ("forge-settings-test-{0}.json" -f [guid]::NewGuid().ToString('N'))
+    try {
+        $ui.NglBox.Text = '99'; $ui.MoeBox.Text = '32'; $ui.CtxBox.Text = '65536'; $ui.ThreadsBox.Text = '1'
+        $script:testSettings = $ss1; Set-StartSettings
+        $savedCtx = try { [string](Get-Content -LiteralPath $script:settingsFile -Raw | ConvertFrom-Json).Ctx } catch { '' }
+        Assert-Check ($ui.CtxBox.Text -eq '65536' -and $savedCtx -eq '65536' -and $ui.NglBox.Text -eq 'auto' -and $ui.MoeBox.Text -eq '0') "'Use these settings' keeps the context size (box [$($ui.CtxBox.Text)], saved [$savedCtx], ngl [$($ui.NglBox.Text)], moe [$($ui.MoeBox.Text)])"
+        "use these settings says: $($ui.SetupText.Text)"
+    } finally {
+        Remove-Item -LiteralPath $script:settingsFile -Force -ErrorAction Ignore
+        $script:settingsFile = $keepSettingsFile; $script:testSettings = $keepTs
+        $ui.NglBox.Text = $keepBoxes[0]; $ui.MoeBox.Text = $keepBoxes[1]; $ui.CtxBox.Text = $keepBoxes[2]; $ui.ThreadsBox.Text = $keepBoxes[3]
+    }
     "setup tools: $(($rowsReal | ForEach-Object { "$($_.Name)=$($_.State) $($_.Version)" }) -join ' | ')"
     "setup winget names: $((@($script:setupTools | Where-Object { $_.Winget -and $_.Winget -notmatch '^[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+$' }).Count)) bad"
     $bb = { param($m, $c, $v, $cc, $cv) (Get-BuildBackend $m $c $v $cc $cv).Name }
