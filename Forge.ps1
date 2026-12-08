@@ -246,16 +246,29 @@ $dataDir = Join-Path $env:LOCALAPPDATA 'Forge'
 $settingsFile = Join-Path $dataDir 'settings.json'
 $profilesFile = Join-Path $dataDir 'profiles.json'
 New-Item -ItemType Directory -Force -Path $dataDir | Out-Null
-# A test run reads the user's settings, but writes none of the user's files (see Save-Settings).
+# A test run (-SelfTest, -SmokeTest, -BuildTest, -Snapshot, -SetupTest) reads the user's files, but writes
+# none of them: each writer in the data folder asks Test-UserFileBlocked first. The folder is kept here
+# once, so a test that points a file somewhere else cannot open the user's folder by mistake.
+# One exception: -SmokeTest and -Snapshot open the embedded page with its own folder (webview).
 $script:testRun = [bool]($SelfTest -or $SmokeTest -or $BuildTest -or $Snapshot -or $SetupTest)
+$script:userDataDir = [System.IO.Path]::GetFullPath($dataDir).TrimEnd('\') + '\'
+function Test-UserFileBlocked([string]$path) {
+    if (-not $script:testRun) { return $false }
+    $full = try { [System.IO.Path]::GetFullPath($path) } catch { return $true }
+    return ($full.TrimEnd('\') + '\').StartsWith($script:userDataDir, [System.StringComparison]::OrdinalIgnoreCase)
+}
 
 # First start of Forge: take a copy of what the prototype kept (settings, the API key, the chats of
 # the embedded page). Copy only. Nothing in the old folder changes, and nothing here is replaced.
-$oldDataDir = Join-Path $env:LOCALAPPDATA 'LlamaServerGui'
-foreach ($n in 'settings.json', 'api-key.txt', 'webview') {
-    $from = Join-Path $oldDataDir $n; $to = Join-Path $dataDir $n
-    try { if ((Test-Path -LiteralPath $from) -and -not (Test-Path -LiteralPath $to)) { Copy-Item -LiteralPath $from -Destination $to -Recurse } } catch { }
+function Copy-PrototypeData([string]$fromDir, [string]$toDir) {
+    foreach ($n in 'settings.json', 'api-key.txt', 'webview') {
+        $from = Join-Path $fromDir $n; $to = Join-Path $toDir $n
+        if (Test-UserFileBlocked $to) { continue }     # a test run does not write the files of the user
+        try { if ((Test-Path -LiteralPath $from) -and -not (Test-Path -LiteralPath $to)) { Copy-Item -LiteralPath $from -Destination $to -Recurse } } catch { }
+    }
 }
+$oldDataDir = Join-Path $env:LOCALAPPDATA 'LlamaServerGui'
+Copy-PrototypeData $oldDataDir $dataDir
 
 $keyFile = Join-Path $dataDir 'api-key.txt'
 $repoUrl = 'https://github.com/ggml-org/llama.cpp.git'
@@ -338,6 +351,7 @@ $found = @($RepoDir, $saved.RepoDir, (Split-Path $PSScriptRoot -Parent), $PSScri
 
 # One random key, as plain ASCII with no BOM: the server uses each line of the file as it is.
 function New-ApiKey([string]$path = $keyFile) {
+    if (Test-UserFileBlocked $path) { throw "A test run does not write the API key file of the user ($path)." }
     $key = [Convert]::ToHexString([System.Security.Cryptography.RandomNumberGenerator]::GetBytes(32)).ToLowerInvariant()
     [System.IO.File]::WriteAllText($path, $key + "`n", [System.Text.ASCIIEncoding]::new())
 }
@@ -1261,14 +1275,14 @@ function Set-ProfileData($p) {
 }
 
 function Save-Profile([string]$name) {
-    if ($script:testRun -and $script:profilesFile -eq (Join-Path $dataDir 'profiles.json')) { return }     # a test run does not write the file of the user
+    if (Test-UserFileBlocked $script:profilesFile) { return }     # a test run does not write the file of the user
     $all = Get-Profiles
     $all[$name] = Get-ProfileData
     $all | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $script:profilesFile -Encoding utf8
 }
 
 function Remove-Profile([string]$name) {
-    if ($script:testRun -and $script:profilesFile -eq (Join-Path $dataDir 'profiles.json')) { return }     # a test run does not write the file of the user
+    if (Test-UserFileBlocked $script:profilesFile) { return }     # a test run does not write the file of the user
     $all = Get-Profiles
     $all.Remove($name)
     $all | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $script:profilesFile -Encoding utf8
@@ -1614,7 +1628,7 @@ function Get-ExtraToSave {
 }
 
 function Save-Settings {
-    if ($script:testRun -and $settingsFile -eq (Join-Path $dataDir 'settings.json')) { return }     # a test run does not write the file of the user
+    if (Test-UserFileBlocked $settingsFile) { return }     # a test run does not write the file of the user
     @{
         Model = $ui.ModelBox.SelectedItem.Path; Moe = $ui.MoeBox.Text; Ctx = $ui.CtxBox.Text; Ngl = $ui.NglBox.Text
         Threads = $ui.ThreadsBox.Text; Port = $ui.PortBox.Text; Extra = (Get-ExtraToSave)
@@ -2450,7 +2464,7 @@ function Get-SetupState {
 }
 
 function Save-SetupState([string]$step, [bool]$done) {
-    if ($SetupTest -or $SelfTest -or $Snapshot) { return }     # a test run writes nothing
+    if (Test-UserFileBlocked $script:setupFile) { return }     # a test run does not write the file of the user
     try { [pscustomobject]@{ step = $step; done = $done } | ConvertTo-Json | Set-Content -LiteralPath $script:setupFile -Encoding utf8 } catch { }
 }
 
@@ -2729,6 +2743,7 @@ function Complete-ProgramsDownload {
 }
 
 function Start-ProgramsDownload([string]$backend, [switch]$Confirmed) {
+    if (Test-UserFileBlocked $script:ProgramsDir) { $ui.SetupText.Text = 'A test run does not replace the programs in the data folder of the user.'; return }
     if ($script:setupBusy -or $script:step -or $script:upd -in $script:updBusy) { $ui.SetupText.Text = 'Another task runs now. Try again when it is complete.'; return }
     $bin = Join-Path $script:ProgramsDir 'bin'
     if (@(Get-ProgramsUsers $bin).Count) { $ui.SetupText.Text = 'Stop the server first: it runs from the programs that the download replaces.'; return }
@@ -3124,7 +3139,7 @@ function Get-ModelsData {
 }
 
 function Save-ModelsData($d) {
-    if ($SelfTest -and $script:modelsFile -eq (Join-Path $dataDir 'models.json')) { return }     # a test run does not write the file of the user
+    if (Test-UserFileBlocked $script:modelsFile) { return }     # a test run does not write the file of the user
     $d | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $script:modelsFile -Encoding utf8
 }
 
@@ -4860,75 +4875,113 @@ if ($SelfTest) {
         } catch { "models page test failed: $_" }
         $script:mTab = ''
     }
+    # The live tests use a temp models folder and a temp programs folder. These put the folders, the
+    # selected model and the server program back after the test, also when a download fails.
+    function Invoke-WithTempModels([scriptblock]$body) {
+        $keepModels = $script:ModelsDir; $keepSel = [string]$ui.ModelBox.SelectedItem.Path
+        $script:ModelsDir = Join-Path ([System.IO.Path]::GetTempPath()) ('forge-hftest-' + [guid]::NewGuid().ToString('N'))
+        try { & $body }
+        finally {
+            try { Remove-Item -LiteralPath $script:ModelsDir -Recurse -Force -ErrorAction Stop } catch { }
+            $script:ModelsDir = $keepModels; Update-Models
+            for ($i = 0; $i -lt $ui.ModelBox.Items.Count; $i++) { if ($ui.ModelBox.Items[$i].Path -eq $keepSel) { $ui.ModelBox.SelectedIndex = $i; break } }
+        }
+    }
+    function Invoke-WithTempPrograms([scriptblock]$body) {
+        $keepDir = $script:ProgramsDir; $keepExe = $script:ServerExe
+        $script:ProgramsDir = Join-Path ([System.IO.Path]::GetTempPath()) ('forge-dltest-' + [guid]::NewGuid().ToString('N'))
+        New-Item -ItemType Directory -Force -Path $script:ProgramsDir | Out-Null
+        try { & $body }
+        finally {
+            try { Remove-Item -LiteralPath $script:ProgramsDir -Recurse -Force -ErrorAction Stop } catch { }
+            $script:ProgramsDir = $keepDir; $script:ServerExe = $keepExe; Set-ServerExe
+        }
+    }
+    # A download that fails. Two made-up models in a temp folder, the second one selected, so the check
+    # does not depend on this computer; the failing test first empties the model box, as a download does.
+    $realModels = $script:ModelsDir; $realSel = [string]$ui.ModelBox.SelectedItem.Path; $realProg = $script:ProgramsDir; $realExe = $script:ServerExe
+    $fakeModels = Join-Path ([System.IO.Path]::GetTempPath()) ('forge-models-test-' + [guid]::NewGuid().ToString('N'))
+    New-Item -ItemType Directory -Force -Path $fakeModels | Out-Null
+    foreach ($n in 'fake-a.gguf', 'fake-b.gguf') { [System.IO.File]::WriteAllBytes((Join-Path $fakeModels $n), [byte[]](1, 2, 3)) }
+    try {
+        $script:ModelsDir = $fakeModels; Update-Models; $ui.ModelBox.SelectedIndex = 1
+        $selBefore = [string]$ui.ModelBox.SelectedItem.Path
+        try { Invoke-WithTempModels { Update-Models; throw 'a download that fails' } } catch { }
+        $selAfter = [string]$ui.ModelBox.SelectedItem.Path
+        Assert-Check ($script:ModelsDir -eq $fakeModels -and $selBefore -and $selAfter -eq $selBefore) "a failed model download puts the models folder and the selected model back (folder [$([System.IO.Path]::GetFileName($script:ModelsDir))], model [$([System.IO.Path]::GetFileName($selAfter))])"
+        try { Invoke-WithTempPrograms { throw 'a download that fails' } } catch { }
+        Assert-Check ($script:ProgramsDir -eq $realProg -and $script:ServerExe -eq $realExe) "a failed programs download puts the programs folder and the server program back (folder [$($script:ProgramsDir)])"
+    } finally {
+        if ($script:ProgramsDir -ne $realProg) { Remove-Item -LiteralPath $script:ProgramsDir -Recurse -Force -ErrorAction Ignore }
+        $script:ProgramsDir = $realProg; $script:ServerExe = $realExe
+        $script:ModelsDir = $realModels; Update-Models
+        for ($i = 0; $i -lt $ui.ModelBox.Items.Count; $i++) { if ($ui.ModelBox.Items[$i].Path -eq $realSel) { $ui.ModelBox.SelectedIndex = $i; break } }
+        Remove-Item -LiteralPath $fakeModels -Recurse -Force -ErrorAction Ignore
+    }
     if ($script:setupSim['hftest']) {
         # a real file list, and a real download of the smallest model into a temp folder
         try {
             $real = @(Get-HfModels $script:setupSim['hftest'])
             "hf lookup ($($script:setupSim['hftest'])): $($real.Count) models, smallest $($real[0].Name) $([math]::Round($real[0].Bytes / 1MB)) MB"
-            $keepModels = $ModelsDir; $keepSel = [string]$ui.ModelBox.SelectedItem.Path; $ModelsDir = Join-Path ([System.IO.Path]::GetTempPath()) ('forge-hftest-' + [guid]::NewGuid().ToString('N'))
-            $script:setupHw = Get-Hardware ([System.IO.Path]::GetTempPath())
-            $waitDl = { for ($i = 0; $i -lt 6000 -and ($script:step -or $script:setupBusy); $i++) { Start-Sleep -Milliseconds 100; Update-Tasks; Update-SetupProgress } }
-            Start-ModelDownload $real[0] $script:setupSim['hftest'] -Confirmed; & $waitDl
-            $got = @(Get-ChildItem -LiteralPath $ModelsDir -Recurse -File -ErrorAction Ignore)
-            "hf download test: files [$(($got | ForEach-Object { "$($_.Name) $([math]::Round($_.Length / 1MB)) MB" }) -join ', ')] | page says: $($ui.ModelsText.Text)"
-            if ($got.Count) {
-                # the case of a stop during the checksum: the part file is complete. The next run must go to the check.
-                $logBefore = $ui.UpdLog.Text.Length
-                Move-Item -LiteralPath $got[0].FullName -Destination ($got[0].FullName + '.part')
+            Invoke-WithTempModels {
+                $script:setupHw = Get-Hardware ([System.IO.Path]::GetTempPath())
+                $waitDl = { for ($i = 0; $i -lt 6000 -and ($script:step -or $script:setupBusy); $i++) { Start-Sleep -Milliseconds 100; Update-Tasks; Update-SetupProgress } }
                 Start-ModelDownload $real[0] $script:setupSim['hftest'] -Confirmed; & $waitDl
-                $logNew = $ui.UpdLog.Text.Substring($logBefore)
-                "a complete part file: downloaded again: $($logNew -match '> download ') | checked: $($logNew -match 'size and checksum are correct') | the model file is back: $(Test-Path -LiteralPath $got[0].FullName) | page says: $($ui.ModelsText.Text)"
-                # a part file that is damaged: the checksum must refuse it and remove it
-                Move-Item -LiteralPath $got[0].FullName -Destination ($got[0].FullName + '.part')
-                $fs = [System.IO.File]::Open($got[0].FullName + '.part', 'Open', 'ReadWrite'); $fs.Position = 1000; $fs.WriteByte(1); $fs.WriteByte(2); $fs.Close()
-                Start-ModelDownload $real[0] $script:setupSim['hftest'] -Confirmed; & $waitDl
-                "a damaged file: part removed: $(-not (Test-Path -LiteralPath ($got[0].FullName + '.part'))) | no model file: $(-not (Test-Path -LiteralPath $got[0].FullName)) | page says: $($ui.ModelsText.Text)"
-                Start-ModelDownload $real[0] $script:setupSim['hftest'] -Confirmed; & $waitDl
-                $got = @(Get-ChildItem -LiteralPath $ModelsDir -Recurse -File -Filter '*.gguf' -ErrorAction Ignore)
+                $got = @(Get-ChildItem -LiteralPath $ModelsDir -Recurse -File -ErrorAction Ignore)
+                "hf download test: files [$(($got | ForEach-Object { "$($_.Name) $([math]::Round($_.Length / 1MB)) MB" }) -join ', ')] | page says: $($ui.ModelsText.Text)"
+                if ($got.Count) {
+                    # the case of a stop during the checksum: the part file is complete. The next run must go to the check.
+                    $logBefore = $ui.UpdLog.Text.Length
+                    Move-Item -LiteralPath $got[0].FullName -Destination ($got[0].FullName + '.part')
+                    Start-ModelDownload $real[0] $script:setupSim['hftest'] -Confirmed; & $waitDl
+                    $logNew = $ui.UpdLog.Text.Substring($logBefore)
+                    "a complete part file: downloaded again: $($logNew -match '> download ') | checked: $($logNew -match 'size and checksum are correct') | the model file is back: $(Test-Path -LiteralPath $got[0].FullName) | page says: $($ui.ModelsText.Text)"
+                    # a part file that is damaged: the checksum must refuse it and remove it
+                    Move-Item -LiteralPath $got[0].FullName -Destination ($got[0].FullName + '.part')
+                    $fs = [System.IO.File]::Open($got[0].FullName + '.part', 'Open', 'ReadWrite'); $fs.Position = 1000; $fs.WriteByte(1); $fs.WriteByte(2); $fs.Close()
+                    Start-ModelDownload $real[0] $script:setupSim['hftest'] -Confirmed; & $waitDl
+                    "a damaged file: part removed: $(-not (Test-Path -LiteralPath ($got[0].FullName + '.part'))) | no model file: $(-not (Test-Path -LiteralPath $got[0].FullName)) | page says: $($ui.ModelsText.Text)"
+                    Start-ModelDownload $real[0] $script:setupSim['hftest'] -Confirmed; & $waitDl
+                    $got = @(Get-ChildItem -LiteralPath $ModelsDir -Recurse -File -Filter '*.gguf' -ErrorAction Ignore)
+                }
+                if ($script:setupSim['runtest'] -and $got.Count) {
+                    # the real test, on the CPU (-ngl 0), with the small model that was just downloaded
+                    # runtest=gpu: no forced layer count, so llama.cpp fits the model to the free GPU memory
+                    Start-SetupTest $got[0].FullName $(if ($script:setupSim['runtest'] -eq 'gpu') { -1 } else { 0 })
+                    for ($i = 0; $i -lt 3000 -and $script:test; $i++) { Start-Sleep -Milliseconds 200; Update-SetupTest }
+                    "setup test rows: $(($script:testRows | ForEach-Object { "[$($_.State)] $($_.Name): $($_.Detail)" }) -join ' || ')"
+                    "setup test end: $($ui.SetupText.Text) | test server still runs: $($script:testRunner.Running) | suggested: ngl $($script:testSettings.Ngl) moe $($script:testSettings.Moe) threads $($script:testSettings.Threads)"
+                    $rep = Get-SetupReport
+                    "setup report: $(@($rep -split "`n").Count) lines | has the test: $($rep -match 'The model answered') | has a key word: $($rep -match 'api[-_ ]?key\s*[:=]')"
+                }
             }
-            if ($script:setupSim['runtest'] -and $got.Count) {
-                # the real test, on the CPU (-ngl 0), with the small model that was just downloaded
-                # runtest=gpu: no forced layer count, so llama.cpp fits the model to the free GPU memory
-                Start-SetupTest $got[0].FullName $(if ($script:setupSim['runtest'] -eq 'gpu') { -1 } else { 0 })
-                for ($i = 0; $i -lt 3000 -and $script:test; $i++) { Start-Sleep -Milliseconds 200; Update-SetupTest }
-                "setup test rows: $(($script:testRows | ForEach-Object { "[$($_.State)] $($_.Name): $($_.Detail)" }) -join ' || ')"
-                "setup test end: $($ui.SetupText.Text) | test server still runs: $($script:testRunner.Running) | suggested: ngl $($script:testSettings.Ngl) moe $($script:testSettings.Moe) threads $($script:testSettings.Threads)"
-                $rep = Get-SetupReport
-                "setup report: $(@($rep -split "`n").Count) lines | has the test: $($rep -match 'The model answered') | has a key word: $($rep -match 'api[-_ ]?key\s*[:=]')"
-            }
-            try { Remove-Item -LiteralPath $ModelsDir -Recurse -Force } catch { }
-            $ModelsDir = $keepModels; Update-Models
-            for ($i = 0; $i -lt $ui.ModelBox.Items.Count; $i++) { if ($ui.ModelBox.Items[$i].Path -eq $keepSel) { $ui.ModelBox.SelectedIndex = $i; break } }
         } catch { "hf test failed: $_" }
     }
     "ready backend: nvidia $(Get-ReadyBackend 'nvidia') | amd $(Get-ReadyBackend 'amd') | intel $(Get-ReadyBackend 'intel') | none $(Get-ReadyBackend 'none')"
     if ($script:setupSim['dltest']) {
         # a real download of the small CPU programs into a temp folder, through the real steps
-        $keepDir = $script:ProgramsDir; $keepExe = $script:ServerExe
-        $script:ProgramsDir = Join-Path ([System.IO.Path]::GetTempPath()) ('forge-dltest-' + [guid]::NewGuid().ToString('N'))
-        New-Item -ItemType Directory -Force -Path $script:ProgramsDir | Out-Null
-        try { $relReal = Get-ReleaseDownloads 'cuda'; "release lookup: $($relReal.Release) -> $($relReal.Tag) | cuda files: $(($relReal.Assets | ForEach-Object { $_.name }) -join ', ')" } catch { "release lookup failed: $_" }
-        Start-ProgramsDownload $script:setupSim['dltest'] -Confirmed
-        for ($i = 0; $i -lt 1800 -and ($script:step -or $script:setupBusy); $i++) { Start-Sleep -Milliseconds 100; Update-Tasks; Update-SetupProgress }
-        $got = Join-Path $script:ProgramsDir 'bin\llama-server.exe'
-        "download test ($($script:setupSim['dltest'])): server program there: $(Test-Path -LiteralPath $got) | it says: $(if (Test-Path -LiteralPath $got) { Get-ToolLine $got '--version' }) | note: $(Get-Content -LiteralPath (Join-Path $script:ProgramsDir 'release.txt') -ErrorAction Ignore) | temp files left: $(@(Get-ChildItem -LiteralPath $script:ProgramsDir -Directory | Where-Object { $_.Name -in 'download', 'bin.new' }).Count) | page says: $($ui.SetupText.Text)"
-        if (Test-Path -LiteralPath $got) { "sees the GPU: cuda $(Test-ProgramsSeeGpu $got 'cuda') | vulkan $(Test-ProgramsSeeGpu $got 'vulkan') | cpu kind needs none $(Test-ProgramsSeeGpu $got 'cpu')" }
-        if (Test-Path -LiteralPath $got) { "download test devices: $((& $got --list-devices 2>&1 | ForEach-Object { "$_".Trim() } | Where-Object { $_ -match 'CUDA|Vulkan|Available devices|error' }) -join ' / ')" }
-        if (Test-Path -LiteralPath $got) {
-            $parsed = @(Read-DeviceList (Get-ToolOutput $got @('-lv', '5', '--list-devices') 30000))
-            "parsed devices: [$(($parsed | ForEach-Object { '{0}{1}={2} {3} MiB{4}' -f $_.Backend, $_.Index, $_.Name, $_.TotalMiB, $(if ($_.Integrated) { ' (in the processor)' }) }) -join ' | ')] | used: [$((Select-UsedDevices $parsed | ForEach-Object { $_.Name }) -join ' + ')]"
-            $gd = Get-GpuDevices $got
-            "device list of the downloaded programs: $($gd.List.Count) devices, kept for the session: $($script:devCache.ContainsKey((Get-ProgramKey $got)))"
-            # a swap that fails: a file held open in bin stops the move of the folder. Setup must not stay busy.
-            $hold = [System.IO.File]::Open($got, 'Open', 'Read', 'None')
-            try {
-                Start-ProgramsDownload $script:setupSim['dltest'] -Confirmed
-                for ($i = 0; $i -lt 1800 -and ($script:step -or $script:setupBusy); $i++) { Start-Sleep -Milliseconds 100; Update-Tasks; Update-SetupProgress }
-                "a swap that fails: busy after it $($script:setupBusy) | a step runs $([bool]$script:step) | page says: $($ui.SetupText.Text) | the old programs are in place: $(Test-Path -LiteralPath $got) | temp folders left: $(@(Get-ChildItem -LiteralPath $script:ProgramsDir -Directory | Where-Object { $_.Name -in 'download', 'bin.new' }).Count)"
-            } finally { $hold.Close() }
+        Invoke-WithTempPrograms {
+            try { $relReal = Get-ReleaseDownloads 'cuda'; "release lookup: $($relReal.Release) -> $($relReal.Tag) | cuda files: $(($relReal.Assets | ForEach-Object { $_.name }) -join ', ')" } catch { "release lookup failed: $_" }
+            Start-ProgramsDownload $script:setupSim['dltest'] -Confirmed
+            for ($i = 0; $i -lt 1800 -and ($script:step -or $script:setupBusy); $i++) { Start-Sleep -Milliseconds 100; Update-Tasks; Update-SetupProgress }
+            $got = Join-Path $script:ProgramsDir 'bin\llama-server.exe'
+            "download test ($($script:setupSim['dltest'])): server program there: $(Test-Path -LiteralPath $got) | it says: $(if (Test-Path -LiteralPath $got) { Get-ToolLine $got '--version' }) | note: $(Get-Content -LiteralPath (Join-Path $script:ProgramsDir 'release.txt') -ErrorAction Ignore) | temp files left: $(@(Get-ChildItem -LiteralPath $script:ProgramsDir -Directory | Where-Object { $_.Name -in 'download', 'bin.new' }).Count) | page says: $($ui.SetupText.Text)"
+            if (Test-Path -LiteralPath $got) { "sees the GPU: cuda $(Test-ProgramsSeeGpu $got 'cuda') | vulkan $(Test-ProgramsSeeGpu $got 'vulkan') | cpu kind needs none $(Test-ProgramsSeeGpu $got 'cpu')" }
+            if (Test-Path -LiteralPath $got) { "download test devices: $((& $got --list-devices 2>&1 | ForEach-Object { "$_".Trim() } | Where-Object { $_ -match 'CUDA|Vulkan|Available devices|error' }) -join ' / ')" }
+            if (Test-Path -LiteralPath $got) {
+                $parsed = @(Read-DeviceList (Get-ToolOutput $got @('-lv', '5', '--list-devices') 30000))
+                "parsed devices: [$(($parsed | ForEach-Object { '{0}{1}={2} {3} MiB{4}' -f $_.Backend, $_.Index, $_.Name, $_.TotalMiB, $(if ($_.Integrated) { ' (in the processor)' }) }) -join ' | ')] | used: [$((Select-UsedDevices $parsed | ForEach-Object { $_.Name }) -join ' + ')]"
+                $gd = Get-GpuDevices $got
+                "device list of the downloaded programs: $($gd.List.Count) devices, kept for the session: $($script:devCache.ContainsKey((Get-ProgramKey $got)))"
+                # a swap that fails: a file held open in bin stops the move of the folder. Setup must not stay busy.
+                $hold = [System.IO.File]::Open($got, 'Open', 'Read', 'None')
+                try {
+                    Start-ProgramsDownload $script:setupSim['dltest'] -Confirmed
+                    for ($i = 0; $i -lt 1800 -and ($script:step -or $script:setupBusy); $i++) { Start-Sleep -Milliseconds 100; Update-Tasks; Update-SetupProgress }
+                    "a swap that fails: busy after it $($script:setupBusy) | a step runs $([bool]$script:step) | page says: $($ui.SetupText.Text) | the old programs are in place: $(Test-Path -LiteralPath $got) | temp folders left: $(@(Get-ChildItem -LiteralPath $script:ProgramsDir -Directory | Where-Object { $_.Name -in 'download', 'bin.new' }).Count)"
+                } finally { $hold.Close() }
+            }
         }
-        try { Remove-Item -LiteralPath $script:ProgramsDir -Recurse -Force } catch { }
-        $script:ProgramsDir = $keepDir; $script:ServerExe = $keepExe; Set-ServerExe
         "after the test the server program is: $($script:ServerExe)"
     }
     "setup disk: $(Get-SetupDiskNeed $r1 $false $false) GB with all open | $(Get-SetupDiskNeed $r1 $true $true) GB for the tool only"
@@ -4968,19 +5021,36 @@ if ($SelfTest) {
     }
     # A test run writes none of the user's files. A temp folder stands in for the data folder here,
     # so a copy of Forge without the guards writes there, and never to the user's files.
-    $keepDd = $script:dataDir; $keepSf = $script:settingsFile; $keepPf = $script:profilesFile
+    $keepPaths = @{ Ud = $script:userDataDir; Sf = $script:settingsFile; Pf = $script:profilesFile; Su = $script:setupFile; Mf = $script:modelsFile; Pd = $script:ProgramsDir; Busy = $script:setupBusy }
     $fakeData = Join-Path ([System.IO.Path]::GetTempPath()) ('forge-data-test-' + [guid]::NewGuid().ToString('N'))
-    New-Item -ItemType Directory -Force -Path $fakeData | Out-Null
+    $fakeOld = Join-Path ([System.IO.Path]::GetTempPath()) ('forge-olddata-test-' + [guid]::NewGuid().ToString('N'))
+    New-Item -ItemType Directory -Force -Path $fakeData, $fakeOld | Out-Null
     try {
-        $script:dataDir = $fakeData; $script:settingsFile = Join-Path $fakeData 'settings.json'; $script:profilesFile = Join-Path $fakeData 'profiles.json'
+        $script:userDataDir = $fakeData.TrimEnd('\') + '\'
+        $script:settingsFile = Join-Path $fakeData 'settings.json'; $script:profilesFile = Join-Path $fakeData 'profiles.json'
+        $script:setupFile = Join-Path $fakeData 'setup.json'; $script:modelsFile = Join-Path $fakeData 'models.json'; $script:ProgramsDir = Join-Path $fakeData 'llama'
         Save-Settings
         Assert-Check (-not (Test-Path -LiteralPath $script:settingsFile)) 'a test run does not write the settings of the user'
         Save-Profile 'selftest'; $afterSave = Test-Path -LiteralPath $script:profilesFile
         Remove-Profile 'selftest'; $afterRemove = Test-Path -LiteralPath $script:profilesFile
         Assert-Check (-not $afterSave -and -not $afterRemove) "a test run does not write the profiles of the user (written by save: $afterSave, by remove: $afterRemove)"
+        Save-SetupState '2' $false
+        Assert-Check (-not (Test-Path -LiteralPath $script:setupFile)) 'a test run does not write the Setup state of the user'
+        Save-ModelsData @{ modelsDir = ''; favorites = @(); parts = @{} }
+        Assert-Check (-not (Test-Path -LiteralPath $script:modelsFile)) 'a test run does not write the models file of the user'
+        $keyErr = try { New-ApiKey (Join-Path $fakeData 'api-key.txt'); '' } catch { "$_" }
+        Assert-Check ($keyErr -and -not (Test-Path -LiteralPath (Join-Path $fakeData 'api-key.txt'))) "a test run does not write the API key file of the user ($keyErr)"
+        [System.IO.File]::WriteAllText((Join-Path $fakeOld 'settings.json'), '{}')
+        $protoTo = Join-Path $fakeData 'proto'; New-Item -ItemType Directory -Force -Path $protoTo | Out-Null     # its own folder: no other check writes there
+        Copy-PrototypeData $fakeOld $protoTo
+        Assert-Check (-not (Test-Path -LiteralPath (Join-Path $protoTo 'settings.json'))) 'a test run does not copy the settings of the prototype into the data folder of the user'
+        # busy, so a copy of Forge without the guard stops at the next test, before any network or file
+        $script:setupBusy = $true; Start-ProgramsDownload 'cpu' -Confirmed
+        Assert-Check ($ui.SetupText.Text -clike 'A test run does not replace the programs*' -and -not (Test-Path -LiteralPath $script:ProgramsDir)) "a test run does not replace the programs of the user (page says [$($ui.SetupText.Text)])"
     } finally {
-        $script:dataDir = $keepDd; $script:settingsFile = $keepSf; $script:profilesFile = $keepPf
-        Remove-Item -LiteralPath $fakeData -Recurse -Force -ErrorAction Ignore
+        $script:userDataDir = $keepPaths.Ud; $script:settingsFile = $keepPaths.Sf; $script:profilesFile = $keepPaths.Pf
+        $script:setupFile = $keepPaths.Su; $script:modelsFile = $keepPaths.Mf; $script:ProgramsDir = $keepPaths.Pd; $script:setupBusy = $keepPaths.Busy
+        Remove-Item -LiteralPath $fakeData, $fakeOld -Recurse -Force -ErrorAction Ignore
     }
     "setup tools: $(($rowsReal | ForEach-Object { "$($_.Name)=$($_.State) $($_.Version)" }) -join ' | ')"
     "setup winget names: $((@($script:setupTools | Where-Object { $_.Winget -and $_.Winget -notmatch '^[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+$' }).Count)) bad"
