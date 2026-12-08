@@ -1115,6 +1115,8 @@ function Show-Page([string]$name) {
     }
     # the first request to Hugging Face goes out when the Models page opens, never at the start of Forge
     if ($name -eq 'Models') {
+        # read the hardware again when the GPU was not usable or not known: a driver update can change that
+        if ($script:setupHw -and $script:setupHw.Offload -ne $true) { $script:setupHw = $null }
         $ui.ModelsDirText.Text = "Models folder: $ModelsDir"
         if (-not $script:mTab) { try { Open-ModelsTab 'Coding' } catch { $ui.ModelsText.Text = "Failed: $_" } }
     }
@@ -2025,6 +2027,8 @@ function Find-Tool([string]$name) {
 # A tool that was installed while Forge runs is not on the PATH that Forge got at its start.
 # Read the PATH of the computer and of the user again; keep the entries this process has.
 function Update-ProcessPath {
+    # an install (a driver, a toolkit) can change the GPUs that llama.cpp sees
+    $script:devCache = @{}
     $have = @($env:Path -split ';' | Where-Object { $_ })
     $new = @(([Environment]::GetEnvironmentVariable('Path', 'Machine') + ';' + [Environment]::GetEnvironmentVariable('Path', 'User')) -split ';' | Where-Object { $_ })
     $add = @($new | Where-Object { $_ -notin $have })
@@ -2270,6 +2274,18 @@ function Select-UsedDevices($list) {
     return @($list)
 }
 
+# Name and memory of the devices that llama.cpp uses. The memory of graphics cards adds up: llama.cpp
+# spreads the layers over them. A GPU in the processor shares the system memory: its memory is a part
+# of the RAM, so it counts once (the largest), and Shared tells the fit not to add the RAM on top.
+function Get-GpuSummary($list) {
+    $used = @(Select-UsedDevices $list)
+    if (-not $used.Count) { return [pscustomobject]@{ Name = ''; VramMiB = 0; Shared = $false } }
+    $shared = -not @($used | Where-Object { -not $_.Integrated }).Count
+    $mib = if ($shared) { [int](($used | Measure-Object TotalMiB -Maximum).Maximum) } else { [int](($used | Measure-Object TotalMiB -Sum).Sum) }
+    $name = if ($shared) { $used[0].Name } else { ($used | ForEach-Object { $_.Name }) -join ' + ' }
+    return [pscustomobject]@{ Name = $name; VramMiB = $mib; Shared = [bool]$shared }
+}
+
 # path, size and time of a program file: a new build or download gives a new key
 function Get-ProgramKey([string]$exe) {
     if (-not $exe -or -not (Test-Path -LiteralPath $exe)) { return '' }
@@ -2286,8 +2302,9 @@ function Get-GpuDevices([string]$exe) {
     if ($script:devCache.ContainsKey($key)) { return $script:devCache[$key] }
     $text = Get-ToolOutput $exe @('-lv', '5', '--list-devices') 30000
     $r = [pscustomobject]@{ List = @(Read-DeviceList $text) }
-    # an answer without the list header is a failed call: ask again the next time
-    if ($text -match 'Available devices') { $script:devCache[$key] = $r }
+    # Keep only a list with devices. An empty or failed answer is asked again the next time:
+    # a new driver can make the GPU usable without a change to the program file.
+    if ($text -match 'Available devices' -and $r.List.Count) { $script:devCache[$key] = $r }
     return $r
 }
 
@@ -2316,11 +2333,10 @@ function Get-Hardware([string]$dir) {
     # Name and memory of the GPU come from the server program: it is what llama.cpp itself uses,
     # for NVIDIA, AMD and Intel cards. Win32_VideoController stops at 4 GB, so it gives no memory.
     $devs = Get-GpuDevices $script:ServerExe
-    $vram = 0; $gpuName = ''
+    $vram = 0; $gpuName = ''; $shared = $false
     if ($devs -and $devs.List.Count) {
-        # llama.cpp spreads the layers over all the cards it uses, so their memory adds up
-        $used = @(Select-UsedDevices $devs.List)
-        $vram = [int](($used | Measure-Object TotalMiB -Sum).Sum); $gpuName = ($used | ForEach-Object { $_.Name }) -join ' + '
+        $sum = Get-GpuSummary $devs.List
+        $vram = $sum.VramMiB; $gpuName = $sum.Name; $shared = $sum.Shared
     } elseif (-not $devs -and $script:nvidiaSmi) {
         # no program yet: nvidia-smi gives the memory of an NVIDIA card
         try {
@@ -2332,7 +2348,7 @@ function Get-Hardware([string]$dir) {
     # Offload: llama.cpp can put layers on a GPU. $null when no program is there yet.
     $offload = if ($devs) { [bool]$devs.List.Count } else { $null }
     $ram = try { [math]::Round((Get-CimInstance Win32_ComputerSystem -ErrorAction Stop).TotalPhysicalMemory / 1GB) } catch { 0 }
-    $h = [pscustomobject]@{ Maker = $maker; Gpus = $names; GpuName = $gpuName; VramMiB = $vram; Offload = $offload; RamGB = $ram; FreeGB = (Get-FreeGB $dir) }
+    $h = [pscustomobject]@{ Maker = $maker; Gpus = $names; GpuName = $gpuName; VramMiB = $vram; Shared = [bool]$shared; Offload = $offload; RamGB = $ram; FreeGB = (Get-FreeGB $dir) }
     if ($script:setupSim['gpu']) { $h.Maker = $script:setupSim['gpu']; if ($h.Maker -ne 'nvidia') { $h.VramMiB = 0; $h.GpuName = ''; $h.Offload = $null } }
     # an AMD or Intel card with no llama.cpp program yet: its memory is not known (-1), not zero
     if ($h.VramMiB -eq 0 -and $null -eq $h.Offload -and $h.Maker -in 'amd', 'intel') { $h.VramMiB = -1 }
@@ -2343,6 +2359,7 @@ function Format-Hardware($h) {
     $gpu = if ($h.GpuName) { $h.GpuName } else { 'no GPU found' }
     if ($h.VramMiB) { $gpu += (' {0:N0} GB' -f ($h.VramMiB / 1024)) }
     if ($h.GpuName -and $h.Offload -eq $false) { $gpu += ' (the llama.cpp programs do not use it)' }
+    if ($h.Shared) { $gpu += ' (shares the system memory)' }
     return ('{0}  |  {1} GB RAM  |  {2:N0} GB free' -f $gpu, $h.RamGB, $h.FreeGB)
 }
 
@@ -2834,7 +2851,7 @@ function Get-FreePort {
 function Get-StartSettings($hw, [long]$modelBytes) {
     $cores = try { [int]((Get-CimInstance Win32_Processor -ErrorAction Stop | Measure-Object NumberOfCores -Sum).Sum) } catch { 0 }
     if ($cores -lt 1) { $cores = [Math]::Max(1, [int]([Environment]::ProcessorCount / 2)) }
-    $fit = Get-ModelFit $modelBytes $hw.VramMiB $hw.RamGB
+    $fit = Get-ModelFit $modelBytes $hw.VramMiB $hw.RamGB ([bool]$hw.Shared)
     return [pscustomobject]@{
         Ngl = 'auto'
         Moe = '0'
@@ -3220,12 +3237,14 @@ function Group-HfModels($files) {
 }
 
 # 'fits' = all of it on the GPU; 'partly' = GPU and RAM together; 'too large'. The file size plus 15% for the work memory.
-function Get-ModelFit([long]$bytes, [int]$vramMiB, [int]$ramGB) {
+function Get-ModelFit([long]$bytes, [int]$vramMiB, [int]$ramGB, [bool]$shared = $false) {
     $need = $bytes * 1.15
     $gpu = [math]::Max(0.0, ([double]$vramMiB * 1MB) - 1GB)          # the desktop uses approximately 1 GB
     $ram = [math]::Max(0.0, ([double]$ramGB * 1GB) * 0.8)
     if ($vramMiB -gt 0 -and $need -le $gpu) { return [pscustomobject]@{ State = 'fits'; Text = 'all of it goes on the GPU' } }
-    if ($need -le $gpu + $ram) { return [pscustomobject]@{ State = 'partly'; Text = $(if ($vramMiB -gt 0) { 'part of it goes to the RAM, slower' } elseif ($vramMiB -lt 0) { 'the GPU memory is known after llama.cpp is installed' } else { 'runs from the RAM on the CPU' }) } }
+    # a GPU in the processor uses the RAM: the two parts are not added, the larger one is the limit
+    $total = if ($shared) { [math]::Max($gpu, $ram) } else { $gpu + $ram }
+    if ($need -le $total) { return [pscustomobject]@{ State = 'partly'; Text = $(if ($vramMiB -gt 0) { 'part of it goes to the RAM, slower' } elseif ($vramMiB -lt 0) { 'the GPU memory is known after llama.cpp is installed' } else { 'runs from the RAM on the CPU' }) } }
     return [pscustomobject]@{ State = 'too large'; Text = 'more than the GPU memory and the RAM together' }
 }
 
@@ -3233,7 +3252,7 @@ function Get-ModelFit([long]$bytes, [int]$vramMiB, [int]$ramGB) {
 # else the largest one that fits with the RAM. $null when all are too large.
 function Get-BestFit($models, $hw) {
     foreach ($want in 'fits', 'partly') {
-        $pick = @($models | Where-Object { (Get-ModelFit $_.Bytes $hw.VramMiB $hw.RamGB).State -eq $want } | Sort-Object Bytes -Descending | Select-Object -First 1)
+        $pick = @($models | Where-Object { (Get-ModelFit $_.Bytes $hw.VramMiB $hw.RamGB ([bool]$hw.Shared)).State -eq $want } | Sort-Object Bytes -Descending | Select-Object -First 1)
         if ($pick.Count) { return [pscustomobject]@{ State = $want; Model = $pick[0] } }
     }
     return $null
@@ -3602,7 +3621,7 @@ function Show-ModelDetail($d) {
         $hw = Get-ModelsHw
         $dir = Join-Path $ModelsDir (($d.Repo -split '/')[1])
         foreach ($m in $d.Models) {
-            $fit = Get-ModelFit $m.Bytes $hw.VramMiB $hw.RamGB
+            $fit = Get-ModelFit $m.Bytes $hw.VramMiB $hw.RamGB ([bool]$hw.Shared)
             $first = $m.Files[0].name
             $here = @($m.Files | Where-Object { -not (Test-Path -LiteralPath (Join-Path $dir $_.name)) }).Count -eq 0
             $part = Test-Path -LiteralPath (Join-Path $dir ($first + '.part'))
@@ -4639,6 +4658,13 @@ if ($SelfTest) {
     "not a model: $(Test-NotAModelName 'Lynx-E4B-CyberAgent.imatrix.gguf') $(Test-NotAModelName 'imatrix.gguf') | a model: $(Test-NotAModelName 'Lynx-E4B-CyberAgent.i1-Q4_K_M.gguf') $(Test-NotAModelName 'm-Q4.gguf')"
     "hf list without it: $((Group-HfModels (Select-HfFiles @((& $mkF 'x.imatrix.gguf' 5MB $sha), (& $mkF 'x.i1-Q4_K_M.gguf' 4GB $sha))) | ForEach-Object { $_.Name }) -join ', ')"
     "hf files: $(($gm | ForEach-Object { '{0}={1:N0}GB/{2}' -f $_.Name, ($_.Bytes / 1GB), $_.Files.Count }) -join ' | ') (not listed: a part set with parts missing, mmproj, a file with no checksum)"
+    "fit with a GPU in the processor (16 GB of 32 GB RAM): 8 GB $((Get-ModelFit 8GB 16384 32 $true).State) | 20 GB $((Get-ModelFit 20GB 16384 32 $true).State) | 30 GB $((Get-ModelFit 30GB 16384 32 $true).State) (as a card: $((Get-ModelFit 30GB 16384 32).State))"
+    $igpu = [pscustomobject]@{ Backend = 'Vulkan'; Index = 0; Name = 'AMD Radeon(TM) Graphics'; TotalMiB = 78173; FreeMiB = 74000; Integrated = $true }
+    $card = [pscustomobject]@{ Backend = 'Vulkan'; Index = 1; Name = 'NVIDIA GeForce RTX 5070'; TotalMiB = 11943; FreeMiB = 11000; Integrated = $false }
+    $gs = { param($l) $x = Get-GpuSummary $l; '{0} {1} MiB shared {2}' -f $x.Name, $x.VramMiB, $x.Shared }
+    "gpu summary: card and processor [$(& $gs @($igpu, $card))] | processor only [$(& $gs @($igpu))] | processor seen twice [$(& $gs @($igpu, $igpu))] | two cards [$(& $gs @($card, $card))] | none [$(& $gs @())]"
+    $script:devCache['made-up key'] = [pscustomobject]@{ List = @() }; Update-ProcessPath
+    "device lists after Check again: $($script:devCache.Count) kept"
     "gpu memory not known yet: 8 GB -> $((Get-ModelFit 8GB -1 32).State), $((Get-ModelFit 8GB -1 32).Text)"
     "model fit on 12 GB + 96 GB: 8 GB $((Get-ModelFit 8GB 12288 96).State) | 14 GB $((Get-ModelFit 14GB 12288 96).State) | 120 GB $((Get-ModelFit 120GB 12288 96).State) | no GPU, 8 GB: $((Get-ModelFit 8GB 0 32).State), $((Get-ModelFit 8GB 0 32).Text)"
     # the Models page: its rules, with made-up answers (no network)
@@ -4793,6 +4819,8 @@ if ($SelfTest) {
         if (Test-Path -LiteralPath $got) {
             $parsed = @(Read-DeviceList (Get-ToolOutput $got @('-lv', '5', '--list-devices') 30000))
             "parsed devices: [$(($parsed | ForEach-Object { '{0}{1}={2} {3} MiB{4}' -f $_.Backend, $_.Index, $_.Name, $_.TotalMiB, $(if ($_.Integrated) { ' (in the processor)' }) }) -join ' | ')] | used: [$((Select-UsedDevices $parsed | ForEach-Object { $_.Name }) -join ' + ')]"
+            $gd = Get-GpuDevices $got
+            "device list of the downloaded programs: $($gd.List.Count) devices, kept for the session: $($script:devCache.ContainsKey((Get-ProgramKey $got)))"
             # a swap that fails: a file held open in bin stops the move of the folder. Setup must not stay busy.
             $hold = [System.IO.File]::Open($got, 'Open', 'Read', 'None')
             try {
