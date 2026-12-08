@@ -2354,8 +2354,10 @@ function Get-VsWithoutCpp {
     try {
         $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
         if (-not (Test-Path -LiteralPath $vswhere)) { return '' }
-        $all = @(& $vswhere -products * -property installationPath | ForEach-Object { "$_".Trim() } | Where-Object { $_ })
-        $cpp = @(& $vswhere -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath | ForEach-Object { "$_".Trim() } | Where-Object { $_ })
+        # only the products that can take the C++ tools; "-products *" also finds SQL Server Management Studio
+        $ids = 'Microsoft.VisualStudio.Product.Community', 'Microsoft.VisualStudio.Product.Professional', 'Microsoft.VisualStudio.Product.Enterprise', 'Microsoft.VisualStudio.Product.BuildTools'
+        $all = @(& $vswhere -products $ids -property installationPath | ForEach-Object { "$_".Trim() } | Where-Object { $_ })
+        $cpp = @(& $vswhere -products $ids -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath | ForEach-Object { "$_".Trim() } | Where-Object { $_ })
         $lack = @($all | Where-Object { $_ -notin $cpp })
         if ($lack.Count) { return $lack[0] }
     } catch { }
@@ -4851,6 +4853,7 @@ if ($SelfTest) {
     for ($i = 0; $i -lt 300 -and ($script:step -or $script:setupBusy); $i++) { Start-Sleep -Milliseconds 100; Update-Tasks }
     $ran2 = @([regex]::Matches($ui.SetupLog.Text, 'fake install of (\w+)') | ForEach-Object { $_.Groups[1].Value })
     "install all: ran [$($ran -join ', ')] | with a failure: ran [$($ran2 -join ', ')], queue left $($script:installQueue.Count), busy $($script:setupBusy)"
+    "visual studio without c++ on this computer (real vswhere): [$(Get-VsWithoutCpp)]"
     # Visual Studio without the C++ tools: no winget button, not in Install all, and its own message
     $script:setupSim = @{ vsnocpp = 'C:\VS\BuildTools'; 'Visual Studio C++ tools' = 'missing' }
     $vsRow = (Get-SetupTools ([pscustomobject]@{ Maker = 'nvidia' })) | Where-Object { $_.Name -eq 'Visual Studio C++ tools' }
