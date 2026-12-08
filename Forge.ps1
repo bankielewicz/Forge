@@ -246,6 +246,8 @@ $dataDir = Join-Path $env:LOCALAPPDATA 'Forge'
 $settingsFile = Join-Path $dataDir 'settings.json'
 $profilesFile = Join-Path $dataDir 'profiles.json'
 New-Item -ItemType Directory -Force -Path $dataDir | Out-Null
+# A test run reads the user's settings, but writes none of the user's files (see Save-Settings).
+$script:testRun = [bool]($SelfTest -or $SmokeTest -or $BuildTest -or $Snapshot -or $SetupTest)
 
 # First start of Forge: take a copy of what the prototype kept (settings, the API key, the chats of
 # the embedded page). Copy only. Nothing in the old folder changes, and nothing here is replaced.
@@ -1259,12 +1261,14 @@ function Set-ProfileData($p) {
 }
 
 function Save-Profile([string]$name) {
+    if ($script:testRun -and $script:profilesFile -eq (Join-Path $dataDir 'profiles.json')) { return }     # a test run does not write the file of the user
     $all = Get-Profiles
     $all[$name] = Get-ProfileData
     $all | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $script:profilesFile -Encoding utf8
 }
 
 function Remove-Profile([string]$name) {
+    if ($script:testRun -and $script:profilesFile -eq (Join-Path $dataDir 'profiles.json')) { return }     # a test run does not write the file of the user
     $all = Get-Profiles
     $all.Remove($name)
     $all | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $script:profilesFile -Encoding utf8
@@ -1610,6 +1614,7 @@ function Get-ExtraToSave {
 }
 
 function Save-Settings {
+    if ($script:testRun -and $settingsFile -eq (Join-Path $dataDir 'settings.json')) { return }     # a test run does not write the file of the user
     @{
         Model = $ui.ModelBox.SelectedItem.Path; Moe = $ui.MoeBox.Text; Ctx = $ui.CtxBox.Text; Ngl = $ui.NglBox.Text
         Threads = $ui.ThreadsBox.Text; Port = $ui.PortBox.Text; Extra = (Get-ExtraToSave)
@@ -4860,7 +4865,7 @@ if ($SelfTest) {
         try {
             $real = @(Get-HfModels $script:setupSim['hftest'])
             "hf lookup ($($script:setupSim['hftest'])): $($real.Count) models, smallest $($real[0].Name) $([math]::Round($real[0].Bytes / 1MB)) MB"
-            $keepModels = $ModelsDir; $ModelsDir = Join-Path ([System.IO.Path]::GetTempPath()) ('forge-hftest-' + [guid]::NewGuid().ToString('N'))
+            $keepModels = $ModelsDir; $keepSel = [string]$ui.ModelBox.SelectedItem.Path; $ModelsDir = Join-Path ([System.IO.Path]::GetTempPath()) ('forge-hftest-' + [guid]::NewGuid().ToString('N'))
             $script:setupHw = Get-Hardware ([System.IO.Path]::GetTempPath())
             $waitDl = { for ($i = 0; $i -lt 6000 -and ($script:step -or $script:setupBusy); $i++) { Start-Sleep -Milliseconds 100; Update-Tasks; Update-SetupProgress } }
             Start-ModelDownload $real[0] $script:setupSim['hftest'] -Confirmed; & $waitDl
@@ -4893,6 +4898,7 @@ if ($SelfTest) {
             }
             try { Remove-Item -LiteralPath $ModelsDir -Recurse -Force } catch { }
             $ModelsDir = $keepModels; Update-Models
+            for ($i = 0; $i -lt $ui.ModelBox.Items.Count; $i++) { if ($ui.ModelBox.Items[$i].Path -eq $keepSel) { $ui.ModelBox.SelectedIndex = $i; break } }
         } catch { "hf test failed: $_" }
     }
     "ready backend: nvidia $(Get-ReadyBackend 'nvidia') | amd $(Get-ReadyBackend 'amd') | intel $(Get-ReadyBackend 'intel') | none $(Get-ReadyBackend 'none')"
@@ -4959,6 +4965,22 @@ if ($SelfTest) {
         Remove-Item -LiteralPath $script:settingsFile -Force -ErrorAction Ignore
         $script:settingsFile = $keepSettingsFile; $script:testSettings = $keepTs
         $ui.NglBox.Text = $keepBoxes[0]; $ui.MoeBox.Text = $keepBoxes[1]; $ui.CtxBox.Text = $keepBoxes[2]; $ui.ThreadsBox.Text = $keepBoxes[3]
+    }
+    # A test run writes none of the user's files. A temp folder stands in for the data folder here,
+    # so a copy of Forge without the guards writes there, and never to the user's files.
+    $keepDd = $script:dataDir; $keepSf = $script:settingsFile; $keepPf = $script:profilesFile
+    $fakeData = Join-Path ([System.IO.Path]::GetTempPath()) ('forge-data-test-' + [guid]::NewGuid().ToString('N'))
+    New-Item -ItemType Directory -Force -Path $fakeData | Out-Null
+    try {
+        $script:dataDir = $fakeData; $script:settingsFile = Join-Path $fakeData 'settings.json'; $script:profilesFile = Join-Path $fakeData 'profiles.json'
+        Save-Settings
+        Assert-Check (-not (Test-Path -LiteralPath $script:settingsFile)) 'a test run does not write the settings of the user'
+        Save-Profile 'selftest'; $afterSave = Test-Path -LiteralPath $script:profilesFile
+        Remove-Profile 'selftest'; $afterRemove = Test-Path -LiteralPath $script:profilesFile
+        Assert-Check (-not $afterSave -and -not $afterRemove) "a test run does not write the profiles of the user (written by save: $afterSave, by remove: $afterRemove)"
+    } finally {
+        $script:dataDir = $keepDd; $script:settingsFile = $keepSf; $script:profilesFile = $keepPf
+        Remove-Item -LiteralPath $fakeData -Recurse -Force -ErrorAction Ignore
     }
     "setup tools: $(($rowsReal | ForEach-Object { "$($_.Name)=$($_.State) $($_.Version)" }) -join ' | ')"
     "setup winget names: $((@($script:setupTools | Where-Object { $_.Winget -and $_.Winget -notmatch '^[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+$' }).Count)) bad"
