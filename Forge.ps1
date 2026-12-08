@@ -245,6 +245,20 @@ public class LlamaProcRunner {
 $dataDir = Join-Path $env:LOCALAPPDATA 'Forge'
 $settingsFile = Join-Path $dataDir 'settings.json'
 $profilesFile = Join-Path $dataDir 'profiles.json'
+# The self test ends with a check that the user's data folder holds what it held here, before Forge did
+# anything: a test run writes and deletes nothing there, also not while it starts. Names, sizes and
+# times; the folder of the embedded page (webview) is left out.
+function Get-DataFolderPrint([string]$root) {
+    $root = [System.IO.Path]::GetFullPath($root).TrimEnd('\') + '\'
+    if (-not (Test-Path -LiteralPath $root)) { return '' }
+    $items = foreach ($top in @(Get-ChildItem -LiteralPath $root -Force -ErrorAction SilentlyContinue | Where-Object { $_.Name -ne 'webview' })) {
+        $top
+        if ($top.PSIsContainer) { Get-ChildItem -LiteralPath $top.FullName -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+    return (@($items | ForEach-Object { '{0}|{1}|{2}' -f $_.FullName.Substring($root.Length), $(if ($_.PSIsContainer) { 'dir' } else { $_.Length }), $_.LastWriteTimeUtc.Ticks } | Sort-Object) -join "`n")
+}
+$script:selfDataRoot = $dataDir
+$script:selfDataPrint = if ($SelfTest) { Get-DataFolderPrint $dataDir } else { '' }
 New-Item -ItemType Directory -Force -Path $dataDir | Out-Null
 # A test run (-SelfTest, -SmokeTest, -BuildTest, -Snapshot, -SetupTest) reads the user's files, but writes
 # none of them: each writer in the data folder asks Test-UserFileBlocked first. The folder is kept here
@@ -4643,18 +4657,6 @@ if ($SelfTest) {
     function Assert-Check([bool]$ok, [string]$name) {
         if ($ok) { "check ok: $name" } else { $script:selfFailed.Add($name); "check FAILED: $name" }
     }
-    # What the user's data folder holds now: names, sizes and times, not the folder of the embedded page.
-    # The self test must end with the same, because a test run writes and deletes nothing there.
-    $selfDataRoot = $script:userDataDir
-    function Get-DataFolderPrint([string]$root) {
-        if (-not (Test-Path -LiteralPath $root)) { return '' }
-        $items = foreach ($top in @(Get-ChildItem -LiteralPath $root -Force -ErrorAction SilentlyContinue | Where-Object { $_.Name -ne 'webview' })) {
-            $top
-            if ($top.PSIsContainer) { Get-ChildItem -LiteralPath $top.FullName -Recurse -Force -ErrorAction SilentlyContinue }
-        }
-        return (@($items | ForEach-Object { '{0}|{1}|{2}' -f $_.FullName.Substring($root.Length), $(if ($_.PSIsContainer) { 'dir' } else { $_.Length }), $_.LastWriteTimeUtc.Ticks } | Sort-Object) -join "`n")
-    }
-    $selfDataPrint = Get-DataFolderPrint $selfDataRoot
     "models: $($ui.ModelBox.Items.Count)"
     "command: $(Format-CommandLine)"
     "nvidia-smi: $($script:nvidiaSmi)"
@@ -5306,9 +5308,10 @@ if ($SelfTest) {
     $line = $null; $n = 0
     while ($runner.Lines.TryDequeue([ref]$line)) { if ($n++ -lt 2) { "server says: $line" } }
     "exit code: $($runner.ExitCode)"
-    $nowPrint = Get-DataFolderPrint $selfDataRoot
-    $printDiff = @(Compare-Object @($selfDataPrint -split "`n") @($nowPrint -split "`n") | Select-Object -First 3 | ForEach-Object { "$($_.SideIndicator) $($_.InputObject)" }) -join '; '
-    Assert-Check ($nowPrint -ceq $selfDataPrint) "the self test wrote and deleted nothing in the data folder of the user$(if ($printDiff) { " (changed: $printDiff)" })"
+    # the print of the start was taken before Forge did anything, so a change while it started counts too
+    $nowPrint = Get-DataFolderPrint $script:selfDataRoot
+    $printDiff = @(Compare-Object @($script:selfDataPrint -split "`n") @($nowPrint -split "`n") | Select-Object -First 3 | ForEach-Object { "$($_.SideIndicator) $($_.InputObject)" }) -join '; '
+    Assert-Check ($nowPrint -ceq $script:selfDataPrint) "the self test and its start wrote and deleted nothing in the data folder of the user$(if ($printDiff) { " (changed: $printDiff)" })"
     "checks failed: $($script:selfFailed.Count)$(if ($script:selfFailed.Count) { ': ' + ($script:selfFailed -join '; ') })"
     if ($script:selfFailed.Count) { exit 1 }
     return
