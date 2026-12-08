@@ -6,7 +6,8 @@ param(
     [switch]$SelfTest,   # build everything, print the command line, do not show the window
     [switch]$SmokeTest,  # show the window, start the embedded browser, close after a few seconds
     [switch]$BuildTest,  # no window: fetch, then configure and build, and print the log
-    [switch]$Snapshot    # show the window, save a picture of each page to docs\screenshots, close
+    [switch]$Snapshot,   # show the window, save a picture of each page to docs\screenshots, close
+    [string]$SetupTest = ''  # test only: show tools as missing or old, for example 'CMake=missing;Git=old;repo=none'
 )
 
 $ErrorActionPreference = 'Stop'
@@ -576,6 +577,7 @@ function Get-Models([string]$dir) {
         <RadioButton x:Name="NavPerf" GroupName="nav" Style="{StaticResource Nav}" Tag="M4 14a6 6 0 1 1 12 0M10 14l3-4" Content="Performance"/>
         <RadioButton x:Name="NavUpdate" GroupName="nav" Style="{StaticResource Nav}" Tag="M10 3v9M6.5 8.5 10 12l3.5-3.5M4 16h12" Content="Update"/>
         <RadioButton x:Name="NavChat" GroupName="nav" Style="{StaticResource Nav}" Tag="M3.5 4.5h13v9h-7l-3.5 3v-3h-2.5z" Content="Chat and Code"/>
+        <RadioButton x:Name="NavSetup" GroupName="nav" Style="{StaticResource Nav}" Tag="M4 10.5l4 4 8-9" Content="Setup"/>
       </StackPanel>
     </Border>
     <Grid>
@@ -873,6 +875,36 @@ function Get-Models([string]$dir) {
         </Border>
       </Grid>
 
+      <!-- Setup -->
+      <Grid x:Name="PageSetup" Visibility="Collapsed" Margin="26,22">
+        <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+        <DockPanel Grid.Row="0" Margin="0,0,0,14">
+          <Button x:Name="SetupCheckBtn" DockPanel.Dock="Right" Content="Check again" VerticalAlignment="Bottom" Margin="0"/>
+          <StackPanel><TextBlock Text="Setup" Style="{StaticResource H1}"/><TextBlock Text="What this computer has, and what it needs to run a model." Foreground="{StaticResource Muted}" Margin="0,3,0,0"/></StackPanel>
+        </DockPanel>
+        <StackPanel Grid.Row="1" Orientation="Horizontal" Margin="0,0,0,14">
+          <Border x:Name="SetupStep1" CornerRadius="12" Padding="12,4" Margin="0,0,8,0" BorderBrush="{StaticResource Line2}" BorderThickness="1"><TextBlock x:Name="SetupStepText1" Text="1  Tools"/></Border>
+          <Border x:Name="SetupStep2" CornerRadius="12" Padding="12,4" Margin="0,0,8,0" BorderBrush="{StaticResource Line2}" BorderThickness="1"><TextBlock x:Name="SetupStepText2" Text="2  llama.cpp"/></Border>
+          <Border x:Name="SetupStep3" CornerRadius="12" Padding="12,4" Margin="0,0,8,0" BorderBrush="{StaticResource Line2}" BorderThickness="1"><TextBlock x:Name="SetupStepText3" Text="3  Model"/></Border>
+          <Border x:Name="SetupStep4" CornerRadius="12" Padding="12,4" Margin="0,0,8,0" BorderBrush="{StaticResource Line2}" BorderThickness="1"><TextBlock x:Name="SetupStepText4" Text="4  Test"/></Border>
+        </StackPanel>
+        <Border Grid.Row="2" x:Name="SetupPill" Background="#2A2F38" BorderBrush="{StaticResource Line}" BorderThickness="1" CornerRadius="12" Padding="18,14" Margin="0,0,0,14">
+          <DockPanel>
+            <Button x:Name="SetupNextBtn" DockPanel.Dock="Right" Content="Open the Update page" Style="{StaticResource Pri}" Margin="0" VerticalAlignment="Center"/>
+            <TextBlock x:Name="SetupText" Text="-" FontFamily="{StaticResource Head}" FontSize="17" FontWeight="SemiBold" VerticalAlignment="Center" TextWrapping="Wrap" Margin="0,0,16,0"/>
+          </DockPanel>
+        </Border>
+        <Border Grid.Row="3" Style="{StaticResource Card}" Padding="0">
+          <DockPanel>
+            <Border DockPanel.Dock="Top" BorderBrush="{StaticResource Line}" BorderThickness="0,0,0,1" Padding="18,12">
+              <DockPanel><TextBlock DockPanel.Dock="Right" x:Name="SetupHwText" Text="-" FontFamily="{StaticResource Mono}" FontSize="12" Foreground="{StaticResource Soft}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
+                <TextBlock Text="This computer" Style="{StaticResource H2}" Margin="0,0,16,0" VerticalAlignment="Center"/></DockPanel></Border>
+            <ScrollViewer VerticalScrollBarVisibility="Auto"><StackPanel x:Name="SetupRows"/></ScrollViewer>
+          </DockPanel>
+        </Border>
+        <TextBlock Grid.Row="4" x:Name="SetupDiskText" Text="" Style="{StaticResource Hint}" Margin="2,10,0,0"/>
+      </Grid>
+
       <!-- Chat and Code -->
       <Grid x:Name="PageChat" Visibility="Collapsed" Margin="26,22">
         <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
@@ -969,7 +1001,7 @@ function Get-PortOwner([string]$port) {
     return [pscustomobject]@{ Found = $true; Proc = (Get-Process -Id $pick.OwningProcess -ErrorAction SilentlyContinue) }
 }
 
-$script:pages = @{ Server = 'PageServer'; Perf = 'PagePerf'; Update = 'PageUpdate'; Chat = 'PageChat' }
+$script:pages = @{ Server = 'PageServer'; Perf = 'PagePerf'; Update = 'PageUpdate'; Chat = 'PageChat'; Setup = 'PageSetup' }
 $script:preShown = $false
 
 function Show-Page([string]$name) {
@@ -982,6 +1014,11 @@ function Show-Page([string]$name) {
             if ($script:RepoDir) { Show-Prerequisites (Get-Prerequisites 'build' $script:RepoDir) }
             else { Show-Prerequisites (Get-Prerequisites 'clone' ([System.IO.Path]::GetPathRoot($env:SystemRoot))) }
         } catch { }
+    }
+    # the Setup checks run when the page opens for the first time (they take a few seconds)
+    if ($name -eq 'Setup' -and -not $script:setupShown) {
+        $script:setupShown = $true
+        try { Update-Setup } catch { $ui.SetupText.Text = "The check failed: $_" }
     }
 }
 
@@ -1863,6 +1900,18 @@ function Find-Tool([string]$name) {
     return ''
 }
 
+# A tool that was installed while Forge runs is not on the PATH that Forge got at its start.
+# Read the PATH of the computer and of the user again; keep the entries this process has.
+function Update-ProcessPath {
+    $have = @($env:Path -split ';' | Where-Object { $_ })
+    $new = @(([Environment]::GetEnvironmentVariable('Path', 'Machine') + ';' + [Environment]::GetEnvironmentVariable('Path', 'User')) -split ';' | Where-Object { $_ })
+    $add = @($new | Where-Object { $_ -notin $have })
+    if ($add.Count) { $env:Path = (($have + $add) -join ';') }
+    $script:vcEnv = $null
+    if (-not $script:gitExe) { $script:gitExe = (Get-Command git.exe -ErrorAction Ignore).Source }
+    if (-not $script:nvidiaSmi) { $script:nvidiaSmi = (Get-Command nvidia-smi.exe -ErrorAction SilentlyContinue).Source }
+}
+
 function Get-FreeGB([string]$dir) {
     try { return [System.IO.DriveInfo]::new([System.IO.Path]::GetPathRoot($dir)).AvailableFreeSpace / 1GB } catch { return 0 }
 }
@@ -1978,6 +2027,243 @@ function Update-Versions {
     elseif ($s.AtRelease) { Set-Upd 'current' "Up to date: release $($s.Release)" }
     elseif ($button -like 'Update*') { Set-Upd 'behind' "Release $($s.Release) is available"; $ui.UpdBtn.Content = $button }
     else { Set-Upd 'behind' "Development code, $($s.RelPast) commits after release $($s.Release)"; $ui.UpdBtn.Content = $button }
+}
+
+# ---------------------------------------------------------------------------
+# Setup: what this computer has, and what it needs. This part only reads.
+# ---------------------------------------------------------------------------
+
+# One entry for each tool. Winget names were found with "winget show" on 2026-12-08.
+# Min is set only where llama.cpp states a smallest version (CMakeLists.txt: CMake 3.14).
+# SizeGB is the size on the disk after the install, measured on one computer; 0 = small.
+$script:setupTools = @(
+    @{ Name = 'PowerShell 7';            Exe = 'pwsh.exe';       Winget = 'Microsoft.PowerShell';              Need = 'run';   Min = '7.0';  SizeGB = 0 }
+    @{ Name = 'WebView2 Runtime';        Exe = '';               Winget = 'Microsoft.EdgeWebView2Runtime';     Need = 'run';   Min = '';     SizeGB = 0 }
+    @{ Name = 'Git';                     Exe = 'git.exe';        Winget = 'Git.Git';                           Need = 'clone'; Min = '';     SizeGB = 0 }
+    @{ Name = 'Visual Studio C++ tools'; Exe = '';               Winget = 'Microsoft.VisualStudio.BuildTools'; Need = 'build'; Min = '';     SizeGB = 6.0 }
+    @{ Name = 'CMake';                   Exe = 'cmake.exe';      Winget = 'Kitware.CMake';                     Need = 'build'; Min = '3.14'; SizeGB = 0 }
+    @{ Name = 'Ninja';                   Exe = 'ninja.exe';      Winget = 'Ninja-build.Ninja';                 Need = 'build'; Min = '';     SizeGB = 0 }
+    @{ Name = 'CUDA toolkit';            Exe = 'nvcc.exe';       Winget = 'Nvidia.CUDA';                       Need = 'nvidia'; Min = '';    SizeGB = 4.8 }
+    @{ Name = 'NVIDIA driver';           Exe = 'nvidia-smi.exe'; Winget = '';                                  Need = 'nvidia'; Min = '';    SizeGB = 0; Page = 'https://www.nvidia.com/drivers' }
+)
+$script:setupSourceGB = 1.0     # the clone of llama.cpp
+$script:setupBuildGB = 0.9      # the build folder
+$script:setupShown = $false
+$script:setupRows = @()
+$script:setupNext = ''
+$script:setupFile = Join-Path $dataDir 'setup.json'
+
+# -SetupTest 'CMake=missing;Git=old;repo=none' -> @{ CMake = 'missing'; Git = 'old'; repo = 'none' }
+$script:setupSim = @{}
+foreach ($pair in ($SetupTest -split ';')) {
+    $kv = $pair -split '=', 2
+    if ($kv.Count -eq 2 -and $kv[0].Trim()) { $script:setupSim[$kv[0].Trim()] = $kv[1].Trim() }
+}
+
+# the first number with dots in a text: 'git version 2.56.1.windows.2' -> 2.56.1
+function Get-VersionIn([string]$text) {
+    if ($text -match '(\d+(?:\.\d+){1,3})') { return $Matches[1] }
+    return ''
+}
+
+# true when $have is smaller than $min; an empty or unreadable text is never "old"
+function Test-VersionOld([string]$have, [string]$min) {
+    $a = $null; $b = $null
+    if (-not $have -or -not $min) { return $false }
+    if (-not [version]::TryParse((Get-VersionIn $have), [ref]$a) -or -not [version]::TryParse($min, [ref]$b)) { return $false }
+    return $a -lt $b
+}
+
+# The WebView2 Runtime writes its version to the registry (the "pv" value of its EdgeUpdate client key).
+function Get-WebView2Version {
+    $id = '{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}'
+    foreach ($root in "HKLM:\SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\$id", "HKLM:\SOFTWARE\Microsoft\EdgeUpdate\Clients\$id", "HKCU:\SOFTWARE\Microsoft\EdgeUpdate\Clients\$id") {
+        try {
+            $v = [string](Get-ItemProperty -LiteralPath $root -Name pv -ErrorAction Stop).pv
+            if ($v -and $v -ne '0.0.0.0') { return $v }
+        } catch { }
+    }
+    return ''
+}
+
+# runs a tool with one argument and gives its first output line that holds a version; '' when it fails or takes too long
+function Get-ToolLine([string]$exe, [string]$argument) {
+    try {
+        $psi = [System.Diagnostics.ProcessStartInfo]::new($exe)
+        $psi.ArgumentList.Add($argument)
+        $psi.RedirectStandardOutput = $true; $psi.RedirectStandardError = $true; $psi.UseShellExecute = $false; $psi.CreateNoWindow = $true
+        $p = [System.Diagnostics.Process]::Start($psi)
+        $out = $p.StandardOutput.ReadToEndAsync()
+        $err = $p.StandardError.ReadToEndAsync()
+        if (-not $p.WaitForExit(8000)) { try { $p.Kill() } catch { }; return '' }
+        return [string](($out.Result -split "`r?`n") | Where-Object { $_ -match '\d+\.\d+' } | Select-Object -First 1)
+    } catch { return '' }
+}
+
+# GPU maker and memory, RAM, and the free space of the drive that $dir is on
+function Get-Hardware([string]$dir) {
+    $gpus = @(try { Get-CimInstance Win32_VideoController -ErrorAction Stop | Where-Object { $_.Name -notmatch 'Basic|Remote|Virtual|Parsec|Meta' } } catch { })
+    $names = @($gpus | ForEach-Object { [string]$_.Name })
+    $all = ($names + @($gpus | ForEach-Object { [string]$_.AdapterCompatibility })) -join ' '
+    $maker = if ($all -match 'NVIDIA') { 'nvidia' } elseif ($all -match 'AMD|Radeon|Advanced Micro') { 'amd' } elseif ($all -match 'Intel') { 'intel' } else { 'none' }
+    # Win32_VideoController stops at 4 GB, so the memory size comes from nvidia-smi only
+    $vram = 0
+    if ($script:nvidiaSmi) { try { $vram = [int]([string](& $script:nvidiaSmi '--query-gpu=memory.total' '--format=csv,noheader,nounits' | Select-Object -First 1)).Trim() } catch { } }
+    $ram = try { [math]::Round((Get-CimInstance Win32_ComputerSystem -ErrorAction Stop).TotalPhysicalMemory / 1GB) } catch { 0 }
+    $h = [pscustomobject]@{ Maker = $maker; Gpus = $names; VramMiB = $vram; RamGB = $ram; FreeGB = (Get-FreeGB $dir) }
+    if ($script:setupSim['gpu']) { $h.Maker = $script:setupSim['gpu']; if ($h.Maker -ne 'nvidia') { $h.VramMiB = 0 } }
+    return $h
+}
+
+function Format-Hardware($h) {
+    $gpu = if ($h.Gpus.Count) { $h.Gpus[0] } else { 'no GPU found' }
+    if ($h.VramMiB) { $gpu += (' {0:N0} GB' -f ($h.VramMiB / 1024)) }
+    return ('{0}  |  {1} GB RAM  |  {2:N0} GB free' -f $gpu, $h.RamGB, $h.FreeGB)
+}
+
+# One row for each tool: State is 'found', 'missing' or 'old'. Needed says if this computer needs the tool.
+function Get-SetupTools($hw) {
+    $vc = Get-VcEnvironment
+    $rows = foreach ($t in $script:setupTools) {
+        $path = ''; $ver = ''
+        switch ($t.Name) {
+            'PowerShell 7'            { $path = (Get-Process -Id $PID).Path; $ver = [string]$PSVersionTable.PSVersion }
+            'WebView2 Runtime'        { $ver = Get-WebView2Version; $path = $ver }
+            'Visual Studio C++ tools' { if ($vc) { $path = $vc['__VsPath']; $ver = [string]$vc['VCToolsVersion'] } }
+            'NVIDIA driver'           { if ($script:nvidiaSmi) { $path = $script:nvidiaSmi; $ver = try { ([string](& $script:nvidiaSmi '--query-gpu=driver_version' '--format=csv,noheader' | Select-Object -First 1)).Trim() } catch { '' } } }
+            'Git'                     { $path = $script:gitExe; if ($path) { $ver = Get-VersionIn (Get-ToolLine $path '--version') } }
+            default                   { $path = Find-Tool $t.Exe; if ($path) { $ver = Get-VersionIn (Get-ToolLine $path '--version') } }
+        }
+        $state = if (-not $path) { 'missing' } elseif (Test-VersionOld $ver $t.Min) { 'old' } else { 'found' }
+        if ($script:setupSim[$t.Name]) { $state = $script:setupSim[$t.Name]; if ($state -eq 'missing') { $ver = '' } }
+        $needed = $t.Need -ne 'nvidia' -or $hw.Maker -eq 'nvidia'
+        $command = if ($t.Winget) { "winget $(if ($state -eq 'old') { 'upgrade' } else { 'install' }) --id $($t.Winget) -e --source winget" } else { '' }
+        if ($t.Name -eq 'Visual Studio C++ tools' -and $command) { $command += ' --override "--passive --wait --add Microsoft.VisualStudio.Workload.VCTools --includeRecommended"' }
+        [pscustomobject]@{ Name = $t.Name; State = $state; Version = $ver; Min = $t.Min; Need = $t.Need; Needed = $needed; Command = $command; Page = [string]$t.Page; SizeGB = $t.SizeGB }
+    }
+    return @($rows)
+}
+
+# GB that the open steps will write: tools that are missing, the source and the build
+function Get-SetupDiskNeed($rows, [bool]$hasRepo, [bool]$hasPrograms) {
+    $gb = 0.0
+    foreach ($r in $rows) { if ($r.Needed -and $r.State -eq 'missing') { $gb += $r.SizeGB } }
+    if (-not $hasRepo) { $gb += $script:setupSourceGB }
+    if (-not $hasPrograms) { $gb += $script:setupBuildGB }
+    return $gb
+}
+
+function Get-SetupState {
+    try { return (Get-Content -LiteralPath $script:setupFile -Raw -ErrorAction Stop | ConvertFrom-Json) } catch { return $null }
+}
+
+function Save-SetupState([string]$step, [bool]$done) {
+    if ($SetupTest -or $SelfTest -or $Snapshot) { return }     # a test run writes nothing
+    try { [pscustomobject]@{ step = $step; done = $done } | ConvertTo-Json | Set-Content -LiteralPath $script:setupFile -Encoding utf8 } catch { }
+}
+
+# Setup opens by itself only for a new user: no llama.cpp folder, and Setup was not completed before.
+function Test-SetupWanted([string]$repoDir, $state) {
+    if ($repoDir) { return $false }
+    if ($state -and $state.done) { return $false }
+    return $true
+}
+
+function Set-SetupStep([int]$now) {
+    $brush = [Windows.Media.BrushConverter]::new()
+    foreach ($i in 1..4) {
+        $bg = if ($i -eq $now) { '#3D3013' } else { '#00000000' }
+        $fg = if ($i -lt $now) { '#5FD39A' } elseif ($i -eq $now) { '#FFD9B8' } else { '#A3A9B5' }
+        $ui["SetupStep$i"].Background = $brush.ConvertFromString($bg)
+        $ui["SetupStepText$i"].Foreground = $brush.ConvertFromString($fg)
+    }
+}
+
+# draws one line for each tool
+function Show-SetupRows($rows) {
+    $brush = [Windows.Media.BrushConverter]::new()
+    $ui.SetupRows.Children.Clear()
+    foreach ($r in $rows) {
+        $grid = [Windows.Controls.Grid]::new()
+        foreach ($w in '92', '*', 'Auto') {
+            $col = [Windows.Controls.ColumnDefinition]::new()
+            $col.Width = if ($w -eq '*') { [Windows.GridLength]::new(1, 'Star') } elseif ($w -eq 'Auto') { [Windows.GridLength]::Auto } else { [Windows.GridLength]::new([double]$w) }
+            $grid.ColumnDefinitions.Add($col)
+        }
+        $label = if (-not $r.Needed -and $r.State -ne 'found') { 'not needed' } else { $r.State }
+        $color = switch ($label) { 'found' { '#5FD39A' } 'missing' { '#FF8A7A' } 'old' { '#F2C14E' } default { '#A3A9B5' } }
+        $st = [Windows.Controls.TextBlock]::new(); $st.Text = $label; $st.FontWeight = 'SemiBold'; $st.VerticalAlignment = 'Center'
+        $st.Foreground = $brush.ConvertFromString($color)
+        $grid.Children.Add($st) | Out-Null
+        $mid = [Windows.Controls.StackPanel]::new(); $mid.VerticalAlignment = 'Center'
+        $nm = [Windows.Controls.TextBlock]::new(); $nm.Text = $r.Name; $nm.FontWeight = 'Medium'
+        $mid.Children.Add($nm) | Out-Null
+        $detail = if ($r.State -eq 'found') { "version $($r.Version)" }
+                  elseif ($r.State -eq 'old') { "version $($r.Version), necessary $($r.Min) or newer" }
+                  elseif (-not $r.Needed) { 'for NVIDIA cards only' }
+                  elseif ($r.Command) { $r.Command }
+                  else { $r.Page }
+        if ($r.State -eq 'missing' -and $r.Needed -and $r.SizeGB) { $detail += ('   ({0:N1} GB on the disk)' -f $r.SizeGB) }
+        $dt = [Windows.Controls.TextBlock]::new(); $dt.Text = $detail; $dt.FontSize = 12; $dt.TextTrimming = 'CharacterEllipsis'
+        $dt.FontFamily = $win.FindResource('Mono'); $dt.Foreground = $win.FindResource('Muted'); $dt.Margin = [Windows.Thickness]::new(0, 2, 12, 0)
+        $mid.Children.Add($dt) | Out-Null
+        [Windows.Controls.Grid]::SetColumn($mid, 1); $grid.Children.Add($mid) | Out-Null
+        if ($r.Needed -and $r.State -ne 'found' -and ($r.Command -or $r.Page)) {
+            $b = [Windows.Controls.Button]::new(); $b.Margin = [Windows.Thickness]::new(0); $b.VerticalAlignment = 'Center'
+            $b.Content = if ($r.Command) { 'Copy the command' } else { 'Open the download page' }
+            $b.Tag = $r
+            $b.Add_Click({
+                param($sender, $e)
+                $row = $sender.Tag
+                if ($row.Command) { [Windows.Clipboard]::SetText($row.Command); $ui.SetupText.Text = "The command for $($row.Name) is on the clipboard. Run it in a terminal, then press Check again." }
+                elseif ($row.Page -match '^https://') { Start-Process $row.Page }
+            })
+            [Windows.Controls.Grid]::SetColumn($b, 2); $grid.Children.Add($b) | Out-Null
+        }
+        $line = [Windows.Controls.Border]::new(); $line.BorderBrush = $win.FindResource('Line'); $line.BorderThickness = [Windows.Thickness]::new(0, 0, 0, 1)
+        $line.Padding = [Windows.Thickness]::new(18, 9, 18, 9); $line.Child = $grid
+        $ui.SetupRows.Children.Add($line) | Out-Null
+    }
+}
+
+# what Setup says for a set of rows; a function of its own, so the self test can read it
+function Get-SetupSummary($rows, [bool]$hasRepo, [bool]$hasPrograms, [int]$models) {
+    $open = @($rows | Where-Object { $_.Needed -and $_.State -ne 'found' })
+    # without the programs the build tools matter; with them only the tools to run do
+    $blocking = @($open | Where-Object { $_.Need -eq 'run' -or -not $hasPrograms })
+    if ($blocking.Count) { return [pscustomobject]@{ Step = 1; Text = "$($blocking.Count) of $($rows.Count) items need your attention: $(($blocking | ForEach-Object { $_.Name }) -join ', ')."; Next = '' } }
+    if (-not $hasPrograms) {
+        $what = if ($hasRepo) { 'The tools are ready. llama.cpp is not built yet.' } else { 'The tools are ready. Get llama.cpp next.' }
+        return [pscustomobject]@{ Step = 2; Text = $what; Next = 'Update' }
+    }
+    if ($models -eq 0) { return [pscustomobject]@{ Step = 3; Text = "The programs are ready. No model was found in $ModelsDir."; Next = '' } }
+    return [pscustomobject]@{ Step = 4; Text = 'This computer is ready. Select a model and press Start.'; Next = 'Server' }
+}
+
+function Update-Setup {
+    $ui.SetupText.Text = 'Checking this computer...'
+    $win.Dispatcher.Invoke([Action]{}, [Windows.Threading.DispatcherPriority]::Render)
+    $repo = if ($script:setupSim['repo'] -eq 'none') { '' } else { $script:RepoDir }
+    $dir = if ($repo) { $repo } else { [System.IO.Path]::GetPathRoot($env:SystemRoot) }
+    $hw = Get-Hardware $dir
+    $rows = Get-SetupTools $hw
+    $script:setupRows = $rows
+    $hasPrograms = [bool]($repo -and $script:ServerExe -and (Test-Path -LiteralPath $script:ServerExe))
+    $models = if ($script:setupSim['models'] -eq 'none') { 0 } else { $ui.ModelBox.Items.Count }
+    $sum = Get-SetupSummary $rows ([bool]$repo) $hasPrograms $models
+    $ui.SetupHwText.Text = Format-Hardware $hw
+    Show-SetupRows $rows
+    Set-SetupStep $sum.Step
+    $ui.SetupText.Text = $sum.Text
+    $script:setupNext = $sum.Next
+    $ui.SetupNextBtn.Visibility = if ($sum.Next) { 'Visible' } else { 'Collapsed' }
+    $ui.SetupNextBtn.Content = if ($sum.Next -eq 'Server') { 'Open the Server page' } else { 'Open the Update page' }
+    $need = Get-SetupDiskNeed $rows ([bool]$repo) $hasPrograms
+    $ui.SetupDiskText.Text = if ($need -gt 0) {
+        $ok = $hw.FreeGB -ge $need
+        ('Disk space for the open steps: approximately {0:N1} GB, without a model. Free: {1:N0} GB. {2}' -f $need, $hw.FreeGB, $(if ($ok) { 'That is sufficient.' } else { 'That is not sufficient: make space first.' }))
+    } else { '' }
+    Save-SetupState ([string]$sum.Step) ($sum.Step -eq 4)
 }
 
 # ---- the step runner ----
@@ -2520,6 +2806,8 @@ $ui.ChannelBox.Add_SelectionChanged({
     $e.Handled = $true                       # must not reach the handler of the tabs
     try { Save-Settings; if ($script:upd -notin $script:updBusy) { Update-Versions } } catch { }
 })
+$ui.SetupCheckBtn.Add_Click({ try { Update-ProcessPath; Update-Setup } catch { $ui.SetupText.Text = "The check failed: $_" } })
+$ui.SetupNextBtn.Add_Click({ if ($script:setupNext) { Show-Page $script:setupNext } })
 $ui.CopyFixBtn.Add_Click({
     $fix = @($script:pre | Where-Object { -not $_.Ok } | ForEach-Object { "$($_.Name): $($_.Fix)" })
     if ($fix) { [Windows.Clipboard]::SetText(($fix -join "`r`n")); Add-UpdLog 'The fix commands are on the clipboard.' }
@@ -2605,6 +2893,20 @@ if ($SelfTest) {
     $ui.ExtraBox.Text = '--load-mode mmap'; $two = ((Get-TuneArgs).Args -join ' ')
     $ui.ExtraBox.Text = $keepExtra2; $ui.T_LoadMode.SelectedIndex = $keepMode
     "load mode from the field: [$one] | not a second time when the extra options name it: [$two]"
+    # Setup: the rules, with made-up rows (no tool runs)
+    "setup opens for a new user: $(Test-SetupWanted '' $null) | not with a folder: $(Test-SetupWanted 'C:\x' $null) | not after it is done: $(Test-SetupWanted '' ([pscustomobject]@{ done = $true }))"
+    "version old: 3.9 < 3.14 $(Test-VersionOld 'cmake version 3.9.1' '3.14') | 4.5 $(Test-VersionOld 'cmake version 4.5.0' '3.14') | no minimum $(Test-VersionOld '1.0' '') | unreadable $(Test-VersionOld 'abc' '3.14')"
+    $mk = { param($n, $s, $need) [pscustomobject]@{ Name = $n; State = $s; Need = $need; Needed = $true; SizeGB = 2.0 } }
+    $r1 = @((& $mk 'Git' 'found' 'clone'), (& $mk 'CMake' 'missing' 'build'), (& $mk 'WebView2 Runtime' 'found' 'run'))
+    $s1 = Get-SetupSummary $r1 $false $false 0; $s2 = Get-SetupSummary $r1 $true $true 0; $s3 = Get-SetupSummary $r1 $true $true 2
+    $r2 = @((& $mk 'Git' 'found' 'clone'), (& $mk 'WebView2 Runtime' 'missing' 'run'))
+    $s4 = Get-SetupSummary $r2 $true $true 2; $s5 = Get-SetupSummary @((& $mk 'Git' 'found' 'clone')) $false $false 0
+    "setup steps: build tool missing, no programs $($s1.Step) | same with programs $($s2.Step) | with models $($s3.Step) | run tool missing $($s4.Step) | tools ready, no folder $($s5.Step) -> $($s5.Next)"
+    "setup disk: $(Get-SetupDiskNeed $r1 $false $false) GB with all open | $(Get-SetupDiskNeed $r1 $true $true) GB for the tool only"
+    $hwReal = Get-Hardware ([System.IO.Path]::GetPathRoot($env:SystemRoot)); $rowsReal = Get-SetupTools $hwReal
+    "setup hardware: $($hwReal.Maker) | $(Format-Hardware $hwReal)"
+    "setup tools: $(($rowsReal | ForEach-Object { "$($_.Name)=$($_.State) $($_.Version)" }) -join ' | ')"
+    "setup winget names: $((@($script:setupTools | Where-Object { $_.Winget -and $_.Winget -notmatch '^[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+$' }).Count)) bad"
     # every control the script uses must be in the window; the timers swallow errors, so check here
     $text = Get-Content -LiteralPath $PSCommandPath -Raw
     $used = @([regex]::Matches($text, '\$ui\.([A-Za-z_][A-Za-z_0-9]*)') | ForEach-Object { $_.Groups[1].Value }) + @([regex]::Matches($text, "\`$ui\['([A-Za-z_0-9]+)'\]") | ForEach-Object { $_.Groups[1].Value }) | Sort-Object -Unique
@@ -2805,6 +3107,12 @@ if ($Snapshot) {
             $enc.Frames.Add([Windows.Media.Imaging.BitmapFrame]::Create($bmp))
             $fs = [System.IO.File]::Create((Join-Path $dir "$p.png")); $enc.Save($fs); $fs.Close()
         }
+        # Setup, as a new user sees it (the states are made up, no tool is changed)
+        $keepSim = $script:setupSim
+        $script:setupSim = @{ repo = 'none'; models = 'none'; 'Visual Studio C++ tools' = 'missing'; CMake = 'missing'; 'CUDA toolkit' = 'missing' }
+        $script:setupShown = $false
+        Show-Page 'Setup'; & $shoot 'Setup'
+        $script:setupSim = $keepSim; $script:setupShown = $false
         # the lower part of the Performance page
         Show-Page 'Perf'
         $scroll = $win.FindName('PagePerf'); $scroll.UpdateLayout(); $scroll.ScrollToVerticalOffset(520); $scroll.UpdateLayout()
@@ -2827,6 +3135,7 @@ if ($SmokeTest) {
 if (-not $SmokeTest -and -not $Snapshot) {
     $win.Add_ContentRendered({
         if ($ui.CheckStartChk.IsChecked -and $script:RepoDir -and $script:gitExe) { try { Start-Check } catch { } }
+        if ($SetupTest -or (Test-SetupWanted $script:RepoDir (Get-SetupState))) { Show-Page 'Setup' }
     })
 }
 $timer.Start()
