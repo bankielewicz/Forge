@@ -1116,14 +1116,14 @@ function Show-Page([string]$name) {
     # the first request to Hugging Face goes out when the Models page opens, never at the start of Forge
     if ($name -eq 'Models') {
         # Read the hardware again when the GPU was not usable or not known: a driver update can change
-        # that. The facts are replaced, never cleared: Setup reads them too. A change redraws the fit labels.
-        $old = $script:setupHw
-        if ($old -and $old.Offload -ne $true) { $script:hwKey = '#stale' }
-        $hw = Get-ModelsHw
-        $changed = $old -and ($old.VramMiB -ne $hw.VramMiB -or $old.Shared -ne $hw.Shared -or $old.Offload -ne $hw.Offload -or $old.RamGB -ne $hw.RamGB)
-        if ($changed -and $script:mTab) {
-            try { Update-ModelsView; if ($script:mShown -and $script:hfCache.ContainsKey($script:mShown)) { Show-ModelDetail $script:hfCache[$script:mShown] } } catch { }
-        }
+        # that. The facts are replaced, never cleared: Setup reads them too. The list and the details are
+        # drawn again when the facts differ from the ones they were drawn with (Setup can change them).
+        if ($script:setupHw -and $script:setupHw.Offload -ne $true) { $script:hwKey = '#stale' }
+        $sig = Get-HwSignature (Get-ModelsHw)
+        try {
+            if ($script:mTab -and $script:mListSig -ne $sig) { Update-ModelsView }
+            if ($script:mShown -and $script:mDetailSig -ne $sig -and $script:hfCache.ContainsKey($script:mShown)) { Show-ModelDetail $script:hfCache[$script:mShown] }
+        } catch { }
         $ui.ModelsDirText.Text = "Models folder: $ModelsDir"
         if (-not $script:mTab) { try { Open-ModelsTab 'Coding' } catch { $ui.ModelsText.Text = "Failed: $_" } }
     }
@@ -3430,6 +3430,10 @@ function Show-ModelsBusy([bool]$on) {
 
 # read again when the server program changes (a download or a build): its devices give the GPU memory
 $script:hwKey = ''
+$script:mListSig = ''; $script:mDetailSig = ''     # the facts that the list and the details were drawn with
+
+# the facts that a fit label depends on, as one text
+function Get-HwSignature($hw) { return "$($hw.VramMiB)|$($hw.Shared)|$($hw.Offload)|$($hw.RamGB)" }
 function Get-ModelsHw {
     $key = Get-ProgramKey $script:ServerExe
     if (-not $script:setupHw -or $script:hwKey -ne $key) { $script:setupHw = Get-Hardware ([System.IO.Path]::GetPathRoot($env:SystemRoot)); $script:hwKey = $key }
@@ -3517,6 +3521,7 @@ function Get-FitColor([string]$state) { switch ($state) { 'fits' { '#5FD39A' } '
 function Update-ModelsView {
     $ui.ModelsList.Children.Clear()
     $hw = Get-ModelsHw
+    $script:mListSig = Get-HwSignature $hw
     $favs = @(Get-Favorites)
     $rows = @()
     if ($script:mTab -eq 'Local') {
@@ -3627,6 +3632,7 @@ function Show-ModelDetail($d) {
         $p.Children.Add((New-DetailText 'This model has no GGUF file that Forge can use. Search for its name to find GGUF versions.' '#F2C14E')) | Out-Null
     } else {
         $hw = Get-ModelsHw
+        $script:mDetailSig = Get-HwSignature $hw
         $dir = Join-Path $ModelsDir (($d.Repo -split '/')[1])
         foreach ($m in $d.Models) {
             $fit = Get-ModelFit $m.Bytes $hw.VramMiB $hw.RamGB ([bool]$hw.Shared)
@@ -4731,6 +4737,13 @@ if ($SelfTest) {
     Update-ModelsView; $before = & $rowState
     Show-Page 'Models'; $after = & $rowState
     "reopen the Models page: list before [$before] after [$after] | the hardware is never empty: $([bool]$script:setupHw) | ready programs would be for: $(Get-ReadyBackend (Get-ModelsHw).Maker)"
+    # Setup finds the repaired GPU first: the stored facts are new, but the list was drawn with the old ones
+    $realHw = $script:setupHw
+    $script:setupHw = [pscustomobject]@{ Maker = 'nvidia'; Gpus = @(); GpuName = ''; VramMiB = 0; Shared = $false; Offload = $false; RamGB = 4; FreeGB = 1 }
+    Update-ModelsView; $before2 = & $rowState
+    $script:setupHw = $realHw; $script:hwKey = Get-ProgramKey $script:ServerExe       # what Check again on the Setup page does
+    Show-Page 'Models'; $after2 = & $rowState
+    "Setup saw the GPU first, then the Models page opens: list before [$before2] after [$after2]"
     Show-Page 'Server'; $script:mTab = ''; $script:mItems = @()
     $script:fitQueue.Clear()
     $script:hfSlowUntil = [datetime]::MinValue; $script:hfSite = $keepSite; $script:mSelected = ''; $script:mTab = ''
