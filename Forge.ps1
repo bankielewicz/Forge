@@ -901,6 +901,8 @@ function Get-Models([string]$dir) {
         <Border Grid.Row="2" x:Name="SetupPill" Background="#2A2F38" BorderBrush="{StaticResource Line}" BorderThickness="1" CornerRadius="12" Padding="18,14" Margin="0,0,0,14">
           <DockPanel>
             <Button x:Name="SetupNextBtn" DockPanel.Dock="Right" Content="Open the Update page" Style="{StaticResource Pri}" Margin="0" VerticalAlignment="Center"/>
+            <Button x:Name="SetupTestBtn" DockPanel.Dock="Right" Content="Run the test" Visibility="Collapsed" VerticalAlignment="Center"/>
+            <Button x:Name="SetupReportBtn" DockPanel.Dock="Right" Content="Save the report" VerticalAlignment="Center"/>
             <TextBlock x:Name="SetupText" Text="-" FontFamily="{StaticResource Head}" FontSize="17" FontWeight="SemiBold" VerticalAlignment="Center" TextWrapping="Wrap" Margin="0,0,16,0"/>
           </DockPanel>
         </Border>
@@ -920,6 +922,14 @@ function Get-Models([string]$dir) {
                 <TextBlock DockPanel.Dock="Left" Text="Folder for a build" Foreground="{StaticResource Muted}" VerticalAlignment="Center" Margin="0,0,10,0"/>
                 <TextBox x:Name="SetupFolderBox" Text="C:\llama.cpp" FontFamily="{StaticResource Mono}" FontSize="12"/>
               </DockPanel>
+              <Border BorderBrush="{StaticResource Line}" BorderThickness="0,1,0,0"/>
+            </StackPanel>
+            <StackPanel x:Name="SetupTestPanel" DockPanel.Dock="Top" Visibility="Collapsed">
+              <DockPanel Margin="18,12,18,10">
+                <Button x:Name="SetupUseBtn" DockPanel.Dock="Right" Content="Use these settings" Visibility="Collapsed" Margin="0"/>
+                <TextBlock Text="Test" Style="{StaticResource H2}" Margin="0" VerticalAlignment="Center"/>
+              </DockPanel>
+              <StackPanel x:Name="SetupTestRows"/>
               <Border BorderBrush="{StaticResource Line}" BorderThickness="0,1,0,0"/>
             </StackPanel>
             <StackPanel x:Name="SetupModelPanel" DockPanel.Dock="Top" Visibility="Collapsed">
@@ -2323,6 +2333,7 @@ function Update-Setup {
     $script:setupNext = $sum.Next
     $ui.SetupNextBtn.Visibility = if ($sum.Next) { 'Visible' } else { 'Collapsed' }
     $ui.SetupNextBtn.Content = if ($sum.Next -eq 'Server') { 'Open the Server page' } else { 'Start' }
+    $ui.SetupTestBtn.Visibility = if ($sum.Step -eq 4) { 'Visible' } else { 'Collapsed' }
     # step 3: a first model
     $ui.SetupModelPanel.Visibility = if ($sum.Step -eq 3) { 'Visible' } else { 'Collapsed' }
     if ($sum.Step -eq 3) { $ui.SetupModelHint.Text = "Type the name of a model on huggingface.co, in the form owner/name. The files go to $ModelsDir. Or put GGUF files there yourself, then press Check again." }
@@ -2669,6 +2680,201 @@ function Start-ModelDownload($model, [switch]$Confirmed) {
         $why = if ($s.Show -like 'download*') { Get-NetworkHelp 'Hugging Face' "curl code $code" } else { "A step failed: $($s.Show)." }
         Stop-SetupWork "$why The part that is on the disk stays; the next download continues there."
     } { Stop-SetupWork 'The download was stopped. It continues at the same place the next time.' }
+}
+
+# ---- Setup: the test, the starting settings and the report ----
+
+$script:test = $null              # the test that runs: Port, Model, Ngl, Started, Rows
+$script:testRows = @()
+$script:testSettings = $null
+$script:testRunner = [LlamaProcRunner]::new()
+$script:testRunner.SplitOnCr = $false
+
+# The test server has a fixed start: one model, this computer only, a free port, a small context.
+# It gets no API key, no tools and no extra options, so the test never sends a key.
+function Get-TestArgs([string]$model, [int]$port, [int]$ngl) {
+    return [string[]]@('-m', $model, '--host', '127.0.0.1', '--port', [string]$port, '-c', '4096', '-ngl', [string]$ngl)
+}
+
+function Get-FreePort {
+    $l = [System.Net.Sockets.TcpListener]::new([System.Net.IPAddress]::Loopback, 0)
+    $l.Start(); $p = $l.LocalEndpoint.Port; $l.Stop()
+    return $p
+}
+
+# starting values for the Performance page, from the hardware and the size of the model
+function Get-StartSettings($hw, [long]$modelBytes) {
+    $cores = try { [int]((Get-CimInstance Win32_Processor -ErrorAction Stop | Measure-Object NumberOfCores -Sum).Sum) } catch { 0 }
+    if ($cores -lt 1) { $cores = [Math]::Max(1, [int]([Environment]::ProcessorCount / 2)) }
+    $fit = Get-ModelFit $modelBytes $hw.VramMiB $hw.RamGB
+    return [pscustomobject]@{
+        Ngl = if ($hw.VramMiB -gt 0) { 99 } else { 0 }
+        Ctx = if ($fit.State -eq 'fits') { 8192 } else { 4096 }
+        Threads = $cores
+    }
+}
+
+function Add-TestRow([string]$state, [string]$name, [string]$detail) {
+    $script:testRows += [pscustomobject]@{ State = $state; Name = $name; Detail = $detail }
+}
+
+function Show-TestRows {
+    $brush = [Windows.Media.BrushConverter]::new()
+    $ui.SetupTestRows.Children.Clear()
+    foreach ($r in $script:testRows) {
+        $grid = [Windows.Controls.Grid]::new()
+        foreach ($w in 92, 0) {
+            $col = [Windows.Controls.ColumnDefinition]::new()
+            $col.Width = if ($w) { [Windows.GridLength]::new([double]$w) } else { [Windows.GridLength]::new(1, 'Star') }
+            $grid.ColumnDefinitions.Add($col)
+        }
+        $color = switch ($r.State) { 'ok' { '#5FD39A' } 'failed' { '#FF8A7A' } default { '#F2C14E' } }
+        $st = [Windows.Controls.TextBlock]::new(); $st.Text = $r.State; $st.FontWeight = 'SemiBold'; $st.VerticalAlignment = 'Center'; $st.Foreground = $brush.ConvertFromString($color)
+        $grid.Children.Add($st) | Out-Null
+        $mid = [Windows.Controls.StackPanel]::new()
+        $nm = [Windows.Controls.TextBlock]::new(); $nm.Text = $r.Name; $nm.FontWeight = 'Medium'
+        $dt = [Windows.Controls.TextBlock]::new(); $dt.Text = $r.Detail; $dt.FontSize = 12; $dt.TextWrapping = 'Wrap'
+        $dt.FontFamily = $win.FindResource('Mono'); $dt.Foreground = $win.FindResource('Muted'); $dt.Margin = [Windows.Thickness]::new(0, 2, 0, 0)
+        $mid.Children.Add($nm) | Out-Null; if ($r.Detail) { $mid.Children.Add($dt) | Out-Null }
+        [Windows.Controls.Grid]::SetColumn($mid, 1); $grid.Children.Add($mid) | Out-Null
+        $line = [Windows.Controls.Border]::new(); $line.BorderBrush = $win.FindResource('Line'); $line.BorderThickness = [Windows.Thickness]::new(0, 1, 0, 0)
+        $line.Padding = [Windows.Thickness]::new(18, 8, 18, 8); $line.Child = $grid
+        $ui.SetupTestRows.Children.Add($line) | Out-Null
+    }
+    $ui.SetupTestPanel.Visibility = if ($script:testRows.Count) { 'Visible' } else { 'Collapsed' }
+}
+
+function Stop-SetupTest([string]$text, [bool]$passed) {
+    try { $script:testRunner.Stop() } catch { }
+    $script:test = $null; $script:setupBusy = $false
+    Show-TestRows
+    $ui.SetupUseBtn.Visibility = if ($passed -and $script:testSettings) { 'Visible' } else { 'Collapsed' }
+    $ui.SetupNextBtn.Content = 'Open the Server page'
+    $ui.SetupTestBtn.IsEnabled = $true
+    $ui.SetupText.Text = $text
+}
+
+# $modelPath and $ngl are given only by a test run; normally the selected model and the GPU are used
+function Start-SetupTest([string]$modelPath = '', [int]$ngl = -1) {
+    if ($script:setupBusy -or $script:step -or $script:upd -in $script:updBusy) { $ui.SetupText.Text = 'Another task runs now. Try again when it is complete.'; return }
+    if (-not $modelPath -and $script:state -in 'Loading', 'Ready') { $ui.SetupText.Text = 'Stop the server first. The test loads the model a second time, and the memory is not sufficient for two.'; return }
+    Set-ServerExe
+    if (-not $script:ServerExe -or -not (Test-Path -LiteralPath $script:ServerExe)) { $ui.SetupText.Text = 'There is no llama-server.exe to test.'; return }
+    if (-not $modelPath) { $modelPath = [string]$ui.ModelBox.SelectedItem.Path }
+    if (-not $modelPath -or -not (Test-Path -LiteralPath $modelPath)) { $ui.SetupText.Text = 'Select a model in the box at the top first.'; return }
+    $hw = Get-Hardware (Split-Path $modelPath)
+    if ($ngl -lt 0) { $ngl = if ($hw.VramMiB -gt 0) { 99 } else { 0 } }
+    $port = Get-FreePort
+    $script:testRows = @(); $script:testSettings = $null
+    $ui.SetupUseBtn.Visibility = 'Collapsed'
+    $exe = (Resolve-Path -LiteralPath $script:ServerExe).Path
+    try { $script:testRunner.Start($exe, (Get-TestArgs $modelPath $port $ngl), (Split-Path $exe), '', @{ LLAMA_API_KEY = '' }) }
+    catch { Add-TestRow 'failed' 'llama-server did not start' "$_"; Stop-SetupTest 'The test failed: the server program did not start.' $false; return }
+    $bytes = try { [long]((Get-ChildItem -LiteralPath (Split-Path $modelPath) -Filter (((Split-Path $modelPath -Leaf) -replace '-\d{5}-of-\d{5}\.gguf$', '') + '*') -File | Where-Object { $_.Name -notlike 'mmproj*' } | Measure-Object Length -Sum).Sum) } catch { 0 }
+    $script:test = [pscustomobject]@{ Port = $port; Model = $modelPath; Ngl = $ngl; Started = Get-Date; Hw = $hw; Bytes = $bytes; Tail = [System.Collections.Generic.List[string]]::new() }
+    $script:setupBusy = $true
+    $ui.SetupLog.Visibility = 'Visible'
+    $ui.SetupTestBtn.IsEnabled = $false
+    $ui.SetupNextBtn.Content = 'Cancel'; $ui.SetupNextBtn.Visibility = 'Visible'
+    Add-TestRow 'ok' 'llama-server started' "port $port, this computer only, no API key, no tools"
+    Show-TestRows
+    $ui.SetupText.Text = 'The test loads the model...'
+}
+
+# runs on the task timer while a test is open
+function Update-SetupTest {
+    $t = $script:test
+    if (-not $t) { return }
+    $line = $null
+    while ($script:testRunner.Lines.TryDequeue([ref]$line)) {
+        $t.Tail.Add($line); if ($t.Tail.Count -gt 40) { $t.Tail.RemoveAt(0) }
+        if ($ui.SetupLog.Text.Length -gt 100000) { $ui.SetupLog.Text = $ui.SetupLog.Text.Substring(50000) }
+        $ui.SetupLog.AppendText($line + "`r`n"); $ui.SetupLog.ScrollToEnd()
+    }
+    $secs = [int]((Get-Date) - $t.Started).TotalSeconds
+    if (-not $script:testRunner.Running) {
+        $last = @($t.Tail | Where-Object { $_ -match 'error|failed|unable|not enough|out of memory' } | Select-Object -Last 1)
+        Add-TestRow 'failed' 'The server stopped before the model was ready' $(if ($last.Count) { $last[0] } else { "exit code $($script:testRunner.ExitCode)" })
+        Stop-SetupTest 'The test failed. The log below has the reason.' $false; return
+    }
+    if ($secs -gt 900) { Add-TestRow 'failed' 'The model did not load in 15 minutes' ''; Stop-SetupTest 'The test failed: the load took too long.' $false; return }
+    $h = Get-LlamaHealth ([string]$t.Port)
+    if ($h -ne 'ready') { $ui.SetupText.Text = "The test loads the model... $secs s"; return }
+    # the answer must come from the server that this test started
+    $owner = Get-PortOwner ([string]$t.Port)
+    if (-not $owner.Found -or -not $owner.Proc -or $owner.Proc.Id -ne $script:testRunner.P.Id) {
+        Add-TestRow 'failed' 'Another program answered on the test port' ''; Stop-SetupTest 'The test failed: another program uses the test port. Run the test again.' $false; return
+    }
+    Add-TestRow 'ok' 'The model loaded' "$secs seconds"
+    $gpuMiB = 0
+    if ($script:nvidiaSmi -and $t.Ngl -gt 0) {
+        try { foreach ($l in @(& $script:nvidiaSmi '--query-compute-apps=pid,used_memory' '--format=csv,noheader,nounits')) { $kv = "$l" -split ','; if ($kv.Count -ge 2 -and [int]$kv[0].Trim() -eq $script:testRunner.P.Id) { $gpuMiB = [int]$kv[1].Trim() } } } catch { }
+    }
+    if ($t.Ngl -gt 0) {
+        if ($gpuMiB -gt 0) { Add-TestRow 'ok' 'The GPU holds the model' ('{0:N1} GB of GPU memory in use by the test' -f ($gpuMiB / 1024)) }
+        elseif ($script:nvidiaSmi) { Add-TestRow 'note' 'The GPU memory in use could not be read' 'the test goes on' }
+    } else { Add-TestRow 'note' 'The model runs on the CPU' 'no GPU memory size is known for this computer' }
+    $ui.SetupText.Text = 'The test asks one question...'
+    $win.Dispatcher.Invoke([Action]{}, [Windows.Threading.DispatcherPriority]::Render)
+    try {
+        $body = @{ messages = @(@{ role = 'user'; content = 'Say hello in one short sentence.' }); max_tokens = 48 } | ConvertTo-Json -Depth 5
+        $r = Invoke-RestMethod -Uri "http://127.0.0.1:$($t.Port)/v1/chat/completions" -Method Post -ContentType 'application/json' -Body $body -TimeoutSec 180
+        $msg = $r.choices[0].message
+        $text = ([string]$msg.content).Trim(); if (-not $text) { $text = ([string]$msg.reasoning_content).Trim() }
+        if ($text.Length -gt 90) { $text = $text.Substring(0, 90) + '...' }
+        $speed = try { [double]$r.timings.predicted_per_second } catch { 0 }
+        if (-not $text) { throw 'the answer was empty' }
+        Add-TestRow 'ok' 'The model answered' ('"{0}"{1}' -f ($text -replace '\s+', ' '), $(if ($speed -gt 0) { '   {0:N0} tokens each second' -f $speed }))
+    } catch {
+        Add-TestRow 'failed' 'The model did not answer' "$_"; Stop-SetupTest 'The test failed: the model loaded, but it did not answer.' $false; return
+    }
+    $script:testSettings = Get-StartSettings $t.Hw $t.Bytes
+    Add-TestRow 'note' 'Starting settings for this computer' "layers on the GPU $($script:testSettings.Ngl), context $($script:testSettings.Ctx), threads $($script:testSettings.Threads). Press 'Use these settings' to put them on the Performance page."
+    Stop-SetupTest 'The test passed. This computer runs the model.' $true
+}
+
+# only these three fields change; the API key, the tools and the extra options stay as they are
+function Set-StartSettings {
+    if (-not $script:testSettings) { return }
+    $ui.NglBox.Text = [string]$script:testSettings.Ngl
+    $ui.CtxBox.Text = [string]$script:testSettings.Ctx
+    $ui.ThreadsBox.Text = [string]$script:testSettings.Threads
+    Save-Settings
+    $ui.SetupUseBtn.Visibility = 'Collapsed'
+    $ui.SetupText.Text = 'The settings are on the Performance page. They apply at the next start of the server.'
+}
+
+# a text for a person who helps: tools, versions, hardware, the test and the end of the log. No key is in it.
+function Get-SetupReport {
+    $hw = if ($script:setupHw) { $script:setupHw } else { Get-Hardware ([System.IO.Path]::GetPathRoot($env:SystemRoot)) }
+    $rows = if ($script:setupRows.Count) { $script:setupRows } else { Get-SetupTools $hw }
+    $ver = Get-BuiltVersion
+    $note = Get-Content -LiteralPath (Join-Path $script:ProgramsDir 'release.txt') -ErrorAction Ignore | Select-Object -First 1
+    $out = [System.Collections.Generic.List[string]]::new()
+    $out.Add("Forge setup report, $(Get-Date -Format 'yyyy-MM-dd HH:mm')")
+    $out.Add("Windows: $([Environment]::OSVersion.Version)")
+    $out.Add("Hardware: $(Format-Hardware $hw)")
+    $out.Add(''); $out.Add('Tools:')
+    foreach ($r in $rows) { $out.Add(('  {0,-8} {1}  {2}' -f $(if (-not $r.Needed -and $r.State -ne 'found') { 'n/a' } else { $r.State }), $r.Name, $r.Version)) }
+    $out.Add(''); $out.Add("Server program: $(if ($script:ServerExe) { $script:ServerExe } else { 'none' })")
+    $out.Add("Version: $(if ($ver) { "$($ver.Version) build $($ver.Build) commit $($ver.Commit)" } else { 'does not run or is not there' })")
+    if ($note) { $out.Add("Ready programs: $note") }
+    $out.Add("llama.cpp folder: $(if ($script:RepoDir) { $script:RepoDir } else { 'none' })")
+    $out.Add("Models found: $($ui.ModelBox.Items.Count) in $ModelsDir")
+    $out.Add(''); $out.Add('Test:')
+    if ($script:testRows.Count) { foreach ($r in $script:testRows) { $out.Add(('  {0,-7} {1}  {2}' -f $r.State, $r.Name, $r.Detail)) } } else { $out.Add('  not run') }
+    $out.Add(''); $out.Add('End of the Setup log:')
+    foreach ($l in @(($ui.SetupLog.Text -split "`r?`n") | Where-Object { $_ } | Select-Object -Last 60)) { $out.Add("  $l") }
+    return ($out -join "`r`n")
+}
+
+function Save-SetupReport {
+    $dlg = [Microsoft.Win32.SaveFileDialog]::new()
+    $dlg.FileName = 'Forge-setup-report.txt'; $dlg.Filter = 'Text file (*.txt)|*.txt'
+    $dlg.InitialDirectory = [Environment]::GetFolderPath('Desktop')
+    if (-not $dlg.ShowDialog($win)) { return }
+    Set-Content -LiteralPath $dlg.FileName -Value (Get-SetupReport) -Encoding utf8
+    $ui.SetupText.Text = "The report is in $($dlg.FileName)"
 }
 
 # ---- Setup: install or update one tool with winget ----
@@ -3309,10 +3515,14 @@ $ui.ChannelBox.Add_SelectionChanged({
     try { Save-Settings; if ($script:upd -notin $script:updBusy) { Update-Versions } } catch { }
 })
 $ui.SetupCheckBtn.Add_Click({ try { Update-ProcessPath; Update-Setup } catch { $ui.SetupText.Text = "The check failed: $_" } })
+$ui.SetupTestBtn.Add_Click({ try { Start-SetupTest } catch { $ui.SetupText.Text = "Failed: $_" } })
+$ui.SetupUseBtn.Add_Click({ try { Set-StartSettings } catch { $ui.SetupText.Text = "Failed: $_" } })
+$ui.SetupReportBtn.Add_Click({ try { Save-SetupReport } catch { $ui.SetupText.Text = "Failed: $_" } })
 $ui.SetupHfBtn.Add_Click({ try { Find-HfModels } catch { $ui.SetupText.Text = "Failed: $_" } })
 $ui.SetupNextBtn.Add_Click({
     try {
-        if ($ui.SetupNextBtn.Content -eq 'Cancel') { Stop-Task }
+        if ($ui.SetupNextBtn.Content -eq 'Cancel' -and $script:test) { Add-TestRow 'note' 'The test was cancelled' ''; Stop-SetupTest 'The test was cancelled.' $false }
+        elseif ($ui.SetupNextBtn.Content -eq 'Cancel') { Stop-Task }
         elseif ($script:setupNext -eq 'Start') { Start-SetupSource }
         elseif ($script:setupNext) { Show-Page $script:setupNext }
     } catch { $ui.SetupText.Text = "Failed: $_" }
@@ -3328,7 +3538,7 @@ $timer.Interval = [TimeSpan]::FromSeconds(1)
 $timer.Add_Tick({ try { Update-Status } catch { } })
 $taskTimer = [Windows.Threading.DispatcherTimer]::new()
 $taskTimer.Interval = [TimeSpan]::FromMilliseconds(300)
-$taskTimer.Add_Tick({ try { Update-Tasks } catch { Add-UpdLog "Task error: $_" }; try { Update-LoadBar } catch { }; try { Update-SetupProgress } catch { } })
+$taskTimer.Add_Tick({ try { Update-Tasks } catch { Add-UpdLog "Task error: $_" }; try { Update-LoadBar } catch { }; try { Update-SetupProgress } catch { }; try { Update-SetupTest } catch { } })
 $win.Add_Closing({
     param($sender, $e)
     $loadProg.Stop()
@@ -3354,7 +3564,7 @@ $win.Add_Closing({
         if ($task.P) { [void]$task.P.WaitForExit(5000) }
         if ($wasBuild) { Restore-Programs }
     }
-    $timer.Stop(); $taskTimer.Stop(); $runner.Stop()
+    $timer.Stop(); $taskTimer.Stop(); $runner.Stop(); try { $script:testRunner.Stop() } catch { }
 })
 
 if ($SelfTest) {
@@ -3440,10 +3650,22 @@ if ($SelfTest) {
             for ($i = 0; $i -lt 6000 -and ($script:step -or $script:setupBusy); $i++) { Start-Sleep -Milliseconds 100; Update-Tasks; Update-SetupProgress }
             $got = @(Get-ChildItem -LiteralPath $ModelsDir -Recurse -File -ErrorAction Ignore)
             "hf download test: files [$(($got | ForEach-Object { "$($_.Name) $([math]::Round($_.Length / 1MB)) MB" }) -join ', ')] | page says: $($ui.SetupText.Text)"
+            if ($script:setupSim['runtest'] -and $got.Count) {
+                # the real test, on the CPU (-ngl 0), with the small model that was just downloaded
+                Start-SetupTest $got[0].FullName 0
+                for ($i = 0; $i -lt 3000 -and $script:test; $i++) { Start-Sleep -Milliseconds 200; Update-SetupTest }
+                "setup test rows: $(($script:testRows | ForEach-Object { "[$($_.State)] $($_.Name): $($_.Detail)" }) -join ' || ')"
+                "setup test end: $($ui.SetupText.Text) | test server still runs: $($script:testRunner.Running) | suggested: ngl $($script:testSettings.Ngl) ctx $($script:testSettings.Ctx) threads $($script:testSettings.Threads)"
+                $rep = Get-SetupReport
+                "setup report: $(@($rep -split "`n").Count) lines | has the test: $($rep -match 'The model answered') | has a key word: $($rep -match 'api[-_ ]?key\s*[:=]')"
+            }
             try { Remove-Item -LiteralPath $ModelsDir -Recurse -Force } catch { }
             $ModelsDir = $keepModels; Update-Models
         } catch { "hf test failed: $_" }
     }
+    "test start: $((Get-TestArgs 'C:\m.gguf' 5001 99) -join ' ')"
+    $ss1 = Get-StartSettings ([pscustomobject]@{ VramMiB = 12288; RamGB = 96 }) 8GB; $ss2 = Get-StartSettings ([pscustomobject]@{ VramMiB = 0; RamGB = 32 }) 8GB
+    "start settings: 12 GB GPU, 8 GB model -> ngl $($ss1.Ngl) ctx $($ss1.Ctx) threads $($ss1.Threads) | no GPU -> ngl $($ss2.Ngl) ctx $($ss2.Ctx)"
     "ready backend: nvidia $(Get-ReadyBackend 'nvidia') | amd $(Get-ReadyBackend 'amd') | intel $(Get-ReadyBackend 'intel') | none $(Get-ReadyBackend 'none')"
     if ($script:setupSim['dltest']) {
         # a real download of the small CPU programs into a temp folder, through the real steps
