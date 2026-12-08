@@ -938,8 +938,8 @@ function Get-Models([string]$dir) {
             </StackPanel>
             <StackPanel x:Name="SetupModelPanel" DockPanel.Dock="Top" Visibility="Collapsed">
               <DockPanel Margin="18,14,18,4">
-                <TextBlock DockPanel.Dock="Left" Text="Hugging Face name" Foreground="{StaticResource Muted}" VerticalAlignment="Center" Margin="0,0,10,0"/>
-                <Button x:Name="SetupHfBtn" DockPanel.Dock="Right" Content="Find files" Style="{StaticResource Pri}" Margin="8,0,0,0"/>
+                <TextBlock DockPanel.Dock="Left" Text="Get a model" Foreground="{StaticResource Muted}" VerticalAlignment="Center" Margin="0,0,10,0"/>
+                <Button x:Name="SetupHfBtn" DockPanel.Dock="Right" Content="Find" Style="{StaticResource Pri}" Margin="8,0,0,0"/>
                 <TextBox x:Name="SetupHfBox" FontFamily="{StaticResource Mono}" FontSize="12"/>
               </DockPanel>
               <TextBlock x:Name="SetupModelHint" Text="" Style="{StaticResource Hint}" Margin="18,4,18,10"/>
@@ -2360,8 +2360,9 @@ function Update-Setup {
     $ui.SetupAllBtn.Visibility = if ($many.Count -ge 2 -and -not $script:setupBusy) { 'Visible' } else { 'Collapsed' }
     $ui.SetupAllBtn.Content = "Install all $($many.Count)"
     # step 3: a first model
-    $ui.SetupModelPanel.Visibility = if ($sum.Step -eq 3) { 'Visible' } else { 'Collapsed' }
-    if ($sum.Step -eq 3) { $ui.SetupModelHint.Text = "Type the name of a model on huggingface.co, in the form owner/name. The files go to $ModelsDir. Or put GGUF files there yourself, then press Check again." }
+    # from step 3 on, also when models are there: the user can get one more at any time
+    $ui.SetupModelPanel.Visibility = if ($sum.Step -ge 3) { 'Visible' } else { 'Collapsed' }
+    if ($sum.Step -ge 3) { $ui.SetupModelHint.Text = "Type search words (for example: gemma 4b), or the name of a model on huggingface.co in the form owner/name. Forge shows which files fit this computer. The files go to $ModelsDir." }
     # step 2: how to get llama.cpp
     $ui.SetupSourcePanel.Visibility = if ($sum.Step -eq 2) { 'Visible' } else { 'Collapsed' }
     if ($sum.Step -eq 2) {
@@ -2645,8 +2646,85 @@ function Show-ModelRows($models) {
     }
 }
 
+# The model of a list that is best for this computer: the largest one that fits on the GPU,
+# else the largest one that fits with the RAM. $null when all are too large.
+function Get-BestFit($models, $hw) {
+    foreach ($want in 'fits', 'partly') {
+        $pick = @($models | Where-Object { (Get-ModelFit $_.Bytes $hw.VramMiB $hw.RamGB).State -eq $want } | Sort-Object Bytes -Descending | Select-Object -First 1)
+        if ($pick.Count) { return [pscustomobject]@{ State = $want; Model = $pick[0] } }
+    }
+    return $null
+}
+
+# search words: letters, digits, spaces and . _ - only, so nothing else gets into the address
+function Test-HfQuery([string]$text) { return [bool]($text -match '^[A-Za-z0-9][A-Za-z0-9 ._-]{1,59}$') }
+
+# Asks Hugging Face for GGUF models with these words, most downloaded first, then reads the
+# file list of the first ones and keeps those that have a file for this computer.
+function Search-HfModels([string]$query, $hw, [int]$look = 8) {
+    if (-not (Test-HfQuery $query)) { throw 'use letters, digits and spaces in the search words' }
+    $uri = "$($script:hfSite)/api/models?search=$([uri]::EscapeDataString($query))&filter=gguf&sort=downloads&direction=-1&limit=20"
+    # the answer is one array object: send it through the pipeline to get its entries
+    $found = @(Invoke-RestMethod -Uri $uri -Headers @{ 'User-Agent' = 'Forge' } -TimeoutSec 25 | ForEach-Object { $_ })
+    $ids = @($found | Where-Object { -not $_.private -and (Test-HfName ([string]$_.id)) } | Select-Object -First $look)
+    $rows = foreach ($m in $ids) {
+        # a model that needs an account, or that has no usable file, is left out
+        $models = try { @(Get-HfModels ([string]$m.id)) } catch { @() }
+        if (-not $models.Count) { continue }
+        $best = Get-BestFit $models $hw
+        [pscustomobject]@{ Repo = [string]$m.id; Downloads = [long]$m.downloads; Count = $models.Count
+            State = if ($best) { $best.State } else { 'too large' }
+            Text = if ($best) { 'best file: {0}, {1:N1} GB' -f $best.Model.Name, ($best.Model.Bytes / 1GB) } else { 'no file fits this computer' } }
+    }
+    # models with a file that fits come first
+    return @($rows | Sort-Object @{ Expression = { [array]::IndexOf(@('fits', 'partly', 'too large'), $_.State) } }, @{ Expression = 'Downloads'; Descending = $true })
+}
+
+function Show-SearchRows($rows) {
+    $brush = [Windows.Media.BrushConverter]::new()
+    $ui.SetupModelRows.Children.Clear()
+    foreach ($r in $rows) {
+        $grid = [Windows.Controls.Grid]::new()
+        foreach ($w in '92', '*', 'Auto') {
+            $col = [Windows.Controls.ColumnDefinition]::new()
+            $col.Width = if ($w -eq '*') { [Windows.GridLength]::new(1, 'Star') } elseif ($w -eq 'Auto') { [Windows.GridLength]::Auto } else { [Windows.GridLength]::new([double]$w) }
+            $grid.ColumnDefinitions.Add($col)
+        }
+        $color = switch ($r.State) { 'fits' { '#5FD39A' } 'partly' { '#F2C14E' } default { '#FF8A7A' } }
+        $st = [Windows.Controls.TextBlock]::new(); $st.Text = $r.State; $st.FontWeight = 'SemiBold'; $st.VerticalAlignment = 'Center'; $st.Foreground = $brush.ConvertFromString($color)
+        $grid.Children.Add($st) | Out-Null
+        $mid = [Windows.Controls.StackPanel]::new(); $mid.VerticalAlignment = 'Center'
+        $nm = [Windows.Controls.TextBlock]::new(); $nm.Text = $r.Repo; $nm.FontWeight = 'Medium'; $nm.TextTrimming = 'CharacterEllipsis'
+        $dt = [Windows.Controls.TextBlock]::new(); $dt.FontSize = 12; $dt.FontFamily = $win.FindResource('Mono'); $dt.Foreground = $win.FindResource('Muted'); $dt.Margin = [Windows.Thickness]::new(0, 2, 12, 0); $dt.TextTrimming = 'CharacterEllipsis'
+        $dt.Text = '{0}   {1} files   {2:N0} downloads' -f $r.Text, $r.Count, $r.Downloads
+        $mid.Children.Add($nm) | Out-Null; $mid.Children.Add($dt) | Out-Null
+        [Windows.Controls.Grid]::SetColumn($mid, 1); $grid.Children.Add($mid) | Out-Null
+        $b = [Windows.Controls.Button]::new(); $b.Margin = [Windows.Thickness]::new(0); $b.VerticalAlignment = 'Center'; $b.Content = 'Show files'
+        $b.IsEnabled = -not $script:setupBusy
+        $b.Tag = $r.Repo
+        $b.Add_Click({ param($sender, $e) try { $ui.SetupHfBox.Text = [string]$sender.Tag; Find-HfModels } catch { $ui.SetupText.Text = "Failed: $_" } })
+        [Windows.Controls.Grid]::SetColumn($b, 2); $grid.Children.Add($b) | Out-Null
+        $line = [Windows.Controls.Border]::new(); $line.BorderBrush = $win.FindResource('Line'); $line.BorderThickness = [Windows.Thickness]::new(0, 1, 0, 0)
+        $line.Padding = [Windows.Thickness]::new(18, 9, 18, 9); $line.Child = $grid
+        $ui.SetupModelRows.Children.Add($line) | Out-Null
+    }
+}
+
+function Find-HfSearch([string]$query) {
+    if (-not (Test-HfQuery $query)) { $ui.SetupText.Text = 'Type search words with letters, digits and spaces, or a name in the form owner/name.'; return }
+    $ui.SetupText.Text = "Searching Hugging Face for '$query'..."
+    $win.Dispatcher.Invoke([Action]{}, [Windows.Threading.DispatcherPriority]::Render)
+    try { $rows = @(Search-HfModels $query $script:setupHw) } catch { $ui.SetupText.Text = Get-NetworkHelp 'Hugging Face' $_; return }
+    Show-SearchRows $rows
+    $ok = @($rows | Where-Object { $_.State -ne 'too large' }).Count
+    $ui.SetupText.Text = if ($rows.Count) { "$ok of $($rows.Count) models for '$query' have a file for this computer. Press Show files." } else { "No open GGUF model was found for '$query'. Try other words." }
+}
+
 function Find-HfModels {
-    $repo = $ui.SetupHfBox.Text.Trim() -replace '^https://huggingface\.co/', ''
+    $typed = $ui.SetupHfBox.Text.Trim() -replace '^https://huggingface\.co/', ''
+    if (-not $script:setupHw) { $script:setupHw = Get-Hardware ([System.IO.Path]::GetPathRoot($env:SystemRoot)) }
+    if ($typed -and -not (Test-HfName $typed)) { Find-HfSearch $typed; return }
+    $repo = $typed
     if (-not (Test-HfName $repo)) { $ui.SetupText.Text = 'Type the name in the form owner/name, for example the text after huggingface.co/ on the page of the model.'; return }
     $ui.SetupText.Text = 'Asking Hugging Face for the files...'
     $win.Dispatcher.Invoke([Action]{}, [Windows.Threading.DispatcherPriority]::Render)
@@ -2655,9 +2733,19 @@ function Find-HfModels {
         $ui.SetupText.Text = if ("$_" -match '404|401') { "Hugging Face has no open model with the name $repo. Check the spelling. Models that need an account are not supported." } else { Get-NetworkHelp 'Hugging Face' $_ }
         return
     }
+    if (-not $models.Count) {
+        # a name of the original model has no GGUF files: look for GGUF versions of it by its name
+        $ui.SetupText.Text = "$repo has no GGUF files. Searching for GGUF versions..."
+        $win.Dispatcher.Invoke([Action]{}, [Windows.Threading.DispatcherPriority]::Render)
+        $words = (($repo -split '/')[1] -replace '[^A-Za-z0-9._-]', ' ').Trim()
+        $rows = try { @(Search-HfModels $words $script:setupHw) } catch { @() }
+        Show-SearchRows $rows
+        $ui.SetupText.Text = if ($rows.Count) { "$repo has no GGUF files. These $($rows.Count) models with the same name have them." } else { "$repo has no GGUF files that Forge can use, and no GGUF version was found." }
+        return
+    }
     $script:hfRepo = $repo; $script:hfModels = $models
     Show-ModelRows $models
-    $ui.SetupText.Text = if ($models.Count) { "$($models.Count) models in $repo. Select one to download." } else { "$repo has no GGUF files that Forge can use." }
+    $ui.SetupText.Text = "$($models.Count) models in $repo. Select one to download."
 }
 
 function Start-ModelDownload($model, [switch]$Confirmed) {
@@ -3703,6 +3791,12 @@ if ($SelfTest) {
     $ent = @((& $mkF 'm-Q4.gguf' 8GB $sha), (& $mkF 'm-Q8-00001-of-00002.gguf' 10GB $sha), (& $mkF 'm-Q8-00002-of-00002.gguf' 9GB $sha), (& $mkF 'm-F16-00001-of-00003.gguf' 40GB $sha),
              (& $mkF 'mmproj-m.gguf' 1GB $sha), (& $mkF 'sub/m-Q2.gguf' 2GB $sha), (& $mkF 'm-Q3.gguf' 3GB ''), (& $mkF 'README.md' 100 $sha), (& $mkF 'dir.gguf' 5 $sha 'directory'))
     $gm = Group-HfModels (Select-HfFiles $ent)
+    $hwT = [pscustomobject]@{ VramMiB = 12288; RamGB = 96 }; $ms = @([pscustomobject]@{ Name = 'a'; Bytes = 3GB }, [pscustomobject]@{ Name = 'b'; Bytes = 8GB }, [pscustomobject]@{ Name = 'c'; Bytes = 40GB })
+    "best fit: 12 GB GPU -> $((Get-BestFit $ms $hwT).Model.Name) $((Get-BestFit $ms $hwT).State) | no GPU, 8 GB RAM -> $((Get-BestFit $ms ([pscustomobject]@{ VramMiB = 0; RamGB = 8 })).Model.Name) | all too large -> [$(Get-BestFit @([pscustomobject]@{ Name = 'z'; Bytes = 900GB }) $hwT)]"
+    "search words: ok $(Test-HfQuery 'gemma 3n e4b') | a slash $(Test-HfQuery 'a/b') | an ampersand $(Test-HfQuery 'a&filter=x') | one letter $(Test-HfQuery 'a')"
+    if ($script:setupSim['hfsearch']) {
+        try { $sr = @(Search-HfModels $script:setupSim['hfsearch'] $hwT 5); "hf search ($($script:setupSim['hfsearch'])): $(($sr | ForEach-Object { "$($_.Repo) [$($_.State)] $($_.Text)" }) -join ' || ')" } catch { "hf search failed: $_" }
+    }
     "not a model: $(Test-NotAModelName 'Lynx-E4B-CyberAgent.imatrix.gguf') $(Test-NotAModelName 'imatrix.gguf') | a model: $(Test-NotAModelName 'Lynx-E4B-CyberAgent.i1-Q4_K_M.gguf') $(Test-NotAModelName 'm-Q4.gguf')"
     "hf list without it: $((Group-HfModels (Select-HfFiles @((& $mkF 'x.imatrix.gguf' 5MB $sha), (& $mkF 'x.i1-Q4_K_M.gguf' 4GB $sha))) | ForEach-Object { $_.Name }) -join ', ')"
     "hf files: $(($gm | ForEach-Object { '{0}={1:N0}GB/{2}' -f $_.Name, ($_.Bytes / 1GB), $_.Files.Count }) -join ' | ') (not listed: a part set with parts missing, mmproj, a file in a folder, a file with no checksum)"
