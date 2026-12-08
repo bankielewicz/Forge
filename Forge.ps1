@@ -2949,6 +2949,14 @@ function Select-HfList($entries, [bool]$loose = $false) {
     })
 }
 
+# For the Coding tab: the models of a list page that can call tools. Models with "code" or "dev" in
+# the name come first; the order inside each group stays (most downloaded first).
+function Select-CodingModels($items) {
+    $tools = @($items | Where-Object { $_.Flags.Tools })
+    $named = @($tools | Where-Object { $_.Repo -match '(?i)code|coder|coding|devstral|dev-' })
+    return @($named) + @($tools | Where-Object { $_ -notin $named })
+}
+
 # The GGUF files in the top folder of a model. A file is used only when its name is plain and it has a SHA-256.
 function Select-HfFiles($entries) {
     return @($entries | Where-Object {
@@ -3141,8 +3149,9 @@ function Open-ModelsTab([string]$tab, [string]$query = '') {
 
 function Request-ModelsPage {
     $sort = switch ($script:mTab) { 'Trending' { 'trendingScore' } 'Likes' { 'likes' } 'Updated' { 'lastModified' } default { 'downloads' } }
-    # Hugging Face has no list of coding models: this tab searches the names for "code" (coder, codegemma, ...)
-    $query = if ($script:mTab -eq 'Coding') { 'code' } else { $script:mQuery }
+    # Hugging Face has no list of coding models. This tab takes the most downloaded models and keeps
+    # those that can call tools, because the coding tools of Forge need that. See Select-CodingModels.
+    $query = $script:mQuery
     Set-ModelsStatus 'Asking Hugging Face...'
     Update-ModelsView
     Start-HfJob 'list' (Get-HfListUri $sort $query $script:mCursor) { param($a, $tab) Receive-ModelsPage $a $tab } $script:mTab
@@ -3153,14 +3162,15 @@ function Receive-ModelsPage($a, [string]$tab) {
     if (-not $a.Ok) { Set-ModelsStatus (Get-HfProblem $a); return }
     $new = @(); $all = 0
     try { $entries = @($a.Text | ConvertFrom-Json | ForEach-Object { $_ }); $all = $entries.Count; $new = @(Select-HfList $entries ($script:mTab -eq 'Search')) } catch { Set-ModelsStatus 'Hugging Face gave an answer that Forge cannot read.'; return }
+    if ($script:mTab -eq 'Coding') { $new = @(Select-CodingModels $new) }
     $have = @($script:mItems | ForEach-Object { $_.Repo })
     $new = @($new | Where-Object { $_.Repo -notin $have })
     $script:mItems = @($script:mItems) + $new
     $script:mCursor = Get-HfNextCursor $a.Link
     foreach ($i in $new) { $script:fitQueue.Enqueue($i.Repo) }
     Update-ModelsView
-    $what = switch ($script:mTab) { 'Coding' { 'coding models (the name holds "code"), most downloaded first' } 'Trending' { 'models that many people get now' } 'Likes' { 'models with the most likes' } 'Updated' { 'models, newest change first' } 'Search' { "models for '$($script:mQuery)', most downloaded first" } default { 'models, most downloaded first' } }
-    Set-ModelsStatus $(if ($script:mItems.Count) { "$($script:mItems.Count) $what. Select one to see its files." } elseif ($all) { 'This page of the list holds no chat or coding model. Press More.' } else { 'Hugging Face has no model for this.' })
+    $what = switch ($script:mTab) { 'Coding' { 'models that can call tools, which coding needs. Most downloaded first; models made for code are at the top' } 'Trending' { 'models that many people get now' } 'Likes' { 'models with the most likes' } 'Updated' { 'models, newest change first' } 'Search' { "models for '$($script:mQuery)', most downloaded first" } default { 'models, most downloaded first' } }
+    Set-ModelsStatus $(if ($script:mItems.Count) { "$($script:mItems.Count) $what." } elseif ($all) { 'This page of the list holds no chat or coding model. Press More.' } else { 'Hugging Face has no model for this.' })
 }
 
 function Start-ModelsSearch {
@@ -4282,6 +4292,8 @@ if ($SelfTest) {
     $fakeList = @((& $mkL 'a/coder-GGUF' $tplTools $false 'text-generation'), (& $mkL 'b/image-GGUF' '' $false 'text-to-image'), (& $mkL 'c/gated-GGUF' 'x' 'manual' 'image-text-to-text'), (& $mkL 'no-owner' 'x' $false ''), (& $mkL 'd/private-GGUF' 'x' $false '' $true))
     $selL = @(Select-HfList $fakeList)
     "models list: kept [$(($selL | ForEach-Object { $_.Repo }) -join ', ')] of 5 (no chat template, a bad name and a private one are out) | tools: $($selL[0].Flags.Tools) | needs an account: $($selL[1].Flags.Gated) | images: $($selL[1].Flags.Vision)"
+    $mkC = { param($id, $tools) [pscustomobject]@{ Repo = $id; Flags = [pscustomobject]@{ Tools = $tools } } }
+    "coding list: [$((Select-CodingModels @((& $mkC 'a/General-GGUF' $true), (& $mkC 'b/No-Tools-Coder-GGUF' $false), (& $mkC 'c/Some-Coder-GGUF' $true), (& $mkC 'd/Chat-GGUF' $true)) | ForEach-Object { $_.Repo }) -join ', ')] (code names first; the one with no tool support is out)"
     "models list for a search: kept [$((Select-HfList $fakeList $true | ForEach-Object { $_.Repo }) -join ', ')] (the image model stays out)"
     "models uri: $((Get-HfListUri 'trendingScore' 'gemma 4b' 'abc%3D') -replace '&expand\[\]=[a-zA-Z_]+', '') | bad sort -> $(((Get-HfListUri 'x; rm' '' '') -split '&')[1]) | bad query is left out: $(-not ((Get-HfListUri 'likes' 'a&b=c' '') -match 'search='))"
     "next page: [$(Get-HfNextCursor '<https://huggingface.co/api/models?filter=gguf&cursor=eyJ4IjoxfQ%3D%3D>; rel="next"')] | none: [$(Get-HfNextCursor '')]"
