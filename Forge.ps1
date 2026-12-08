@@ -1627,6 +1627,8 @@ function Update-Models {
 }
 
 function Start-Server {
+    if ($script:test) { Add-Log 'Not started: the Setup test runs its own server now. Wait until the test is complete, or cancel it on the Setup page.'; return }
+    if ($script:dl -and $script:dl.Backend -ne 'model') { Add-Log 'Not started: Setup replaces the server programs now. Wait until that download is complete.'; return }
     if ($script:upd -in $script:updBusy) { Add-Log 'Not started: an update or a build runs. See the Update tab.'; return }
     if (Test-RestoreNeeded) { Add-Log 'Not started: the last build failed and the old programs could not be put back. Press Build again on the Update tab.'; return }
     if (-not $ServerExe -or -not (Test-Path $ServerExe)) { Add-Log "llama-server.exe not found: $ServerExe. See the Update tab."; return }
@@ -2404,8 +2406,6 @@ function Update-Setup {
     Set-SetupStep $sum.Step
     $ui.SetupText.Text = $sum.Text
     $script:setupNext = $sum.Next
-    $ui.SetupNextBtn.Visibility = if ($sum.Next) { 'Visible' } else { 'Collapsed' }
-    $ui.SetupNextBtn.Content = if ($sum.Next -eq 'Server') { 'Open the Server page' } else { 'Start' }
     $ui.SetupTestBtn.Visibility = if ($sum.Step -eq 4) { 'Visible' } else { 'Collapsed' }
     $many = @(Get-InstallList $rows)
     $ui.SetupAllBtn.Visibility = if ($many.Count -ge 2 -and -not $script:setupBusy) { 'Visible' } else { 'Collapsed' }
@@ -2435,6 +2435,7 @@ function Update-Setup {
         ('Disk space for the open steps: approximately {0:N1} GB, without a model. Free: {1:N0} GB. {2}' -f $need, $hw.FreeGB, $(if ($ok) { 'That is sufficient.' } else { 'That is not sufficient: make space first.' }))
     } else { '' }
     Save-SetupState ([string]$sum.Step) ($sum.Step -eq 4)
+    Update-SetupNext
 }
 
 # ---- Setup: ready programs from a llama.cpp release ----
@@ -2513,24 +2514,43 @@ function Stop-SetupWork([string]$text) {
 }
 
 # The files are down and unpacked in bin.new. Check them, then put them in place as one folder.
+# the programs that run from a folder; Windows does not let that folder move
+function Get-ProgramsUsers([string]$dir) {
+    $prefix = $dir.TrimEnd('\') + '\'
+    return @(Get-Process -ErrorAction SilentlyContinue | Where-Object { try { $_.Path -and $_.Path.StartsWith($prefix, [StringComparison]::OrdinalIgnoreCase) } catch { $false } })
+}
+
 function Complete-ProgramsDownload {
     $d = $script:dl
     $new = Join-Path $script:ProgramsDir 'bin.new'; $bin = Join-Path $script:ProgramsDir 'bin'; $old = Join-Path $script:ProgramsDir 'bin.before'
-    $exe = Join-Path $new 'llama-server.exe'
-    if (-not (Test-Path -LiteralPath $exe)) { Stop-SetupWork 'The download holds no llama-server.exe. Nothing changed.'; return }
-    $line = Get-ToolLine $exe '--version'
-    if (-not $line) {
-        $why = if ($d.Backend -eq 'cuda') { ' The NVIDIA driver can be too old for it: update the driver, or build for this computer.' } else { '' }
-        Stop-SetupWork "The downloaded programs do not start on this computer. Nothing changed.$why"; return
+    try {
+        $exe = Join-Path $new 'llama-server.exe'
+        if (-not (Test-Path -LiteralPath $exe)) { Stop-SetupWork 'The download holds no llama-server.exe. Nothing changed.'; return }
+        $line = Get-ToolLine $exe '--version'
+        if (-not $line) {
+            $why = if ($d.Backend -eq 'cuda') { ' The NVIDIA driver can be too old for it: update the driver, or build for this computer.' } else { '' }
+            Stop-SetupWork "The downloaded programs do not start on this computer. Nothing changed.$why"; return
+        }
+        # checked now, not only at the start: a server can start from the old programs during the download
+        $users = @(Get-ProgramsUsers $bin)
+        if ($users.Count) {
+            Stop-SetupWork ('The new programs are ready, but these programs run from {0}: {1}. Stop them, then download again. Nothing changed.' -f $bin, (($users | ForEach-Object { "$($_.ProcessName) (process $($_.Id))" }) -join ', '))
+            return
+        }
+        if (Test-Path -LiteralPath $old) { Remove-Item -LiteralPath $old -Recurse -Force }
+        if (Test-Path -LiteralPath $bin) { Move-Item -LiteralPath $bin -Destination $old }
+        try { Move-Item -LiteralPath $new -Destination $bin }
+        catch {
+            if ((Test-Path -LiteralPath $old) -and -not (Test-Path -LiteralPath $bin)) { Move-Item -LiteralPath $old -Destination $bin }
+            throw
+        }
+    } catch {
+        # every way out of this function must end the Setup work, or the window stays busy
+        $where = if (-not (Test-Path -LiteralPath (Join-Path $bin 'llama-server.exe')) -and (Test-Path -LiteralPath (Join-Path $old 'llama-server.exe'))) { " The old programs are in $old." } else { '' }
+        Stop-SetupWork ("The new programs could not be put in place: {0}{1}" -f $_.Exception.Message, $where)
+        return
     }
-    if (Test-Path -LiteralPath $old) { Remove-Item -LiteralPath $old -Recurse -Force }
-    if (Test-Path -LiteralPath $bin) { Move-Item -LiteralPath $bin -Destination $old }
-    try { Move-Item -LiteralPath $new -Destination $bin }
-    catch {
-        if ((Test-Path -LiteralPath $old) -and -not (Test-Path -LiteralPath $bin)) { Move-Item -LiteralPath $old -Destination $bin }
-        Stop-SetupWork "The new programs could not be put in place: $_"; return
-    }
-    Set-Content -LiteralPath (Join-Path $script:ProgramsDir 'release.txt') -Value "$($d.Release) $($d.Tag) $($d.Backend)" -Encoding ascii
+    try { Set-Content -LiteralPath (Join-Path $script:ProgramsDir 'release.txt') -Value "$($d.Release) $($d.Tag) $($d.Backend)" -Encoding ascii } catch { }
     Add-UpdLog "Ready programs of release $($d.Release) ($($d.Backend)) are in $bin"
     $script:dl = $null; $script:setupBusy = $false
     Remove-SetupTemp
@@ -2546,7 +2566,7 @@ function Complete-ProgramsDownload {
 function Start-ProgramsDownload([string]$backend, [switch]$Confirmed) {
     if ($script:setupBusy -or $script:step -or $script:upd -in $script:updBusy) { $ui.SetupText.Text = 'Another task runs now. Try again when it is complete.'; return }
     $bin = Join-Path $script:ProgramsDir 'bin'
-    if ($script:state -in 'Loading', 'Ready' -and $script:ServerExe -and $script:ServerExe.StartsWith($bin, [StringComparison]::OrdinalIgnoreCase)) { $ui.SetupText.Text = 'Stop the server first: it runs from the programs that the download replaces.'; return }
+    if (@(Get-ProgramsUsers $bin).Count) { $ui.SetupText.Text = 'Stop the server first: it runs from the programs that the download replaces.'; return }
     $curl = Join-Path $env:SystemRoot 'System32\curl.exe'; $tar = Join-Path $env:SystemRoot 'System32\tar.exe'
     if (-not (Test-Path -LiteralPath $curl) -or -not (Test-Path -LiteralPath $tar)) { $ui.SetupText.Text = 'This Windows has no curl.exe or tar.exe. Build for this computer instead.'; return }
     $ui.SetupText.Text = 'Asking GitHub for the newest release...'
@@ -2560,31 +2580,61 @@ function Start-ProgramsDownload([string]$backend, [switch]$Confirmed) {
     New-Item -ItemType Directory -Force -Path $down, $new | Out-Null
     $script:dl = [pscustomobject]@{ Assets = $rel.Assets; Index = 0; Dir = $down; Release = $rel.Release; Tag = $rel.Tag; Backend = $backend }
     $script:setupBusy = $true
-    $ui.SetupLog.Visibility = 'Visible'
-    $ui.SetupNextBtn.Content = 'Cancel'; $ui.SetupNextBtn.Visibility = 'Visible'
-    $list = [System.Collections.Generic.List[object]]::new()
-    for ($i = 0; $i -lt $rel.Assets.Count; $i++) {
-        $a = $rel.Assets[$i]; $file = Join-Path $down $a.name
-        $list.Add((New-Step "download $($a.name)" $curl ([string[]]@('--location', '--fail', '--silent', '--show-error', '--proto', '=https', '--proto-redir', '=https', '--output', $file, [string]$a.browser_download_url)) $down $null {
-            # the file must be the one that GitHub lists: same size, same SHA-256
-            $a = $script:dl.Assets[$script:dl.Index]; $file = Join-Path $script:dl.Dir $a.name
-            if ((Get-Item -LiteralPath $file).Length -ne [long]$a.size) { throw "$($a.name) has the wrong size" }
-            $ui.SetupText.Text = "Checking $($a.name)..."
-            $win.Dispatcher.Invoke([Action]{}, [Windows.Threading.DispatcherPriority]::Render)
-            if ((Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash -ne ([string]$a.digest).Substring(7).ToUpperInvariant()) { throw "$($a.name) does not match its checksum" }
-            Add-UpdLog "$($a.name): size and checksum are correct."
-            $script:dl.Index++
-        }))
+    try {
+        $ui.SetupLog.Visibility = 'Visible'
+        $list = [System.Collections.Generic.List[object]]::new()
+        for ($i = 0; $i -lt $rel.Assets.Count; $i++) {
+            $a = $rel.Assets[$i]; $file = Join-Path $down $a.name
+            $list.Add((New-Step "download $($a.name)" $curl ([string[]]@('--location', '--fail', '--silent', '--show-error', '--proto', '=https', '--proto-redir', '=https', '--output', $file, [string]$a.browser_download_url)) $down $null {
+                # the file must be the one that GitHub lists: same size, same SHA-256
+                $a = $script:dl.Assets[$script:dl.Index]; $file = Join-Path $script:dl.Dir $a.name
+                if ((Get-Item -LiteralPath $file).Length -ne [long]$a.size) { throw "$($a.name) has the wrong size" }
+                $ui.SetupText.Text = "Checking $($a.name)..."
+                $win.Dispatcher.Invoke([Action]{}, [Windows.Threading.DispatcherPriority]::Render)
+                if ((Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash -ne ([string]$a.digest).Substring(7).ToUpperInvariant()) { throw "$($a.name) does not match its checksum" }
+                Add-UpdLog "$($a.name): size and checksum are correct."
+                $script:dl.Index++
+            }))
+        }
+        foreach ($a in $rel.Assets) {
+            # tar refuses an entry that points out of the target folder
+            $list.Add((New-Step "unpack $($a.name)" $tar ([string[]]@('-xf', (Join-Path $down $a.name), '-C', $new)) $down $null $null))
+        }
+        Start-Steps $list { Complete-ProgramsDownload } {
+            param($s, $code)
+            # code -1: a check of Forge failed (size, checksum) or a step could not start; that is not a network error
+            $why = if ($code -eq -1 -and $script:stepError) { Format-StepError } elseif ($s.Show -like 'download*') { Get-NetworkHelp 'GitHub' "curl code $code" } else { "A step failed: $($s.Show)." }
+            Stop-SetupWork "$why Nothing changed."
+        } { Stop-SetupWork 'The download was cancelled. Nothing changed.' }
+    } catch { Stop-SetupWork "The download could not start: $($_.Exception.Message)" }
+}
+
+$script:staleTicks = 0
+
+# Setup is busy only while something runs: a step, the test, or steps that wait to start. A flag that
+# stays on with nothing running is stale (for example after an error): clear it after 3 timer ticks.
+function Clear-StaleBusy {
+    if ($script:setupBusy -and -not $script:step -and -not $script:test -and $script:steps.Count -eq 0) {
+        $script:staleTicks++
+        if ($script:staleTicks -ge 3) { $script:staleTicks = 0; Stop-SetupWork 'The last step ended without a result. Nothing runs now, so you can try again.' }
+    } else { $script:staleTicks = 0 }
+}
+
+# One place draws the Next button and the buttons that start work. While work runs, Next is Cancel,
+# and it shows only when the work can stop (an installer runs to its end).
+function Update-SetupNext {
+    $running = [bool]($script:setupBusy -or $script:setupFollow -or $script:test)
+    if ($running) {
+        $canStop = [bool]($script:test -or ($script:step -and ($script:setupFollow -or -not $script:step.NoCancel)))
+        $label = 'Cancel'
+        $vis = if ($canStop) { 'Visible' } else { 'Collapsed' }
+    } else {
+        $label = if ($script:setupNext -eq 'Server') { 'Open the Server page' } else { 'Start' }
+        $vis = if ($script:setupNext) { 'Visible' } else { 'Collapsed' }
     }
-    foreach ($a in $rel.Assets) {
-        # tar refuses an entry that points out of the target folder
-        $list.Add((New-Step "unpack $($a.name)" $tar ([string[]]@('-xf', (Join-Path $down $a.name), '-C', $new)) $down $null $null))
-    }
-    Start-Steps $list { Complete-ProgramsDownload } {
-        param($s, $code)
-        $site = if ($s.Show -like 'download*') { Get-NetworkHelp 'GitHub' "curl code $code" } else { "A step failed: $($s.Show)." }
-        Stop-SetupWork "$site Nothing changed."
-    } { Stop-SetupWork 'The download was cancelled. Nothing changed.' }
+    if ([string]$ui.SetupNextBtn.Content -ne $label) { $ui.SetupNextBtn.Content = $label }
+    if ([string]$ui.SetupNextBtn.Visibility -ne $vis) { $ui.SetupNextBtn.Visibility = $vis }
+    foreach ($b in 'SetupCheckBtn', 'SetupTestBtn', 'SetupAllBtn', 'SetupUseBtn') { if ($ui[$b].IsEnabled -eq $running) { $ui[$b].IsEnabled = -not $running } }
 }
 
 # runs on the task timer: the size of the file that curl writes, and the state of a clone or build that Setup started
@@ -2612,7 +2662,7 @@ function Start-SetupSource {
     else { $ui.RepoBox.Text = $ui.SetupFolderBox.Text.Trim(); Start-Clone }
     # a refusal or a "No" leaves nothing running
     if ($script:upd -notin $script:updBusy -and -not $script:step) { $script:setupFollow = $false; $ui.SetupText.Text = 'Not started. The log below has the reason.' }
-    else { $ui.SetupNextBtn.Content = 'Cancel' }
+    Update-SetupNext
 }
 
 
@@ -2684,8 +2734,7 @@ function Stop-SetupTest([string]$text, [bool]$passed) {
     $script:test = $null; $script:setupBusy = $false
     Show-TestRows
     $ui.SetupUseBtn.Visibility = if ($passed -and $script:testSettings) { 'Visible' } else { 'Collapsed' }
-    $ui.SetupNextBtn.Content = 'Open the Server page'
-    $ui.SetupTestBtn.IsEnabled = $true
+    Update-SetupNext
     $ui.SetupText.Text = $text
 }
 
@@ -2709,8 +2758,7 @@ function Start-SetupTest([string]$modelPath = '', [int]$ngl = -1) {
     $script:test = [pscustomobject]@{ Port = $port; Model = $modelPath; Ngl = $ngl; Started = Get-Date; Hw = $hw; Bytes = $bytes; Tail = [System.Collections.Generic.List[string]]::new() }
     $script:setupBusy = $true
     $ui.SetupLog.Visibility = 'Visible'
-    $ui.SetupTestBtn.IsEnabled = $false
-    $ui.SetupNextBtn.Content = 'Cancel'; $ui.SetupNextBtn.Visibility = 'Visible'
+    Update-SetupNext
     Add-TestRow 'ok' 'llama-server started' "port $port, this computer only, no API key, no tools"
     Show-TestRows
     $ui.SetupText.Text = 'The test loads the model...'
@@ -3421,61 +3469,67 @@ function Start-ModelDownload($model, [string]$repo, [switch]$Confirmed) {
     if (-not $Confirmed -and -not (Confirm-User ("Download this model?`n`n{0}{4}`nFrom: huggingface.co/{1}`nTo: {2}`nSize: {3:N1} GB`n`nA download that stops continues at the same place the next time." -f $model.Name, $repo, $dir, $gb, $(if ($files.Count -gt $model.Files.Count) { "`nWith: $($mm.name) (for images)" })) 'Models')) { return }
     $script:dl = [pscustomobject]@{ Assets = $files; Index = 0; Dir = $dir; Release = $model.Name; Tag = $repo; Backend = 'model' }
     $script:setupBusy = $true
-    Show-ModelsBusy $true
-    Set-ModelsStatus "Starting the download of $($model.Name)..."
-    $list = [System.Collections.Generic.List[object]]::new()
-    foreach ($f in $files) {
-        $part = Join-Path $dir ($f.name + '.part'); $final = Join-Path $dir $f.name
-        if (Test-Path -LiteralPath $final) {
-            # this file is complete from an earlier run
-            $list.Add((New-Step "have $($f.name)" $env:ComSpec ([string[]]@('/d', '/c', 'exit 0')) $dir $null { $script:dl.Index++ }))
-            continue
-        }
-        $have = if (Test-Path -LiteralPath $part) { (Get-Item -LiteralPath $part).Length } else { 0 }
-        $action = Get-PartAction $have $f.size
-        if ($action -eq 'restart') { Remove-Item -LiteralPath $part -Force }
-        Set-PartSource $part $repo
-        if ($action -ne 'check') {
-            $url = "$($script:hfSite)/$repo/resolve/main/$(if ($f.rel) { $f.rel } else { $f.name })"
-            # "--continue-at -" goes on where a file on the disk stops
-            $list.Add((New-Step "download $($f.name)" $curl ([string[]]@('--location', '--fail', '--silent', '--show-error', '--proto', '=https', '--proto-redir', '=https', '--continue-at', '-', '--output', $part, $url)) $dir $null {
+    try {
+        Show-ModelsBusy $true
+        Set-ModelsStatus "Starting the download of $($model.Name)..."
+        $list = [System.Collections.Generic.List[object]]::new()
+        foreach ($f in $files) {
+            $part = Join-Path $dir ($f.name + '.part'); $final = Join-Path $dir $f.name
+            if (Test-Path -LiteralPath $final) {
+                # this file is complete from an earlier run
+                $list.Add((New-Step "have $($f.name)" $env:ComSpec ([string[]]@('/d', '/c', 'exit 0')) $dir $null { $script:dl.Index++ }))
+                continue
+            }
+            $have = if (Test-Path -LiteralPath $part) { (Get-Item -LiteralPath $part).Length } else { 0 }
+            $action = Get-PartAction $have $f.size
+            if ($action -eq 'restart') { Remove-Item -LiteralPath $part -Force }
+            Set-PartSource $part $repo
+            if ($action -ne 'check') {
+                $url = "$($script:hfSite)/$repo/resolve/main/$(if ($f.rel) { $f.rel } else { $f.name })"
+                # "--continue-at -" goes on where a file on the disk stops
+                $list.Add((New-Step "download $($f.name)" $curl ([string[]]@('--location', '--fail', '--silent', '--show-error', '--proto', '=https', '--proto-redir', '=https', '--continue-at', '-', '--output', $part, $url)) $dir $null {
+                    $f = $script:dl.Assets[$script:dl.Index]; $part = Join-Path $script:dl.Dir ($f.name + '.part')
+                    if ((Get-Item -LiteralPath $part).Length -ne $f.size) { throw "$($f.name) has the wrong size" }
+                    Set-ModelsStatus "Checking $($f.name)..."
+                    $script:lastHash = ''
+                }))
+            }
+            # certutil prints the SHA-256 on a line of its own; Add-UpdLog keeps it in $script:lastHash
+            $list.Add((New-Step "checksum of $($f.name)" $cert ([string[]]@('-hashfile', $part, 'SHA256')) $dir $null {
                 $f = $script:dl.Assets[$script:dl.Index]; $part = Join-Path $script:dl.Dir ($f.name + '.part')
-                if ((Get-Item -LiteralPath $part).Length -ne $f.size) { throw "$($f.name) has the wrong size" }
-                Set-ModelsStatus "Checking $($f.name)..."
+                if ($script:lastHash -ne $f.sha) {
+                    Remove-Item -LiteralPath $part -Force -ErrorAction Ignore
+                    Set-PartSource $part ''
+                    throw "$($f.name) does not match its checksum. The file was removed."
+                }
+                Move-Item -LiteralPath $part -Destination (Join-Path $script:dl.Dir $f.name) -Force
+                Set-PartSource $part ''
+                Add-UpdLog "$($f.name): size and checksum are correct."
                 $script:lastHash = ''
+                $script:dl.Index++
             }))
         }
-        # certutil prints the SHA-256 on a line of its own; Add-UpdLog keeps it in $script:lastHash
-        $list.Add((New-Step "checksum of $($f.name)" $cert ([string[]]@('-hashfile', $part, 'SHA256')) $dir $null {
-            $f = $script:dl.Assets[$script:dl.Index]; $part = Join-Path $script:dl.Dir ($f.name + '.part')
-            if ($script:lastHash -ne $f.sha) {
-                Remove-Item -LiteralPath $part -Force -ErrorAction Ignore
-                Set-PartSource $part ''
-                throw "$($f.name) does not match its checksum. The file was removed."
-            }
-            Move-Item -LiteralPath $part -Destination (Join-Path $script:dl.Dir $f.name) -Force
-            Set-PartSource $part ''
-            Add-UpdLog "$($f.name): size and checksum are correct."
-            $script:lastHash = ''
-            $script:dl.Index++
-        }))
-    }
-    $script:lastHash = ''
-    Start-Steps $list {
-        $name = $script:dl.Release
-        $script:dl = $null; $script:setupBusy = $false
-        Show-ModelsBusy $false
-        Update-Models
-        try { Update-ModelsView; if ($script:mSelected -and $script:hfCache.ContainsKey($script:mSelected)) { Show-ModelDetail $script:hfCache[$script:mSelected] } } catch { }
-        if ($script:setupShown) { try { Update-Setup } catch { } }
-        Set-ModelsStatus "The model $name is ready. Select it in the box at the top, then press Start."
-    } {
-        param($s, $code)
-        $why = if ($s.Show -like 'download*') { "The download stopped (curl code $code). Check the network connection, then press Continue. The part that is on the disk stays." }
-               elseif ($s.Show -like 'checksum*') { 'The file did not match its checksum, so Forge removed it. Download it again.' }
-               else { "A step failed: $($s.Show)." }
-        Stop-SetupWork $why
-    } { Stop-SetupWork 'The download was stopped. Press Continue to go on at the same place.' }
+        $script:lastHash = ''
+        Start-Steps $list {
+            $name = $script:dl.Release
+            $script:dl = $null; $script:setupBusy = $false
+            Show-ModelsBusy $false
+            Update-Models
+            try { Update-ModelsView; if ($script:mSelected -and $script:hfCache.ContainsKey($script:mSelected)) { Show-ModelDetail $script:hfCache[$script:mSelected] } } catch { }
+            if ($script:setupShown) { try { Update-Setup } catch { } }
+            Set-ModelsStatus "The model $name is ready. Select it in the box at the top, then press Start."
+        } {
+            param($s, $code)
+            $why = if ($code -eq -1 -and $script:stepError) {
+                       $t = Format-StepError
+                       if ($t -match 'checksum') { "$t Download it again." } else { "$t Press Continue to try again." }
+                   }
+                   elseif ($s.Show -like 'download*') { "The download stopped (curl code $code). Check the network connection, then press Continue. The part that is on the disk stays." }
+                   elseif ($s.Show -like 'checksum*') { "Forge could not compute the checksum of the file (certutil code $code). The part on the disk stays: press Continue to try again." }
+                   else { "A step failed: $($s.Show)." }
+            Stop-SetupWork $why
+        } { Stop-SetupWork 'The download was stopped. Press Continue to go on at the same place.' }
+    } catch { Stop-SetupWork "The download could not start: $($_.Exception.Message)" }
 }
 
 # ---- Setup: install or update one tool with winget ----
@@ -3537,7 +3591,7 @@ function Start-QueuedInstall {
     }
 }
 
-function Complete-ToolInstall([string]$name, [int]$code) {
+function Complete-ToolInstall([string]$name, [int]$code, [string]$why = '') {
     $script:setupBusy = $false
     $outcome = Get-InstallOutcome $code
     try { Update-ProcessPath; Update-Setup } catch { }
@@ -3551,6 +3605,8 @@ function Complete-ToolInstall([string]$name, [int]$code) {
         $ui.SetupText.Text = "Restart Windows to complete the install of $name. Then start Forge again: Setup continues here."
     } elseif ($outcome -eq 'cancelled') {
         $ui.SetupText.Text = "The install of $name was cancelled. Nothing changed."
+    } elseif ($outcome -eq 'failed' -and $why) {
+        $ui.SetupText.Text = "The install of $name did not run: $why"
     } elseif ($outcome -eq 'failed') {
         $ui.SetupText.Text = "The install of $name failed (winget code $code). The log below has the reason."
     } elseif ($now -and $now.State -ne 'found') {
@@ -3574,19 +3630,21 @@ function Start-ToolInstall($row, [switch]$Confirmed) {
         $exe = $env:ComSpec; $arguments = [string[]]@('/d', '/c', "echo fake install of $($row.Name)& exit /b $([int]$script:setupSim['fakecode'])")
     }
     $script:setupBusy = $true
-    $script:setupTool = $row.Name
-    $ui.SetupLog.Visibility = 'Visible'
-    $ui.SetupText.Text = "Installing $($row.Name)... Do not close this window."
-    Show-SetupRows $script:setupRows                 # the buttons go off while the install runs
-    # an installer must run to its end, so this step cannot be cancelled
-    Start-Steps @(New-Step $show $exe $arguments ([System.IO.Path]::GetPathRoot($env:SystemRoot)) $null $null -noCancel) {
-        Complete-ToolInstall $script:setupTool 0
-    } {
-        param($s, $code)
-        Complete-ToolInstall $script:setupTool ([int]$code)
-    } {
-        Complete-ToolInstall $script:setupTool -1978334964
-    }
+    try {
+        $script:setupTool = $row.Name
+        $ui.SetupLog.Visibility = 'Visible'
+        $ui.SetupText.Text = "Installing $($row.Name)... Do not close this window."
+        Show-SetupRows $script:setupRows                 # the buttons go off while the install runs
+        # an installer must run to its end, so this step cannot be cancelled
+        Start-Steps @(New-Step $show $exe $arguments ([System.IO.Path]::GetPathRoot($env:SystemRoot)) $null $null -noCancel) {
+            Complete-ToolInstall $script:setupTool 0
+        } {
+            param($s, $code)
+            Complete-ToolInstall $script:setupTool ([int]$code) $(if ($code -eq -1) { Format-StepError } else { '' })
+        } {
+            Complete-ToolInstall $script:setupTool -1978334964
+        }
+    } catch { $script:setupBusy = $false; $ui.SetupText.Text = "The install could not start: $($_.Exception.Message)"; try { Show-SetupRows $script:setupRows } catch { } }
 }
 
 # ---- the step runner ----
@@ -3597,7 +3655,31 @@ function New-Step([string]$show, [string]$exe, [string[]]$arguments, [string]$cw
     return [pscustomobject]@{ Show = $show; Exe = $exe; Args = $arguments; Cwd = $cwd; Env = $env; Ok = $ok; NoCancel = [bool]$noCancel }
 }
 
+# Runs a done, fail or cancel callback of the step runner. A callback that throws must not leave a
+# task marked as running: Setup work ends with Stop-SetupWork, and an update shows its real state.
+function Invoke-StepCallback([scriptblock]$block, [object[]]$params) {
+    try { & $block @params }
+    catch {
+        $err = $_.Exception.Message
+        Add-UpdLog "Stopped: $err"
+        if (($script:setupBusy -or $script:dl) -and -not $script:step -and -not $script:test) {
+            try { Stop-SetupWork "Stopped: $err" } catch { $script:setupBusy = $false; $script:dl = $null }
+        }
+        if ($script:upd -in $script:updBusy -and -not $script:step) {
+            try { Update-Versions } catch { try { Set-Upd 'failed' "Stopped: $err" } catch { } }
+        }
+    }
+}
+
+# the error of the last step that failed in Forge itself (a check after the step, or a start), as one sentence
+function Format-StepError {
+    $t = [string]$script:stepError
+    if ($t -and $t -notmatch '[.!?]$') { $t += '.' }
+    return $t
+}
+
 function Start-Steps($list, [scriptblock]$done, [scriptblock]$fail, [scriptblock]$cancel) {
+    $script:stepError = ''
     $script:steps.Clear()
     foreach ($x in $list) { $script:steps.Add($x) }
     $script:onDone = $done; $script:onFail = $fail; $script:onCancel = $cancel
@@ -3610,7 +3692,7 @@ function Start-NextStep {
     if ($script:steps.Count -eq 0) {
         $script:step = $null
         $d = $script:onDone; $script:onDone = $null
-        if ($d) { & $d }
+        if ($d) { Invoke-StepCallback $d @() }
         return
     }
     $s = $script:steps[0]; $script:steps.RemoveAt(0)
@@ -3623,7 +3705,9 @@ function Start-NextStep {
         $script:step = $null; $script:steps.Clear()
         $task.Protected = $false
         Add-UpdLog "Could not start: $_"
-        if ($script:onFail) { & $script:onFail $s -1 }
+        $inner = if ($_.Exception.InnerException) { $_.Exception.InnerException.Message } else { $_.Exception.Message }
+        $script:stepError = "$($s.Show) could not start: $inner"
+        if ($script:onFail) { Invoke-StepCallback $script:onFail @($s, -1) }
     }
 }
 
@@ -3648,25 +3732,26 @@ function Update-Tasks {
     if ($script:taskCancel) {
         $script:steps.Clear(); $script:taskCancel = $false
         Add-UpdLog 'Cancelled.'
-        if ($script:onCancel) { & $script:onCancel }
+        if ($script:onCancel) { Invoke-StepCallback $script:onCancel @() }
     } elseif ($code -eq 0 -and $script:cancelAfter) {
         # Cancel came while a step that must not be killed ran: stop here, after it
         $script:steps.Clear(); $script:cancelAfter = $false
         Add-UpdLog 'Cancelled after the source update. The source is complete; it is not built yet.'
-        if ($script:onCancel) { & $script:onCancel }
+        if ($script:onCancel) { Invoke-StepCallback $script:onCancel @() }
     } elseif ($code -eq 0) {
         try { if ($s.Ok) { & $s.Ok } }
         catch {
             $script:steps.Clear()
             Add-UpdLog "Stopped: $_"
-            if ($script:onFail) { & $script:onFail $s -1 }
+            $script:stepError = $_.Exception.Message
+            if ($script:onFail) { Invoke-StepCallback $script:onFail @($s, -1) }
             return
         }
         Start-NextStep
     } else {
         $script:steps.Clear()
         Add-UpdLog "Stopped with exit code $code."
-        if ($script:onFail) { & $script:onFail $s $code }
+        if ($script:onFail) { Invoke-StepCallback $script:onFail @($s, $code) }
     }
 }
 
@@ -4155,7 +4240,11 @@ $ui.ChannelBox.Add_SelectionChanged({
     $e.Handled = $true                       # must not reach the handler of the tabs
     try { Save-Settings; if ($script:upd -notin $script:updBusy) { Update-Versions } } catch { }
 })
-$ui.SetupCheckBtn.Add_Click({ try { Update-ProcessPath; Update-Setup } catch { $ui.SetupText.Text = "The check failed: $_" } })
+$ui.SetupCheckBtn.Add_Click({
+    # a check while work runs would redraw the buttons of that work
+    if ($script:setupBusy -or $script:setupFollow -or $script:test) { return }
+    try { Update-ProcessPath; Update-Setup } catch { $ui.SetupText.Text = "The check failed: $_" }
+})
 $ui.SetupAllBtn.Add_Click({ try { Start-AllInstalls } catch { $ui.SetupText.Text = "Failed: $_" } })
 $ui.SetupTestBtn.Add_Click({ try { Start-SetupTest } catch { $ui.SetupText.Text = "Failed: $_" } })
 $ui.SetupUseBtn.Add_Click({ try { Set-StartSettings } catch { $ui.SetupText.Text = "Failed: $_" } })
@@ -4169,8 +4258,9 @@ $ui.ModelsOpenBtn.Add_Click({ try { if (Test-Path -LiteralPath $ModelsDir) { Sta
 $ui.ModelsDirBtn.Add_Click({ try { Select-ModelsDir } catch { $ui.ModelsText.Text = "Failed: $_" } })
 $ui.SetupNextBtn.Add_Click({
     try {
-        if ($ui.SetupNextBtn.Content -eq 'Cancel' -and $script:test) { Add-TestRow 'note' 'The test was cancelled' ''; Stop-SetupTest 'The test was cancelled.' $false }
-        elseif ($ui.SetupNextBtn.Content -eq 'Cancel') { Stop-Task }
+        # the state decides, not the text on the button
+        if ($script:test) { Add-TestRow 'note' 'The test was cancelled' ''; Stop-SetupTest 'The test was cancelled.' $false }
+        elseif ($script:setupBusy -or $script:setupFollow) { if ($script:step -and ($script:setupFollow -or -not $script:step.NoCancel)) { Stop-Task } }
         elseif ($script:setupNext -eq 'Start') { Start-SetupSource }
         elseif ($script:setupNext) { Show-Page $script:setupNext }
     } catch { $ui.SetupText.Text = "Failed: $_" }
@@ -4186,14 +4276,27 @@ $timer.Interval = [TimeSpan]::FromSeconds(1)
 $timer.Add_Tick({ try { Update-Status } catch { } })
 $taskTimer = [Windows.Threading.DispatcherTimer]::new()
 $taskTimer.Interval = [TimeSpan]::FromMilliseconds(300)
-$taskTimer.Add_Tick({ try { Update-Tasks } catch { Add-UpdLog "Task error: $_" }; try { Update-LoadBar } catch { }; try { Update-SetupProgress } catch { }; try { Update-SetupTest } catch { }; try { Update-HfJobs } catch { } })
+$taskTimer.Add_Tick({ try { Update-Tasks } catch { Add-UpdLog "Task error: $_" }; try { Update-LoadBar } catch { }; try { Update-SetupProgress } catch { }; try { Update-SetupTest } catch { }; try { Update-HfJobs } catch { }; try { Clear-StaleBusy } catch { }; try { Update-SetupNext } catch { } })
 $win.Add_Closing({
     param($sender, $e)
     $loadProg.Stop()
-    if ($script:setupBusy) {
-        [void][Windows.MessageBox]::Show($win, 'A download, an install or a test runs now. Wait until it is complete, or stop it on its page. Then close the window.', 'Close', 'OK', 'Information')
-        $e.Cancel = $true
-        return
+    if ($script:setupBusy -or $script:test) {
+        if ($script:step -and $script:step.NoCancel -and -not $script:setupFollow) {
+            # an installer must run to its end
+            [void][Windows.MessageBox]::Show($win, 'Setup installs a tool now. Wait until the install is complete, then close the window.', 'Close', 'OK', 'Information')
+            $e.Cancel = $true
+            return
+        }
+        if ($script:step -or $script:test) {
+            $what = if ($script:test) { 'The Setup test runs now.' } elseif ($script:dl -and $script:dl.Backend -eq 'model') { 'A model download runs now. It continues at the same place the next time.' } else { 'A download runs now.' }
+            if (-not (Confirm-User "$what`n`nStop it and close the window?" 'Close')) { $e.Cancel = $true; return }
+            if ($script:test) { try { $script:testRunner.Stop() } catch { }; $script:test = $null }
+            if ($script:step) { $script:taskCancel = $true; $task.Stop(); if ($task.P) { [void]$task.P.WaitForExit(5000) } }
+        }
+        # nothing runs now; a download of programs leaves no half files (a model keeps its part file)
+        $wasPrograms = [bool]($script:dl -and $script:dl.Backend -ne 'model')
+        $script:dl = $null; $script:setupBusy = $false
+        if ($wasPrograms) { Remove-SetupTemp }
     }
     if ($script:step -and $script:step.NoCancel) {
         [void][Windows.MessageBox]::Show($win, 'Git writes the source files now. Wait a moment, then close the window.', 'Close', 'OK', 'Information')
@@ -4446,6 +4549,35 @@ if ($SelfTest) {
     "install all: ran [$($ran -join ', ')] | with a failure: ran [$($ran2 -join ', ')], queue left $($script:installQueue.Count), busy $($script:setupBusy)"
     "update waits for an install: $($ui.UpdLog.Text.Substring($before) -match 'Setup installs a tool now')"
     $script:setupSim = $keepSim2; $script:wingetExe = $keepWinget
+    # the busy state of Setup follows what runs
+    $keepNext = $script:setupNext; $tmpDir = [System.IO.Path]::GetTempPath()
+    $pumpSteps = { for ($i = 0; $i -lt 80 -and ($script:step -or $script:steps.Count); $i++) { Start-Sleep -Milliseconds 100; Update-Tasks } }
+    $script:setupBusy = $true; $script:step = $null; $script:test = $null; $script:steps.Clear(); $script:staleTicks = 0
+    Clear-StaleBusy; Clear-StaleBusy; $b2 = $script:setupBusy; Clear-StaleBusy
+    "stale busy: still busy after 2 ticks $b2, after 3 $($script:setupBusy)"
+    $script:setupBusy = $true; $before = $ui.UpdLog.Text.Length
+    Start-Steps @(New-Step 'a made-up step' $env:ComSpec ([string[]]@('/d', '/c', 'exit 0')) $tmpDir $null $null) { throw 'a made-up error in a callback' } { } { }
+    & $pumpSteps
+    "a callback that throws: busy after it $($script:setupBusy) | the log has it: $($ui.UpdLog.Text.Substring($before) -match 'Stopped: a made-up error')"
+    $script:failSeen = ''
+    Start-Steps @(New-Step 'download y.zip' $env:ComSpec ([string[]]@('/d', '/c', 'exit 0')) $tmpDir $null { throw 'y.zip has the wrong size' }) { } { param($s, $code) $script:failSeen = "$code $(Format-StepError)" } { }
+    & $pumpSteps
+    Start-Steps @(New-Step 'download z.zip' "$tmpDir\no-such-program.exe" ([string[]]@()) $tmpDir $null $null) { } { param($s, $code) $script:failSeen += " | $code $(Format-StepError)" } { }
+    & $pumpSteps
+    "failure text: [$($script:failSeen.Substring(0, [Math]::Min(150, $script:failSeen.Length)))]"
+    $script:setupNext = 'Start'
+    $script:setupBusy = $true; $script:step = New-Step 'download x' 'x.exe' ([string[]]@()) $tmpDir $null $null
+    Update-SetupNext; $c1 = "$($ui.SetupNextBtn.Content)/$($ui.SetupNextBtn.Visibility), Check again on: $($ui.SetupCheckBtn.IsEnabled)"
+    $ui.SetupCheckBtn.RaiseEvent([Windows.RoutedEventArgs]::new([Windows.Controls.Primitives.ButtonBase]::ClickEvent))
+    Update-Setup; $c2 = "$($ui.SetupNextBtn.Content)/$($ui.SetupNextBtn.Visibility)"
+    $script:step = New-Step 'install x' 'x.exe' ([string[]]@()) $tmpDir $null $null -noCancel; Update-SetupNext; $c3 = "$($ui.SetupNextBtn.Visibility)"
+    $script:step = $null; $script:setupBusy = $false; Update-SetupNext; $c4 = "$($ui.SetupNextBtn.Content), Check again on: $($ui.SetupCheckBtn.IsEnabled)"
+    "next button: download runs $c1 | after Check again $c2 | installer runs $c3 | idle $c4"
+    $script:setupNext = $keepNext
+    $lb = $ui.LogBox.Text.Length
+    $script:test = [pscustomobject]@{ Port = 1 }; Start-Server; $script:test = $null
+    $script:dl = [pscustomobject]@{ Backend = 'cpu' }; Start-Server; $script:dl = $null
+    "server start refused: during the test $($ui.LogBox.Text.Substring($lb) -match 'Setup test runs its own server') | during a programs download $($ui.LogBox.Text.Substring($lb) -match 'replaces the server programs')"
     # every control the script uses must be in the window; the timers swallow errors, so check here
     $text = Get-Content -LiteralPath $PSCommandPath -Raw
     $used = @([regex]::Matches($text, '\$ui\.([A-Za-z_][A-Za-z_0-9]*)') | ForEach-Object { $_.Groups[1].Value }) + @([regex]::Matches($text, "\`$ui\['([A-Za-z_0-9]+)'\]") | ForEach-Object { $_.Groups[1].Value }) | Sort-Object -Unique
