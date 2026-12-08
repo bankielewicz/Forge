@@ -2679,6 +2679,7 @@ function Get-NetworkHelp([string]$site, $err) {
 function Remove-SetupTemp {
     foreach ($n in 'download', 'bin.new') {
         $d = Join-Path $script:ProgramsDir $n
+        if (Test-UserFileBlocked $d) { continue }     # a test run does not delete the files of the user
         if (Test-Path -LiteralPath $d) { try { Remove-Item -LiteralPath $d -Recurse -Force } catch { } }
     }
 }
@@ -2700,6 +2701,7 @@ function Get-ProgramsUsers([string]$dir) {
 }
 
 function Complete-ProgramsDownload {
+    if (Test-UserFileBlocked $script:ProgramsDir) { Stop-SetupWork 'A test run does not replace the programs in the data folder of the user.'; return }
     $d = $script:dl
     $new = Join-Path $script:ProgramsDir 'bin.new'; $bin = Join-Path $script:ProgramsDir 'bin'; $old = Join-Path $script:ProgramsDir 'bin.before'
     try {
@@ -4641,6 +4643,18 @@ if ($SelfTest) {
     function Assert-Check([bool]$ok, [string]$name) {
         if ($ok) { "check ok: $name" } else { $script:selfFailed.Add($name); "check FAILED: $name" }
     }
+    # What the user's data folder holds now: names, sizes and times, not the folder of the embedded page.
+    # The self test must end with the same, because a test run writes and deletes nothing there.
+    $selfDataRoot = $script:userDataDir
+    function Get-DataFolderPrint([string]$root) {
+        if (-not (Test-Path -LiteralPath $root)) { return '' }
+        $items = foreach ($top in @(Get-ChildItem -LiteralPath $root -Force -ErrorAction SilentlyContinue | Where-Object { $_.Name -ne 'webview' })) {
+            $top
+            if ($top.PSIsContainer) { Get-ChildItem -LiteralPath $top.FullName -Recurse -Force -ErrorAction SilentlyContinue }
+        }
+        return (@($items | ForEach-Object { '{0}|{1}|{2}' -f $_.FullName.Substring($root.Length), $(if ($_.PSIsContainer) { 'dir' } else { $_.Length }), $_.LastWriteTimeUtc.Ticks } | Sort-Object) -join "`n")
+    }
+    $selfDataPrint = Get-DataFolderPrint $selfDataRoot
     "models: $($ui.ModelBox.Items.Count)"
     "command: $(Format-CommandLine)"
     "nvidia-smi: $($script:nvidiaSmi)"
@@ -4840,13 +4854,13 @@ if ($SelfTest) {
         "model box after a new scan: the same model $($ui.ModelBox.SelectedItem.Path -eq $want)"
         $ui.ModelBox.SelectedIndex = $origSel
     }
-    $keepMf = $script:modelsFile; $script:modelsFile = Join-Path ([System.IO.Path]::GetTempPath()) ('forge-models-' + [guid]::NewGuid().ToString('N') + '.json')
+    $keepMf = $script:modelsFile; $tempMf = Join-Path ([System.IO.Path]::GetTempPath()) ('forge-models-' + [guid]::NewGuid().ToString('N') + '.json'); $script:modelsFile = $tempMf
     Set-Favorite 'a/coder-GGUF' $true; Set-Favorite 'b/other-GGUF' $true; Set-Favorite 'bad name' $true; Set-Favorite 'a/coder-GGUF' $false
     $fav1 = (Get-Favorites) -join ', '
     Set-Content -LiteralPath $script:modelsFile -Value '{"modelsDir":"C:\\M","favorites":[{"repo":"ok/name"},{"repo":"../../evil"},{"repo":"a/b?x=1"},"text"],"parts":{"C:\\M\\f.part":"ok/name","C:\\M\\g.part":"bad name"}}' -Encoding utf8
     $md = Get-ModelsData
     "favorites: after add, add, bad, remove [$fav1] | a changed file keeps [$(($md.favorites | ForEach-Object { $_.repo }) -join ', ')] and parts [$($md.parts.Count)] | folder [$($md.modelsDir)]"
-    Remove-Item -LiteralPath $script:modelsFile -Force -ErrorAction Ignore; $script:modelsFile = $keepMf
+    Remove-Item -LiteralPath $tempMf -Force -ErrorAction Ignore; $script:modelsFile = $keepMf
     $pumpHf = { param($max) for ($i = 0; $i -lt $max -and ($script:hfJobs.Count -or $script:fitQueue.Count); $i++) { Start-Sleep -Milliseconds 100; Update-HfJobs } }
     if ($script:setupSim['mrepo']) {
         try {
@@ -4879,21 +4893,25 @@ if ($SelfTest) {
     # selected model and the server program back after the test, also when a download fails.
     function Invoke-WithTempModels([scriptblock]$body) {
         $keepModels = $script:ModelsDir; $keepSel = [string]$ui.ModelBox.SelectedItem.Path
-        $script:ModelsDir = Join-Path ([System.IO.Path]::GetTempPath()) ('forge-hftest-' + [guid]::NewGuid().ToString('N'))
+        $tempModels = Join-Path ([System.IO.Path]::GetTempPath()) ('forge-hftest-' + [guid]::NewGuid().ToString('N'))
+        $script:ModelsDir = $tempModels
         try { & $body }
         finally {
-            try { Remove-Item -LiteralPath $script:ModelsDir -Recurse -Force -ErrorAction Stop } catch { }
+            # only the temp folder of this test goes, whatever the models folder is now
+            try { Remove-Item -LiteralPath $tempModels -Recurse -Force -ErrorAction Stop } catch { }
             $script:ModelsDir = $keepModels; Update-Models
             for ($i = 0; $i -lt $ui.ModelBox.Items.Count; $i++) { if ($ui.ModelBox.Items[$i].Path -eq $keepSel) { $ui.ModelBox.SelectedIndex = $i; break } }
         }
     }
     function Invoke-WithTempPrograms([scriptblock]$body) {
         $keepDir = $script:ProgramsDir; $keepExe = $script:ServerExe
-        $script:ProgramsDir = Join-Path ([System.IO.Path]::GetTempPath()) ('forge-dltest-' + [guid]::NewGuid().ToString('N'))
-        New-Item -ItemType Directory -Force -Path $script:ProgramsDir | Out-Null
+        $tempPrograms = Join-Path ([System.IO.Path]::GetTempPath()) ('forge-dltest-' + [guid]::NewGuid().ToString('N'))
+        $script:ProgramsDir = $tempPrograms
+        New-Item -ItemType Directory -Force -Path $tempPrograms | Out-Null
         try { & $body }
         finally {
-            try { Remove-Item -LiteralPath $script:ProgramsDir -Recurse -Force -ErrorAction Stop } catch { }
+            # only the temp folder of this test goes, whatever the programs folder is now
+            try { Remove-Item -LiteralPath $tempPrograms -Recurse -Force -ErrorAction Stop } catch { }
             $script:ProgramsDir = $keepDir; $script:ServerExe = $keepExe; Set-ServerExe
         }
     }
@@ -4912,7 +4930,6 @@ if ($SelfTest) {
         try { Invoke-WithTempPrograms { throw 'a download that fails' } } catch { }
         Assert-Check ($script:ProgramsDir -eq $realProg -and $script:ServerExe -eq $realExe) "a failed programs download puts the programs folder and the server program back (folder [$($script:ProgramsDir)])"
     } finally {
-        if ($script:ProgramsDir -ne $realProg) { Remove-Item -LiteralPath $script:ProgramsDir -Recurse -Force -ErrorAction Ignore }
         $script:ProgramsDir = $realProg; $script:ServerExe = $realExe
         $script:ModelsDir = $realModels; Update-Models
         for ($i = 0; $i -lt $ui.ModelBox.Items.Count; $i++) { if ($ui.ModelBox.Items[$i].Path -eq $realSel) { $ui.ModelBox.SelectedIndex = $i; break } }
@@ -5001,7 +5018,8 @@ if ($SelfTest) {
     # Save-Settings writes to a file of this test, not to the user's settings; the boxes are put back after.
     $keepSettingsFile = $script:settingsFile; $keepTs = $script:testSettings
     $keepBoxes = @($ui.NglBox.Text, $ui.MoeBox.Text, $ui.CtxBox.Text, $ui.ThreadsBox.Text)
-    $script:settingsFile = Join-Path ([System.IO.Path]::GetTempPath()) ("forge-settings-test-{0}.json" -f [guid]::NewGuid().ToString('N'))
+    $tempSettings = Join-Path ([System.IO.Path]::GetTempPath()) ("forge-settings-test-{0}.json" -f [guid]::NewGuid().ToString('N'))
+    $script:settingsFile = $tempSettings
     try {
         $ui.NglBox.Text = '99'; $ui.MoeBox.Text = '32'; $ui.CtxBox.Text = '65536'; $ui.ThreadsBox.Text = '1'
         $script:testSettings = $ss1; Set-StartSettings
@@ -5015,13 +5033,13 @@ if ($SelfTest) {
         $ngl = foreach ($typed in ' AUTO ', 'All', '42') { $ui.NglBox.Text = $typed; $ca = @(Get-CoreArgs); $ca[[array]::IndexOf($ca, '-ngl') + 1] }
         Assert-Check (($ngl -join ' ') -ceq 'auto all 42') "llama.cpp gets the layer words in lower case (AUTO, All, 42 -> [$($ngl -join ', ')])"
     } finally {
-        Remove-Item -LiteralPath $script:settingsFile -Force -ErrorAction Ignore
+        Remove-Item -LiteralPath $tempSettings -Force -ErrorAction Ignore
         $script:settingsFile = $keepSettingsFile; $script:testSettings = $keepTs
         $ui.NglBox.Text = $keepBoxes[0]; $ui.MoeBox.Text = $keepBoxes[1]; $ui.CtxBox.Text = $keepBoxes[2]; $ui.ThreadsBox.Text = $keepBoxes[3]
     }
     # A test run writes none of the user's files. A temp folder stands in for the data folder here,
     # so a copy of Forge without the guards writes there, and never to the user's files.
-    $keepPaths = @{ Ud = $script:userDataDir; Sf = $script:settingsFile; Pf = $script:profilesFile; Su = $script:setupFile; Mf = $script:modelsFile; Pd = $script:ProgramsDir; Busy = $script:setupBusy }
+    $keepPaths = @{ Ud = $script:userDataDir; Sf = $script:settingsFile; Pf = $script:profilesFile; Su = $script:setupFile; Mf = $script:modelsFile; Pd = $script:ProgramsDir; Busy = $script:setupBusy; Dl = $script:dl }
     $fakeData = Join-Path ([System.IO.Path]::GetTempPath()) ('forge-data-test-' + [guid]::NewGuid().ToString('N'))
     $fakeOld = Join-Path ([System.IO.Path]::GetTempPath()) ('forge-olddata-test-' + [guid]::NewGuid().ToString('N'))
     New-Item -ItemType Directory -Force -Path $fakeData, $fakeOld | Out-Null
@@ -5047,9 +5065,19 @@ if ($SelfTest) {
         # busy, so a copy of Forge without the guard stops at the next test, before any network or file
         $script:setupBusy = $true; Start-ProgramsDownload 'cpu' -Confirmed
         Assert-Check ($ui.SetupText.Text -clike 'A test run does not replace the programs*' -and -not (Test-Path -LiteralPath $script:ProgramsDir)) "a test run does not replace the programs of the user (page says [$($ui.SetupText.Text)])"
+        # the end of Setup work removes the half files of a programs download, but not in a test run
+        foreach ($n in 'download', 'bin.new') { New-Item -ItemType Directory -Force -Path (Join-Path $script:ProgramsDir $n) | Out-Null; [System.IO.File]::WriteAllText((Join-Path $script:ProgramsDir "$n\part.txt"), 'x') }
+        $script:dl = [pscustomobject]@{ Backend = 'cpu' }; $script:setupBusy = $true; Stop-SetupWork 'a made-up end of Setup work'
+        $kept = @('download', 'bin.new' | Where-Object { Test-Path -LiteralPath (Join-Path $script:ProgramsDir "$_\part.txt") })
+        Assert-Check ($kept.Count -eq 2) "a test run does not delete the half files of a programs download of the user (kept: [$($kept -join ', ')])"
+        # the swap of the programs moves and deletes folders: not in a test run
+        New-Item -ItemType Directory -Force -Path (Join-Path $script:ProgramsDir 'bin.before') | Out-Null
+        [System.IO.File]::WriteAllText((Join-Path $script:ProgramsDir 'bin.before\keep.txt'), 'x')
+        $script:dl = [pscustomobject]@{ Backend = 'cpu'; Release = 'test'; Tag = 'test' }; $script:setupBusy = $true; Complete-ProgramsDownload
+        Assert-Check ($ui.SetupText.Text -clike 'A test run does not replace the programs*' -and (Test-Path -LiteralPath (Join-Path $script:ProgramsDir 'bin.before\keep.txt'))) "a test run does not swap the programs of the user (page says [$($ui.SetupText.Text)])"
     } finally {
         $script:userDataDir = $keepPaths.Ud; $script:settingsFile = $keepPaths.Sf; $script:profilesFile = $keepPaths.Pf
-        $script:setupFile = $keepPaths.Su; $script:modelsFile = $keepPaths.Mf; $script:ProgramsDir = $keepPaths.Pd; $script:setupBusy = $keepPaths.Busy
+        $script:setupFile = $keepPaths.Su; $script:modelsFile = $keepPaths.Mf; $script:ProgramsDir = $keepPaths.Pd; $script:setupBusy = $keepPaths.Busy; $script:dl = $keepPaths.Dl
         Remove-Item -LiteralPath $fakeData, $fakeOld -Recurse -Force -ErrorAction Ignore
     }
     "setup tools: $(($rowsReal | ForEach-Object { "$($_.Name)=$($_.State) $($_.Version)" }) -join ' | ')"
@@ -5145,7 +5173,8 @@ if ($SelfTest) {
     Set-TuneValues @{ Temp = '0,7'; TopP = '1.5'; TopK = 'abc' }
     "bad values: args=[$((Get-TuneArgs).Args -join ' ')] errors=$((Get-TuneArgs).Errors.Count): $((Get-TuneArgs).Errors -join ' / ')"
     $keepFile = $script:profilesFile
-    $script:profilesFile = Join-Path ([System.IO.Path]::GetTempPath()) ("forge-profiles-test-{0}.json" -f [guid]::NewGuid().ToString('N'))
+    $tempPf = Join-Path ([System.IO.Path]::GetTempPath()) ("forge-profiles-test-{0}.json" -f [guid]::NewGuid().ToString('N'))
+    $script:profilesFile = $tempPf
     Set-TuneValues @{ Temp = '0.2'; Reasoning = 'on' }
     $keepExtra = $ui.ExtraBox.Text; $ui.ExtraBox.Text = '-np 3 --api-key "abc def ghi"'
     Save-Profile 'Test quoted'
@@ -5179,7 +5208,7 @@ if ($SelfTest) {
     Set-ProfileData (Get-Profiles)['Test one']
     "profile round trip: tune=[$((Get-TuneArgs).Args -join ' ')] extra=[$($ui.ExtraBox.Text)] file has the key: $((Get-Content $script:profilesFile -Raw) -match 's3cret') | has Key or Tools: $((Get-Content $script:profilesFile -Raw) -match '"(Key|Tools)"')"
     Remove-Profile 'Test one'; "profiles after delete: $((Get-Profiles).Count)"
-    Remove-Item -LiteralPath $script:profilesFile -Force
+    Remove-Item -LiteralPath $tempPf -Force
     $script:profilesFile = $keepFile; $ui.ExtraBox.Text = $keepExtra
     Set-TuneValues $keepTune
     "command line is as before the test: $((Format-CommandLine) -eq $base -or $keepTune.Count -gt 0)"
@@ -5277,6 +5306,9 @@ if ($SelfTest) {
     $line = $null; $n = 0
     while ($runner.Lines.TryDequeue([ref]$line)) { if ($n++ -lt 2) { "server says: $line" } }
     "exit code: $($runner.ExitCode)"
+    $nowPrint = Get-DataFolderPrint $selfDataRoot
+    $printDiff = @(Compare-Object @($selfDataPrint -split "`n") @($nowPrint -split "`n") | Select-Object -First 3 | ForEach-Object { "$($_.SideIndicator) $($_.InputObject)" }) -join '; '
+    Assert-Check ($nowPrint -ceq $selfDataPrint) "the self test wrote and deleted nothing in the data folder of the user$(if ($printDiff) { " (changed: $printDiff)" })"
     "checks failed: $($script:selfFailed.Count)$(if ($script:selfFailed.Count) { ': ' + ($script:selfFailed -join '; ') })"
     if ($script:selfFailed.Count) { exit 1 }
     return
