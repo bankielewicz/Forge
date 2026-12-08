@@ -250,16 +250,15 @@ $profilesFile = Join-Path $dataDir 'profiles.json'
 # times; the folder of the embedded page (webview) is left out.
 function Get-DataFolderPrint([string]$root) {
     $root = [System.IO.Path]::GetFullPath($root).TrimEnd('\') + '\'
-    if (-not (Test-Path -LiteralPath $root)) { return '' }
+    if (-not (Test-Path -LiteralPath $root)) { return '(no folder)' }
     $items = foreach ($top in @(Get-ChildItem -LiteralPath $root -Force -ErrorAction SilentlyContinue | Where-Object { $_.Name -ne 'webview' })) {
         $top
         if ($top.PSIsContainer) { Get-ChildItem -LiteralPath $top.FullName -Recurse -Force -ErrorAction SilentlyContinue }
     }
-    return (@($items | ForEach-Object { '{0}|{1}|{2}' -f $_.FullName.Substring($root.Length), $(if ($_.PSIsContainer) { 'dir' } else { $_.Length }), $_.LastWriteTimeUtc.Ticks } | Sort-Object) -join "`n")
+    return ((@('(folder)') + @($items | ForEach-Object { '{0}|{1}|{2}' -f $_.FullName.Substring($root.Length), $(if ($_.PSIsContainer) { 'dir' } else { $_.Length }), $_.LastWriteTimeUtc.Ticks } | Sort-Object)) -join "`n")
 }
 $script:selfDataRoot = $dataDir
 $script:selfDataPrint = if ($SelfTest) { Get-DataFolderPrint $dataDir } else { '' }
-New-Item -ItemType Directory -Force -Path $dataDir | Out-Null
 # A test run (-SelfTest, -SmokeTest, -BuildTest, -Snapshot, -SetupTest) reads the user's files, but writes
 # none of them: each writer in the data folder asks Test-UserFileBlocked first. The folder is kept here
 # once, so a test that points a file somewhere else cannot open the user's folder by mistake.
@@ -271,6 +270,8 @@ function Test-UserFileBlocked([string]$path) {
     $full = try { [System.IO.Path]::GetFullPath($path) } catch { return $true }
     return ($full.TrimEnd('\') + '\').StartsWith($script:userDataDir, [System.StringComparison]::OrdinalIgnoreCase)
 }
+# A test run does not make the data folder either: on a new computer it finds no files and leaves none.
+if (-not (Test-UserFileBlocked $dataDir)) { New-Item -ItemType Directory -Force -Path $dataDir | Out-Null }
 
 # First start of Forge: take a copy of what the prototype kept (settings, the API key, the chats of
 # the embedded page). Copy only. Nothing in the old folder changes, and nothing here is replaced.
