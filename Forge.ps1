@@ -4185,6 +4185,9 @@ Update-Models
 if (-not (Test-Path $settingsFile)) {
     $cores = try { [int]((Get-CimInstance Win32_Processor -ErrorAction Stop | Measure-Object NumberOfCores -Sum).Sum) } catch { 0 }
     if ($cores -ge 1) { $ui.ThreadsBox.Text = [string]$cores }
+    # A new user: llama.cpp fits the model to the memory itself. The values in the window (99 layers,
+    # 32 expert layers on the CPU) suit one large model; set, they stop that fit for all others.
+    $ui.NglBox.Text = 'auto'; $ui.MoeBox.Text = '0'
 }
 Restore-Settings
 # One time: exact loading progress needs --load-mode none (llama.cpp also names it as the faster
