@@ -4595,6 +4595,12 @@ $win.Add_Closing({
 })
 
 if ($SelfTest) {
+    # A check that must hold. It prints "check ok" or "check FAILED"; one FAILED check makes the
+    # self test end with exit code 1, so a regression cannot pass as a line that nobody reads.
+    $script:selfFailed = [System.Collections.Generic.List[string]]::new()
+    function Assert-Check([bool]$ok, [string]$name) {
+        if ($ok) { "check ok: $name" } else { $script:selfFailed.Add($name); "check FAILED: $name" }
+    }
     "models: $($ui.ModelBox.Items.Count)"
     "command: $(Format-CommandLine)"
     "nvidia-smi: $($script:nvidiaSmi)"
@@ -4731,32 +4737,49 @@ if ($SelfTest) {
     "a 429 in the background: queue [$($script:fitQueue.ToArray() -join ', ')] | marked as failed $($script:hfFail.ContainsKey('c/one')) | wait $([int]($script:hfSlowUntil - (Get-Date)).TotalSeconds) s | no fit request starts: $(Update-HfJobs; -not $script:hfJobs.ContainsKey('fit'))"
     Receive-Detail (& $ans $false 429 '') 'c/sel'
     "a 429 for a selected model: the pane can show it $($script:hfFail.ContainsKey('c/sel'))"
-    # reopening the Models page: the hardware is read again, the list is drawn again, and Setup keeps its GPU maker
+    # The Models page and the hardware facts. Each check tests one part, so another part cannot hide it.
     $script:hfCache['a/coder-GGUF'] = Convert-HfDetail $fakeDetail
-    $script:mTab = 'Search'; $script:mItems = @([pscustomobject]@{ Repo = 'a/coder-GGUF'; Downloads = 1; Likes = 0; Updated = ''; Flags = $null })
-    $script:setupHw = [pscustomobject]@{ Maker = 'nvidia'; Gpus = @(); GpuName = ''; VramMiB = 0; Shared = $false; Offload = $false; RamGB = 4; FreeGB = 1 }; $script:hwKey = Get-ProgramKey $script:ServerExe
+    $key = Get-ProgramKey $script:ServerExe
+    $mkHw = { param($vram, $ram, $off) [pscustomobject]@{ Maker = 'nvidia'; Gpus = @(); GpuName = ''; VramMiB = $vram; Shared = $false; Offload = $off; RamGB = $ram; FreeGB = 1 } }
+    $hwOld = & $mkHw 0 4 $false             # a GPU that does not work: the fit counts 4 GB of RAM only
+    $hwNew = & $mkHw 12288 96 $true         # the same computer after a driver update
     $rowState = { if ($ui.ModelsList.Children.Count) { $ui.ModelsList.Children[0].Content.Children[1].Children[0].Text } else { '(no row)' } }
+    $toSearch = { $script:mTab = 'Search'; $script:mItems = @([pscustomobject]@{ Repo = 'a/coder-GGUF'; Downloads = 1; Likes = 0; Updated = ''; Flags = $null }) }
+    # 1. a GPU that did not work: opening the page reads the hardware again and draws the list with it
+    & $toSearch; $script:setupHw = $hwOld; $script:hwKey = $key
     Update-ModelsView; $before = & $rowState
-    Show-Page 'Models'; $after = & $rowState
-    "reopen the Models page: list before [$before] after [$after] | the hardware is never empty: $([bool]$script:setupHw) | ready programs would be for: $(Get-ReadyBackend (Get-ModelsHw).Maker)"
-    # Setup finds the repaired GPU first: the stored facts are new, but the list was drawn with the old ones
-    $realHw = $script:setupHw
-    $script:setupHw = [pscustomobject]@{ Maker = 'nvidia'; Gpus = @(); GpuName = ''; VramMiB = 0; Shared = $false; Offload = $false; RamGB = 4; FreeGB = 1 }
-    Update-ModelsView; $before2 = & $rowState
-    $script:setupHw = $realHw; $script:hwKey = Get-ProgramKey $script:ServerExe       # what Check again on the Setup page does
-    Show-Page 'Models'; $after2 = & $rowState
-    "Setup saw the GPU first, then the Models page opens: list before [$before2] after [$after2]"
-    # a model the user left: after a change of tab, a change of facts must not show its details again
-    $script:mSelected = 'a/coder-GGUF'; Show-ModelDetail $script:hfCache['a/coder-GGUF']; $shownBefore = $script:mShown
+    Show-Page 'Models'
+    Assert-Check ($script:setupHw -ne $hwOld) 'opening Models reads the hardware again when the GPU did not work'
+    Assert-Check ($script:mListSig -eq (Get-HwSignature $script:setupHw) -and (& $rowState) -eq (Get-ListState 'a/coder-GGUF' $script:setupHw)) "the list is drawn with the new facts (before [$before], after [$(& $rowState)])"
+    Assert-Check ([bool](Get-ModelsHw).Maker) 'the hardware facts always have a GPU maker, so Setup downloads for the GPU'
+    # 2. Setup saw the new facts first: they are stored, but the list was drawn with the old ones
+    $script:setupHw = $hwOld; Update-ModelsView
+    $script:setupHw = $hwNew; $script:hwKey = $key          # what Check again on the Setup page does
+    Show-Page 'Models'
+    Assert-Check ($script:mListSig -eq (Get-HwSignature $hwNew) -and (& $rowState) -eq 'fits') "the list is drawn again when Setup saw the new facts first (after [$(& $rowState)])"
+    # 3. a change of tab forgets the shown model
+    $script:mSelected = 'a/coder-GGUF'; Show-ModelDetail $script:hfCache['a/coder-GGUF']
     Open-ModelsTab 'Local'
-    $script:setupHw = [pscustomobject]@{ Maker = 'nvidia'; Gpus = @(); GpuName = ''; VramMiB = 0; Shared = $false; Offload = $false; RamGB = 4; FreeGB = 1 }; $script:hwKey = Get-ProgramKey $script:ServerExe
+    Assert-Check ($script:mShown -eq '' -and $script:mDetailSig -eq '' -and $ui.ModelsDetail.Children.Count -eq 0) 'a change of tab forgets the shown model'
+    # 4. only the selected model is drawn again: here another model is selected
+    & $toSearch; $script:setupHw = $hwNew; $script:hwKey = $key
+    $script:mSelected = 'b/other-GGUF'; $script:mShown = 'a/coder-GGUF'; $script:mDetailSig = 'old'; $ui.ModelsDetail.Children.Clear()
     Show-Page 'Models'
-    $leftShown = $script:mShown; $leftRows = $ui.ModelsDetail.Children.Count
-    $script:mTab = 'Search'; $script:mSelected = 'b/other-GGUF'; $script:mShown = 'a/coder-GGUF'; $script:mDetailSig = 'old'; $ui.ModelsDetail.Children.Clear()
-    $script:setupHw = $realHw; $script:hwKey = Get-ProgramKey $script:ServerExe
+    Assert-Check ($ui.ModelsDetail.Children.Count -eq 0) 'the details of a model the user left are not drawn again'
+    # 5. the positive case: the selected model is drawn again with the new facts
+    $script:mSelected = 'a/coder-GGUF'; $script:mShown = 'a/coder-GGUF'; $script:mDetailSig = 'old'; $ui.ModelsDetail.Children.Clear()
     Show-Page 'Models'
-    "a model the user left: shown before $shownBefore | after a change of tab: shown [$leftShown], rows $leftRows | another model selected: rows $($ui.ModelsDetail.Children.Count)"
-    Show-Page 'Server'; $script:mTab = ''; $script:mItems = @(); $script:mSelected = ''; $script:mShown = 
+    Assert-Check ($ui.ModelsDetail.Children.Count -gt 0 -and $script:mDetailSig -eq (Get-HwSignature $hwNew)) 'the selected model is drawn again with the new facts'
+    # 6. Setup's download choice, with the stored facts empty (the worst case): it must take the build for the GPU
+    $realMakerBackend = Get-ReadyBackend (Get-Hardware ([System.IO.Path]::GetPathRoot($env:SystemRoot))).Maker
+    $origDownload = ${function:Start-ProgramsDownload}
+    ${function:Start-ProgramsDownload} = { param([string]$backend, [switch]$Confirmed) $script:seenBackend = $backend }
+    $script:seenBackend = ''; $keepSrc = $ui.SetupSrcDownload.IsChecked; $ui.SetupSrcDownload.IsChecked = $true
+    $script:setupHw = $null
+    try { Start-SetupSource } finally { ${function:Start-ProgramsDownload} = $origDownload; $ui.SetupSrcDownload.IsChecked = $keepSrc }
+    Assert-Check ($script:seenBackend -eq $realMakerBackend) "Setup's ready programs follow the GPU even with no stored facts (took [$($script:seenBackend)], want [$realMakerBackend])"
+    $script:setupHw = Get-Hardware ([System.IO.Path]::GetPathRoot($env:SystemRoot)); $script:hwKey = $key
+    Show-Page 'Server'; $script:mTab = ''; $script:mItems = @(); $script:mSelected = ''; $script:mShown = ''
     $script:fitQueue.Clear()
     $script:hfSlowUntil = [datetime]::MinValue; $script:hfSite = $keepSite; $script:mSelected = ''; $script:mTab = ''
     $now = [datetime]::UtcNow
@@ -5113,6 +5136,8 @@ if ($SelfTest) {
     $line = $null; $n = 0
     while ($runner.Lines.TryDequeue([ref]$line)) { if ($n++ -lt 2) { "server says: $line" } }
     "exit code: $($runner.ExitCode)"
+    "checks failed: $($script:selfFailed.Count)$(if ($script:selfFailed.Count) { ': ' + ($script:selfFailed -join '; ') })"
+    if ($script:selfFailed.Count) { exit 1 }
     return
 }
 
