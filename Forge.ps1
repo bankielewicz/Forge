@@ -1115,8 +1115,15 @@ function Show-Page([string]$name) {
     }
     # the first request to Hugging Face goes out when the Models page opens, never at the start of Forge
     if ($name -eq 'Models') {
-        # read the hardware again when the GPU was not usable or not known: a driver update can change that
-        if ($script:setupHw -and $script:setupHw.Offload -ne $true) { $script:setupHw = $null }
+        # Read the hardware again when the GPU was not usable or not known: a driver update can change
+        # that. The facts are replaced, never cleared: Setup reads them too. A change redraws the fit labels.
+        $old = $script:setupHw
+        if ($old -and $old.Offload -ne $true) { $script:hwKey = '#stale' }
+        $hw = Get-ModelsHw
+        $changed = $old -and ($old.VramMiB -ne $hw.VramMiB -or $old.Shared -ne $hw.Shared -or $old.Offload -ne $hw.Offload -or $old.RamGB -ne $hw.RamGB)
+        if ($changed -and $script:mTab) {
+            try { Update-ModelsView; if ($script:mShown -and $script:hfCache.ContainsKey($script:mShown)) { Show-ModelDetail $script:hfCache[$script:mShown] } } catch { }
+        }
         $ui.ModelsDirText.Text = "Models folder: $ModelsDir"
         if (-not $script:mTab) { try { Open-ModelsTab 'Coding' } catch { $ui.ModelsText.Text = "Failed: $_" } }
     }
@@ -2793,7 +2800,8 @@ function Update-SetupProgress {
 
 # the Start button of step 2
 function Start-SetupSource {
-    if ($ui.SetupSrcDownload.IsChecked) { Start-ProgramsDownload (Get-ReadyBackend $script:setupHw.Maker); return }
+    # Get-ModelsHw never gives nothing: without a maker the download would be the CPU build on a GPU computer
+    if ($ui.SetupSrcDownload.IsChecked) { Start-ProgramsDownload (Get-ReadyBackend (Get-ModelsHw).Maker); return }
     if ($script:setupBusy -or $script:step -or $script:upd -in $script:updBusy) { $ui.SetupText.Text = 'Another task runs now. Try again when it is complete.'; return }
     $ui.SetupLog.Visibility = 'Visible'
     $script:setupFollow = $true
@@ -4715,6 +4723,15 @@ if ($SelfTest) {
     "a 429 in the background: queue [$($script:fitQueue.ToArray() -join ', ')] | marked as failed $($script:hfFail.ContainsKey('c/one')) | wait $([int]($script:hfSlowUntil - (Get-Date)).TotalSeconds) s | no fit request starts: $(Update-HfJobs; -not $script:hfJobs.ContainsKey('fit'))"
     Receive-Detail (& $ans $false 429 '') 'c/sel'
     "a 429 for a selected model: the pane can show it $($script:hfFail.ContainsKey('c/sel'))"
+    # reopening the Models page: the hardware is read again, the list is drawn again, and Setup keeps its GPU maker
+    $script:hfCache['a/coder-GGUF'] = Convert-HfDetail $fakeDetail
+    $script:mTab = 'Search'; $script:mItems = @([pscustomobject]@{ Repo = 'a/coder-GGUF'; Downloads = 1; Likes = 0; Updated = ''; Flags = $null })
+    $script:setupHw = [pscustomobject]@{ Maker = 'nvidia'; Gpus = @(); GpuName = ''; VramMiB = 0; Shared = $false; Offload = $false; RamGB = 4; FreeGB = 1 }; $script:hwKey = Get-ProgramKey $script:ServerExe
+    $rowState = { if ($ui.ModelsList.Children.Count) { $ui.ModelsList.Children[0].Content.Children[1].Children[0].Text } else { '(no row)' } }
+    Update-ModelsView; $before = & $rowState
+    Show-Page 'Models'; $after = & $rowState
+    "reopen the Models page: list before [$before] after [$after] | the hardware is never empty: $([bool]$script:setupHw) | ready programs would be for: $(Get-ReadyBackend (Get-ModelsHw).Maker)"
+    Show-Page 'Server'; $script:mTab = ''; $script:mItems = @()
     $script:fitQueue.Clear()
     $script:hfSlowUntil = [datetime]::MinValue; $script:hfSite = $keepSite; $script:mSelected = ''; $script:mTab = ''
     $now = [datetime]::UtcNow
