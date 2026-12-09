@@ -319,15 +319,18 @@ $script:runValueName = 'Forge'
 # The values under HKCU Run that belong to Forge, as text: its own name, and any value that starts a Forge.ps1.
 # Other programs change their own values at any time, so their values are not in the print. The self test
 # compares the print of its start with the print at its end (G-5: a test run writes nothing in the registry).
+# A key that is not there and a key with no value of Forge give the same print: on a new Windows profile,
+# another program makes the empty key at any time (seen on the runner of GitHub).
 function Get-RunKeyPrint {
     $k = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey($script:runKeyPath, $false)
-    if (-not $k) { return '(no key)' }
+    if (-not $k) { return '(no value of Forge)' }
     try {
         $own = foreach ($n in $k.GetValueNames()) {
             $v = [string]$k.GetValue($n, '', [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
             if ($n -eq $script:runValueName -or $v -like '*Forge.ps1*') { '{0}|{1}|{2}' -f $n, $k.GetValueKind($n), $v }
         }
-        return ((@('(key)') + @($own | Sort-Object)) -join "`n")
+        if (-not @($own).Count) { return '(no value of Forge)' }
+        return (@($own | Sort-Object) -join "`n")
     } finally { $k.Dispose() }
 }
 $script:selfRunPrint = if ($SelfTest) { try { Get-RunKeyPrint } catch { "error: $_" } } else { '' }
