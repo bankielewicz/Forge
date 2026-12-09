@@ -3732,7 +3732,8 @@ function Get-ModelFileState($model, [string]$repo) {
 
 # The bytes that a download still needs on the disk (review finding 5): a checked file stays, a full part
 # needs only certutil, curl goes on at the end of a part, and the rest comes in full. A part counts also
-# next to a file with no fitting record: that file stays until the checked part replaces it.
+# next to a file with no fitting record: the old files stay until every new file passed (Complete-ModelSwap),
+# so an update needs the space of the old and the new files together.
 function Get-DownloadNeed($rows) {
     $need = [long]0
     foreach ($r in @($rows)) {
@@ -4392,6 +4393,57 @@ function Set-ModelsDir([string]$dir) {
 
 # ---- the download of one model ----
 
+# The last step of a model download (Codex review F4): the checks keep each new file as a part, and this
+# moves all of them when every file passed, so a stop never leaves the files of two versions. Before the
+# first move, each part must still be the file that certutil read (size and time of writing), and no
+# program may hold an installed file open. A move that fails puts back the files that moved. The records
+# are written after the last move. Not covered: Forge stopped by force between two moves.
+$script:moveFile = { param([string]$from, [string]$to) [System.IO.File]::Move($from, $to) }
+function Complete-ModelSwap($dl) {
+    $set = @($dl.Checked)
+    foreach ($c in $set) {
+        $it = Get-Item -LiteralPath $c.Part -ErrorAction Ignore
+        if (-not $it -or $it.Length -ne $c.Size -or $it.LastWriteTimeUtc.Ticks -ne $c.Written) { throw "$($c.Name).part changed after its check. No installed file changed." }
+        $old = $c.Final + '.forge-old'
+        if (Test-Path -LiteralPath $old) {
+            try { Remove-Item -LiteralPath $old -Force } catch { throw "Forge cannot remove $($c.Name).forge-old of an earlier update: a program uses it. No installed file changed." }
+        }
+        if (Test-Path -LiteralPath $c.Final) {
+            try { $h = [System.IO.File]::Open($c.Final, 'Open', 'Read', 'None'); $h.Dispose() }
+            catch { throw "A program uses $($c.Name) now. Stop that program, for example a server that runs this model. No installed file changed, and the checked new files wait as parts." }
+        }
+    }
+    $moved = [System.Collections.Generic.List[object]]::new()
+    try {
+        foreach ($c in $set) {
+            $m = [pscustomobject]@{ C = $c; Old = $false; New = $false }; $moved.Add($m)
+            if (Test-Path -LiteralPath $c.Final) { & $script:moveFile $c.Final ($c.Final + '.forge-old'); $m.Old = $true }
+            & $script:moveFile $c.Part $c.Final; $m.New = $true
+        }
+    } catch {
+        $e = $_.Exception; if ($e.InnerException) { $e = $e.InnerException }
+        $why = $e.Message.Trim(); if ($why -notmatch '[.!?]$') { $why += '.' }
+        $lost = 0
+        # put back what moved, the last move first
+        for ($i = $moved.Count - 1; $i -ge 0; $i--) {
+            $m = $moved[$i]
+            try {
+                if ($m.New) { [System.IO.File]::Move($m.C.Final, $m.C.Part) }
+                if ($m.Old) { [System.IO.File]::Move($m.C.Final + '.forge-old', $m.C.Final) }
+            } catch { $lost++; Add-UpdLog "Could not put back $($m.C.Name): $($_.Exception.Message)" }
+        }
+        if ($lost) { throw "Forge could not put the new files in place: $why It could not put back $lost old file(s): the log names them. Each file is in the folder, as .forge-old or .part." }
+        throw "Forge could not put the new files in place: $why No installed file changed."
+    }
+    foreach ($c in $set) {
+        Remove-Item -LiteralPath ($c.Final + '.forge-old') -Force -ErrorAction Ignore
+        Set-PartSource $c.Part ''
+        # the record ties the checked file to this model (Test-FileRecord)
+        Set-FileRecord $c.Final $dl.Tag $c.Sha $c.Size
+    }
+    Add-UpdLog "The $($set.Count) checked file(s) are in place."
+}
+
 function Start-ModelDownload($model, [string]$repo, [switch]$Confirmed) {
     if (Test-WorkRuns) { Set-ModelsStatus 'Another task runs now. Try again when it is complete.'; return }
     if (-not (Test-HfName $repo)) { return }
@@ -4409,8 +4461,8 @@ function Start-ModelDownload($model, [string]$repo, [switch]$Confirmed) {
     if (-not $Confirmed -and -not (Confirm-User ("Download this model?`n`n{0}{4}`nFrom: huggingface.co/{1}`nTo: {2}`nSize: {3:N1} GB   {5:N1} GB are here   {6:N1} GB to download`n`nA download that stops continues at the same place the next time." -f $model.Name, $repo, $dir, ($total / 1GB), $(if ($mm.Count) { "`nWith: $($mm[0].Name) (for images)" }), (($total - $need) / 1GB), ($need / 1GB)) 'Models')) { return }
     try { New-Item -ItemType Directory -Force -Path $dir | Out-Null } catch { Set-ModelsStatus "Cannot make the folder $dir : $_"; return }
     # A file with no fitting record stays where it is (Hugging Face can have a newer file with the same name):
-    # the download writes a new part, and the part replaces the file only after certutil checked it.
-    $script:dl = [pscustomobject]@{ Assets = $files; Index = 0; Dir = $dir; Release = $model.Name; Tag = $repo; Backend = 'model' }
+    # the download writes a new part, and the parts replace the files only after certutil checked all of them.
+    $script:dl = [pscustomobject]@{ Assets = $files; Index = 0; Dir = $dir; Release = $model.Name; Tag = $repo; Backend = 'model'; Checked = [System.Collections.Generic.List[object]]::new() }
     $script:setupBusy = $true
     try {
         Show-ModelsBusy $true
@@ -4432,7 +4484,9 @@ function Start-ModelDownload($model, [string]$repo, [switch]$Confirmed) {
                     $script:lastHash = ''
                 }))
             }
-            # certutil prints the SHA-256 on a line of its own; Add-UpdLog keeps it in $script:lastHash
+            # certutil prints the SHA-256 on a line of its own; Add-UpdLog keeps it in $script:lastHash. A checked
+            # file stays a part, with its size and time of writing. After the check of the last file, one step
+            # moves them all (Complete-ModelSwap), so a stop never leaves files of two versions (Codex review F4).
             $list.Add((New-Step "checksum of $($f.name)" $cert ([string[]]@('-hashfile', $part, 'SHA256')) $dir $null {
                 $f = $script:dl.Assets[$script:dl.Index]; $part = Join-Path $script:dl.Dir ($f.name + '.part')
                 if ($script:lastHash -ne $f.sha) {
@@ -4440,13 +4494,12 @@ function Start-ModelDownload($model, [string]$repo, [switch]$Confirmed) {
                     Set-PartSource $part ''
                     throw "$($f.name) does not match its checksum. The file was removed."
                 }
-                Move-Item -LiteralPath $part -Destination (Join-Path $script:dl.Dir $f.name) -Force
-                Set-PartSource $part ''
-                # the record ties the checked file to this model (Test-FileRecord)
-                Set-FileRecord (Join-Path $script:dl.Dir $f.name) $script:dl.Tag $f.sha $f.size
+                $it = Get-Item -LiteralPath $part
+                $script:dl.Checked.Add([pscustomobject]@{ Name = $f.name; Part = $part; Final = (Join-Path $script:dl.Dir $f.name); Sha = $f.sha; Size = [long]$f.size; Written = $it.LastWriteTimeUtc.Ticks })
                 Add-UpdLog "$($f.name): size and checksum are correct."
                 $script:lastHash = ''
                 $script:dl.Index++
+                if ($script:dl.Index -ge @($script:dl.Assets).Count) { Complete-ModelSwap $script:dl }
             }))
         }
         $script:lastHash = ''
@@ -5705,6 +5758,71 @@ if ($SelfTest) {
         [System.IO.File]::WriteAllBytes((Join-Path $dirG 'Swap-Q4.gguf.part'), [byte[]]::new(40))
         $needSwapFull = Get-DownloadNeed (Get-ModelFileState $dG.Models[0] $repoG).Rows
         Assert-Check ($needSwap -eq 5 -and $needSwapFull -eq 0) "a replacement download that stopped needs only the bytes left (35 of 40: $needSwap | a full part: $needSwapFull)"
+        # Codex review F4: an update of a split model replaces its files only when every new file passed, so
+        # a stop leaves no files of two versions. Installed: two parts and a picture file with fitting records
+        # of an older version. New: full parts, so certutil alone runs (no network, as the checks above).
+        $repoU = 'owner-u/Upd-GGUF'
+        $newU = @([byte[]](4, 5, 6), [byte[]](7, 8, 9), [byte[]](10, 11, 12))
+        $shaU = @($newU | ForEach-Object { [System.Convert]::ToHexString([System.Security.Cryptography.SHA256]::HashData([byte[]]$_)).ToLowerInvariant() })
+        $namesU = 'Upd-Q4-00001-of-00002.gguf', 'Upd-Q4-00002-of-00002.gguf', 'mmproj-Upd-f16.gguf'
+        $dU = & $mkD $repoU @(@($namesU[0], 3, $shaU[0]), @($namesU[1], 3, $shaU[1]), @($namesU[2], 3, $shaU[2])); $script:hfCache[$repoU] = $dU
+        $dirU = Get-ModelDir $repoU; New-Item -ItemType Directory -Force -Path $dirU | Out-Null
+        $pathsU = @($namesU | ForEach-Object { Join-Path $dirU $_ })
+        $oldBytesU = $fileBytes -join ','
+        $setOldU = { foreach ($p in $pathsU) { Remove-Item -LiteralPath "$p.part" -Force -ErrorAction Ignore; [System.IO.File]::WriteAllBytes($p, $fileBytes); Set-FileRecord $p $repoU $shaA 3 } }
+        $putPartsU = { param($second) for ($i = 0; $i -lt 3; $i++) { [System.IO.File]::WriteAllBytes("$($pathsU[$i]).part", $(if ($i -eq 1) { [byte[]]$second } else { $newU[$i] })) } }
+        $stateU = {
+            $recU = (Get-ModelsData).files
+            [pscustomobject]@{
+                Bytes = @($pathsU | ForEach-Object { if (Test-Path -LiteralPath $_) { ([System.IO.File]::ReadAllBytes($_)) -join ',' } else { 'none' } })
+                Shas = @($pathsU | ForEach-Object { [string]$recU[$_].sha256 })
+                Parts = @($pathsU | Where-Object { Test-Path -LiteralPath "$_.part" }).Count
+                OldLeft = @($pathsU | Where-Object { Test-Path -LiteralPath "$_.forge-old" }).Count
+            }
+        }
+        $oldSetU = { param($u) @($u.Bytes | Where-Object { $_ -ne $oldBytesU }).Count -eq 0 -and @($u.Shas | Where-Object { $_ -ne $shaA }).Count -eq 0 -and $u.OldLeft -eq 0 }
+        $keepSiteU = $script:hfSite; $script:hfSite = 'http://127.0.0.1:9'
+        try {
+            # 1. the second part fails its check: no installed file changes, and the checked first part stays
+            & $setOldU; & $putPartsU ([byte[]](0, 0, 0))
+            Start-ModelDownload $dU.Models[0] $repoU -Confirmed; & $pumpM
+            $u1 = & $stateU
+            Assert-Check ((& $oldSetU $u1) -and (Test-Path -LiteralPath "$($pathsU[0]).part")) "an update that stops after the first part keeps the old set (installed: [$($u1.Bytes -join ' | ')], old [$oldBytesU] | records of the old version: $(@($u1.Shas | Where-Object { $_ -eq $shaA }).Count) of 3 | the checked first part stays: $(Test-Path -LiteralPath "$($pathsU[0]).part") | page says: $($ui.ModelsText.Text))"
+            # 2. Continue with a good second part: the last check moves all three files, then writes their records
+            & $putPartsU $newU[1]
+            Start-ModelDownload $dU.Models[0] $repoU -Confirmed; & $pumpM
+            $u2 = & $stateU
+            $rowU = @(Get-Models $mRoot | Where-Object { $_.Path -eq $pathsU[0] })
+            $newOkU = (($u2.Bytes -join '|') -eq (($newU | ForEach-Object { $_ -join ',' }) -join '|')) -and (($u2.Shas -join '|') -eq ($shaU -join '|'))
+            Assert-Check ($newOkU -and $u2.Parts -eq 0 -and $u2.OldLeft -eq 0 -and $rowU.Count -eq 1 -and [string]$rowU[0].Mmproj -eq $pathsU[2]) "Continue replaces all files of the update when every file passed (installed: [$($u2.Bytes -join ' | ')] | records of the new version: $newOkU | parts left: $($u2.Parts), old files left: $($u2.OldLeft) | the model box: $($rowU.Count) row, picture file [$([System.IO.Path]::GetFileName([string]$rowU[0].Mmproj))])"
+            # 3. a program holds an installed file open: the swap moves nothing, and the page names the file
+            & $setOldU; & $putPartsU $newU[1]
+            $holdU = [System.IO.File]::Open($pathsU[1], 'Open', 'Read', 'None')
+            try { Start-ModelDownload $dU.Models[0] $repoU -Confirmed; & $pumpM } finally { $holdU.Dispose() }
+            $u3 = & $stateU
+            Assert-Check ((& $oldSetU $u3) -and $u3.Parts -eq 3 -and $ui.ModelsText.Text -clike "*A program uses $($namesU[1])*Continue*") "an update with an installed file in use changes no installed file, and names the file (installed: [$($u3.Bytes -join ' | ')] | old records: $(@($u3.Shas | Where-Object { $_ -eq $shaA }).Count) of 3 | parts kept: $($u3.Parts) | page says: $($ui.ModelsText.Text))"
+            # 4. a move fails after the first file moved: the files that moved go back (a stand-in for the move)
+            & $setOldU; & $putPartsU $newU[1]
+            $keepMoveU = $script:moveFile; $script:moveCallsU = 0
+            $script:moveFile = { param([string]$from, [string]$to) $script:moveCallsU++; if ($script:moveCallsU -eq 3) { throw 'a stand-in for a move that fails' }; [System.IO.File]::Move($from, $to) }
+            try { Start-ModelDownload $dU.Models[0] $repoU -Confirmed; & $pumpM } finally { $script:moveFile = $keepMoveU }
+            $u4 = & $stateU
+            Assert-Check ((& $oldSetU $u4) -and $u4.Parts -eq 3 -and $script:moveCallsU -eq 3 -and $ui.ModelsText.Text -clike '*No installed file changed*') "a move that fails puts back the files that moved (moves tried: $($script:moveCallsU) | installed: [$($u4.Bytes -join ' | ')] | parts kept: $($u4.Parts), old files left: $($u4.OldLeft) | page says: $($ui.ModelsText.Text))"
+            # 5. a part that changes after its check is not moved: the swap compares its size and time of writing
+            & $setOldU; & $putPartsU $newU[1]
+            $touchedU = $false
+            Start-ModelDownload $dU.Models[0] $repoU -Confirmed
+            for ($i = 0; $i -lt 150 -and ($script:step -or $script:steps.Count -or $script:setupBusy); $i++) {
+                Start-Sleep -Milliseconds 100; Update-Tasks
+                if (-not $touchedU -and $script:dl -and @($script:dl.Checked).Count -eq 1) { [System.IO.File]::WriteAllBytes("$($pathsU[0]).part", [byte[]](6, 6, 6)); $touchedU = $true }
+            }
+            $u5 = & $stateU
+            Assert-Check ($touchedU -and (& $oldSetU $u5) -and $ui.ModelsText.Text -clike '*changed after its check*') "a part that changed after its check is not moved (changed: $touchedU | installed: [$($u5.Bytes -join ' | ')] | page says: $($ui.ModelsText.Text))"
+            # 6. the disk check of an update asks for the new files in full: the old files stay until the swap
+            & $setOldU
+            $needU = Get-DownloadNeed (Get-ModelFileState $dU.Models[0] $repoU).Rows
+            Assert-Check ($needU -eq 9) "the disk check of an update counts the new files beside the old ones (need: $needU bytes, want 9)"
+        } finally { $script:hfSite = $keepSiteU }
         # the model box: one file name from two owners
         foreach ($o in 'owner-x', 'owner-y') { $dx = Join-Path $mRoot "$o\Dup-GGUF"; New-Item -ItemType Directory -Force -Path $dx | Out-Null; [System.IO.File]::WriteAllBytes((Join-Path $dx 'Dup-Q4.gguf'), $fileBytes) }
         $dupLabels = @(Get-Models $mRoot | Where-Object { $_.Path -like '*Dup-Q4.gguf' } | ForEach-Object Label)
