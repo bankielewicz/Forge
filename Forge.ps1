@@ -3971,8 +3971,8 @@ function Start-ModelDownload($model, [string]$repo, [switch]$Confirmed) {
     if ((Get-FreeGB $dir) * 1GB -lt $need * 1.02) { Set-ModelsStatus ('Not sufficient disk space: the download needs {0:N1} GB more on the drive of {1}.' -f ($need / 1GB), $ModelsDir); return }
     if (-not $Confirmed -and -not (Confirm-User ("Download this model?`n`n{0}{4}`nFrom: huggingface.co/{1}`nTo: {2}`nSize: {3:N1} GB   {5:N1} GB are here   {6:N1} GB to download`n`nA download that stops continues at the same place the next time." -f $model.Name, $repo, $dir, ($total / 1GB), $(if ($mm.Count) { "`nWith: $($mm[0].Name) (for images)" }), (($total - $need) / 1GB), ($need / 1GB)) 'Models')) { return }
     try { New-Item -ItemType Directory -Force -Path $dir | Out-Null } catch { Set-ModelsStatus "Cannot make the folder $dir : $_"; return }
-    # a file with no record becomes a part again: certutil checks it, or curl goes on, or it starts again
-    foreach ($r in @($files | Where-Object { $_.State -eq 'unknown' })) { Move-Item -LiteralPath $r.Path -Destination ($r.Path + '.part') -Force }
+    # A file with no fitting record stays where it is (Hugging Face can have a newer file with the same name):
+    # the download writes a new part, and the part replaces the file only after certutil checked it.
     $script:dl = [pscustomobject]@{ Assets = $files; Index = 0; Dir = $dir; Release = $model.Name; Tag = $repo; Backend = 'model' }
     $script:setupBusy = $true
     try {
@@ -5141,12 +5141,21 @@ if ($SelfTest) {
         [System.IO.File]::WriteAllBytes((Join-Path $dirD 'Big-Q4_K_M.gguf.part'), [byte[]]::new(40))
         $needFull = Get-DownloadNeed (Get-ModelFileState $dD.Models[0] $repoD).Rows
         Assert-Check ($needPart -eq 5 -and $needFull -eq 0) "a continued download needs only the bytes left (35 of 40 here: $needPart | a full part: $needFull)"
+        # a download keeps a file with no fitting record until a checked file replaces it; offline, as the
+        # Models checks are: nothing answers at 127.0.0.1:9, so the download fails at once
+        $dE = & $mkD 'owner-e/Keep-GGUF' @(, @('Keep-Q4_K_M.gguf', 3, ('e' * 64))); $script:hfCache['owner-e/Keep-GGUF'] = $dE
+        $dirE = Get-ModelDir 'owner-e/Keep-GGUF'; New-Item -ItemType Directory -Force -Path $dirE | Out-Null
+        $keepModelFile = Join-Path $dirE 'Keep-Q4_K_M.gguf'; [System.IO.File]::WriteAllBytes($keepModelFile, $fileBytes)
+        $keepSite = $script:hfSite; $script:hfSite = 'http://127.0.0.1:9'
+        try { Start-ModelDownload $dE.Models[0] 'owner-e/Keep-GGUF' -Confirmed; & $pumpM } finally { $script:hfSite = $keepSite }
+        $keptBytes = (Test-Path -LiteralPath $keepModelFile) -and (([System.IO.File]::ReadAllBytes($keepModelFile)) -join ',') -eq ($fileBytes -join ',')
+        Assert-Check $keptBytes "a download keeps a file with no fitting record until a checked file replaces it (the file is there with its bytes: $keptBytes | page says: $($ui.ModelsText.Text))"
         # the model box: one file name from two owners
         foreach ($o in 'owner-x', 'owner-y') { $dx = Join-Path $mRoot "$o\Dup-GGUF"; New-Item -ItemType Directory -Force -Path $dx | Out-Null; [System.IO.File]::WriteAllBytes((Join-Path $dx 'Dup-Q4.gguf'), $fileBytes) }
         $dupLabels = @(Get-Models $mRoot | Where-Object { $_.Path -like '*Dup-Q4.gguf' } | ForEach-Object Label)
         Assert-Check ($dupLabels.Count -eq 2 -and ($dupLabels -join ' ') -match 'owner-x\\Dup-GGUF' -and ($dupLabels -join ' ') -match 'owner-y\\Dup-GGUF') "the model box shows the folder when two owners have one file name ([$($dupLabels -join ' | ')])"
     } finally {
-        foreach ($k in $repoA, $repoB, $repoC, $repoD) { [void]$script:hfCache.Remove($k) }
+        foreach ($k in $repoA, $repoB, $repoC, $repoD, 'owner-e/Keep-GGUF') { [void]$script:hfCache.Remove($k) }
         $script:otherSource.Clear()
         $script:ModelsDir = $keepMd; $script:modelsFile = $keepMf3; Update-Models
         for ($i = 0; $i -lt $ui.ModelBox.Items.Count; $i++) { if ($ui.ModelBox.Items[$i].Path -eq $keepSelM) { $ui.ModelBox.SelectedIndex = $i; break } }
