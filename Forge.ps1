@@ -8398,12 +8398,22 @@ if ($SelfTest) {
     # Plan item 4, AC-4.4: Quit asks the questions that Close asked before item 4, with the same words and in the same
     # order. Confirm-Quit is the code that moved out of the Closing handler. A self test answers No, so a case ends at
     # its first question and stops nothing. The flags of the jobs are cleared before each case; they and the logs
-    # are put back after.
+    # are put back after. Every call that stops a job is a stand-in that only records (the runner of git and cmake,
+    # the runner of the Setup test, Restore-Programs, Remove-SetupTemp and Stop-SpeedTest): a copy that lost a
+    # question fails here and reaches no real runner and no folder of the user.
     $miss4b = Get-MissingFunctions 'Confirm-Quit'
     $bad4b = @(); $err4b = ''
     if (-not $miss4b) {
-        $keep4b = [pscustomobject]@{ Speed = $script:speedTest; SetupBusy = $script:setupBusy; Step = $script:step; Test = $script:test; Upd = $script:upd; Dl = $script:dl; Follow = $script:setupFollow; UpdLog = $ui.UpdLog.Text; SetupLog = $ui.SetupLog.Text }
+        $keep4b = [pscustomobject]@{ Speed = $script:speedTest; SetupBusy = $script:setupBusy; Step = $script:step; Test = $script:test; Upd = $script:upd; Dl = $script:dl; Follow = $script:setupFollow; UpdLog = $ui.UpdLog.Text; SetupLog = $ui.SetupLog.Text
+            Task = $task; TestRunner = $script:testRunner; Restore = ${function:Restore-Programs}; Temp = ${function:Remove-SetupTemp}; StopSpeed = ${function:Stop-SpeedTest} }
         try {
+            $script:stops4b = [System.Collections.Generic.List[string]]::new()
+            $fakeTask4b = [pscustomobject]@{ P = $null }; $fakeTask4b | Add-Member ScriptMethod Stop { $script:stops4b.Add('task') }
+            $fakeTest4b = [pscustomobject]@{}; $fakeTest4b | Add-Member ScriptMethod Stop { $script:stops4b.Add('test server') }
+            $script:task = $fakeTask4b; $script:testRunner = $fakeTest4b
+            ${function:Restore-Programs} = { $script:stops4b.Add('restore programs') }
+            ${function:Remove-SetupTemp} = { $script:stops4b.Add('remove setup temp') }
+            ${function:Stop-SpeedTest} = { $script:stops4b.Add('speed test') }
             $cases4b = @(
                 @{ N = 'nothing runs';       Kind = '';         Text = '';                                                                                  Set = { } }
                 @{ N = 'speed test';         Kind = 'question'; Text = 'The speed test of the Performance page runs now.';                                  Set = { $script:speedTest = [pscustomobject]@{} } }
@@ -8419,15 +8429,18 @@ if ($SelfTest) {
             foreach ($c4 in $cases4b) {
                 $script:speedTest = $null; $script:setupBusy = $false; $script:step = $null; $script:test = $null; $script:upd = ''; $script:dl = $null; $script:setupFollow = $false
                 & $c4.Set
+                $script:stops4b.Clear()
                 $n0 = $ui.UpdLog.Text.Length
                 $r4 = Confirm-Quit
                 $asked4 = @([regex]::Matches($ui.UpdLog.Text.Substring($n0), '(?m)^(question|note) \((?:answered No|not shown) in a test\): ([^\r\n]*)') | ForEach-Object { "$($_.Groups[1].Value): $($_.Groups[2].Value)" })
                 $want4b = if ($c4.Kind) { "$($c4.Kind): $($c4.Text)" } else { '' }
-                if ([bool]$r4 -ne (-not $c4.Kind) -or ($asked4 -join '|') -cne $want4b) { $bad4b += "$($c4.N): $r4 [$($asked4 -join ' / ')]" }
+                if ([bool]$r4 -ne (-not $c4.Kind) -or ($asked4 -join '|') -cne $want4b -or $script:stops4b.Count) { $bad4b += "$($c4.N): $r4 [$($asked4 -join ' / ')]$(if ($script:stops4b.Count) { " stopped: $($script:stops4b -join ',')" })" }
             }
         } catch { $err4b = "$_" } finally {
             $script:speedTest = $keep4b.Speed; $script:setupBusy = $keep4b.SetupBusy; $script:step = $keep4b.Step; $script:test = $keep4b.Test; $script:upd = $keep4b.Upd; $script:dl = $keep4b.Dl; $script:setupFollow = $keep4b.Follow
             $ui.UpdLog.Text = $keep4b.UpdLog; $ui.SetupLog.Text = $keep4b.SetupLog
+            $script:task = $keep4b.Task; $script:testRunner = $keep4b.TestRunner
+            ${function:Restore-Programs} = $keep4b.Restore; ${function:Remove-SetupTemp} = $keep4b.Temp; ${function:Stop-SpeedTest} = $keep4b.StopSpeed
         }
     }
     Assert-Check (-not $miss4b -and -not $err4b -and $bad4b.Count -eq 0) "Quit asks the questions that Close asked, with the same words and in the same order (wrong: [$($bad4b -join '; ')]$(if ($miss4b) { " | missing: $($miss4b -join ', ')" })$(if ($err4b) { " | error: $err4b" }))"
