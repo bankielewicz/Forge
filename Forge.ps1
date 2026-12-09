@@ -423,6 +423,8 @@ function Test-NotAModelName([string]$name) { return [bool]($name -match '(?i)(^|
 function Get-Models([string]$dir) {
     if (-not (Test-Path $dir)) { return @() }
     $all = Get-ChildItem -Path $dir -Recurse -Filter *.gguf -File
+    # the records of checked files (Set-FileRecord) tell which picture file belongs to which model file
+    $recs = (Get-ModelsData).files
     $list = foreach ($f in $all) {
         if ($f.Name -like 'mmproj*' -or (Test-NotAModelName $f.Name)) { continue }
         $parts = @($f)
@@ -432,7 +434,11 @@ function Get-Models([string]$dir) {
             $name = $Matches[1]
             $parts = @($all | Where-Object { $_.DirectoryName -eq $f.DirectoryName -and $_.Name -like "$name-*-of-$($Matches[3]).gguf" })
         }
-        $mmproj = $all | Where-Object { $_.DirectoryName -eq $f.DirectoryName -and $_.Name -like 'mmproj*' } | Select-Object -First 1
+        # the picture file: one with a record of the repository of the model file comes first, and one with a
+        # record of another repository never counts (an old folder can hold the files of two publishers)
+        $mrepo = [string]$recs[$f.FullName].repo
+        $mms = @($all | Where-Object { $_.DirectoryName -eq $f.DirectoryName -and $_.Name -like 'mmproj*' } | Where-Object { -not $mrepo -or -not $recs[$_.FullName] -or [string]$recs[$_.FullName].repo -eq $mrepo })
+        $mmproj = @($mms | Where-Object { $mrepo -and [string]$recs[$_.FullName].repo -eq $mrepo }) + @($mms) | Select-Object -First 1
         $gb = ($parts | Measure-Object Length -Sum).Sum / 1GB
         $label = '{0}  ({1:N1} GB, {2} part{3}{4})' -f $name, $gb, $parts.Count, $(if ($parts.Count -ne 1) { 's' }), $(if ($mmproj) { ', vision' })
         [pscustomobject]@{ Label = $label; Path = $f.FullName; Mmproj = $mmproj.FullName; Name = $name }
@@ -3309,8 +3315,13 @@ function Get-ModelFileState($model, [string]$repo) {
     $oldOk = @($model.Files).Count -gt 0 -and @($model.Files | Where-Object { $p = Join-Path $old $_.name; -not (Test-FileRecord $rec[$p] $repo $_ $p) }).Count -eq 0
     $dir = if ($oldOk) { $old } else { $new }
     $need = @($model.Files)
-    $mm = if ($script:hfCache.ContainsKey($repo)) { $script:hfCache[$repo].Mmproj } else { $null }
-    if ($mm -and -not @(Get-ChildItem -LiteralPath $dir -Filter 'mmproj*.gguf' -File -ErrorAction Ignore).Count) { $need += $mm }
+    # The picture file (mmproj) of a vision model: a picture file of this repository with a fitting record in
+    # the folder counts. Else the one that Select-Mmproj chose is required. Any other mmproj file can belong to
+    # another model, so it does not count (review: a model was ready with the picture file of another model).
+    $hd = if ($script:hfCache.ContainsKey($repo)) { $script:hfCache[$repo] } else { $null }
+    $mmAll = @($hd.Mmprojs | Where-Object { $_ })
+    $mmOk = @($mmAll | Where-Object { $p = Join-Path $dir $_.name; Test-FileRecord $rec[$p] $repo $_ $p })
+    if ($hd.Mmproj -and -not $mmOk.Count) { $need += $hd.Mmproj }
     $rows = foreach ($f in $need) {
         $final = Join-Path $dir $f.name; $part = $final + '.part'
         $have = if (Test-Path -LiteralPath $part) { [long](Get-Item -LiteralPath $part).Length } else { [long]0 }
@@ -3325,14 +3336,25 @@ function Get-ModelFileState($model, [string]$repo) {
             if ((Test-Path -LiteralPath $p) -and -not (Test-FileRecord $rec[$p] $repo $_ $p)) { [pscustomobject]@{ Name = $_.name; Size = [long]$_.size; Sha = $_.sha; Path = $p } }
         })
     }
+    # another picture file of this repository in the folder, with no fitting record: Check it reads it
+    if (-not $mmOk.Count) {
+        $other = @($other) + @($mmAll | Where-Object { $_.name -ne $hd.Mmproj.name } | ForEach-Object {
+            $p = Join-Path $dir $_.name
+            if ((Test-Path -LiteralPath $p) -and -not (Test-FileRecord $rec[$p] $repo $_ $p)) { [pscustomobject]@{ Name = $_.name; Size = [long]$_.size; Sha = $_.sha; Path = $p } }
+        })
+    }
     return [pscustomobject]@{ Dir = $dir; Rows = @($rows); Other = @($other) }
 }
 
 # The bytes that a download still needs on the disk (review finding 5): a checked file stays, a full part
-# needs only certutil, curl goes on at the end of a part, and the rest comes in full.
+# needs only certutil, curl goes on at the end of a part, and the rest comes in full. A part counts also
+# next to a file with no fitting record: that file stays until the checked part replaces it.
 function Get-DownloadNeed($rows) {
     $need = [long]0
-    foreach ($r in @($rows)) { $need += switch ($r.State) { 'verified' { 0 } 'check' { 0 } 'part' { $r.Size - $r.Have } default { $r.Size } } }
+    foreach ($r in @($rows)) {
+        if ($r.State -eq 'verified') { continue }
+        $need += if ($r.Have -gt 0) { switch (Get-PartAction $r.Have $r.Size) { 'check' { 0 } 'restart' { $r.Size } default { $r.Size - $r.Have } } } else { $r.Size }
+    }
     return $need
 }
 
@@ -3505,7 +3527,7 @@ function Convert-HfDetail($o) {
         Repo = $repo; License = ($lic -replace '[^A-Za-z0-9 ._+-]', ''); Base = $base
         Downloads = [double]$o.downloads; Likes = [double]$o.likes; Updated = $o.lastModified
         Flags = (Get-HfFlags $o.gguf ([string]$o.pipeline_tag) $o.gated)
-        Models = @(Group-HfModels $files); Mmproj = (Select-Mmproj $files)
+        Models = @(Group-HfModels $files); Mmproj = (Select-Mmproj $files); Mmprojs = @($files | Where-Object { $_.name -like 'mmproj*' })
     }
 }
 
@@ -3857,7 +3879,7 @@ function Show-ModelDetail($d) {
             # one answer for the details, the download, the disk check and Check it (Get-ModelFileState)
             $fs = Get-ModelFileState $m $d.Repo
             $here = @($fs.Rows | Where-Object { $_.State -ne 'verified' }).Count -eq 0
-            $part = @($fs.Rows | Where-Object { $_.State -in 'part', 'check', 'restart', 'verified' }).Count -gt 0
+            $part = @($fs.Rows | Where-Object { $_.State -eq 'verified' -or $_.Have -gt 0 }).Count -gt 0
             $checks = @($fs.Other) + @($fs.Rows | Where-Object { $_.State -eq 'unknown' })
             $grid = [Windows.Controls.Grid]::new()
             foreach ($w in '84', '*', 'Auto') {
@@ -5150,12 +5172,36 @@ if ($SelfTest) {
         try { Start-ModelDownload $dE.Models[0] 'owner-e/Keep-GGUF' -Confirmed; & $pumpM } finally { $script:hfSite = $keepSite }
         $keptBytes = (Test-Path -LiteralPath $keepModelFile) -and (([System.IO.File]::ReadAllBytes($keepModelFile)) -join ',') -eq ($fileBytes -join ',')
         Assert-Check $keptBytes "a download keeps a file with no fitting record until a checked file replaces it (the file is there with its bytes: $keptBytes | page says: $($ui.ModelsText.Text))"
+        # a vision model with the picture file of another model in its folder is not ready; a picture file of
+        # its own repository counts once Check it found its SHA-256, and the model box gives it that one
+        $repoF = 'owner-f/Pic-GGUF'
+        $dF = & $mkD $repoF @(@('Pic-Q4.gguf', 3, $shaA), @('mmproj-Pic-f16.gguf', 3, ('f' * 64)), @('mmproj-Pic-f32.gguf', 3, $shaA)); $script:hfCache[$repoF] = $dF
+        $dirF = Get-ModelDir $repoF; New-Item -ItemType Directory -Force -Path $dirF | Out-Null
+        [System.IO.File]::WriteAllBytes((Join-Path $dirF 'Pic-Q4.gguf'), $fileBytes); Set-FileRecord (Join-Path $dirF 'Pic-Q4.gguf') $repoF $shaA 3
+        [System.IO.File]::WriteAllBytes((Join-Path $dirF 'mmproj-Other.gguf'), $fileBytes)
+        $readyF1 = @((Get-ModelFileState $dF.Models[0] $repoF).Rows | Where-Object State -ne 'verified').Count -eq 0
+        [System.IO.File]::WriteAllBytes((Join-Path $dirF 'mmproj-Pic-f32.gguf'), $fileBytes)
+        Start-ModelCheck $dF.Models[0] $repoF; & $pumpM
+        $readyF2 = @((Get-ModelFileState $dF.Models[0] $repoF).Rows | Where-Object State -ne 'verified').Count -eq 0
+        Assert-Check (-not $readyF1 -and $readyF2) "a picture file counts only as a checked file of the repository of the model (with the picture file of another model: ready $readyF1 | after Check it of its own: ready $readyF2)"
+        $pairF = [string]@(Get-Models $mRoot | Where-Object { $_.Path -eq (Join-Path $dirF 'Pic-Q4.gguf') })[0].Mmproj
+        Assert-Check ($pairF -eq (Join-Path $dirF 'mmproj-Pic-f32.gguf')) "the model box gives a model the checked picture file of its repository ([$([System.IO.Path]::GetFileName($pairF))])"
+        # a replacement download that stopped: the old file stays, and its part counts
+        $repoG = 'owner-g/Swap-GGUF'
+        $dG = & $mkD $repoG @(, @('Swap-Q4.gguf', 40, ('9' * 64))); $script:hfCache[$repoG] = $dG
+        $dirG = Get-ModelDir $repoG; New-Item -ItemType Directory -Force -Path $dirG | Out-Null
+        [System.IO.File]::WriteAllBytes((Join-Path $dirG 'Swap-Q4.gguf'), $fileBytes)
+        [System.IO.File]::WriteAllBytes((Join-Path $dirG 'Swap-Q4.gguf.part'), [byte[]]::new(35))
+        $needSwap = Get-DownloadNeed (Get-ModelFileState $dG.Models[0] $repoG).Rows
+        [System.IO.File]::WriteAllBytes((Join-Path $dirG 'Swap-Q4.gguf.part'), [byte[]]::new(40))
+        $needSwapFull = Get-DownloadNeed (Get-ModelFileState $dG.Models[0] $repoG).Rows
+        Assert-Check ($needSwap -eq 5 -and $needSwapFull -eq 0) "a replacement download that stopped needs only the bytes left (35 of 40: $needSwap | a full part: $needSwapFull)"
         # the model box: one file name from two owners
         foreach ($o in 'owner-x', 'owner-y') { $dx = Join-Path $mRoot "$o\Dup-GGUF"; New-Item -ItemType Directory -Force -Path $dx | Out-Null; [System.IO.File]::WriteAllBytes((Join-Path $dx 'Dup-Q4.gguf'), $fileBytes) }
         $dupLabels = @(Get-Models $mRoot | Where-Object { $_.Path -like '*Dup-Q4.gguf' } | ForEach-Object Label)
         Assert-Check ($dupLabels.Count -eq 2 -and ($dupLabels -join ' ') -match 'owner-x\\Dup-GGUF' -and ($dupLabels -join ' ') -match 'owner-y\\Dup-GGUF') "the model box shows the folder when two owners have one file name ([$($dupLabels -join ' | ')])"
     } finally {
-        foreach ($k in $repoA, $repoB, $repoC, $repoD, 'owner-e/Keep-GGUF') { [void]$script:hfCache.Remove($k) }
+        foreach ($k in $repoA, $repoB, $repoC, $repoD, 'owner-e/Keep-GGUF', 'owner-f/Pic-GGUF', 'owner-g/Swap-GGUF') { [void]$script:hfCache.Remove($k) }
         $script:otherSource.Clear()
         $script:ModelsDir = $keepMd; $script:modelsFile = $keepMf3; Update-Models
         for ($i = 0; $i -lt $ui.ModelBox.Items.Count; $i++) { if ($ui.ModelBox.Items[$i].Path -eq $keepSelM) { $ui.ModelBox.SelectedIndex = $i; break } }
