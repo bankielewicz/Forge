@@ -1197,8 +1197,20 @@ function Get-Text([string]$url) {
     return [pscustomobject]@{ Code = [int]$r.StatusCode; Body = $r.Content.ReadAsStringAsync().GetAwaiter().GetResult() }
 }
 
+# The port as a whole number from 1 to 65535, or 0 when the text is not one (Codex review F3). Each reader
+# that builds an address or a command line uses this, never the text of the Port box: a text such as
+# 8080@host.example would put another host in an address.
+function Get-PortNumber([string]$text = $ui.PortBox.Text) {
+    $t = "$text".Trim()
+    if ($t -cnotmatch '^[0-9]{1,5}\z') { return 0 }
+    $n = [int]$t
+    if ($n -lt 1 -or $n -gt 65535) { return 0 }
+    return $n
+}
+
 # 'ready', 'loading', or 'none'. /health needs no API key, so this also works for protected servers.
 function Get-LlamaHealth([string]$port) {
+    if (-not (Get-PortNumber $port)) { return 'none' }      # a text that is not a port gets no request
     try {
         $r = Get-Text "http://127.0.0.1:$port/health"
         if ($r.Code -eq 200 -and $r.Body -match '"status"\s*:\s*"ok"') { return 'ready' }
@@ -1210,6 +1222,7 @@ function Get-LlamaHealth([string]$port) {
 # Many services answer /health. True only when the server on the port is known to be llama-server:
 # a Windows process named llama-server owns the port, or (no Windows owner, e.g. WSL) /props has build_info.
 function Test-IsLlamaServer([string]$port, $owner) {
+    if (-not (Get-PortNumber $port)) { return $false }
     if ($owner.Found) { return [bool]($owner.Proc -and $owner.Proc.ProcessName -eq 'llama-server') }
     try { return ((Get-Text "http://127.0.0.1:$port/props").Body -match '"build_info"') } catch { return $false }
 }
@@ -1434,7 +1447,8 @@ function Get-ServerArgs([switch]$NoExtra) {
     $a += '--jinja'
     if ($ui.FaChk.IsChecked) { $a += @('-fa', 'on') }
     $a += @(Get-CoreArgs)
-    $a += @('--host', '127.0.0.1', '--port', $ui.PortBox.Text.Trim(), '--metrics')
+    $pn = Get-PortNumber
+    $a += @('--host', '127.0.0.1', '--port', $(if ($pn) { [string]$pn } else { 'not-valid' }), '--metrics')
     # always passed when the box is ticked: Start makes sure the file holds a key
     if ($ui.KeyChk.IsChecked) { $a += @('--api-key-file', $keyFile) }
     if ($ui.ToolsChk.IsChecked) { $a += @('--tools', 'all') }
@@ -1497,29 +1511,44 @@ function Update-CommandLine { $ui.CmdBox.Text = Format-CommandLine -MaskSecrets;
 
 # ---- Connect a coding tool (plan item 1) ----
 # A block for each tool, from the boxes of the Server page as Start uses them. A block never holds the key:
-# with the key box on, it reads the key file when it runs (Bryan, 2026-12-09: no key on the clipboard). The
-# server takes the key from Authorization or from X-Api-Key, and it names its model by the file name.
+# with the key box on, it reads the first key of the key file when it runs, by the rule of Get-ApiKey (Bryan,
+# 2026-12-09: no key on the clipboard; Codex review F8). The server takes the key from Authorization or from
+# X-Api-Key, and it names its model by the file name.
+# A block holds values of this computer (a model file name, the key file path) as literal text in the format
+# of its tool (Codex review F2, gate G-11). PowerShell: a single-quoted string. PowerShell also ends such a
+# string at a typographic single quote, so each one is doubled too.
+function ConvertTo-PsLiteral([string]$s) { return "'" + ($s -replace '[''\u2018\u2019\u201A\u201B]', '$0$0') + "'" }
+# JSON (opencode): \u escapes for the quote, the backslash, control characters, and { }: opencode replaces
+# {env:...} and {file:...} in the text of its file before it reads the JSON.
+function ConvertTo-JsonText([string]$s) { return '"' + ($s -replace '["\\{}\x00-\x1f\x7f]', { '\u{0:x4}' -f [int][char]$_.Value }) + '"' }
+# YAML (Continue): a double-quoted string with escapes for the quote, the backslash, control characters, and
+# $ { }: Continue replaces ${{ ... }} in the text of its file before it reads the YAML.
+function ConvertTo-YamlText([string]$s) { return '"' + ($s -replace '["\\${}\x00-\x1f\x7f-\x9f\u2028\u2029\ufeff]', { $n = [int][char]$_.Value; if ($n -lt 256) { '\x{0:x2}' -f $n } else { '\u{0:x4}' -f $n } }) + '"' }
+
+# Port 0: the port is not valid. Then there is no address, no block and no Copy (Codex review F3).
 function Get-ConnectFacts {
-    $port = $ui.PortBox.Text.Trim()
+    $port = Get-PortNumber
     $model = if ($ui.ModelBox.SelectedItem) { [System.IO.Path]::GetFileName([string]$ui.ModelBox.SelectedItem.Path) } else { '' }
     $ctx = $ui.CtxBox.Text.Trim(); $np = ([string]$ui['T_Parallel'].Text).Trim()
     # Parallel empty: the server makes 4 slots that share the context, so one request can use all of it.
     # A Parallel value N: each slot gets the context divided by N.
     $one = if ($ctx -notmatch '^\d+$') { 0 } elseif ($np -match '^\d+$' -and [int]$np -gt 1) { [int][Math]::Floor([int]$ctx / [int]$np) } else { [int]$ctx }
-    return [pscustomobject]@{ Port = $port; OpenAI = "http://127.0.0.1:$port/v1"; Anthropic = "http://127.0.0.1:$port"; Model = $model; OneRequest = $one; Key = [bool]$ui.KeyChk.IsChecked }
+    $base = if ($port) { "http://127.0.0.1:$port" } else { '' }
+    return [pscustomobject]@{ Port = $port; OpenAI = $(if ($port) { "$base/v1" } else { '' }); Anthropic = $base; Model = $model; OneRequest = $one; Key = [bool]$ui.KeyChk.IsChecked }
 }
 
 function Get-ConnectBlock([string]$tool, $f) {
+    if (-not $f.Port) { return '# No block: the port on the Server page is not a whole number from 1 to 65535.' }
     $m = if ($f.Model) { $f.Model } else { 'the-model' }
-    $readKey = '(Get-Content "' + $keyFile + '" -Raw).Trim()'
+    $readKey = '"$(Get-Content -LiteralPath ' + (ConvertTo-PsLiteral $keyFile) + ' | Where-Object { $_ -and -not $_.StartsWith(''#'') } | Select-Object -First 1)".Trim()'
     $lines = switch ($tool) {
         'Claude Code' {
             '# Claude Code, in PowerShell 7: run these lines. Claude Code then uses the model of Forge.'
-            '$env:ANTHROPIC_BASE_URL = "' + $f.Anthropic + '"'
-            if ($f.Key) { '$env:ANTHROPIC_AUTH_TOKEN = ' + $readKey } else { '$env:ANTHROPIC_AUTH_TOKEN = "none"   # the server has no key; Claude Code wants some value' }
-            '$env:ANTHROPIC_MODEL = "' + $m + '"'
-            '$env:ANTHROPIC_DEFAULT_HAIKU_MODEL = "' + $m + '"'
-            '$env:CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC = "1"'
+            '$env:ANTHROPIC_BASE_URL = ' + (ConvertTo-PsLiteral $f.Anthropic)
+            if ($f.Key) { '$env:ANTHROPIC_AUTH_TOKEN = ' + $readKey } else { '$env:ANTHROPIC_AUTH_TOKEN = ''none''   # the server has no key; Claude Code wants some value' }
+            '$env:ANTHROPIC_MODEL = ' + (ConvertTo-PsLiteral $m)
+            '$env:ANTHROPIC_DEFAULT_HAIKU_MODEL = ' + (ConvertTo-PsLiteral $m)
+            '$env:CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC = ''1'''
             'claude'
         }
         'opencode' {
@@ -1530,8 +1559,8 @@ function Get-ConnectBlock([string]$tool, $f) {
             '    "forge": {'
             '      "npm": "@ai-sdk/openai-compatible",'
             '      "name": "Forge llama-server",'
-            ('      "options": { "baseURL": "' + $f.OpenAI + '"' + $(if ($f.Key) { ', "apiKey": "{env:FORGE_API_KEY}"' }) + ' },')
-            ('      "models": { "' + $m + '": { "name": "' + $m + '" } }')
+            ('      "options": { "baseURL": ' + (ConvertTo-JsonText $f.OpenAI) + $(if ($f.Key) { ', "apiKey": "{env:FORGE_API_KEY}"' }) + ' },')
+            ('      "models": { ' + (ConvertTo-JsonText $m) + ': { "name": ' + (ConvertTo-JsonText $m) + ' } }')
             '    }'
             '  }'
             '}'
@@ -1543,11 +1572,11 @@ function Get-ConnectBlock([string]$tool, $f) {
             'models:'
             '  - name: Forge llama-server'
             '    provider: openai'
-            ('    model: ' + $m)
-            ('    apiBase: ' + $f.OpenAI)
+            ('    model: ' + (ConvertTo-YamlText $m))
+            ('    apiBase: ' + (ConvertTo-YamlText $f.OpenAI))
             if ($f.Key) {
                 '    apiKey: ${{ secrets.FORGE_API_KEY }}'
-                '# Continue reads a key only from a .env file. Put the line FORGE_API_KEY=<the text of the key file>'
+                '# Continue reads a key only from a .env file. Put the line FORGE_API_KEY=<the first line of the key file that is not empty or a comment>'
                 ('# in %USERPROFILE%\.continue\.env, then start VS Code again. The key file: ' + $keyFile)
             }
         }
@@ -1555,7 +1584,7 @@ function Get-ConnectBlock([string]$tool, $f) {
             '# Any tool that speaks the OpenAI API'
             ('Base URL:  ' + $f.OpenAI)
             ('Model:     ' + $m)
-            if ($f.Key) { 'API key:   the text of ' + $keyFile } else { 'API key:   none: the server has no key (a tool that wants one can get any text)' }
+            if ($f.Key) { 'API key:   the first line of ' + $keyFile + ' that is not empty or a comment' } else { 'API key:   none: the server has no key (a tool that wants one can get any text)' }
         }
     }
     return (@($lines) -join "`r`n")
@@ -1566,6 +1595,8 @@ function Update-ConnectCard {
     if (-not $tool) { $tool = 'Claude Code' }
     $f = Get-ConnectFacts
     $ui.ConnectBox.Text = Get-ConnectBlock $tool $f
+    $ui.ConnectCopyBtn.IsEnabled = [bool]$f.Port
+    if (-not $f.Port) { $ui.ConnectInfoText.Text = 'The port on the Server page is not a whole number from 1 to 65535, so there is no address. Correct the port. Copy is off until then.'; return }
     $one = if ($f.OneRequest) { $f.OneRequest.ToString('N0', [Globalization.CultureInfo]::InvariantCulture) + ' tokens for one request' } else { 'the context of the model, set by the server' }
     $ui.ConnectInfoText.Text = "OpenAI address $($f.OpenAI)   |   Anthropic address $($f.Anthropic)   |   context: $one   |   only this computer can connect"
 }
@@ -1589,7 +1620,8 @@ function Set-State([string]$s, [string]$text) {
         $ui["ChipText$n"].Foreground = $brush.ConvertFromString($(if ($n -eq $s) { '#FFFFFF' } else { '#A3A9B5' }))
     }
     if ($s -ne 'Loading') { $loadProg.Stop(); Set-LoadDisplay $false $null '' }
-    $ui.AddrText.Text = "http://127.0.0.1:$(if ($script:activePort) { $script:activePort } else { $ui.PortBox.Text.Trim() })"
+    $pa = if ($script:activePort) { $script:activePort } else { Get-PortNumber }
+    $ui.AddrText.Text = if ($pa) { "http://127.0.0.1:$pa" } else { 'The port is not valid' }
     $busy = $s -in 'Loading', 'Ready'
     $ui.StartBtn.IsEnabled = -not $busy
     $ui.StopBtn.IsEnabled = $busy
@@ -1950,6 +1982,7 @@ function Start-Server {
     if ($script:dl -and $script:dl.Backend -ne 'model') { Add-Log 'Not started: Setup replaces the server programs now. Wait until that download is complete.'; return }
     if ($script:upd -in $script:updBusy) { Add-Log 'Not started: an update or a build runs. See the Update tab.'; return }
     if (Test-RestoreNeeded) { Add-Log 'Not started: the last build failed and the old programs could not be put back. Press Build again on the Update tab.'; return }
+    if (-not (Get-PortNumber)) { Add-Log 'Not started: the port must be a whole number from 1 to 65535.'; Set-State 'Failed' 'Not started: port not valid'; return }
     if (-not $ServerExe -or -not (Test-Path $ServerExe)) { Add-Log "llama-server.exe not found: $ServerExe. See the Update tab."; return }
     # A key typed here would be on the command line, where the server and this log can repeat it.
     # So this window never starts a server with one: the key must come from a file.
@@ -1998,7 +2031,7 @@ function Start-Server {
     Save-ModelSettingsNow
     Save-Settings
     $script:stopAsked = $false
-    $port = $ui.PortBox.Text.Trim()
+    $port = [string](Get-PortNumber)
     if ((Get-LlamaHealth $port) -ne 'none') { Add-Log "A llama-server already runs on port $port."; return }
     $script:external = $false
     $script:activePort = $port
@@ -2061,8 +2094,10 @@ function Update-Status {
     $script:tick++
 
     if ($script:state -in 'Stopped', 'Failed') {
-        # adopt a llama-server that was started outside this window
-        $port = $ui.PortBox.Text.Trim()
+        # adopt a llama-server that was started outside this window; a port that is not valid gets no request
+        $pn = Get-PortNumber
+        if (-not $pn) { return }
+        $port = [string]$pn
         $h = Get-LlamaHealth $port
         if ($h -eq 'none') { return }
         $owner = Get-PortOwner $port
@@ -5161,7 +5196,7 @@ if ($script:RepoDir -and $script:RepoDir -ne [string]$saved.RepoDir) { Save-Sett
 
 foreach ($name in 'MoeBox', 'CtxBox', 'NglBox', 'ThreadsBox', 'PortBox', 'ExtraBox') { $ui[$name].Add_TextChanged({ Update-CommandLine }) }
 $ui.PortBox.Add_TextChanged({
-    if ($script:external -and $ui.PortBox.Text.Trim() -ne $script:activePort) {
+    if ($script:external -and [string](Get-PortNumber) -ne $script:activePort) {
         Add-Log "Let go of the outside server on port $($script:activePort)."
         $script:external = $false
         $script:adopted = $null
@@ -5200,7 +5235,7 @@ $ui.RescanBtn.Add_Click({ Update-Models; Update-CommandLine })
 $script:setClipboard = { param([string]$text) [Windows.Clipboard]::SetText($text) }
 $ui.CopyBtn.Add_Click({ Update-CommandLine; & $script:setClipboard $ui.CmdBox.Text })
 $ui.ConnectToolBox.Add_SelectionChanged({ param($sender, $e) $e.Handled = $true; try { Update-ConnectCard } catch { } })
-$ui.ConnectCopyBtn.Add_Click({ Update-ConnectCard; & $script:setClipboard $ui.ConnectBox.Text })
+$ui.ConnectCopyBtn.Add_Click({ Update-ConnectCard; if ((Get-ConnectFacts).Port) { & $script:setClipboard $ui.ConnectBox.Text } })
 $ui.SpeedTestBtn.Add_Click({ try { Start-SpeedTest } catch { $ui.SpeedTestText.Text = "Failed: $_" } })
 $ui.SpeedTestCancelBtn.Add_Click({ try { Stop-SpeedTest } catch { $ui.SpeedTestText.Text = "Failed: $_" } })
 $ui.ModelSetBtn.Add_Click({ try { Use-ModelSettings } catch { Add-Log "Failed: $_" } })
@@ -6573,7 +6608,7 @@ if ($SelfTest) {
         Assert-Check ($ui.ConnectInfoText.Text -match 'http://127\.0\.0\.1:8099/v1 ' -and $ui.ConnectInfoText.Text -match 'http://127\.0\.0\.1:8099 ' -and $noPort.Count -eq 0) "the Connect card follows the port (blocks without port 8099: [$($noPort -join ', ')])"
         # AC-1.2: Claude Code gets the Anthropic address with no /v1, and the key as a Bearer token
         $cc = $blocks['Claude Code']
-        Assert-Check ($cc -match 'ANTHROPIC_BASE_URL = "http://127\.0\.0\.1:8099"' -and $cc -match 'ANTHROPIC_AUTH_TOKEN = ' -and $cc -notmatch 'ANTHROPIC_API_KEY' -and $cc -match 'ANTHROPIC_MODEL = "Connect-Q4\.gguf"') 'the Claude Code block sends the key in a header that the server reads, and names the model as the server does'
+        Assert-Check ($cc -match "ANTHROPIC_BASE_URL = 'http://127\.0\.0\.1:8099'" -and $cc -match 'ANTHROPIC_AUTH_TOKEN = ' -and $cc -notmatch 'ANTHROPIC_API_KEY' -and $cc -match "ANTHROPIC_MODEL = 'Connect-Q4\.gguf'") 'the Claude Code block sends the key in a header that the server reads, and names the model as the server does'
         # AC-1.3: no block holds the key; each one reads the key file when it runs, and Copy gives the block
         $script:copiedText = ''; $script:setClipboard = { param([string]$text) $script:copiedText = $text }
         $ui.ConnectCopyBtn.RaiseEvent([Windows.RoutedEventArgs]::new([Windows.Controls.Primitives.ButtonBase]::ClickEvent))
@@ -6589,6 +6624,68 @@ if ($SelfTest) {
         Assert-Check ($c1 -match '64,768 tokens for one request' -and $c4 -match '16,192 tokens for one request') 'the Connect card shows the context of one request (Parallel empty, and 4)'
         # AC-1.4: only this computer can connect
         Assert-Check ((@(Get-ServerArgs) -join ' ') -match '--host 127\.0\.0\.1 ' -and $c1 -match 'only this computer can connect') 'only this computer can connect (--host 127.0.0.1)'
+        # Codex review F2 and F8 (RC-2.1, RC-2.3, RC-2.4): a model name and a key file path with the signs of
+        # PowerShell, JSON and YAML come back from each block as the same literal text, and a block reads the
+        # first key of a key file with a comment, an empty line and two keys. The PowerShell lines of the blocks
+        # run here with $env: replaced by variables; the JSON is read by ConvertFrom-Json, the YAML strings by
+        # a reader of double-quoted YAML.
+        $hostile = 'ev il''"$(Write-Output INJECTED)`x#${{ secrets.A }}{env:B}' + [char]0x2019 + 'q.gguf'
+        $hostDir = Join-Path ([System.IO.Path]::GetTempPath()) ('forge-connect-test-' + [guid]::NewGuid().ToString('N') + '\it''s $(k) `#x')
+        $hostKey = Join-Path $hostDir 'api-key.txt'; $keyOne = 'key-one-' + [guid]::NewGuid().ToString('N')
+        New-Item -ItemType Directory -Force -Path $hostDir | Out-Null
+        [System.IO.File]::WriteAllText($hostKey, "# a comment`n`n$keyOne`nkey-two`n")
+        $script:keyFile = $hostKey; $ui.KeyChk.IsChecked = $true; $ui.PortBox.Text = '8099'
+        $fH = Get-ConnectFacts; $fH.Model = $hostile
+        $hb = @{}; foreach ($t in $connTools) { $hb[$t] = Get-ConnectBlock $t $fH }
+        $psOut = $null; $psErr = ''
+        try {
+            $psLines = @(@(($hb['Claude Code'] + "`r`n" + $hb['opencode']) -split "`r`n") | Where-Object { $_ -clike '$env:*' }) -creplace '^\$env:', '$$blk_'
+            $psOut = & ([scriptblock]::Create(($psLines -join "`n") + "`n" + '[pscustomobject]@{ Model = $blk_ANTHROPIC_MODEL; Haiku = $blk_ANTHROPIC_DEFAULT_HAIKU_MODEL; Url = $blk_ANTHROPIC_BASE_URL; Token = $blk_ANTHROPIC_AUTH_TOKEN; OcKey = $blk_FORGE_API_KEY }'))
+        } catch { $psErr = $_.Exception.Message }
+        $ocLines = @($hb['opencode'] -split "`r`n"); $j0 = [array]::IndexOf($ocLines, '{'); $j1 = [array]::LastIndexOf($ocLines, '}')
+        $ocRaw = if ($j0 -ge 0 -and $j1 -gt $j0) { $ocLines[$j0..$j1] -join "`n" } else { '' }
+        $oc = try { $ocRaw | ConvertFrom-Json -AsHashtable } catch { $null }
+        $ocNames = @(if ($oc) { $oc.provider.forge.models.Keys })
+        $jsonOk = $ocNames.Count -eq 1 -and $ocNames[0] -ceq $hostile -and [string]$oc.provider.forge.models[$hostile].name -ceq $hostile -and [string]$oc.provider.forge.options.baseURL -ceq 'http://127.0.0.1:8099/v1' -and ([regex]::Matches($ocRaw, '\{env:')).Count -eq 1
+        $yv = @{}
+        foreach ($l in @($hb['Continue'] -split "`r`n")) {
+            if ($l -cmatch '^    (model|apiBase): "((?:[^"\\]|\\.)*)"$') {
+                $yk = $Matches[1]; $yt = $Matches[2]
+                $yv[$yk] = $yt -replace '\\(x[0-9a-fA-F]{2}|u[0-9a-fA-F]{4}|["\\/])', { $g = $_.Groups[1].Value; if ($g.Length -gt 1) { [string][char][Convert]::ToInt32($g.Substring(1), 16) } else { $g } }
+            }
+        }
+        $yamlOk = [string]$yv['model'] -ceq $hostile -and [string]$yv['apiBase'] -ceq 'http://127.0.0.1:8099/v1' -and ([regex]::Matches($hb['Continue'], '\$\{\{')).Count -eq 1
+        $otherOk = @($hb['Other (OpenAI API)'] -split "`r`n") -ccontains ('Model:     ' + $hostile)
+        Assert-Check ($psOut -and $psOut.Model -ceq $hostile -and $psOut.Haiku -ceq $hostile -and $psOut.Url -ceq 'http://127.0.0.1:8099' -and $jsonOk -and $yamlOk -and $otherOk) "a model name with the signs of PowerShell, JSON and YAML comes back as literal text from each block (PowerShell: $(if ($psOut) { "[$($psOut.Model)]" } else { "did not run: $psErr" }) | JSON: $jsonOk | YAML: $yamlOk | Other: $otherOk)"
+        $wordsOk = $hb['Continue'] -match 'the first line of the key file that is not empty or a comment' -and $hb['Other (OpenAI API)'] -match 'the first line of .+ that is not empty or a comment'
+        Assert-Check ($psOut -and $psOut.Token -ceq $keyOne -and $psOut.OcKey -ceq $keyOne -and $wordsOk) "a block reads the first key of a key file with a comment, an empty line and two keys (Claude Code gets the first key: $($psOut.Token -ceq $keyOne) | opencode: $($psOut.OcKey -ceq $keyOne) | the words of Continue and Other: $wordsOk)"
+        # Codex review F3 (RC-2.2): a port that is not a whole number from 1 to 65535 gives no address. The card
+        # says why and Copy is off, and the adopt check of Update-Status sends no request (a stand-in for Get-Text).
+        $keepGetText = ${function:Get-Text}; $keepStateP = $script:state; $script:textCalls = [System.Collections.Generic.List[string]]::new()
+        $cardBad = @(); $sentBad = @()
+        try {
+            ${function:Get-Text} = { param([string]$url) $script:textCalls.Add($url); throw 'a stand-in: no request' }
+            foreach ($bp in '8080@attacker.example', '0', '70000', '80 80', '-1', '0x50') {
+                $ui.PortBox.Text = $bp; Update-ConnectCard
+                $script:copiedText = ''
+                $ui.ConnectCopyBtn.RaiseEvent([Windows.RoutedEventArgs]::new([Windows.Controls.Primitives.ButtonBase]::ClickEvent))
+                if ($ui.ConnectCopyBtn.IsEnabled -or $script:copiedText -or $ui.ConnectInfoText.Text -notmatch 'port' -or ($ui.ConnectInfoText.Text + $ui.ConnectBox.Text) -match '127\.0\.0\.1|attacker') { $cardBad += $bp }
+                $script:state = 'Stopped'; $n0 = $script:textCalls.Count
+                Update-Status
+                if ($script:textCalls.Count -ne $n0) { $sentBad += $bp }
+            }
+        } finally { ${function:Get-Text} = $keepGetText; $script:state = $keepStateP; $ui.PortBox.Text = '8099' }
+        Assert-Check ($cardBad.Count -eq 0 -and $sentBad.Count -eq 0) "a port that is not a whole number from 1 to 65535 gives no address and no request (the card took: [$($cardBad -join ', ')] | the adopt check sent a request for: [$($sentBad -join ', ')])"
+        # Start refuses such a port before it reads the server program or sends a request (no server starts here:
+        # the program path is empty while Start runs, so a Start without this check stops at the program)
+        $keepExeP = $script:ServerExe; $logP = $ui.LogBox.Text.Length; $n0 = $script:textCalls.Count
+        try {
+            ${function:Get-Text} = { param([string]$url) $script:textCalls.Add($url); throw 'a stand-in: no request' }
+            $script:ServerExe = ''; $ui.PortBox.Text = '8080@attacker.example'
+            Start-Server
+        } finally { ${function:Get-Text} = $keepGetText; $script:ServerExe = $keepExeP; $ui.PortBox.Text = '8099'; if ($script:state -ne $keepStateP) { Set-State $keepStateP $keepStateP } }
+        $startLogP = $ui.LogBox.Text.Substring($logP)
+        Assert-Check ($startLogP -match 'Not started: the port must be a whole number from 1 to 65535' -and $script:textCalls.Count -eq $n0 -and $script:activePort -ne '8080@attacker.example') "Start refuses a port that is not a whole number from 1 to 65535 (log: [$($startLogP.Trim())] | requests: $($script:textCalls.Count - $n0))"
     } finally {
         $script:keyFile = $keepConn.KeyFile; $script:setClipboard = $keepConn.Clip
         $ui.PortBox.Text = $keepConn.Port; $ui.CtxBox.Text = $keepConn.Ctx; $ui['T_Parallel'].Text = $keepConn.Np; $ui.KeyChk.IsChecked = $keepConn.Key; $ui.ConnectToolBox.SelectedIndex = $keepConn.Tool
@@ -6596,6 +6693,7 @@ if ($SelfTest) {
         for ($i = 0; $i -lt $ui.ModelBox.Items.Count; $i++) { if ($ui.ModelBox.Items[$i].Path -eq $keepConn.Sel) { $ui.ModelBox.SelectedIndex = $i; break } }
         Remove-Item -LiteralPath $tempKey -Force -ErrorAction Ignore
         Remove-Item -LiteralPath $connModels -Recurse -Force -ErrorAction Ignore
+        if ($hostDir) { Remove-Item -LiteralPath (Split-Path $hostDir) -Recurse -Force -ErrorAction Ignore }
     }
     # each part that needs the server program is listed when it could not run (plan AC-5.2)
     $wantSkips = if ($script:selfHasServer) { 0 } else { 2 }
