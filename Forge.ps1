@@ -1443,11 +1443,16 @@ function Show-ToolsWarning([string]$port) {
     Add-Log "Coding tools may be on: $why. A config.ini file can turn them on. Check before you give the server a public address (tunnel)."
 }
 
-function Format-CommandLine([switch]$MaskSecrets) {
+function Format-CommandLine([switch]$MaskSecrets, [string[]]$Arguments = $null) {
     # With a key in the extra options, none of them are shown: a quoted key can span several words,
     # so masking word by word could leave a part of it. Start refuses these options anyway.
     $dropExtra = $MaskSecrets -and (Test-HasSecret $ui.ExtraBox.Text)
-    $list = @(Get-ServerArgs -NoExtra:$dropExtra)
+    # $Arguments: the list that Start launches, shown as it is (the extra options are its last words);
+    # with none, the list that the boxes give now
+    $list = @(if ($null -ne $Arguments) {
+        $n = if ($dropExtra -and $ui.ExtraBox.Text.Trim()) { @($ui.ExtraBox.Text.Trim() -split '\s+').Count } else { 0 }
+        $Arguments | Select-Object -First ([Math]::Max(0, $Arguments.Count - $n))
+    } else { Get-ServerArgs -NoExtra:$dropExtra })
     if ($dropExtra) { $list += '[extra options not shown: they hold a key or token]' }
     $quoted = $list | ForEach-Object { if ($_ -match '\s') { '"' + $_ + '"' } else { $_ } }
     $exe = if ($ServerExe -and (Test-Path $ServerExe)) { (Resolve-Path $ServerExe).Path } else { 'llama-server.exe' }
@@ -1455,6 +1460,14 @@ function Format-CommandLine([switch]$MaskSecrets) {
 }
 
 function Update-CommandLine { $ui.CmdBox.Text = Format-CommandLine -MaskSecrets }
+
+# The box and the log show the command line that Start launches: the same list of arguments, so a file that
+# changes in between (a picture file) cannot make them differ.
+function Show-StartCommand([string[]]$arguments) {
+    $shown = Format-CommandLine -MaskSecrets -Arguments $arguments
+    $ui.CmdBox.Text = $shown
+    Add-Log ('> ' + $shown)
+}
 
 function Set-State([string]$s, [string]$text) {
     $script:state = $s
@@ -1823,9 +1836,8 @@ function Start-Server {
     if ($script:keyRequired) { try { $raw += @(Get-Content -LiteralPath $keyFile | Where-Object { $_ -and -not $_.StartsWith('#') }) } catch { } }
     $script:secretValues = @($raw | Where-Object { $_ } | ForEach-Object { $_; $_ -split ',' } | ForEach-Object { $_.Trim() } | Where-Object { $_ } | Select-Object -Unique | Sort-Object Length -Descending)
     $script:hidden = 0
-    # the box and the log show the command line as it is now
-    Update-CommandLine
-    Add-Log ('> ' + $ui.CmdBox.Text)
+    # the box and the log show the list of arguments that the server gets
+    Show-StartCommand $a
     $script:toolsWarned = [bool](Test-ToolsOn $a)
     if ($script:toolsWarned) { Set-ToolsBadge 'Coding tools are on' '#3D3013' }
     if ($script:toolsWarned) { Add-Log 'Coding tools are on: requests to this server can change files and run commands. Do not give it a public address (tunnel) in this state.' }
@@ -5248,6 +5260,19 @@ if ($SelfTest) {
         $script:setClipboard = { param([string]$text) $script:copiedText = $text }
         try { $ui.CopyBtn.RaiseEvent([Windows.RoutedEventArgs]::new([Windows.Controls.Primitives.ButtonBase]::ClickEvent)) } finally { $script:setClipboard = $keepClip; $ui.VisionChk.IsChecked = $keepVision }
         Assert-Check ($boxBefore -and $script:copiedText -and $script:copiedText -notmatch '--mmproj') "Copy gives the command line as Start would run it now (the box had --mmproj: $boxBefore | the copy has it: $($script:copiedText -match '--mmproj') | a copy was made: $([bool]$script:copiedText))"
+        # Start shows and logs the list of arguments that it launches, also when a file changes in between. A
+        # server cannot start in a self test, so the check also reads the code of Start-Server.
+        [System.IO.File]::WriteAllBytes((Join-Path $dirJ 'mmproj-Look-f16.gguf'), $fileBytes); Set-FileRecord (Join-Path $dirJ 'mmproj-Look-f16.gguf') 'owner-j/Look-GGUF' $shaA 3
+        $ui.VisionChk.IsChecked = $true
+        $argsK = @(Get-ServerArgs)
+        [System.IO.File]::WriteAllBytes((Join-Path $dirJ 'mmproj-Look-f16.gguf'), [byte[]](7, 7, 7, 7))
+        $logBeforeK = $ui.LogBox.Text.Length
+        Show-StartCommand $argsK
+        $ui.VisionChk.IsChecked = $keepVision
+        $loggedK = $ui.LogBox.Text.Substring($logBeforeK)
+        $startBody = (Get-Command Start-Server).ScriptBlock.ToString()
+        $startUses = $startBody -match 'Show-StartCommand \$a' -and $startBody -notmatch 'Update-CommandLine'
+        Assert-Check ($argsK -contains '--mmproj' -and $ui.CmdBox.Text -match '--mmproj' -and $loggedK -match '--mmproj' -and $startUses) "Start shows and logs the arguments that it launches (launch list has --mmproj: $($argsK -contains '--mmproj') | box: $($ui.CmdBox.Text -match '--mmproj') | log: $($loggedK -match '--mmproj') | Start-Server shows its own list: $startUses)"
         # a replacement download that stopped: the old file stays, and its part counts
         $repoG = 'owner-g/Swap-GGUF'
         $dG = & $mkD $repoG @(, @('Swap-Q4.gguf', 40, ('9' * 64))); $script:hfCache[$repoG] = $dG
