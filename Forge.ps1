@@ -1157,6 +1157,10 @@ $script:updBusy = 'checking', 'updating', 'building', 'cloning'
 # state of the Update tab. A click that starts work refuses then, and the buttons of that work are off (review:
 # Download, Continue and Check it were on during a build of llama.cpp, and each click failed).
 function Test-WorkRuns { return [bool]($script:setupBusy -or $script:step -or $script:upd -in $script:updBusy) }
+
+# Setup's own work runs: a download or an install of Setup, a build that Setup follows, or the Setup test.
+# The Setup page is not drawn again then (Update-Setup), because that would redraw the buttons of that work.
+function Test-SetupRuns { return [bool]($script:setupBusy -or $script:setupFollow -or $script:test) }
 $script:lastCheck = ''
 $script:web = $null
 $script:smokeResult = 'webview: not started'
@@ -2911,7 +2915,7 @@ function Clear-StaleBusy {
 # One place draws the Next button and the buttons that start work. While work runs, Next is Cancel,
 # and it shows only when the work can stop (an installer runs to its end).
 function Update-SetupNext {
-    $running = [bool]($script:setupBusy -or $script:setupFollow -or $script:test)
+    $running = Test-SetupRuns
     if ($running) {
         $canStop = [bool]($script:test -or ($script:step -and ($script:setupFollow -or -not $script:step.NoCancel)))
         $label = 'Cancel'
@@ -4051,7 +4055,8 @@ function Set-ModelsDir([string]$dir) {
     Update-Models
     Update-ModelsView
     try { Update-ShownDetail } catch { }
-    if ($script:setupShown) { try { Update-Setup } catch { } }
+    # not while Setup work runs, as Check again: the page catches up when that work ends (Update-SetupProgress)
+    if ($script:setupShown -and -not (Test-SetupRuns)) { try { Update-Setup } catch { } }
     Set-ModelsStatus "The models folder is now $ModelsDir. Files in the old folder stay where they are."
 }
 
@@ -4900,7 +4905,7 @@ $ui.ChannelBox.Add_SelectionChanged({
 })
 $ui.SetupCheckBtn.Add_Click({
     # a check while work runs would redraw the buttons of that work
-    if ($script:setupBusy -or $script:setupFollow -or $script:test) { return }
+    if (Test-SetupRuns) { return }
     try { Update-ProcessPath; Update-Setup } catch { $ui.SetupText.Text = "The check failed: $_" }
 })
 $ui.SetupAllBtn.Add_Click({ try { Start-AllInstalls } catch { $ui.SetupText.Text = "Failed: $_" } })
@@ -5422,6 +5427,15 @@ if ($SelfTest) {
                 $script:step = [pscustomobject]@{ Show = 'a made-up step' }; Update-DetailButtons; $offU = @($btnU | Where-Object { -not $_.IsEnabled }).Count
             } finally { $script:upd = $keepUpdU; $script:step = $null; Update-DetailButtons }
             Assert-Check ($btnU.Count -and $drawnU -eq $btnU.Count -and $refusedU -and $onU -eq $btnU.Count -and $offU -eq $btnU.Count) "the buttons of the details are off during a build or another step, as their click refuses then ($($btnU.Count) button(s): drawn during a build, off $drawnU | the click refuses: $refusedU | the build ended, on $onU | a step runs, off $offU)"
+            # 8. a build that Setup follows runs with no setupBusy: a new models folder does not draw the Setup
+            #    page then, as Check again does not (review of 9d43f0d)
+            $keepUS8 = ${function:Update-Setup}; $keepShown8 = $script:setupShown; $keepFollow8 = $script:setupFollow; $script:usCalls8 = 0
+            try {
+                ${function:Update-Setup} = { $script:usCalls8++ }
+                $script:setupShown = $true; $script:setupFollow = $true
+                Set-ModelsDir $mRoot
+            } finally { ${function:Update-Setup} = $keepUS8; $script:setupShown = $keepShown8; $script:setupFollow = $keepFollow8 }
+            Assert-Check ($script:usCalls8 -eq 0 -and $script:ModelsDir -eq $mRoot) "a new models folder does not draw the Setup page while a build that Setup follows runs (calls: $($script:usCalls8) | folder changed: $($script:ModelsDir -eq $mRoot))"
         } finally {
             $script:mTab = $keepTabD; $script:mSelected = $keepSelD
             if (-not $script:dl) { $script:setupBusy = $false }
