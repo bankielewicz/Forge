@@ -981,7 +981,7 @@ function Get-Models([string]$dir) {
         </DockPanel>
         <Border Grid.Row="1" x:Name="UpdPill" Background="#2A2F38" BorderBrush="{StaticResource Line}" BorderThickness="1" CornerRadius="12" Padding="18,14" Margin="0,0,0,14">
           <DockPanel>
-            <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center"><Button x:Name="CheckBtn" Content="Check now"/><Button x:Name="UpdBtn" Content="Update and build" Style="{StaticResource Pri}"/><Button x:Name="GoBackBtn" Content="Go back" IsEnabled="False" ToolTip="Put the programs of the previous build back"/><Button x:Name="CancelBtn" Content="Cancel" IsEnabled="False" Margin="0"/></StackPanel>
+            <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center"><Button x:Name="CheckBtn" Content="Check now"/><Button x:Name="UpdBtn" Content="Update and build" Style="{StaticResource Pri}"/><Button x:Name="GoBackBtn" Content="Go back" IsEnabled="False" ToolTip="Put the programs of the previous build back"/><Button x:Name="GoForwardBtn" Content="Go forward" IsEnabled="False" Visibility="Collapsed" ToolTip="Put back the build that Go back replaced"/><Button x:Name="CancelBtn" Content="Cancel" IsEnabled="False" Margin="0"/></StackPanel>
             <TextBlock x:Name="UpdText" Text="-" FontFamily="{StaticResource Head}" FontSize="17" FontWeight="SemiBold" VerticalAlignment="Center" TextWrapping="Wrap" Margin="0,0,16,0"/>
           </DockPanel>
         </Border>
@@ -2001,6 +2001,7 @@ function Start-Server {
     if (Test-RestoreNeeded) { Add-Log 'Not started: the last build failed and the old programs could not be put back. Press Build again on the Update tab.'; return }
     if (-not (Get-PortNumber)) { Add-Log 'Not started: the port must be a whole number from 1 to 65535.'; Set-State 'Failed' 'Not started: port not valid'; return }
     if (-not $ServerExe -or -not (Test-Path $ServerExe)) { Add-Log "llama-server.exe not found: $ServerExe. See the Update tab."; return }
+    if (-not (Test-ProgramFile $ServerExe)) { Add-Log "Not started: $ServerExe is not a whole program file. $script:damagedText"; Set-State 'Failed' 'Not started: program damaged'; return }
     # A key typed here would be on the command line, where the server and this log can repeat it.
     # So this window never starts a server with one: the key must come from a file.
     if (Test-HasSecret $ui.ExtraBox.Text) {
@@ -2187,6 +2188,7 @@ function Update-Status {
                 Add-Log ("The model was ready after {0:N1} s." -f $took)
             }
             if (-not $script:external) { Save-StartSnapshot }
+            if (-not $script:external) { Clear-WentBack }
             Set-State 'Ready' $(if ($script:external) { 'Ready (started outside)' } else { 'Ready' })
             Show-ToolsWarning $port
             Open-Chat "http://127.0.0.1:$port/"
@@ -2291,15 +2293,49 @@ function Invoke-GitText {
     return @(& $script:gitExe @a 2>$null)
 }
 
+# A program file that Forge may start to read its version or its options: a Windows program whose MZ and PE
+# headers are there, and whose sections lie inside the file (Codex review F1, RC-1.4). A cut-off or damaged
+# file is not started. Not covered: a whole program that misses a DLL (Windows can show an error box then).
+function Test-ProgramFile([string]$path) {
+    try {
+        $fi = [System.IO.FileInfo]::new($path)
+        if (-not $fi.Exists -or $fi.Length -lt 512) { return $false }
+        $fs = [System.IO.File]::Open($path, 'Open', 'Read', 'ReadWrite')
+        try {
+            $br = [System.IO.BinaryReader]::new($fs)
+            if ($br.ReadUInt16() -ne 0x5A4D) { return $false }
+            $fs.Position = 0x3C; $pe = [long]$br.ReadInt32()
+            if ($pe -lt 64 -or $pe + 24 -gt $fi.Length) { return $false }
+            $fs.Position = $pe
+            if ($br.ReadUInt32() -ne 0x00004550) { return $false }
+            $fs.Position = $pe + 6; $nsec = [int]$br.ReadUInt16()
+            $fs.Position = $pe + 20; $opt = [long]$br.ReadUInt16()
+            $table = $pe + 24 + $opt
+            if ($nsec -lt 1 -or $nsec -gt 96 -or $table + 40 * $nsec -gt $fi.Length) { return $false }
+            $end = [long]0
+            for ($i = 0; $i -lt $nsec; $i++) {
+                $fs.Position = $table + 40 * $i + 16
+                $raw = [long]$br.ReadUInt32(); $ptr = [long]$br.ReadUInt32()
+                if ($raw -gt 0 -and $ptr + $raw -gt $end) { $end = $ptr + $raw }
+            }
+            return ($end -le $fi.Length)
+        } finally { $fs.Dispose() }
+    } catch { return $false }
+}
+# the start of a program for a version or option read (a check puts a stand-in here)
+$script:startProbe = { param($psi) [System.Diagnostics.Process]::Start($psi) }
+$script:damagedText = 'The llama-server.exe of this computer is damaged: its headers are cut off. Build again on the Update tab, or download the programs again on the Setup page.'
+
 # what the program says about itself: version, build number, commit
 function Get-BuiltVersion {
     if (-not $ServerExe -or -not (Test-Path -LiteralPath $ServerExe)) { return $null }
+    if (-not (Test-ProgramFile $ServerExe)) { return $null }
     try {
         $psi = [System.Diagnostics.ProcessStartInfo]::new($ServerExe)
         $psi.ArgumentList.Add('--version')
         $psi.RedirectStandardOutput = $true; $psi.RedirectStandardError = $true
         $psi.UseShellExecute = $false; $psi.CreateNoWindow = $true
-        $p = [System.Diagnostics.Process]::Start($psi)
+        $p = & $script:startProbe $psi
         $out = $p.StandardOutput.ReadToEndAsync(); $err = $p.StandardError.ReadToEndAsync()
         if (-not $p.WaitForExit(20000)) { $p.Kill($true); return $null }
         $text = $out.GetAwaiter().GetResult() + "`n" + $err.GetAwaiter().GetResult()
@@ -2604,11 +2640,12 @@ function Get-ToolLine([string]$exe, [string]$argument) {
 
 # runs a program with its arguments and gives all it wrote; '' when it fails or takes too long
 function Get-ToolOutput([string]$exe, [string[]]$arguments, [int]$ms = 8000) {
+    if (-not (Test-ProgramFile $exe)) { return '' }       # the programs of llama.cpp only; a broken file is not started
     try {
         $psi = [System.Diagnostics.ProcessStartInfo]::new($exe)
         foreach ($x in $arguments) { $psi.ArgumentList.Add($x) }
         $psi.RedirectStandardOutput = $true; $psi.RedirectStandardError = $true; $psi.UseShellExecute = $false; $psi.CreateNoWindow = $true
-        $p = [System.Diagnostics.Process]::Start($psi)
+        $p = & $script:startProbe $psi
         $out = $p.StandardOutput.ReadToEndAsync(); $err = $p.StandardError.ReadToEndAsync()
         if (-not $p.WaitForExit($ms)) { try { $p.Kill() } catch { }; return '' }
         return ($out.Result + "`n" + $err.Result)
@@ -3323,6 +3360,7 @@ function Start-SetupTest([string]$modelPath = '', [int]$ngl = -1) {
     if (-not $modelPath -and $script:state -in 'Loading', 'Ready') { $ui.SetupText.Text = 'Stop the server first. The test loads the model a second time, and the memory is not sufficient for two.'; return }
     Set-ServerExe
     if (-not $script:ServerExe -or -not (Test-Path -LiteralPath $script:ServerExe)) { $ui.SetupText.Text = 'There is no llama-server.exe to test.'; return }
+    if (-not (Test-ProgramFile $script:ServerExe)) { $ui.SetupText.Text = $script:damagedText; return }
     if (-not $modelPath) { $modelPath = [string]$ui.ModelBox.SelectedItem.Path }
     if (-not $modelPath -or -not (Test-Path -LiteralPath $modelPath)) { $ui.SetupText.Text = 'Select a model in the box at the top first.'; return }
     $hw = Get-Hardware (Split-Path $modelPath)
@@ -3506,6 +3544,7 @@ function Start-SpeedTest {
     if ($script:state -in 'Loading', 'Ready') { $ui.SpeedTestText.Text = 'Stop the server first: the test loads the model, and the memory is not sufficient for two.'; return }
     Set-ServerExe
     if (-not $script:ServerExe -or -not (Test-Path -LiteralPath $script:ServerExe)) { $ui.SpeedTestText.Text = 'There is no llama-server.exe to test.'; return }
+    if (-not (Test-ProgramFile $script:ServerExe)) { $ui.SpeedTestText.Text = $script:damagedText; return }
     $model = [string]$ui.ModelBox.SelectedItem.Path
     if (-not $model -or -not (Test-Path -LiteralPath $model)) { $ui.SpeedTestText.Text = 'Select a model in the box at the top first.'; return }
     $ctx = $ui.CtxBox.Text.Trim()
@@ -4989,6 +5028,40 @@ function Test-BuildReady {
     return $true
 }
 
+# The copy of the programs (bin.before-update) counts only with its manifest (Codex review F1): the name and
+# the size of each file, written after the last file was copied. Go back and the rollback of a failed build
+# use a copy only when each file of its manifest is there with that size.
+$script:copyManifestName = 'forge-copy-manifest.txt'
+function Write-CopyManifest([string]$dir) {
+    $root = [System.IO.Path]::GetFullPath($dir).TrimEnd('\') + '\'
+    $lines = foreach ($f in @(Get-ChildItem -LiteralPath $dir -Recurse -File -Force)) {
+        $rel = $f.FullName.Substring($root.Length)
+        if ($rel -ieq $script:copyManifestName) { continue }
+        "$rel`t$($f.Length)"
+    }
+    [System.IO.File]::WriteAllLines((Join-Path $dir $script:copyManifestName), [string[]]@($lines), [System.Text.UTF8Encoding]::new($false))
+}
+function Test-CopyManifest([string]$dir) {
+    if (-not $dir) { return $false }
+    $m = [System.IO.Path]::Combine($dir, $script:copyManifestName)
+    if (-not [System.IO.File]::Exists($m)) { return $false }
+    $n = 0; $server = $false
+    try {
+        foreach ($line in [System.IO.File]::ReadAllLines($m)) {
+            if (-not $line) { continue }
+            $p = $line -split "`t"
+            if ($p.Count -ne 2 -or $p[1] -cnotmatch '^[0-9]{1,15}\z' -or -not $p[0] -or [System.IO.Path]::IsPathRooted($p[0]) -or $p[0] -match '(^|[\\/])\.\.([\\/]|$)') { return $false }
+            $fi = [System.IO.FileInfo]::new([System.IO.Path]::Combine($dir, $p[0]))
+            if (-not $fi.Exists -or $fi.Length -ne [long]$p[1]) { return $false }
+            if ($p[0] -ieq 'llama-server.exe') { $server = $true }
+            $n++
+        }
+    } catch { return $false }
+    return ($n -gt 0 -and $server)
+}
+# the copy of a folder (a check puts a stand-in here)
+$script:copyFolder = { param([string]$from, [string]$to) Copy-Item -LiteralPath $from -Destination $to -Recurse }
+
 # a build that stops in the middle leaves new DLLs beside an old program, so keep a copy
 function Backup-Programs {
     $script:backupMade = $false
@@ -4997,24 +5070,34 @@ function Backup-Programs {
     # After a rollback that failed, bin can be a mix and the copy is the last build that works.
     # Keep that copy: it stays the one to put back until a build completes.
     if (Test-RestoreNeeded) {
-        if (Test-Path -LiteralPath (Join-Path $old 'llama-server.exe')) {
+        if (Test-CopyManifest $old) {
             $script:backupMade = $true
             Add-UpdLog "Kept the earlier copy of the programs in $old"
         } else {
-            Add-UpdLog 'There is no copy that works to keep. This build has no way back.'
+            Add-UpdLog 'There is no complete copy to keep. This build has no way back.'
         }
+        if (Test-WentBack) { Add-UpdLog 'The build that Go back replaced stays in bin.went-back: this build made no new copy.' }
         return
     }
     if (-not (Test-Path -LiteralPath (Join-Path $bin 'llama-server.exe'))) { return }
     # replace the copy only with programs that run
     if (-not (Get-BuiltVersion)) {
-        if (Test-Path -LiteralPath (Join-Path $old 'llama-server.exe')) { $script:backupMade = $true; Add-UpdLog "The programs in bin do not run. Kept the earlier copy in $old" }
+        if (Test-CopyManifest $old) { $script:backupMade = $true; Add-UpdLog "The programs in bin do not run. Kept the earlier copy in $old" }
+        if (Test-WentBack) { Add-UpdLog 'The build that Go back replaced stays in bin.went-back: this build made no new copy.' }
         return
     }
+    # The copy goes to a folder of its own, and the manifest comes last: only a complete copy replaces the
+    # earlier one, so a copy that stops leaves the earlier copy as it was (Codex review F1).
+    $new = "$old.new"
+    if (Test-Path -LiteralPath $new) { Remove-Item -LiteralPath $new -Recurse -Force }
+    & $script:copyFolder $bin $new
+    Write-CopyManifest $new
     if (Test-Path -LiteralPath $old) { Remove-Item -LiteralPath $old -Recurse -Force }
-    Copy-Item -LiteralPath $bin -Destination $old -Recurse
+    [System.IO.Directory]::Move($new, $old)
     $script:backupMade = $true
     Add-UpdLog "Kept a copy of the programs in $old"
+    # the new complete copy is the way back now, so the build that Go back kept can go (RC-1.6)
+    Remove-WentBack
 }
 
 # Put the copy back as the whole folder. A copy over the top would leave the files that only
@@ -5032,28 +5115,78 @@ function Restore-Folder([string]$bin, [string]$old) {
     if (Test-Path -LiteralPath $bad) { Remove-Item -LiteralPath $bad -Recurse -Force }
 }
 
-# Go back: the copy of the programs from before the last build (bin.before-update) goes back in place of
-# bin, as a whole. A build that completes keeps that copy, and the next build replaces it (Backup-Programs).
+# Go back: the complete copy of the programs from before the last build (bin.before-update) goes back in
+# place of bin, as a whole. A build that completes keeps that copy, and the next build replaces it
+# (Backup-Programs). The build that Go back replaces stays as bin.went-back (Bryan, 2026-12-09: "Forge keeps
+# it as bin.went-back until the old build reaches Ready"): Go forward puts it back.
 function Test-PreviousBuild {
     if (-not $script:RepoDir) { return $false }
-    return Test-Path -LiteralPath (Join-Path $script:RepoDir 'build-win\bin.before-update\llama-server.exe')
+    return (Test-CopyManifest (Join-Path $script:RepoDir 'build-win\bin.before-update'))
 }
 function Start-GoBack([switch]$Confirmed) {
     if (Test-WorkRuns) { Add-UpdLog 'Another task runs now. Try again when it is complete.'; return }
-    if (-not (Test-PreviousBuild)) { Add-UpdLog 'There is no previous build with a server program to go back to.'; return }
+    if (-not (Test-PreviousBuild)) { Add-UpdLog 'There is no complete copy of a previous build to go back to.'; return }
+    $bin = Join-Path $script:RepoDir 'build-win\bin'; $old = Join-Path $script:RepoDir 'build-win\bin.before-update'; $went = Join-Path $script:RepoDir 'build-win\bin.went-back'
+    if (Test-Path -LiteralPath $went) { Add-UpdLog "$went holds the build of an earlier Go back. Press Go forward first, or move that folder."; return }
     $users = @(Get-BuildFolderUsers)
     if ($users.Count) { Add-UpdLog "Stop the programs of this build first: $(($users | ForEach-Object { $_.ProcessName }) -join ', ')."; return }
-    if (-not $Confirmed -and -not (Confirm-User "Go back to the previous build?`n`nThe programs of the current build are removed. Build makes them again." 'Go back')) { return }
-    $bin = Join-Path $script:RepoDir 'build-win\bin'; $old = Join-Path $script:RepoDir 'build-win\bin.before-update'
-    try { Restore-Folder $bin $old; Clear-RestoreMarks; Add-UpdLog 'The programs of the previous build are back. The Update tab shows them as older than the source.' }
-    catch { Add-UpdLog "Could not go back: $_" }
+    if (-not $Confirmed -and -not (Confirm-User "Go back to the previous build?`n`nThe programs of the current build stay in bin.went-back until the previous build reaches Ready. Go forward puts them back." 'Go back')) { return }
+    try {
+        [System.IO.Directory]::Move($bin, $went)                # fails as a whole if a file is in use
+        try { [System.IO.Directory]::Move($old, $bin) } catch { [System.IO.Directory]::Move($went, $bin); throw }
+        Clear-RestoreMarks
+        Add-UpdLog 'The programs of the previous build are back. The Update tab shows them as older than the source. The programs that Go back replaced stay in bin.went-back until this build reaches Ready: Go forward puts them back.'
+    } catch { Add-UpdLog "Could not go back: $_" }
     Set-ServerExe
     try { Update-Versions } catch { }
 }
-# the 300 ms timer: Go back works only with a copy and when no work runs (the test of its click)
+# Go forward (RC-1.6): the build that Go back replaced goes back to bin, and the older build is the copy
+# again, so Go back works again.
+function Test-WentBack {
+    if (-not $script:RepoDir) { return $false }
+    return [System.IO.File]::Exists((Join-Path $script:RepoDir 'build-win\bin.went-back\llama-server.exe'))
+}
+function Start-GoForward([switch]$Confirmed) {
+    if (Test-WorkRuns) { Add-UpdLog 'Another task runs now. Try again when it is complete.'; return }
+    if (-not (Test-WentBack)) { Add-UpdLog 'There is no build that Go back replaced.'; return }
+    $bin = Join-Path $script:RepoDir 'build-win\bin'; $old = Join-Path $script:RepoDir 'build-win\bin.before-update'; $went = Join-Path $script:RepoDir 'build-win\bin.went-back'
+    if (Test-Path -LiteralPath $old) { Add-UpdLog "Go forward puts the build of now in $old, and that folder is there. Move it, then press Go forward again."; return }
+    $users = @(Get-BuildFolderUsers)
+    if ($users.Count) { Add-UpdLog "Stop the programs of this build first: $(($users | ForEach-Object { $_.ProcessName }) -join ', ')."; return }
+    if (-not $Confirmed -and -not (Confirm-User "Go forward to the build that Go back replaced?`n`nThe build of now becomes the copy again, so Go back works again." 'Go forward')) { return }
+    try {
+        [System.IO.Directory]::Move($bin, $old)
+        try { [System.IO.Directory]::Move($went, $bin) } catch { [System.IO.Directory]::Move($old, $bin); throw }
+        Add-UpdLog 'The build that Go back replaced is back. The previous build is the copy again.'
+    } catch { Add-UpdLog "Could not go forward: $_" }
+    Set-ServerExe
+    try { Update-Versions } catch { }
+}
+function Remove-WentBack {
+    if (-not $script:RepoDir) { return }
+    $went = Join-Path $script:RepoDir 'build-win\bin.went-back'
+    if (Test-Path -LiteralPath $went) {
+        try { Remove-Item -LiteralPath $went -Recurse -Force; Add-UpdLog 'Removed bin.went-back, the build that Go back replaced.' } catch { Add-UpdLog "Could not remove $went : $_" }
+    }
+}
+# the server of this window reached Ready with the programs of bin: the build that Go back put there works,
+# so the build that it replaced can go
+function Clear-WentBack {
+    if (-not $script:RepoDir -or -not $script:ServerExe) { return }
+    $binDir = (Join-Path $script:RepoDir 'build-win\bin').TrimEnd('\') + '\'
+    if ($script:ServerExe.StartsWith($binDir, [System.StringComparison]::OrdinalIgnoreCase)) { Remove-WentBack }
+}
+# the 300 ms timer: Go back works only with a complete copy, Go forward only with bin.went-back, and both only
+# when no work runs (the test of their click)
 function Update-GoBackBtn {
-    $on = (-not (Test-WorkRuns)) -and (Test-PreviousBuild)
+    $free = -not (Test-WorkRuns)
+    $on = $free -and (Test-PreviousBuild)
     if ($ui.GoBackBtn.IsEnabled -ne $on) { $ui.GoBackBtn.IsEnabled = $on }
+    $fwd = Test-WentBack
+    $vis = if ($fwd) { 'Visible' } else { 'Collapsed' }
+    if ([string]$ui.GoForwardBtn.Visibility -ne $vis) { $ui.GoForwardBtn.Visibility = $vis }
+    $fon = $free -and $fwd
+    if ($ui.GoForwardBtn.IsEnabled -ne $fon) { $ui.GoForwardBtn.IsEnabled = $fon }
 }
 
 function Restore-Programs {
@@ -5062,6 +5195,7 @@ function Restore-Programs {
     $bin = Join-Path $script:RepoDir 'build-win\bin'
     $old = Join-Path $script:RepoDir 'build-win\bin.before-update'
     try {
+        if (-not (Test-CopyManifest $old)) { throw "the copy $old is not complete" }
         Restore-Folder $bin $old
         Clear-RestoreMarks
         Add-UpdLog 'The programs from before the build are back.'
@@ -5327,6 +5461,7 @@ $ui.UpdBtn.Add_Click({
 })
 $ui.CancelBtn.Add_Click({ Stop-Task })
 $ui.GoBackBtn.Add_Click({ try { Start-GoBack } catch { Add-UpdLog "Failed: $_" } })
+$ui.GoForwardBtn.Add_Click({ try { Start-GoForward } catch { Add-UpdLog "Failed: $_" } })
 $ui.BrowseBtn.Add_Click({ try { Select-RepoFolder } catch { Add-UpdLog "Failed: $_" } })
 $ui.CheckStartChk.Add_Click({ Save-Settings })
 
@@ -6268,7 +6403,7 @@ if ($SelfTest) {
     # Codex review F5 and F6 (RC-4.1 to RC-4.4), offline: a stand-in runner keeps the arguments of each load and
     # starts nothing; stand-ins answer /health, the port owner and /tools, and count the questions.
     $spDir = Join-Path ([System.IO.Path]::GetTempPath()) ('forge-models-test-' + [guid]::NewGuid().ToString('N'))
-    $keepSp = @{ Runner = $script:testRunner; Exe = $script:ServerExe; SetExe = ${function:Set-ServerExe}; Opt = ${function:Test-ServerOption}; Health = ${function:Get-LlamaHealth}
+    $keepSp = @{ Runner = $script:testRunner; Exe = $script:ServerExe; SetExe = ${function:Set-ServerExe}; PeOk = ${function:Test-ProgramFile}; Opt = ${function:Test-ServerOption}; Health = ${function:Get-LlamaHealth}
         Owner = ${function:Get-PortOwner}; Text = ${function:Get-Text}; Ask = ${function:Start-TestQuestion}; Models = $script:ModelsDir; Sel = [string]$ui.ModelBox.SelectedItem.Path
         Vision = $ui.VisionChk.IsChecked; Thr = $ui.ThreadsBox.Text; Mtp = $ui.MtpChk.IsChecked; Key = $ui.KeyChk.IsChecked; Tools = $ui.ToolsChk.IsChecked; Extra = $ui.ExtraBox.Text
         Np = $ui['T_Parallel'].Text; Ctx = $ui.CtxBox.Text; Ngl = $ui.NglBox.Text; Moe = $ui.MoeBox.Text; Port = $ui.PortBox.Text; Temp = $ui['T_Temp'].Text; Status = $ui.SpeedTestText.Text; Box = $ui.SpeedTestBox.Text
@@ -6286,6 +6421,7 @@ if ($SelfTest) {
         $ui.ExtraBox.Text = '--seed 5'; $ui['T_Parallel'].Text = '4'; $ui.CtxBox.Text = '4096'; $ui.NglBox.Text = '99'; $ui.MoeBox.Text = '0'; $ui.PortBox.Text = '8099'
         $script:testRunner = $fakeRun; $script:ServerExe = [System.IO.Path]::GetTempPath()
         ${function:Set-ServerExe} = { }
+        ${function:Test-ProgramFile} = { param([string]$path) $true }
         ${function:Test-ServerOption} = { param([string]$exe, [string]$option) $true }
         ${function:Get-LlamaHealth} = { param([string]$port) 'ready' }
         ${function:Get-PortOwner} = { param([string]$port) [pscustomobject]@{ Found = $true; Proc = [pscustomobject]@{ Id = 4242 } } }
@@ -6347,7 +6483,7 @@ if ($SelfTest) {
     } finally {
         if ($script:speedTest) { try { Stop-SpeedTest } catch { $script:speedTest = $null } }
         $script:testRunner = $keepSp.Runner; $script:ServerExe = $keepSp.Exe
-        ${function:Set-ServerExe} = $keepSp.SetExe; ${function:Test-ServerOption} = $keepSp.Opt; ${function:Get-LlamaHealth} = $keepSp.Health
+        ${function:Set-ServerExe} = $keepSp.SetExe; ${function:Test-ProgramFile} = $keepSp.PeOk; ${function:Test-ServerOption} = $keepSp.Opt; ${function:Get-LlamaHealth} = $keepSp.Health
         ${function:Get-PortOwner} = $keepSp.Owner; ${function:Get-Text} = $keepSp.Text; ${function:Start-TestQuestion} = $keepSp.Ask
         $ui.VisionChk.IsChecked = $keepSp.Vision; $ui.ThreadsBox.Text = $keepSp.Thr; $ui.MtpChk.IsChecked = $keepSp.Mtp; $ui.KeyChk.IsChecked = $keepSp.Key; $ui.ToolsChk.IsChecked = $keepSp.Tools
         $ui.ExtraBox.Text = $keepSp.Extra; $ui['T_Parallel'].Text = $keepSp.Np; $ui.CtxBox.Text = $keepSp.Ctx; $ui.NglBox.Text = $keepSp.Ngl; $ui.MoeBox.Text = $keepSp.Moe; $ui.PortBox.Text = $keepSp.Port; $ui['T_Temp'].Text = $keepSp.Temp
@@ -6384,13 +6520,14 @@ if ($SelfTest) {
         $recF = { [pscustomobject]@{ Ctx = '8192'; Ngl = '10'; Moe = '4'; Threads = '6'; UBatch = ''; Fa = 'False'; CacheTypeK = ''; CacheTypeV = ''; Saved = '2026-12-09T00:00:00Z' } }
         $script:modelSettings[$betaPath] = & $recF
         $ui.MoeBox.Text = '20'
-        $keepF = @{ Health = ${function:Get-LlamaHealth}; Exe = $script:ServerExe; Key = $ui.KeyChk.IsChecked; State = $script:state }
+        $keepF = @{ Health = ${function:Get-LlamaHealth}; PeOk = ${function:Test-ProgramFile}; Exe = $script:ServerExe; Key = $ui.KeyChk.IsChecked; State = $script:state }
         $logF = $ui.LogBox.Text.Length; $script:startSnapshot = $null
         try {
             ${function:Get-LlamaHealth} = { param([string]$port) 'ready' }
+            ${function:Test-ProgramFile} = { param([string]$path) $true }
             $script:ServerExe = [System.IO.Path]::GetTempPath(); $ui.KeyChk.IsChecked = $false
             Start-Server
-        } finally { ${function:Get-LlamaHealth} = $keepF.Health; $script:ServerExe = $keepF.Exe; $ui.KeyChk.IsChecked = $keepF.Key; if ($script:state -ne $keepF.State) { Set-State $keepF.State $keepF.State } }
+        } finally { ${function:Get-LlamaHealth} = $keepF.Health; ${function:Test-ProgramFile} = $keepF.PeOk; $script:ServerExe = $keepF.Exe; $ui.KeyChk.IsChecked = $keepF.Key; if ($script:state -ne $keepF.State) { Set-State $keepF.State $keepF.State } }
         $refusedF = $ui.LogBox.Text.Substring($logF) -match 'already runs on port'
         Assert-Check ($refusedF -and [string]$script:modelSettings[$betaPath].Moe -ceq '4' -and -not $script:startSnapshot) "a refused start keeps the record of the model (Start refused at the port: $refusedF | expert layers in the record: [$([string]$script:modelSettings[$betaPath].Moe)], want 4 | a snapshot kept: $([bool]$script:startSnapshot))"
         # RC-5.2: Ready of the server of this window writes the values of its start: a snapshot at the start, then a
@@ -6689,15 +6826,56 @@ if ($SelfTest) {
     [void]$script:failedDirs.Add($script:RepoDir); $one = Test-RestoreNeeded
     $keepDir = $script:RepoDir; $script:RepoDir = 'C:\other-repo'; $other = Test-RestoreNeeded; $script:RepoDir = $keepDir
     [void]$script:failedDirs.Remove($script:RepoDir)
-    # Go back (plan AC-5.5), in a temp llama.cpp folder: nothing in the folder of the user changes
-    $keepRepoG = $script:RepoDir; $keepUpdG = $script:upd; $keepGbv = ${function:Get-BuiltVersion}
+    # Codex review F1 (RC-1.4): Forge starts no program file to read its version or its options before the file
+    # passes a check of its headers. A stand-in for the start counts the starts; nothing starts here.
+    $peDir = Join-Path ([System.IO.Path]::GetTempPath()) ('forge-pe-test-' + [guid]::NewGuid().ToString('N'))
+    $keepPe = @{ Exe = $script:ServerExe; Start = $script:startProbe; Cache = $script:optionCache; Runner = $script:runner; TestRunner = $script:testRunner; SetExe = ${function:Set-ServerExe}
+        State = $script:state; Active = $script:activePort; SetupText = $ui.SetupText.Text; SpeedText = $ui.SpeedTestText.Text }
+    try {
+        $peBytes = [System.IO.File]::ReadAllBytes((Join-Path $env:SystemRoot 'System32\where.exe'))
+        $peFiles = [ordered]@{ text = [System.Text.Encoding]::ASCII.GetBytes('not a program'); cut = [byte[]]$peBytes[0..([int]($peBytes.Length / 2))]; mz = [byte[]](@(77, 90) + @(0) * 1022); whole = $peBytes }
+        foreach ($k in @($peFiles.Keys)) { $d = Join-Path $peDir $k; New-Item -ItemType Directory -Force -Path $d | Out-Null; [System.IO.File]::WriteAllBytes((Join-Path $d 'llama-server.exe'), [byte[]]$peFiles[$k]) }
+        $verdicts = @(@($peFiles.Keys) | ForEach-Object { Test-ProgramFile (Join-Path $peDir "$_\llama-server.exe") })
+        $script:probeStarts = 0
+        $script:startProbe = { param($psi) $script:probeStarts++; throw 'a stand-in: nothing starts' }
+        $script:optionCache = @{}
+        foreach ($k in 'text', 'cut', 'mz') { $bad = Join-Path $peDir "$k\llama-server.exe"; $script:ServerExe = $bad; [void](Get-BuiltVersion); [void](Get-ToolOutput $bad @('--version') 1000) }
+        $badStarts = $script:probeStarts
+        $script:ServerExe = Join-Path $peDir 'whole\llama-server.exe'; [void](Get-BuiltVersion)
+        $goodStarts = $script:probeStarts - $badStarts
+        Assert-Check ((($verdicts -join ' ') -ceq 'False False False True') -and $badStarts -eq 0 -and $goodStarts -eq 1) "a broken program file is not started to read its version (headers of a text file, a cut-off program, MZ only, a whole program: $($verdicts -join ', ') | starts for the broken ones: $badStarts | for the whole one: $goodStarts)"
+        # G-12: Start, the Setup test and the speed test start no such file either. Stand-ins for the two runners
+        # count the starts; nothing starts here.
+        $fakeG = [pscustomobject]@{ Running = $false; ExitCode = 0; P = [pscustomobject]@{ Id = 4243 }; Lines = [System.Collections.Concurrent.ConcurrentQueue[string]]::new(); Calls = 0 }
+        $fakeG | Add-Member -MemberType ScriptMethod -Name Start -Value { param($exe, $arguments, $cwd, $key, $envs) $this.Calls++; $this.Running = $true }
+        $fakeG | Add-Member -MemberType ScriptMethod -Name Stop -Value { $this.Running = $false }
+        $script:runner = $fakeG; $script:testRunner = $fakeG; ${function:Set-ServerExe} = { }
+        $script:ServerExe = Join-Path $peDir 'text\llama-server.exe'
+        $logG = $ui.LogBox.Text.Length
+        Start-Server; $saidStart = $ui.LogBox.Text.Substring($logG) -match 'is not a whole program file'
+        Start-SetupTest; $saidSetup = $ui.SetupText.Text -match 'is damaged'
+        Start-SpeedTest; $saidSpeed = $ui.SpeedTestText.Text -match 'is damaged'
+        Assert-Check ($fakeG.Calls -eq 0 -and $saidStart -and $saidSetup -and $saidSpeed) "Start, the Setup test and the speed test start no program file that fails the check of its headers (starts: $($fakeG.Calls) | Start refused: $saidStart | Setup test: $saidSetup | speed test: $saidSpeed)"
+    } finally {
+        $script:ServerExe = $keepPe.Exe; $script:startProbe = $keepPe.Start; $script:optionCache = $keepPe.Cache
+        $script:runner = $keepPe.Runner; $script:testRunner = $keepPe.TestRunner; ${function:Set-ServerExe} = $keepPe.SetExe
+        $script:test = $null; $script:speedTest = $null; $script:setupBusy = $false; $script:activePort = $keepPe.Active
+        if ($script:state -ne $keepPe.State) { Set-State $keepPe.State $keepPe.State }
+        $ui.SetupText.Text = $keepPe.SetupText; $ui.SpeedTestText.Text = $keepPe.SpeedText
+        Remove-Item -LiteralPath $peDir -Recurse -Force -ErrorAction Ignore
+    }
+    # Go back (plan AC-5.5, remediation claim 1), in a temp llama.cpp folder: nothing in the folder of the user changes
+    $keepRepoG = $script:RepoDir; $keepUpdG = $script:upd; $keepGbv = ${function:Get-BuiltVersion}; $keepCopyG = $script:copyFolder; $keepExeG = $script:ServerExe
     $gRoot = Join-Path ([System.IO.Path]::GetTempPath()) ('forge-goback-test-' + [guid]::NewGuid().ToString('N'))
-    $gBin = Join-Path $gRoot 'build-win\bin'; $gOld = Join-Path $gRoot 'build-win\bin.before-update'
+    $gBin = Join-Path $gRoot 'build-win\bin'; $gOld = Join-Path $gRoot 'build-win\bin.before-update'; $gWent = Join-Path $gRoot 'build-win\bin.went-back'
     $mkBuild = {
-        foreach ($d in $gBin, $gOld) { Remove-Item -LiteralPath $d -Recurse -Force -ErrorAction Ignore; New-Item -ItemType Directory -Force -Path $d | Out-Null }
+        foreach ($d in $gBin, $gOld, $gWent, "$gOld.new") { Remove-Item -LiteralPath $d -Recurse -Force -ErrorAction Ignore }
+        foreach ($d in $gBin, $gOld) { New-Item -ItemType Directory -Force -Path $d | Out-Null }
         Set-Content -LiteralPath (Join-Path $gBin 'llama-server.exe') -Value 'new' -Encoding ascii
         Set-Content -LiteralPath (Join-Path $gBin 'only-in-new.dll') -Value 'new' -Encoding ascii
         Set-Content -LiteralPath (Join-Path $gOld 'llama-server.exe') -Value 'old' -Encoding ascii
+        Set-Content -LiteralPath (Join-Path $gOld 'ggml-old.dll') -Value 'old dll' -Encoding ascii
+        Write-CopyManifest $gOld
     }
     $readBin = { $f = Join-Path $gBin 'llama-server.exe'; if (Test-Path -LiteralPath $f) { (Get-Content -LiteralPath $f -Raw).Trim() } else { '(no program)' } }
     try {
@@ -6709,18 +6887,55 @@ if ($SelfTest) {
         Start-GoBack -Confirmed; $busyKept = (& $readBin) -eq 'new'
         $script:upd = 'current'; Update-GoBackBtn; $btnFree = $ui.GoBackBtn.IsEnabled
         Assert-Check (-not $btnBusy -and $busyKept -and $btnFree) "go back waits for other work (button during a build: $btnBusy | the new build stays: $busyKept | button after it: $btnFree)"
-        # 2. Go back puts the copy back as a whole: no file of the new build stays, and the copy is used up
+        # 2. Go back puts the copy back as a whole (no file of the new build stays in bin, and the copy is used
+        #    up), and keeps the build that it replaced as bin.went-back, with Go forward (RC-1.3)
         Start-GoBack -Confirmed
         $back = (& $readBin) -eq 'old'; $noNew = -not (Test-Path -LiteralPath (Join-Path $gBin 'only-in-new.dll')); $usedUp = -not (Test-Path -LiteralPath $gOld)
-        Update-GoBackBtn; $btnAfter = $ui.GoBackBtn.IsEnabled
-        # 3. a copy with no llama-server.exe is no build to go back to
-        & $mkBuild; Remove-Item -LiteralPath (Join-Path $gOld 'llama-server.exe') -Force
-        Update-GoBackBtn; $btnPart = $ui.GoBackBtn.IsEnabled
-        Start-GoBack -Confirmed; $partKept = (& $readBin) -eq 'new'
-        Assert-Check ($back -and $noNew -and $usedUp -and -not $btnAfter -and -not $btnPart -and $partKept) "go back puts the previous build back as a whole (old program back: $back | no file of the new build: $noNew | copy used up: $usedUp | button after: $btnAfter | a copy with no server program: button $btnPart, refused $partKept)"
+        $wentKept = (Test-Path -LiteralPath (Join-Path $gWent 'only-in-new.dll')) -and (Get-Content -LiteralPath (Join-Path $gWent 'llama-server.exe') -Raw).Trim() -eq 'new'
+        Update-GoBackBtn; $btnAfter = $ui.GoBackBtn.IsEnabled; $fwdOn = $ui.GoForwardBtn.IsEnabled -and $ui.GoForwardBtn.Visibility -eq 'Visible'
+        Assert-Check ($back -and $noNew -and $usedUp -and -not $btnAfter -and $wentKept -and $fwdOn) "go back puts the previous build back as a whole, and keeps the build that it replaced (old program back: $back | no file of the new build in bin: $noNew | copy used up: $usedUp | button after: $btnAfter | bin.went-back holds the new build: $wentKept | Go forward on: $fwdOn)"
+        # 3. RC-1.1: Go back and the rollback of a failed build use a copy only when its manifest lists each file
+        #    with its size: a copy with no manifest, or with a file of another size, is no build to go back to
+        & $mkBuild; Remove-Item -LiteralPath (Join-Path $gOld $script:copyManifestName) -Force
+        Update-GoBackBtn; $btnNoList = $ui.GoBackBtn.IsEnabled
+        Start-GoBack -Confirmed; $noListKept = (& $readBin) -eq 'new'
+        & $mkBuild; Set-Content -LiteralPath (Join-Path $gOld 'ggml-old.dll') -Value 'o' -Encoding ascii
+        Update-GoBackBtn; $btnCut = $ui.GoBackBtn.IsEnabled
+        Start-GoBack -Confirmed; $cutKept = (& $readBin) -eq 'new'
+        $script:backupMade = $true; Restore-Programs; $rollKept = (& $readBin) -eq 'new'
+        Clear-RestoreMarks
+        Assert-Check (-not $btnNoList -and $noListKept -and -not $btnCut -and $cutKept -and $rollKept) "go back refuses a copy without its manifest (no manifest: button $btnNoList, the current build stays $noListKept | a file of another size: button $btnCut, stays $cutKept | the rollback of a failed build refuses it too: $rollKept)"
+        # 4. RC-1.2: the copy goes to a folder of its own and the manifest comes last: a copy that stops after its
+        #    first file leaves the earlier copy as it was (a stand-in for the copy)
+        & $mkBuild
+        ${function:Get-BuiltVersion} = { [pscustomobject]@{ Version = 'x'; Build = '1'; Commit = 'abc' } }
+        $script:copyFolder = { param([string]$from, [string]$to) New-Item -ItemType Directory -Force -Path $to | Out-Null; Copy-Item -LiteralPath (Join-Path $from 'llama-server.exe') -Destination $to; throw 'a stand-in for a copy that stops' }
+        $stopErr = ''; try { Backup-Programs } catch { $stopErr = $_.Exception.Message }
+        $earlierKept = (Test-CopyManifest $gOld) -and (Get-Content -LiteralPath (Join-Path $gOld 'llama-server.exe') -Raw).Trim() -eq 'old' -and -not $script:backupMade
+        $script:copyFolder = $keepCopyG
+        try { Backup-Programs } catch { }
+        $newCopy = (Test-CopyManifest $gOld) -and (Test-Path -LiteralPath (Join-Path $gOld 'only-in-new.dll')) -and -not (Test-Path -LiteralPath "$gOld.new") -and $script:backupMade
+        $script:backupMade = $false
+        Assert-Check ($stopErr -and $earlierKept -and $newCopy) "a copy that stops leaves the earlier copy as it was (stopped: $([bool]$stopErr) | the earlier copy is whole: $earlierKept | the next copy is whole, with no part folder left: $newCopy)"
+        # 5. RC-1.6: Go forward puts the replaced build back, and the old build is the copy again; a Ready of a
+        #    server from bin, or the next build, removes bin.went-back
+        & $mkBuild; ${function:Get-BuiltVersion} = { $null }
+        Start-GoBack -Confirmed; Start-GoForward -Confirmed
+        $fwdBack = (& $readBin) -eq 'new' -and (Test-Path -LiteralPath (Join-Path $gBin 'only-in-new.dll')) -and (Test-PreviousBuild) -and -not (Test-Path -LiteralPath $gWent)
+        Start-GoBack -Confirmed; $wentThere = Test-Path -LiteralPath $gWent
+        $script:ServerExe = Join-Path $gBin 'llama-server.exe'; Clear-WentBack
+        $readyGone = -not (Test-Path -LiteralPath $gWent)
+        $readyCallsW = ${function:Update-Status}.ToString() -match 'if \(-not \$script:external\) \{ Clear-WentBack \}'
+        & $mkBuild; Start-GoBack -Confirmed
+        ${function:Get-BuiltVersion} = { $null }
+        try { Backup-Programs } catch { }; $noRunKept = Test-Path -LiteralPath $gWent; $script:backupMade = $false
+        ${function:Get-BuiltVersion} = { [pscustomobject]@{ Version = 'x'; Build = '1'; Commit = 'abc' } }
+        try { Backup-Programs } catch { }; $buildGone = -not (Test-Path -LiteralPath $gWent); $script:backupMade = $false
+        Update-GoBackBtn; $fwdOff = -not $ui.GoForwardBtn.IsEnabled -and $ui.GoForwardBtn.Visibility -ne 'Visible'
+        Assert-Check ($fwdBack -and $wentThere -and $readyGone -and $readyCallsW -and $noRunKept -and $buildGone -and $fwdOff) "go forward puts the replaced build back, and a Ready or the next complete copy removes bin.went-back (Go forward: $fwdBack | Ready of a server from bin removes it: $readyGone, Update-Status calls it for the server of this window: $readyCallsW | a build with no new copy keeps it: $noRunKept | the next complete copy removes it: $buildGone | Go forward off after: $fwdOff)"
     } finally {
-        ${function:Get-BuiltVersion} = $keepGbv
-        $script:RepoDir = $keepRepoG; $script:upd = $keepUpdG; Set-ServerExe
+        ${function:Get-BuiltVersion} = $keepGbv; $script:copyFolder = $keepCopyG
+        $script:RepoDir = $keepRepoG; $script:upd = $keepUpdG; $script:ServerExe = $keepExeG; Set-ServerExe
         try { Update-Versions } catch { }
         Update-GoBackBtn
         Remove-Item -LiteralPath $gRoot -Recurse -Force -ErrorAction Ignore
