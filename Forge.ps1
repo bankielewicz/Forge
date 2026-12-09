@@ -1152,6 +1152,11 @@ $script:hidden = 0
 $script:tick = 0
 $script:upd = 'unknown'     # state of the Update tab
 $script:updBusy = 'checking', 'updating', 'building', 'cloning'
+
+# Other work runs: Setup work, a step of the step runner (an update, a build, a clone, a download), or a busy
+# state of the Update tab. A click that starts work refuses then, and the buttons of that work are off (review:
+# Download, Continue and Check it were on during a build of llama.cpp, and each click failed).
+function Test-WorkRuns { return [bool]($script:setupBusy -or $script:step -or $script:upd -in $script:updBusy) }
 $script:lastCheck = ''
 $script:web = $null
 $script:smokeResult = 'webview: not started'
@@ -2583,9 +2588,10 @@ function Set-SetupStep([int]$now) {
 }
 
 # draws one line for each tool
+$script:setupRowBtns = [System.Collections.Generic.List[object]]::new()     # the Install and Update buttons of the rows
 function Show-SetupRows($rows) {
     $brush = [Windows.Media.BrushConverter]::new()
-    $ui.SetupRows.Children.Clear()
+    $ui.SetupRows.Children.Clear(); $script:setupRowBtns.Clear()
     foreach ($r in $rows) {
         $grid = [Windows.Controls.Grid]::new()
         foreach ($w in '92', '*', 'Auto') {
@@ -2617,7 +2623,9 @@ function Show-SetupRows($rows) {
             $canRun = [bool]($r.Command -and $script:wingetExe)
             $b.Content = if ($canRun) { if ($r.State -eq 'old') { 'Update' } else { 'Install' } } elseif ($r.Command) { 'Copy the command' } elseif ($r.Installer) { 'Open the Visual Studio Installer' } else { 'Open the download page' }
             if ($canRun) { $b.Style = $win.FindResource('Pri') }
-            $b.IsEnabled = -not $script:setupBusy
+            # Install and Update start work: they follow the test of their click (Update-SetupNext sets them)
+            $b.IsEnabled = if ($canRun) { -not (Test-WorkRuns) } else { -not $script:setupBusy }
+            if ($canRun) { $script:setupRowBtns.Add($b) }
             $b.Tag = $r
             $b.Add_Click({
                 param($sender, $e)
@@ -2844,7 +2852,7 @@ function Complete-ProgramsDownload {
 
 function Start-ProgramsDownload([string]$backend, [switch]$Confirmed) {
     if (Test-UserFileBlocked $script:ProgramsDir) { $ui.SetupText.Text = 'A test run does not replace the programs in the data folder of the user.'; return }
-    if ($script:setupBusy -or $script:step -or $script:upd -in $script:updBusy) { $ui.SetupText.Text = 'Another task runs now. Try again when it is complete.'; return }
+    if (Test-WorkRuns) { $ui.SetupText.Text = 'Another task runs now. Try again when it is complete.'; return }
     $bin = Join-Path $script:ProgramsDir 'bin'
     if (@(Get-ProgramsUsers $bin).Count) { $ui.SetupText.Text = 'Stop the server first: it runs from the programs that the download replaces.'; return }
     $curl = Join-Path $env:SystemRoot 'System32\curl.exe'; $tar = Join-Path $env:SystemRoot 'System32\tar.exe'
@@ -2914,7 +2922,14 @@ function Update-SetupNext {
     }
     if ([string]$ui.SetupNextBtn.Content -ne $label) { $ui.SetupNextBtn.Content = $label }
     if ([string]$ui.SetupNextBtn.Visibility -ne $vis) { $ui.SetupNextBtn.Visibility = $vis }
-    foreach ($b in 'SetupCheckBtn', 'SetupTestBtn', 'SetupAllBtn', 'SetupUseBtn') { if ($ui[$b].IsEnabled -eq $running) { $ui[$b].IsEnabled = -not $running } }
+    foreach ($b in 'SetupCheckBtn', 'SetupUseBtn') { if ($ui[$b].IsEnabled -eq $running) { $ui[$b].IsEnabled = -not $running } }
+    # The buttons that start work follow the test of their click (Test-WorkRuns): Test, Install all, the
+    # Install and Update buttons of the tool rows, and Start. Cancel and a page button work at any time.
+    $free = -not (Test-WorkRuns)
+    foreach ($b in 'SetupTestBtn', 'SetupAllBtn') { $on = $free -and -not $running; if ($ui[$b].IsEnabled -ne $on) { $ui[$b].IsEnabled = $on } }
+    foreach ($b in $script:setupRowBtns) { if ($b.IsEnabled -ne $free) { $b.IsEnabled = $free } }
+    $nextOn = $running -or $free -or $script:setupNext -ne 'Start'
+    if ($ui.SetupNextBtn.IsEnabled -ne $nextOn) { $ui.SetupNextBtn.IsEnabled = $nextOn }
 }
 
 # runs on the task timer: the size of the file that curl writes, and the state of a clone or build that Setup started
@@ -2936,7 +2951,7 @@ function Update-SetupProgress {
 function Start-SetupSource {
     # Get-ModelsHw never gives nothing: without a maker the download would be the CPU build on a GPU computer
     if ($ui.SetupSrcDownload.IsChecked) { Start-ProgramsDownload (Get-ReadyBackend (Get-ModelsHw).Maker); return }
-    if ($script:setupBusy -or $script:step -or $script:upd -in $script:updBusy) { $ui.SetupText.Text = 'Another task runs now. Try again when it is complete.'; return }
+    if (Test-WorkRuns) { $ui.SetupText.Text = 'Another task runs now. Try again when it is complete.'; return }
     $ui.SetupLog.Visibility = 'Visible'
     $script:setupFollow = $true
     if ($script:RepoDir) { Start-Build }
@@ -3080,7 +3095,7 @@ function Stop-SetupTest([string]$text, [bool]$passed) {
 
 # $modelPath and $ngl are given only by a test run; normally the selected model and the GPU are used
 function Start-SetupTest([string]$modelPath = '', [int]$ngl = -1) {
-    if ($script:setupBusy -or $script:step -or $script:upd -in $script:updBusy) { $ui.SetupText.Text = 'Another task runs now. Try again when it is complete.'; return }
+    if (Test-WorkRuns) { $ui.SetupText.Text = 'Another task runs now. Try again when it is complete.'; return }
     if (-not $modelPath -and $script:state -in 'Loading', 'Ready') { $ui.SetupText.Text = 'Stop the server first. The test loads the model a second time, and the memory is not sufficient for two.'; return }
     Set-ServerExe
     if (-not $script:ServerExe -or -not (Test-Path -LiteralPath $script:ServerExe)) { $ui.SetupText.Text = 'There is no llama-server.exe to test.'; return }
@@ -3936,7 +3951,7 @@ function Show-ModelDetail($d) {
                 $b = [Windows.Controls.Button]::new(); $b.Margin = [Windows.Thickness]::new(8, 0, 0, 0); $b.VerticalAlignment = 'Center'
                 $b.Content = if ($part) { 'Continue' } else { 'Download' }
                 if ($fit.State -eq 'fits' -or $part) { $b.Style = $win.FindResource('Pri') }
-                $b.IsEnabled = -not $script:setupBusy; $script:mActionBtns.Add($b)
+                $b.IsEnabled = -not (Test-WorkRuns); $script:mActionBtns.Add($b)
                 $b.Tag = [pscustomobject]@{ Model = $m; Repo = $d.Repo }
                 $b.Add_Click({ param($sender, $e) try { Start-ModelDownload $sender.Tag.Model $sender.Tag.Repo } catch { $ui.ModelsText.Text = "Failed: $_" } })
                 [Windows.Controls.Grid]::SetColumn($b, 2); $grid.Children.Add($b) | Out-Null
@@ -3952,7 +3967,7 @@ function Show-ModelDetail($d) {
                 $p.Children.Add((New-DetailText $text '#F2C14E')) | Out-Null
                 if (-not $differs.Count) {
                     $cb = [Windows.Controls.Button]::new(); $cb.Content = 'Check it'; $cb.HorizontalAlignment = 'Left'; $cb.Margin = [Windows.Thickness]::new(18, 0, 18, 8)
-                    $cb.IsEnabled = -not $script:setupBusy; $script:mActionBtns.Add($cb)
+                    $cb.IsEnabled = -not (Test-WorkRuns); $script:mActionBtns.Add($cb)
                     $cb.Tag = [pscustomobject]@{ Model = $m; Repo = $d.Repo }
                     $cb.Add_Click({ param($sender, $e) try { Start-ModelCheck $sender.Tag.Model $sender.Tag.Repo } catch { $ui.ModelsText.Text = "Failed: $_" } })
                     $p.Children.Add($cb) | Out-Null
@@ -4008,11 +4023,12 @@ function Update-ShownDetail {
     if (Test-HfName $k) { Show-SelectedDetail $k }
 }
 
-# The Download, Continue and Check it buttons work only when no other work runs. Work on the Setup page (the
-# test, a tool install, the programs) also ends while the details that were drawn during it stay, so the
-# 300 ms timer sets the buttons from $script:setupBusy, as Update-SetupNext does for the Next button.
+# The Download, Continue and Check it buttons work only when no other work runs: Test-WorkRuns, the test of
+# their click. Work starts and ends while the details stay (a download, the Setup test, a tool install, the
+# programs, an update or a build of llama.cpp), so the 300 ms timer sets the buttons, as Update-SetupNext
+# does for the buttons of the Setup page.
 function Update-DetailButtons {
-    $on = -not $script:setupBusy
+    $on = -not (Test-WorkRuns)
     foreach ($b in $script:mActionBtns) { if ($b.IsEnabled -ne $on) { $b.IsEnabled = $on } }
 }
 
@@ -4042,7 +4058,7 @@ function Set-ModelsDir([string]$dir) {
 # ---- the download of one model ----
 
 function Start-ModelDownload($model, [string]$repo, [switch]$Confirmed) {
-    if ($script:setupBusy -or $script:step -or $script:upd -in $script:updBusy) { Set-ModelsStatus 'Another task runs now. Try again when it is complete.'; return }
+    if (Test-WorkRuns) { Set-ModelsStatus 'Another task runs now. Try again when it is complete.'; return }
     if (-not (Test-HfName $repo)) { return }
     $curl = Join-Path $env:SystemRoot 'System32\curl.exe'; $cert = Join-Path $env:SystemRoot 'System32\certutil.exe'
     if (-not (Test-Path -LiteralPath $curl) -or -not (Test-Path -LiteralPath $cert)) { Set-ModelsStatus 'This Windows has no curl.exe or certutil.exe. Download the file in a browser, and put it in the models folder.'; return }
@@ -4126,7 +4142,7 @@ function Start-ModelDownload($model, [string]$repo, [switch]$Confirmed) {
 # $script:otherSource, and the details then say that the file came from another source.
 $script:otherSource = @{}
 function Start-ModelCheck($model, [string]$repo) {
-    if ($script:setupBusy -or $script:step -or $script:upd -in $script:updBusy) { Set-ModelsStatus 'Another task runs now. Try again when it is complete.'; return }
+    if (Test-WorkRuns) { Set-ModelsStatus 'Another task runs now. Try again when it is complete.'; return }
     if (-not (Test-HfName $repo)) { return }
     $cert = Join-Path $env:SystemRoot 'System32\certutil.exe'
     if (-not (Test-Path -LiteralPath $cert)) { Set-ModelsStatus 'This Windows has no certutil.exe, so Forge cannot check the file.'; return }
@@ -4251,7 +4267,7 @@ function Complete-ToolInstall([string]$name, [int]$code, [string]$why = '') {
 }
 
 function Start-ToolInstall($row, [switch]$Confirmed) {
-    if ($script:setupBusy -or $script:step -or $script:upd -in $script:updBusy) { $ui.SetupText.Text = 'Another task runs now. Try again when it is complete.'; return }
+    if (Test-WorkRuns) { $ui.SetupText.Text = 'Another task runs now. Try again when it is complete.'; return }
     $list = Get-InstallArgs $row.Name $row.State
     if (-not $list.Count -or -not $script:wingetExe) { return }
     $show = 'winget ' + (($list | ForEach-Object { if ($_ -match '\s') { '"' + $_ + '"' } else { $_ } }) -join ' ')
@@ -5394,6 +5410,18 @@ if ($SelfTest) {
             Set-ModelsDir $emptyDir
             $useAfter = @(& $paneBtns | Where-Object { [string]$_.Content -ceq 'Use this model' }).Count
             Assert-Check ($useBefore -eq 1 -and $useAfter -eq 0) "a new models folder draws the Local details again (Use this model for a file of the old folder: before $useBefore | after $useAfter)"
+            # 7. an update or a build of llama.cpp, or another step: the buttons are off, as their click refuses
+            #    then (review: they were on during a build, and each click failed)
+            $keepUpdU = $script:upd
+            try {
+                $script:mTab = 'Search'; $script:mSelected = $repoS
+                $script:upd = 'building'; Show-ModelDetail $dS
+                $btnU = @(& $paneBtns); $drawnU = @($btnU | Where-Object { -not $_.IsEnabled }).Count
+                Start-ModelDownload $dS.Models[0] $repoS -Confirmed; $refusedU = $ui.ModelsText.Text -clike 'Another task runs now*'
+                $script:upd = 'current'; Update-DetailButtons; $onU = @($btnU | Where-Object { $_.IsEnabled }).Count
+                $script:step = [pscustomobject]@{ Show = 'a made-up step' }; Update-DetailButtons; $offU = @($btnU | Where-Object { -not $_.IsEnabled }).Count
+            } finally { $script:upd = $keepUpdU; $script:step = $null; Update-DetailButtons }
+            Assert-Check ($btnU.Count -and $drawnU -eq $btnU.Count -and $refusedU -and $onU -eq $btnU.Count -and $offU -eq $btnU.Count) "the buttons of the details are off during a build or another step, as their click refuses then ($($btnU.Count) button(s): drawn during a build, off $drawnU | the click refuses: $refusedU | the build ended, on $onU | a step runs, off $offU)"
         } finally {
             $script:mTab = $keepTabD; $script:mSelected = $keepSelD
             if (-not $script:dl) { $script:setupBusy = $false }
@@ -5716,6 +5744,21 @@ if ($SelfTest) {
     $script:step = New-Step 'install x' 'x.exe' ([string[]]@()) $tmpDir $null $null -noCancel; Update-SetupNext; $c3 = "$($ui.SetupNextBtn.Visibility)"
     $script:step = $null; $script:setupBusy = $false; Update-SetupNext; $c4 = "$($ui.SetupNextBtn.Content), Check again on: $($ui.SetupCheckBtn.IsEnabled)"
     "next button: download runs $c1 | after Check again $c2 | installer runs $c3 | idle $c4"
+    # The buttons that start work are off while other work runs, as their click refuses then (review: they
+    # were on during a build of llama.cpp). CMake is made up as missing; no button is pressed.
+    $keepSimW = $script:setupSim; $keepWingetW = $script:wingetExe; $keepUpdW = $script:upd
+    $stateW = { "test $($ui.SetupTestBtn.IsEnabled), all $($ui.SetupAllBtn.IsEnabled), start $($ui.SetupNextBtn.IsEnabled), rows on $(@($script:setupRowBtns | Where-Object { $_.IsEnabled }).Count) of $($script:setupRowBtns.Count)" }
+    try {
+        $script:setupSim = @{ CMake = 'missing' }; $script:wingetExe = $env:ComSpec; $script:setupNext = 'Start'
+        $script:upd = 'building'
+        Show-SetupRows @(Get-SetupTools ([pscustomobject]@{ Maker = 'nvidia' }))
+        $nW = $script:setupRowBtns.Count; $drawnW = @($script:setupRowBtns | Where-Object { $_.IsEnabled }).Count
+        Update-SetupNext; $offW = & $stateW
+        $script:upd = 'current'; Update-SetupNext; $onW = & $stateW
+        $script:upd = 'building'; Update-SetupNext; $offW2 = & $stateW
+    } finally { $script:setupSim = $keepSimW; $script:wingetExe = $keepWingetW; $script:upd = $keepUpdW; Update-SetupNext }
+    $wantOff = "test False, all False, start False, rows on 0 of $nW"
+    Assert-Check ($nW -gt 0 -and $drawnW -eq 0 -and $offW -ceq $wantOff -and $onW -ceq "test True, all True, start True, rows on $nW of $nW" -and $offW2 -ceq $wantOff) "the buttons of the Setup page that start work are off during a build of llama.cpp (rows drawn during it, on: $drawnW of $nW | build: $offW | none: $onW | build again: $offW2)"
     $script:setupNext = $keepNext
     $lb = $ui.LogBox.Text.Length
     $script:test = [pscustomobject]@{ Port = 1 }; Start-Server; $script:test = $null
