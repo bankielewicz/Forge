@@ -273,6 +273,41 @@ function Test-UserFileBlocked([string]$path) {
     $full = try { [System.IO.Path]::GetFullPath($path) } catch { return $true }
     return ($full.TrimEnd('\') + '\').StartsWith($script:userDataDir, [System.StringComparison]::OrdinalIgnoreCase)
 }
+# One Forge for each user session (review finding 3): two windows would share the staging folders of a
+# programs download, the part files of a model download and the settings. A named semaphore with one place
+# is the lock: the first Forge holds it, and Windows frees it when that Forge ends, also after a crash.
+# (A mutex belongs to one thread, so a check in the same thread could not hold it against itself.)
+# The lock is one for each data folder: two Forges with two data folders share no file.
+$script:oneForgeName = 'Local\Forge-' + [System.Convert]::ToHexString([System.Security.Cryptography.SHA256]::HashData([System.Text.Encoding]::UTF8.GetBytes([System.IO.Path]::GetFullPath($dataDir).ToLowerInvariant()))).Substring(0, 16)
+function Get-OneForgeLock([string]$name) {
+    $sem = [System.Threading.Semaphore]::new(1, 1, $name)
+    if ($sem.WaitOne(0)) { return $sem }
+    $sem.Dispose()
+    return $null
+}
+
+# True while a Forge holds the lock. It only looks: it does not take the lock.
+function Test-ForgeRuns([string]$name = $script:oneForgeName) {
+    $s = $null
+    if ([System.Threading.Semaphore]::TryOpenExisting($name, [ref]$s)) { $s.Dispose(); return $true }
+    return $false
+}
+
+# A second start: say so, then bring the window of the Forge that runs to the front, and end.
+function Show-OtherForge {
+    [void][Windows.MessageBox]::Show('Forge already runs. Its window comes to the front when you press OK.', 'Forge', 'OK', 'Information')
+    try {
+        $other = Get-CimInstance Win32_Process -Filter "Name = 'pwsh.exe'" -ErrorAction Stop | Where-Object { $_.ProcessId -ne $PID -and [string]$_.CommandLine -like '*Forge.ps1*' } | Select-Object -First 1
+        if ($other) { [void](New-Object -ComObject WScript.Shell).AppActivate([int]$other.ProcessId) }
+    } catch { }
+}
+
+# a test run takes no part: it writes nothing, and it can run beside the Forge of the user
+if (-not $script:testRun) {
+    $script:oneForge = Get-OneForgeLock $script:oneForgeName
+    if (-not $script:oneForge) { Show-OtherForge; exit 0 }
+}
+
 # A test run does not make the data folder either: on a new computer it finds no files and leaves none.
 if (-not (Test-UserFileBlocked $dataDir)) { New-Item -ItemType Directory -Force -Path $dataDir | Out-Null }
 
@@ -4842,6 +4877,7 @@ if ($SelfTest) {
     function Assert-Check([bool]$ok, [string]$name) {
         if ($ok) { "check ok: $name" } else { $script:selfFailed.Add($name); "check FAILED: $name" }
     }
+    $script:selfForgeRan = Test-ForgeRuns              # a Forge window of this data folder can write it
     "models: $($ui.ModelBox.Items.Count)"
     "command: $(Format-CommandLine)"
     "nvidia-smi: $($script:nvidiaSmi)"
@@ -5048,6 +5084,19 @@ if ($SelfTest) {
     $md = Get-ModelsData
     "favorites: after add, add, bad, remove [$fav1] | a changed file keeps [$(($md.favorites | ForEach-Object { $_.repo }) -join ', ')] and parts [$($md.parts.Count)] | folder [$($md.modelsDir)]"
     Remove-Item -LiteralPath $tempMf -Force -ErrorAction Ignore; $script:modelsFile = $keepMf
+    # Review finding 3: one Forge for each user session. A lock name of this test stands in for the one of
+    # Forge: while one start holds it, a second start gets none; after the holder ends, a start gets it.
+    $lockName = 'Local\Forge-selftest-' + [guid]::NewGuid().ToString('N')
+    $lockFree = Test-ForgeRuns $lockName
+    $lockFirst = Get-OneForgeLock $lockName
+    $lockSecond = Get-OneForgeLock $lockName
+    $lockSeen = Test-ForgeRuns $lockName
+    if ($lockFirst) { $lockFirst.Dispose() }          # the first Forge ends with no release, as in a crash
+    $lockGone = Test-ForgeRuns $lockName
+    $lockThird = Get-OneForgeLock $lockName
+    Assert-Check ($null -ne $lockFirst -and $null -eq $lockSecond -and $null -ne $lockThird -and -not $lockFree -and $lockSeen -and -not $lockGone) "a second Forge start finds the first, and a start after it ends runs (first: $($null -ne $lockFirst), second: $($null -ne $lockSecond), after the first ended: $($null -ne $lockThird) | seen: before $lockFree, while held $lockSeen, after $lockGone)"
+    if ($lockThird) { $lockThird.Dispose() }
+    "this test run takes no part in the one-window lock: $($null -eq $script:oneForge)"
     # Review findings 2, 4 and 5: a model counts as here only with its own checked files. A temp models
     # folder and a temp models file stand in for the user's; two owners use one name and one file name.
     $keepMd = $script:ModelsDir; $keepMf3 = $script:modelsFile; $keepSelM = [string]$ui.ModelBox.SelectedItem.Path
@@ -5569,10 +5618,15 @@ if ($SelfTest) {
     $line = $null; $n = 0
     while ($runner.Lines.TryDequeue([ref]$line)) { if ($n++ -lt 2) { "server says: $line" } }
     "exit code: $($runner.ExitCode)"
-    # the print of the start was taken before Forge did anything, so a change while it started counts too
+    # the print of the start was taken before Forge did anything, so a change while it started counts too.
+    # A Forge window of this data folder can write it during the test: such a change is not counted.
     $nowPrint = Get-DataFolderPrint $script:selfDataRoot
     $printDiff = @(Compare-Object @($script:selfDataPrint -split "`n") @($nowPrint -split "`n") | Select-Object -First 3 | ForEach-Object { "$($_.SideIndicator) $($_.InputObject)" }) -join '; '
-    Assert-Check ($nowPrint -ceq $script:selfDataPrint) "the self test and its start wrote and deleted nothing in the data folder of the user$(if ($printDiff) { " (changed: $printDiff)" })"
+    if ($nowPrint -cne $script:selfDataPrint -and ($script:selfForgeRan -or (Test-ForgeRuns))) {
+        "data folder check not counted: the folder changed while a Forge window of it ran, and that window can write it (changed: $printDiff)"
+    } else {
+        Assert-Check ($nowPrint -ceq $script:selfDataPrint) "the self test and its start wrote and deleted nothing in the data folder of the user$(if ($printDiff) { " (changed: $printDiff)" })"
+    }
     "checks failed: $($script:selfFailed.Count)$(if ($script:selfFailed.Count) { ': ' + ($script:selfFailed -join '; ') })"
     if ($script:selfFailed.Count) { exit 1 }
     return
