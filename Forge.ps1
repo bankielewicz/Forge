@@ -7,6 +7,7 @@ param(
     [switch]$SmokeTest,  # show the window, start the embedded browser, close after a few seconds
     [switch]$BuildTest,  # no window: fetch, then configure and build, and print the log
     [switch]$Snapshot,   # show the window, save a picture of each page to docs\screenshots, close
+    [switch]$Tray,       # start with no window: Forge waits in the tray (Start with Windows starts it so)
     [string]$SetupTest = ''  # test only: show tools as missing or old, for example 'CMake=missing;Git=old;repo=none'
 )
 
@@ -312,6 +313,24 @@ function Get-DataFolderPrint([string]$root) {
 }
 $script:selfDataRoot = $dataDir
 $script:selfDataPrint = if ($SelfTest) { Get-DataFolderPrint $dataDir } else { '' }
+# Start with Windows (plan item 4) writes one value under this key. HKCU: no admin rights are needed.
+$script:runKeyPath = 'Software\Microsoft\Windows\CurrentVersion\Run'
+$script:runValueName = 'Forge'
+# The values under HKCU Run that belong to Forge, as text: its own name, and any value that starts a Forge.ps1.
+# Other programs change their own values at any time, so their values are not in the print. The self test
+# compares the print of its start with the print at its end (G-5: a test run writes nothing in the registry).
+function Get-RunKeyPrint {
+    $k = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey($script:runKeyPath, $false)
+    if (-not $k) { return '(no key)' }
+    try {
+        $own = foreach ($n in $k.GetValueNames()) {
+            $v = [string]$k.GetValue($n, '', [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
+            if ($n -eq $script:runValueName -or $v -like '*Forge.ps1*') { '{0}|{1}|{2}' -f $n, $k.GetValueKind($n), $v }
+        }
+        return ((@('(key)') + @($own | Sort-Object)) -join "`n")
+    } finally { $k.Dispose() }
+}
+$script:selfRunPrint = if ($SelfTest) { try { Get-RunKeyPrint } catch { "error: $_" } } else { '' }
 # A test run (-SelfTest, -SmokeTest, -BuildTest, -Snapshot, -SetupTest) reads the user's files, but writes
 # none of them: each writer in the data folder asks Test-UserFileBlocked first. The folder is kept here
 # once, so a test that points a file somewhere else cannot open the user's folder by mistake.
@@ -323,6 +342,9 @@ function Test-UserFileBlocked([string]$path) {
     $full = try { [System.IO.Path]::GetFullPath($path) } catch { return $true }
     return ($full.TrimEnd('\') + '\').StartsWith($script:userDataDir, [System.StringComparison]::OrdinalIgnoreCase)
 }
+# A test run writes nothing in the registry either (G-5). Set-Autostart asks this first. A check can stand it
+# in; the registry writer does not use it (it reads $script:testRun itself).
+function Test-RegistryBlocked { return [bool]$script:testRun }
 # One Forge for each user session (review finding 3): two windows would share the staging folders of a
 # programs download, the part files of a model download and the settings. A named semaphore with one place
 # is the lock: the first Forge holds it, and Windows frees it when that Forge ends, also after a crash.
@@ -5727,6 +5749,95 @@ function Start-ForgeLoop($w = $win, [switch]$Hidden) {
     [Windows.Threading.Dispatcher]::PushFrame($script:mainFrame)
 }
 
+# The two registry calls of Forge. Checks replace them with stand-ins, so no check reaches the registry. The
+# writer also refuses by itself in a test run: it reads $script:testRun, which no check changes, so a check that
+# stands in Test-RegistryBlocked still cannot reach the registry through it.
+$script:readRunValue = {
+    param([string]$name)
+    $k = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey($script:runKeyPath, $false)
+    if (-not $k) { return '' }
+    try { return [string]$k.GetValue($name, '', [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames) } finally { $k.Dispose() }
+}
+$script:writeRunValue = {
+    param([string]$name, [string]$value)    # an empty value removes the name
+    if ($script:testRun) { throw 'A test run writes nothing in the registry.' }
+    $k = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey($script:runKeyPath, $true)
+    try {
+        if ($value) { $k.SetValue($name, $value, [Microsoft.Win32.RegistryValueKind]::String) } else { $k.DeleteValue($name, $false) }
+    } finally { $k.Dispose() }
+}
+$script:forgeScript = [System.IO.Path]::GetFullPath($PSCommandPath)
+
+# The pwsh that Windows starts at login: this one. A pwsh from the Microsoft Store lives in a folder whose name
+# changes with each update; its alias in WindowsApps does not change.
+function Get-LoginPwsh([string]$exe = [Environment]::ProcessPath, [string]$alias = (Join-Path $env:LOCALAPPDATA 'Microsoft\WindowsApps\pwsh.exe')) {
+    if ($exe -like '*\WindowsApps\Microsoft.PowerShell*' -and (Test-Path -LiteralPath $alias)) { return $alias }
+    return $exe
+}
+
+# The command that Windows runs at login. Both paths are in double quotes (a Windows path cannot hold one, and
+# neither path ends with a backslash, so no quote is escaped). The options of pwsh come before -File: after it,
+# pwsh gives each word to the script, and -Tray is for the script. -ExecutionPolicy Bypass as in Start-Forge.cmd
+# (this computer has RemoteSigned). The form of the start is here only: a hand test at login decides it.
+function Get-AutostartCommand([string]$pwsh = (Get-LoginPwsh), [string]$ps1 = $script:forgeScript) {
+    return ('"{0}" -NoProfile -STA -WindowStyle Hidden -ExecutionPolicy Bypass -File "{1}" -Tray' -f $pwsh, $ps1)
+}
+
+# The Forge.ps1 that a value starts, or '' when the value does not have the form that Forge writes.
+function Get-AutostartScript([string]$value) {
+    if ($value -match '\s-File\s+"([^"]+)"\s+-Tray\s*$') { return $Matches[1] }
+    return ''
+}
+
+# 'none': no value. 'mine': the value starts this Forge.ps1 (Windows paths ignore case). 'other': anything else.
+function Get-AutostartState([string]$value, [string]$ps1 = $script:forgeScript) {
+    if (-not $value) { return 'none' }
+    $s = Get-AutostartScript $value
+    if (-not $s) { return 'other' }
+    try { $same = [string]::Equals([System.IO.Path]::GetFullPath($s), [System.IO.Path]::GetFullPath($ps1), [System.StringComparison]::OrdinalIgnoreCase) } catch { $same = $false }
+    if ($same) { return 'mine' } else { return 'other' }
+}
+
+# Start with Windows on or off (the tray menu). One value, and only its own (AC-4.2): off removes the value only
+# when it starts this Forge.ps1. On asks before it replaces the value of another program, or of another
+# Forge.ps1 that is still there. A test run writes nothing (AC-4.1, G-5). Returns what it did.
+function Set-Autostart([bool]$on) {
+    $now = [string](& $script:readRunValue $script:runValueName)
+    $state = Get-AutostartState $now
+    $want = ''
+    if (-not $on) {
+        if ($state -ne 'mine') { return 'kept' }
+    } else {
+        $want = Get-AutostartCommand
+        if ($now -ceq $want) { return 'kept' }
+        if ($want.Length -gt 260) {
+            Add-Log "Start with Windows stays off: its command has $($want.Length) characters, and Windows runs a command of 260 characters at most. Move Forge to a folder with a shorter path."
+            return 'refused'
+        }
+        if ($state -eq 'other') {
+            $other = Get-AutostartScript $now
+            $ask = if (-not $other) { "Windows starts another program with the name $($script:runValueName) when you log in:`n$now`n`nReplace it with this Forge?" }
+                   elseif (Test-Path -LiteralPath $other) { "Windows starts another Forge when you log in:`n$other`n`nStart this Forge instead?`n$($script:forgeScript)" }
+                   else { '' }
+            if ($ask -and -not (Confirm-User $ask 'Start with Windows')) { return 'no' }
+        }
+    }
+    if (Test-RegistryBlocked) { Add-Log 'A test run does not change Start with Windows.'; return 'test run' }
+    & $script:writeRunValue $script:runValueName $want
+    if ($on) { Add-Log 'Start with Windows is on. When you log in, Windows starts this Forge in the tray.'; return 'set' }
+    Add-Log 'Start with Windows is off.'
+    return 'removed'
+}
+
+# At start: a value that starts a Forge.ps1 that is not there any more (Forge was moved). Windows then starts
+# nothing at login. Forge only says so: the value is not its own, and a program that Windows starts from the Run
+# key must not write that key (Microsoft Learn).
+function Get-AutostartNote([string]$value = [string](& $script:readRunValue $script:runValueName)) {
+    $s = Get-AutostartScript $value
+    if ($s -and -not (Test-Path -LiteralPath $s)) { return "Start with Windows starts $s, which is not there any more. To start this Forge with Windows, turn on Start with Windows in the menu of the tray icon." }
+    return ''
+}
+
 if (-not $PSBoundParameters.ContainsKey('ModelsDir')) {
     $savedDir = [string](Get-ModelsData).modelsDir
     if ($savedDir -and (Test-Path -LiteralPath $savedDir -PathType Container)) { $ModelsDir = $savedDir }
@@ -5751,6 +5862,7 @@ if (-not $script:loadModeSet) {
 }
 Update-CommandLine
 Set-State 'Stopped' 'Stopped'
+try { $autoNote = Get-AutostartNote; if ($autoNote) { Add-Log $autoNote } } catch { }
 if ($script:loadModeNote) { Add-Log 'Load mode is now "none", for exact loading progress. To set it back: Performance, Advanced, Load mode.'; try { Save-Settings } catch { } }
 Update-Versions
 # remember the folder, so the window still finds it after the GUI moves out of the repository
@@ -7381,6 +7493,21 @@ if ($SelfTest) {
     } else {
         Assert-Check ($nowPrint -ceq $script:selfDataPrint) "the self test and its start wrote and deleted nothing in the data folder of the user$(if ($printDiff) { " (changed: $printDiff)" })"
     }
+    # Plan item 4, G-5: the values of Forge under HKCU Run are the same as before Forge started. A tripwire: no
+    # check writes there (the check of AC-4.1 is the proof), but a new start step could. A Forge window of this data
+    # folder can change its own value meanwhile (the tray menu): such a change is not counted.
+    $miss2d = Get-MissingFunctions 'Get-RunKeyPrint'
+    if ($miss2d) {
+        Assert-Check $false "the self test and its start wrote nothing under HKCU Run (missing: $($miss2d -join ', '))"
+    } else {
+        $nowRun = try { Get-RunKeyPrint } catch { "error: $_" }
+        $runShown = "before: $($script:selfRunPrint -replace "`n", '; ') | now: $($nowRun -replace "`n", '; ')"
+        if ($nowRun -cne $script:selfRunPrint -and ($script:selfForgeRan -or (Test-ForgeRuns))) {
+            "Run key check not counted: the value changed while a Forge window of this data folder ran ($runShown)"
+        } else {
+            Assert-Check ($nowRun -ceq $script:selfRunPrint) "the self test and its start wrote nothing under HKCU Run ($runShown)"
+        }
+    }
     # Connect a coding tool (plan AC-1.1 to AC-1.7). The boxes are set here and put back after.
     $keepConn = @{ Port = $ui.PortBox.Text; Ctx = $ui.CtxBox.Text; Np = $ui['T_Parallel'].Text; Key = $ui.KeyChk.IsChecked; Tool = $ui.ConnectToolBox.SelectedIndex; KeyFile = $keyFile; Clip = $script:setClipboard
         Models = $script:ModelsDir; Sel = [string]$ui.ModelBox.SelectedItem.Path }
@@ -7793,6 +7920,88 @@ if ($SelfTest) {
         }
     }
     Assert-Check (-not $miss1 -and -not $loopErr -and ($loopOut -join ' | ') -ceq 'hidden=False shows=1 [runs,closed,returned] | hidden=True shows=0 [runs,closed,returned]') "the window runs until Closed, and a start in the tray shows no window ($($loopOut -join ' | ')$(if ($miss1) { " | missing: $($miss1 -join ', ')" })$(if ($loopErr) { " | error: $loopErr" }))"
+    # Plan item 4, AC-4.1: a test run writes no value under HKCU Run. Set-Autostart runs with the real guard of a
+    # test run and with recording stand-ins for the two registry calls: on, and off with the value of this Forge.
+    # The log is put back after.
+    $miss2a = Get-MissingFunctions 'Set-Autostart', 'Get-AutostartCommand', 'Get-AutostartState', 'Get-AutostartScript', 'Test-RegistryBlocked', 'Get-LoginPwsh'
+    $script:regCalls = [System.Collections.Generic.List[string]]::new(); $regErr = ''; $rOn = ''; $rOff = ''
+    if (-not $miss2a) {
+        $keepReg = [pscustomobject]@{ R = $script:readRunValue; W = $script:writeRunValue; Box = $ui.LogBox.Text; Lines = @($script:logLines) }
+        try {
+            $script:writeRunValue = { param([string]$name, [string]$value) $script:regCalls.Add("write $name") }
+            $script:readRunValue = { param([string]$name) '' }
+            $rOn = Set-Autostart $true
+            $script:readRunValue = { param([string]$name) Get-AutostartCommand }
+            $rOff = Set-Autostart $false
+        } catch { $regErr = "$_" } finally {
+            $script:readRunValue = $keepReg.R; $script:writeRunValue = $keepReg.W
+            $ui.LogBox.Text = $keepReg.Box; $script:logLines.Clear(); $script:logLines.AddRange([string[]]$keepReg.Lines)
+        }
+    }
+    Assert-Check (-not $miss2a -and -not $regErr -and $script:regCalls.Count -eq 0 -and $rOn -eq 'test run' -and $rOff -eq 'test run') "a test run writes no value under HKCU Run (on: $rOn | off: $rOff | writes: $($script:regCalls.Count)$(if ($miss2a) { " | missing: $($miss2a -join ', ')" })$(if ($regErr) { " | error: $regErr" }))"
+    # Plan item 4, AC-4.2: off removes only the value that starts this Forge, and on writes only that one name. A
+    # Run key in memory holds OneDrive and a value named Forge: this Forge, the same in lower case, a Forge.ps1 that
+    # was moved, a Forge.ps1.bak, another program, and another script that is there (pwsh.exe, a file that exists:
+    # the check writes no file). Both registry calls and the guard are stand-ins (the real writer refuses by itself
+    # in a test run). Questions are answered No. The log is put back after.
+    $miss2b = Get-MissingFunctions 'Set-Autostart', 'Get-AutostartCommand', 'Get-AutostartState', 'Get-AutostartScript', 'Test-RegistryBlocked', 'Get-LoginPwsh'
+    $bad2 = @(); $err2 = ''
+    if (-not $miss2b) {
+        $keepReg = [pscustomobject]@{ R = $script:readRunValue; W = $script:writeRunValue; B = ${function:Test-RegistryBlocked}; S = $script:forgeScript; Box = $ui.LogBox.Text; Lines = @($script:logLines) }
+        try {
+            $mine = Get-AutostartCommand
+            $rows = @(
+                @{ N = 'this Forge, off';                  V = $mine;                                     On = $false; Want = 'removed' }
+                @{ N = 'this Forge in lower case, off';    V = $mine.ToLowerInvariant();                  On = $false; Want = 'removed' }
+                @{ N = 'a moved Forge, off';               V = (Get-AutostartCommand -ps1 'C:\Gone\Forge.ps1'); On = $false; Want = 'kept' }
+                @{ N = 'Forge.ps1.bak, off';               V = (Get-AutostartCommand -ps1 ($script:forgeScript + '.bak')); On = $false; Want = 'kept' }
+                @{ N = 'another program, off';             V = '"C:\Program Files\Forge\forge.exe" --hidden'; On = $false; Want = 'kept' }
+                @{ N = 'no value, on';                     V = '';                                        On = $true;  Want = 'set' }
+                @{ N = 'a moved Forge, on';                V = (Get-AutostartCommand -ps1 'C:\Gone\Forge.ps1'); On = $true; Want = 'set' }
+                @{ N = 'another script that is there, on'; V = (Get-AutostartCommand -ps1 ([Environment]::ProcessPath)); On = $true; Want = 'no' }
+                @{ N = 'another program, on';              V = '"C:\Program Files\Forge\forge.exe" --hidden'; On = $true; Want = 'no' }
+                @{ N = 'this Forge, on';                   V = $mine;                                     On = $true;  Want = 'kept' }
+            )
+            ${function:Test-RegistryBlocked} = { $false }
+            $script:readRunValue = { param([string]$name) [string]$script:memRun[$name] }
+            $script:writeRunValue = { param([string]$name, [string]$value) $script:memRunNames.Add($name); if ($value) { $script:memRun[$name] = $value } else { $script:memRun.Remove($name) } }
+            foreach ($row in $rows) {
+                $script:memRun = @{ OneDrive = '"C:\OneDrive\OneDrive.exe" /background' }
+                if ($row.V) { $script:memRun['Forge'] = $row.V }
+                $script:memRunNames = [System.Collections.Generic.List[string]]::new()
+                $r = Set-Autostart $row.On
+                $after = [string]$script:memRun['Forge']
+                $ok = $r -eq $row.Want -and $script:memRun['OneDrive'] -ceq '"C:\OneDrive\OneDrive.exe" /background' -and @($script:memRunNames | Where-Object { $_ -cne 'Forge' }).Count -eq 0
+                $ok = $ok -and $(switch ($row.Want) { 'removed' { -not $script:memRun.ContainsKey('Forge') } 'set' { $after -ceq $mine } default { $after -ceq [string]$row.V } })
+                if (-not $ok) { $bad2 += "$($row.N): $r" }
+            }
+            # a command longer than 260 characters is refused, and nothing is written
+            $script:memRun = @{}; $script:memRunNames = [System.Collections.Generic.List[string]]::new()
+            $script:forgeScript = 'C:\' + ('d' * 220) + '\Forge.ps1'
+            $rLong = Set-Autostart $true
+            if ($rLong -ne 'refused' -or $script:memRunNames.Count) { $bad2 += "a long path, on: $rLong" }
+        } catch { $err2 = "$_" } finally {
+            $script:readRunValue = $keepReg.R; $script:writeRunValue = $keepReg.W; ${function:Test-RegistryBlocked} = $keepReg.B; $script:forgeScript = $keepReg.S
+            $ui.LogBox.Text = $keepReg.Box; $script:logLines.Clear(); $script:logLines.AddRange([string[]]$keepReg.Lines)
+        }
+    }
+    Assert-Check (-not $miss2b -and -not $err2 -and $bad2.Count -eq 0) "Start with Windows removes only the value of this Forge, writes only its own name, and asks before it replaces another (wrong: [$($bad2 -join '; ')]$(if ($miss2b) { " | missing: $($miss2b -join ', ')" })$(if ($err2) { " | error: $err2" }))"
+    # Plan item 4: the command of Start with Windows, with spaces in both paths, gives back its Forge.ps1. The pwsh
+    # of the Microsoft Store is started through its alias. A value whose Forge.ps1 is gone gives a note at start.
+    $miss2c = Get-MissingFunctions 'Get-AutostartCommand', 'Get-AutostartScript', 'Get-LoginPwsh', 'Get-AutostartNote'
+    $cmdErr = ''; $cmd = ''; $back = ''; $pw1 = ''; $pw2 = ''; $n1 = ''; $n2 = ''
+    if (-not $miss2c) {
+        try {
+            $cmd = Get-AutostartCommand 'C:\Program Files\PowerShell\7\pwsh.exe' 'C:\My Tools\Forge\Forge.ps1'
+            $back = Get-AutostartScript $cmd
+            $pw1 = Get-LoginPwsh 'C:\Program Files\WindowsApps\Microsoft.PowerShell_7.6.11.0_x64__8wekyb3d8bbwe\pwsh.exe' $script:forgeScript
+            $pw2 = Get-LoginPwsh 'C:\Program Files\PowerShell\7\pwsh.exe' $script:forgeScript
+            $n1 = Get-AutostartNote (Get-AutostartCommand -ps1 'C:\Gone\Forge.ps1')
+            $n2 = Get-AutostartNote (Get-AutostartCommand)
+        } catch { $cmdErr = "$_" }
+    }
+    $wantCmd = '"C:\Program Files\PowerShell\7\pwsh.exe" -NoProfile -STA -WindowStyle Hidden -ExecutionPolicy Bypass -File "C:\My Tools\Forge\Forge.ps1" -Tray'
+    Assert-Check (-not $miss2c -and -not $cmdErr -and $cmd -ceq $wantCmd -and $back -ceq 'C:\My Tools\Forge\Forge.ps1' -and $pw1 -ceq $script:forgeScript -and $pw2 -ceq 'C:\Program Files\PowerShell\7\pwsh.exe' -and $n1 -match 'C:\\Gone\\Forge\.ps1' -and -not $n2) "the command of Start with Windows quotes both paths and gives back its Forge.ps1 ([$cmd] | Store pwsh: $($pw1 -ceq $script:forgeScript) | note for a moved Forge: $([bool]$n1), for this one: $([bool]$n2)$(if ($miss2c) { " | missing: $($miss2c -join ', ')" })$(if ($cmdErr) { " | error: $cmdErr" }))"
     # each part that needs the server program is listed when it could not run (plan AC-5.2)
     $wantSkips = if ($script:selfHasServer) { 0 } else { 2 }
     "skipped parts: $($script:selfSkips.Count)$(if ($script:selfSkips.Count) { ': ' + ($script:selfSkips -join '; ') })"
