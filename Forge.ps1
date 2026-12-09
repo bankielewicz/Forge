@@ -6,7 +6,8 @@ param(
     [switch]$SelfTest,   # build everything, print the command line, do not show the window
     [switch]$SmokeTest,  # show the window, start the embedded browser, close after a few seconds
     [switch]$BuildTest,  # no window: fetch, then configure and build, and print the log
-    [switch]$Snapshot    # show the window, save a picture of each page to docs\screenshots, close
+    [switch]$Snapshot,   # show the window, save a picture of each page to docs\screenshots, close
+    [string]$SetupTest = ''  # test only: show tools as missing or old, for example 'CMake=missing;Git=old;repo=none'
 )
 
 $ErrorActionPreference = 'Stop'
@@ -171,7 +172,8 @@ public class LlamaProcRunner {
         Start(exe, args, cwd, apiKey, null);
     }
 
-    // env, if given, is added to the environment of the child (used for the Visual Studio variables)
+    // env, if given, changes the environment of the child (the Visual Studio variables, the Setup test).
+    // A null value removes the name, so the child does not get it from Forge's own environment.
     public void Start(string exe, string[] args, string cwd, string apiKey, System.Collections.IDictionary env) {
         var psi = new ProcessStartInfo(exe) {
             RedirectStandardOutput = true,
@@ -184,7 +186,9 @@ public class LlamaProcRunner {
         };
         foreach (var a in args) psi.ArgumentList.Add(a);
         if (env != null) {
-            foreach (System.Collections.DictionaryEntry e in env) psi.Environment[(string)e.Key] = (string)e.Value;
+            foreach (System.Collections.DictionaryEntry e in env) {
+                if (e.Value == null) psi.Environment.Remove((string)e.Key); else psi.Environment[(string)e.Key] = (string)e.Value;
+            }
         }
         // the key goes in the child's environment: it does not depend on a file read later
         if (!string.IsNullOrEmpty(apiKey)) psi.Environment["LLAMA_API_KEY"] = apiKey;
@@ -244,15 +248,80 @@ public class LlamaProcRunner {
 $dataDir = Join-Path $env:LOCALAPPDATA 'Forge'
 $settingsFile = Join-Path $dataDir 'settings.json'
 $profilesFile = Join-Path $dataDir 'profiles.json'
-New-Item -ItemType Directory -Force -Path $dataDir | Out-Null
+# The self test ends with a check that the user's data folder holds what it held here, before Forge did
+# anything: a test run writes and deletes nothing there, also not while it starts. Names, sizes and
+# times; the folder of the embedded page (webview) is left out.
+function Get-DataFolderPrint([string]$root) {
+    $root = [System.IO.Path]::GetFullPath($root).TrimEnd('\') + '\'
+    if (-not (Test-Path -LiteralPath $root)) { return '(no folder)' }
+    $items = foreach ($top in @(Get-ChildItem -LiteralPath $root -Force -ErrorAction SilentlyContinue | Where-Object { $_.Name -ne 'webview' })) {
+        $top
+        if ($top.PSIsContainer) { Get-ChildItem -LiteralPath $top.FullName -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+    return ((@('(folder)') + @($items | ForEach-Object { '{0}|{1}|{2}' -f $_.FullName.Substring($root.Length), $(if ($_.PSIsContainer) { 'dir' } else { $_.Length }), $_.LastWriteTimeUtc.Ticks } | Sort-Object)) -join "`n")
+}
+$script:selfDataRoot = $dataDir
+$script:selfDataPrint = if ($SelfTest) { Get-DataFolderPrint $dataDir } else { '' }
+# A test run (-SelfTest, -SmokeTest, -BuildTest, -Snapshot, -SetupTest) reads the user's files, but writes
+# none of them: each writer in the data folder asks Test-UserFileBlocked first. The folder is kept here
+# once, so a test that points a file somewhere else cannot open the user's folder by mistake.
+# One exception: -SmokeTest and -Snapshot open the embedded page with its own folder (webview).
+$script:testRun = [bool]($SelfTest -or $SmokeTest -or $BuildTest -or $Snapshot -or $SetupTest)
+$script:userDataDir = [System.IO.Path]::GetFullPath($dataDir).TrimEnd('\') + '\'
+function Test-UserFileBlocked([string]$path) {
+    if (-not $script:testRun) { return $false }
+    $full = try { [System.IO.Path]::GetFullPath($path) } catch { return $true }
+    return ($full.TrimEnd('\') + '\').StartsWith($script:userDataDir, [System.StringComparison]::OrdinalIgnoreCase)
+}
+# One Forge for each user session (review finding 3): two windows would share the staging folders of a
+# programs download, the part files of a model download and the settings. A named semaphore with one place
+# is the lock: the first Forge holds it, and Windows frees it when that Forge ends, also after a crash.
+# (A mutex belongs to one thread, so a check in the same thread could not hold it against itself.)
+# The lock is one for each data folder: two Forges with two data folders share no file.
+$script:oneForgeName = 'Local\Forge-' + [System.Convert]::ToHexString([System.Security.Cryptography.SHA256]::HashData([System.Text.Encoding]::UTF8.GetBytes([System.IO.Path]::GetFullPath($dataDir).ToLowerInvariant()))).Substring(0, 16)
+function Get-OneForgeLock([string]$name) {
+    $sem = [System.Threading.Semaphore]::new(1, 1, $name)
+    if ($sem.WaitOne(0)) { return $sem }
+    $sem.Dispose()
+    return $null
+}
+
+# True while a Forge holds the lock. It only looks: it does not take the lock.
+function Test-ForgeRuns([string]$name = $script:oneForgeName) {
+    $s = $null
+    if ([System.Threading.Semaphore]::TryOpenExisting($name, [ref]$s)) { $s.Dispose(); return $true }
+    return $false
+}
+
+# A second start: say so, then bring the window of the Forge that runs to the front, and end.
+function Show-OtherForge {
+    [void][Windows.MessageBox]::Show('Forge already runs. Its window comes to the front when you press OK.', 'Forge', 'OK', 'Information')
+    try {
+        $other = Get-CimInstance Win32_Process -Filter "Name = 'pwsh.exe'" -ErrorAction Stop | Where-Object { $_.ProcessId -ne $PID -and [string]$_.CommandLine -like '*Forge.ps1*' } | Select-Object -First 1
+        if ($other) { [void](New-Object -ComObject WScript.Shell).AppActivate([int]$other.ProcessId) }
+    } catch { }
+}
+
+# a test run takes no part: it writes nothing, and it can run beside the Forge of the user
+if (-not $script:testRun) {
+    $script:oneForge = Get-OneForgeLock $script:oneForgeName
+    if (-not $script:oneForge) { Show-OtherForge; exit 0 }
+}
+
+# A test run does not make the data folder either: on a new computer it finds no files and leaves none.
+if (-not (Test-UserFileBlocked $dataDir)) { New-Item -ItemType Directory -Force -Path $dataDir | Out-Null }
 
 # First start of Forge: take a copy of what the prototype kept (settings, the API key, the chats of
 # the embedded page). Copy only. Nothing in the old folder changes, and nothing here is replaced.
-$oldDataDir = Join-Path $env:LOCALAPPDATA 'LlamaServerGui'
-foreach ($n in 'settings.json', 'api-key.txt', 'webview') {
-    $from = Join-Path $oldDataDir $n; $to = Join-Path $dataDir $n
-    try { if ((Test-Path -LiteralPath $from) -and -not (Test-Path -LiteralPath $to)) { Copy-Item -LiteralPath $from -Destination $to -Recurse } } catch { }
+function Copy-PrototypeData([string]$fromDir, [string]$toDir) {
+    foreach ($n in 'settings.json', 'api-key.txt', 'webview') {
+        $from = Join-Path $fromDir $n; $to = Join-Path $toDir $n
+        if (Test-UserFileBlocked $to) { continue }     # a test run does not write the files of the user
+        try { if ((Test-Path -LiteralPath $from) -and -not (Test-Path -LiteralPath $to)) { Copy-Item -LiteralPath $from -Destination $to -Recurse } } catch { }
+    }
 }
+$oldDataDir = Join-Path $env:LOCALAPPDATA 'LlamaServerGui'
+Copy-PrototypeData $oldDataDir $dataDir
 
 $keyFile = Join-Path $dataDir 'api-key.txt'
 $repoUrl = 'https://github.com/ggml-org/llama.cpp.git'
@@ -305,6 +374,16 @@ function Get-CanonicalDir([string]$dir) {
 }
 
 # the server program always comes from the repository folder
+# Ready programs that Setup downloaded from a release are kept here, apart from a llama.cpp folder.
+$script:ProgramsDir = Join-Path $dataDir 'llama'
+
+# A build in the llama.cpp folder comes first. Without one, the downloaded programs are used.
+function Set-ServerExe {
+    $built = if ($script:RepoDir) { Join-Path $script:RepoDir 'build-win\bin\llama-server.exe' } else { '' }
+    $ready = Join-Path $script:ProgramsDir 'bin\llama-server.exe'
+    $script:ServerExe = if ($built -and (Test-Path -LiteralPath $built)) { $built } elseif (Test-Path -LiteralPath $ready) { $ready } else { $built }
+}
+
 function Set-RepoDir([string]$dir) {
     try { $dir = Get-CanonicalDir $dir }
     catch {
@@ -315,7 +394,7 @@ function Set-RepoDir([string]$dir) {
     }
     if ($dir -ne $script:RepoDir) { $script:backupMade = $false }
     $script:RepoDir = $dir
-    $script:ServerExe = if ($dir) { Join-Path $dir 'build-win\bin\llama-server.exe' } else { '' }
+    Set-ServerExe
     return $true
 }
 
@@ -325,6 +404,7 @@ $found = @($RepoDir, $saved.RepoDir, (Split-Path $PSScriptRoot -Parent), $PSScri
 
 # One random key, as plain ASCII with no BOM: the server uses each line of the file as it is.
 function New-ApiKey([string]$path = $keyFile) {
+    if (Test-UserFileBlocked $path) { throw "A test run does not write the API key file of the user ($path)." }
     $key = [Convert]::ToHexString([System.Security.Cryptography.RandomNumberGenerator]::GetBytes(32)).ToLowerInvariant()
     [System.IO.File]::WriteAllText($path, $key + "`n", [System.Text.ASCIIEncoding]::new())
 }
@@ -336,11 +416,38 @@ function Get-ApiKey([string]$path = $keyFile) {
     return "$line".Trim()
 }
 
+# Some .gguf files are not models: "imatrix" files hold data that was used to make the model files,
+# and "mtp-" files are a small helper part (a prediction layer) that goes with a model.
+function Test-NotAModelName([string]$name) { return [bool]($name -match '(?i)(^|[._-])imatrix\.gguf$' -or $name -match '(?i)^mtp-') }
+
+# The repository of a checked file, while its record still fits the file (size and time of writing); else ''.
+function Get-RecordRepo($rec, $fi) {
+    if ($rec -and $fi -and $fi.Length -eq [long]$rec.size -and $fi.LastWriteTimeUtc.Ticks -eq [long]$rec.written) { return [string]$rec.repo }
+    return ''
+}
+
+# The picture file of a model file, now: a checked model file gets only a picture file checked for the same
+# repository, and a model file with no record only a picture file with no record, as before the records (an
+# old folder can hold the files of two publishers). With none, the server runs the model without images: a
+# wrong picture file is worse than none. Start asks again (Get-ServerArgs): a file can change after a scan.
+function Get-ModelMmproj([string]$modelPath, $recs = $null) {
+    if (-not $modelPath) { return $null }
+    $fi = Get-Item -LiteralPath $modelPath -ErrorAction Ignore
+    if (-not $fi) { return $null }
+    if ($null -eq $recs) { $recs = (Get-ModelsData).files }
+    $mrepo = Get-RecordRepo $recs[$fi.FullName] $fi
+    $mm = Get-ChildItem -LiteralPath $fi.DirectoryName -Filter 'mmproj*.gguf' -File -ErrorAction Ignore | Where-Object { (Get-RecordRepo $recs[$_.FullName] $_) -eq $mrepo } | Select-Object -First 1
+    if ($mm) { return $mm.FullName }
+    return $null
+}
+
 function Get-Models([string]$dir) {
     if (-not (Test-Path $dir)) { return @() }
     $all = Get-ChildItem -Path $dir -Recurse -Filter *.gguf -File
-    foreach ($f in $all) {
-        if ($f.Name -like 'mmproj*') { continue }
+    # the records of checked files (Set-FileRecord) tell which picture file belongs to which model file
+    $recs = (Get-ModelsData).files
+    $list = foreach ($f in $all) {
+        if ($f.Name -like 'mmproj*' -or (Test-NotAModelName $f.Name)) { continue }
         $parts = @($f)
         $name = $f.BaseName
         if ($f.Name -match '^(.*)-(\d{5})-of-(\d{5})\.gguf$') {
@@ -348,11 +455,16 @@ function Get-Models([string]$dir) {
             $name = $Matches[1]
             $parts = @($all | Where-Object { $_.DirectoryName -eq $f.DirectoryName -and $_.Name -like "$name-*-of-$($Matches[3]).gguf" })
         }
-        $mmproj = $all | Where-Object { $_.DirectoryName -eq $f.DirectoryName -and $_.Name -like 'mmproj*' } | Select-Object -First 1
+        # the picture file by the rule of Get-ModelMmproj; Start asks the rule again
+        $mmproj = Get-ModelMmproj $f.FullName $recs
         $gb = ($parts | Measure-Object Length -Sum).Sum / 1GB
         $label = '{0}  ({1:N1} GB, {2} part{3}{4})' -f $name, $gb, $parts.Count, $(if ($parts.Count -ne 1) { 's' }), $(if ($mmproj) { ', vision' })
-        [pscustomobject]@{ Label = $label; Path = $f.FullName; Mmproj = $mmproj.FullName }
+        [pscustomobject]@{ Label = $label; Path = $f.FullName; Mmproj = $mmproj; Name = $name }
     }
+    # two publishers can have one file name (<models>\owner\name): such labels also show the folder
+    $dups = @($list | Group-Object Name | Where-Object Count -gt 1 | ForEach-Object Name)
+    foreach ($m in @($list)) { if ($m.Name -in $dups) { $m.Label += '  [' + (Split-Path $m.Path).Substring($dir.TrimEnd('\').Length).TrimStart('\') + ']' } }
+    return @($list)
 }
 
 [xml]$xaml = @'
@@ -448,6 +560,17 @@ function Get-Models([string]$dir) {
       </ControlTemplate></Setter.Value></Setter>
     </Style>
 
+    <Style x:Key="Row" TargetType="Button">
+      <Setter Property="Foreground" Value="{StaticResource Text}"/><Setter Property="Cursor" Value="Hand"/><Setter Property="Background" Value="Transparent"/>
+      <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="Button">
+        <Border x:Name="bd" Background="{TemplateBinding Background}" BorderBrush="{StaticResource Line}" BorderThickness="0,0,0,1" Padding="14,8">
+          <ContentPresenter HorizontalAlignment="Left"/></Border>
+        <ControlTemplate.Triggers>
+          <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="bd" Property="Background" Value="#23272F"/></Trigger>
+          <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="bd" Property="BorderBrush" Value="#FF8A3D"/></Trigger>
+        </ControlTemplate.Triggers>
+      </ControlTemplate></Setter.Value></Setter>
+    </Style>
     <Style x:Key="Nav" TargetType="RadioButton">
       <Setter Property="Foreground" Value="{StaticResource Soft}"/><Setter Property="Margin" Value="0,0,0,4"/><Setter Property="Cursor" Value="Hand"/>
       <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="RadioButton">
@@ -574,8 +697,10 @@ function Get-Models([string]$dir) {
       <StackPanel>
         <RadioButton x:Name="NavServer" GroupName="nav" Style="{StaticResource Nav}" Tag="M3 4h14v5H3zM3 11h14v5H3zM6 6.5h.1M6 13.5h.1" Content="Server" IsChecked="True"/>
         <RadioButton x:Name="NavPerf" GroupName="nav" Style="{StaticResource Nav}" Tag="M4 14a6 6 0 1 1 12 0M10 14l3-4" Content="Performance"/>
+        <RadioButton x:Name="NavModels" GroupName="nav" Style="{StaticResource Nav}" Tag="M4 6l6-3 6 3-6 3zM4 10l6 3 6-3M4 14l6 3 6-3" Content="Models"/>
         <RadioButton x:Name="NavUpdate" GroupName="nav" Style="{StaticResource Nav}" Tag="M10 3v9M6.5 8.5 10 12l3.5-3.5M4 16h12" Content="Update"/>
         <RadioButton x:Name="NavChat" GroupName="nav" Style="{StaticResource Nav}" Tag="M3.5 4.5h13v9h-7l-3.5 3v-3h-2.5z" Content="Chat and Code"/>
+        <RadioButton x:Name="NavSetup" GroupName="nav" Style="{StaticResource Nav}" Tag="M4 10.5l4 4 8-9" Content="Setup"/>
       </StackPanel>
     </Border>
     <Grid>
@@ -642,7 +767,7 @@ function Get-Models([string]$dir) {
   <DockPanel><TextBlock DockPanel.Dock="Right" Text="-ngl" Style="{StaticResource Flag}"/><TextBlock Text="Layers on the GPU" FontWeight="Medium"/></DockPanel>
   <DockPanel Margin="0,5,0,3"><TextBox x:Name="NglBox" DockPanel.Dock="Right" Width="90" Margin="12,0,0,0" Text="99" FontFamily="{StaticResource Mono}" TextAlignment="Right"/>
     <Slider x:Name="NglSlider" Minimum="0" Maximum="99" TickFrequency="1" IsSnapToTickEnabled="True" VerticalAlignment="Center"/></DockPanel>
-  <TextBlock Text="99 puts all layers on the GPU." Style="{StaticResource Hint}"/>
+  <TextBlock Text="99 puts all layers on the GPU. auto lets llama.cpp fit the model to the memory; set Expert layers on the CPU to 0 with it." Style="{StaticResource Hint}"/>
 </StackPanel>
                 <StackPanel Margin="0,0,0,12">
   <DockPanel><TextBlock DockPanel.Dock="Right" Text="-fa on" Style="{StaticResource Flag}"/><CheckBox x:Name="FaChk" Content="Flash attention" IsChecked="True" FontWeight="Medium"/></DockPanel>
@@ -873,6 +998,108 @@ function Get-Models([string]$dir) {
         </Border>
       </Grid>
 
+      <!-- Models -->
+      <Grid x:Name="PageModels" Visibility="Collapsed" Margin="26,22">
+        <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+        <DockPanel Grid.Row="0" Margin="0,0,0,14">
+          <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Bottom">
+            <TextBox x:Name="ModelsSearchBox" Width="280" FontSize="13" VerticalContentAlignment="Center"/>
+            <Button x:Name="ModelsSearchBtn" Content="Search" Margin="8,0,0,0"/>
+          </StackPanel>
+          <StackPanel><TextBlock Text="Models" Style="{StaticResource H1}"/><TextBlock Text="Find a model on Hugging Face that fits this computer, and download it." Foreground="{StaticResource Muted}" Margin="0,3,0,0"/></StackPanel>
+        </DockPanel>
+        <DockPanel Grid.Row="1" Margin="0,0,0,12">
+          <CheckBox x:Name="ModelsFitsChk" DockPanel.Dock="Right" Content="Fits only" VerticalAlignment="Center"/>
+          <WrapPanel x:Name="ModelsTabs"/>
+        </DockPanel>
+        <Border Grid.Row="2" Background="#2A2F38" BorderBrush="{StaticResource Line}" BorderThickness="1" CornerRadius="12" Padding="18,11" Margin="0,0,0,12">
+          <StackPanel>
+            <DockPanel>
+              <Button x:Name="ModelsCancelBtn" DockPanel.Dock="Right" Content="Stop the download" Visibility="Collapsed" Margin="12,0,0,0" VerticalAlignment="Center"/>
+              <TextBlock x:Name="ModelsText" Text="-" FontWeight="SemiBold" FontSize="14.5" VerticalAlignment="Center" TextWrapping="Wrap"/>
+            </DockPanel>
+            <ProgressBar x:Name="ModelsProgress" Visibility="Collapsed" Height="6" Minimum="0" Maximum="100" Value="0" Background="#2E333D" Foreground="#FF8A3D" BorderThickness="0" Margin="0,9,0,0"/>
+          </StackPanel>
+        </Border>
+        <Grid Grid.Row="3">
+          <Grid.ColumnDefinitions><ColumnDefinition Width="5*"/><ColumnDefinition Width="14"/><ColumnDefinition Width="7*"/></Grid.ColumnDefinitions>
+          <Border Grid.Column="0" Style="{StaticResource Card}" Padding="0"><ScrollViewer VerticalScrollBarVisibility="Auto"><StackPanel x:Name="ModelsList"/></ScrollViewer></Border>
+          <Border Grid.Column="2" Style="{StaticResource Card}" Padding="0"><ScrollViewer VerticalScrollBarVisibility="Auto"><StackPanel x:Name="ModelsDetail"/></ScrollViewer></Border>
+        </Grid>
+        <DockPanel Grid.Row="4" Margin="2,10,0,0">
+          <Button x:Name="ModelsOpenBtn" DockPanel.Dock="Right" Content="Open folder" Margin="8,0,0,0"/>
+          <Button x:Name="ModelsDirBtn" DockPanel.Dock="Right" Content="Change folder" Margin="8,0,0,0"/>
+          <TextBlock x:Name="ModelsDirText" Text="" FontFamily="{StaticResource Mono}" FontSize="12" Foreground="{StaticResource Soft}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
+        </DockPanel>
+      </Grid>
+
+      <!-- Setup -->
+      <Grid x:Name="PageSetup" Visibility="Collapsed" Margin="26,22">
+        <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+        <DockPanel Grid.Row="0" Margin="0,0,0,14">
+          <Button x:Name="SetupCheckBtn" DockPanel.Dock="Right" Content="Check again" VerticalAlignment="Bottom" Margin="0"/>
+          <StackPanel><TextBlock Text="Setup" Style="{StaticResource H1}"/><TextBlock Text="What this computer has, and what it needs to run a model." Foreground="{StaticResource Muted}" Margin="0,3,0,0"/></StackPanel>
+        </DockPanel>
+        <StackPanel Grid.Row="1" Orientation="Horizontal" Margin="0,0,0,14">
+          <Border x:Name="SetupStep1" CornerRadius="12" Padding="12,4" Margin="0,0,8,0" BorderBrush="{StaticResource Line2}" BorderThickness="1"><TextBlock x:Name="SetupStepText1" Text="1  Tools"/></Border>
+          <Border x:Name="SetupStep2" CornerRadius="12" Padding="12,4" Margin="0,0,8,0" BorderBrush="{StaticResource Line2}" BorderThickness="1"><TextBlock x:Name="SetupStepText2" Text="2  llama.cpp"/></Border>
+          <Border x:Name="SetupStep3" CornerRadius="12" Padding="12,4" Margin="0,0,8,0" BorderBrush="{StaticResource Line2}" BorderThickness="1"><TextBlock x:Name="SetupStepText3" Text="3  Model"/></Border>
+          <Border x:Name="SetupStep4" CornerRadius="12" Padding="12,4" Margin="0,0,8,0" BorderBrush="{StaticResource Line2}" BorderThickness="1"><TextBlock x:Name="SetupStepText4" Text="4  Test"/></Border>
+        </StackPanel>
+        <Border Grid.Row="2" x:Name="SetupPill" Background="#2A2F38" BorderBrush="{StaticResource Line}" BorderThickness="1" CornerRadius="12" Padding="18,14" Margin="0,0,0,14">
+          <DockPanel>
+            <Button x:Name="SetupNextBtn" DockPanel.Dock="Right" Content="Open the Update page" Style="{StaticResource Pri}" Margin="0" VerticalAlignment="Center"/>
+            <Button x:Name="SetupAllBtn" DockPanel.Dock="Right" Content="Install all" Visibility="Collapsed" VerticalAlignment="Center"/>
+            <Button x:Name="SetupTestBtn" DockPanel.Dock="Right" Content="Run the test" Visibility="Collapsed" VerticalAlignment="Center"/>
+            <Button x:Name="SetupReportBtn" DockPanel.Dock="Right" Content="Save the report" VerticalAlignment="Center"/>
+            <TextBlock x:Name="SetupText" Text="-" FontFamily="{StaticResource Head}" FontSize="17" FontWeight="SemiBold" VerticalAlignment="Center" TextWrapping="Wrap" Margin="0,0,16,0"/>
+          </DockPanel>
+        </Border>
+        <Border Grid.Row="3" Style="{StaticResource Card}" Padding="0">
+          <DockPanel>
+            <StackPanel x:Name="SetupSourcePanel" DockPanel.Dock="Top" Visibility="Collapsed">
+              <Grid Margin="18,14,18,6">
+                <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="14"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+                <Border Grid.Column="0" BorderBrush="{StaticResource Line2}" BorderThickness="1" CornerRadius="10" Padding="14,12">
+                  <StackPanel><RadioButton x:Name="SetupSrcBuild" GroupName="setupsrc" Foreground="{StaticResource Text}" VerticalContentAlignment="Center" Content="Build for this computer" FontWeight="SemiBold" FontSize="15"/>
+                    <TextBlock x:Name="SetupSrcBuildText" Text="-" Style="{StaticResource Hint}" Margin="0,6,0,0"/></StackPanel></Border>
+                <Border Grid.Column="2" BorderBrush="{StaticResource Line2}" BorderThickness="1" CornerRadius="10" Padding="14,12">
+                  <StackPanel><RadioButton x:Name="SetupSrcDownload" GroupName="setupsrc" Foreground="{StaticResource Text}" VerticalContentAlignment="Center" Content="Download ready programs" FontWeight="SemiBold" FontSize="15"/>
+                    <TextBlock x:Name="SetupSrcDownloadText" Text="-" Style="{StaticResource Hint}" Margin="0,6,0,0"/></StackPanel></Border>
+              </Grid>
+              <DockPanel Margin="18,6,18,14">
+                <TextBlock DockPanel.Dock="Left" Text="Folder for a build" Foreground="{StaticResource Muted}" VerticalAlignment="Center" Margin="0,0,10,0"/>
+                <TextBox x:Name="SetupFolderBox" Text="C:\llama.cpp" FontFamily="{StaticResource Mono}" FontSize="12"/>
+              </DockPanel>
+              <Border BorderBrush="{StaticResource Line}" BorderThickness="0,1,0,0"/>
+            </StackPanel>
+            <StackPanel x:Name="SetupTestPanel" DockPanel.Dock="Top" Visibility="Collapsed">
+              <DockPanel Margin="18,12,18,10">
+                <Button x:Name="SetupUseBtn" DockPanel.Dock="Right" Content="Use these settings" Visibility="Collapsed" Margin="0"/>
+                <TextBlock Text="Test" Style="{StaticResource H2}" Margin="0" VerticalAlignment="Center"/>
+              </DockPanel>
+              <StackPanel x:Name="SetupTestRows"/>
+              <Border BorderBrush="{StaticResource Line}" BorderThickness="0,1,0,0"/>
+            </StackPanel>
+            <StackPanel x:Name="SetupModelPanel" DockPanel.Dock="Top" Visibility="Collapsed">
+              <DockPanel Margin="18,12,18,12">
+                <Button x:Name="SetupModelsBtn" DockPanel.Dock="Right" Content="Open the Models page" Style="{StaticResource Pri}" Margin="12,0,0,0"/>
+                <TextBlock x:Name="SetupModelHint" Text="" Style="{StaticResource Hint}" VerticalAlignment="Center"/>
+              </DockPanel>
+              <Border BorderBrush="{StaticResource Line}" BorderThickness="0,1,0,0"/>
+            </StackPanel>
+            <Border DockPanel.Dock="Top" BorderBrush="{StaticResource Line}" BorderThickness="0,0,0,1" Padding="18,12">
+              <DockPanel><TextBlock DockPanel.Dock="Right" x:Name="SetupHwText" Text="-" FontFamily="{StaticResource Mono}" FontSize="12" Foreground="{StaticResource Soft}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
+                <TextBlock Text="This computer" Style="{StaticResource H2}" Margin="0,0,16,0" VerticalAlignment="Center"/></DockPanel></Border>
+            <ScrollViewer VerticalScrollBarVisibility="Auto"><StackPanel x:Name="SetupRows"/></ScrollViewer>
+          </DockPanel>
+        </Border>
+        <StackPanel Grid.Row="4">
+          <TextBox x:Name="SetupLog" Visibility="Collapsed" IsReadOnly="True" FontFamily="{StaticResource Mono}" FontSize="12" Height="96" Margin="0,12,0,0" Padding="12,8" TextWrapping="NoWrap" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Auto"/>
+          <TextBlock x:Name="SetupDiskText" Text="" Style="{StaticResource Hint}" Margin="2,10,0,0"/>
+        </StackPanel>
+      </Grid>
+
       <!-- Chat and Code -->
       <Grid x:Name="PageChat" Visibility="Collapsed" Margin="26,22">
         <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
@@ -925,6 +1152,15 @@ $script:hidden = 0
 $script:tick = 0
 $script:upd = 'unknown'     # state of the Update tab
 $script:updBusy = 'checking', 'updating', 'building', 'cloning'
+
+# Other work runs: Setup work, a step of the step runner (an update, a build, a clone, a download), or a busy
+# state of the Update tab. A click that starts work refuses then, and the buttons of that work are off (review:
+# Download, Continue and Check it were on during a build of llama.cpp, and each click failed).
+function Test-WorkRuns { return [bool]($script:setupBusy -or $script:step -or $script:upd -in $script:updBusy) }
+
+# Setup's own work runs: a download or an install of Setup, a build that Setup follows, or the Setup test.
+# The Setup page is not drawn again then (Update-Setup), because that would redraw the buttons of that work.
+function Test-SetupRuns { return [bool]($script:setupBusy -or $script:setupFollow -or $script:test) }
 $script:lastCheck = ''
 $script:web = $null
 $script:smokeResult = 'webview: not started'
@@ -969,7 +1205,7 @@ function Get-PortOwner([string]$port) {
     return [pscustomobject]@{ Found = $true; Proc = (Get-Process -Id $pick.OwningProcess -ErrorAction SilentlyContinue) }
 }
 
-$script:pages = @{ Server = 'PageServer'; Perf = 'PagePerf'; Update = 'PageUpdate'; Chat = 'PageChat' }
+$script:pages = @{ Server = 'PageServer'; Perf = 'PagePerf'; Update = 'PageUpdate'; Chat = 'PageChat'; Setup = 'PageSetup'; Models = 'PageModels' }
 $script:preShown = $false
 
 function Show-Page([string]$name) {
@@ -982,6 +1218,26 @@ function Show-Page([string]$name) {
             if ($script:RepoDir) { Show-Prerequisites (Get-Prerequisites 'build' $script:RepoDir) }
             else { Show-Prerequisites (Get-Prerequisites 'clone' ([System.IO.Path]::GetPathRoot($env:SystemRoot))) }
         } catch { }
+    }
+    # the first request to Hugging Face goes out when the Models page opens, never at the start of Forge
+    if ($name -eq 'Models') {
+        # Read the hardware again when the GPU was not usable or not known: a driver update can change
+        # that. The facts are replaced, never cleared: Setup reads them too. The list and the details are
+        # drawn again when the facts differ from the ones they were drawn with (Setup can change them).
+        if ($script:setupHw -and $script:setupHw.Offload -ne $true) { $script:hwKey = '#stale' }
+        $sig = Get-HwSignature (Get-ModelsHw)
+        try {
+            if ($script:mTab -and $script:mListSig -ne $sig) { Update-ModelsView }
+            # only the model that is still selected: a model the user left is not shown again
+            if ($script:mShown -and $script:mShown -eq $script:mSelected -and $script:mDetailSig -ne $sig -and $script:hfCache.ContainsKey($script:mShown)) { Show-ModelDetail $script:hfCache[$script:mShown] }
+        } catch { }
+        $ui.ModelsDirText.Text = "Models folder: $ModelsDir"
+        if (-not $script:mTab) { try { Open-ModelsTab 'Coding' } catch { $ui.ModelsText.Text = "Failed: $_" } }
+    }
+    # the Setup checks run when the page opens for the first time (they take a few seconds)
+    if ($name -eq 'Setup' -and -not $script:setupShown) {
+        $script:setupShown = $true
+        try { Update-Setup } catch { $ui.SetupText.Text = "The check failed: $_" }
     }
 }
 
@@ -1109,12 +1365,14 @@ function Set-ProfileData($p) {
 }
 
 function Save-Profile([string]$name) {
+    if (Test-UserFileBlocked $script:profilesFile) { return }     # a test run does not write the file of the user
     $all = Get-Profiles
     $all[$name] = Get-ProfileData
     $all | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $script:profilesFile -Encoding utf8
 }
 
 function Remove-Profile([string]$name) {
+    if (Test-UserFileBlocked $script:profilesFile) { return }     # a test run does not write the file of the user
     $all = Get-Profiles
     $all.Remove($name)
     $all | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $script:profilesFile -Encoding utf8
@@ -1128,14 +1386,29 @@ function Update-ProfileBox([string]$select) {
     $script:profileLoading = $false
 }
 
+# The layer count as llama.cpp reads it. llama.cpp knows the words "auto" and "all" only in lower case
+# (common/arg.cpp), and any other word stops the server. A typed "AUTO" or "All" goes in lower case.
+function Get-LayersArg([string]$text) {
+    $t = $text.Trim()
+    if ($t -match '^(auto|all)$') { return $t.ToLowerInvariant() }
+    return $t
+}
+
+# the context size, the layers, the expert layers and the threads, as llama.cpp reads them
+function Get-CoreArgs {
+    return [string[]]@('-c', $ui.CtxBox.Text.Trim(), '-ngl', (Get-LayersArg $ui.NglBox.Text), '--n-cpu-moe', $ui.MoeBox.Text.Trim(), '-t', $ui.ThreadsBox.Text.Trim())
+}
+
 function Get-ServerArgs([switch]$NoExtra) {
     $m = $ui.ModelBox.SelectedItem
     if (-not $m) { return @() }
     $a = @('-m', $m.Path)
-    if ($ui.VisionChk.IsChecked -and $m.Mmproj) { $a += @('--mmproj', $m.Mmproj) }
+    # the picture file now, not as the scan of the model box found it: a file can change after the scan
+    $mm = if ($ui.VisionChk.IsChecked) { Get-ModelMmproj ([string]$m.Path) } else { $null }
+    if ($mm) { $a += @('--mmproj', $mm) }
     $a += '--jinja'
     if ($ui.FaChk.IsChecked) { $a += @('-fa', 'on') }
-    $a += @('-c', $ui.CtxBox.Text.Trim(), '-ngl', $ui.NglBox.Text.Trim(), '--n-cpu-moe', $ui.MoeBox.Text.Trim(), '-t', $ui.ThreadsBox.Text.Trim())
+    $a += @(Get-CoreArgs)
     $a += @('--host', '127.0.0.1', '--port', $ui.PortBox.Text.Trim(), '--metrics')
     # always passed when the box is ticked: Start makes sure the file holds a key
     if ($ui.KeyChk.IsChecked) { $a += @('--api-key-file', $keyFile) }
@@ -1179,11 +1452,16 @@ function Show-ToolsWarning([string]$port) {
     Add-Log "Coding tools may be on: $why. A config.ini file can turn them on. Check before you give the server a public address (tunnel)."
 }
 
-function Format-CommandLine([switch]$MaskSecrets) {
+function Format-CommandLine([switch]$MaskSecrets, [string[]]$Arguments = $null) {
     # With a key in the extra options, none of them are shown: a quoted key can span several words,
     # so masking word by word could leave a part of it. Start refuses these options anyway.
     $dropExtra = $MaskSecrets -and (Test-HasSecret $ui.ExtraBox.Text)
-    $list = @(Get-ServerArgs -NoExtra:$dropExtra)
+    # $Arguments: the list that Start launches, shown as it is (the extra options are its last words);
+    # with none, the list that the boxes give now
+    $list = @(if ($null -ne $Arguments) {
+        $n = if ($dropExtra -and $ui.ExtraBox.Text.Trim()) { @($ui.ExtraBox.Text.Trim() -split '\s+').Count } else { 0 }
+        $Arguments | Select-Object -First ([Math]::Max(0, $Arguments.Count - $n))
+    } else { Get-ServerArgs -NoExtra:$dropExtra })
     if ($dropExtra) { $list += '[extra options not shown: they hold a key or token]' }
     $quoted = $list | ForEach-Object { if ($_ -match '\s') { '"' + $_ + '"' } else { $_ } }
     $exe = if ($ServerExe -and (Test-Path $ServerExe)) { (Resolve-Path $ServerExe).Path } else { 'llama-server.exe' }
@@ -1191,6 +1469,14 @@ function Format-CommandLine([switch]$MaskSecrets) {
 }
 
 function Update-CommandLine { $ui.CmdBox.Text = Format-CommandLine -MaskSecrets }
+
+# The box and the log show the command line that Start launches: the same list of arguments, so a file that
+# changes in between (a picture file) cannot make them differ.
+function Show-StartCommand([string[]]$arguments) {
+    $shown = Format-CommandLine -MaskSecrets -Arguments $arguments
+    $ui.CmdBox.Text = $shown
+    Add-Log ('> ' + $shown)
+}
 
 function Set-State([string]$s, [string]$text) {
     $script:state = $s
@@ -1216,7 +1502,11 @@ function Set-State([string]$s, [string]$text) {
 # with a carriage return in it stays on its line and is masked with it. No line is hidden by a
 # guess. A key with a line feed in it would print over two lines; this window does not start a
 # server with such a key (see Test-KeyHasControlChar), so that case does not occur here.
-function Add-ServerLog([string]$line) { Add-Log $line }
+function Add-ServerLog([string]$line) {
+    Add-Log $line
+    if ($line -match "unknown model architecture: ''") { Add-Log 'Forge: this file is not a model (for example an "imatrix" data file). Select a different file.' }
+    elseif ($line -match 'unknown model architecture') { Add-Log 'Forge: this llama.cpp is too old for this model, or the file is not a model. Update llama.cpp, or select a different file.' }
+}
 
 # True when the file is missing or holds no key line at all (only empty lines and comments).
 # Only then may a new key be written without a question: a file with any other content is the
@@ -1443,6 +1733,7 @@ function Get-ExtraToSave {
 }
 
 function Save-Settings {
+    if (Test-UserFileBlocked $settingsFile) { return }     # a test run does not write the file of the user
     @{
         Model = $ui.ModelBox.SelectedItem.Path; Moe = $ui.MoeBox.Text; Ctx = $ui.CtxBox.Text; Ngl = $ui.NglBox.Text
         Threads = $ui.ThreadsBox.Text; Port = $ui.PortBox.Text; Extra = (Get-ExtraToSave)
@@ -1476,13 +1767,21 @@ function Restore-Settings {
     } catch { }
 }
 
+# The model box keeps the model that was selected, when it is still there: a download or a new
+# folder must not change the model of the next Start without a word.
 function Update-Models {
+    $keep = [string]$ui.ModelBox.SelectedItem.Path
     $ui.ModelBox.Items.Clear()
     foreach ($m in @(Get-Models $ModelsDir)) { [void]$ui.ModelBox.Items.Add($m) }
-    if ($ui.ModelBox.Items.Count -gt 0) { $ui.ModelBox.SelectedIndex = 0 }
+    $pick = -1
+    if ($keep) { for ($i = 0; $i -lt $ui.ModelBox.Items.Count; $i++) { if ($ui.ModelBox.Items[$i].Path -eq $keep) { $pick = $i; break } } }
+    if ($pick -lt 0 -and $ui.ModelBox.Items.Count -gt 0) { $pick = 0 }
+    if ($pick -ge 0) { $ui.ModelBox.SelectedIndex = $pick }
 }
 
 function Start-Server {
+    if ($script:test) { Add-Log 'Not started: the Setup test runs its own server now. Wait until the test is complete, or cancel it on the Setup page.'; return }
+    if ($script:dl -and $script:dl.Backend -ne 'model') { Add-Log 'Not started: Setup replaces the server programs now. Wait until that download is complete.'; return }
     if ($script:upd -in $script:updBusy) { Add-Log 'Not started: an update or a build runs. See the Update tab.'; return }
     if (Test-RestoreNeeded) { Add-Log 'Not started: the last build failed and the old programs could not be put back. Press Build again on the Update tab.'; return }
     if (-not $ServerExe -or -not (Test-Path $ServerExe)) { Add-Log "llama-server.exe not found: $ServerExe. See the Update tab."; return }
@@ -1546,7 +1845,8 @@ function Start-Server {
     if ($script:keyRequired) { try { $raw += @(Get-Content -LiteralPath $keyFile | Where-Object { $_ -and -not $_.StartsWith('#') }) } catch { } }
     $script:secretValues = @($raw | Where-Object { $_ } | ForEach-Object { $_; $_ -split ',' } | ForEach-Object { $_.Trim() } | Where-Object { $_ } | Select-Object -Unique | Sort-Object Length -Descending)
     $script:hidden = 0
-    Add-Log ('> ' + (Format-CommandLine -MaskSecrets))
+    # the box and the log show the list of arguments that the server gets
+    Show-StartCommand $a
     $script:toolsWarned = [bool](Test-ToolsOn $a)
     if ($script:toolsWarned) { Set-ToolsBadge 'Coding tools are on' '#3D3013' }
     if ($script:toolsWarned) { Add-Log 'Coding tools are on: requests to this server can change files and run commands. Do not give it a public address (tunnel) in this state.' }
@@ -1741,6 +2041,13 @@ $script:pre = @()
 $script:gitExe = (Get-Command git.exe -ErrorAction Ignore).Source
 
 function Add-UpdLog([string]$line) {
+    if ($line -match '^\s*([0-9a-fA-F]{64})\s*$') { $script:lastHash = $Matches[1].ToLowerInvariant() }
+    if ($script:setupBusy -or $script:setupFollow) {
+        # winget draws progress bars with block characters; they are not useful in a log
+        if ($line.IndexOf([char]0x2588) -ge 0 -or $line.IndexOf([char]0x2592) -ge 0 -or $line -notmatch '[A-Za-z0-9]') { return }
+        if ($ui.SetupLog.Text.Length -gt 100000) { $ui.SetupLog.Text = $ui.SetupLog.Text.Substring(50000) }
+        $ui.SetupLog.AppendText($line + "`r`n"); $ui.SetupLog.ScrollToEnd()
+    }
     if ($ui.UpdLog.Text.Length -gt 400000) { $ui.UpdLog.Text = $ui.UpdLog.Text.Substring(200000) }
     $ui.UpdLog.AppendText($line + "`r`n")
     $ui.UpdLog.ScrollToEnd()
@@ -1863,6 +2170,25 @@ function Find-Tool([string]$name) {
     return ''
 }
 
+# A tool that was installed while Forge runs is not on the PATH that Forge got at its start.
+# Read the PATH of the computer and of the user again; keep the entries this process has.
+function Update-ProcessPath {
+    # an install (a driver, a toolkit) can change the GPUs that llama.cpp sees
+    $script:devCache = @{}
+    $have = @($env:Path -split ';' | Where-Object { $_ })
+    $new = @(([Environment]::GetEnvironmentVariable('Path', 'Machine') + ';' + [Environment]::GetEnvironmentVariable('Path', 'User')) -split ';' | Where-Object { $_ })
+    $add = @($new | Where-Object { $_ -notin $have })
+    if ($add.Count) { $env:Path = (($have + $add) -join ';') }
+    # an installer also sets these; a build needs them
+    foreach ($n in 'VULKAN_SDK', 'CUDA_PATH') {
+        $v = [Environment]::GetEnvironmentVariable($n, 'Machine')
+        if ($v -and -not [Environment]::GetEnvironmentVariable($n, 'Process')) { [Environment]::SetEnvironmentVariable($n, $v, 'Process') }
+    }
+    $script:vcEnv = $null
+    if (-not $script:gitExe) { $script:gitExe = (Get-Command git.exe -ErrorAction Ignore).Source }
+    if (-not $script:nvidiaSmi) { $script:nvidiaSmi = (Get-Command nvidia-smi.exe -ErrorAction SilentlyContinue).Source }
+}
+
 function Get-FreeGB([string]$dir) {
     try { return [System.IO.DriveInfo]::new([System.IO.Path]::GetPathRoot($dir)).AvailableFreeSpace / 1GB } catch { return 0 }
 }
@@ -1928,13 +2254,17 @@ function Update-Versions {
         foreach ($n in 'OriginText', 'BuiltText', 'SourceText', 'RemoteText') { $ui[$n].Text = '-' }
         $ui.OriginText.Text = $repoUrl
         if (-not $ui.RepoBox.Text) { $ui.RepoBox.Text = 'C:\llama.cpp' }
-        $ui.VerText.Text = 'llama.cpp: not found'
+        Set-ServerExe
+        $ready = Get-BuiltVersion
+        $ui.VerText.Text = if ($ready) { "llama.cpp: $($ready.Version) build $($ready.Build) (ready programs)" } else { 'llama.cpp: not found' }
+        $ui.BuiltText.Text = if ($ready) { '{0} | build {1} | ready programs from a release' -f $ready.Version, $ready.Build } else { '-' }
         $ui.CommitsBox.Text = ''
-        Set-Upd 'none' 'No llama.cpp folder. Clone it, or Browse to one that exists.'
+        Set-Upd 'none' $(if ($ready) { 'Ready programs are in use. To build your own, clone llama.cpp.' } else { 'No llama.cpp folder. Clone it, or Browse to one that exists.' })
         if ($script:repoError) { Add-UpdLog $script:repoError; $script:repoError = '' }
         return
     }
     $ui.RepoBox.Text = $script:RepoDir
+    Set-ServerExe
     $script:built = Get-BuiltVersion
     $script:source = Get-SourceVersion
     $b = $script:built; $s = $script:source
@@ -1980,6 +2310,2052 @@ function Update-Versions {
     else { Set-Upd 'behind' "Development code, $($s.RelPast) commits after release $($s.Release)"; $ui.UpdBtn.Content = $button }
 }
 
+# ---------------------------------------------------------------------------
+# Setup: what this computer has, and what it needs. This part only reads.
+# ---------------------------------------------------------------------------
+
+# One entry for each tool. Winget names were found with "winget show" on 2026-12-08.
+# Min is set only where llama.cpp states a smallest version (CMakeLists.txt: CMake 3.14).
+# SizeGB is the size on the disk after the install, measured on one computer; 0 = small.
+$script:setupTools = @(
+    @{ Name = 'PowerShell 7';            Exe = 'pwsh.exe';       Winget = 'Microsoft.PowerShell';              Need = 'run';   Min = '7.0';  SizeGB = 0 }
+    @{ Name = 'WebView2 Runtime';        Exe = '';               Winget = 'Microsoft.EdgeWebView2Runtime';     Need = 'run';   Min = '';     SizeGB = 0 }
+    @{ Name = 'Git';                     Exe = 'git.exe';        Winget = 'Git.Git';                           Need = 'clone'; Min = '';     SizeGB = 0 }
+    @{ Name = 'Visual Studio C++ tools'; Exe = '';               Winget = 'Microsoft.VisualStudio.BuildTools'; Need = 'build'; Min = '';     SizeGB = 6.0 }
+    @{ Name = 'CMake';                   Exe = 'cmake.exe';      Winget = 'Kitware.CMake';                     Need = 'build'; Min = '3.14'; SizeGB = 0 }
+    @{ Name = 'Ninja';                   Exe = 'ninja.exe';      Winget = 'Ninja-build.Ninja';                 Need = 'build'; Min = '';     SizeGB = 0 }
+    @{ Name = 'CUDA toolkit';            Exe = 'nvcc.exe';       Winget = 'Nvidia.CUDA';                       Need = 'nvidia'; Min = '';    SizeGB = 4.8 }
+    @{ Name = 'Vulkan SDK';              Exe = 'glslc.exe';      Winget = 'KhronosGroup.VulkanSDK';            Need = 'vulkan'; Min = '';    SizeGB = 0 }
+    @{ Name = 'NVIDIA driver';           Exe = 'nvidia-smi.exe'; Winget = '';                                  Need = 'nvidia'; Min = '';    SizeGB = 0; Page = 'https://www.nvidia.com/drivers' }
+)
+$script:setupSourceGB = 1.0     # the clone of llama.cpp
+$script:setupBuildGB = 0.9      # the build folder
+$script:setupShown = $false
+$script:setupRows = @()
+$script:setupNext = ''
+$script:setupFile = Join-Path $dataDir 'setup.json'
+
+# -SetupTest 'CMake=missing;Git=old;repo=none' -> @{ CMake = 'missing'; Git = 'old'; repo = 'none' }
+$script:setupSim = @{}
+foreach ($pair in ($SetupTest -split ';')) {
+    $kv = $pair -split '=', 2
+    if ($kv.Count -eq 2 -and $kv[0].Trim()) { $script:setupSim[$kv[0].Trim()] = $kv[1].Trim() }
+}
+
+# the first number with dots in a text: 'git version 2.56.1.windows.2' -> 2.56.1
+function Get-VersionIn([string]$text) {
+    if ($text -match '(\d+(?:\.\d+){1,3})') { return $Matches[1] }
+    return ''
+}
+
+# true when $have is smaller than $min; an empty or unreadable text is never "old"
+function Test-VersionOld([string]$have, [string]$min) {
+    $a = $null; $b = $null
+    if (-not $have -or -not $min) { return $false }
+    if (-not [version]::TryParse((Get-VersionIn $have), [ref]$a) -or -not [version]::TryParse($min, [ref]$b)) { return $false }
+    return $a -lt $b
+}
+
+# The WebView2 Runtime writes its version to the registry (the "pv" value of its EdgeUpdate client key).
+function Get-WebView2Version {
+    $id = '{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}'
+    foreach ($root in "HKLM:\SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\$id", "HKLM:\SOFTWARE\Microsoft\EdgeUpdate\Clients\$id", "HKCU:\SOFTWARE\Microsoft\EdgeUpdate\Clients\$id") {
+        try {
+            $v = [string](Get-ItemProperty -LiteralPath $root -Name pv -ErrorAction Stop).pv
+            if ($v -and $v -ne '0.0.0.0') { return $v }
+        } catch { }
+    }
+    return ''
+}
+
+# runs a tool with one argument and gives its first output line that holds a version; '' when it fails or takes too long
+function Get-ToolLine([string]$exe, [string]$argument) {
+    try {
+        $psi = [System.Diagnostics.ProcessStartInfo]::new($exe)
+        $psi.ArgumentList.Add($argument)
+        $psi.RedirectStandardOutput = $true; $psi.RedirectStandardError = $true; $psi.UseShellExecute = $false; $psi.CreateNoWindow = $true
+        $p = [System.Diagnostics.Process]::Start($psi)
+        $out = $p.StandardOutput.ReadToEndAsync()
+        $err = $p.StandardError.ReadToEndAsync()
+        if (-not $p.WaitForExit(8000)) { try { $p.Kill() } catch { }; return '' }
+        return [string]((($out.Result + "`n" + $err.Result) -split "`r?`n") | Where-Object { $_ -match '\d+\.\d+' } | Select-Object -First 1)
+    } catch { return '' }
+}
+
+# runs a program with its arguments and gives all it wrote; '' when it fails or takes too long
+function Get-ToolOutput([string]$exe, [string[]]$arguments, [int]$ms = 8000) {
+    try {
+        $psi = [System.Diagnostics.ProcessStartInfo]::new($exe)
+        foreach ($x in $arguments) { $psi.ArgumentList.Add($x) }
+        $psi.RedirectStandardOutput = $true; $psi.RedirectStandardError = $true; $psi.UseShellExecute = $false; $psi.CreateNoWindow = $true
+        $p = [System.Diagnostics.Process]::Start($psi)
+        $out = $p.StandardOutput.ReadToEndAsync(); $err = $p.StandardError.ReadToEndAsync()
+        if (-not $p.WaitForExit($ms)) { try { $p.Kill() } catch { }; return '' }
+        return ($out.Result + "`n" + $err.Result)
+    } catch { return '' }
+}
+
+# The devices in the answer of "llama-server -lv 5 --list-devices", for example:
+#   CUDA0: NVIDIA GeForce RTX 5070 (12199 MiB, 11035 MiB free)
+# A device that does not give its memory has TotalMiB 0. At -lv 5 the Vulkan part also writes
+#   ggml_vulkan: 1 = AMD Radeon(TM) Graphics (AMD proprietary driver) | uma: 1 | ...
+# and uma 1 marks a GPU in the processor: it shares the system memory and reports a part of it.
+function Read-DeviceList([string]$text) {
+    $lines = $text -split "`r?`n"
+    $uma = @{}
+    foreach ($l in $lines) { if ($l -match 'ggml_vulkan: (\d+) = .*\| uma: (\d)') { $uma["Vulkan$($Matches[1])"] = ($Matches[2] -eq '1') } }
+    foreach ($l in $lines) {
+        if ($l -match '^\s*([A-Za-z]+)(\d+):\s*(.+?)(?:\s*\((\d+)\s*MiB,\s*(\d+)\s*MiB free\))?\s*$') {
+            $key = $Matches[1] + $Matches[2]
+            [pscustomobject]@{ Backend = $Matches[1]; Index = [int]$Matches[2]; Name = $Matches[3]; TotalMiB = [int]$Matches[4]; FreeMiB = [int]$Matches[5]; Integrated = [bool]$uma[$key] }
+        }
+    }
+}
+
+# The devices that llama.cpp puts layers on: the graphics cards, and a GPU in the processor only
+# when there is no card (src/llama.cpp: "add integrated GPUs only if no discrete GPUs were found").
+function Select-UsedDevices($list) {
+    $cards = @($list | Where-Object { -not $_.Integrated })
+    if ($cards.Count) { return $cards }
+    return @($list)
+}
+
+# Name and memory of the devices that llama.cpp uses. The memory of graphics cards adds up: llama.cpp
+# spreads the layers over them. A GPU in the processor shares the system memory: its memory is a part
+# of the RAM, so it counts once (the largest), and Shared tells the fit not to add the RAM on top.
+function Get-GpuSummary($list) {
+    $used = @(Select-UsedDevices $list)
+    if (-not $used.Count) { return [pscustomobject]@{ Name = ''; VramMiB = 0; Shared = $false } }
+    $shared = -not @($used | Where-Object { -not $_.Integrated }).Count
+    $mib = if ($shared) { [int](($used | Measure-Object TotalMiB -Maximum).Maximum) } else { [int](($used | Measure-Object TotalMiB -Sum).Sum) }
+    $name = if ($shared) { $used[0].Name } else { ($used | ForEach-Object { $_.Name }) -join ' + ' }
+    return [pscustomobject]@{ Name = $name; VramMiB = $mib; Shared = [bool]$shared }
+}
+
+# path, size and time of a program file: a new build or download gives a new key
+function Get-ProgramKey([string]$exe) {
+    if (-not $exe -or -not (Test-Path -LiteralPath $exe)) { return '' }
+    $fi = Get-Item -LiteralPath $exe
+    return "$($fi.FullName)|$($fi.Length)|$($fi.LastWriteTimeUtc.Ticks)"
+}
+
+# The GPUs that a server program can use. $null when there is no program: then it is not known.
+# The answer is kept for each program file, because the call takes some seconds.
+$script:devCache = @{}
+function Get-GpuDevices([string]$exe) {
+    $key = Get-ProgramKey $exe
+    if (-not $key) { return $null }
+    if ($script:devCache.ContainsKey($key)) { return $script:devCache[$key] }
+    $text = Get-ToolOutput $exe @('-lv', '5', '--list-devices') 30000
+    $r = [pscustomobject]@{ List = @(Read-DeviceList $text) }
+    # Keep only a list with devices. An empty or failed answer is asked again the next time:
+    # a new driver can make the GPU usable without a change to the program file.
+    if ($text -match 'Available devices' -and $r.List.Count) { $script:devCache[$key] = $r }
+    return $r
+}
+
+# true when the server program lists a GPU device of this kind ('cuda' or 'vulkan'); a CPU kind needs none
+function Test-ProgramsSeeGpu([string]$exe, [string]$backend) {
+    if ($backend -notin 'cuda', 'vulkan') { return $true }
+    return [bool]@(Read-DeviceList (Get-ToolOutput $exe @('--list-devices') 30000) | Where-Object { $_.Backend -eq $backend }).Count
+}
+
+# the name of the card of the maker that was found, not the first card (that can be the GPU in the processor)
+function Select-GpuName($controllers, [string]$maker) {
+    $want = switch ($maker) { 'nvidia' { 'NVIDIA' } 'amd' { 'AMD|Radeon|Advanced Micro' } 'intel' { 'Intel' } default { '' } }
+    $pick = @($controllers | Where-Object { $want -and "$($_.Name) $($_.AdapterCompatibility)" -match $want } | Select-Object -First 1)
+    if ($pick.Count) { return [string]$pick[0].Name }
+    $first = @($controllers | Select-Object -First 1)
+    if ($first.Count) { return [string]$first[0].Name }
+    return ''
+}
+
+# GPU maker and memory, RAM, and the free space of the drive that $dir is on
+function Get-Hardware([string]$dir) {
+    $gpus = @(try { Get-CimInstance Win32_VideoController -ErrorAction Stop | Where-Object { $_.Name -notmatch 'Basic|Remote|Virtual|Parsec|Meta' } } catch { })
+    $names = @($gpus | ForEach-Object { [string]$_.Name })
+    $all = ($names + @($gpus | ForEach-Object { [string]$_.AdapterCompatibility })) -join ' '
+    $maker = if ($all -match 'NVIDIA') { 'nvidia' } elseif ($all -match 'AMD|Radeon|Advanced Micro') { 'amd' } elseif ($all -match 'Intel') { 'intel' } else { 'none' }
+    # Name and memory of the GPU come from the server program: it is what llama.cpp itself uses,
+    # for NVIDIA, AMD and Intel cards. Win32_VideoController stops at 4 GB, so it gives no memory.
+    $devs = Get-GpuDevices $script:ServerExe
+    $vram = 0; $gpuName = ''; $shared = $false
+    if ($devs -and $devs.List.Count) {
+        $sum = Get-GpuSummary $devs.List
+        $vram = $sum.VramMiB; $gpuName = $sum.Name; $shared = $sum.Shared
+    } elseif (-not $devs -and $script:nvidiaSmi) {
+        # no program yet: nvidia-smi gives the memory of an NVIDIA card
+        try {
+            $top = @(& $script:nvidiaSmi '--query-gpu=name,memory.total' '--format=csv,noheader,nounits' | ForEach-Object { $p = "$_" -split ','; if ($p.Count -ge 2) { [pscustomobject]@{ Name = $p[0].Trim(); MiB = [int]$p[-1].Trim() } } } | Sort-Object MiB -Descending | Select-Object -First 1)
+            if ($top.Count) { $vram = $top[0].MiB; $gpuName = $top[0].Name }
+        } catch { }
+    }
+    if (-not $gpuName) { $gpuName = Select-GpuName $gpus $maker }
+    # Offload: llama.cpp can put layers on a GPU. $null when no program is there yet.
+    $offload = if ($devs) { [bool]$devs.List.Count } else { $null }
+    $ram = try { [math]::Round((Get-CimInstance Win32_ComputerSystem -ErrorAction Stop).TotalPhysicalMemory / 1GB) } catch { 0 }
+    $h = [pscustomobject]@{ Maker = $maker; Gpus = $names; GpuName = $gpuName; VramMiB = $vram; Shared = [bool]$shared; Offload = $offload; RamGB = $ram; FreeGB = (Get-FreeGB $dir) }
+    if ($script:setupSim['gpu']) { $h.Maker = $script:setupSim['gpu']; if ($h.Maker -ne 'nvidia') { $h.VramMiB = 0; $h.GpuName = ''; $h.Offload = $null } }
+    # an AMD or Intel card with no llama.cpp program yet: its memory is not known (-1), not zero
+    if ($h.VramMiB -eq 0 -and $null -eq $h.Offload -and $h.Maker -in 'amd', 'intel') { $h.VramMiB = -1 }
+    return $h
+}
+
+function Format-Hardware($h) {
+    $gpu = if ($h.GpuName) { $h.GpuName } else { 'no GPU found' }
+    if ($h.VramMiB) { $gpu += (' {0:N0} GB' -f ($h.VramMiB / 1024)) }
+    if ($h.GpuName -and $h.Offload -eq $false) { $gpu += ' (the llama.cpp programs do not use it)' }
+    if ($h.Shared) { $gpu += ' (shares the system memory)' }
+    return ('{0}  |  {1} GB RAM  |  {2:N0} GB free' -f $gpu, $h.RamGB, $h.FreeGB)
+}
+
+# A Visual Studio that has no C++ tools. winget then says that it is installed, but a build cannot
+# run. The C++ workload is added in the Visual Studio Installer (Modify). That needs administrator
+# rights, so Forge opens the installer and does not run it with arguments.
+function Get-VsWithoutCpp {
+    if ($script:setupSim['vsnocpp']) { return $script:setupSim['vsnocpp'] }
+    try {
+        $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
+        if (-not (Test-Path -LiteralPath $vswhere)) { return '' }
+        # only the products that can take the C++ tools; "-products *" also finds SQL Server Management Studio
+        $ids = 'Microsoft.VisualStudio.Product.Community', 'Microsoft.VisualStudio.Product.Professional', 'Microsoft.VisualStudio.Product.Enterprise', 'Microsoft.VisualStudio.Product.BuildTools'
+        $all = @(& $vswhere -products $ids -property installationPath | ForEach-Object { "$_".Trim() } | Where-Object { $_ })
+        $cpp = @(& $vswhere -products $ids -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath | ForEach-Object { "$_".Trim() } | Where-Object { $_ })
+        $lack = @($all | Where-Object { $_ -notin $cpp })
+        if ($lack.Count) { return $lack[0] }
+    } catch { }
+    return ''
+}
+
+# One row for each tool: State is 'found', 'missing' or 'old'. Needed says if this computer needs the tool.
+function Get-SetupTools($hw) {
+    $vc = Get-VcEnvironment
+    $rows = foreach ($t in $script:setupTools) {
+        $path = ''; $ver = ''
+        switch ($t.Name) {
+            'PowerShell 7'            { $path = (Get-Process -Id $PID).Path; $ver = [string]$PSVersionTable.PSVersion }
+            'WebView2 Runtime'        { $ver = Get-WebView2Version; $path = $ver }
+            'Visual Studio C++ tools' { if ($vc) { $path = $vc['__VsPath']; $ver = [string]$vc['VCToolsVersion'] } }
+            'NVIDIA driver'           { if ($script:nvidiaSmi) { $path = $script:nvidiaSmi; $ver = try { ([string](& $script:nvidiaSmi '--query-gpu=driver_version' '--format=csv,noheader' | Select-Object -First 1)).Trim() } catch { '' } } }
+            'Git'                     { $path = $script:gitExe; if ($path) { $ver = Get-VersionIn (Get-ToolLine $path '--version') } }
+            default                   { $path = Find-Tool $t.Exe; if ($path) { $ver = Get-VersionIn (Get-ToolLine $path '--version') } }
+        }
+        $state = if (-not $path) { 'missing' } elseif (Test-VersionOld $ver $t.Min) { 'old' } else { 'found' }
+        if ($script:setupSim[$t.Name]) { $state = $script:setupSim[$t.Name]; if ($state -eq 'missing') { $ver = '' } }
+        $needed = switch ($t.Need) { 'nvidia' { $hw.Maker -eq 'nvidia' } 'vulkan' { $hw.Maker -in 'amd', 'intel' } default { $true } }
+        $command = if ($t.Winget) { "winget $(if ($state -eq 'old') { 'upgrade' } else { 'install' }) --id $($t.Winget) -e --source winget" } else { '' }
+        if ($t.Name -eq 'Visual Studio C++ tools' -and $command) { $command += ' --override "--passive --wait --add Microsoft.VisualStudio.Workload.VCTools --includeRecommended"' }
+        $installer = ''; $vsPath = ''
+        if ($t.Name -eq 'Visual Studio C++ tools' -and $state -eq 'missing') {
+            # Visual Studio is there without C++: winget would only answer "installed already"
+            $vsPath = Get-VsWithoutCpp
+            if ($vsPath) { $command = ''; $installer = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vs_installer.exe' }
+        }
+        [pscustomobject]@{ Name = $t.Name; State = $state; Version = $ver; Min = $t.Min; Need = $t.Need; Needed = $needed; Command = $command; Page = [string]$t.Page; SizeGB = $t.SizeGB; Installer = $installer; VsPath = $vsPath }
+    }
+    return @($rows)
+}
+
+# GB that the open steps will write: tools that are missing, the source and the build
+function Get-SetupDiskNeed($rows, [bool]$hasRepo, [bool]$hasPrograms) {
+    $gb = 0.0
+    foreach ($r in $rows) { if ($r.Needed -and $r.State -eq 'missing') { $gb += $r.SizeGB } }
+    if (-not $hasRepo) { $gb += $script:setupSourceGB }
+    if (-not $hasPrograms) { $gb += $script:setupBuildGB }
+    return $gb
+}
+
+function Get-SetupState {
+    try { return (Get-Content -LiteralPath $script:setupFile -Raw -ErrorAction Stop | ConvertFrom-Json) } catch { return $null }
+}
+
+function Save-SetupState([string]$step, [bool]$done) {
+    if (Test-UserFileBlocked $script:setupFile) { return }     # a test run does not write the file of the user
+    try { [pscustomobject]@{ step = $step; done = $done } | ConvertTo-Json | Set-Content -LiteralPath $script:setupFile -Encoding utf8 } catch { }
+}
+
+# Setup opens by itself only for a new user: no llama.cpp folder, and Setup was not completed before.
+function Test-SetupWanted([string]$repoDir, $state) {
+    if ($repoDir) { return $false }
+    if ($state -and $state.done) { return $false }
+    return $true
+}
+
+function Set-SetupStep([int]$now) {
+    $brush = [Windows.Media.BrushConverter]::new()
+    foreach ($i in 1..4) {
+        $bg = if ($i -eq $now) { '#3D3013' } else { '#00000000' }
+        $fg = if ($i -lt $now) { '#5FD39A' } elseif ($i -eq $now) { '#FFD9B8' } else { '#A3A9B5' }
+        $ui["SetupStep$i"].Background = $brush.ConvertFromString($bg)
+        $ui["SetupStepText$i"].Foreground = $brush.ConvertFromString($fg)
+    }
+}
+
+# draws one line for each tool
+$script:setupRowBtns = [System.Collections.Generic.List[object]]::new()     # the Install and Update buttons of the rows
+function Show-SetupRows($rows) {
+    $brush = [Windows.Media.BrushConverter]::new()
+    $ui.SetupRows.Children.Clear(); $script:setupRowBtns.Clear()
+    foreach ($r in $rows) {
+        $grid = [Windows.Controls.Grid]::new()
+        foreach ($w in '92', '*', 'Auto') {
+            $col = [Windows.Controls.ColumnDefinition]::new()
+            $col.Width = if ($w -eq '*') { [Windows.GridLength]::new(1, 'Star') } elseif ($w -eq 'Auto') { [Windows.GridLength]::Auto } else { [Windows.GridLength]::new([double]$w) }
+            $grid.ColumnDefinitions.Add($col)
+        }
+        $label = if (-not $r.Needed -and $r.State -ne 'found') { 'not needed' } else { $r.State }
+        $color = switch ($label) { 'found' { '#5FD39A' } 'missing' { '#FF8A7A' } 'old' { '#F2C14E' } default { '#A3A9B5' } }
+        $st = [Windows.Controls.TextBlock]::new(); $st.Text = $label; $st.FontWeight = 'SemiBold'; $st.VerticalAlignment = 'Center'
+        $st.Foreground = $brush.ConvertFromString($color)
+        $grid.Children.Add($st) | Out-Null
+        $mid = [Windows.Controls.StackPanel]::new(); $mid.VerticalAlignment = 'Center'
+        $nm = [Windows.Controls.TextBlock]::new(); $nm.Text = $r.Name; $nm.FontWeight = 'Medium'
+        $mid.Children.Add($nm) | Out-Null
+        $detail = if ($r.State -eq 'found') { "version $($r.Version)" }
+                  elseif ($r.State -eq 'old') { "version $($r.Version), necessary $($r.Min) or newer" }
+                  elseif (-not $r.Needed) { 'not necessary for the GPU of this computer' }
+                  elseif ($r.Installer) { 'no C++ tools: press the button, then Modify, and add Desktop development with C++' }
+                  elseif ($r.Command) { $r.Command }
+                  else { $r.Page }
+        if ($r.State -eq 'missing' -and $r.Needed -and $r.SizeGB -and -not $r.Installer) { $detail += ('   ({0:N1} GB on the disk)' -f $r.SizeGB) }
+        $dt = [Windows.Controls.TextBlock]::new(); $dt.Text = $detail; $dt.FontSize = 12; $dt.TextTrimming = 'CharacterEllipsis'
+        $dt.FontFamily = $win.FindResource('Mono'); $dt.Foreground = $win.FindResource('Muted'); $dt.Margin = [Windows.Thickness]::new(0, 2, 12, 0)
+        $mid.Children.Add($dt) | Out-Null
+        [Windows.Controls.Grid]::SetColumn($mid, 1); $grid.Children.Add($mid) | Out-Null
+        if ($r.Needed -and $r.State -ne 'found' -and ($r.Command -or $r.Page -or $r.Installer)) {
+            $b = [Windows.Controls.Button]::new(); $b.Margin = [Windows.Thickness]::new(0); $b.VerticalAlignment = 'Center'
+            $canRun = [bool]($r.Command -and $script:wingetExe)
+            $b.Content = if ($canRun) { if ($r.State -eq 'old') { 'Update' } else { 'Install' } } elseif ($r.Command) { 'Copy the command' } elseif ($r.Installer) { 'Open the Visual Studio Installer' } else { 'Open the download page' }
+            if ($canRun) { $b.Style = $win.FindResource('Pri') }
+            # Install and Update start work: they follow the test of their click (Update-SetupNext sets them)
+            $b.IsEnabled = if ($canRun) { -not (Test-WorkRuns) } else { -not $script:setupBusy }
+            if ($canRun) { $script:setupRowBtns.Add($b) }
+            $b.Tag = $r
+            $b.Add_Click({
+                param($sender, $e)
+                $row = $sender.Tag
+                if ($row.Command -and $script:wingetExe) { Start-ToolInstall $row }
+                elseif ($row.Command) { [Windows.Clipboard]::SetText($row.Command); $ui.SetupText.Text = "The command for $($row.Name) is on the clipboard. Run it in a terminal, then press Check again." }
+                elseif ($row.Installer) {
+                    if (Test-Path -LiteralPath $row.Installer) { Start-Process -FilePath $row.Installer; $ui.SetupText.Text = 'In the Visual Studio Installer, press Modify, select Desktop development with C++, and install. Then press Check again.' }
+                    else { $ui.SetupText.Text = 'The Visual Studio Installer was not found. Open it from the Start menu, press Modify, and select Desktop development with C++.' }
+                }
+                elseif ($row.Page -match '^https://') { Start-Process $row.Page }
+            })
+            [Windows.Controls.Grid]::SetColumn($b, 2); $grid.Children.Add($b) | Out-Null
+        }
+        $line = [Windows.Controls.Border]::new(); $line.BorderBrush = $win.FindResource('Line'); $line.BorderThickness = [Windows.Thickness]::new(0, 0, 0, 1)
+        $line.Padding = [Windows.Thickness]::new(18, 9, 18, 9); $line.Child = $grid
+        $ui.SetupRows.Children.Add($line) | Out-Null
+    }
+}
+
+# what Setup says for a set of rows; a function of its own, so the self test can read it
+function Get-SetupSummary($rows, [bool]$hasRepo, [bool]$hasPrograms, [int]$models) {
+    $open = @($rows | Where-Object { $_.Needed -and $_.State -ne 'found' })
+    # the tools to run Forge always matter; the build tools only decide if a build is possible
+    $blocking = @($open | Where-Object { $_.Need -eq 'run' })
+    $buildNeeds = @($open | Where-Object { $_.Need -ne 'run' } | ForEach-Object { $_.Name })
+    $mk = { param($step, $text, $next) [pscustomobject]@{ Step = $step; Text = $text; Next = $next; BuildNeeds = $buildNeeds } }
+    if ($blocking.Count) { return (& $mk 1 "$($blocking.Count) of $($rows.Count) items need your attention: $(($blocking | ForEach-Object { $_.Name }) -join ', ')." '') }
+    if (-not $hasPrograms) {
+        $what = if ($buildNeeds.Count) { "Get llama.cpp next. A build needs $(if ($buildNeeds.Count -eq 1) { '1 more tool' } else { "$($buildNeeds.Count) more tools" }); ready programs need none." }
+                elseif ($hasRepo) { 'The tools are ready. llama.cpp is not built yet.' }
+                else { 'The tools are ready. Get llama.cpp next.' }
+        return (& $mk 2 $what 'Start')
+    }
+    if ($models -eq 0) { return (& $mk 3 "The programs are ready. No model was found in $ModelsDir." '') }
+    return (& $mk 4 'This computer is ready. Select a model and press Start.' 'Server')
+}
+
+function Update-Setup {
+    $ui.SetupText.Text = 'Checking this computer...'
+    $win.Dispatcher.Invoke([Action]{}, [Windows.Threading.DispatcherPriority]::Render)
+    $repo = if ($script:setupSim['repo'] -eq 'none') { '' } else { $script:RepoDir }
+    $dir = if ($repo) { $repo } else { [System.IO.Path]::GetPathRoot($env:SystemRoot) }
+    Set-ServerExe
+    $hw = Get-Hardware $dir
+    $rows = Get-SetupTools $hw
+    $script:setupRows = $rows
+    $hasPrograms = [bool]($script:setupSim['repo'] -ne 'none' -and $script:ServerExe -and (Test-Path -LiteralPath $script:ServerExe))
+    $script:setupHw = $hw; $script:hwKey = Get-ProgramKey $script:ServerExe; $script:setupHasRepo = [bool]$repo
+    $models = if ($script:setupSim['models'] -eq 'none') { 0 } else { $ui.ModelBox.Items.Count }
+    $sum = Get-SetupSummary $rows ([bool]$repo) $hasPrograms $models
+    $ui.SetupHwText.Text = Format-Hardware $hw
+    Show-SetupRows $rows
+    Set-SetupStep $sum.Step
+    $ui.SetupText.Text = $sum.Text
+    $script:setupNext = $sum.Next
+    $ui.SetupTestBtn.Visibility = if ($sum.Step -eq 4) { 'Visible' } else { 'Collapsed' }
+    $many = @(Get-InstallList $rows)
+    $ui.SetupAllBtn.Visibility = if ($many.Count -ge 2 -and -not $script:setupBusy) { 'Visible' } else { 'Collapsed' }
+    $ui.SetupAllBtn.Content = "Install all $($many.Count)"
+    # step 3: a first model
+    # from step 3 on, also when models are there: the user can get one more at any time
+    $ui.SetupModelPanel.Visibility = if ($sum.Step -ge 3) { 'Visible' } else { 'Collapsed' }
+    if ($sum.Step -ge 3) { $ui.SetupModelHint.Text = if ($sum.Step -eq 3) { "Get a first model on the Models page. It shows which files fit this computer. The files go to $ModelsDir." } else { 'To get more models, open the Models page.' } }
+    # step 2: how to get llama.cpp
+    $ui.SetupSourcePanel.Visibility = if ($sum.Step -eq 2) { 'Visible' } else { 'Collapsed' }
+    if ($sum.Step -eq 2) {
+        $backend = Get-ReadyBackend $hw.Maker
+        $canBuild = -not $sum.BuildNeeds.Count
+        $ui.SetupSrcBuild.IsEnabled = $canBuild
+        $ui.SetupSrcBuildText.Text = if (-not $canBuild) { "Install first: $($sum.BuildNeeds -join ', ')." }
+            elseif ($repo) { "Compiles the llama.cpp folder $repo for this computer. The first build takes 15 to 30 minutes." }
+            else { 'Clones llama.cpp (approximately 700 MB) and compiles it for this computer. The first build takes 15 to 30 minutes.' }
+        $ui.SetupSrcDownloadText.Text = "Gets the newest release, made for $($backend.ToUpper()). No compiler is necessary. Releases only."
+        if (-not $ui.SetupSrcBuild.IsChecked -and -not $ui.SetupSrcDownload.IsChecked) { if ($canBuild) { $ui.SetupSrcBuild.IsChecked = $true } else { $ui.SetupSrcDownload.IsChecked = $true } }
+        if (-not $canBuild -and $ui.SetupSrcBuild.IsChecked) { $ui.SetupSrcDownload.IsChecked = $true }
+        $ui.SetupFolderBox.IsEnabled = -not $repo
+        if ($repo) { $ui.SetupFolderBox.Text = $repo }
+    }
+    $need = Get-SetupDiskNeed $rows ([bool]$repo) $hasPrograms
+    $ui.SetupDiskText.Text = if ($need -gt 0) {
+        $ok = $hw.FreeGB -ge $need
+        ('Disk space for the open steps: approximately {0:N1} GB, without a model. Free: {1:N0} GB. {2}' -f $need, $hw.FreeGB, $(if ($ok) { 'That is sufficient.' } else { 'That is not sufficient: make space first.' }))
+    } else { '' }
+    Save-SetupState ([string]$sum.Step) ($sum.Step -eq 4)
+    Update-SetupNext
+}
+
+# ---- Setup: ready programs from a llama.cpp release ----
+
+$script:setupFollow = $false      # Setup started a clone or a build; its page shows the progress
+$script:dl = $null                # the download that runs: Assets, Index, Dir, Release, Tag
+$script:releaseApi = 'https://api.github.com/repos/ggml-org/llama.cpp/releases'
+$script:releaseFiles = 'https://github.com/ggml-org/llama.cpp/releases/download/'
+
+# the kind of ready programs for a GPU maker: NVIDIA gets CUDA, AMD and Intel get Vulkan
+function Get-ReadyBackend([string]$maker) {
+    if ($maker -eq 'nvidia') { return 'cuda' }
+    if ($maker -in 'amd', 'intel') { return 'vulkan' }
+    return 'cpu'
+}
+
+# '13' -> 13.0 and '12.4' -> 12.4: [version] needs two parts. A text that is not a version sorts last.
+function ConvertTo-SortVersion([string]$text) {
+    $v = $null
+    if ($text -match '^\d+$') { $text += '.0' }
+    if ([version]::TryParse($text, [ref]$v)) { return $v }
+    return [version]'99999.0'
+}
+
+# Picks the zip files of one release for a backend. An asset is used only when its name is plain,
+# its address is on the release page of llama.cpp, and it has a SHA-256 digest to compare with.
+# CUDA: the smallest CUDA version on offer, because it runs with the most drivers; its runtime zip comes too.
+function Select-ReleaseAssets($assets, [string]$backend) {
+    $good = @($assets | Where-Object {
+        [string]$_.name -match '^[A-Za-z0-9._-]+\.zip$' -and
+        ([string]$_.browser_download_url).StartsWith($script:releaseFiles, [StringComparison]::Ordinal) -and
+        ([string]$_.browser_download_url).EndsWith('/' + $_.name, [StringComparison]::Ordinal) -and
+        [string]$_.digest -match '^sha256:[0-9a-fA-F]{64}$' -and [long]$_.size -gt 0
+    })
+    if ($backend -eq 'cuda') {
+        $main = @($good | Where-Object { $_.name -match '^llama-.*-bin-win-cuda-(\d+(\.\d+)*)-x64\.zip$' } | Sort-Object { ConvertTo-SortVersion (($_.name -replace '^.*-cuda-', '') -replace '-x64\.zip$', '') } | Select-Object -First 1)
+        if (-not $main.Count) { return @() }
+        $ver = ($main[0].name -replace '^.*-cuda-', '') -replace '-x64\.zip$', ''
+        $rt = @($good | Where-Object { $_.name -eq "cudart-llama-bin-win-cuda-$ver-x64.zip" })
+        if (-not $rt.Count) { return @() }
+        return @($main[0], $rt[0])
+    }
+    $kind = if ($backend -eq 'vulkan') { 'vulkan' } else { 'cpu' }
+    return @($good | Where-Object { $_.name -match "^llama-.*-bin-win-$kind-x64\.zip$" } | Select-Object -First 1)
+}
+
+# Asks GitHub for the newest release. Its programs are on a second release that the file nightly-tag.txt names.
+function Get-ReleaseDownloads([string]$backend) {
+    $head = @{ 'User-Agent' = 'Forge'; 'Accept' = 'application/vnd.github+json' }
+    $latest = Invoke-RestMethod -Uri "$($script:releaseApi)/latest" -Headers $head -TimeoutSec 25
+    $release = [string]$latest.tag_name
+    if ($release -notmatch '^v\d+\.\d+\.\d+$') { throw "the newest release has an unknown name: $release" }
+    $assets = @($latest.assets); $tag = $release
+    $pointer = @($assets | Where-Object { $_.name -eq 'nightly-tag.txt' -and ([string]$_.browser_download_url).StartsWith($script:releaseFiles, [StringComparison]::Ordinal) } | Select-Object -First 1)
+    if ($pointer.Count) {
+        $tag = ([string](Invoke-RestMethod -Uri $pointer[0].browser_download_url -Headers @{ 'User-Agent' = 'Forge' } -TimeoutSec 25)).Trim()
+        if ($tag -notmatch '^b\d{1,9}$') { throw 'the release names its programs in a way that Forge does not know' }
+        $assets = @((Invoke-RestMethod -Uri "$($script:releaseApi)/tags/$tag" -Headers $head -TimeoutSec 25).assets)
+    }
+    $pick = @(Select-ReleaseAssets $assets $backend)
+    if (-not $pick.Count) { throw "release $release has no programs for $backend that Forge can check" }
+    return [pscustomobject]@{ Release = $release; Tag = $tag; Backend = $backend; Assets = $pick }
+}
+
+# one message for a network error, in plain words
+function Get-NetworkHelp([string]$site, $err) {
+    return "Forge cannot get data from $site. Check the network connection, a proxy or a firewall, then try again. ($err)"
+}
+
+function Remove-SetupTemp {
+    foreach ($n in 'download', 'bin.new') {
+        $d = Join-Path $script:ProgramsDir $n
+        if (Test-UserFileBlocked $d) { continue }     # a test run does not delete the files of the user
+        if (Test-Path -LiteralPath $d) { try { Remove-Item -LiteralPath $d -Recurse -Force } catch { } }
+    }
+}
+
+function Stop-SetupWork([string]$text) {
+    $wasModel = [bool]($script:dl -and $script:dl.Backend -eq 'model')
+    $script:dl = $null; $script:setupBusy = $false
+    # the list and the details show the files as they are now (review: the details kept the buttons off)
+    if ($wasModel) { Set-ModelsStatus $text; Show-ModelsBusy $false; try { Update-ModelsView } catch { }; try { Update-ShownDetail } catch { }; return }
+    Remove-SetupTemp
+    try { Update-Setup } catch { }
+    $ui.SetupText.Text = $text
+}
+
+# The files are down and unpacked in bin.new. Check them, then put them in place as one folder.
+# the programs that run from a folder; Windows does not let that folder move
+function Get-ProgramsUsers([string]$dir) {
+    $prefix = $dir.TrimEnd('\') + '\'
+    return @(Get-Process -ErrorAction SilentlyContinue | Where-Object { try { $_.Path -and $_.Path.StartsWith($prefix, [StringComparison]::OrdinalIgnoreCase) } catch { $false } })
+}
+
+function Complete-ProgramsDownload {
+    if (Test-UserFileBlocked $script:ProgramsDir) { Stop-SetupWork 'A test run does not replace the programs in the data folder of the user.'; return }
+    $d = $script:dl
+    $new = Join-Path $script:ProgramsDir 'bin.new'; $bin = Join-Path $script:ProgramsDir 'bin'; $old = Join-Path $script:ProgramsDir 'bin.before'
+    try {
+        $exe = Join-Path $new 'llama-server.exe'
+        if (-not (Test-Path -LiteralPath $exe)) { Stop-SetupWork 'The download holds no llama-server.exe. Nothing changed.'; return }
+        $line = Get-ToolLine $exe '--version'
+        if (-not $line) {
+            $why = if ($d.Backend -eq 'cuda') { ' The NVIDIA driver can be too old for it: update the driver, or build for this computer.' } else { '' }
+            Stop-SetupWork "The downloaded programs do not start on this computer. Nothing changed.$why"; return
+        }
+        # checked now, not only at the start: a server can start from the old programs during the download
+        $users = @(Get-ProgramsUsers $bin)
+        if ($users.Count) {
+            Stop-SetupWork ('The new programs are ready, but these programs run from {0}: {1}. Stop them, then download again. Nothing changed.' -f $bin, (($users | ForEach-Object { "$($_.ProcessName) (process $($_.Id))" }) -join ', '))
+            return
+        }
+        if (Test-Path -LiteralPath $old) { Remove-Item -LiteralPath $old -Recurse -Force }
+        if (Test-Path -LiteralPath $bin) { Move-Item -LiteralPath $bin -Destination $old }
+        try { Move-Item -LiteralPath $new -Destination $bin }
+        catch {
+            if ((Test-Path -LiteralPath $old) -and -not (Test-Path -LiteralPath $bin)) { Move-Item -LiteralPath $old -Destination $bin }
+            throw
+        }
+    } catch {
+        # every way out of this function must end the Setup work, or the window stays busy
+        $where = if (-not (Test-Path -LiteralPath (Join-Path $bin 'llama-server.exe')) -and (Test-Path -LiteralPath (Join-Path $old 'llama-server.exe'))) { " The old programs are in $old." } else { '' }
+        Stop-SetupWork ("The new programs could not be put in place: {0}{1}" -f $_.Exception.Message, $where)
+        return
+    }
+    try { Set-Content -LiteralPath (Join-Path $script:ProgramsDir 'release.txt') -Value "$($d.Release) $($d.Tag) $($d.Backend)" -Encoding ascii } catch { }
+    Add-UpdLog "Ready programs of release $($d.Release) ($($d.Backend)) are in $bin"
+    $script:dl = $null; $script:setupBusy = $false
+    Remove-SetupTemp
+    Set-ServerExe
+    try { Update-Versions } catch { }
+    try { Update-Setup } catch { }
+    if (-not (Test-ProgramsSeeGpu (Join-Path $bin 'llama-server.exe') $d.Backend)) {
+        $ui.SetupText.Text = "The programs run, but they do not see the GPU. Update the graphics driver and press Check again, or build for this computer."
+        Add-UpdLog 'The downloaded programs list no GPU device.'
+    }
+}
+
+function Start-ProgramsDownload([string]$backend, [switch]$Confirmed) {
+    if (Test-UserFileBlocked $script:ProgramsDir) { $ui.SetupText.Text = 'A test run does not replace the programs in the data folder of the user.'; return }
+    if (Test-WorkRuns) { $ui.SetupText.Text = 'Another task runs now. Try again when it is complete.'; return }
+    $bin = Join-Path $script:ProgramsDir 'bin'
+    if (@(Get-ProgramsUsers $bin).Count) { $ui.SetupText.Text = 'Stop the server first: it runs from the programs that the download replaces.'; return }
+    $curl = Join-Path $env:SystemRoot 'System32\curl.exe'; $tar = Join-Path $env:SystemRoot 'System32\tar.exe'
+    if (-not (Test-Path -LiteralPath $curl) -or -not (Test-Path -LiteralPath $tar)) { $ui.SetupText.Text = 'This Windows has no curl.exe or tar.exe. Build for this computer instead.'; return }
+    $ui.SetupText.Text = 'Asking GitHub for the newest release...'
+    $win.Dispatcher.Invoke([Action]{}, [Windows.Threading.DispatcherPriority]::Render)
+    try { $rel = Get-ReleaseDownloads $backend } catch { $ui.SetupText.Text = Get-NetworkHelp 'GitHub' $_; return }
+    $mb = [math]::Round((($rel.Assets | Measure-Object size -Sum).Sum) / 1MB)
+    if ((Get-FreeGB $script:ProgramsDir) * 1024 -lt $mb * 3) { $ui.SetupText.Text = "Not sufficient disk space: the download and its files need approximately $([math]::Round($mb * 3 / 1024, 1)) GB."; return }
+    if (-not $Confirmed -and -not (Confirm-User "Download the ready programs of release $($rel.Release)?`n`nFor: $($backend.ToUpper())`nFiles: $(($rel.Assets | ForEach-Object { $_.name }) -join ', ')`nSize: $mb MB`nFrom: github.com/ggml-org/llama.cpp`n`nForge compares each file with the checksum that GitHub gives." 'Setup')) { try { Update-Setup } catch { }; return }
+    Remove-SetupTemp
+    $down = Join-Path $script:ProgramsDir 'download'; $new = Join-Path $script:ProgramsDir 'bin.new'
+    New-Item -ItemType Directory -Force -Path $down, $new | Out-Null
+    $script:dl = [pscustomobject]@{ Assets = $rel.Assets; Index = 0; Dir = $down; Release = $rel.Release; Tag = $rel.Tag; Backend = $backend }
+    $script:setupBusy = $true
+    try {
+        $ui.SetupLog.Visibility = 'Visible'
+        $list = [System.Collections.Generic.List[object]]::new()
+        for ($i = 0; $i -lt $rel.Assets.Count; $i++) {
+            $a = $rel.Assets[$i]; $file = Join-Path $down $a.name
+            $list.Add((New-Step "download $($a.name)" $curl ([string[]]@('--location', '--fail', '--silent', '--show-error', '--proto', '=https', '--proto-redir', '=https', '--output', $file, [string]$a.browser_download_url)) $down $null {
+                # the file must be the one that GitHub lists: same size, same SHA-256
+                $a = $script:dl.Assets[$script:dl.Index]; $file = Join-Path $script:dl.Dir $a.name
+                if ((Get-Item -LiteralPath $file).Length -ne [long]$a.size) { throw "$($a.name) has the wrong size" }
+                $ui.SetupText.Text = "Checking $($a.name)..."
+                $win.Dispatcher.Invoke([Action]{}, [Windows.Threading.DispatcherPriority]::Render)
+                if ((Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash -ne ([string]$a.digest).Substring(7).ToUpperInvariant()) { throw "$($a.name) does not match its checksum" }
+                Add-UpdLog "$($a.name): size and checksum are correct."
+                $script:dl.Index++
+            }))
+        }
+        foreach ($a in $rel.Assets) {
+            # tar refuses an entry that points out of the target folder
+            $list.Add((New-Step "unpack $($a.name)" $tar ([string[]]@('-xf', (Join-Path $down $a.name), '-C', $new)) $down $null $null))
+        }
+        Start-Steps $list { Complete-ProgramsDownload } {
+            param($s, $code)
+            # code -1: a check of Forge failed (size, checksum) or a step could not start; that is not a network error
+            $why = if ($code -eq -1 -and $script:stepError) { Format-StepError } elseif ($s.Show -like 'download*') { Get-NetworkHelp 'GitHub' "curl code $code" } else { "A step failed: $($s.Show)." }
+            Stop-SetupWork "$why Nothing changed."
+        } { Stop-SetupWork 'The download was cancelled. Nothing changed.' }
+    } catch { Stop-SetupWork "The download could not start: $($_.Exception.Message)" }
+}
+
+$script:staleTicks = 0
+
+# Setup is busy only while something runs: a step, the test, or steps that wait to start. A flag that
+# stays on with nothing running is stale (for example after an error): clear it after 3 timer ticks.
+function Clear-StaleBusy {
+    if ($script:setupBusy -and -not $script:step -and -not $script:test -and $script:steps.Count -eq 0) {
+        $script:staleTicks++
+        if ($script:staleTicks -ge 3) { $script:staleTicks = 0; Stop-SetupWork 'The last step ended without a result. Nothing runs now, so you can try again.' }
+    } else { $script:staleTicks = 0 }
+}
+
+# One place draws the Next button and the buttons that start work. While work runs, Next is Cancel,
+# and it shows only when the work can stop (an installer runs to its end).
+function Update-SetupNext {
+    $running = Test-SetupRuns
+    if ($running) {
+        $canStop = [bool]($script:test -or ($script:step -and ($script:setupFollow -or -not $script:step.NoCancel)))
+        $label = 'Cancel'
+        $vis = if ($canStop) { 'Visible' } else { 'Collapsed' }
+    } else {
+        $label = if ($script:setupNext -eq 'Server') { 'Open the Server page' } else { 'Start' }
+        $vis = if ($script:setupNext) { 'Visible' } else { 'Collapsed' }
+    }
+    if ([string]$ui.SetupNextBtn.Content -ne $label) { $ui.SetupNextBtn.Content = $label }
+    if ([string]$ui.SetupNextBtn.Visibility -ne $vis) { $ui.SetupNextBtn.Visibility = $vis }
+    foreach ($b in 'SetupCheckBtn', 'SetupUseBtn') { if ($ui[$b].IsEnabled -eq $running) { $ui[$b].IsEnabled = -not $running } }
+    # The buttons that start work follow the test of their click (Test-WorkRuns): Test, Install all, the
+    # Install and Update buttons of the tool rows, and Start. Cancel and a page button work at any time.
+    $free = -not (Test-WorkRuns)
+    foreach ($b in 'SetupTestBtn', 'SetupAllBtn') { $on = $free -and -not $running; if ($ui[$b].IsEnabled -ne $on) { $ui[$b].IsEnabled = $on } }
+    foreach ($b in $script:setupRowBtns) { if ($b.IsEnabled -ne $free) { $b.IsEnabled = $free } }
+    $nextOn = $running -or $free -or $script:setupNext -ne 'Start'
+    if ($ui.SetupNextBtn.IsEnabled -ne $nextOn) { $ui.SetupNextBtn.IsEnabled = $nextOn }
+}
+
+# runs on the task timer: the size of the file that curl writes, and the state of a clone or build that Setup started
+function Update-SetupProgress {
+    if ($script:dl -and $script:setupBusy -and $script:step -and $script:step.Show -like 'download*') {
+        $a = $script:dl.Assets[[math]::Min($script:dl.Index, $script:dl.Assets.Count - 1)]
+        $onDisk = if ($script:dl.Backend -eq 'model') { $a.name + '.part' } else { $a.name }
+        $have = try { (Get-Item -LiteralPath (Join-Path $script:dl.Dir $onDisk) -ErrorAction Stop).Length } catch { 0 }
+        $line = 'Downloading {0}: {1:N0} of {2:N0} MB' -f $a.name, ($have / 1MB), ([long]$a.size / 1MB)
+        if ($script:dl.Backend -eq 'model') { $ui.ModelsText.Text = $line; $ui.ModelsProgress.Value = 100 * $have / [Math]::Max(1, [long]$a.size) } else { $ui.SetupText.Text = $line }
+    }
+    if ($script:setupFollow) {
+        if ($script:upd -in $script:updBusy -or $script:step) { $ui.SetupText.Text = $ui.UpdText.Text }
+        else { $script:setupFollow = $false; try { Update-Setup } catch { } }
+    }
+}
+
+# the Start button of step 2
+function Start-SetupSource {
+    # Get-ModelsHw never gives nothing: without a maker the download would be the CPU build on a GPU computer
+    if ($ui.SetupSrcDownload.IsChecked) { Start-ProgramsDownload (Get-ReadyBackend (Get-ModelsHw).Maker); return }
+    if (Test-WorkRuns) { $ui.SetupText.Text = 'Another task runs now. Try again when it is complete.'; return }
+    $ui.SetupLog.Visibility = 'Visible'
+    $script:setupFollow = $true
+    if ($script:RepoDir) { Start-Build }
+    else { $ui.RepoBox.Text = $ui.SetupFolderBox.Text.Trim(); Start-Clone }
+    # a refusal or a "No" leaves nothing running
+    if ($script:upd -notin $script:updBusy -and -not $script:step) { $script:setupFollow = $false; $ui.SetupText.Text = 'Not started. The log below has the reason.' }
+    Update-SetupNext
+}
+
+
+
+# ---- Setup: the test, the starting settings and the report ----
+
+$script:test = $null              # the test that runs: Port, Model, Ngl, Started, Rows
+$script:testRows = @()
+$script:testSettings = $null
+$script:testCtx = 4096            # the context size of the test server; the test row names it
+$script:testRunner = [LlamaProcRunner]::new()
+$script:testRunner.SplitOnCr = $false
+
+# The test server has a fixed start: one model, this computer only, a free port, a small context.
+# It gets no API key, no extra options and no llama.cpp settings from the environment (Get-TestEnv).
+# --no-agent turns off the tools of a config.ini, and the test asks GET /tools before its question.
+# No -ngl: llama.cpp then fits the model to the free memory of the GPU itself. Its --fit is on by
+# default, and it stops when the layer count is set. A test run can force a count (0: the CPU only).
+function Get-TestArgs([string]$model, [int]$port, [int]$ngl = -1, [bool]$noAgent = $false) {
+    # -lv 4: llama.cpp prints the layer count that it chose ("offloaded N/M layers to GPU") only at this level
+    $a = @('-m', $model, '--host', '127.0.0.1', '--port', [string]$port, '-c', [string]$script:testCtx, '-lv', '4')
+    if ($ngl -ge 0) { $a += @('-ngl', [string]$ngl) }
+    # llama.cpp reads a config.ini first, then the environment, then the command line: this one wins
+    if ($noAgent) { $a += '--no-agent' }
+    return [string[]]$a
+}
+
+# The environment of the test server: Forge's own, without any llama.cpp setting. llama.cpp reads each
+# LLAMA_ARG_* name as an option (common/arg.cpp): LLAMA_ARG_TOOLS or LLAMA_ARG_AGENT turn tools on, and
+# LLAMA_ARG_N_GPU_LAYERS changes what the test measures. A null value removes the name (LlamaProcRunner).
+function Get-TestEnv {
+    $e = @{ LLAMA_API_KEY = $null }
+    foreach ($n in [Environment]::GetEnvironmentVariables().Keys) { if ("$n" -like 'LLAMA_ARG_*') { $e["$n"] = $null } }
+    return $e
+}
+
+# True when the answer of "<program> <option> --version" shows that the program knows the option:
+# llama-server stops with "error: invalid argument: <option>" at an option that it does not know.
+function Test-OptionAccepted([string]$output) {
+    return [bool]($output -match '(?m)^version:' -and $output -notmatch 'invalid argument')
+}
+
+# --no-agent came to llama.cpp on 2026-06-19, and an older program stops at it. Asked once for each program.
+$script:optionCache = @{}
+function Test-ServerOption([string]$exe, [string]$option) {
+    $key = "$(Get-ProgramKey $exe)|$option"
+    if (-not $script:optionCache.ContainsKey($key)) { $script:optionCache[$key] = Test-OptionAccepted (Get-ToolOutput $exe @($option, '--version') 15000) }
+    return [bool]$script:optionCache[$key]
+}
+
+# The test row for the answer of GET /tools. Only 403 means "no tools": llama-server answers 403 when it
+# has neither tools nor MCP servers (tools/server/server.cpp). --no-agent does not remove MCP servers,
+# so the test asks the server itself, and it stops at any other answer.
+function Get-TestToolsRow([int]$code) {
+    if ($code -eq 403) { return [pscustomobject]@{ State = 'ok'; Name = 'Tools are off'; Detail = 'the server answered 403 to /tools' } }
+    if ($code -eq 200) { return [pscustomobject]@{ State = 'failed'; Name = 'The test server has tools on'; Detail = 'a config.ini (in %APPDATA%\llama.cpp or %PROGRAMDATA%\llama.cpp) or an MCP setting turns them on' } }
+    $why = if ($code -eq 404) { 'this llama.cpp gives no answer at /tools: update llama.cpp, then test again' } else { "the server answered /tools with code $code" }
+    return [pscustomobject]@{ State = 'failed'; Name = 'Forge cannot tell if the test server has tools on'; Detail = $why }
+}
+
+# the question goes out in the background, on a client of its own: this computer only, no proxy
+$script:testClient = $null; $script:testCts = $null
+function Start-TestQuestion([int]$port) {
+    if (-not $script:testClient) {
+        $handler = [System.Net.Http.SocketsHttpHandler]::new(); $handler.UseProxy = $false
+        $script:testClient = [System.Net.Http.HttpClient]::new($handler)
+        $script:testClient.Timeout = [TimeSpan]::FromSeconds(200)
+    }
+    $body = @{ messages = @(@{ role = 'user'; content = 'Say hello in one short sentence.' }); max_tokens = 48 } | ConvertTo-Json -Depth 5
+    $content = [System.Net.Http.StringContent]::new($body, [System.Text.Encoding]::UTF8, 'application/json')
+    $script:testCts = [System.Threading.CancellationTokenSource]::new()
+    return $script:testClient.PostAsync("http://127.0.0.1:$port/v1/chat/completions", $content, $script:testCts.Token)
+}
+
+function Get-FreePort {
+    $l = [System.Net.Sockets.TcpListener]::new([System.Net.IPAddress]::Loopback, 0)
+    $l.Start(); $p = $l.LocalEndpoint.Port; $l.Stop()
+    return $p
+}
+
+# Starting values for the Performance page. The layer count is "auto" and no expert layers are put
+# on the CPU by force: llama.cpp then fits the model to the free memory itself (its --fit stops when
+# either one is set). The context size is the user's, and Setup does not change it: coding work needs
+# a large context. The fit keeps a context size that is set, and moves layers to the CPU to make room.
+function Get-StartSettings {
+    $cores = try { [int]((Get-CimInstance Win32_Processor -ErrorAction Stop | Measure-Object NumberOfCores -Sum).Sum) } catch { 0 }
+    if ($cores -lt 1) { $cores = [Math]::Max(1, [int]([Environment]::ProcessorCount / 2)) }
+    return [pscustomobject]@{
+        Ngl = 'auto'
+        Moe = '0'
+        Threads = $cores
+    }
+}
+
+function Add-TestRow([string]$state, [string]$name, [string]$detail) {
+    $script:testRows += [pscustomobject]@{ State = $state; Name = $name; Detail = $detail }
+}
+
+function Show-TestRows {
+    $brush = [Windows.Media.BrushConverter]::new()
+    $ui.SetupTestRows.Children.Clear()
+    foreach ($r in $script:testRows) {
+        $grid = [Windows.Controls.Grid]::new()
+        foreach ($w in 92, 0) {
+            $col = [Windows.Controls.ColumnDefinition]::new()
+            $col.Width = if ($w) { [Windows.GridLength]::new([double]$w) } else { [Windows.GridLength]::new(1, 'Star') }
+            $grid.ColumnDefinitions.Add($col)
+        }
+        $color = switch ($r.State) { 'ok' { '#5FD39A' } 'failed' { '#FF8A7A' } default { '#F2C14E' } }
+        $st = [Windows.Controls.TextBlock]::new(); $st.Text = $r.State; $st.FontWeight = 'SemiBold'; $st.VerticalAlignment = 'Center'; $st.Foreground = $brush.ConvertFromString($color)
+        $grid.Children.Add($st) | Out-Null
+        $mid = [Windows.Controls.StackPanel]::new()
+        $nm = [Windows.Controls.TextBlock]::new(); $nm.Text = $r.Name; $nm.FontWeight = 'Medium'
+        $dt = [Windows.Controls.TextBlock]::new(); $dt.Text = $r.Detail; $dt.FontSize = 12; $dt.TextWrapping = 'Wrap'
+        $dt.FontFamily = $win.FindResource('Mono'); $dt.Foreground = $win.FindResource('Muted'); $dt.Margin = [Windows.Thickness]::new(0, 2, 0, 0)
+        $mid.Children.Add($nm) | Out-Null; if ($r.Detail) { $mid.Children.Add($dt) | Out-Null }
+        [Windows.Controls.Grid]::SetColumn($mid, 1); $grid.Children.Add($mid) | Out-Null
+        $line = [Windows.Controls.Border]::new(); $line.BorderBrush = $win.FindResource('Line'); $line.BorderThickness = [Windows.Thickness]::new(0, 1, 0, 0)
+        $line.Padding = [Windows.Thickness]::new(18, 8, 18, 8); $line.Child = $grid
+        $ui.SetupTestRows.Children.Add($line) | Out-Null
+    }
+    $ui.SetupTestPanel.Visibility = if ($script:testRows.Count) { 'Visible' } else { 'Collapsed' }
+}
+
+function Stop-SetupTest([string]$text, [bool]$passed) {
+    try { if ($script:testCts) { $script:testCts.Cancel() } } catch { }
+    try { $script:testRunner.Stop() } catch { }
+    $script:test = $null; $script:setupBusy = $false
+    Show-TestRows
+    $ui.SetupUseBtn.Visibility = if ($passed -and $script:testSettings) { 'Visible' } else { 'Collapsed' }
+    Update-SetupNext
+    $ui.SetupText.Text = $text
+}
+
+# $modelPath and $ngl are given only by a test run; normally the selected model and the GPU are used
+function Start-SetupTest([string]$modelPath = '', [int]$ngl = -1) {
+    if (Test-WorkRuns) { $ui.SetupText.Text = 'Another task runs now. Try again when it is complete.'; return }
+    if (-not $modelPath -and $script:state -in 'Loading', 'Ready') { $ui.SetupText.Text = 'Stop the server first. The test loads the model a second time, and the memory is not sufficient for two.'; return }
+    Set-ServerExe
+    if (-not $script:ServerExe -or -not (Test-Path -LiteralPath $script:ServerExe)) { $ui.SetupText.Text = 'There is no llama-server.exe to test.'; return }
+    if (-not $modelPath) { $modelPath = [string]$ui.ModelBox.SelectedItem.Path }
+    if (-not $modelPath -or -not (Test-Path -LiteralPath $modelPath)) { $ui.SetupText.Text = 'Select a model in the box at the top first.'; return }
+    $hw = Get-Hardware (Split-Path $modelPath)
+    $port = Get-FreePort
+    $script:testRows = @(); $script:testSettings = $null
+    $ui.SetupUseBtn.Visibility = 'Collapsed'
+    $exe = (Resolve-Path -LiteralPath $script:ServerExe).Path
+    $noAgent = Test-ServerOption $exe '--no-agent'
+    try { $script:testRunner.Start($exe, (Get-TestArgs $modelPath $port $ngl $noAgent), (Split-Path $exe), '', (Get-TestEnv)) }
+    catch { Add-TestRow 'failed' 'llama-server did not start' "$_"; Stop-SetupTest 'The test failed: the server program did not start.' $false; return }
+    $script:test = [pscustomobject]@{ Port = $port; Model = $modelPath; Ngl = $ngl; Started = Get-Date; Hw = $hw; Tail = [System.Collections.Generic.List[string]]::new()
+        Offloaded = -1; Layers = 0; Ask = $null; Asked = $null }
+    $script:setupBusy = $true
+    $ui.SetupLog.Visibility = 'Visible'
+    Update-SetupNext
+    Add-TestRow 'ok' 'llama-server started' "port $port, this computer only, no API key, no llama.cpp settings from the environment$(if ($noAgent) { ', --no-agent' })"
+    Show-TestRows
+    $ui.SetupText.Text = 'The test loads the model...'
+}
+
+# runs on the task timer while a test is open
+function Update-SetupTest {
+    $t = $script:test
+    if (-not $t) { return }
+    $line = $null
+    while ($script:testRunner.Lines.TryDequeue([ref]$line)) {
+        # the layer count that llama.cpp chose; read as the lines come, because the tail keeps only 40
+        if ($line -match 'offloaded (\d+)/(\d+) layers to GPU') { $t.Offloaded = [int]$Matches[1]; $t.Layers = [int]$Matches[2] }
+        $t.Tail.Add($line); if ($t.Tail.Count -gt 40) { $t.Tail.RemoveAt(0) }
+        if ($ui.SetupLog.Text.Length -gt 100000) { $ui.SetupLog.Text = $ui.SetupLog.Text.Substring(50000) }
+        $ui.SetupLog.AppendText($line + "`r`n"); $ui.SetupLog.ScrollToEnd()
+    }
+    $secs = [int]((Get-Date) - $t.Started).TotalSeconds
+    if (-not $script:testRunner.Running) {
+        $last = @($t.Tail | Where-Object { $_ -match 'error|failed|unable|not enough|out of memory' } | Select-Object -Last 1)
+        Add-TestRow 'failed' 'The server stopped before the model was ready' $(if ($last.Count) { $last[0] } else { "exit code $($script:testRunner.ExitCode)" })
+        Stop-SetupTest 'The test failed. The log below has the reason.' $false; return
+    }
+    if ($t.Ask) { Receive-TestAnswer $t; return }
+    if ($secs -gt 900) { Add-TestRow 'failed' 'The model did not load in 15 minutes' ''; Stop-SetupTest 'The test failed: the load took too long.' $false; return }
+    $h = Get-LlamaHealth ([string]$t.Port)
+    if ($h -ne 'ready') { $ui.SetupText.Text = "The test loads the model... $secs s"; return }
+    # the answer must come from the server that this test started
+    $owner = Get-PortOwner ([string]$t.Port)
+    if (-not $owner.Found -or -not $owner.Proc -or $owner.Proc.Id -ne $script:testRunner.P.Id) {
+        Add-TestRow 'failed' 'Another program answered on the test port' ''; Stop-SetupTest 'The test failed: another program uses the test port. Run the test again.' $false; return
+    }
+    Add-TestRow 'ok' 'The model loaded' "$secs seconds"
+    # the server says itself whether it has tools: a config.ini or an MCP setting can turn them on
+    $toolsCode = try { (Get-Text "http://127.0.0.1:$($t.Port)/tools").Code } catch { 0 }
+    $tr = Get-TestToolsRow $toolsCode
+    Add-TestRow $tr.State $tr.Name $tr.Detail
+    if ($tr.State -ne 'ok') { Stop-SetupTest 'The test stopped: its server can have tools on. The row above tells why.' $false; return }
+    $gpuMiB = 0
+    if ($script:nvidiaSmi) {
+        try { foreach ($l in @(& $script:nvidiaSmi '--query-compute-apps=pid,used_memory' '--format=csv,noheader,nounits')) { $kv = "$l" -split ','; if ($kv.Count -ge 2 -and [int]$kv[0].Trim() -eq $script:testRunner.P.Id) { $gpuMiB = [int]$kv[1].Trim() } } } catch { }
+    }
+    $mem = if ($gpuMiB -gt 0) { ', {0:N1} GB of GPU memory in use by the test' -f ($gpuMiB / 1024) } else { '' }
+    if ($t.Layers -gt 0) {
+        if ($t.Offloaded -ge $t.Layers) { Add-TestRow 'ok' 'Layers on the GPU' ("all {0}{1}" -f $t.Layers, $mem) }
+        elseif ($t.Offloaded -gt 0) { Add-TestRow 'note' 'Layers on the GPU' ("{0} of {1}; the others run on the CPU, slower{2}" -f $t.Offloaded, $t.Layers, $mem) }
+        else { Add-TestRow 'note' 'The model runs on the CPU' 'llama.cpp put no layers on the GPU' }
+    } elseif ($t.Hw.Offload -eq $false) {
+        Add-TestRow 'note' 'The model runs on the CPU' 'the llama.cpp programs on this computer use no GPU'
+    } else { Add-TestRow 'note' 'The GPU use could not be read' 'the test goes on' }
+    $t.Ask = Start-TestQuestion $t.Port
+    $t.Asked = Get-Date
+    $ui.SetupText.Text = 'The test asks one question...'
+}
+
+# runs on the task timer while the question of the test is open
+function Receive-TestAnswer($t) {
+    if (-not $t.Ask.IsCompleted) {
+        $wait = [int]((Get-Date) - $t.Asked).TotalSeconds
+        if ($wait -gt 180) { Add-TestRow 'failed' 'The model did not answer in 3 minutes' ''; Stop-SetupTest 'The test failed: the model loaded, but it did not answer.' $false }
+        else { $ui.SetupText.Text = "The test asks one question... $wait s" }
+        return
+    }
+    try {
+        if ($t.Ask.IsFaulted -or $t.Ask.IsCanceled) { throw $(if ($t.Ask.Exception) { $t.Ask.Exception.GetBaseException().Message } else { 'the request was stopped' }) }
+        $res = $t.Ask.Result
+        $txt = $res.Content.ReadAsStringAsync().GetAwaiter().GetResult()
+        if (-not $res.IsSuccessStatusCode) { throw "the server answered with code $([int]$res.StatusCode)" }
+        $r = $txt | ConvertFrom-Json
+        $msg = $r.choices[0].message
+        $text = ([string]$msg.content).Trim(); if (-not $text) { $text = ([string]$msg.reasoning_content).Trim() }
+        if ($text.Length -gt 90) { $text = $text.Substring(0, 90) + '...' }
+        $speed = try { [double]$r.timings.predicted_per_second } catch { 0 }
+        if (-not $text) { throw 'the answer was empty' }
+        Add-TestRow 'ok' 'The model answered' ('"{0}"{1}' -f ($text -replace '\s+', ' '), $(if ($speed -gt 0) { '   {0:N0} tokens each second' -f $speed }))
+    } catch {
+        Add-TestRow 'failed' 'The model did not answer' "$_"; Stop-SetupTest 'The test failed: the model loaded, but it did not answer.' $false; return
+    }
+    $script:testSettings = Get-StartSettings
+    Add-TestRow 'note' 'Starting settings for this computer' "layers on the GPU: auto (llama.cpp fits the model to the memory), expert layers on the CPU: 0, threads $($script:testSettings.Threads). Press 'Use these settings' to put them on the Performance page. The context size stays at $($ui.CtxBox.Text.Trim()). The test used $($script:testCtx): a larger context leaves less GPU memory for layers, so the speed can be lower."
+    Stop-SetupTest 'The test passed. This computer runs the model.' $true
+}
+
+# only these three fields change; the context size, the API key, the tools and the extra options stay
+# as they are. The text names each change, so the user sees the values that were there before.
+function Set-StartSettings {
+    if (-not $script:testSettings) { return }
+    $changed = [System.Collections.Generic.List[string]]::new()
+    foreach ($f in @(
+            @{ Box = 'NglBox'; Value = $script:testSettings.Ngl; Name = 'layers on the GPU' },
+            @{ Box = 'MoeBox'; Value = $script:testSettings.Moe; Name = 'expert layers on the CPU' },
+            @{ Box = 'ThreadsBox'; Value = $script:testSettings.Threads; Name = 'threads' })) {
+        # written each time, and compared with case: llama.cpp does not read "AUTO" as "auto"
+        $old = $ui[$f.Box].Text.Trim(); $new = [string]$f.Value
+        if ($old -cne $new) { $changed.Add("$($f.Name) from $(if ($old) { $old } else { 'empty' }) to $new") }
+        $ui[$f.Box].Text = $new
+    }
+    Save-Settings
+    $ui.SetupUseBtn.Visibility = 'Collapsed'
+    $ctx = "The context size stays at $($ui.CtxBox.Text.Trim())."
+    $ui.SetupText.Text = if ($changed.Count) { "Performance page: $($changed -join ', '). $ctx This applies at the next start of the server." } else { "The Performance page already has these settings. $ctx" }
+}
+
+# a text for a person who helps: tools, versions, hardware, the test and the end of the log. No key is in it.
+function Get-SetupReport {
+    $hw = if ($script:setupHw) { $script:setupHw } else { Get-Hardware ([System.IO.Path]::GetPathRoot($env:SystemRoot)) }
+    $rows = if ($script:setupRows.Count) { $script:setupRows } else { Get-SetupTools $hw }
+    $ver = Get-BuiltVersion
+    $note = Get-Content -LiteralPath (Join-Path $script:ProgramsDir 'release.txt') -ErrorAction Ignore | Select-Object -First 1
+    $out = [System.Collections.Generic.List[string]]::new()
+    $out.Add("Forge setup report, $(Get-Date -Format 'yyyy-MM-dd HH:mm')")
+    $out.Add("Windows: $([Environment]::OSVersion.Version)")
+    $out.Add("Hardware: $(Format-Hardware $hw)")
+    $out.Add(''); $out.Add('Tools:')
+    foreach ($r in $rows) { $out.Add(('  {0,-8} {1}  {2}' -f $(if (-not $r.Needed -and $r.State -ne 'found') { 'n/a' } else { $r.State }), $r.Name, $r.Version)) }
+    $out.Add(''); $out.Add("Server program: $(if ($script:ServerExe) { $script:ServerExe } else { 'none' })")
+    $out.Add("Version: $(if ($ver) { "$($ver.Version) build $($ver.Build) commit $($ver.Commit)" } else { 'does not run or is not there' })")
+    if ($note) { $out.Add("Ready programs: $note") }
+    $out.Add("llama.cpp folder: $(if ($script:RepoDir) { $script:RepoDir } else { 'none' })")
+    $out.Add("Models found: $($ui.ModelBox.Items.Count) in $ModelsDir")
+    $out.Add(''); $out.Add('Test:')
+    if ($script:testRows.Count) { foreach ($r in $script:testRows) { $out.Add(('  {0,-7} {1}  {2}' -f $r.State, $r.Name, $r.Detail)) } } else { $out.Add('  not run') }
+    $out.Add(''); $out.Add('End of the Setup log:')
+    foreach ($l in @(($ui.SetupLog.Text -split "`r?`n") | Where-Object { $_ } | Select-Object -Last 60)) { $out.Add("  $l") }
+    return ($out -join "`r`n")
+}
+
+function Save-SetupReport {
+    $dlg = [Microsoft.Win32.SaveFileDialog]::new()
+    $dlg.FileName = 'Forge-setup-report.txt'; $dlg.Filter = 'Text file (*.txt)|*.txt'
+    $dlg.InitialDirectory = [Environment]::GetFolderPath('Desktop')
+    if (-not $dlg.ShowDialog($win)) { return }
+    Set-Content -LiteralPath $dlg.FileName -Value (Get-SetupReport) -Encoding utf8
+    $ui.SetupText.Text = "The report is in $($dlg.FileName)"
+}
+
+# ---------------------------------------------------------------------------
+# The Models page: lists from Hugging Face, the details of one model, favorites,
+# the models on this computer, and the download of a model.
+# All requests run in the background; the task timer reads the answers.
+# Forge sends no key and no account data to Hugging Face.
+# ---------------------------------------------------------------------------
+
+$script:hfSite = 'https://huggingface.co'
+$script:hfClient = $null
+$script:hfJobs = @{}                # kind -> the one request of that kind that is open
+$script:hfCache = @{}               # repo -> its details, for this session (never a failure)
+$script:hfFail = @{}                # repo -> why its details could not be read, and when
+$script:hfReadme = @{}              # repo -> the start of its model page as plain text ('' = it has none)
+$script:hfReadmeFail = @{}          # repo -> $true: the last request for its description failed
+$script:hfSlowUntil = [datetime]::MinValue   # after a 429: no background request before this time
+$script:mExcerpt = $null; $script:mExcerptRepo = ''; $script:mShown = ''
+$script:fitQueue = [System.Collections.Generic.Queue[string]]::new()
+$script:mTab = ''; $script:mQuery = ''; $script:mCursor = ''; $script:mSelected = ''
+$script:mItems = @()
+$script:lastHash = ''
+$script:modelsFile = Join-Path $dataDir 'models.json'
+$script:mTabs = [ordered]@{ Coding = 'Coding'; Trending = 'Trending'; Downloads = 'Most downloaded'; Likes = 'Most liked'; Updated = 'Updated'; Favorites = 'Favorites'; Local = 'On this computer' }
+
+# owner/name, with the characters that Hugging Face permits; nothing that can change the address
+function Test-HfName([string]$text) {
+    return [bool]($text -match '^[A-Za-z0-9][A-Za-z0-9._-]{0,95}/[A-Za-z0-9][A-Za-z0-9._-]{0,95}$' -and $text -notmatch '\.\.')
+}
+
+# search words: letters, digits, spaces and . _ - only, so nothing else gets into the address
+function Test-HfQuery([string]$text) { return [bool]($text -match '^[A-Za-z0-9][A-Za-z0-9 ._-]{1,59}$') }
+
+# ---- the file with the favorites and the models folder ----
+
+function Get-ModelsData {
+    $d = @{ modelsDir = ''; favorites = @(); parts = @{}; files = @{} }
+    try {
+        $o = Get-Content -LiteralPath $script:modelsFile -Raw -ErrorAction Stop | ConvertFrom-Json -AsHashtable
+        if ($o.modelsDir -is [string]) { $d.modelsDir = $o.modelsDir }
+        # an entry that is not a plain owner/name is dropped
+        $d.favorites = @($o.favorites | Where-Object { $_ -is [System.Collections.IDictionary] -and (Test-HfName ([string]$_.repo)) } | ForEach-Object { @{ repo = [string]$_.repo; saved = [string]$_.saved } })
+        if ($o.parts -is [System.Collections.IDictionary]) { foreach ($k in $o.parts.Keys) { if (Test-HfName ([string]$o.parts[$k])) { $d.parts[[string]$k] = [string]$o.parts[$k] } } }
+        # the record of a checked file (Set-FileRecord); a record that is not complete is dropped
+        if ($o.files -is [System.Collections.IDictionary]) {
+            foreach ($k in $o.files.Keys) {
+                $r = $o.files[$k]
+                try {
+                    if ($r -is [System.Collections.IDictionary] -and (Test-HfName ([string]$r.repo)) -and [string]$r.sha256 -cmatch '^[0-9a-f]{64}$') {
+                        $d.files[[string]$k] = @{ repo = [string]$r.repo; sha256 = [string]$r.sha256; size = [long]$r.size; written = [long]$r.written }
+                    }
+                } catch { }
+            }
+        }
+    } catch { }
+    return $d
+}
+
+function Save-ModelsData($d) {
+    if (Test-UserFileBlocked $script:modelsFile) { return }     # a test run does not write the file of the user
+    $d | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $script:modelsFile -Encoding utf8
+}
+
+function Get-Favorites { return @((Get-ModelsData).favorites | ForEach-Object { $_.repo }) }
+
+function Set-Favorite([string]$repo, [bool]$on) {
+    if (-not (Test-HfName $repo)) { return }
+    $d = Get-ModelsData
+    $d.favorites = @($d.favorites | Where-Object { $_.repo -ne $repo })
+    if ($on) { $d.favorites = @(@{ repo = $repo; saved = (Get-Date -Format 'yyyy-MM-dd') }) + $d.favorites }
+    Save-ModelsData $d
+}
+
+function Set-PartSource([string]$partPath, [string]$repo) {
+    $d = Get-ModelsData
+    if ($repo) { $d.parts[$partPath] = $repo } else { $d.parts.Remove($partPath) }
+    Save-ModelsData $d
+}
+
+# The folder of a model: <models folder>\<owner>\<name>, as on huggingface.co/<owner>/<name>. Two
+# publishers can use one repository name and one file name, so the owner is a part of the folder.
+function Get-ModelDir([string]$repo) {
+    if (-not (Test-HfName $repo)) { throw "not a model name: $repo" }
+    $o, $n = $repo -split '/'
+    return (Join-Path (Join-Path $ModelsDir $o) $n)
+}
+
+# Before 2026-12-08 Forge put a model in <models folder>\<name>, without the owner.
+function Get-LegacyModelDir([string]$repo) { return (Join-Path $ModelsDir ($repo -split '/')[1]) }
+
+# The record of a file that certutil checked: its repository, SHA-256, size and time of writing. A file
+# counts as a file of a model only with a record of that model, and only while it stays as it was.
+function Set-FileRecord([string]$path, [string]$repo, [string]$sha, [long]$size) {
+    $it = Get-Item -LiteralPath $path -ErrorAction Stop
+    $d = Get-ModelsData
+    $d.files[$path] = @{ repo = $repo; sha256 = $sha.ToLowerInvariant(); size = $size; written = $it.LastWriteTimeUtc.Ticks }
+    Save-ModelsData $d
+}
+
+function Test-FileRecord($rec, [string]$repo, $f, [string]$path) {
+    if (-not $rec -or $rec.repo -ne $repo -or [string]$rec.sha256 -cne ([string]$f.sha).ToLowerInvariant() -or [long]$rec.size -ne [long]$f.size) { return $false }
+    $it = Get-Item -LiteralPath $path -ErrorAction Ignore
+    return [bool]($it -and $it.Length -eq [long]$f.size -and $it.LastWriteTimeUtc.Ticks -eq [long]$rec.written)
+}
+
+# One row for each file that a model needs: its parts and, for a vision model with no picture file in
+# its folder, the picture file (mmproj) of the repository. The details, the download, the disk check and
+# Check it read these rows (review findings 2, 4 and 5). State: verified (a record fits), unknown (a file
+# with no record), part, check (a full part: only certutil is left), restart (a part too large) or missing.
+# Dir is <models>\owner\name, or the old <models>\name when Check it found every part of the model there.
+# Other: files with these names in the old folder that no record ties to this model.
+function Get-ModelFileState($model, [string]$repo) {
+    $new = Get-ModelDir $repo; $old = Get-LegacyModelDir $repo
+    $rec = (Get-ModelsData).files
+    $oldOk = @($model.Files).Count -gt 0 -and @($model.Files | Where-Object { $p = Join-Path $old $_.name; -not (Test-FileRecord $rec[$p] $repo $_ $p) }).Count -eq 0
+    $dir = if ($oldOk) { $old } else { $new }
+    $need = @($model.Files)
+    # The picture file (mmproj) of a vision model: a picture file of this repository with a fitting record in
+    # the folder counts. Else the one that Select-Mmproj chose is required. Any other mmproj file can belong to
+    # another model, so it does not count (review: a model was ready with the picture file of another model).
+    $hd = if ($script:hfCache.ContainsKey($repo)) { $script:hfCache[$repo] } else { $null }
+    $mmAll = @($hd.Mmprojs | Where-Object { $_ })
+    $mmOk = @($mmAll | Where-Object { $p = Join-Path $dir $_.name; Test-FileRecord $rec[$p] $repo $_ $p })
+    if ($hd.Mmproj -and -not $mmOk.Count) { $need += $hd.Mmproj }
+    $rows = foreach ($f in $need) {
+        $final = Join-Path $dir $f.name; $part = $final + '.part'
+        $have = if (Test-Path -LiteralPath $part) { [long](Get-Item -LiteralPath $part).Length } else { [long]0 }
+        $state = if (Test-Path -LiteralPath $final) { if (Test-FileRecord $rec[$final] $repo $f $final) { 'verified' } else { 'unknown' } }
+                 elseif (Test-Path -LiteralPath $part) { switch (Get-PartAction $have ([long]$f.size)) { 'check' { 'check' } 'restart' { 'restart' } default { 'part' } } }
+                 else { 'missing' }
+        [pscustomobject]@{ Name = $f.name; Rel = $f.rel; Size = [long]$f.size; Sha = $f.sha; Path = $final; Have = $have; State = $state }
+    }
+    $other = if ($oldOk) { @() } else {
+        @($model.Files | ForEach-Object {
+            $p = Join-Path $old $_.name
+            if ((Test-Path -LiteralPath $p) -and -not (Test-FileRecord $rec[$p] $repo $_ $p)) { [pscustomobject]@{ Name = $_.name; Size = [long]$_.size; Sha = $_.sha; Path = $p } }
+        })
+    }
+    # another picture file of this repository in the folder, with no fitting record: Check it reads it
+    if (-not $mmOk.Count) {
+        $other = @($other) + @($mmAll | Where-Object { $_.name -ne $hd.Mmproj.name } | ForEach-Object {
+            $p = Join-Path $dir $_.name
+            if ((Test-Path -LiteralPath $p) -and -not (Test-FileRecord $rec[$p] $repo $_ $p)) { [pscustomobject]@{ Name = $_.name; Size = [long]$_.size; Sha = $_.sha; Path = $p } }
+        })
+    }
+    return [pscustomobject]@{ Dir = $dir; Rows = @($rows); Other = @($other) }
+}
+
+# The bytes that a download still needs on the disk (review finding 5): a checked file stays, a full part
+# needs only certutil, curl goes on at the end of a part, and the rest comes in full. A part counts also
+# next to a file with no fitting record: the old files stay until every new file passed (Complete-ModelSwap),
+# so an update needs the space of the old and the new files together.
+function Get-DownloadNeed($rows) {
+    $need = [long]0
+    foreach ($r in @($rows)) {
+        if ($r.State -eq 'verified') { continue }
+        $need += if ($r.Have -gt 0) { switch (Get-PartAction $r.Have $r.Size) { 'check' { 0 } 'restart' { $r.Size } default { $r.Size - $r.Have } } } else { $r.Size }
+    }
+    return $need
+}
+
+# ---- pure helpers: text and numbers ----
+
+function Format-Count([double]$n) {
+    if ($n -ge 1e9) { return ('{0:N1} B' -f ($n / 1e9)) }
+    if ($n -ge 1e6) { return ('{0:N1} M' -f ($n / 1e6)) }
+    if ($n -ge 1e3) { return ('{0:N0} k' -f ($n / 1e3)) }
+    return ('{0:N0}' -f $n)
+}
+
+# The age of a date in words. ConvertFrom-Json gives a DateTime for a date in the answer; a text is read as UTC.
+# Whole days, months and years count, so 14 hours is "today".
+function Format-Age($when) {
+    $t = $null
+    if ($when -is [datetime]) { $t = if ($when.Kind -eq 'Unspecified') { [datetime]::SpecifyKind($when, 'Utc') } else { $when.ToUniversalTime() } }
+    else {
+        $v = [datetime]::MinValue
+        $style = [System.Globalization.DateTimeStyles]::AdjustToUniversal -bor [System.Globalization.DateTimeStyles]::AssumeUniversal
+        if (-not [datetime]::TryParse([string]$when, [cultureinfo]::InvariantCulture, $style, [ref]$v)) { return '' }
+        $t = $v
+    }
+    $days = [int][math]::Floor(([datetime]::UtcNow - $t).TotalDays)
+    if ($days -lt 1) { return 'today' }
+    if ($days -lt 60) { return $(if ($days -eq 1) { '1 day ago' } else { "$days days ago" }) }
+    $months = [int][math]::Floor($days / 30)
+    if ($days -lt 730) { return "$months months ago" }
+    return "$([int][math]::Floor($days / 365)) years ago"
+}
+
+# The start of a model page as plain text. The text comes from a stranger:
+# Forge never renders it, and never gives it to the browser part.
+function Get-PlainExcerpt([string]$markdown, [int]$max = 600) {
+    $t = $markdown -replace '(?s)\A\s*---.*?\n---', ' '
+    # an HTML tag can be long (a picture with a long address); [^>]* has no limit and no backtracking
+    $t = $t -replace '(?s)<!--.*?-->', ' ' -replace '(?s)```.*?```', ' ' -replace '<[A-Za-z/!][^>]*>', ' ' -replace '<[A-Za-z/!][^>]*$', ' '
+    $t = $t -replace '!\[[^\]]*\]\([^)]*\)', ' ' -replace '\[([^\]]*)\]\([^)]*\)', '$1' -replace '\[([^\]]*)\]\[[^\]]*\]', '$1'
+    $t = $t -replace '[#*_`>|~]', ' ' -replace '[\x00-\x1F\x7F]', ' ' -replace '\s+', ' '
+    $t = $t.Trim()
+    if ($t.Length -gt $max) { $t = $t.Substring(0, $max).TrimEnd() + '...' }
+    return $t
+}
+
+# what to do with a part file before a download: 'download', 'check' (it is complete) or 'restart' (it is not this file)
+function Get-PartAction([long]$have, [long]$size) {
+    if ($have -eq $size) { return 'check' }
+    if ($have -gt $size) { return 'restart' }
+    return 'download'
+}
+
+# ---- pure helpers: the answers of Hugging Face ----
+
+# $sort: trendingScore, downloads, likes or lastModified. The gguf data of each entry comes with the list.
+function Get-HfListUri([string]$sort, [string]$query, [string]$cursor) {
+    if ($sort -notin 'trendingScore', 'downloads', 'likes', 'lastModified') { $sort = 'downloads' }
+    $u = "$($script:hfSite)/api/models?filter=gguf&sort=$sort&direction=-1&limit=30" + '&expand[]=gguf&expand[]=pipeline_tag&expand[]=gated&expand[]=downloads&expand[]=likes&expand[]=lastModified'
+    if ($query -and (Test-HfQuery $query)) { $u += '&search=' + [uri]::EscapeDataString($query) }
+    if ($cursor -match '^[A-Za-z0-9%=_.~+/-]{1,2000}$') { $u += '&cursor=' + $cursor }
+    return $u
+}
+
+# the cursor of the next page, from the Link header: <...&cursor=XYZ>; rel="next"
+function Get-HfNextCursor([string]$link) {
+    if ($link -match '<[^>]*[?&]cursor=([^&>]+)[^>]*>\s*;\s*rel="next"') { return $Matches[1] }
+    return ''
+}
+
+function Get-HfFlags($gguf, [string]$pipeline, $gated) {
+    $tpl = [string]$gguf.chat_template
+    return [pscustomobject]@{
+        Chat = [bool]$tpl
+        Tools = [bool]($tpl -match '\btools?\b|tool_call')      # the chat template has a part for tool calls
+        Vision = $pipeline -eq 'image-text-to-text'
+        Gated = [bool]($gated -and "$gated" -ne 'False')
+        Arch = [string]$gguf.architecture
+        Ctx = [long]$(if ("$($gguf.context_length)" -match '^\d+$') { $gguf.context_length } else { 0 })
+        Params = [double]$(if ("$($gguf.total)" -match '^\d+$') { $gguf.total } else { 0 })
+    }
+}
+
+# The entries of a list that Forge can run as a chat or coding model: they have a chat template.
+# $loose (a search): also keep a model whose list data shows no chat template, when its task is one
+# that writes text, or when it gives no task. An allow-list: embedding, image and audio models stay out.
+$script:textTasks = @('', 'text-generation', 'text2text-generation', 'image-text-to-text', 'conversational', 'any-to-any')
+function Select-HfList($entries, [bool]$loose = $false) {
+    return @($entries | Where-Object { -not $_.private -and (Test-HfName ([string]$_.id)) } | ForEach-Object {
+        $f = Get-HfFlags $_.gguf ([string]$_.pipeline_tag) $_.gated
+        if ($f.Chat -or ($loose -and [string]$_.pipeline_tag -in $script:textTasks)) { [pscustomobject]@{ Repo = [string]$_.id; Downloads = [double]$_.downloads; Likes = [double]$_.likes; Updated = $_.lastModified; Flags = $f } }
+    })
+}
+
+# For the Coding tab: the models of a list page that can call tools. Models with "code" or "dev" in
+# the name come first; the order inside each group stays (most downloaded first).
+function Select-CodingModels($items) {
+    $tools = @($items | Where-Object { $_.Flags.Tools })
+    $named = @($tools | Where-Object { $_.Repo -match '(?i)code|coder|coding|devstral|dev-' })
+    return @($named) + @($tools | Where-Object { $_ -notin $named })
+}
+
+# The GGUF files of a model: in its top folder, or one folder down (some models keep each size in a folder).
+# A file is used only when its path is plain and it has a SHA-256. "name" is the file name on this computer,
+# "rel" is its path on Hugging Face. When two files have the same name, the one in the top folder is used.
+function Select-HfFiles($entries) {
+    $all = @($entries | Where-Object {
+        $_.type -eq 'file' -and [string]$_.path -match '^(?:[A-Za-z0-9][A-Za-z0-9._-]*/)?[A-Za-z0-9][A-Za-z0-9._-]*\.gguf$' -and [string]$_.path -notmatch '\.\.' -and [long]$_.size -gt 0 -and [string]$_.lfs.oid -match '^[0-9a-fA-F]{64}$'
+    } | ForEach-Object { [pscustomobject]@{ name = ([string]$_.path -split '/')[-1]; rel = [string]$_.path; size = [long]$_.size; sha = ([string]$_.lfs.oid).ToLowerInvariant() } })
+    $seen = @{}
+    foreach ($f in ($all | Sort-Object { $_.rel -match '/' }, rel)) { if (-not $seen.ContainsKey($f.name)) { $seen[$f.name] = $f } }
+    return @($seen.Values | Sort-Object name)
+}
+
+# One entry for each model: the parts of a split model go together. Files for images (mmproj) and imatrix data are not models.
+function Group-HfModels($files) {
+    $groups = [ordered]@{}
+    foreach ($f in ($files | Sort-Object name)) {
+        if ($f.name -like 'mmproj*' -or (Test-NotAModelName $f.name)) { continue }
+        $key = if ($f.name -match '^(.*)-\d{5}-of-(\d{5})\.gguf$') { "$($Matches[1])|$($Matches[2])" } else { $f.name }
+        if (-not $groups.Contains($key)) { $groups[$key] = [System.Collections.Generic.List[object]]::new() }
+        $groups[$key].Add($f)
+    }
+    $out = foreach ($k in $groups.Keys) {
+        $parts = @($groups[$k]); $want = if ($k -match '\|(\d{5})$') { [int]$Matches[1] } else { 1 }
+        if ($parts.Count -ne $want) { continue }          # a split model with a part missing
+        [pscustomobject]@{ Name = ($k -replace '\|\d{5}$', '') -replace '\.gguf$', ''; Files = $parts; Bytes = [long](($parts | Measure-Object size -Sum).Sum) }
+    }
+    return @($out | Sort-Object Bytes)
+}
+
+# 'fits' = all of it on the GPU; 'partly' = GPU and RAM together; 'too large'. The file size plus 15% for the work memory.
+function Get-ModelFit([long]$bytes, [int]$vramMiB, [int]$ramGB, [bool]$shared = $false) {
+    $need = $bytes * 1.15
+    $gpu = [math]::Max(0.0, ([double]$vramMiB * 1MB) - 1GB)          # the desktop uses approximately 1 GB
+    $ram = [math]::Max(0.0, ([double]$ramGB * 1GB) * 0.8)
+    if ($vramMiB -gt 0 -and $need -le $gpu) { return [pscustomobject]@{ State = 'fits'; Text = 'all of it goes on the GPU' } }
+    # a GPU in the processor uses the RAM: the two parts are not added, the larger one is the limit
+    $total = if ($shared) { [math]::Max($gpu, $ram) } else { $gpu + $ram }
+    if ($need -le $total) { return [pscustomobject]@{ State = 'partly'; Text = $(if ($vramMiB -gt 0) { 'part of it goes to the RAM, slower' } elseif ($vramMiB -lt 0) { 'the GPU memory is known after llama.cpp is installed' } else { 'runs from the RAM on the CPU' }) } }
+    return [pscustomobject]@{ State = 'too large'; Text = 'more than the GPU memory and the RAM together' }
+}
+
+# The model of a list that is best for this computer: the largest one that fits on the GPU,
+# else the largest one that fits with the RAM. $null when all are too large.
+function Get-BestFit($models, $hw) {
+    foreach ($want in 'fits', 'partly') {
+        $pick = @($models | Where-Object { (Get-ModelFit $_.Bytes $hw.VramMiB $hw.RamGB ([bool]$hw.Shared)).State -eq $want } | Sort-Object Bytes -Descending | Select-Object -First 1)
+        if ($pick.Count) { return [pscustomobject]@{ State = $want; Model = $pick[0] } }
+    }
+    return $null
+}
+
+# the picture file that goes with a vision model: the f16 one when there is a choice, else the smallest
+function Select-Mmproj($files) {
+    $mm = @($files | Where-Object { $_.name -like 'mmproj*' })
+    if (-not $mm.Count) { return $null }
+    $f16 = @($mm | Where-Object { $_.name -match '(?i)f16' } | Select-Object -First 1)
+    if ($f16.Count) { return $f16[0] }
+    return ($mm | Sort-Object size | Select-Object -First 1)
+}
+
+# The details of one model, from /api/models/<repo>?blobs=true (sizes and SHA-256 of all files in one answer).
+function Convert-HfDetail($o) {
+    $repo = [string]$o.id
+    if (-not (Test-HfName $repo)) { return $null }
+    $entries = @($o.siblings | ForEach-Object { [pscustomobject]@{ type = 'file'; path = [string]$_.rfilename; size = $_.size; lfs = [pscustomobject]@{ oid = [string]$_.lfs.sha256 } } })
+    $files = @(Select-HfFiles $entries)
+    $lic = [string]$o.cardData.license; if ($lic.Length -gt 40) { $lic = $lic.Substring(0, 40) }
+    $base = @($o.cardData.base_model | ForEach-Object { [string]$_ } | Where-Object { Test-HfName $_ } | Select-Object -First 2) -join ', '
+    return [pscustomobject]@{
+        Repo = $repo; License = ($lic -replace '[^A-Za-z0-9 ._+-]', ''); Base = $base
+        Downloads = [double]$o.downloads; Likes = [double]$o.likes; Updated = $o.lastModified
+        Flags = (Get-HfFlags $o.gguf ([string]$o.pipeline_tag) $o.gated)
+        Models = @(Group-HfModels $files); Mmproj = (Select-Mmproj $files); Mmprojs = @($files | Where-Object { $_.name -like 'mmproj*' })
+    }
+}
+
+# the test runs use this; the page asks in the background
+function Get-HfModels([string]$repo) {
+    if (-not (Test-HfName $repo)) { throw 'the name must have the form owner/name' }
+    $o = Invoke-RestMethod -Uri "$($script:hfSite)/api/models/$repo`?blobs=true" -Headers @{ 'User-Agent' = 'Forge' } -TimeoutSec 25
+    $d = Convert-HfDetail $o
+    if (-not $d) { throw 'the answer names a different model' }
+    $script:hfCache[$repo] = $d
+    return @($d.Models)
+}
+
+# ---- the background requests ----
+
+# One open request for each kind. A new request of a kind replaces the old one: its answer is never read.
+function Start-HfJob([string]$kind, [string]$uri, [scriptblock]$done, $state) {
+    if (-not $script:hfClient) {
+        $script:hfClient = [System.Net.Http.HttpClient]::new()
+        $script:hfClient.Timeout = [TimeSpan]::FromSeconds(25)
+        [void]$script:hfClient.DefaultRequestHeaders.UserAgent.TryParseAdd('Forge')
+    }
+    $script:hfJobs[$kind] = [pscustomobject]@{ Task = $script:hfClient.GetAsync($uri); Done = $done; State = $state }
+}
+
+function Read-HfAnswer($task) {
+    if ($task.IsFaulted -or $task.IsCanceled) {
+        $why = if ($task.Exception) { $task.Exception.GetBaseException().Message } else { 'the request took too long' }
+        return [pscustomobject]@{ Ok = $false; Code = 0; Text = ''; Link = ''; Error = $why }
+    }
+    $r = $task.Result
+    $text = try { $r.Content.ReadAsStringAsync().GetAwaiter().GetResult() } catch { '' }
+    $link = ''; $vals = $null
+    if ($r.Headers.TryGetValues('Link', [ref]$vals)) { $link = ($vals -join ', ') }
+    $code = [int]$r.StatusCode
+    $r.Dispose()
+    return [pscustomobject]@{ Ok = ($code -ge 200 -and $code -lt 300); Code = $code; Text = $text; Link = $link; Error = "Hugging Face answered with code $code" }
+}
+
+# one message for an answer that failed, in plain words
+function Get-HfProblem($a) {
+    if ($a.Code -eq 429) { return 'Hugging Face asks to slow down. Wait a minute, then try again.' }
+    if ($a.Code -in 401, 403) { return 'This model needs a Hugging Face account. Forge sends no account data, so it cannot read it.' }
+    if ($a.Code -eq 404) { return 'Hugging Face does not have this model.' }
+    return "Forge cannot get data from Hugging Face. Check the network connection, a proxy or a firewall, then try again. ($($a.Error))"
+}
+
+# runs on the task timer
+function Update-HfJobs {
+    foreach ($kind in @($script:hfJobs.Keys)) {
+        $j = $script:hfJobs[$kind]
+        if (-not $j.Task.IsCompleted) { continue }
+        $script:hfJobs.Remove($kind)
+        try { & $j.Done (Read-HfAnswer $j.Task) $j.State } catch { $ui.ModelsText.Text = "Failed: $_" }
+    }
+    # the file sizes of the models in the list, one request at a time; none for a minute after a 429
+    if (-not $script:hfJobs.ContainsKey('fit') -and (Get-Date) -ge $script:hfSlowUntil) {
+        while ($script:fitQueue.Count) {
+            $repo = $script:fitQueue.Dequeue()
+            if ($script:hfCache.ContainsKey($repo)) { continue }
+            # a model that failed a short time ago waits for a new selection or a new list
+            if ($script:hfFail.ContainsKey($repo) -and ((Get-Date) - $script:hfFail[$repo].When).TotalMinutes -lt 2) { continue }
+            Start-HfJob 'fit' "$($script:hfSite)/api/models/$repo`?blobs=true" {
+                param($a, $repo)
+                Receive-Detail $a $repo -Background
+                if ($repo -eq $script:mSelected -and $script:mShown -ne $repo) { Show-SelectedDetail $repo }
+                Update-ModelsView
+            } $repo
+            break
+        }
+    }
+}
+
+# Keeps the details of a model, or why they could not be read. A failure never goes into hfCache:
+# a new selection asks again, and after a 429 the background requests wait one minute.
+function Receive-Detail($a, [string]$repo, [switch]$Background) {
+    $d = $null
+    if ($a.Ok) { try { $d = Convert-HfDetail ($a.Text | ConvertFrom-Json) } catch { } }
+    if ($d -and $d.Repo -ne $repo) { $d = $null }
+    if ($d) { $script:hfCache[$repo] = $d; [void]$script:hfFail.Remove($repo); return }
+    if ($a.Code -eq 429) {
+        # the queue waits one minute and then goes on; a background request goes back in the queue
+        $script:hfSlowUntil = (Get-Date).AddMinutes(1)
+        Set-ModelsStatus 'Hugging Face asks to slow down. Forge waits one minute before it reads more file sizes; a model that you select is read at once.'
+        if ($Background) { $script:fitQueue.Enqueue($repo); return }
+    }
+    $why = if ($a.Ok) { 'Hugging Face gave an answer that Forge cannot read.' } else { Get-HfProblem $a }
+    $script:hfFail[$repo] = [pscustomobject]@{ Problem = $why; Code = $a.Code; When = Get-Date }
+}
+
+# Keeps the start of a model page. Only a 404 means "no description"; another failure is not kept,
+# so the next selection asks again.
+function Receive-Readme($a, [string]$repo) {
+    if ($a.Ok) { $script:hfReadme[$repo] = Get-PlainExcerpt $a.Text; [void]$script:hfReadmeFail.Remove($repo) }
+    elseif ($a.Code -eq 404) { $script:hfReadme[$repo] = ''; [void]$script:hfReadmeFail.Remove($repo) }
+    else { $script:hfReadmeFail[$repo] = $true }
+    if ($script:mExcerpt -and $script:mExcerptRepo -eq $repo) { $script:mExcerpt.Text = Get-ExcerptText $repo }
+}
+
+function Get-ExcerptText([string]$repo) {
+    if ($script:hfReadme.ContainsKey($repo)) { if ($script:hfReadme[$repo]) { return $script:hfReadme[$repo] } else { return 'This model page has no description.' } }
+    if ($script:hfReadmeFail.ContainsKey($repo)) { return 'The description could not be read. Select the model again to try again.' }
+    return 'Reading the description...'
+}
+
+# what the list shows for a model: its fit, 'not readable', or '...' while Forge reads it
+function Get-ListState([string]$repo, $hw) {
+    $d = $script:hfCache[$repo]
+    if ($d) { $best = Get-BestFit $d.Models $hw; if ($best) { return $best.State } else { return 'too large' } }
+    if ($script:hfFail.ContainsKey($repo)) { return 'not readable' }
+    return '...'
+}
+
+# the right side for the selected model: its details, why they could not be read, or a wait
+function Show-SelectedDetail([string]$repo) {
+    if ($repo -ne $script:mSelected) { return }
+    if ($script:hfCache.ContainsKey($repo)) { Show-ModelDetail $script:hfCache[$repo]; return }
+    $p = $ui.ModelsDetail; $p.Children.Clear(); $script:mExcerpt = $null; $script:mExcerptRepo = ''; $script:mShown = ''
+    $name = New-ModelsLine $repo '' 17 'SemiBold'; $name.TextWrapping = 'Wrap'; $name.TextTrimming = 'None'; $name.Margin = [Windows.Thickness]::new(18, 14, 18, 4)
+    $p.Children.Add($name) | Out-Null
+    if ($script:hfFail.ContainsKey($repo)) {
+        $p.Children.Add((New-DetailText $script:hfFail[$repo].Problem '#F2C14E')) | Out-Null
+        $b = [Windows.Controls.Button]::new(); $b.Content = 'Try again'; $b.HorizontalAlignment = 'Left'; $b.Margin = [Windows.Thickness]::new(18, 6, 18, 14); $b.Tag = $repo
+        $b.Add_Click({ param($sender, $e) try { Select-Model ([string]$sender.Tag) } catch { $ui.ModelsText.Text = "Failed: $_" } })
+        $p.Children.Add($b) | Out-Null
+    } else {
+        $p.Children.Add((New-DetailText "Reading $repo ..." '#A3A9B5')) | Out-Null
+    }
+}
+
+# ---- the page ----
+
+function Set-ModelsStatus([string]$text) { $ui.ModelsText.Text = $text }
+
+function Show-ModelsBusy([bool]$on) {
+    $ui.ModelsCancelBtn.Visibility = if ($on) { 'Visible' } else { 'Collapsed' }
+    $ui.ModelsProgress.Visibility = if ($on) { 'Visible' } else { 'Collapsed' }
+    if ($on) { $ui.ModelsProgress.Value = 0 }
+}
+
+# read again when the server program changes (a download or a build): its devices give the GPU memory
+$script:hwKey = ''
+$script:mListSig = ''; $script:mDetailSig = ''     # the facts that the list and the details were drawn with
+$script:mActionBtns = [System.Collections.Generic.List[object]]::new()     # Download, Continue and Check it in the details
+
+# the facts that a fit label depends on, as one text
+function Get-HwSignature($hw) { return "$($hw.VramMiB)|$($hw.Shared)|$($hw.Offload)|$($hw.RamGB)" }
+function Get-ModelsHw {
+    $key = Get-ProgramKey $script:ServerExe
+    if (-not $script:setupHw -or $script:hwKey -ne $key) { $script:setupHw = Get-Hardware ([System.IO.Path]::GetPathRoot($env:SystemRoot)); $script:hwKey = $key }
+    return $script:setupHw
+}
+
+function Show-ModelsTabs {
+    $brush = [Windows.Media.BrushConverter]::new()
+    $ui.ModelsTabs.Children.Clear()
+    $favs = @(Get-Favorites).Count
+    foreach ($k in $script:mTabs.Keys) {
+        $b = [Windows.Controls.Button]::new()
+        $b.Content = if ($k -eq 'Favorites' -and $favs) { "Favorites $favs" } else { $script:mTabs[$k] }
+        $b.Margin = [Windows.Thickness]::new(0, 0, 6, 0); $b.Tag = $k
+        if ($k -eq $script:mTab) { $b.Background = $brush.ConvertFromString('#3D3013'); $b.Foreground = $brush.ConvertFromString('#FFD9B8') }
+        $b.Add_Click({ param($sender, $e) try { Open-ModelsTab ([string]$sender.Tag) } catch { $ui.ModelsText.Text = "Failed: $_" } })
+        $ui.ModelsTabs.Children.Add($b) | Out-Null
+    }
+    if ($script:mTab -eq 'Search') {
+        $t = [Windows.Controls.TextBlock]::new(); $t.Text = "Search: $($script:mQuery)"; $t.VerticalAlignment = 'Center'; $t.Margin = [Windows.Thickness]::new(8, 0, 0, 0)
+        $t.Foreground = $brush.ConvertFromString('#FFD9B8')
+        $ui.ModelsTabs.Children.Add($t) | Out-Null
+    }
+}
+
+function Open-ModelsTab([string]$tab, [string]$query = '') {
+    $script:mTab = $tab; $script:mQuery = $query; $script:mCursor = ''; $script:mItems = @(); $script:mSelected = ''
+    $script:fitQueue.Clear(); [void]$script:hfJobs.Remove('list'); [void]$script:hfJobs.Remove('fit')
+    # the pane is empty now: no model is shown, so nothing may draw its details again
+    $ui.ModelsDetail.Children.Clear(); $script:mShown = ''; $script:mExcerpt = $null; $script:mExcerptRepo = ''; $script:mDetailSig = ''
+    Show-ModelsTabs
+    if ($tab -eq 'Local') { Update-ModelsView; Set-ModelsStatus "The models in $ModelsDir."; return }
+    if ($tab -eq 'Favorites') {
+        $script:mItems = @(Get-Favorites | ForEach-Object { [pscustomobject]@{ Repo = $_; Downloads = 0; Likes = 0; Updated = ''; Flags = $null } })
+        foreach ($i in $script:mItems) { $script:fitQueue.Enqueue($i.Repo) }
+        Update-ModelsView
+        Set-ModelsStatus $(if ($script:mItems.Count) { "$($script:mItems.Count) favorites." } else { 'No favorites yet. Select a model and press Favorite.' })
+        return
+    }
+    Request-ModelsPage
+}
+
+function Request-ModelsPage {
+    $sort = switch ($script:mTab) { 'Trending' { 'trendingScore' } 'Likes' { 'likes' } 'Updated' { 'lastModified' } default { 'downloads' } }
+    # Hugging Face has no list of coding models. This tab takes the most downloaded models and keeps
+    # those that can call tools, because the coding tools of Forge need that. See Select-CodingModels.
+    $query = $script:mQuery
+    Set-ModelsStatus 'Asking Hugging Face...'
+    Update-ModelsView
+    Start-HfJob 'list' (Get-HfListUri $sort $query $script:mCursor) { param($a, $tab) Receive-ModelsPage $a $tab } $script:mTab
+}
+
+function Receive-ModelsPage($a, [string]$tab) {
+    if ($tab -ne $script:mTab) { return }
+    if (-not $a.Ok) { Set-ModelsStatus (Get-HfProblem $a); return }
+    $new = @(); $all = 0
+    try { $entries = @($a.Text | ConvertFrom-Json | ForEach-Object { $_ }); $all = $entries.Count; $new = @(Select-HfList $entries ($script:mTab -eq 'Search')) } catch { Set-ModelsStatus 'Hugging Face gave an answer that Forge cannot read.'; return }
+    if ($script:mTab -eq 'Coding') { $new = @(Select-CodingModels $new) }
+    $have = @($script:mItems | ForEach-Object { $_.Repo })
+    $new = @($new | Where-Object { $_.Repo -notin $have })
+    $script:mItems = @($script:mItems) + $new
+    $script:mCursor = Get-HfNextCursor $a.Link
+    foreach ($i in $new) { $script:fitQueue.Enqueue($i.Repo) }
+    Update-ModelsView
+    $what = switch ($script:mTab) { 'Coding' { 'models that can call tools, which coding needs. Most downloaded first; models made for code are at the top' } 'Trending' { 'models that many people get now' } 'Likes' { 'models with the most likes' } 'Updated' { 'models, newest change first' } 'Search' { "models for '$($script:mQuery)', most downloaded first" } default { 'models, most downloaded first' } }
+    Set-ModelsStatus $(if ($script:mItems.Count) { "$($script:mItems.Count) $what." } elseif ($all) { 'This page of the list holds no chat or coding model. Press More.' } else { 'Hugging Face has no model for this.' })
+}
+
+function Start-ModelsSearch {
+    $q = $ui.ModelsSearchBox.Text.Trim() -replace '^https://huggingface\.co/', ''
+    if (Test-HfName $q) { Open-ModelsTab 'Search' (($q -split '/')[1] -replace '[^A-Za-z0-9._-]', ' '); Select-Model $q; return }
+    if (-not (Test-HfQuery $q)) { Set-ModelsStatus 'Type search words with letters, digits and spaces, or a name in the form owner/name.'; return }
+    Open-ModelsTab 'Search' $q
+}
+
+function New-ModelsLine([string]$text, [string]$color, [double]$size, [string]$weight) {
+    $t = [Windows.Controls.TextBlock]::new(); $t.Text = $text; $t.FontSize = $size; $t.TextTrimming = 'CharacterEllipsis'
+    if ($weight) { $t.FontWeight = $weight }
+    if ($color) { $t.Foreground = [Windows.Media.BrushConverter]::new().ConvertFromString($color) }
+    return $t
+}
+
+function Get-FitColor([string]$state) { switch ($state) { 'fits' { '#5FD39A' } 'ready' { '#5FD39A' } 'partly' { '#F2C14E' } 'stopped' { '#F2C14E' } 'too large' { '#FF8A7A' } default { '#A3A9B5' } } }
+
+# the left side: the list of the open tab
+function Update-ModelsView {
+    $ui.ModelsList.Children.Clear()
+    $hw = Get-ModelsHw
+    $script:mListSig = Get-HwSignature $hw
+    $favs = @(Get-Favorites)
+    $rows = @()
+    if ($script:mTab -eq 'Local') {
+        $rows = @(Get-LocalModels | ForEach-Object { [pscustomobject]@{ Key = $_.Path; Title = $_.Title; State = $_.State; Sub = $_.Sub } })
+    } else {
+        foreach ($i in $script:mItems) {
+            $d = $script:hfCache[$i.Repo]; $state = Get-ListState $i.Repo $hw
+            if ($ui.ModelsFitsChk.IsChecked -and $state -in 'too large', 'not readable') { continue }
+            $f = if ($d -and $d.Flags) { $d.Flags } else { $i.Flags }
+            $bits = @()
+            if ($i.Downloads) { $bits += "$(Format-Count $i.Downloads) downloads" }
+            $age = Format-Age $(if ($i.Updated) { $i.Updated } elseif ($d) { $d.Updated }); if ($age) { $bits += $age }
+            if ($f) { if ($f.Gated) { $bits += 'needs an account' }; if ($f.Tools) { $bits += 'tools' }; if ($f.Vision) { $bits += 'images' } }
+            $rows += [pscustomobject]@{ Key = $i.Repo; Title = $(if ($i.Repo -in $favs) { "* $($i.Repo)" } else { $i.Repo }); State = $state; Sub = ($bits -join '   ') }
+        }
+    }
+    $brush = [Windows.Media.BrushConverter]::new()
+    foreach ($r in $rows) {
+        $sp = [Windows.Controls.StackPanel]::new()
+        $sp.Children.Add((New-ModelsLine $r.Title '' 13.5 'Medium')) | Out-Null
+        $line = [Windows.Controls.StackPanel]::new(); $line.Orientation = 'Horizontal'; $line.Margin = [Windows.Thickness]::new(0, 2, 0, 0)
+        $st = New-ModelsLine $r.State (Get-FitColor $r.State) 12 'SemiBold'; $st.Margin = [Windows.Thickness]::new(0, 0, 10, 0)
+        $line.Children.Add($st) | Out-Null; $line.Children.Add((New-ModelsLine $r.Sub '#A3A9B5' 12 '')) | Out-Null
+        $sp.Children.Add($line) | Out-Null
+        $b = [Windows.Controls.Button]::new(); $b.Content = $sp; $b.Tag = $r.Key
+        $b.Style = $win.FindResource('Row'); $b.Margin = [Windows.Thickness]::new(0)
+        $b.Background = $brush.ConvertFromString($(if ($r.Key -eq $script:mSelected) { '#2A2F38' } else { '#00000000' }))
+        $b.Add_Click({ param($sender, $e) try { Select-Model ([string]$sender.Tag) } catch { $ui.ModelsText.Text = "Failed: $_" } })
+        $ui.ModelsList.Children.Add($b) | Out-Null
+    }
+    if ($script:mCursor -and $script:mTab -notin 'Local', 'Favorites') {
+        $more = [Windows.Controls.Button]::new(); $more.Content = 'More'; $more.Margin = [Windows.Thickness]::new(14, 10, 14, 10)
+        $more.Add_Click({ try { Request-ModelsPage } catch { $ui.ModelsText.Text = "Failed: $_" } })
+        $ui.ModelsList.Children.Add($more) | Out-Null
+    }
+    if (-not $rows.Count -and $script:mTab -eq 'Local') { $ui.ModelsList.Children.Add((New-ModelsLine "  No model in $ModelsDir yet." '#A3A9B5' 13 '')) | Out-Null }
+}
+
+# the models and the stopped downloads in the models folder
+function Get-LocalModels {
+    $out = @()
+    foreach ($m in @(Get-Models $ModelsDir)) { $out += [pscustomobject]@{ Path = [string]$m.Path; Title = [string]$m.Label; State = 'ready'; Sub = (Split-Path (Split-Path $m.Path) -Leaf); Part = $false } }
+    if (Test-Path -LiteralPath $ModelsDir) {
+        foreach ($f in @(Get-ChildItem -LiteralPath $ModelsDir -Recurse -Filter '*.gguf.part' -File -ErrorAction Ignore)) {
+            $out += [pscustomobject]@{ Path = $f.FullName; Title = ($f.Name -replace '\.part$', ''); State = 'stopped'; Sub = ('{0:N1} GB on the disk' -f ($f.Length / 1GB)); Part = $true }
+        }
+    }
+    return $out
+}
+
+function Select-Model([string]$key) {
+    $script:mSelected = $key
+    Update-ModelsView
+    if ($script:mTab -eq 'Local' -and -not (Test-HfName $key)) { Show-LocalDetail $key; return }
+    if (-not (Test-HfName $key)) { return }
+    if (-not $script:hfCache.ContainsKey($key)) {
+        # a new selection asks again, also after a failure
+        [void]$script:hfFail.Remove($key)
+        Start-HfJob 'detail' "$($script:hfSite)/api/models/$key`?blobs=true" { param($a, $repo) Receive-Detail $a $repo; Show-SelectedDetail $repo; Update-ModelsView } $key
+    }
+    if (-not $script:hfReadme.ContainsKey($key)) {
+        [void]$script:hfReadmeFail.Remove($key)
+        Start-HfJob 'readme' "$($script:hfSite)/$key/raw/main/README.md" { param($a, $repo) Receive-Readme $a $repo } $key
+    }
+    Show-SelectedDetail $key
+}
+
+function New-DetailText([string]$text, [string]$color) {
+    $t = [Windows.Controls.TextBlock]::new(); $t.Text = $text; $t.TextWrapping = 'Wrap'; $t.Margin = [Windows.Thickness]::new(18, 6, 18, 6)
+    if ($color) { $t.Foreground = [Windows.Media.BrushConverter]::new().ConvertFromString($color) }
+    return $t
+}
+
+function New-DetailRule {
+    $b = [Windows.Controls.Border]::new(); $b.BorderBrush = $win.FindResource('Line'); $b.BorderThickness = [Windows.Thickness]::new(0, 1, 0, 0); $b.Margin = [Windows.Thickness]::new(0, 6, 0, 0)
+    return $b
+}
+
+# the right side: one model of Hugging Face
+function Show-ModelDetail($d) {
+    $p = $ui.ModelsDetail; $p.Children.Clear(); $script:mExcerpt = $null; $script:mExcerptRepo = ''; $script:mShown = $d.Repo; $script:mActionBtns.Clear()
+    $head = [Windows.Controls.DockPanel]::new(); $head.Margin = [Windows.Thickness]::new(18, 14, 18, 4)
+    $isFav = $d.Repo -in @(Get-Favorites)
+    $fav = [Windows.Controls.Button]::new(); $fav.Content = if ($isFav) { '* Favorite: on' } else { 'Favorite' }; $fav.Margin = [Windows.Thickness]::new(10, 0, 0, 0); $fav.Tag = $d.Repo
+    $fav.Add_Click({ param($sender, $e) try { $r = [string]$sender.Tag; Set-Favorite $r (-not ($r -in @(Get-Favorites))); Show-ModelsTabs; Update-ModelsView; if ($script:hfCache.ContainsKey($r)) { Show-ModelDetail $script:hfCache[$r] } } catch { $ui.ModelsText.Text = "Failed: $_" } })
+    [Windows.Controls.DockPanel]::SetDock($fav, 'Right'); $head.Children.Add($fav) | Out-Null
+    $name = New-ModelsLine $d.Repo '' 17 'SemiBold'; $name.TextWrapping = 'Wrap'; $name.TextTrimming = 'None'; $name.VerticalAlignment = 'Center'
+    $head.Children.Add($name) | Out-Null
+    $p.Children.Add($head) | Out-Null
+    $f = $d.Flags
+    $tags = @(); if ($f.Tools) { $tags += 'tool calls (for coding tools)' }; if ($f.Vision -or $d.Mmproj) { $tags += 'images' }; if ($f.Arch) { $tags += "architecture $($f.Arch)" }
+    if ($tags.Count) { $p.Children.Add((New-DetailText ($tags -join '   |   ') '#FFD9B8')) | Out-Null }
+    $facts = @()
+    if ($d.License) { $facts += "Licence: $($d.License)" }
+    if ($f.Params) { $facts += "Parameters: $(Format-Count $f.Params)" }
+    if ($f.Ctx) { $facts += ('Context: {0:N0} tokens' -f $f.Ctx) }
+    $facts += "Downloads: $(Format-Count $d.Downloads)   Likes: $(Format-Count $d.Likes)"
+    $age = Format-Age $d.Updated; if ($age) { $facts += "Updated: $age" }
+    if ($d.Base) { $facts += "Made from: $($d.Base)" }
+    $ft = New-DetailText ($facts -join "`n") '#C9CDD6'; $ft.FontSize = 12.5; $ft.FontFamily = $win.FindResource('Mono'); $ft.LineHeight = 19
+    $p.Children.Add($ft) | Out-Null
+    $ex = New-DetailText (Get-ExcerptText $d.Repo) '#A3A9B5'; $ex.FontSize = 12.5
+    $script:mExcerpt = $ex; $script:mExcerptRepo = $d.Repo; $p.Children.Add($ex) | Out-Null
+    $p.Children.Add((New-DetailRule)) | Out-Null
+    if ($f.Gated) {
+        $p.Children.Add((New-DetailText 'This model needs a Hugging Face account and an agreement on its page. Forge sends no account data, so it cannot download it.' '#F2C14E')) | Out-Null
+    } elseif (-not $d.Models.Count) {
+        $p.Children.Add((New-DetailText 'This model has no GGUF file that Forge can use. Search for its name to find GGUF versions.' '#F2C14E')) | Out-Null
+    } else {
+        $hw = Get-ModelsHw
+        $script:mDetailSig = Get-HwSignature $hw
+        foreach ($m in $d.Models) {
+            $fit = Get-ModelFit $m.Bytes $hw.VramMiB $hw.RamGB ([bool]$hw.Shared)
+            # one answer for the details, the download, the disk check and Check it (Get-ModelFileState)
+            $fs = Get-ModelFileState $m $d.Repo
+            $here = @($fs.Rows | Where-Object { $_.State -ne 'verified' }).Count -eq 0
+            $part = @($fs.Rows | Where-Object { $_.State -eq 'verified' -or $_.Have -gt 0 }).Count -gt 0
+            $checks = @($fs.Other) + @($fs.Rows | Where-Object { $_.State -eq 'unknown' })
+            $grid = [Windows.Controls.Grid]::new()
+            foreach ($w in '84', '*', 'Auto') {
+                $col = [Windows.Controls.ColumnDefinition]::new()
+                $col.Width = if ($w -eq '*') { [Windows.GridLength]::new(1, 'Star') } elseif ($w -eq 'Auto') { [Windows.GridLength]::Auto } else { [Windows.GridLength]::new([double]$w) }
+                $grid.ColumnDefinitions.Add($col)
+            }
+            $state = if ($here) { 'ready' } else { $fit.State }
+            $st = New-ModelsLine $state (Get-FitColor $state) 13 'SemiBold'; $st.VerticalAlignment = 'Center'
+            $grid.Children.Add($st) | Out-Null
+            $mid = [Windows.Controls.StackPanel]::new(); $mid.VerticalAlignment = 'Center'
+            $mn = New-ModelsLine $m.Name '' 13.5 'Medium'; $mn.TextWrapping = 'Wrap'; $mn.TextTrimming = 'None'
+            $mid.Children.Add($mn) | Out-Null
+            $sub = ('{0:N1} GB{1}   {2}' -f ($m.Bytes / 1GB), $(if ($m.Files.Count -gt 1) { ", $($m.Files.Count) parts" }), $(if ($here) { 'on this computer' } elseif ($part) { '{0:N1} GB left to download   {1}' -f ((Get-DownloadNeed $fs.Rows) / 1GB), $fit.Text } else { $fit.Text }))
+            $mid.Children.Add((New-ModelsLine $sub '#A3A9B5' 12 '')) | Out-Null
+            [Windows.Controls.Grid]::SetColumn($mid, 1); $grid.Children.Add($mid) | Out-Null
+            if (-not $here -and $fit.State -ne 'too large') {
+                $b = [Windows.Controls.Button]::new(); $b.Margin = [Windows.Thickness]::new(8, 0, 0, 0); $b.VerticalAlignment = 'Center'
+                $b.Content = if ($part) { 'Continue' } else { 'Download' }
+                if ($fit.State -eq 'fits' -or $part) { $b.Style = $win.FindResource('Pri') }
+                $b.IsEnabled = -not (Test-WorkRuns); $script:mActionBtns.Add($b)
+                $b.Tag = [pscustomobject]@{ Model = $m; Repo = $d.Repo }
+                $b.Add_Click({ param($sender, $e) try { Start-ModelDownload $sender.Tag.Model $sender.Tag.Repo } catch { $ui.ModelsText.Text = "Failed: $_" } })
+                [Windows.Controls.Grid]::SetColumn($b, 2); $grid.Children.Add($b) | Out-Null
+            }
+            $line = [Windows.Controls.Border]::new(); $line.BorderBrush = $win.FindResource('Line'); $line.BorderThickness = [Windows.Thickness]::new(0, 0, 0, 1)
+            $line.Padding = [Windows.Thickness]::new(18, 8, 18, 8); $line.Child = $grid
+            $p.Children.Add($line) | Out-Null
+            # a file with one of these names that no record ties to this model: Check it reads it
+            if ($checks.Count) {
+                $differs = @($checks | Where-Object { $script:otherSource[$_.Path] -eq $d.Repo })
+                $text = if ($differs.Count) { 'The file {0} is not a file of this model: its SHA-256 is different. A download of this model goes into {1}.' -f $differs[0].Path, (Get-ModelDir $d.Repo) }
+                        else { 'A file with this name is in {0}. Forge cannot tell if it came from this publisher.' -f (Split-Path $checks[0].Path) }
+                $p.Children.Add((New-DetailText $text '#F2C14E')) | Out-Null
+                if (-not $differs.Count) {
+                    $cb = [Windows.Controls.Button]::new(); $cb.Content = 'Check it'; $cb.HorizontalAlignment = 'Left'; $cb.Margin = [Windows.Thickness]::new(18, 0, 18, 8)
+                    $cb.IsEnabled = -not (Test-WorkRuns); $script:mActionBtns.Add($cb)
+                    $cb.Tag = [pscustomobject]@{ Model = $m; Repo = $d.Repo }
+                    $cb.Add_Click({ param($sender, $e) try { Start-ModelCheck $sender.Tag.Model $sender.Tag.Repo } catch { $ui.ModelsText.Text = "Failed: $_" } })
+                    $p.Children.Add($cb) | Out-Null
+                }
+            }
+        }
+    }
+    $open = [Windows.Controls.Button]::new(); $open.Content = 'Open on Hugging Face'; $open.HorizontalAlignment = 'Left'; $open.Margin = [Windows.Thickness]::new(18, 12, 18, 14); $open.Tag = $d.Repo
+    # the address is made from a checked owner/name only
+    $open.Add_Click({ param($sender, $e) $r = [string]$sender.Tag; if (Test-HfName $r) { Start-Process "https://huggingface.co/$r" } })
+    $p.Children.Add($open) | Out-Null
+}
+
+# the right side: one model or one stopped download on this computer
+function Show-LocalDetail([string]$path) {
+    $p = $ui.ModelsDetail; $p.Children.Clear(); $script:mExcerpt = $null; $script:mExcerptRepo = ''; $script:mShown = ''
+    $item = Get-LocalModels | Where-Object { $_.Path -eq $path } | Select-Object -First 1
+    if (-not $item) { return }
+    $name = New-ModelsLine $item.Title '' 17 'SemiBold'; $name.TextWrapping = 'Wrap'; $name.TextTrimming = 'None'; $name.Margin = [Windows.Thickness]::new(18, 14, 18, 4)
+    $p.Children.Add($name) | Out-Null
+    $pt = New-DetailText $path '#C9CDD6'; $pt.FontSize = 12; $pt.FontFamily = $win.FindResource('Mono'); $p.Children.Add($pt) | Out-Null
+    $row = [Windows.Controls.StackPanel]::new(); $row.Orientation = 'Horizontal'; $row.Margin = [Windows.Thickness]::new(18, 8, 18, 14)
+    if ($item.Part) {
+        $repo = [string](Get-ModelsData).parts[$path]
+        $p.Children.Add((New-DetailText 'This download stopped before its end. The part on the disk stays; the download continues there.' '#F2C14E')) | Out-Null
+        if (Test-HfName $repo) {
+            $b = [Windows.Controls.Button]::new(); $b.Content = 'Show its model to continue'; $b.Style = $win.FindResource('Pri'); $b.Tag = $repo
+            $b.Add_Click({ param($sender, $e) try { $r = [string]$sender.Tag; Open-ModelsTab 'Search' (($r -split '/')[1] -replace '[^A-Za-z0-9._-]', ' '); Select-Model $r } catch { $ui.ModelsText.Text = "Failed: $_" } })
+            $row.Children.Add($b) | Out-Null
+        } else { $p.Children.Add((New-DetailText 'Forge does not know where this file came from. Search for its model, then press Continue there.' '#A3A9B5')) | Out-Null }
+    } else {
+        $b = [Windows.Controls.Button]::new(); $b.Content = 'Use this model'; $b.Style = $win.FindResource('Pri'); $b.Tag = $path
+        $b.Add_Click({
+            param($sender, $e)
+            foreach ($m in $ui.ModelBox.Items) { if ($m.Path -eq [string]$sender.Tag) { $ui.ModelBox.SelectedItem = $m; Set-ModelsStatus 'This model is selected in the box at the top. Press Start to run it.'; break } }
+        })
+        $row.Children.Add($b) | Out-Null
+    }
+    $o = [Windows.Controls.Button]::new(); $o.Content = 'Open its folder'; $o.Tag = (Split-Path $path)
+    $o.Add_Click({ param($sender, $e) try { Start-Process explorer.exe -ArgumentList ('"' + [string]$sender.Tag + '"') } catch { } })
+    $row.Children.Add($o) | Out-Null
+    $p.Children.Add($row) | Out-Null
+}
+
+# The details show the files of the models folder as they were when they were drawn. Draw them again when
+# that changed: at the end of a download or a check, and with a new models folder (review: they still said
+# ready, or kept the buttons of a stopped download off). Only the selected model, or on the Local tab its
+# file. This sends no request to Hugging Face (Select-Model does).
+function Update-ShownDetail {
+    $k = $script:mSelected
+    if (-not $k) { return }
+    if ($script:mTab -eq 'Local' -and -not (Test-HfName $k)) { Show-LocalDetail $k; return }
+    if (Test-HfName $k) { Show-SelectedDetail $k }
+}
+
+# The Download, Continue and Check it buttons work only when no other work runs: Test-WorkRuns, the test of
+# their click. Work starts and ends while the details stay (a download, the Setup test, a tool install, the
+# programs, an update or a build of llama.cpp), so the 300 ms timer sets the buttons, as Update-SetupNext
+# does for the buttons of the Setup page.
+function Update-DetailButtons {
+    $on = -not (Test-WorkRuns)
+    foreach ($b in $script:mActionBtns) { if ($b.IsEnabled -ne $on) { $b.IsEnabled = $on } }
+}
+
+function Select-ModelsDir {
+    if ($script:setupBusy) { Set-ModelsStatus 'A download runs now. Change the folder when it is complete.'; return }
+    $dlg = [Microsoft.Win32.OpenFolderDialog]::new()
+    $dlg.Title = 'Folder for the models'
+    if (Test-Path -LiteralPath $ModelsDir) { $dlg.InitialDirectory = $ModelsDir }
+    if (-not $dlg.ShowDialog($win)) { return }
+    Set-ModelsDir $dlg.FolderName
+}
+
+# A new models folder. Each part of the window that shows the models of the folder is drawn again: the model
+# box, the list, the details, and the Setup page, which counts the models and names the folder (review).
+function Set-ModelsDir([string]$dir) {
+    if ($script:setupBusy) { Set-ModelsStatus 'A download runs now. Change the folder when it is complete.'; return }
+    $script:ModelsDir = $dir
+    $d = Get-ModelsData; $d.modelsDir = $script:ModelsDir; Save-ModelsData $d
+    $ui.ModelsDirText.Text = "Models folder: $ModelsDir"
+    Update-Models
+    Update-ModelsView
+    try { Update-ShownDetail } catch { }
+    # not while Setup work runs, as Check again: the page catches up when that work ends (Update-SetupProgress)
+    if ($script:setupShown -and -not (Test-SetupRuns)) { try { Update-Setup } catch { } }
+    Set-ModelsStatus "The models folder is now $ModelsDir. Files in the old folder stay where they are."
+}
+
+# ---- the download of one model ----
+
+# The last step of a model download (Codex review F4): the checks keep each new file as a part, and this
+# moves all of them when every file passed, so a stop never leaves the files of two versions. Before the
+# first move, each part must still be the file that certutil read (size and time of writing), and no
+# program may hold an installed file open. A move that fails puts back the files that moved. The records
+# are written after the last move. Not covered: Forge stopped by force between two moves.
+$script:moveFile = { param([string]$from, [string]$to) [System.IO.File]::Move($from, $to) }
+function Complete-ModelSwap($dl) {
+    $set = @($dl.Checked)
+    foreach ($c in $set) {
+        $it = Get-Item -LiteralPath $c.Part -ErrorAction Ignore
+        if (-not $it -or $it.Length -ne $c.Size -or $it.LastWriteTimeUtc.Ticks -ne $c.Written) { throw "$($c.Name).part changed after its check. No installed file changed." }
+        $old = $c.Final + '.forge-old'
+        if (Test-Path -LiteralPath $old) {
+            try { Remove-Item -LiteralPath $old -Force } catch { throw "Forge cannot remove $($c.Name).forge-old of an earlier update: a program uses it. No installed file changed." }
+        }
+        if (Test-Path -LiteralPath $c.Final) {
+            try { $h = [System.IO.File]::Open($c.Final, 'Open', 'Read', 'None'); $h.Dispose() }
+            catch { throw "A program uses $($c.Name) now. Stop that program, for example a server that runs this model. No installed file changed, and the checked new files wait as parts." }
+        }
+    }
+    $moved = [System.Collections.Generic.List[object]]::new()
+    try {
+        foreach ($c in $set) {
+            $m = [pscustomobject]@{ C = $c; Old = $false; New = $false }; $moved.Add($m)
+            if (Test-Path -LiteralPath $c.Final) { & $script:moveFile $c.Final ($c.Final + '.forge-old'); $m.Old = $true }
+            & $script:moveFile $c.Part $c.Final; $m.New = $true
+        }
+    } catch {
+        $e = $_.Exception; if ($e.InnerException) { $e = $e.InnerException }
+        $why = $e.Message.Trim(); if ($why -notmatch '[.!?]$') { $why += '.' }
+        $lost = 0
+        # put back what moved, the last move first
+        for ($i = $moved.Count - 1; $i -ge 0; $i--) {
+            $m = $moved[$i]
+            try {
+                if ($m.New) { [System.IO.File]::Move($m.C.Final, $m.C.Part) }
+                if ($m.Old) { [System.IO.File]::Move($m.C.Final + '.forge-old', $m.C.Final) }
+            } catch { $lost++; Add-UpdLog "Could not put back $($m.C.Name): $($_.Exception.Message)" }
+        }
+        if ($lost) { throw "Forge could not put the new files in place: $why It could not put back $lost old file(s): the log names them. Each file is in the folder, as .forge-old or .part." }
+        throw "Forge could not put the new files in place: $why No installed file changed."
+    }
+    foreach ($c in $set) {
+        Remove-Item -LiteralPath ($c.Final + '.forge-old') -Force -ErrorAction Ignore
+        Set-PartSource $c.Part ''
+        # the record ties the checked file to this model (Test-FileRecord)
+        Set-FileRecord $c.Final $dl.Tag $c.Sha $c.Size
+    }
+    Add-UpdLog "The $($set.Count) checked file(s) are in place."
+}
+
+function Start-ModelDownload($model, [string]$repo, [switch]$Confirmed) {
+    if (Test-WorkRuns) { Set-ModelsStatus 'Another task runs now. Try again when it is complete.'; return }
+    if (-not (Test-HfName $repo)) { return }
+    $curl = Join-Path $env:SystemRoot 'System32\curl.exe'; $cert = Join-Path $env:SystemRoot 'System32\certutil.exe'
+    if (-not (Test-Path -LiteralPath $curl) -or -not (Test-Path -LiteralPath $cert)) { Set-ModelsStatus 'This Windows has no curl.exe or certutil.exe. Download the file in a browser, and put it in the models folder.'; return }
+    # one answer for the details, the download, the disk check and Check it (Get-ModelFileState): the files
+    # that this model still needs in its own folder, with the picture file (mmproj) of a vision model
+    $fs = Get-ModelFileState $model $repo
+    $dir = $fs.Dir
+    $files = @($fs.Rows | Where-Object { $_.State -ne 'verified' })
+    if (-not $files.Count) { Set-ModelsStatus "$($model.Name) is on this computer already."; return }
+    $mm = @($files | Where-Object { $_.Name -like 'mmproj*' })
+    $need = Get-DownloadNeed $fs.Rows; $total = [long](($fs.Rows | Measure-Object Size -Sum).Sum)
+    if ((Get-FreeGB $dir) * 1GB -lt $need * 1.02) { Set-ModelsStatus ('Not sufficient disk space: the download needs {0:N1} GB more on the drive of {1}.' -f ($need / 1GB), $ModelsDir); return }
+    if (-not $Confirmed -and -not (Confirm-User ("Download this model?`n`n{0}{4}`nFrom: huggingface.co/{1}`nTo: {2}`nSize: {3:N1} GB   {5:N1} GB are here   {6:N1} GB to download`n`nA download that stops continues at the same place the next time." -f $model.Name, $repo, $dir, ($total / 1GB), $(if ($mm.Count) { "`nWith: $($mm[0].Name) (for images)" }), (($total - $need) / 1GB), ($need / 1GB)) 'Models')) { return }
+    try { New-Item -ItemType Directory -Force -Path $dir | Out-Null } catch { Set-ModelsStatus "Cannot make the folder $dir : $_"; return }
+    # A file with no fitting record stays where it is (Hugging Face can have a newer file with the same name):
+    # the download writes a new part, and the parts replace the files only after certutil checked all of them.
+    $script:dl = [pscustomobject]@{ Assets = $files; Index = 0; Dir = $dir; Release = $model.Name; Tag = $repo; Backend = 'model'; Checked = [System.Collections.Generic.List[object]]::new() }
+    $script:setupBusy = $true
+    try {
+        Show-ModelsBusy $true
+        Set-ModelsStatus "Starting the download of $($model.Name)..."
+        $list = [System.Collections.Generic.List[object]]::new()
+        foreach ($f in $files) {
+            $part = Join-Path $dir ($f.name + '.part'); $final = Join-Path $dir $f.name
+            $have = if (Test-Path -LiteralPath $part) { (Get-Item -LiteralPath $part).Length } else { 0 }
+            $action = Get-PartAction $have $f.size
+            if ($action -eq 'restart') { Remove-Item -LiteralPath $part -Force }
+            Set-PartSource $part $repo
+            if ($action -ne 'check') {
+                $url = "$($script:hfSite)/$repo/resolve/main/$(if ($f.rel) { $f.rel } else { $f.name })"
+                # "--continue-at -" goes on where a file on the disk stops
+                $list.Add((New-Step "download $($f.name)" $curl ([string[]]@('--location', '--fail', '--silent', '--show-error', '--proto', '=https', '--proto-redir', '=https', '--continue-at', '-', '--output', $part, $url)) $dir $null {
+                    $f = $script:dl.Assets[$script:dl.Index]; $part = Join-Path $script:dl.Dir ($f.name + '.part')
+                    if ((Get-Item -LiteralPath $part).Length -ne $f.size) { throw "$($f.name) has the wrong size" }
+                    Set-ModelsStatus "Checking $($f.name)..."
+                    $script:lastHash = ''
+                }))
+            }
+            # certutil prints the SHA-256 on a line of its own; Add-UpdLog keeps it in $script:lastHash. A checked
+            # file stays a part, with its size and time of writing. After the check of the last file, one step
+            # moves them all (Complete-ModelSwap), so a stop never leaves files of two versions (Codex review F4).
+            $list.Add((New-Step "checksum of $($f.name)" $cert ([string[]]@('-hashfile', $part, 'SHA256')) $dir $null {
+                $f = $script:dl.Assets[$script:dl.Index]; $part = Join-Path $script:dl.Dir ($f.name + '.part')
+                if ($script:lastHash -ne $f.sha) {
+                    Remove-Item -LiteralPath $part -Force -ErrorAction Ignore
+                    Set-PartSource $part ''
+                    throw "$($f.name) does not match its checksum. The file was removed."
+                }
+                $it = Get-Item -LiteralPath $part
+                $script:dl.Checked.Add([pscustomobject]@{ Name = $f.name; Part = $part; Final = (Join-Path $script:dl.Dir $f.name); Sha = $f.sha; Size = [long]$f.size; Written = $it.LastWriteTimeUtc.Ticks })
+                Add-UpdLog "$($f.name): size and checksum are correct."
+                $script:lastHash = ''
+                $script:dl.Index++
+                if ($script:dl.Index -ge @($script:dl.Assets).Count) { Complete-ModelSwap $script:dl }
+            }))
+        }
+        $script:lastHash = ''
+        Start-Steps $list {
+            $name = $script:dl.Release
+            $script:dl = $null; $script:setupBusy = $false
+            Show-ModelsBusy $false
+            Update-Models
+            try { Update-ModelsView } catch { }; try { Update-ShownDetail } catch { }
+            if ($script:setupShown) { try { Update-Setup } catch { } }
+            Set-ModelsStatus "The model $name is ready. Select it in the box at the top, then press Start."
+        } {
+            param($s, $code)
+            $why = if ($code -eq -1 -and $script:stepError) {
+                       $t = Format-StepError
+                       if ($t -match 'checksum') { "$t Download it again." } else { "$t Press Continue to try again." }
+                   }
+                   elseif ($s.Show -like 'download*') { "The download stopped (curl code $code). Check the network connection, then press Continue. The part that is on the disk stays." }
+                   elseif ($s.Show -like 'checksum*') { "Forge could not compute the checksum of the file (certutil code $code). The part on the disk stays: press Continue to try again." }
+                   else { "A step failed: $($s.Show)." }
+            Stop-SetupWork $why
+        } { Stop-SetupWork 'The download was stopped. Press Continue to go on at the same place.' }
+    } catch { Stop-SetupWork "The download could not start: $($_.Exception.Message)" }
+}
+
+# Check it: certutil reads the files that have the names of this model's files but no record of it, and
+# compares each SHA-256 with the one of Hugging Face. A match writes the record; a difference is kept in
+# $script:otherSource, and the details then say that the file came from another source.
+$script:otherSource = @{}
+function Start-ModelCheck($model, [string]$repo) {
+    if (Test-WorkRuns) { Set-ModelsStatus 'Another task runs now. Try again when it is complete.'; return }
+    if (-not (Test-HfName $repo)) { return }
+    $cert = Join-Path $env:SystemRoot 'System32\certutil.exe'
+    if (-not (Test-Path -LiteralPath $cert)) { Set-ModelsStatus 'This Windows has no certutil.exe, so Forge cannot check the file.'; return }
+    $fs = Get-ModelFileState $model $repo
+    $items = @(@($fs.Other) + @($fs.Rows | Where-Object { $_.State -eq 'unknown' }))
+    if (-not $items.Count) { return }
+    $script:dl = [pscustomobject]@{ Assets = $items; Index = 0; Dir = (Split-Path $items[0].Path); Release = $model.Name; Tag = $repo; Backend = 'model' }
+    $script:setupBusy = $true
+    try {
+        Show-ModelsBusy $true
+        $list = [System.Collections.Generic.List[object]]::new()
+        foreach ($it in $items) {
+            $list.Add((New-Step "check $($it.Name)" $cert ([string[]]@('-hashfile', $it.Path, 'SHA256')) (Split-Path $it.Path) $null {
+                $c = $script:dl.Assets[$script:dl.Index]
+                if ($script:lastHash -and $script:lastHash -ceq ([string]$c.Sha).ToLowerInvariant()) {
+                    Set-FileRecord $c.Path $script:dl.Tag $c.Sha $c.Size
+                    [void]$script:otherSource.Remove($c.Path)
+                    Add-UpdLog "$($c.Name): the SHA-256 is the one of $($script:dl.Tag)."
+                } else {
+                    $script:otherSource[$c.Path] = $script:dl.Tag
+                    Add-UpdLog "$($c.Name): the SHA-256 is not the one of $($script:dl.Tag). The file came from another source."
+                }
+                $script:lastHash = ''
+                $script:dl.Index++
+            }))
+        }
+        $script:lastHash = ''
+        Set-ModelsStatus "Checking $($items.Count) file(s) of $($model.Name). A large file takes some minutes..."
+        Start-Steps $list {
+            $script:dl = $null; $script:setupBusy = $false
+            Show-ModelsBusy $false
+            Update-Models
+            try { Update-ModelsView } catch { }; try { Update-ShownDetail } catch { }
+            Set-ModelsStatus 'The check is complete. The details show the result.'
+        } { param($s, $code) Stop-SetupWork "Forge could not compute the checksum of the file (certutil code $code)." } { Stop-SetupWork 'The check was stopped.' }
+    } catch { Stop-SetupWork "The check could not start: $($_.Exception.Message)" }
+}
+
+# ---- Setup: install or update one tool with winget ----
+
+$script:setupBusy = $false
+$script:buildCuda = 'OFF'; $script:buildVulkan = 'OFF'    # set by Test-BuildReady before each build
+$script:wingetExe = (Get-Command winget.exe -ErrorAction Ignore).Source
+if ($script:setupSim['winget'] -eq 'none') { $script:wingetExe = '' }
+
+# The arguments for winget. The package name comes from the table only, never from typed text.
+function Get-InstallArgs([string]$toolName, [string]$state) {
+    $t = $script:setupTools | Where-Object { $_.Name -eq $toolName } | Select-Object -First 1
+    if (-not $t -or -not $t.Winget) { return @() }
+    $verb = if ($state -eq 'old') { 'upgrade' } else { 'install' }
+    $list = @($verb, '--id', $t.Winget, '-e', '--source', 'winget', '--accept-source-agreements', '--accept-package-agreements', '--disable-interactivity')
+    if ($t.Name -eq 'Visual Studio C++ tools') { $list += @('--override', '--passive --wait --add Microsoft.VisualStudio.Workload.VCTools --includeRecommended') }
+    return $list
+}
+
+# What an exit code of winget means (winget-cli, doc "returnCodes.md"): ok, restart, cancelled or failed.
+function Get-InstallOutcome([int]$code) {
+    switch ($code) {
+        0           { return 'ok' }
+        -1978335189 { return 'ok' }          # no applicable update found
+        -1978335135 { return 'ok' }          # the package is installed already
+        -1978334963 { return 'ok' }          # another version is installed already
+        -1978334967 { return 'restart' }     # restart to finish the installation
+        -1978334966 { return 'restart' }     # restart, then try again
+        -1978334965 { return 'restart' }     # the installer starts a restart
+        -1978334964 { return 'cancelled' }   # the user cancelled the installer
+        default     { return 'failed' }
+    }
+}
+
+# the tools that winget can install or update now, in the order of the list
+function Get-InstallList($rows) {
+    if (-not $script:wingetExe) { return @() }
+    return @($rows | Where-Object { $_.Needed -and $_.State -ne 'found' -and -not $_.Installer -and (Get-InstallArgs $_.Name $_.State).Count })
+}
+
+# "Install all": one question that shows each command, then the installs run one after the other
+function Start-AllInstalls([switch]$Confirmed) {
+    $list = @(Get-InstallList $script:setupRows)
+    if (-not $list.Count) { return }
+    if (-not $Confirmed) {
+        $show = ($list | ForEach-Object { "winget " + ((Get-InstallArgs $_.Name $_.State | Select-Object -First 3) -join ' ') + "   ($($_.Name))" }) -join "`n"
+        if (-not (Confirm-User "Install these $($list.Count) tools, one after the other?`n`n$show`n`nEach command accepts the licence terms of its package for you. Windows can ask for permission for each one. If one install fails or needs a restart, the others wait." 'Setup')) { return }
+    }
+    $script:installQueue = [System.Collections.Generic.List[string]]::new()
+    foreach ($r in $list) { $script:installQueue.Add($r.Name) }
+    Start-QueuedInstall
+}
+
+function Start-QueuedInstall {
+    while ($script:installQueue -and $script:installQueue.Count) {
+        $name = $script:installQueue[0]; $script:installQueue.RemoveAt(0)
+        $row = $script:setupRows | Where-Object { $_.Name -eq $name -and $_.Needed -and $_.State -ne 'found' -and -not $_.Installer } | Select-Object -First 1
+        if ($row) { Start-ToolInstall $row -Confirmed; return }      # a tool that is found now is skipped
+    }
+}
+
+function Complete-ToolInstall([string]$name, [int]$code, [string]$why = '') {
+    $script:setupBusy = $false
+    $outcome = Get-InstallOutcome $code
+    try { Update-ProcessPath; Update-Setup } catch { }
+    if ($outcome -eq 'ok' -and $script:installQueue -and $script:installQueue.Count) { Start-QueuedInstall; if ($script:setupBusy) { return } }
+    elseif ($outcome -ne 'ok' -and $script:installQueue -and $script:installQueue.Count) {
+        Add-UpdLog "Not installed after this: $($script:installQueue -join ', ')."
+        $script:installQueue.Clear()
+    }
+    $now = $script:setupRows | Where-Object { $_.Name -eq $name } | Select-Object -First 1
+    if ($outcome -eq 'restart') {
+        $ui.SetupText.Text = "Restart Windows to complete the install of $name. Then start Forge again: Setup continues here."
+    } elseif ($outcome -eq 'cancelled') {
+        $ui.SetupText.Text = "The install of $name was cancelled. Nothing changed."
+    } elseif ($outcome -eq 'failed' -and $why) {
+        $ui.SetupText.Text = "The install of $name did not run: $why"
+    } elseif ($outcome -eq 'failed') {
+        $ui.SetupText.Text = "The install of $name failed (winget code $code). The log below has the reason."
+    } elseif ($now -and $now.State -ne 'found') {
+        # winget says it is done, but this window does not find the tool yet
+        if ($now.Installer) { $ui.SetupText.Text = "Visual Studio is installed, but without the C++ tools. Press 'Open the Visual Studio Installer', then Modify, and select Desktop development with C++. Then press Check again." }
+        elseif ($code -in -1978335135, -1978334963) { $ui.SetupText.Text = "winget reports that $name is installed already, but Forge does not find it. Close Forge and start it again. If it is still missing, repair or install $name again." }
+        else { $ui.SetupText.Text = "$name is installed, but Forge does not find it yet. Close Forge and start it again." }
+    }
+}
+
+function Start-ToolInstall($row, [switch]$Confirmed) {
+    if (Test-WorkRuns) { $ui.SetupText.Text = 'Another task runs now. Try again when it is complete.'; return }
+    $list = Get-InstallArgs $row.Name $row.State
+    if (-not $list.Count -or -not $script:wingetExe) { return }
+    $show = 'winget ' + (($list | ForEach-Object { if ($_ -match '\s') { '"' + $_ + '"' } else { $_ } }) -join ' ')
+    if (-not $Confirmed) {
+        $size = if ($row.SizeGB) { "`n`nThis tool needs approximately $($row.SizeGB) GB on the disk." } else { '' }
+        if (-not (Confirm-User "Install $($row.Name)?`n`nForge runs this command:`n$show`n`nThe command accepts the licence terms of the package for you. Windows can ask for permission.$size" 'Setup')) { return }
+    }
+    $exe = $script:wingetExe; $arguments = [string[]]$list
+    if ($script:setupSim['fake']) {
+        # a test run: no install, only an exit code
+        $exe = $env:ComSpec; $arguments = [string[]]@('/d', '/c', "echo fake install of $($row.Name)& exit /b $([int]$script:setupSim['fakecode'])")
+    }
+    $script:setupBusy = $true
+    try {
+        $script:setupTool = $row.Name
+        $ui.SetupLog.Visibility = 'Visible'
+        $ui.SetupText.Text = "Installing $($row.Name)... Do not close this window."
+        Show-SetupRows $script:setupRows                 # the buttons go off while the install runs
+        # an installer must run to its end, so this step cannot be cancelled
+        Start-Steps @(New-Step $show $exe $arguments ([System.IO.Path]::GetPathRoot($env:SystemRoot)) $null $null -noCancel) {
+            Complete-ToolInstall $script:setupTool 0
+        } {
+            param($s, $code)
+            Complete-ToolInstall $script:setupTool ([int]$code) $(if ($code -eq -1) { Format-StepError } else { '' })
+        } {
+            Complete-ToolInstall $script:setupTool -1978334964
+        }
+    } catch { $script:setupBusy = $false; $ui.SetupText.Text = "The install could not start: $($_.Exception.Message)"; try { Show-SetupRows $script:setupRows } catch { } }
+}
+
 # ---- the step runner ----
 
 # $noCancel: the step writes the source folder (git merge). It always runs to its end;
@@ -1988,7 +4364,31 @@ function New-Step([string]$show, [string]$exe, [string[]]$arguments, [string]$cw
     return [pscustomobject]@{ Show = $show; Exe = $exe; Args = $arguments; Cwd = $cwd; Env = $env; Ok = $ok; NoCancel = [bool]$noCancel }
 }
 
+# Runs a done, fail or cancel callback of the step runner. A callback that throws must not leave a
+# task marked as running: Setup work ends with Stop-SetupWork, and an update shows its real state.
+function Invoke-StepCallback([scriptblock]$block, [object[]]$params) {
+    try { & $block @params }
+    catch {
+        $err = $_.Exception.Message
+        Add-UpdLog "Stopped: $err"
+        if (($script:setupBusy -or $script:dl) -and -not $script:step -and -not $script:test) {
+            try { Stop-SetupWork "Stopped: $err" } catch { $script:setupBusy = $false; $script:dl = $null }
+        }
+        if ($script:upd -in $script:updBusy -and -not $script:step) {
+            try { Update-Versions } catch { try { Set-Upd 'failed' "Stopped: $err" } catch { } }
+        }
+    }
+}
+
+# the error of the last step that failed in Forge itself (a check after the step, or a start), as one sentence
+function Format-StepError {
+    $t = [string]$script:stepError
+    if ($t -and $t -notmatch '[.!?]$') { $t += '.' }
+    return $t
+}
+
 function Start-Steps($list, [scriptblock]$done, [scriptblock]$fail, [scriptblock]$cancel) {
+    $script:stepError = ''
     $script:steps.Clear()
     foreach ($x in $list) { $script:steps.Add($x) }
     $script:onDone = $done; $script:onFail = $fail; $script:onCancel = $cancel
@@ -2001,7 +4401,7 @@ function Start-NextStep {
     if ($script:steps.Count -eq 0) {
         $script:step = $null
         $d = $script:onDone; $script:onDone = $null
-        if ($d) { & $d }
+        if ($d) { Invoke-StepCallback $d @() }
         return
     }
     $s = $script:steps[0]; $script:steps.RemoveAt(0)
@@ -2014,7 +4414,9 @@ function Start-NextStep {
         $script:step = $null; $script:steps.Clear()
         $task.Protected = $false
         Add-UpdLog "Could not start: $_"
-        if ($script:onFail) { & $script:onFail $s -1 }
+        $inner = if ($_.Exception.InnerException) { $_.Exception.InnerException.Message } else { $_.Exception.Message }
+        $script:stepError = "$($s.Show) could not start: $inner"
+        if ($script:onFail) { Invoke-StepCallback $script:onFail @($s, -1) }
     }
 }
 
@@ -2039,25 +4441,26 @@ function Update-Tasks {
     if ($script:taskCancel) {
         $script:steps.Clear(); $script:taskCancel = $false
         Add-UpdLog 'Cancelled.'
-        if ($script:onCancel) { & $script:onCancel }
+        if ($script:onCancel) { Invoke-StepCallback $script:onCancel @() }
     } elseif ($code -eq 0 -and $script:cancelAfter) {
         # Cancel came while a step that must not be killed ran: stop here, after it
         $script:steps.Clear(); $script:cancelAfter = $false
         Add-UpdLog 'Cancelled after the source update. The source is complete; it is not built yet.'
-        if ($script:onCancel) { & $script:onCancel }
+        if ($script:onCancel) { Invoke-StepCallback $script:onCancel @() }
     } elseif ($code -eq 0) {
         try { if ($s.Ok) { & $s.Ok } }
         catch {
             $script:steps.Clear()
             Add-UpdLog "Stopped: $_"
-            if ($script:onFail) { & $script:onFail $s -1 }
+            $script:stepError = $_.Exception.Message
+            if ($script:onFail) { Invoke-StepCallback $script:onFail @($s, -1) }
             return
         }
         Start-NextStep
     } else {
         $script:steps.Clear()
         Add-UpdLog "Stopped with exit code $code."
-        if ($script:onFail) { & $script:onFail $s $code }
+        if ($script:onFail) { Invoke-StepCallback $script:onFail @($s, $code) }
     }
 }
 
@@ -2083,6 +4486,7 @@ function Get-FetchArgs {
 }
 
 function Start-Check {
+    if ($script:setupBusy) { Add-UpdLog 'Setup installs a tool now. Try again when it is complete.'; return }
     if ($script:upd -in $script:updBusy -or -not $script:RepoDir) { return }
     if (-not $script:gitExe) { Add-UpdLog 'Git is not installed, so the remote check cannot run.'; return }
     Set-Upd 'checking' 'Checking the remote...'
@@ -2102,6 +4506,20 @@ function Start-Check {
 # ---- build ----
 
 # all checks before a build; false = the build must not start (the reason is in the log)
+# Which GPU support a build gets: 'cuda', 'vulkan' or 'cpu'. A build that exists keeps its choice.
+# Ask holds a question when the answer is 'cpu' on a computer that has a GPU.
+function Get-BuildBackend([string]$maker, [bool]$hasCuda, [bool]$hasVulkan, [string]$cachedCuda, [string]$cachedVulkan) {
+    $mk = { param($n, $ask) [pscustomobject]@{ Name = $n; Ask = $ask } }
+    if ($cachedCuda -eq 'ON' -and $hasCuda) { return (& $mk 'cuda' '') }
+    if ($cachedVulkan -eq 'ON' -and $hasVulkan) { return (& $mk 'vulkan' '') }
+    if ($cachedCuda -eq 'OFF' -and $cachedVulkan -ne 'ON') { return (& $mk 'cpu' '') }
+    if ($hasCuda -and $maker -in 'nvidia', 'none') { return (& $mk 'cuda' '') }
+    if ($hasVulkan -and $maker -in 'amd', 'intel') { return (& $mk 'vulkan' '') }
+    if ($maker -eq 'nvidia') { return (& $mk 'cpu' "The CUDA toolkit was not found.`n`nBuild for the CPU only? The model then does not use the GPU.") }
+    if ($maker -in 'amd', 'intel') { return (& $mk 'cpu' "The Vulkan SDK was not found.`n`nBuild for the CPU only? The model then does not use the GPU.") }
+    return (& $mk 'cpu' '')
+}
+
 function Test-BuildReady {
     Set-Upd $script:upd 'Checking the tools...'
     $win.Dispatcher.Invoke([Action]{}, [Windows.Threading.DispatcherPriority]::Render)
@@ -2115,13 +4533,13 @@ function Test-BuildReady {
     # keep the choice of the build that exists; a new build uses CUDA when the toolkit is there
     $cache = Join-Path $script:RepoDir 'build-win\CMakeCache.txt'
     $cached = if (Test-Path -LiteralPath $cache) { [string](Select-String -LiteralPath $cache -Pattern '^GGML_CUDA:BOOL=(\w+)' | Select-Object -First 1 | ForEach-Object { $_.Matches[0].Groups[1].Value }) } else { '' }
-    $hasCuda = [bool](Find-Tool 'nvcc.exe')
-    if ($cached -eq 'OFF') { $script:buildCuda = 'OFF' }
-    elseif ($hasCuda) { $script:buildCuda = 'ON' }
-    else {
-        if (-not (Confirm-User "The CUDA toolkit was not found.`n`nBuild for the CPU only? The model then does not use the GPU." 'Build')) { Add-UpdLog 'Not built: no CUDA toolkit.'; return $false }
-        $script:buildCuda = 'OFF'
-    }
+    $cachedV = if (Test-Path -LiteralPath $cache) { [string](Select-String -LiteralPath $cache -Pattern '^GGML_VULKAN:BOOL=(\w+)' | Select-Object -First 1 | ForEach-Object { $_.Matches[0].Groups[1].Value }) } else { '' }
+    $maker = (Get-Hardware $script:RepoDir).Maker
+    $b = Get-BuildBackend $maker ([bool](Find-Tool 'nvcc.exe')) ([bool]((Find-Tool 'glslc.exe') -and $env:VULKAN_SDK)) $cached $cachedV
+    if ($b.Ask -and -not (Confirm-User $b.Ask 'Build')) { Add-UpdLog 'Not built: no GPU toolkit.'; return $false }
+    $script:buildCuda = if ($b.Name -eq 'cuda') { 'ON' } else { 'OFF' }
+    $script:buildVulkan = if ($b.Name -eq 'vulkan') { 'ON' } else { 'OFF' }
+    Add-UpdLog "The build is for: $($b.Name)."
     if ($script:state -in 'Loading', 'Ready') {
         if (-not (Confirm-User "The server must stop before the build, because Windows locks its files.`n`nStop the server now?" 'Build')) { Add-UpdLog 'Not built: the server runs.'; return $false }
         Stop-Server
@@ -2198,6 +4616,7 @@ function Restore-Programs {
 }
 
 function Start-Build([switch]$Checked) {
+    if ($script:setupBusy) { Add-UpdLog 'Setup installs a tool now. Try again when it is complete.'; return }
     if ($script:upd -in $script:updBusy -and -not $Checked) { return }
     if (-not $Checked -and -not (Test-BuildReady)) { Update-Versions; return }
     try { Backup-Programs } catch { Add-UpdLog "Not built: could not copy the programs first: $_"; Update-Versions; return }
@@ -2206,7 +4625,7 @@ function Start-Build([switch]$Checked) {
     # the version text has "-dev" unless the folder is exactly at a release tag
     $exact = [string](Invoke-GitText describe --tags --exact-match --match 'v*' | Select-Object -First 1)
     $isDev = if ($exact -match '^v\d+\.\d+\.\d+$') { 'OFF' } else { 'ON' }
-    $configure = @('-S', $dir, '-B', (Join-Path $dir 'build-win'), '-G', 'Ninja', "-DGGML_CUDA=$($script:buildCuda)", '-DCMAKE_BUILD_TYPE=Release', "-DLLAMA_BUILD_IS_DEV=$isDev")
+    $configure = @('-S', $dir, '-B', (Join-Path $dir 'build-win'), '-G', 'Ninja', "-DGGML_CUDA=$($script:buildCuda)", "-DGGML_VULKAN=$($script:buildVulkan)", '-DCMAKE_BUILD_TYPE=Release', "-DLLAMA_BUILD_IS_DEV=$isDev")
     $build = @('--build', (Join-Path $dir 'build-win'), '-j')
     Set-Upd 'building' 'Building...'
     Start-Steps @(
@@ -2231,6 +4650,7 @@ function Start-Build([switch]$Checked) {
 # ---- update ----
 
 function Start-Update {
+    if ($script:setupBusy) { Add-UpdLog 'Setup installs a tool now. Try again when it is complete.'; return }
     if ($script:upd -in $script:updBusy) { return }
     $s = Get-SourceVersion
     if (-not $s -or -not $s.Default) { Add-UpdLog 'Not updated: cannot read the repository.'; return }
@@ -2282,6 +4702,7 @@ function Start-Update {
 # ---- clone ----
 
 function Start-Clone {
+    if ($script:setupBusy) { Add-UpdLog 'Setup installs a tool now. Try again when it is complete.'; return }
     if ($script:upd -in $script:updBusy) { return }
     $target = $ui.RepoBox.Text.Trim().TrimEnd('\')
     if (-not [System.IO.Path]::IsPathFullyQualified($target)) { Add-UpdLog 'Type a full folder path for the clone, for example C:\llama.cpp'; return }
@@ -2355,7 +4776,18 @@ function Select-RepoFolder {
     }
 }
 
+if (-not $PSBoundParameters.ContainsKey('ModelsDir')) {
+    $savedDir = [string](Get-ModelsData).modelsDir
+    if ($savedDir -and (Test-Path -LiteralPath $savedDir -PathType Container)) { $ModelsDir = $savedDir }
+}
 Update-Models
+if (-not (Test-Path $settingsFile)) {
+    $cores = try { [int]((Get-CimInstance Win32_Processor -ErrorAction Stop | Measure-Object NumberOfCores -Sum).Sum) } catch { 0 }
+    if ($cores -ge 1) { $ui.ThreadsBox.Text = [string]$cores }
+    # A new user: llama.cpp fits the model to the memory itself. The values in the window (99 layers,
+    # 32 expert layers on the CPU) suit one large model; set, they stop that fit for all others.
+    $ui.NglBox.Text = 'auto'; $ui.MoeBox.Text = '0'
+}
 Restore-Settings
 # One time: exact loading progress needs --load-mode none (llama.cpp also names it as the faster
 # mode when expert layers stay on the CPU). The user can set it back in Performance, Advanced.
@@ -2408,7 +4840,11 @@ $ui.CopyKeyBtn.Add_Click({
     Add-Log 'The API key is on the clipboard.'
 })
 $ui.RescanBtn.Add_Click({ Update-Models; Update-CommandLine })
-$ui.CopyBtn.Add_Click({ [Windows.Clipboard]::SetText($ui.CmdBox.Text) })
+# Copy gives the command line as Start would run it now (secrets masked), not an older text of the box: a file
+# can change after the last update of the box, for example the picture file. The clipboard is one step, so the
+# self test can take the text and leave the clipboard of the user alone.
+$script:setClipboard = { param([string]$text) [Windows.Clipboard]::SetText($text) }
+$ui.CopyBtn.Add_Click({ Update-CommandLine; & $script:setClipboard $ui.CmdBox.Text })
 $ui.ClearBtn.Add_Click({ $ui.LogBox.Clear() })
 $ui.StartBtn.Add_Click({ try { Start-Server } catch { Add-Log "Start failed: $_"; Set-State 'Failed' 'Start failed' } })
 $ui.StopBtn.Add_Click({ Stop-Server })
@@ -2520,6 +4956,31 @@ $ui.ChannelBox.Add_SelectionChanged({
     $e.Handled = $true                       # must not reach the handler of the tabs
     try { Save-Settings; if ($script:upd -notin $script:updBusy) { Update-Versions } } catch { }
 })
+$ui.SetupCheckBtn.Add_Click({
+    # a check while work runs would redraw the buttons of that work
+    if (Test-SetupRuns) { return }
+    try { Update-ProcessPath; Update-Setup } catch { $ui.SetupText.Text = "The check failed: $_" }
+})
+$ui.SetupAllBtn.Add_Click({ try { Start-AllInstalls } catch { $ui.SetupText.Text = "Failed: $_" } })
+$ui.SetupTestBtn.Add_Click({ try { Start-SetupTest } catch { $ui.SetupText.Text = "Failed: $_" } })
+$ui.SetupUseBtn.Add_Click({ try { Set-StartSettings } catch { $ui.SetupText.Text = "Failed: $_" } })
+$ui.SetupReportBtn.Add_Click({ try { Save-SetupReport } catch { $ui.SetupText.Text = "Failed: $_" } })
+$ui.SetupModelsBtn.Add_Click({ Show-Page 'Models' })
+$ui.ModelsSearchBtn.Add_Click({ try { Start-ModelsSearch } catch { $ui.ModelsText.Text = "Failed: $_" } })
+$ui.ModelsSearchBox.Add_KeyDown({ param($sender, $e) if ($e.Key -eq 'Return') { $e.Handled = $true; try { Start-ModelsSearch } catch { $ui.ModelsText.Text = "Failed: $_" } } })
+$ui.ModelsFitsChk.Add_Click({ try { Update-ModelsView } catch { } })
+$ui.ModelsCancelBtn.Add_Click({ Stop-Task })
+$ui.ModelsOpenBtn.Add_Click({ try { if (Test-Path -LiteralPath $ModelsDir) { Start-Process explorer.exe -ArgumentList ('"' + $ModelsDir + '"') } else { $ui.ModelsText.Text = "The folder $ModelsDir does not exist yet. A download makes it." } } catch { } })
+$ui.ModelsDirBtn.Add_Click({ try { Select-ModelsDir } catch { $ui.ModelsText.Text = "Failed: $_" } })
+$ui.SetupNextBtn.Add_Click({
+    try {
+        # the state decides, not the text on the button
+        if ($script:test) { Add-TestRow 'note' 'The test was cancelled' ''; Stop-SetupTest 'The test was cancelled.' $false }
+        elseif ($script:setupBusy -or $script:setupFollow) { if ($script:step -and ($script:setupFollow -or -not $script:step.NoCancel)) { Stop-Task } }
+        elseif ($script:setupNext -eq 'Start') { Start-SetupSource }
+        elseif ($script:setupNext) { Show-Page $script:setupNext }
+    } catch { $ui.SetupText.Text = "Failed: $_" }
+})
 $ui.CopyFixBtn.Add_Click({
     $fix = @($script:pre | Where-Object { -not $_.Ok } | ForEach-Object { "$($_.Name): $($_.Fix)" })
     if ($fix) { [Windows.Clipboard]::SetText(($fix -join "`r`n")); Add-UpdLog 'The fix commands are on the clipboard.' }
@@ -2531,10 +4992,28 @@ $timer.Interval = [TimeSpan]::FromSeconds(1)
 $timer.Add_Tick({ try { Update-Status } catch { } })
 $taskTimer = [Windows.Threading.DispatcherTimer]::new()
 $taskTimer.Interval = [TimeSpan]::FromMilliseconds(300)
-$taskTimer.Add_Tick({ try { Update-Tasks } catch { Add-UpdLog "Task error: $_" }; try { Update-LoadBar } catch { } })
+$taskTimer.Add_Tick({ try { Update-Tasks } catch { Add-UpdLog "Task error: $_" }; try { Update-LoadBar } catch { }; try { Update-SetupProgress } catch { }; try { Update-SetupTest } catch { }; try { Update-HfJobs } catch { }; try { Clear-StaleBusy } catch { }; try { Update-SetupNext } catch { }; try { Update-DetailButtons } catch { } })
 $win.Add_Closing({
     param($sender, $e)
     $loadProg.Stop()
+    if ($script:setupBusy -or $script:test) {
+        if ($script:step -and $script:step.NoCancel -and -not $script:setupFollow) {
+            # an installer must run to its end
+            [void][Windows.MessageBox]::Show($win, 'Setup installs a tool now. Wait until the install is complete, then close the window.', 'Close', 'OK', 'Information')
+            $e.Cancel = $true
+            return
+        }
+        if ($script:step -or $script:test) {
+            $what = if ($script:test) { 'The Setup test runs now.' } elseif ($script:dl -and $script:dl.Backend -eq 'model') { 'A model download runs now. It continues at the same place the next time.' } else { 'A download runs now.' }
+            if (-not (Confirm-User "$what`n`nStop it and close the window?" 'Close')) { $e.Cancel = $true; return }
+            if ($script:test) { try { $script:testRunner.Stop() } catch { }; $script:test = $null }
+            if ($script:step) { $script:taskCancel = $true; $task.Stop(); if ($task.P) { [void]$task.P.WaitForExit(5000) } }
+        }
+        # nothing runs now; a download of programs leaves no half files (a model keeps its part file)
+        $wasPrograms = [bool]($script:dl -and $script:dl.Backend -ne 'model')
+        $script:dl = $null; $script:setupBusy = $false
+        if ($wasPrograms) { Remove-SetupTemp }
+    }
     if ($script:step -and $script:step.NoCancel) {
         [void][Windows.MessageBox]::Show($win, 'Git writes the source files now. Wait a moment, then close the window.', 'Close', 'OK', 'Information')
         $e.Cancel = $true
@@ -2552,10 +5031,17 @@ $win.Add_Closing({
         if ($task.P) { [void]$task.P.WaitForExit(5000) }
         if ($wasBuild) { Restore-Programs }
     }
-    $timer.Stop(); $taskTimer.Stop(); $runner.Stop()
+    $timer.Stop(); $taskTimer.Stop(); $runner.Stop(); try { $script:testRunner.Stop() } catch { }
 })
 
 if ($SelfTest) {
+    # A check that must hold. It prints "check ok" or "check FAILED"; one FAILED check makes the
+    # self test end with exit code 1, so a regression cannot pass as a line that nobody reads.
+    $script:selfFailed = [System.Collections.Generic.List[string]]::new()
+    function Assert-Check([bool]$ok, [string]$name) {
+        if ($ok) { "check ok: $name" } else { $script:selfFailed.Add($name); "check FAILED: $name" }
+    }
+    $script:selfForgeRan = Test-ForgeRuns              # a Forge window of this data folder can write it
     "models: $($ui.ModelBox.Items.Count)"
     "command: $(Format-CommandLine)"
     "nvidia-smi: $($script:nvidiaSmi)"
@@ -2605,6 +5091,811 @@ if ($SelfTest) {
     $ui.ExtraBox.Text = '--load-mode mmap'; $two = ((Get-TuneArgs).Args -join ' ')
     $ui.ExtraBox.Text = $keepExtra2; $ui.T_LoadMode.SelectedIndex = $keepMode
     "load mode from the field: [$one] | not a second time when the extra options name it: [$two]"
+    # Setup: the rules, with made-up rows (no tool runs)
+    "setup opens for a new user: $(Test-SetupWanted '' $null) | not with a folder: $(Test-SetupWanted 'C:\x' $null) | not after it is done: $(Test-SetupWanted '' ([pscustomobject]@{ done = $true }))"
+    "version old: 3.9 < 3.14 $(Test-VersionOld 'cmake version 3.9.1' '3.14') | 4.5 $(Test-VersionOld 'cmake version 4.5.0' '3.14') | no minimum $(Test-VersionOld '1.0' '') | unreadable $(Test-VersionOld 'abc' '3.14')"
+    $mk = { param($n, $s, $need) [pscustomobject]@{ Name = $n; State = $s; Need = $need; Needed = $true; SizeGB = 2.0 } }
+    $r1 = @((& $mk 'Git' 'found' 'clone'), (& $mk 'CMake' 'missing' 'build'), (& $mk 'WebView2 Runtime' 'found' 'run'))
+    $s1 = Get-SetupSummary $r1 $false $false 0; $s2 = Get-SetupSummary $r1 $true $true 0; $s3 = Get-SetupSummary $r1 $true $true 2
+    $r2 = @((& $mk 'Git' 'found' 'clone'), (& $mk 'WebView2 Runtime' 'missing' 'run'))
+    $s4 = Get-SetupSummary $r2 $true $true 2; $s5 = Get-SetupSummary @((& $mk 'Git' 'found' 'clone')) $false $false 0
+    "setup steps: build tool missing, no programs $($s1.Step) -> $($s1.Next), a build needs [$($s1.BuildNeeds -join ',')] | same with programs $($s2.Step) | with models $($s3.Step) | run tool missing $($s4.Step) | tools ready, no folder $($s5.Step) -> $($s5.Next), a build needs [$($s5.BuildNeeds -join ',')]"
+    $dg = 'sha256:' + ('ab' * 32); $base = $script:releaseFiles + 'b1/'
+    $mkA = { param($n, $url, $digest) [pscustomobject]@{ name = $n; browser_download_url = $(if ($url) { $url } else { $base + $n }); digest = $digest; size = 5 } }
+    $fake = @((& $mkA 'llama-b1-bin-win-cuda-13.5-x64.zip' '' $dg), (& $mkA 'llama-b1-bin-win-cuda-12.4-x64.zip' '' $dg), (& $mkA 'cudart-llama-bin-win-cuda-12.4-x64.zip' '' $dg), (& $mkA 'cudart-llama-bin-win-cuda-13.5-x64.zip' '' $dg),
+              (& $mkA 'llama-b1-bin-win-vulkan-x64.zip' '' $dg), (& $mkA 'llama-b1-bin-win-cpu-x64.zip' 'https://example.com/llama-b1-bin-win-cpu-x64.zip' $dg), (& $mkA 'llama-b1-bin-win-cpu-arm64.zip' '' $dg))
+    "release files: cuda [$((Select-ReleaseAssets $fake 'cuda' | ForEach-Object { $_.name }) -join ', ')] | vulkan [$((Select-ReleaseAssets $fake 'vulkan' | ForEach-Object { $_.name }) -join ', ')] | cpu from another site [$((Select-ReleaseAssets $fake 'cpu' | ForEach-Object { $_.name }) -join ', ')] | no checksum [$((Select-ReleaseAssets @((& $mkA 'llama-b1-bin-win-vulkan-x64.zip' '' '')) 'vulkan' | ForEach-Object { $_.name }) -join ', ')]"
+    $f13 = @((& $mkA 'llama-b1-bin-win-cuda-13-x64.zip' '' $dg), (& $mkA 'cudart-llama-bin-win-cuda-13-x64.zip' '' $dg), (& $mkA 'llama-b1-bin-win-cuda-12.4-x64.zip' '' $dg), (& $mkA 'cudart-llama-bin-win-cuda-12.4-x64.zip' '' $dg))
+    "cuda versions with one part: with 12.4 [$((Select-ReleaseAssets $f13 'cuda' | ForEach-Object { $_.name }) -join ', ')] | 13 only [$((Select-ReleaseAssets @($f13[0], $f13[1]) 'cuda' | ForEach-Object { $_.name }) -join ', ')] | sort keys $(ConvertTo-SortVersion '13') $(ConvertTo-SortVersion '12.4') $(ConvertTo-SortVersion 'x')"
+    "hf names: ok $(Test-HfName 'ggml-org/gemma-3-1b-it-GGUF') | no owner $(Test-HfName 'model') | dots $(Test-HfName 'a/..') | a path $(Test-HfName 'a/b/c') | a query $(Test-HfName 'a/b?x=1') | a space $(Test-HfName 'a/b c')"
+    $sha = 'cd' * 32
+    $mkF = { param($path, $size, $oid, $type) [pscustomobject]@{ type = $(if ($type) { $type } else { 'file' }); path = $path; size = $size; lfs = [pscustomobject]@{ oid = $oid } } }
+    $ent = @((& $mkF 'm-Q4.gguf' 8GB $sha), (& $mkF 'm-Q8-00001-of-00002.gguf' 10GB $sha), (& $mkF 'm-Q8-00002-of-00002.gguf' 9GB $sha), (& $mkF 'm-F16-00001-of-00003.gguf' 40GB $sha),
+             (& $mkF 'mmproj-m.gguf' 1GB $sha), (& $mkF 'sub/m-Q2.gguf' 2GB $sha), (& $mkF 'm-Q3.gguf' 3GB ''), (& $mkF 'README.md' 100 $sha), (& $mkF 'dir.gguf' 5 $sha 'directory'))
+    $gm = Group-HfModels (Select-HfFiles $ent)
+    $hwT = [pscustomobject]@{ VramMiB = 12288; RamGB = 96 }; $ms = @([pscustomobject]@{ Name = 'a'; Bytes = 3GB }, [pscustomobject]@{ Name = 'b'; Bytes = 8GB }, [pscustomobject]@{ Name = 'c'; Bytes = 40GB })
+    "best fit: 12 GB GPU -> $((Get-BestFit $ms $hwT).Model.Name) $((Get-BestFit $ms $hwT).State) | no GPU, 8 GB RAM -> $((Get-BestFit $ms ([pscustomobject]@{ VramMiB = 0; RamGB = 8 })).Model.Name) | all too large -> [$(Get-BestFit @([pscustomobject]@{ Name = 'z'; Bytes = 900GB }) $hwT)]"
+    "search words: ok $(Test-HfQuery 'gemma 3n e4b') | a slash $(Test-HfQuery 'a/b') | an ampersand $(Test-HfQuery 'a&filter=x') | one letter $(Test-HfQuery 'a')"
+    $sub = Select-HfFiles @((& $mkF 'Q4/big-Q4-00001-of-00002.gguf' 1GB $sha), (& $mkF 'Q4/big-Q4-00002-of-00002.gguf' 40GB $sha), (& $mkF 'MTP/mtp-big-Q8.gguf' 4GB $sha), (& $mkF 'mtp-big-Q8.gguf' 4GB $sha), (& $mkF 'a/b/deep.gguf' 1GB $sha), (& $mkF '../up.gguf' 1GB $sha), (& $mkF 'Q4/..gguf' 1GB $sha))
+    "files in folders: [$(($sub | ForEach-Object { $_.rel }) -join ', ')] | models: [$((Group-HfModels $sub | ForEach-Object { '{0} {1:N0} GB' -f $_.Name, ($_.Bytes / 1GB) }) -join ', ')] | helper file is not a model: $(Test-NotAModelName 'mtp-Qwen3.8-Flash-Next-Q8_0.gguf')"
+    "not a model: $(Test-NotAModelName 'Lynx-E4B-CyberAgent.imatrix.gguf') $(Test-NotAModelName 'imatrix.gguf') | a model: $(Test-NotAModelName 'Lynx-E4B-CyberAgent.i1-Q4_K_M.gguf') $(Test-NotAModelName 'm-Q4.gguf')"
+    "hf list without it: $((Group-HfModels (Select-HfFiles @((& $mkF 'x.imatrix.gguf' 5MB $sha), (& $mkF 'x.i1-Q4_K_M.gguf' 4GB $sha))) | ForEach-Object { $_.Name }) -join ', ')"
+    "hf files: $(($gm | ForEach-Object { '{0}={1:N0}GB/{2}' -f $_.Name, ($_.Bytes / 1GB), $_.Files.Count }) -join ' | ') (not listed: a part set with parts missing, mmproj, a file with no checksum)"
+    "fit with a GPU in the processor (16 GB of 32 GB RAM): 8 GB $((Get-ModelFit 8GB 16384 32 $true).State) | 20 GB $((Get-ModelFit 20GB 16384 32 $true).State) | 30 GB $((Get-ModelFit 30GB 16384 32 $true).State) (as a card: $((Get-ModelFit 30GB 16384 32).State))"
+    $igpu = [pscustomobject]@{ Backend = 'Vulkan'; Index = 0; Name = 'AMD Radeon(TM) Graphics'; TotalMiB = 78173; FreeMiB = 74000; Integrated = $true }
+    $card = [pscustomobject]@{ Backend = 'Vulkan'; Index = 1; Name = 'NVIDIA GeForce RTX 5070'; TotalMiB = 11943; FreeMiB = 11000; Integrated = $false }
+    $gs = { param($l) $x = Get-GpuSummary $l; '{0} {1} MiB shared {2}' -f $x.Name, $x.VramMiB, $x.Shared }
+    "gpu summary: card and processor [$(& $gs @($igpu, $card))] | processor only [$(& $gs @($igpu))] | processor seen twice [$(& $gs @($igpu, $igpu))] | two cards [$(& $gs @($card, $card))] | none [$(& $gs @())]"
+    $script:devCache['made-up key'] = [pscustomobject]@{ List = @() }; Update-ProcessPath
+    "device lists after Check again: $($script:devCache.Count) kept"
+    "gpu memory not known yet: 8 GB -> $((Get-ModelFit 8GB -1 32).State), $((Get-ModelFit 8GB -1 32).Text)"
+    "model fit on 12 GB + 96 GB: 8 GB $((Get-ModelFit 8GB 12288 96).State) | 14 GB $((Get-ModelFit 14GB 12288 96).State) | 120 GB $((Get-ModelFit 120GB 12288 96).State) | no GPU, 8 GB: $((Get-ModelFit 8GB 0 32).State), $((Get-ModelFit 8GB 0 32).Text)"
+    # the Models page: its rules, with made-up answers (no network)
+    $tplTools = '{%- if tools %}tools here{%- endif %}'
+    $mkL = { param($id, $tpl, $gated, $pipe, $private) [pscustomobject]@{ id = $id; downloads = 1234567; likes = 42; lastModified = '2026-12-01T00:00:00.000Z'; gated = $gated; private = [bool]$private; pipeline_tag = $pipe; gguf = [pscustomobject]@{ chat_template = $tpl; architecture = 'qwen35'; context_length = 262144; total = 35000000000 } } }
+    $fakeList = @((& $mkL 'a/coder-GGUF' $tplTools $false 'text-generation'), (& $mkL 'b/image-GGUF' '' $false 'text-to-image'), (& $mkL 'c/gated-GGUF' 'x' 'manual' 'image-text-to-text'), (& $mkL 'no-owner' 'x' $false ''), (& $mkL 'd/private-GGUF' 'x' $false '' $true))
+    $selL = @(Select-HfList $fakeList)
+    "models list: kept [$(($selL | ForEach-Object { $_.Repo }) -join ', ')] of 5 (no chat template, a bad name and a private one are out) | tools: $($selL[0].Flags.Tools) | needs an account: $($selL[1].Flags.Gated) | images: $($selL[1].Flags.Vision)"
+    $mkC = { param($id, $tools) [pscustomobject]@{ Repo = $id; Flags = [pscustomobject]@{ Tools = $tools } } }
+    "coding list: [$((Select-CodingModels @((& $mkC 'a/General-GGUF' $true), (& $mkC 'b/No-Tools-Coder-GGUF' $false), (& $mkC 'c/Some-Coder-GGUF' $true), (& $mkC 'd/Chat-GGUF' $true)) | ForEach-Object { $_.Repo }) -join ', ')] (code names first; the one with no tool support is out)"
+    "models list for a search: kept [$((Select-HfList $fakeList $true | ForEach-Object { $_.Repo }) -join ', ')] (the image model stays out)"
+    "models uri: $((Get-HfListUri 'trendingScore' 'gemma 4b' 'abc%3D') -replace '&expand\[\]=[a-zA-Z_]+', '') | bad sort -> $(((Get-HfListUri 'x; rm' '' '') -split '&')[1]) | bad query is left out: $(-not ((Get-HfListUri 'likes' 'a&b=c' '') -match 'search='))"
+    "next page: [$(Get-HfNextCursor '<https://huggingface.co/api/models?filter=gguf&cursor=eyJ4IjoxfQ%3D%3D>; rel="next"')] | none: [$(Get-HfNextCursor '')]"
+    "long tag: [$(Get-PlainExcerpt ('Run it here: <img width="900" alt="x" src="https://example.com/' + ('a' * 900) + '"> Done.'))] | open tag at the end: [$(Get-PlainExcerpt ('Text <img src="' + ('b' * 50)))]"
+    "excerpt: [$(Get-PlainExcerpt "---`nlicense: mit`n---`n# Title`n<script>alert(1)</script> **Bold** [a link](https://evil.example/x) ![pic](p.png) text`u{7} end" 80)] | cap: $((Get-PlainExcerpt ('word ' * 400)).Length)"
+    "part file: smaller $(Get-PartAction 5 10) | complete $(Get-PartAction 10 10) | larger $(Get-PartAction 11 10) | none $(Get-PartAction 0 10)"
+    "numbers: $(Format-Count 17046819) | $(Format-Count 2588) | $(Format-Count 35000000000) | age $(Format-Age ([datetime]::UtcNow.AddDays(-3).ToString('o'))) | bad date [$(Format-Age 'x')]"
+    $sha = 'cd' * 32
+    $mkS = { param($n, $size, $h) [pscustomobject]@{ rfilename = $n; size = $size; lfs = [pscustomobject]@{ sha256 = $h } } }
+    $fakeDetail = [pscustomobject]@{ id = 'a/coder-GGUF'; downloads = 5; likes = 1; lastModified = '2026-12-01T00:00:00.000Z'; gated = $false; pipeline_tag = 'image-text-to-text'
+        cardData = [pscustomobject]@{ license = 'apache-2.0<b>'; base_model = @('x/base', 'bad name') }; gguf = [pscustomobject]@{ chat_template = $tplTools; architecture = 'qwen35'; context_length = 262144; total = 9000000000 }
+        siblings = @((& $mkS 'coder-Q4_K_M.gguf' 5GB $sha), (& $mkS 'coder-Q8_0.gguf' 9GB $sha), (& $mkS 'coder.imatrix.gguf' 5MB $sha), (& $mkS 'mmproj-coder-f16.gguf' 800MB $sha), (& $mkS 'mmproj-coder-Q8.gguf' 500MB $sha), (& $mkS 'sub/x.gguf' 1GB $sha), (& $mkS 'README.md' 100 '')) }
+    $cd = Convert-HfDetail $fakeDetail
+    "model detail: $($cd.Repo) | licence [$($cd.License)] | made from [$($cd.Base)] | models [$(($cd.Models | ForEach-Object { $_.Name }) -join ', ')] | picture file [$($cd.Mmproj.name)] | tools $($cd.Flags.Tools)"
+    "a detail with a different name is refused: $($null -eq (Convert-HfDetail ([pscustomobject]@{ id = '../x'; siblings = @() })))"
+    # the order of answers: a description before the details; a failure, then a new try; a 429
+    $ans = { param($ok, $code, $text) [pscustomobject]@{ Ok = $ok; Code = $code; Text = $text; Link = ''; Error = "code $code" } }
+    $keepSite = $script:hfSite; $script:hfSite = 'http://127.0.0.1:9'     # no request leaves this computer in this test
+    $script:mTab = 'Search'; $script:mSelected = 'a/coder-GGUF'
+    [void]$script:hfCache.Remove('a/coder-GGUF'); [void]$script:hfReadme.Remove('a/coder-GGUF')
+    Show-SelectedDetail 'a/coder-GGUF'
+    Receive-Readme (& $ans $true 200 "# Coder`nA model that writes code.") 'a/coder-GGUF'
+    Receive-Detail (& $ans $true 200 ($fakeDetail | ConvertTo-Json -Depth 6)) 'a/coder-GGUF'
+    Show-SelectedDetail 'a/coder-GGUF'
+    "description before the details: [$($script:mExcerpt.Text)] | shown for: $($script:mExcerptRepo)"
+    [void]$script:hfReadme.Remove('a/coder-GGUF'); Receive-Readme (& $ans $false 0 '') 'a/coder-GGUF'
+    $rf1 = $script:mExcerpt.Text; Receive-Readme (& $ans $false 404 '') 'a/coder-GGUF'
+    "description failures: network [$rf1] | 404 [$($script:mExcerpt.Text)]"
+    $hwT2 = [pscustomobject]@{ VramMiB = 12288; RamGB = 96 }
+    Receive-Detail (& $ans $false 0 '') 'b/fail-GGUF'
+    $f1 = "in hfCache: $($script:hfCache.ContainsKey('b/fail-GGUF')), list: $(Get-ListState 'b/fail-GGUF' $hwT2)"
+    Select-Model 'b/fail-GGUF'; $f2 = "failure cleared: $(-not $script:hfFail.ContainsKey('b/fail-GGUF')), list: $(Get-ListState 'b/fail-GGUF' $hwT2), a request is open: $($script:hfJobs.ContainsKey('detail'))"
+    $script:hfJobs.Clear()
+    Receive-Detail (& $ans $true 200 ($fakeDetail | ConvertTo-Json -Depth 6)) 'a/coder-GGUF'
+    "a failure, then a new try: $f1 | after a new selection: $f2 | a later success: $(Get-ListState 'a/coder-GGUF' $hwT2)"
+    $script:fitQueue.Clear(); $script:fitQueue.Enqueue('c/two')
+    Receive-Detail (& $ans $false 429 '') 'c/one' -Background
+    "a 429 in the background: queue [$($script:fitQueue.ToArray() -join ', ')] | marked as failed $($script:hfFail.ContainsKey('c/one')) | wait $([int]($script:hfSlowUntil - (Get-Date)).TotalSeconds) s | no fit request starts: $(Update-HfJobs; -not $script:hfJobs.ContainsKey('fit'))"
+    Receive-Detail (& $ans $false 429 '') 'c/sel'
+    "a 429 for a selected model: the pane can show it $($script:hfFail.ContainsKey('c/sel'))"
+    # The Models page and the hardware facts. Each check tests one part, so another part cannot hide it.
+    $script:hfCache['a/coder-GGUF'] = Convert-HfDetail $fakeDetail
+    $key = Get-ProgramKey $script:ServerExe
+    $mkHw = { param($vram, $ram, $off) [pscustomobject]@{ Maker = 'nvidia'; Gpus = @(); GpuName = ''; VramMiB = $vram; Shared = $false; Offload = $off; RamGB = $ram; FreeGB = 1 } }
+    $hwOld = & $mkHw 0 4 $false             # a GPU that does not work: the fit counts 4 GB of RAM only
+    $hwNew = & $mkHw 12288 96 $true         # the same computer after a driver update
+    $rowState = { if ($ui.ModelsList.Children.Count) { $ui.ModelsList.Children[0].Content.Children[1].Children[0].Text } else { '(no row)' } }
+    $toSearch = { $script:mTab = 'Search'; $script:mItems = @([pscustomobject]@{ Repo = 'a/coder-GGUF'; Downloads = 1; Likes = 0; Updated = ''; Flags = $null }) }
+    # 1. a GPU that did not work: opening the page reads the hardware again and draws the list with it
+    & $toSearch; $script:setupHw = $hwOld; $script:hwKey = $key
+    Update-ModelsView; $before = & $rowState
+    Show-Page 'Models'
+    Assert-Check ($script:setupHw -ne $hwOld) 'opening Models reads the hardware again when the GPU did not work'
+    Assert-Check ($script:mListSig -eq (Get-HwSignature $script:setupHw) -and (& $rowState) -eq (Get-ListState 'a/coder-GGUF' $script:setupHw)) "the list is drawn with the new facts (before [$before], after [$(& $rowState)])"
+    Assert-Check ([bool](Get-ModelsHw).Maker) 'the hardware facts always have a GPU maker, so Setup downloads for the GPU'
+    # 2. Setup saw the new facts first: they are stored, but the list was drawn with the old ones
+    $script:setupHw = $hwOld; Update-ModelsView
+    $script:setupHw = $hwNew; $script:hwKey = $key          # what Check again on the Setup page does
+    Show-Page 'Models'
+    Assert-Check ($script:mListSig -eq (Get-HwSignature $hwNew) -and (& $rowState) -eq 'fits') "the list is drawn again when Setup saw the new facts first (after [$(& $rowState)])"
+    # 3. a change of tab forgets the shown model
+    $script:mSelected = 'a/coder-GGUF'; Show-ModelDetail $script:hfCache['a/coder-GGUF']
+    Open-ModelsTab 'Local'
+    Assert-Check ($script:mShown -eq '' -and $script:mDetailSig -eq '' -and $ui.ModelsDetail.Children.Count -eq 0) 'a change of tab forgets the shown model'
+    # 4. only the selected model is drawn again: here another model is selected
+    & $toSearch; $script:setupHw = $hwNew; $script:hwKey = $key
+    $script:mSelected = 'b/other-GGUF'; $script:mShown = 'a/coder-GGUF'; $script:mDetailSig = 'old'; $ui.ModelsDetail.Children.Clear()
+    Show-Page 'Models'
+    Assert-Check ($ui.ModelsDetail.Children.Count -eq 0) 'the details of a model the user left are not drawn again'
+    # 5. the positive case: the selected model is drawn again with the new facts
+    $script:mSelected = 'a/coder-GGUF'; $script:mShown = 'a/coder-GGUF'; $script:mDetailSig = 'old'; $ui.ModelsDetail.Children.Clear()
+    Show-Page 'Models'
+    Assert-Check ($ui.ModelsDetail.Children.Count -gt 0 -and $script:mDetailSig -eq (Get-HwSignature $hwNew)) 'the selected model is drawn again with the new facts'
+    # 6. Setup's download choice, with the stored facts empty (the worst case). The GPU maker is made up
+    #    (setupSim gpu), so the check does not depend on this computer: a choice that ignores the GPU, or
+    #    that always takes the CPU build, fails at least one of the two makers.
+    $origDownload = ${function:Start-ProgramsDownload}
+    ${function:Start-ProgramsDownload} = { param([string]$backend, [switch]$Confirmed) $script:seenBackend = $backend }
+    $keepSim6 = $script:setupSim; $keepSrc = $ui.SetupSrcDownload.IsChecked; $ui.SetupSrcDownload.IsChecked = $true
+    $seen6 = @{}
+    try {
+        foreach ($maker in 'nvidia', 'amd') {
+            $script:setupSim = @{ gpu = $maker }; $script:setupHw = $null; $script:seenBackend = ''
+            Start-SetupSource
+            $seen6[$maker] = $script:seenBackend
+        }
+    } finally { ${function:Start-ProgramsDownload} = $origDownload; $ui.SetupSrcDownload.IsChecked = $keepSrc; $script:setupSim = $keepSim6 }
+    Assert-Check ($seen6['nvidia'] -eq 'cuda' -and $seen6['amd'] -eq 'vulkan') "Setup's ready programs follow the GPU with no stored facts (nvidia took [$($seen6['nvidia'])], amd took [$($seen6['amd'])])"
+    $script:setupHw = Get-Hardware ([System.IO.Path]::GetPathRoot($env:SystemRoot)); $script:hwKey = $key
+    Show-Page 'Server'; $script:mTab = ''; $script:mItems = @(); $script:mSelected = ''; $script:mShown = ''
+    $script:fitQueue.Clear()
+    $script:hfSlowUntil = [datetime]::MinValue; $script:hfSite = $keepSite; $script:mSelected = ''; $script:mTab = ''
+    $now = [datetime]::UtcNow
+    $jsonDate = ('{"d":"' + $now.AddDays(-3).ToString('yyyy-MM-ddTHH:mm:ss.fffZ') + '"}' | ConvertFrom-Json).d
+    "age: 14 hours [$(Format-Age $now.AddHours(-14))] | 36 hours [$(Format-Age $now.AddHours(-36))] | from JSON, 3 days [$(Format-Age $jsonDate)] | text [$(Format-Age $now.AddDays(-45).ToString('o'))] | 400 days [$(Format-Age $now.AddDays(-400))] | 800 days [$(Format-Age $now.AddDays(-800))] | bad [$(Format-Age 'x')]"
+    "search filter: kept [$((Select-HfList @((& $mkL 'e/embed-GGUF' '' $false 'feature-extraction'), (& $mkL 'f/plain-GGUF' '' $false $null), (& $mkL 'g/sim-GGUF' '' $false 'sentence-similarity'), (& $mkL 'h/tts-GGUF' '' $false 'text-to-speech'), (& $mkL 'i/gen-GGUF' '' $false 'text-generation')) $true | ForEach-Object { $_.Repo }) -join ', ')]"
+    if ($ui.ModelBox.Items.Count -ge 2) {
+        $origSel = $ui.ModelBox.SelectedIndex
+        $ui.ModelBox.SelectedIndex = $ui.ModelBox.Items.Count - 1; $want = $ui.ModelBox.SelectedItem.Path
+        Update-Models
+        "model box after a new scan: the same model $($ui.ModelBox.SelectedItem.Path -eq $want)"
+        $ui.ModelBox.SelectedIndex = $origSel
+    }
+    $keepMf = $script:modelsFile; $tempMf = Join-Path ([System.IO.Path]::GetTempPath()) ('forge-models-' + [guid]::NewGuid().ToString('N') + '.json'); $script:modelsFile = $tempMf
+    Set-Favorite 'a/coder-GGUF' $true; Set-Favorite 'b/other-GGUF' $true; Set-Favorite 'bad name' $true; Set-Favorite 'a/coder-GGUF' $false
+    $fav1 = (Get-Favorites) -join ', '
+    Set-Content -LiteralPath $script:modelsFile -Value '{"modelsDir":"C:\\M","favorites":[{"repo":"ok/name"},{"repo":"../../evil"},{"repo":"a/b?x=1"},"text"],"parts":{"C:\\M\\f.part":"ok/name","C:\\M\\g.part":"bad name"}}' -Encoding utf8
+    $md = Get-ModelsData
+    "favorites: after add, add, bad, remove [$fav1] | a changed file keeps [$(($md.favorites | ForEach-Object { $_.repo }) -join ', ')] and parts [$($md.parts.Count)] | folder [$($md.modelsDir)]"
+    Remove-Item -LiteralPath $tempMf -Force -ErrorAction Ignore; $script:modelsFile = $keepMf
+    # Review finding 3: one Forge for each user session. A lock name of this test stands in for the one of
+    # Forge: while one start holds it, a second start gets none; after the holder ends, a start gets it.
+    $lockName = 'Local\Forge-selftest-' + [guid]::NewGuid().ToString('N')
+    $lockFree = Test-ForgeRuns $lockName
+    $lockFirst = Get-OneForgeLock $lockName
+    $lockSecond = Get-OneForgeLock $lockName
+    $lockSeen = Test-ForgeRuns $lockName
+    if ($lockFirst) { $lockFirst.Dispose() }          # the first Forge ends with no release, as in a crash
+    $lockGone = Test-ForgeRuns $lockName
+    $lockThird = Get-OneForgeLock $lockName
+    Assert-Check ($null -ne $lockFirst -and $null -eq $lockSecond -and $null -ne $lockThird -and -not $lockFree -and $lockSeen -and -not $lockGone) "a second Forge start finds the first, and a start after it ends runs (first: $($null -ne $lockFirst), second: $($null -ne $lockSecond), after the first ended: $($null -ne $lockThird) | seen: before $lockFree, while held $lockSeen, after $lockGone)"
+    if ($lockThird) { $lockThird.Dispose() }
+    "this test run takes no part in the one-window lock: $($null -eq $script:oneForge)"
+    # Review findings 2, 4 and 5: a model counts as here only with its own checked files. A temp models
+    # folder and a temp models file stand in for the user's; two owners use one name and one file name.
+    $keepMd = $script:ModelsDir; $keepMf3 = $script:modelsFile; $keepSelM = [string]$ui.ModelBox.SelectedItem.Path
+    $mRoot = Join-Path ([System.IO.Path]::GetTempPath()) ('forge-models-test-' + [guid]::NewGuid().ToString('N'))
+    $tempMf3 = Join-Path ([System.IO.Path]::GetTempPath()) ('forge-models-' + [guid]::NewGuid().ToString('N') + '.json')
+    New-Item -ItemType Directory -Force -Path $mRoot | Out-Null
+    $repoA = 'owner-a/Foo-GGUF'; $repoB = 'owner-b/Foo-GGUF'; $repoC = 'owner-c/Vis-GGUF'; $repoD = 'owner-d/Big-GGUF'
+    try {
+        $script:ModelsDir = $mRoot; $script:modelsFile = $tempMf3
+        $fileBytes = [byte[]](1, 2, 3)
+        $shaA = [System.Convert]::ToHexString([System.Security.Cryptography.SHA256]::HashData($fileBytes)).ToLowerInvariant()
+        $mkD = { param($repo, $files) Convert-HfDetail ([pscustomobject]@{ id = $repo; downloads = 1; likes = 0; lastModified = '2026-12-01T00:00:00.000Z'; gated = $false; pipeline_tag = 'text-generation'
+            cardData = [pscustomobject]@{ license = 'mit'; base_model = @() }; gguf = [pscustomobject]@{ chat_template = ''; architecture = 'x'; context_length = 4096; total = 1 }
+            siblings = @($files | ForEach-Object { & $mkS $_[0] $_[1] $_[2] }) }) }
+        $dA = & $mkD $repoA @(, @('Foo-Q4_K_M.gguf', 3, $shaA)); $dB = & $mkD $repoB @(, @('Foo-Q4_K_M.gguf', 3, ('b' * 64)))
+        foreach ($x in $dA, $dB) { $script:hfCache[$x.Repo] = $x }
+        # the file of owner a, where 9b54289 put it: <models>\Foo-GGUF, with no owner and no record
+        $oldFile = Join-Path $mRoot 'Foo-GGUF\Foo-Q4_K_M.gguf'
+        New-Item -ItemType Directory -Force -Path (Split-Path $oldFile) | Out-Null; [System.IO.File]::WriteAllBytes($oldFile, $fileBytes)
+        $fsB = Get-ModelFileState $dB.Models[0] $repoB
+        Assert-Check (@($fsB.Rows | Where-Object State -ne 'verified').Count -gt 0 -and $fsB.Other.Count -eq 1) "a file with the name of another owner's file is not this model's file (owner b: [$(($fsB.Rows | ForEach-Object State) -join ', ')], other files [$($fsB.Other.Count)])"
+        Assert-Check ((Get-ModelDir $repoB) -eq (Join-Path $mRoot 'owner-b\Foo-GGUF')) "a new download goes into the folder of its owner ($((Get-ModelDir $repoB).Substring($mRoot.Length)))"
+        # Check it: certutil reads the old file; it is the file of owner a, not of owner b
+        $pumpM = { for ($i = 0; $i -lt 150 -and ($script:step -or $script:steps.Count -or $script:setupBusy); $i++) { Start-Sleep -Milliseconds 100; Update-Tasks } }
+        Start-ModelCheck $dA.Models[0] $repoA; & $pumpM
+        $fsA = Get-ModelFileState $dA.Models[0] $repoA
+        Start-ModelCheck $dB.Models[0] $repoB; & $pumpM
+        $fsB2 = Get-ModelFileState $dB.Models[0] $repoB
+        Assert-Check ($fsA.Dir -eq (Split-Path $oldFile) -and @($fsA.Rows | Where-Object State -ne 'verified').Count -eq 0 -and @($fsB2.Rows | Where-Object State -eq 'verified').Count -eq 0 -and $script:otherSource[$oldFile] -eq $repoB) "Check it ties a file to the model whose SHA-256 it has (owner a: [$(($fsA.Rows | ForEach-Object State) -join ', ')] in $(Split-Path $fsA.Dir -Leaf), owner b: [$(($fsB2.Rows | ForEach-Object State) -join ', ')], another source for owner b: $($script:otherSource[$oldFile] -eq $repoB))"
+        # a vision model: the model file is here and checked; the picture file stopped as a part
+        $dC = & $mkD $repoC @(@('Vis-Q4_K_M.gguf', 3, $shaA), @('mmproj-Vis-f16.gguf', 3, ('c' * 64))); $script:hfCache[$repoC] = $dC
+        $dirC = Get-ModelDir $repoC; New-Item -ItemType Directory -Force -Path $dirC | Out-Null
+        [System.IO.File]::WriteAllBytes((Join-Path $dirC 'Vis-Q4_K_M.gguf'), $fileBytes); Set-FileRecord (Join-Path $dirC 'Vis-Q4_K_M.gguf') $repoC $shaA 3
+        [System.IO.File]::WriteAllBytes((Join-Path $dirC 'mmproj-Vis-f16.gguf.part'), [byte[]](1))
+        $fsC = Get-ModelFileState $dC.Models[0] $repoC
+        Assert-Check (@($fsC.Rows | Where-Object State -ne 'verified').Count -gt 0 -and @($fsC.Rows | Where-Object { $_.Name -like 'mmproj*' -and $_.State -eq 'part' }).Count -eq 1) "a stopped picture file keeps the model from ready ([$(($fsC.Rows | ForEach-Object { "$($_.Name)=$($_.State)" }) -join ', ')])"
+        # a continued download: 35 of 40 bytes are here, then all 40
+        $dD = & $mkD $repoD @(, @('Big-Q4_K_M.gguf', 40, ('d' * 64))); $script:hfCache[$repoD] = $dD
+        $dirD = Get-ModelDir $repoD; New-Item -ItemType Directory -Force -Path $dirD | Out-Null
+        [System.IO.File]::WriteAllBytes((Join-Path $dirD 'Big-Q4_K_M.gguf.part'), [byte[]]::new(35))
+        $needPart = Get-DownloadNeed (Get-ModelFileState $dD.Models[0] $repoD).Rows
+        [System.IO.File]::WriteAllBytes((Join-Path $dirD 'Big-Q4_K_M.gguf.part'), [byte[]]::new(40))
+        $needFull = Get-DownloadNeed (Get-ModelFileState $dD.Models[0] $repoD).Rows
+        Assert-Check ($needPart -eq 5 -and $needFull -eq 0) "a continued download needs only the bytes left (35 of 40 here: $needPart | a full part: $needFull)"
+        # a download keeps a file with no fitting record until a checked file replaces it; offline, as the
+        # Models checks are: nothing answers at 127.0.0.1:9, so the download fails at once
+        $dE = & $mkD 'owner-e/Keep-GGUF' @(, @('Keep-Q4_K_M.gguf', 3, ('e' * 64))); $script:hfCache['owner-e/Keep-GGUF'] = $dE
+        $dirE = Get-ModelDir 'owner-e/Keep-GGUF'; New-Item -ItemType Directory -Force -Path $dirE | Out-Null
+        $keepModelFile = Join-Path $dirE 'Keep-Q4_K_M.gguf'; [System.IO.File]::WriteAllBytes($keepModelFile, $fileBytes)
+        $keepSite = $script:hfSite; $script:hfSite = 'http://127.0.0.1:9'
+        try { Start-ModelDownload $dE.Models[0] 'owner-e/Keep-GGUF' -Confirmed; & $pumpM } finally { $script:hfSite = $keepSite }
+        $keptBytes = (Test-Path -LiteralPath $keepModelFile) -and (([System.IO.File]::ReadAllBytes($keepModelFile)) -join ',') -eq ($fileBytes -join ',')
+        Assert-Check $keptBytes "a download keeps a file with no fitting record until a checked file replaces it (the file is there with its bytes: $keptBytes | page says: $($ui.ModelsText.Text))"
+        # a vision model with the picture file of another model in its folder is not ready; a picture file of
+        # its own repository counts once Check it found its SHA-256, and the model box gives it that one
+        $repoF = 'owner-f/Pic-GGUF'
+        $dF = & $mkD $repoF @(@('Pic-Q4.gguf', 3, $shaA), @('mmproj-Pic-f16.gguf', 3, ('f' * 64)), @('mmproj-Pic-f32.gguf', 3, $shaA)); $script:hfCache[$repoF] = $dF
+        $dirF = Get-ModelDir $repoF; New-Item -ItemType Directory -Force -Path $dirF | Out-Null
+        [System.IO.File]::WriteAllBytes((Join-Path $dirF 'Pic-Q4.gguf'), $fileBytes); Set-FileRecord (Join-Path $dirF 'Pic-Q4.gguf') $repoF $shaA 3
+        [System.IO.File]::WriteAllBytes((Join-Path $dirF 'mmproj-Other.gguf'), $fileBytes)
+        $readyF1 = @((Get-ModelFileState $dF.Models[0] $repoF).Rows | Where-Object State -ne 'verified').Count -eq 0
+        [System.IO.File]::WriteAllBytes((Join-Path $dirF 'mmproj-Pic-f32.gguf'), $fileBytes)
+        Start-ModelCheck $dF.Models[0] $repoF; & $pumpM
+        $readyF2 = @((Get-ModelFileState $dF.Models[0] $repoF).Rows | Where-Object State -ne 'verified').Count -eq 0
+        Assert-Check (-not $readyF1 -and $readyF2) "a picture file counts only as a checked file of the repository of the model (with the picture file of another model: ready $readyF1 | after Check it of its own: ready $readyF2)"
+        $pairF = [string]@(Get-Models $mRoot | Where-Object { $_.Path -eq (Join-Path $dirF 'Pic-Q4.gguf') })[0].Mmproj
+        Assert-Check ($pairF -eq (Join-Path $dirF 'mmproj-Pic-f32.gguf')) "the model box gives a model the checked picture file of its repository ([$([System.IO.Path]::GetFileName($pairF))])"
+        # the model box gives a picture file only with a record of the same repository as the model file
+        $dirH = Join-Path $mRoot 'mix\Mix-GGUF'; New-Item -ItemType Directory -Force -Path $dirH | Out-Null
+        foreach ($n in 'Mix-Q4.gguf', 'mmproj-a.gguf') { [System.IO.File]::WriteAllBytes((Join-Path $dirH $n), $fileBytes) }
+        Set-FileRecord (Join-Path $dirH 'Mix-Q4.gguf') 'owner-h/Mix-GGUF' $shaA 3
+        $pairH1 = [string]@(Get-Models $mRoot | Where-Object { $_.Path -eq (Join-Path $dirH 'Mix-Q4.gguf') })[0].Mmproj
+        [System.IO.File]::WriteAllBytes((Join-Path $dirH 'Free-Q4.gguf'), $fileBytes)
+        Set-FileRecord (Join-Path $dirH 'mmproj-a.gguf') 'owner-h/Mix-GGUF' $shaA 3
+        $pairH2 = [string]@(Get-Models $mRoot | Where-Object { $_.Path -eq (Join-Path $dirH 'Free-Q4.gguf') })[0].Mmproj
+        $pairH3 = [string]@(Get-Models $mRoot | Where-Object { $_.Path -eq (Join-Path $dirH 'Mix-Q4.gguf') })[0].Mmproj
+        Assert-Check (-not $pairH1 -and -not $pairH2 -and $pairH3 -eq (Join-Path $dirH 'mmproj-a.gguf')) "the model box gives a picture file only with a record of the same repository as the model file (checked model, unchecked picture file: [$([System.IO.Path]::GetFileName($pairH1))] | unchecked model, picture file of a checked model: [$([System.IO.Path]::GetFileName($pairH2))] | both checked: [$([System.IO.Path]::GetFileName($pairH3))])"
+        # a picture file that changed after its check: its record no longer fits, so a checked model does not get it
+        [System.IO.File]::WriteAllBytes((Join-Path $dirH 'mmproj-a.gguf'), [byte[]](1, 2, 3, 4))
+        $pairH4 = [string]@(Get-Models $mRoot | Where-Object { $_.Path -eq (Join-Path $dirH 'Mix-Q4.gguf') })[0].Mmproj
+        Assert-Check (-not $pairH4) "a picture file that changed after its check is not given to a checked model ([$([System.IO.Path]::GetFileName($pairH4))])"
+        # Start asks for the picture file again: a file that changed after the scan of the model box is not passed
+        $dirJ = Join-Path $mRoot 'owner-j\Look-GGUF'; New-Item -ItemType Directory -Force -Path $dirJ | Out-Null
+        foreach ($n in 'Look-Q4.gguf', 'mmproj-Look-f16.gguf') { [System.IO.File]::WriteAllBytes((Join-Path $dirJ $n), $fileBytes); Set-FileRecord (Join-Path $dirJ $n) 'owner-j/Look-GGUF' $shaA 3 }
+        $keepVision = $ui.VisionChk.IsChecked; $ui.VisionChk.IsChecked = $true
+        Update-Models
+        $itemJ = @($ui.ModelBox.Items | Where-Object { $_.Path -eq (Join-Path $dirJ 'Look-Q4.gguf') })[0]
+        $ui.ModelBox.SelectedItem = $itemJ
+        $argsJ1 = @(Get-ServerArgs)
+        [System.IO.File]::WriteAllBytes((Join-Path $dirJ 'mmproj-Look-f16.gguf'), [byte[]](9, 9, 9, 9))
+        $argsJ2 = @(Get-ServerArgs)
+        $ui.VisionChk.IsChecked = $keepVision
+        $mmJ1 = if ($argsJ1 -contains '--mmproj') { $argsJ1[[array]::IndexOf($argsJ1, '--mmproj') + 1] } else { '' }
+        Assert-Check ($mmJ1 -eq (Join-Path $dirJ 'mmproj-Look-f16.gguf') -and $argsJ2 -notcontains '--mmproj' -and $itemJ.Mmproj) "Start passes a picture file only while it still fits its check (before the change: [$([System.IO.Path]::GetFileName($mmJ1))] | after the change: --mmproj $($argsJ2 -contains '--mmproj') | the scan still has [$([System.IO.Path]::GetFileName([string]$itemJ.Mmproj))])"
+        # Copy gives the command line as Start would run it now, not an older text of the box
+        [System.IO.File]::WriteAllBytes((Join-Path $dirJ 'mmproj-Look-f16.gguf'), $fileBytes); Set-FileRecord (Join-Path $dirJ 'mmproj-Look-f16.gguf') 'owner-j/Look-GGUF' $shaA 3
+        $ui.VisionChk.IsChecked = $true; Update-CommandLine
+        $boxBefore = $ui.CmdBox.Text -match '--mmproj'
+        [System.IO.File]::WriteAllBytes((Join-Path $dirJ 'mmproj-Look-f16.gguf'), [byte[]](8, 8, 8, 8))
+        $keepClip = $script:setClipboard; $script:copiedText = ''
+        $script:setClipboard = { param([string]$text) $script:copiedText = $text }
+        try { $ui.CopyBtn.RaiseEvent([Windows.RoutedEventArgs]::new([Windows.Controls.Primitives.ButtonBase]::ClickEvent)) } finally { $script:setClipboard = $keepClip; $ui.VisionChk.IsChecked = $keepVision }
+        Assert-Check ($boxBefore -and $script:copiedText -and $script:copiedText -notmatch '--mmproj') "Copy gives the command line as Start would run it now (the box had --mmproj: $boxBefore | the copy has it: $($script:copiedText -match '--mmproj') | a copy was made: $([bool]$script:copiedText))"
+        # Start shows and logs the list of arguments that it launches, also when a file changes in between. A
+        # server cannot start in a self test, so the check also reads the code of Start-Server.
+        [System.IO.File]::WriteAllBytes((Join-Path $dirJ 'mmproj-Look-f16.gguf'), $fileBytes); Set-FileRecord (Join-Path $dirJ 'mmproj-Look-f16.gguf') 'owner-j/Look-GGUF' $shaA 3
+        $ui.VisionChk.IsChecked = $true
+        $argsK = @(Get-ServerArgs)
+        [System.IO.File]::WriteAllBytes((Join-Path $dirJ 'mmproj-Look-f16.gguf'), [byte[]](7, 7, 7, 7))
+        $logBeforeK = $ui.LogBox.Text.Length
+        Show-StartCommand $argsK
+        $ui.VisionChk.IsChecked = $keepVision
+        $loggedK = $ui.LogBox.Text.Substring($logBeforeK)
+        $startBody = (Get-Command Start-Server).ScriptBlock.ToString()
+        $startUses = $startBody -match 'Show-StartCommand \$a' -and $startBody -notmatch 'Update-CommandLine'
+        Assert-Check ($argsK -contains '--mmproj' -and $ui.CmdBox.Text -match '--mmproj' -and $loggedK -match '--mmproj' -and $startUses) "Start shows and logs the arguments that it launches (launch list has --mmproj: $($argsK -contains '--mmproj') | box: $($ui.CmdBox.Text -match '--mmproj') | log: $($loggedK -match '--mmproj') | Start-Server shows its own list: $startUses)"
+        # a replacement download that stopped: the old file stays, and its part counts
+        $repoG = 'owner-g/Swap-GGUF'
+        $dG = & $mkD $repoG @(, @('Swap-Q4.gguf', 40, ('9' * 64))); $script:hfCache[$repoG] = $dG
+        $dirG = Get-ModelDir $repoG; New-Item -ItemType Directory -Force -Path $dirG | Out-Null
+        [System.IO.File]::WriteAllBytes((Join-Path $dirG 'Swap-Q4.gguf'), $fileBytes)
+        [System.IO.File]::WriteAllBytes((Join-Path $dirG 'Swap-Q4.gguf.part'), [byte[]]::new(35))
+        $needSwap = Get-DownloadNeed (Get-ModelFileState $dG.Models[0] $repoG).Rows
+        [System.IO.File]::WriteAllBytes((Join-Path $dirG 'Swap-Q4.gguf.part'), [byte[]]::new(40))
+        $needSwapFull = Get-DownloadNeed (Get-ModelFileState $dG.Models[0] $repoG).Rows
+        Assert-Check ($needSwap -eq 5 -and $needSwapFull -eq 0) "a replacement download that stopped needs only the bytes left (35 of 40: $needSwap | a full part: $needSwapFull)"
+        # Codex review F4: an update of a split model replaces its files only when every new file passed, so
+        # a stop leaves no files of two versions. Installed: two parts and a picture file with fitting records
+        # of an older version. New: full parts, so certutil alone runs (no network, as the checks above).
+        $repoU = 'owner-u/Upd-GGUF'
+        $newU = @([byte[]](4, 5, 6), [byte[]](7, 8, 9), [byte[]](10, 11, 12))
+        $shaU = @($newU | ForEach-Object { [System.Convert]::ToHexString([System.Security.Cryptography.SHA256]::HashData([byte[]]$_)).ToLowerInvariant() })
+        $namesU = 'Upd-Q4-00001-of-00002.gguf', 'Upd-Q4-00002-of-00002.gguf', 'mmproj-Upd-f16.gguf'
+        $dU = & $mkD $repoU @(@($namesU[0], 3, $shaU[0]), @($namesU[1], 3, $shaU[1]), @($namesU[2], 3, $shaU[2])); $script:hfCache[$repoU] = $dU
+        $dirU = Get-ModelDir $repoU; New-Item -ItemType Directory -Force -Path $dirU | Out-Null
+        $pathsU = @($namesU | ForEach-Object { Join-Path $dirU $_ })
+        $oldBytesU = $fileBytes -join ','
+        $setOldU = { foreach ($p in $pathsU) { Remove-Item -LiteralPath "$p.part" -Force -ErrorAction Ignore; [System.IO.File]::WriteAllBytes($p, $fileBytes); Set-FileRecord $p $repoU $shaA 3 } }
+        $putPartsU = { param($second) for ($i = 0; $i -lt 3; $i++) { [System.IO.File]::WriteAllBytes("$($pathsU[$i]).part", $(if ($i -eq 1) { [byte[]]$second } else { $newU[$i] })) } }
+        $stateU = {
+            $recU = (Get-ModelsData).files
+            [pscustomobject]@{
+                Bytes = @($pathsU | ForEach-Object { if (Test-Path -LiteralPath $_) { ([System.IO.File]::ReadAllBytes($_)) -join ',' } else { 'none' } })
+                Shas = @($pathsU | ForEach-Object { [string]$recU[$_].sha256 })
+                Parts = @($pathsU | Where-Object { Test-Path -LiteralPath "$_.part" }).Count
+                OldLeft = @($pathsU | Where-Object { Test-Path -LiteralPath "$_.forge-old" }).Count
+            }
+        }
+        $oldSetU = { param($u) @($u.Bytes | Where-Object { $_ -ne $oldBytesU }).Count -eq 0 -and @($u.Shas | Where-Object { $_ -ne $shaA }).Count -eq 0 -and $u.OldLeft -eq 0 }
+        $keepSiteU = $script:hfSite; $script:hfSite = 'http://127.0.0.1:9'
+        try {
+            # 1. the second part fails its check: no installed file changes, and the checked first part stays
+            & $setOldU; & $putPartsU ([byte[]](0, 0, 0))
+            Start-ModelDownload $dU.Models[0] $repoU -Confirmed; & $pumpM
+            $u1 = & $stateU
+            Assert-Check ((& $oldSetU $u1) -and (Test-Path -LiteralPath "$($pathsU[0]).part")) "an update that stops after the first part keeps the old set (installed: [$($u1.Bytes -join ' | ')], old [$oldBytesU] | records of the old version: $(@($u1.Shas | Where-Object { $_ -eq $shaA }).Count) of 3 | the checked first part stays: $(Test-Path -LiteralPath "$($pathsU[0]).part") | page says: $($ui.ModelsText.Text))"
+            # 2. Continue with a good second part: the last check moves all three files, then writes their records
+            & $putPartsU $newU[1]
+            Start-ModelDownload $dU.Models[0] $repoU -Confirmed; & $pumpM
+            $u2 = & $stateU
+            $rowU = @(Get-Models $mRoot | Where-Object { $_.Path -eq $pathsU[0] })
+            $newOkU = (($u2.Bytes -join '|') -eq (($newU | ForEach-Object { $_ -join ',' }) -join '|')) -and (($u2.Shas -join '|') -eq ($shaU -join '|'))
+            Assert-Check ($newOkU -and $u2.Parts -eq 0 -and $u2.OldLeft -eq 0 -and $rowU.Count -eq 1 -and [string]$rowU[0].Mmproj -eq $pathsU[2]) "Continue replaces all files of the update when every file passed (installed: [$($u2.Bytes -join ' | ')] | records of the new version: $newOkU | parts left: $($u2.Parts), old files left: $($u2.OldLeft) | the model box: $($rowU.Count) row, picture file [$([System.IO.Path]::GetFileName([string]$rowU[0].Mmproj))])"
+            # 3. a program holds an installed file open: the swap moves nothing, and the page names the file
+            & $setOldU; & $putPartsU $newU[1]
+            $holdU = [System.IO.File]::Open($pathsU[1], 'Open', 'Read', 'None')
+            try { Start-ModelDownload $dU.Models[0] $repoU -Confirmed; & $pumpM } finally { $holdU.Dispose() }
+            $u3 = & $stateU
+            Assert-Check ((& $oldSetU $u3) -and $u3.Parts -eq 3 -and $ui.ModelsText.Text -clike "*A program uses $($namesU[1])*Continue*") "an update with an installed file in use changes no installed file, and names the file (installed: [$($u3.Bytes -join ' | ')] | old records: $(@($u3.Shas | Where-Object { $_ -eq $shaA }).Count) of 3 | parts kept: $($u3.Parts) | page says: $($ui.ModelsText.Text))"
+            # 4. a move fails after the first file moved: the files that moved go back (a stand-in for the move)
+            & $setOldU; & $putPartsU $newU[1]
+            $keepMoveU = $script:moveFile; $script:moveCallsU = 0
+            $script:moveFile = { param([string]$from, [string]$to) $script:moveCallsU++; if ($script:moveCallsU -eq 3) { throw 'a stand-in for a move that fails' }; [System.IO.File]::Move($from, $to) }
+            try { Start-ModelDownload $dU.Models[0] $repoU -Confirmed; & $pumpM } finally { $script:moveFile = $keepMoveU }
+            $u4 = & $stateU
+            Assert-Check ((& $oldSetU $u4) -and $u4.Parts -eq 3 -and $script:moveCallsU -eq 3 -and $ui.ModelsText.Text -clike '*No installed file changed*') "a move that fails puts back the files that moved (moves tried: $($script:moveCallsU) | installed: [$($u4.Bytes -join ' | ')] | parts kept: $($u4.Parts), old files left: $($u4.OldLeft) | page says: $($ui.ModelsText.Text))"
+            # 5. a part that changes after its check is not moved: the swap compares its size and time of writing
+            & $setOldU; & $putPartsU $newU[1]
+            $touchedU = $false
+            Start-ModelDownload $dU.Models[0] $repoU -Confirmed
+            for ($i = 0; $i -lt 150 -and ($script:step -or $script:steps.Count -or $script:setupBusy); $i++) {
+                Start-Sleep -Milliseconds 100; Update-Tasks
+                if (-not $touchedU -and $script:dl -and @($script:dl.Checked).Count -eq 1) { [System.IO.File]::WriteAllBytes("$($pathsU[0]).part", [byte[]](6, 6, 6)); $touchedU = $true }
+            }
+            $u5 = & $stateU
+            Assert-Check ($touchedU -and (& $oldSetU $u5) -and $ui.ModelsText.Text -clike '*changed after its check*') "a part that changed after its check is not moved (changed: $touchedU | installed: [$($u5.Bytes -join ' | ')] | page says: $($ui.ModelsText.Text))"
+            # 6. the disk check of an update asks for the new files in full: the old files stay until the swap
+            & $setOldU
+            $needU = Get-DownloadNeed (Get-ModelFileState $dU.Models[0] $repoU).Rows
+            Assert-Check ($needU -eq 9) "the disk check of an update counts the new files beside the old ones (need: $needU bytes, want 9)"
+        } finally { $script:hfSite = $keepSiteU }
+        # the model box: one file name from two owners
+        foreach ($o in 'owner-x', 'owner-y') { $dx = Join-Path $mRoot "$o\Dup-GGUF"; New-Item -ItemType Directory -Force -Path $dx | Out-Null; [System.IO.File]::WriteAllBytes((Join-Path $dx 'Dup-Q4.gguf'), $fileBytes) }
+        $dupLabels = @(Get-Models $mRoot | Where-Object { $_.Path -like '*Dup-Q4.gguf' } | ForEach-Object Label)
+        Assert-Check ($dupLabels.Count -eq 2 -and ($dupLabels -join ' ') -match 'owner-x\\Dup-GGUF' -and ($dupLabels -join ' ') -match 'owner-y\\Dup-GGUF') "the model box shows the folder when two owners have one file name ([$($dupLabels -join ' | ')])"
+        # The details are drawn again when what they show changed (review). The hardware facts are fixed,
+        # so the fit does not depend on this computer. $paneBtns finds the buttons of the drawn details.
+        $script:setupHw = $hwNew; $script:hwKey = $key
+        $keepTabD = $script:mTab; $keepSelD = $script:mSelected
+        $paneBtns = {
+            $out = @(); $todo = [System.Collections.Generic.Stack[object]]::new()
+            foreach ($c in $ui.ModelsDetail.Children) { $todo.Push($c) }
+            while ($todo.Count) {
+                $e = $todo.Pop()
+                if ($e -is [Windows.Controls.Button]) { $out += $e }
+                elseif ($e -is [Windows.Controls.Panel]) { foreach ($c in $e.Children) { $todo.Push($c) } }
+                elseif ($e -is [Windows.Controls.Border] -and $e.Child) { $todo.Push($e.Child) }
+            }
+            @($out | Where-Object { [string]$_.Content -in 'Download', 'Continue', 'Check it', 'Use this model' })
+        }
+        try {
+            # 1. a download that stops: the details are drawn again, and Continue works (review: the buttons
+            #    that were drawn during the download stayed off). Offline: nothing answers at 127.0.0.1:9.
+            $repoS = 'owner-s/Stop-GGUF'
+            $dS = & $mkD $repoS @(, @('Stop-Q4.gguf', 40, ('5' * 64))); $script:hfCache[$repoS] = $dS
+            $dirS = Get-ModelDir $repoS; New-Item -ItemType Directory -Force -Path $dirS | Out-Null
+            [System.IO.File]::WriteAllBytes((Join-Path $dirS 'Stop-Q4.gguf.part'), [byte[]]::new(10))
+            $script:mTab = 'Search'; $script:mSelected = $repoS; Show-ModelDetail $dS
+            $keepSiteS = $script:hfSite; $script:hfSite = 'http://127.0.0.1:9'
+            try {
+                Start-ModelDownload $dS.Models[0] $repoS -Confirmed
+                Show-ModelDetail $dS                  # drawn during the download, as a click on Favorite does
+                $busyS = @(& $paneBtns)
+                & $pumpM
+            } finally { $script:hfSite = $keepSiteS }
+            $afterS = @(& $paneBtns)
+            $offS = @($busyS | Where-Object { -not $_.IsEnabled }).Count
+            $newS = [bool]($afterS.Count -and -not ($busyS -contains $afterS[0]))
+            Assert-Check ($busyS.Count -and $offS -eq $busyS.Count -and $newS -and @($afterS | Where-Object { -not $_.IsEnabled }).Count -eq 0 -and [string]$afterS[0].Content -ceq 'Continue') "a download that stops draws the details again, and Continue works (during the download: $($busyS.Count) button(s), $offS off | after: [$((@($afterS | ForEach-Object { "$($_.Content) on=$($_.IsEnabled)" })) -join ', ')], drawn again: $newS | page says: $($ui.ModelsText.Text))"
+            # 2. work on the Setup page ends (the test, a tool install, the programs): the 300 ms timer sets
+            #    the buttons from $script:setupBusy, also in details that were drawn during that work
+            $script:setupBusy = $true; Show-ModelDetail $dS
+            $btnT = @(& $paneBtns); $offT = @($btnT | Where-Object { -not $_.IsEnabled }).Count
+            $script:setupBusy = $false; Update-DetailButtons
+            $onT = @($btnT | Where-Object { $_.IsEnabled }).Count
+            $script:setupBusy = $true; Update-DetailButtons
+            $offT2 = @($btnT | Where-Object { -not $_.IsEnabled }).Count
+            $script:setupBusy = $false; Update-DetailButtons
+            Assert-Check ($btnT.Count -and $offT -eq $btnT.Count -and $onT -eq $btnT.Count -and $offT2 -eq $btnT.Count) "the buttons of the details follow the end and the start of other work ($($btnT.Count) button(s): drawn during work, off $offT | work ended, on $onT | work started, off $offT2)"
+            # 3. Check it that ends: the details are drawn again with its result
+            $repoK = 'owner-k/Kit-GGUF'
+            $dK = & $mkD $repoK @(, @('Kit-Q4.gguf', 3, $shaA)); $script:hfCache[$repoK] = $dK
+            $dirK = Get-ModelDir $repoK; New-Item -ItemType Directory -Force -Path $dirK | Out-Null
+            [System.IO.File]::WriteAllBytes((Join-Path $dirK 'Kit-Q4.gguf'), $fileBytes)
+            $script:mSelected = $repoK; Show-ModelDetail $dK
+            $checkK = @(& $paneBtns | Where-Object { [string]$_.Content -ceq 'Check it' }).Count
+            Start-ModelCheck $dK.Models[0] $repoK; & $pumpM
+            $leftK = @(& $paneBtns)
+            Assert-Check ($checkK -eq 1 -and $leftK.Count -eq 0) "Check it draws the details again with its result (Check it before: $checkK | buttons after, for a ready model: [$((@($leftK | ForEach-Object Content)) -join ', ')])"
+            # 4. a new models folder: the details of the selected model are drawn again for that folder
+            #    (review: they still said ready for a model of the old folder)
+            $script:mSelected = $repoA; Show-ModelDetail $dA
+            $readyA = @(& $paneBtns).Count -eq 0
+            $emptyDir = Join-Path $mRoot 'empty'; New-Item -ItemType Directory -Force -Path $emptyDir | Out-Null
+            $keepUS = ${function:Update-Setup}; $keepShown = $script:setupShown; $script:usCalls = 0
+            try {
+                ${function:Update-Setup} = { $script:usCalls++ }
+                $script:setupShown = $true
+                Set-ModelsDir $emptyDir
+            } finally { ${function:Update-Setup} = $keepUS; $script:setupShown = $keepShown }
+            $dlA = @(& $paneBtns | Where-Object { [string]$_.Content -ceq 'Download' }).Count
+            Assert-Check ($readyA -and $dlA -eq 1) "a new models folder draws the details again (ready in the old folder: $readyA | Download buttons in the empty folder: $dlA)"
+            # 5. the Setup page counts the models in the box and names the folder: it is drawn again too
+            Assert-Check ($script:usCalls -eq 1) "a new models folder draws the Setup page again when it was open (calls: $($script:usCalls))"
+            # 6. the Local tab: a new models folder shows no file of the old folder (its "Use this model" did
+            #    nothing, as the box has only the models of the new folder)
+            $script:ModelsDir = $mRoot; Update-Models
+            $script:mTab = 'Local'; Select-Model $oldFile
+            $useBefore = @(& $paneBtns | Where-Object { [string]$_.Content -ceq 'Use this model' }).Count
+            Set-ModelsDir $emptyDir
+            $useAfter = @(& $paneBtns | Where-Object { [string]$_.Content -ceq 'Use this model' }).Count
+            Assert-Check ($useBefore -eq 1 -and $useAfter -eq 0) "a new models folder draws the Local details again (Use this model for a file of the old folder: before $useBefore | after $useAfter)"
+            # 7. an update or a build of llama.cpp, or another step: the buttons are off, as their click refuses
+            #    then (review: they were on during a build, and each click failed)
+            $keepUpdU = $script:upd
+            try {
+                $script:mTab = 'Search'; $script:mSelected = $repoS
+                $script:upd = 'building'; Show-ModelDetail $dS
+                $btnU = @(& $paneBtns); $drawnU = @($btnU | Where-Object { -not $_.IsEnabled }).Count
+                Start-ModelDownload $dS.Models[0] $repoS -Confirmed; $refusedU = $ui.ModelsText.Text -clike 'Another task runs now*'
+                $script:upd = 'current'; Update-DetailButtons; $onU = @($btnU | Where-Object { $_.IsEnabled }).Count
+                $script:step = [pscustomobject]@{ Show = 'a made-up step' }; Update-DetailButtons; $offU = @($btnU | Where-Object { -not $_.IsEnabled }).Count
+            } finally { $script:upd = $keepUpdU; $script:step = $null; Update-DetailButtons }
+            Assert-Check ($btnU.Count -and $drawnU -eq $btnU.Count -and $refusedU -and $onU -eq $btnU.Count -and $offU -eq $btnU.Count) "the buttons of the details are off during a build or another step, as their click refuses then ($($btnU.Count) button(s): drawn during a build, off $drawnU | the click refuses: $refusedU | the build ended, on $onU | a step runs, off $offU)"
+            # 8. a build that Setup follows runs with no setupBusy: a new models folder does not draw the Setup
+            #    page then, as Check again does not (review of 9d43f0d)
+            $keepUS8 = ${function:Update-Setup}; $keepShown8 = $script:setupShown; $keepFollow8 = $script:setupFollow; $script:usCalls8 = 0
+            try {
+                ${function:Update-Setup} = { $script:usCalls8++ }
+                $script:setupShown = $true; $script:setupFollow = $true
+                Set-ModelsDir $mRoot
+            } finally { ${function:Update-Setup} = $keepUS8; $script:setupShown = $keepShown8; $script:setupFollow = $keepFollow8 }
+            Assert-Check ($script:usCalls8 -eq 0 -and $script:ModelsDir -eq $mRoot) "a new models folder does not draw the Setup page while a build that Setup follows runs (calls: $($script:usCalls8) | folder changed: $($script:ModelsDir -eq $mRoot))"
+        } finally {
+            $script:mTab = $keepTabD; $script:mSelected = $keepSelD
+            if (-not $script:dl) { $script:setupBusy = $false }
+            $ui.ModelsDetail.Children.Clear(); $script:mShown = ''; $script:mActionBtns.Clear()
+            $ui.ModelsDirText.Text = "Models folder: $keepMd"
+        }
+    } finally {
+        foreach ($k in $repoA, $repoB, $repoC, $repoD, 'owner-e/Keep-GGUF', 'owner-f/Pic-GGUF', 'owner-g/Swap-GGUF', 'owner-s/Stop-GGUF', 'owner-k/Kit-GGUF') { [void]$script:hfCache.Remove($k) }
+        $script:otherSource.Clear()
+        $script:ModelsDir = $keepMd; $script:modelsFile = $keepMf3; Update-Models
+        for ($i = 0; $i -lt $ui.ModelBox.Items.Count; $i++) { if ($ui.ModelBox.Items[$i].Path -eq $keepSelM) { $ui.ModelBox.SelectedIndex = $i; break } }
+        Remove-Item -LiteralPath $mRoot -Recurse -Force -ErrorAction Ignore
+        Remove-Item -LiteralPath $tempMf3 -Force -ErrorAction Ignore
+    }
+    $pumpHf = { param($max) for ($i = 0; $i -lt $max -and ($script:hfJobs.Count -or $script:fitQueue.Count); $i++) { Start-Sleep -Milliseconds 100; Update-HfJobs } }
+    if ($script:setupSim['mrepo']) {
+        try {
+            $mr = @(Get-HfModels $script:setupSim['mrepo']); $hwR = Get-Hardware ([System.IO.Path]::GetPathRoot($env:SystemRoot))
+            "files of $($script:setupSim['mrepo']): $(($mr | ForEach-Object { '{0} {1:N0} GB x{2} [{3}]' -f $_.Name, ($_.Bytes / 1GB), $_.Files.Count, (Get-ModelFit $_.Bytes $hwR.VramMiB $hwR.RamGB).State }) -join ' | ') || picture file: $($script:hfCache[$script:setupSim['mrepo']].Mmproj.name)"
+        } catch { "mrepo failed: $_" }
+    }
+    if ($script:setupSim['mtest']) {
+        # the real page: the Coding tab, the fit of each model, then the details of the first one
+        try {
+            $script:setupHw = Get-Hardware ([System.IO.Path]::GetPathRoot($env:SystemRoot))
+            Open-ModelsTab 'Coding'; & $pumpHf 400
+            $states = @($script:mItems | ForEach-Object { Get-ListState $_.Repo $script:setupHw } | Group-Object | ForEach-Object { "$($_.Name) $($_.Count)" }) -join ', '
+            "models page, Coding: $($script:mItems.Count) models | $states | more pages: $([bool]$script:mCursor) | status: $($ui.ModelsText.Text)"
+            "first three: $(($script:mItems | Select-Object -First 3 | ForEach-Object { "$($_.Repo) tools=$($_.Flags.Tools)" }) -join ' | ')"
+            Select-Model $script:mItems[0].Repo; & $pumpHf 200
+            $dd = $script:hfCache[$script:mItems[0].Repo]
+            $ddx = Get-ExcerptText $dd.Repo
+            "details of $($dd.Repo): licence [$($dd.License)] | $($dd.Models.Count) files | description $($ddx.Length) characters: [$($ddx.Substring(0, [Math]::Min(90, $ddx.Length)))] | shown: $($script:mExcerpt.Text -eq $ddx) | rows drawn: $($ui.ModelsDetail.Children.Count)"
+            Open-ModelsTab 'Trending'; & $pumpHf 400; $nTrend = $script:mItems.Count
+            Open-ModelsTab 'Search' 'cellgemma e4b'; & $pumpHf 400
+            "other tabs: Trending $nTrend | Search 'cellgemma e4b' $($script:mItems.Count): $(($script:mItems | Select-Object -First 2 | ForEach-Object { $_.Repo }) -join ', ') | On this computer: $(@(Get-LocalModels).Count)"
+            # a late answer for another tab writes nothing
+            Open-ModelsTab 'Likes'; Open-ModelsTab 'Local'; & $pumpHf 100
+            "after a fast change to On this computer: list rows $($ui.ModelsList.Children.Count) = local models $(@(Get-LocalModels).Count) | open requests $($script:hfJobs.Count)"
+        } catch { "models page test failed: $_" }
+        $script:mTab = ''
+    }
+    # The live tests use a temp models folder and a temp programs folder. These put the folders, the
+    # selected model and the server program back after the test, also when a download fails.
+    function Invoke-WithTempModels([scriptblock]$body) {
+        $keepModels = $script:ModelsDir; $keepSel = [string]$ui.ModelBox.SelectedItem.Path
+        $tempModels = Join-Path ([System.IO.Path]::GetTempPath()) ('forge-hftest-' + [guid]::NewGuid().ToString('N'))
+        $keepMfT = $script:modelsFile; $tempMfT = $tempModels + '.json'
+        $script:ModelsDir = $tempModels; $script:modelsFile = $tempMfT
+        try { & $body }
+        finally {
+            # only the temp folder and the temp models file of this test go, whatever the variables hold now
+            try { Remove-Item -LiteralPath $tempModels -Recurse -Force -ErrorAction Stop } catch { }
+            try { Remove-Item -LiteralPath $tempMfT -Force -ErrorAction Stop } catch { }
+            $script:modelsFile = $keepMfT
+            $script:ModelsDir = $keepModels; Update-Models
+            for ($i = 0; $i -lt $ui.ModelBox.Items.Count; $i++) { if ($ui.ModelBox.Items[$i].Path -eq $keepSel) { $ui.ModelBox.SelectedIndex = $i; break } }
+        }
+    }
+    function Invoke-WithTempPrograms([scriptblock]$body) {
+        $keepDir = $script:ProgramsDir; $keepExe = $script:ServerExe
+        $tempPrograms = Join-Path ([System.IO.Path]::GetTempPath()) ('forge-dltest-' + [guid]::NewGuid().ToString('N'))
+        $script:ProgramsDir = $tempPrograms
+        New-Item -ItemType Directory -Force -Path $tempPrograms | Out-Null
+        try { & $body }
+        finally {
+            # only the temp folder of this test goes, whatever the programs folder is now
+            try { Remove-Item -LiteralPath $tempPrograms -Recurse -Force -ErrorAction Stop } catch { }
+            $script:ProgramsDir = $keepDir; $script:ServerExe = $keepExe; Set-ServerExe
+        }
+    }
+    # A download that fails. Two made-up models in a temp folder, the second one selected, so the check
+    # does not depend on this computer; the failing test first empties the model box, as a download does.
+    $realModels = $script:ModelsDir; $realSel = [string]$ui.ModelBox.SelectedItem.Path; $realProg = $script:ProgramsDir; $realExe = $script:ServerExe
+    $fakeModels = Join-Path ([System.IO.Path]::GetTempPath()) ('forge-models-test-' + [guid]::NewGuid().ToString('N'))
+    New-Item -ItemType Directory -Force -Path $fakeModels | Out-Null
+    foreach ($n in 'fake-a.gguf', 'fake-b.gguf') { [System.IO.File]::WriteAllBytes((Join-Path $fakeModels $n), [byte[]](1, 2, 3)) }
+    try {
+        $script:ModelsDir = $fakeModels; Update-Models; $ui.ModelBox.SelectedIndex = 1
+        $selBefore = [string]$ui.ModelBox.SelectedItem.Path
+        try { Invoke-WithTempModels { Update-Models; throw 'a download that fails' } } catch { }
+        $selAfter = [string]$ui.ModelBox.SelectedItem.Path
+        Assert-Check ($script:ModelsDir -eq $fakeModels -and $selBefore -and $selAfter -eq $selBefore) "a failed model download puts the models folder and the selected model back (folder [$([System.IO.Path]::GetFileName($script:ModelsDir))], model [$([System.IO.Path]::GetFileName($selAfter))])"
+        try { Invoke-WithTempPrograms { throw 'a download that fails' } } catch { }
+        Assert-Check ($script:ProgramsDir -eq $realProg -and $script:ServerExe -eq $realExe) "a failed programs download puts the programs folder and the server program back (folder [$($script:ProgramsDir)])"
+    } finally {
+        $script:ProgramsDir = $realProg; $script:ServerExe = $realExe
+        $script:ModelsDir = $realModels; Update-Models
+        for ($i = 0; $i -lt $ui.ModelBox.Items.Count; $i++) { if ($ui.ModelBox.Items[$i].Path -eq $realSel) { $ui.ModelBox.SelectedIndex = $i; break } }
+        Remove-Item -LiteralPath $fakeModels -Recurse -Force -ErrorAction Ignore
+    }
+    if ($script:setupSim['hftest']) {
+        # a real file list, and a real download of the smallest model into a temp folder
+        try {
+            $real = @(Get-HfModels $script:setupSim['hftest'])
+            "hf lookup ($($script:setupSim['hftest'])): $($real.Count) models, smallest $($real[0].Name) $([math]::Round($real[0].Bytes / 1MB)) MB"
+            Invoke-WithTempModels {
+                $script:setupHw = Get-Hardware ([System.IO.Path]::GetTempPath())
+                $waitDl = { for ($i = 0; $i -lt 6000 -and ($script:step -or $script:setupBusy); $i++) { Start-Sleep -Milliseconds 100; Update-Tasks; Update-SetupProgress } }
+                Start-ModelDownload $real[0] $script:setupSim['hftest'] -Confirmed; & $waitDl
+                $got = @(Get-ChildItem -LiteralPath $ModelsDir -Recurse -File -ErrorAction Ignore)
+                "hf download test: files [$(($got | ForEach-Object { "$($_.Name) $([math]::Round($_.Length / 1MB)) MB" }) -join ', ')] | page says: $($ui.ModelsText.Text)"
+                "hf download test state: $(((Get-ModelFileState $real[0] $script:setupSim['hftest']).Rows | ForEach-Object { "$($_.Name)=$($_.State)" }) -join ', ') | folder: $((Get-ModelFileState $real[0] $script:setupSim['hftest']).Dir.Substring($ModelsDir.Length))"
+                if ($got.Count) {
+                    # the case of a stop during the checksum: the part file is complete. The next run must go to the check.
+                    $logBefore = $ui.UpdLog.Text.Length
+                    Move-Item -LiteralPath $got[0].FullName -Destination ($got[0].FullName + '.part')
+                    Start-ModelDownload $real[0] $script:setupSim['hftest'] -Confirmed; & $waitDl
+                    $logNew = $ui.UpdLog.Text.Substring($logBefore)
+                    "a complete part file: downloaded again: $($logNew -match '> download ') | checked: $($logNew -match 'size and checksum are correct') | the model file is back: $(Test-Path -LiteralPath $got[0].FullName) | page says: $($ui.ModelsText.Text)"
+                    # a part file that is damaged: the checksum must refuse it and remove it
+                    Move-Item -LiteralPath $got[0].FullName -Destination ($got[0].FullName + '.part')
+                    $fs = [System.IO.File]::Open($got[0].FullName + '.part', 'Open', 'ReadWrite'); $fs.Position = 1000; $fs.WriteByte(1); $fs.WriteByte(2); $fs.Close()
+                    Start-ModelDownload $real[0] $script:setupSim['hftest'] -Confirmed; & $waitDl
+                    "a damaged file: part removed: $(-not (Test-Path -LiteralPath ($got[0].FullName + '.part'))) | no model file: $(-not (Test-Path -LiteralPath $got[0].FullName)) | page says: $($ui.ModelsText.Text)"
+                    Start-ModelDownload $real[0] $script:setupSim['hftest'] -Confirmed; & $waitDl
+                    $got = @(Get-ChildItem -LiteralPath $ModelsDir -Recurse -File -Filter '*.gguf' -ErrorAction Ignore)
+                }
+                if ($script:setupSim['runtest'] -and $got.Count) {
+                    # the real test, on the CPU (-ngl 0), with the small model that was just downloaded
+                    # runtest=gpu: no forced layer count, so llama.cpp fits the model to the free GPU memory
+                    Start-SetupTest $got[0].FullName $(if ($script:setupSim['runtest'] -eq 'gpu') { -1 } else { 0 })
+                    for ($i = 0; $i -lt 3000 -and $script:test; $i++) { Start-Sleep -Milliseconds 200; Update-SetupTest }
+                    "setup test rows: $(($script:testRows | ForEach-Object { "[$($_.State)] $($_.Name): $($_.Detail)" }) -join ' || ')"
+                    "setup test end: $($ui.SetupText.Text) | test server still runs: $($script:testRunner.Running) | suggested: ngl $($script:testSettings.Ngl) moe $($script:testSettings.Moe) threads $($script:testSettings.Threads)"
+                    $rep = Get-SetupReport
+                    "setup report: $(@($rep -split "`n").Count) lines | has the test: $($rep -match 'The model answered') | has a key word: $($rep -match 'api[-_ ]?key\s*[:=]')"
+                }
+            }
+        } catch { "hf test failed: $_" }
+    }
+    "ready backend: nvidia $(Get-ReadyBackend 'nvidia') | amd $(Get-ReadyBackend 'amd') | intel $(Get-ReadyBackend 'intel') | none $(Get-ReadyBackend 'none')"
+    if ($script:setupSim['dltest']) {
+        # a real download of the small CPU programs into a temp folder, through the real steps
+        Invoke-WithTempPrograms {
+            try { $relReal = Get-ReleaseDownloads 'cuda'; "release lookup: $($relReal.Release) -> $($relReal.Tag) | cuda files: $(($relReal.Assets | ForEach-Object { $_.name }) -join ', ')" } catch { "release lookup failed: $_" }
+            Start-ProgramsDownload $script:setupSim['dltest'] -Confirmed
+            for ($i = 0; $i -lt 1800 -and ($script:step -or $script:setupBusy); $i++) { Start-Sleep -Milliseconds 100; Update-Tasks; Update-SetupProgress }
+            $got = Join-Path $script:ProgramsDir 'bin\llama-server.exe'
+            "download test ($($script:setupSim['dltest'])): server program there: $(Test-Path -LiteralPath $got) | it says: $(if (Test-Path -LiteralPath $got) { Get-ToolLine $got '--version' }) | note: $(Get-Content -LiteralPath (Join-Path $script:ProgramsDir 'release.txt') -ErrorAction Ignore) | temp files left: $(@(Get-ChildItem -LiteralPath $script:ProgramsDir -Directory | Where-Object { $_.Name -in 'download', 'bin.new' }).Count) | page says: $($ui.SetupText.Text)"
+            if (Test-Path -LiteralPath $got) { "sees the GPU: cuda $(Test-ProgramsSeeGpu $got 'cuda') | vulkan $(Test-ProgramsSeeGpu $got 'vulkan') | cpu kind needs none $(Test-ProgramsSeeGpu $got 'cpu')" }
+            if (Test-Path -LiteralPath $got) { "download test devices: $((& $got --list-devices 2>&1 | ForEach-Object { "$_".Trim() } | Where-Object { $_ -match 'CUDA|Vulkan|Available devices|error' }) -join ' / ')" }
+            if (Test-Path -LiteralPath $got) {
+                $parsed = @(Read-DeviceList (Get-ToolOutput $got @('-lv', '5', '--list-devices') 30000))
+                "parsed devices: [$(($parsed | ForEach-Object { '{0}{1}={2} {3} MiB{4}' -f $_.Backend, $_.Index, $_.Name, $_.TotalMiB, $(if ($_.Integrated) { ' (in the processor)' }) }) -join ' | ')] | used: [$((Select-UsedDevices $parsed | ForEach-Object { $_.Name }) -join ' + ')]"
+                $gd = Get-GpuDevices $got
+                "device list of the downloaded programs: $($gd.List.Count) devices, kept for the session: $($script:devCache.ContainsKey((Get-ProgramKey $got)))"
+                # a swap that fails: a file held open in bin stops the move of the folder. Setup must not stay busy.
+                $hold = [System.IO.File]::Open($got, 'Open', 'Read', 'None')
+                try {
+                    Start-ProgramsDownload $script:setupSim['dltest'] -Confirmed
+                    for ($i = 0; $i -lt 1800 -and ($script:step -or $script:setupBusy); $i++) { Start-Sleep -Milliseconds 100; Update-Tasks; Update-SetupProgress }
+                    "a swap that fails: busy after it $($script:setupBusy) | a step runs $([bool]$script:step) | page says: $($ui.SetupText.Text) | the old programs are in place: $(Test-Path -LiteralPath $got) | temp folders left: $(@(Get-ChildItem -LiteralPath $script:ProgramsDir -Directory | Where-Object { $_.Name -in 'download', 'bin.new' }).Count)"
+                } finally { $hold.Close() }
+            }
+        }
+        "after the test the server program is: $($script:ServerExe)"
+    }
+    "setup disk: $(Get-SetupDiskNeed $r1 $false $false) GB with all open | $(Get-SetupDiskNeed $r1 $true $true) GB for the tool only"
+    $hwReal = Get-Hardware ([System.IO.Path]::GetPathRoot($env:SystemRoot)); $rowsReal = Get-SetupTools $hwReal
+    "setup hardware: $($hwReal.Maker) | $(Format-Hardware $hwReal) | llama.cpp can use a GPU: $($hwReal.Offload)"
+    $dl1 = @(Read-DeviceList "Available devices:`n  CUDA0: NVIDIA GeForce RTX 5070 (12199 MiB, 11035 MiB free)`n  Vulkan1: AMD Radeon(TM) Graphics (2048 MiB, 1900 MiB free)`n  SYCL0: Intel(R) Arc(TM) Graphics`n")
+    $vkText = "0.00.329.019 D ggml_vulkan: Found 2 Vulkan devices:`n0.00.332.966 D ggml_vulkan: 0 = NVIDIA GeForce RTX 5070 (NVIDIA) | uma: 0 | rebar: 1 | fp16: 1`n0.00.336.146 D ggml_vulkan: 1 = AMD Radeon(TM) Graphics (AMD proprietary driver) | uma: 1 | rebar: 1`nAvailable devices:`n  Vulkan0: NVIDIA GeForce RTX 5070 (11943 MiB, 11175 MiB free)`n  Vulkan1: AMD Radeon(TM) Graphics (78173 MiB, 74264 MiB free)`n"
+    $vk = @(Read-DeviceList $vkText)
+    "vulkan devices: [$(($vk | ForEach-Object { '{0}{1} in the processor: {2}' -f $_.Backend, $_.Index, $_.Integrated }) -join ' | ')] | used with a card: [$((Select-UsedDevices $vk | ForEach-Object { $_.Name }) -join ' + ')] | used with no card: [$((Select-UsedDevices @($vk[1]) | ForEach-Object { $_.Name }) -join ' + ')]"
+    "device list: $(($dl1 | ForEach-Object { '{0}{1}={2} {3} MiB' -f $_.Backend, $_.Index, $_.Name, $_.TotalMiB }) -join ' | ') | header only: $(@(Read-DeviceList 'Available devices:').Count)"
+    $ctl = @([pscustomobject]@{ Name = 'AMD Radeon(TM) Graphics'; AdapterCompatibility = 'Advanced Micro Devices, Inc.' }, [pscustomobject]@{ Name = 'NVIDIA GeForce RTX 5070'; AdapterCompatibility = 'NVIDIA' })
+    "gpu name with the GPU of the processor first: nvidia -> $(Select-GpuName $ctl 'nvidia') | amd -> $(Select-GpuName $ctl 'amd') | none -> $(Select-GpuName $ctl 'none')"
+    "test start: auto [$((Get-TestArgs 'C:\m.gguf' 5001) -join ' ')] | forced [$((Get-TestArgs 'C:\m.gguf' 5001 0) -join ' ')] | with --no-agent [$((Get-TestArgs 'C:\m.gguf' 5001 -1 $true) -join ' ')]"
+    # The Setup test server gets no llama.cpp setting from the environment of Forge (review finding 1).
+    # A child of the real runner, with the environment of the test, prints what it sees.
+    $keepToolsEnv = $env:LLAMA_ARG_TOOLS; $env:LLAMA_ARG_TOOLS = 'get_info'
+    try {
+        $envRunner = [LlamaProcRunner]::new()
+        $envRunner.Start($env:ComSpec, [string[]]@('/d', '/c', 'set LLAMA_'), [System.IO.Path]::GetTempPath(), '', (Get-TestEnv))
+        $seenEnv = [System.Collections.Generic.List[string]]::new(); $envLine = $null
+        for ($i = 0; $i -lt 100 -and ($envRunner.Running -or $seenEnv.Count -eq 0); $i++) { Start-Sleep -Milliseconds 50; while ($envRunner.Lines.TryDequeue([ref]$envLine)) { $seenEnv.Add($envLine) } }
+        $badEnv = @($seenEnv | Where-Object { $_ -match '^LLAMA_(ARG_|API_KEY)' })
+        Assert-Check ($seenEnv.Count -gt 0 -and $badEnv.Count -eq 0) "the Setup test server gets no llama.cpp settings from the environment (the child saw [$($seenEnv -join ' | ')])"
+    } finally { $env:LLAMA_ARG_TOOLS = $keepToolsEnv }
+    $toolsRows = foreach ($c in 403, 200, 404, 401, 0) { (Get-TestToolsRow $c).State }
+    Assert-Check (($toolsRows -join ' ') -ceq 'ok failed failed failed failed') "the Setup test goes on only when /tools answers 403 (403, 200, 404, 401, none -> $($toolsRows -join ', '))"
+    $optRows = @((Test-OptionAccepted "version: 1.1.1-dev (build 13039, commit e07f2c6cb)`nbuilt with MSVC"), (Test-OptionAccepted 'error: invalid argument: --no-agent'), (Test-OptionAccepted ''))
+    Assert-Check (($optRows -join ' ') -ceq 'True False False') "an option counts as known only when the program prints its version ($($optRows -join ', '))"
+    if ($script:ServerExe -and (Test-Path -LiteralPath $script:ServerExe)) { "this llama-server knows --no-agent: $(Test-ServerOption $script:ServerExe '--no-agent') | a made-up option: $(Test-ServerOption $script:ServerExe '--no-such-forge-option')" }
+    $ss1 = Get-StartSettings
+    "start settings: ngl $($ss1.Ngl) moe $($ss1.Moe) threads $($ss1.Threads) | has a context size: $($null -ne $ss1.PSObject.Properties['Ctx'])"
+    # "Use these settings" changes the layers, the expert layers and the threads, never the context size.
+    # Save-Settings writes to a file of this test, not to the user's settings; the boxes are put back after.
+    $keepSettingsFile = $script:settingsFile; $keepTs = $script:testSettings
+    $keepBoxes = @($ui.NglBox.Text, $ui.MoeBox.Text, $ui.CtxBox.Text, $ui.ThreadsBox.Text)
+    $tempSettings = Join-Path ([System.IO.Path]::GetTempPath()) ("forge-settings-test-{0}.json" -f [guid]::NewGuid().ToString('N'))
+    $script:settingsFile = $tempSettings
+    try {
+        $ui.NglBox.Text = '99'; $ui.MoeBox.Text = '32'; $ui.CtxBox.Text = '65536'; $ui.ThreadsBox.Text = '1'
+        $script:testSettings = $ss1; Set-StartSettings
+        $savedCtx = try { [string](Get-Content -LiteralPath $script:settingsFile -Raw | ConvertFrom-Json).Ctx } catch { '' }
+        Assert-Check ($ui.CtxBox.Text -ceq '65536' -and $savedCtx -ceq '65536' -and $ui.NglBox.Text -ceq 'auto' -and $ui.MoeBox.Text -ceq '0') "'Use these settings' keeps the context size (box [$($ui.CtxBox.Text)], saved [$savedCtx], ngl [$($ui.NglBox.Text)], moe [$($ui.MoeBox.Text)])"
+        "use these settings says: $($ui.SetupText.Text)"
+        # a layer count typed as "AUTO": the button writes "auto" and names the change
+        $ui.NglBox.Text = 'AUTO'; $script:testSettings = $ss1; Set-StartSettings
+        Assert-Check ($ui.NglBox.Text -ceq 'auto' -and $ui.SetupText.Text -clike '*from AUTO to auto*') "'Use these settings' writes the layer word in lower case (box [$($ui.NglBox.Text)], says [$($ui.SetupText.Text)])"
+        # the options that go to llama.cpp have the layer words in lower case, however they were typed
+        $ngl = foreach ($typed in ' AUTO ', 'All', '42') { $ui.NglBox.Text = $typed; $ca = @(Get-CoreArgs); $ca[[array]::IndexOf($ca, '-ngl') + 1] }
+        Assert-Check (($ngl -join ' ') -ceq 'auto all 42') "llama.cpp gets the layer words in lower case (AUTO, All, 42 -> [$($ngl -join ', ')])"
+    } finally {
+        Remove-Item -LiteralPath $tempSettings -Force -ErrorAction Ignore
+        $script:settingsFile = $keepSettingsFile; $script:testSettings = $keepTs
+        $ui.NglBox.Text = $keepBoxes[0]; $ui.MoeBox.Text = $keepBoxes[1]; $ui.CtxBox.Text = $keepBoxes[2]; $ui.ThreadsBox.Text = $keepBoxes[3]
+    }
+    # A test run writes none of the user's files. A temp folder stands in for the data folder here,
+    # so a copy of Forge without the guards writes there, and never to the user's files.
+    $keepPaths = @{ Ud = $script:userDataDir; Sf = $script:settingsFile; Pf = $script:profilesFile; Su = $script:setupFile; Mf = $script:modelsFile; Pd = $script:ProgramsDir; Busy = $script:setupBusy; Dl = $script:dl }
+    $fakeData = Join-Path ([System.IO.Path]::GetTempPath()) ('forge-data-test-' + [guid]::NewGuid().ToString('N'))
+    $fakeOld = Join-Path ([System.IO.Path]::GetTempPath()) ('forge-olddata-test-' + [guid]::NewGuid().ToString('N'))
+    New-Item -ItemType Directory -Force -Path $fakeData, $fakeOld | Out-Null
+    try {
+        $script:userDataDir = $fakeData.TrimEnd('\') + '\'
+        $script:settingsFile = Join-Path $fakeData 'settings.json'; $script:profilesFile = Join-Path $fakeData 'profiles.json'
+        $script:setupFile = Join-Path $fakeData 'setup.json'; $script:modelsFile = Join-Path $fakeData 'models.json'; $script:ProgramsDir = Join-Path $fakeData 'llama'
+        Save-Settings
+        Assert-Check (-not (Test-Path -LiteralPath $script:settingsFile)) 'a test run does not write the settings of the user'
+        Save-Profile 'selftest'; $afterSave = Test-Path -LiteralPath $script:profilesFile
+        Remove-Profile 'selftest'; $afterRemove = Test-Path -LiteralPath $script:profilesFile
+        Assert-Check (-not $afterSave -and -not $afterRemove) "a test run does not write the profiles of the user (written by save: $afterSave, by remove: $afterRemove)"
+        Save-SetupState '2' $false
+        Assert-Check (-not (Test-Path -LiteralPath $script:setupFile)) 'a test run does not write the Setup state of the user'
+        Save-ModelsData @{ modelsDir = ''; favorites = @(); parts = @{} }
+        Assert-Check (-not (Test-Path -LiteralPath $script:modelsFile)) 'a test run does not write the models file of the user'
+        $keyErr = try { New-ApiKey (Join-Path $fakeData 'api-key.txt'); '' } catch { "$_" }
+        Assert-Check ($keyErr -and -not (Test-Path -LiteralPath (Join-Path $fakeData 'api-key.txt'))) "a test run does not write the API key file of the user ($keyErr)"
+        [System.IO.File]::WriteAllText((Join-Path $fakeOld 'settings.json'), '{}')
+        $protoTo = Join-Path $fakeData 'proto'; New-Item -ItemType Directory -Force -Path $protoTo | Out-Null     # its own folder: no other check writes there
+        Copy-PrototypeData $fakeOld $protoTo
+        Assert-Check (-not (Test-Path -LiteralPath (Join-Path $protoTo 'settings.json'))) 'a test run does not copy the settings of the prototype into the data folder of the user'
+        # busy, so a copy of Forge without the guard stops at the next test, before any network or file
+        $script:setupBusy = $true; Start-ProgramsDownload 'cpu' -Confirmed
+        Assert-Check ($ui.SetupText.Text -clike 'A test run does not replace the programs*' -and -not (Test-Path -LiteralPath $script:ProgramsDir)) "a test run does not replace the programs of the user (page says [$($ui.SetupText.Text)])"
+        # the end of Setup work removes the half files of a programs download, but not in a test run
+        foreach ($n in 'download', 'bin.new') { New-Item -ItemType Directory -Force -Path (Join-Path $script:ProgramsDir $n) | Out-Null; [System.IO.File]::WriteAllText((Join-Path $script:ProgramsDir "$n\part.txt"), 'x') }
+        $script:dl = [pscustomobject]@{ Backend = 'cpu' }; $script:setupBusy = $true; Stop-SetupWork 'a made-up end of Setup work'
+        $kept = @('download', 'bin.new' | Where-Object { Test-Path -LiteralPath (Join-Path $script:ProgramsDir "$_\part.txt") })
+        Assert-Check ($kept.Count -eq 2) "a test run does not delete the half files of a programs download of the user (kept: [$($kept -join ', ')])"
+        # the swap of the programs moves and deletes folders: not in a test run
+        New-Item -ItemType Directory -Force -Path (Join-Path $script:ProgramsDir 'bin.before') | Out-Null
+        [System.IO.File]::WriteAllText((Join-Path $script:ProgramsDir 'bin.before\keep.txt'), 'x')
+        $script:dl = [pscustomobject]@{ Backend = 'cpu'; Release = 'test'; Tag = 'test' }; $script:setupBusy = $true; Complete-ProgramsDownload
+        Assert-Check ($ui.SetupText.Text -clike 'A test run does not replace the programs*' -and (Test-Path -LiteralPath (Join-Path $script:ProgramsDir 'bin.before\keep.txt'))) "a test run does not swap the programs of the user (page says [$($ui.SetupText.Text)])"
+    } finally {
+        $script:userDataDir = $keepPaths.Ud; $script:settingsFile = $keepPaths.Sf; $script:profilesFile = $keepPaths.Pf
+        $script:setupFile = $keepPaths.Su; $script:modelsFile = $keepPaths.Mf; $script:ProgramsDir = $keepPaths.Pd; $script:setupBusy = $keepPaths.Busy; $script:dl = $keepPaths.Dl
+        Remove-Item -LiteralPath $fakeData, $fakeOld -Recurse -Force -ErrorAction Ignore
+    }
+    "setup tools: $(($rowsReal | ForEach-Object { "$($_.Name)=$($_.State) $($_.Version)" }) -join ' | ')"
+    "setup winget names: $((@($script:setupTools | Where-Object { $_.Winget -and $_.Winget -notmatch '^[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+$' }).Count)) bad"
+    $bb = { param($m, $c, $v, $cc, $cv) (Get-BuildBackend $m $c $v $cc $cv).Name }
+    "backend: nvidia+cuda $(& $bb 'nvidia' $true $false '' '') | amd+vulkan $(& $bb 'amd' $false $true '' '') | intel no sdk $(& $bb 'intel' $false $false '' '') asks $([bool](Get-BuildBackend 'intel' $false $false '' '').Ask) | nvidia no cuda asks $([bool](Get-BuildBackend 'nvidia' $false $false '' '').Ask) | no gpu $(& $bb 'none' $false $false '' '') | kept cpu build $(& $bb 'nvidia' $true $false 'OFF' '') | kept vulkan build $(& $bb 'amd' $false $true 'OFF' 'ON')"
+    "install args: $((Get-InstallArgs 'CMake' 'missing') -join ' ') | old: $((Get-InstallArgs 'CMake' 'old')[0]) | no package: [$((Get-InstallArgs 'NVIDIA driver' 'missing') -join ' ')] | unknown tool: [$((Get-InstallArgs 'x; calc' 'missing') -join ' ')]"
+    "install outcomes: 0 $(Get-InstallOutcome 0) | installed already $(Get-InstallOutcome -1978335135) | no update $(Get-InstallOutcome -1978335189) | restart $(Get-InstallOutcome -1978334967) | cancelled $(Get-InstallOutcome -1978334964) | other $(Get-InstallOutcome 1)"
+    # a fake install through the real step runner: exit code 0, then a restart code
+    $keepSim2 = $script:setupSim; $keepWinget = $script:wingetExe
+    $waitTask = { for ($i = 0; $i -lt 100 -and ($script:step -or $script:setupBusy); $i++) { Start-Sleep -Milliseconds 100; Update-Tasks } }
+    $fakeRow = [pscustomobject]@{ Name = 'CMake'; State = 'missing'; SizeGB = 0 }
+    $script:wingetExe = 'winget.exe'
+    $script:setupSim = @{ fake = '1'; fakecode = '0' }
+    Start-ToolInstall $fakeRow -Confirmed; $busyDuring = $script:setupBusy; & $waitTask
+    $t1 = "busy during $busyDuring, after $($script:setupBusy) | log has the line: $($ui.SetupLog.Text -match 'fake install of CMake')"
+    $script:setupSim = @{ fake = '1'; fakecode = '-1978334967' }
+    Start-ToolInstall $fakeRow -Confirmed; & $waitTask
+    $t2 = $ui.SetupText.Text
+    $script:setupBusy = $true; $before = $ui.UpdLog.Text.Length; Start-Check; Start-Clone; $script:setupBusy = $false
+    "fake install: $t1 | restart code says: $t2"
+    # "Install all" with fake installs: three tools in a row; then a failure in the middle stops the rest
+    $script:installQueue = $null
+    $mkR = { param($n) [pscustomobject]@{ Name = $n; State = 'missing'; Needed = $true; SizeGB = 0 } }
+    $ui.SetupLog.Text = ''
+    $script:setupSim = @{ fake = '1'; fakecode = '0'; CMake = 'missing'; Ninja = 'missing'; Git = 'missing' }
+    $script:setupRows = @((& $mkR 'Git'), (& $mkR 'CMake'), (& $mkR 'Ninja'), (& $mkR 'NVIDIA driver'))
+    "install list: $((Get-InstallList $script:setupRows | ForEach-Object { $_.Name }) -join ', ') (the driver has no package)"
+    Start-AllInstalls -Confirmed
+    for ($i = 0; $i -lt 300 -and ($script:step -or $script:setupBusy); $i++) { Start-Sleep -Milliseconds 100; Update-Tasks }
+    $ran = @([regex]::Matches($ui.SetupLog.Text, 'fake install of (\w+)') | ForEach-Object { $_.Groups[1].Value })
+    $ui.SetupLog.Text = ''
+    $script:setupSim['fakecode'] = '5'
+    Start-AllInstalls -Confirmed
+    for ($i = 0; $i -lt 300 -and ($script:step -or $script:setupBusy); $i++) { Start-Sleep -Milliseconds 100; Update-Tasks }
+    $ran2 = @([regex]::Matches($ui.SetupLog.Text, 'fake install of (\w+)') | ForEach-Object { $_.Groups[1].Value })
+    "install all: ran [$($ran -join ', ')] | with a failure: ran [$($ran2 -join ', ')], queue left $($script:installQueue.Count), busy $($script:setupBusy)"
+    "visual studio without c++ on this computer (real vswhere): [$(Get-VsWithoutCpp)]"
+    # Visual Studio without the C++ tools: no winget button, not in Install all, and its own message
+    $script:setupSim = @{ vsnocpp = 'C:\VS\BuildTools'; 'Visual Studio C++ tools' = 'missing' }
+    $vsRow = (Get-SetupTools ([pscustomobject]@{ Maker = 'nvidia' })) | Where-Object { $_.Name -eq 'Visual Studio C++ tools' }
+    $vsList = @(Get-InstallList @($vsRow)).Count
+    Complete-ToolInstall 'Visual Studio C++ tools' -1978335135
+    "visual studio without c++: command [$($vsRow.Command)] | installer $([bool]$vsRow.Installer) | in Install all $vsList | message: $($ui.SetupText.Text.Substring(0, [Math]::Min(70, $ui.SetupText.Text.Length)))"
+    $script:setupSim = @{}
+    "update waits for an install: $($ui.UpdLog.Text.Substring($before) -match 'Setup installs a tool now')"
+    $script:setupSim = $keepSim2; $script:wingetExe = $keepWinget
+    # the busy state of Setup follows what runs
+    $keepNext = $script:setupNext; $tmpDir = [System.IO.Path]::GetTempPath()
+    $pumpSteps = { for ($i = 0; $i -lt 80 -and ($script:step -or $script:steps.Count); $i++) { Start-Sleep -Milliseconds 100; Update-Tasks } }
+    $script:setupBusy = $true; $script:step = $null; $script:test = $null; $script:steps.Clear(); $script:staleTicks = 0
+    Clear-StaleBusy; Clear-StaleBusy; $b2 = $script:setupBusy; Clear-StaleBusy
+    "stale busy: still busy after 2 ticks $b2, after 3 $($script:setupBusy)"
+    $script:setupBusy = $true; $before = $ui.UpdLog.Text.Length
+    Start-Steps @(New-Step 'a made-up step' $env:ComSpec ([string[]]@('/d', '/c', 'exit 0')) $tmpDir $null $null) { throw 'a made-up error in a callback' } { } { }
+    & $pumpSteps
+    "a callback that throws: busy after it $($script:setupBusy) | the log has it: $($ui.UpdLog.Text.Substring($before) -match 'Stopped: a made-up error')"
+    $script:failSeen = ''
+    Start-Steps @(New-Step 'download y.zip' $env:ComSpec ([string[]]@('/d', '/c', 'exit 0')) $tmpDir $null { throw 'y.zip has the wrong size' }) { } { param($s, $code) $script:failSeen = "$code $(Format-StepError)" } { }
+    & $pumpSteps
+    Start-Steps @(New-Step 'download z.zip' "$tmpDir\no-such-program.exe" ([string[]]@()) $tmpDir $null $null) { } { param($s, $code) $script:failSeen += " | $code $(Format-StepError)" } { }
+    & $pumpSteps
+    "failure text: [$($script:failSeen.Substring(0, [Math]::Min(150, $script:failSeen.Length)))]"
+    $script:setupNext = 'Start'
+    $script:setupBusy = $true; $script:step = New-Step 'download x' 'x.exe' ([string[]]@()) $tmpDir $null $null
+    Update-SetupNext; $c1 = "$($ui.SetupNextBtn.Content)/$($ui.SetupNextBtn.Visibility), Check again on: $($ui.SetupCheckBtn.IsEnabled)"
+    $ui.SetupCheckBtn.RaiseEvent([Windows.RoutedEventArgs]::new([Windows.Controls.Primitives.ButtonBase]::ClickEvent))
+    Update-Setup; $c2 = "$($ui.SetupNextBtn.Content)/$($ui.SetupNextBtn.Visibility)"
+    $script:step = New-Step 'install x' 'x.exe' ([string[]]@()) $tmpDir $null $null -noCancel; Update-SetupNext; $c3 = "$($ui.SetupNextBtn.Visibility)"
+    $script:step = $null; $script:setupBusy = $false; Update-SetupNext; $c4 = "$($ui.SetupNextBtn.Content), Check again on: $($ui.SetupCheckBtn.IsEnabled)"
+    "next button: download runs $c1 | after Check again $c2 | installer runs $c3 | idle $c4"
+    # The buttons that start work are off while other work runs, as their click refuses then (review: they
+    # were on during a build of llama.cpp). CMake is made up as missing; no button is pressed.
+    $keepSimW = $script:setupSim; $keepWingetW = $script:wingetExe; $keepUpdW = $script:upd
+    $stateW = { "test $($ui.SetupTestBtn.IsEnabled), all $($ui.SetupAllBtn.IsEnabled), start $($ui.SetupNextBtn.IsEnabled), rows on $(@($script:setupRowBtns | Where-Object { $_.IsEnabled }).Count) of $($script:setupRowBtns.Count)" }
+    try {
+        $script:setupSim = @{ CMake = 'missing' }; $script:wingetExe = $env:ComSpec; $script:setupNext = 'Start'
+        $script:upd = 'building'
+        Show-SetupRows @(Get-SetupTools ([pscustomobject]@{ Maker = 'nvidia' }))
+        $nW = $script:setupRowBtns.Count; $drawnW = @($script:setupRowBtns | Where-Object { $_.IsEnabled }).Count
+        Update-SetupNext; $offW = & $stateW
+        $script:upd = 'current'; Update-SetupNext; $onW = & $stateW
+        $script:upd = 'building'; Update-SetupNext; $offW2 = & $stateW
+    } finally { $script:setupSim = $keepSimW; $script:wingetExe = $keepWingetW; $script:upd = $keepUpdW; Update-SetupNext }
+    $wantOff = "test False, all False, start False, rows on 0 of $nW"
+    Assert-Check ($nW -gt 0 -and $drawnW -eq 0 -and $offW -ceq $wantOff -and $onW -ceq "test True, all True, start True, rows on $nW of $nW" -and $offW2 -ceq $wantOff) "the buttons of the Setup page that start work are off during a build of llama.cpp (rows drawn during it, on: $drawnW of $nW | build: $offW | none: $onW | build again: $offW2)"
+    $script:setupNext = $keepNext
+    $lb = $ui.LogBox.Text.Length
+    $script:test = [pscustomobject]@{ Port = 1 }; Start-Server; $script:test = $null
+    $script:dl = [pscustomobject]@{ Backend = 'cpu' }; Start-Server; $script:dl = $null
+    "server start refused: during the test $($ui.LogBox.Text.Substring($lb) -match 'Setup test runs its own server') | during a programs download $($ui.LogBox.Text.Substring($lb) -match 'replaces the server programs')"
     # every control the script uses must be in the window; the timers swallow errors, so check here
     $text = Get-Content -LiteralPath $PSCommandPath -Raw
     $used = @([regex]::Matches($text, '\$ui\.([A-Za-z_][A-Za-z_0-9]*)') | ForEach-Object { $_.Groups[1].Value }) + @([regex]::Matches($text, "\`$ui\['([A-Za-z_0-9]+)'\]") | ForEach-Object { $_.Groups[1].Value }) | Sort-Object -Unique
@@ -2624,7 +5915,8 @@ if ($SelfTest) {
     Set-TuneValues @{ Temp = '0,7'; TopP = '1.5'; TopK = 'abc' }
     "bad values: args=[$((Get-TuneArgs).Args -join ' ')] errors=$((Get-TuneArgs).Errors.Count): $((Get-TuneArgs).Errors -join ' / ')"
     $keepFile = $script:profilesFile
-    $script:profilesFile = Join-Path ([System.IO.Path]::GetTempPath()) ("forge-profiles-test-{0}.json" -f [guid]::NewGuid().ToString('N'))
+    $tempPf = Join-Path ([System.IO.Path]::GetTempPath()) ("forge-profiles-test-{0}.json" -f [guid]::NewGuid().ToString('N'))
+    $script:profilesFile = $tempPf
     Set-TuneValues @{ Temp = '0.2'; Reasoning = 'on' }
     $keepExtra = $ui.ExtraBox.Text; $ui.ExtraBox.Text = '-np 3 --api-key "abc def ghi"'
     Save-Profile 'Test quoted'
@@ -2658,7 +5950,7 @@ if ($SelfTest) {
     Set-ProfileData (Get-Profiles)['Test one']
     "profile round trip: tune=[$((Get-TuneArgs).Args -join ' ')] extra=[$($ui.ExtraBox.Text)] file has the key: $((Get-Content $script:profilesFile -Raw) -match 's3cret') | has Key or Tools: $((Get-Content $script:profilesFile -Raw) -match '"(Key|Tools)"')"
     Remove-Profile 'Test one'; "profiles after delete: $((Get-Profiles).Count)"
-    Remove-Item -LiteralPath $script:profilesFile -Force
+    Remove-Item -LiteralPath $tempPf -Force
     $script:profilesFile = $keepFile; $ui.ExtraBox.Text = $keepExtra
     Set-TuneValues $keepTune
     "command line is as before the test: $((Format-CommandLine) -eq $base -or $keepTune.Count -gt 0)"
@@ -2756,6 +6048,17 @@ if ($SelfTest) {
     $line = $null; $n = 0
     while ($runner.Lines.TryDequeue([ref]$line)) { if ($n++ -lt 2) { "server says: $line" } }
     "exit code: $($runner.ExitCode)"
+    # the print of the start was taken before Forge did anything, so a change while it started counts too.
+    # A Forge window of this data folder can write it during the test: such a change is not counted.
+    $nowPrint = Get-DataFolderPrint $script:selfDataRoot
+    $printDiff = @(Compare-Object @($script:selfDataPrint -split "`n") @($nowPrint -split "`n") | Select-Object -First 3 | ForEach-Object { "$($_.SideIndicator) $($_.InputObject)" }) -join '; '
+    if ($nowPrint -cne $script:selfDataPrint -and ($script:selfForgeRan -or (Test-ForgeRuns))) {
+        "data folder check not counted: the folder changed while a Forge window of it ran, and that window can write it (changed: $printDiff)"
+    } else {
+        Assert-Check ($nowPrint -ceq $script:selfDataPrint) "the self test and its start wrote and deleted nothing in the data folder of the user$(if ($printDiff) { " (changed: $printDiff)" })"
+    }
+    "checks failed: $($script:selfFailed.Count)$(if ($script:selfFailed.Count) { ': ' + ($script:selfFailed -join '; ') })"
+    if ($script:selfFailed.Count) { exit 1 }
     return
 }
 
@@ -2805,6 +6108,28 @@ if ($Snapshot) {
             $enc.Frames.Add([Windows.Media.Imaging.BitmapFrame]::Create($bmp))
             $fs = [System.IO.File]::Create((Join-Path $dir "$p.png")); $enc.Save($fs); $fs.Close()
         }
+        Show-Page 'Models'
+        for ($i = 0; $i -lt 100 -and (-not $script:mItems.Count -or $script:hfJobs.Count -or $script:fitQueue.Count); $i++) { Start-Sleep -Milliseconds 150; Update-HfJobs }
+        if ($script:mItems.Count) {
+            Select-Model $script:mItems[0].Repo
+            for ($i = 0; $i -lt 60 -and $script:hfJobs.Count; $i++) { Start-Sleep -Milliseconds 150; Update-HfJobs }
+        }
+        & $shoot 'Models'
+        # Setup, as a new user sees it (the states are made up, no tool is changed)
+        $keepSim = $script:setupSim
+        $script:setupSim = @{ repo = 'none'; models = 'none'; 'Visual Studio C++ tools' = 'missing'; CMake = 'missing'; 'CUDA toolkit' = 'missing' }
+        $script:setupShown = $false
+        Show-Page 'Setup'; & $shoot 'Setup'
+        if ($SetupTest -match 'vsnocpp') {
+            $script:setupSim = @{ repo = 'none'; models = 'none'; vsnocpp = 'C:\VS\BuildTools'; 'Visual Studio C++ tools' = 'missing' }
+            Update-Setup; & $shoot 'Setup-VS'
+        }
+        $script:setupSim = @{ repo = 'none'; models = 'none' }
+        $ui.SetupSrcDownload.IsChecked = $false
+        Update-Setup; & $shoot 'Setup-Source'
+        $script:setupSim = @{ models = 'none' }
+        Update-Setup; & $shoot 'Setup-Model'
+        $script:setupSim = $keepSim; $script:setupShown = $false
         # the lower part of the Performance page
         Show-Page 'Perf'
         $scroll = $win.FindName('PagePerf'); $scroll.UpdateLayout(); $scroll.ScrollToVerticalOffset(520); $scroll.UpdateLayout()
@@ -2827,6 +6152,7 @@ if ($SmokeTest) {
 if (-not $SmokeTest -and -not $Snapshot) {
     $win.Add_ContentRendered({
         if ($ui.CheckStartChk.IsChecked -and $script:RepoDir -and $script:gitExe) { try { Start-Check } catch { } }
+        if ($SetupTest -or (Test-SetupWanted $script:RepoDir (Get-SetupState))) { Show-Page 'Setup' }
     })
 }
 $timer.Start()

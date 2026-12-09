@@ -6,6 +6,8 @@
 
 ## Why
 
+- **Start from nothing.** Setup finds what is missing, installs it, gets llama.cpp and a first model, then tests it.
+- **Find a model that fits.** Browse coding and chat models from Hugging Face, see which files fit your memory, download with a checksum.
 - **Start, stop, pick a model.** A real progress bar while it loads.
 - **Tune without flags.** GPU layers, context, threads, sampling. Save them as profiles.
 - **Stay current.** Update and build llama.cpp, stable or development. A failed build puts the old one back.
@@ -24,10 +26,10 @@ cd Forge
 .\Start-Forge.cmd
 ```
 
-Pick a model, press **Start**. No llama.cpp yet? The Update page clones and builds it.
+New computer? Forge opens **Setup** and takes you through the steps. Else pick a model and press **Start**.
 
 ## Requirements
 
 - Windows 10 or 11, PowerShell 7, WebView2 Runtime
 - GGUF models in `C:\Models`, or pass `-ModelsDir`
-- To build: Git, Visual Studio C++ tools, CMake, Ninja, and the CUDA toolkit for NVIDIA cards. Forge checks each one and shows the fix.
+- To build llama.cpp yourself: Git, Visual Studio C++ tools, CMake, Ninja, and the CUDA toolkit (NVIDIA) or the Vulkan SDK (AMD, Intel). Setup can install them, or download ready programs instead.
