@@ -5899,6 +5899,83 @@ function Receive-ShowSignal($signal = $script:showSignal, $w = $win) {
     return $true
 }
 
+# Close with the tray on: the window hides, and the server and every job keep running. Quit in the tray menu
+# (and Close when there is no tray) asks the questions that Close asked before item 4, then ends Forge.
+$script:trayOn = $false       # true while the icon is in the tray (Part 5)
+$script:quitting = $false     # set by Quit: this Close ends Forge
+function Test-CloseHides { return [bool]($script:trayOn -and -not $script:quitting) }
+
+# The questions of Close before item 4, in the same order and with the same answers. True: the window may close,
+# and each job that ran is stopped. False: the window stays.
+function Confirm-Quit {
+    if ($script:speedTest) {
+        if (-not (Confirm-User "The speed test of the Performance page runs now.`n`nStop it and close the window?" 'Close')) { return $false }
+        Stop-SpeedTest
+    }
+    if ($script:setupBusy -or $script:test) {
+        if ($script:step -and $script:step.NoCancel -and -not $script:setupFollow) {
+            # an installer must run to its end
+            Show-Note 'Setup installs a tool now. Wait until the install is complete, then close the window.' 'Close' $win
+            return $false
+        }
+        if ($script:step -or $script:test) {
+            $what = if ($script:test) { 'The Setup test runs now.' } elseif ($script:dl -and $script:dl.Backend -eq 'model') { 'A model download runs now. It continues at the same place the next time.' } else { 'A download runs now.' }
+            if (-not (Confirm-User "$what`n`nStop it and close the window?" 'Close')) { return $false }
+            if ($script:test) { try { $script:testRunner.Stop() } catch { }; $script:test = $null }
+            if ($script:step) { $script:taskCancel = $true; $task.Stop(); if ($task.P) { [void]$task.P.WaitForExit(5000) } }
+        }
+        # nothing runs now; a download of programs leaves no half files (a model keeps its part file)
+        $wasPrograms = [bool]($script:dl -and $script:dl.Backend -ne 'model')
+        $script:dl = $null; $script:setupBusy = $false
+        if ($wasPrograms) { Remove-SetupTemp }
+    }
+    if ($script:step -and $script:step.NoCancel) {
+        Show-Note 'Git writes the source files now. Wait a moment, then close the window.' 'Close' $win
+        return $false
+    }
+    if ($script:upd -in $script:updBusy) {
+        if (-not (Confirm-User "An update or a build runs.`n`nStop it and close the window?" 'Close')) { return $false }
+        if ($script:step -and $script:step.NoCancel) {
+            Show-Note 'Git writes the source files now. Wait a moment, then close the window.' 'Close' $win
+            return $false
+        }
+        $wasBuild = $script:upd -eq 'building'
+        $task.Stop()
+        if ($task.P) { [void]$task.P.WaitForExit(5000) }
+        if ($wasBuild) { Restore-Programs }
+    }
+    return $true
+}
+
+# What ends with Forge: the loading progress, the timers, the server and the server of the Setup test.
+function Stop-ForgeRun {
+    $loadProg.Stop()
+    $timer.Stop(); $taskTimer.Stop(); $runner.Stop(); try { $script:testRunner.Stop() } catch { }
+}
+
+# The Closing event of the window, as a function, so a check can give it event data of its own.
+function Invoke-Closing($e) {
+    if (Test-CloseHides) {
+        $e.Cancel = $true
+        # WPF refuses Show while a window closes, and a Hide inside this event changes its closing state: the
+        # window hides just after the event.
+        [void][Windows.Threading.Dispatcher]::CurrentDispatcher.BeginInvoke([Action]{ Hide-ForgeWindow })
+        return
+    }
+    if (-not (Confirm-Quit)) { $e.Cancel = $true; $script:quitting = $false; return }
+    Stop-ForgeRun
+}
+
+function Hide-ForgeWindow($w = $win) { $w.Hide() }     # Part 5 adds the one tip of the tray
+
+# Quit (the tray menu): ask as Close asks, then end. The questions need the window, and WPF refuses Show inside
+# Closing, so the window shows first when a job runs. With no job, a window in the tray closes as it is.
+function Invoke-Quit($w = $win) {
+    $script:quitting = $true
+    if ((Test-WorkRuns) -or $script:test) { Show-ForgeWindow $w }
+    $w.Close()
+}
+
 if (-not $PSBoundParameters.ContainsKey('ModelsDir')) {
     $savedDir = [string](Get-ModelsData).modelsDir
     if ($savedDir -and (Test-Path -LiteralPath $savedDir -PathType Container)) { $ModelsDir = $savedDir }
@@ -6126,50 +6203,7 @@ $timer.Add_Tick({ try { Update-Status } catch { } })
 $taskTimer = [Windows.Threading.DispatcherTimer]::new()
 $taskTimer.Interval = [TimeSpan]::FromMilliseconds(300)
 $taskTimer.Add_Tick({ try { Update-Tasks } catch { Add-UpdLog "Task error: $_" }; try { Update-LoadBar } catch { }; try { Update-SetupProgress } catch { }; try { Update-SetupTest } catch { }; try { Update-HfJobs } catch { }; try { Clear-StaleBusy } catch { }; try { Update-SetupNext } catch { }; try { Update-DetailButtons } catch { }; try { Update-GoBackBtn } catch { }; try { Update-SpeedTest } catch { $ui.SpeedTestText.Text = "Failed: $_" }; try { Update-SpeedTestBtn } catch { }; try { [void](Receive-ShowSignal) } catch { } })
-$win.Add_Closing({
-    param($sender, $e)
-    $loadProg.Stop()
-    if ($script:speedTest) {
-        if (-not (Confirm-User "The speed test of the Performance page runs now.`n`nStop it and close the window?" 'Close')) { $e.Cancel = $true; return }
-        Stop-SpeedTest
-    }
-    if ($script:setupBusy -or $script:test) {
-        if ($script:step -and $script:step.NoCancel -and -not $script:setupFollow) {
-            # an installer must run to its end
-            [void][Windows.MessageBox]::Show($win, 'Setup installs a tool now. Wait until the install is complete, then close the window.', 'Close', 'OK', 'Information')
-            $e.Cancel = $true
-            return
-        }
-        if ($script:step -or $script:test) {
-            $what = if ($script:test) { 'The Setup test runs now.' } elseif ($script:dl -and $script:dl.Backend -eq 'model') { 'A model download runs now. It continues at the same place the next time.' } else { 'A download runs now.' }
-            if (-not (Confirm-User "$what`n`nStop it and close the window?" 'Close')) { $e.Cancel = $true; return }
-            if ($script:test) { try { $script:testRunner.Stop() } catch { }; $script:test = $null }
-            if ($script:step) { $script:taskCancel = $true; $task.Stop(); if ($task.P) { [void]$task.P.WaitForExit(5000) } }
-        }
-        # nothing runs now; a download of programs leaves no half files (a model keeps its part file)
-        $wasPrograms = [bool]($script:dl -and $script:dl.Backend -ne 'model')
-        $script:dl = $null; $script:setupBusy = $false
-        if ($wasPrograms) { Remove-SetupTemp }
-    }
-    if ($script:step -and $script:step.NoCancel) {
-        [void][Windows.MessageBox]::Show($win, 'Git writes the source files now. Wait a moment, then close the window.', 'Close', 'OK', 'Information')
-        $e.Cancel = $true
-        return
-    }
-    if ($script:upd -in $script:updBusy) {
-        if (-not (Confirm-User "An update or a build runs.`n`nStop it and close the window?" 'Close')) { $e.Cancel = $true; return }
-        if ($script:step -and $script:step.NoCancel) {
-            [void][Windows.MessageBox]::Show($win, 'Git writes the source files now. Wait a moment, then close the window.', 'Close', 'OK', 'Information')
-            $e.Cancel = $true
-            return
-        }
-        $wasBuild = $script:upd -eq 'building'
-        $task.Stop()
-        if ($task.P) { [void]$task.P.WaitForExit(5000) }
-        if ($wasBuild) { Restore-Programs }
-    }
-    $timer.Stop(); $taskTimer.Stop(); $runner.Stop(); try { $script:testRunner.Stop() } catch { }
-})
+$win.Add_Closing({ param($sender, $e) Invoke-Closing $e })
 
 if ($SelfTest) {
     # A check that must hold. It prints "check ok" or "check FAILED"; one FAILED check makes the
@@ -8124,6 +8158,110 @@ if ($SelfTest) {
     $lockBlock = [regex]::Match($wireText, '(?s)if \(-not \$script:testRun\) \{\r?\n    \$script:oneForge = Get-OneForgeLock.*?\r?\n\}\r?\n').Value
     $wireTick = $tickLine -match 'Receive-ShowSignal'; $wireEvent = $lockBlock -match 'New-ShowSignal \(Get-ShowSignalName\)'; $wireSecond = $lockBlock -match 'Show-OtherForge; exit 0'
     Assert-Check ($wireTick -and $wireEvent -and $wireSecond) "the Forge that holds the lock makes the show event, and the task timer asks for the signal (timer: $wireTick | event: $wireEvent | second start: $wireSecond)"
+    # Plan item 4, AC-4.4: with the tray on, Close hides the window, asks nothing and stops nothing. Quit asks the
+    # questions of Close (a self test answers No) and stops nothing on No; with no job, Quit ends at once.
+    # Stand-ins: the hide, the end of the run, the speed test, the server runner, the loading progress, Show and a
+    # window whose Close raises Invoke-Closing. No box can show: Confirm-User and Show-Note only write the Update
+    # log in a self test. The flags of the other jobs are cleared here and put back after.
+    $miss4 = Get-MissingFunctions 'Invoke-Closing', 'Invoke-Quit', 'Confirm-Quit', 'Stop-ForgeRun', 'Hide-ForgeWindow', 'Test-CloseHides', 'Show-ForgeWindow'
+    $script:calls4 = [System.Collections.Generic.List[string]]::new(); $out4 = @(); $err4 = ''
+    if (-not $miss4) {
+        $keep4 = [pscustomobject]@{ Tray = $script:trayOn; Quit = $script:quitting; Speed = $script:speedTest; Runner = $runner; Load = $loadProg
+            SetupBusy = $script:setupBusy; Step = $script:step; Test = $script:test; Upd = $script:upd
+            Hide = ${function:Hide-ForgeWindow}; End = ${function:Stop-ForgeRun}; StopSpeed = ${function:Stop-SpeedTest}; Show = ${function:Show-ForgeWindow} }
+        try {
+            $script:setupBusy = $false; $script:step = $null; $script:test = $null; $script:upd = ''     # no other job runs here
+            $script:in4 = $false      # true while the Closing event runs: WPF refuses a Hide inside it
+            ${function:Hide-ForgeWindow} = { param($w) $script:calls4.Add($(if ($script:in4) { 'hide inside the event' } else { 'hide' })) }
+            ${function:Stop-ForgeRun} = { $script:calls4.Add('end') }
+            ${function:Stop-SpeedTest} = { $script:calls4.Add('stop speed test') }
+            ${function:Show-ForgeWindow} = { param($w) $script:calls4.Add('show') }
+            $fakeRunner = [pscustomobject]@{}; $fakeRunner | Add-Member ScriptMethod Stop { $script:calls4.Add('server stop') }
+            $fakeLoad = [pscustomobject]@{}; $fakeLoad | Add-Member ScriptMethod Stop { $script:calls4.Add('progress stop') }
+            $script:runner = $fakeRunner; $script:loadProg = $fakeLoad
+            $fakeWin4 = [pscustomobject]@{}
+            $fakeWin4 | Add-Member ScriptMethod Close { $ev = [System.ComponentModel.CancelEventArgs]::new(); Invoke-Closing $ev; $script:calls4.Add("closed=$(-not $ev.Cancel)") }
+            $script:speedTest = [pscustomobject]@{ StandIn = $true }       # a speed test runs
+            $script:trayOn = $true
+            foreach ($case4 in 'close', 'quit', 'quit idle') {
+                $script:calls4.Clear(); $n0 = $ui.UpdLog.Text.Length
+                if ($case4 -eq 'close') {
+                    $script:quitting = $false
+                    $e4 = [System.ComponentModel.CancelEventArgs]::new()
+                    $script:in4 = $true; try { Invoke-Closing $e4 } finally { $script:in4 = $false }
+                    [Windows.Threading.Dispatcher]::CurrentDispatcher.Invoke([Action]{}, [Windows.Threading.DispatcherPriority]::Background)   # the hide after the event
+                    $script:calls4.Add("closed=$(-not $e4.Cancel)")
+                } else {
+                    if ($case4 -eq 'quit idle') { $script:speedTest = $null }
+                    Invoke-Quit $fakeWin4
+                }
+                $asked = $ui.UpdLog.Text.Substring($n0) -match 'question \(answered No in a test\): The speed test'
+                $out4 += "${case4}: [$($script:calls4 -join ',')]$(if ($asked) { ' asked' }) quitting=$($script:quitting)"
+            }
+        } catch { $err4 = "$_" } finally {
+            $script:trayOn = $keep4.Tray; $script:quitting = $keep4.Quit; $script:speedTest = $keep4.Speed; $script:runner = $keep4.Runner; $script:loadProg = $keep4.Load
+            $script:setupBusy = $keep4.SetupBusy; $script:step = $keep4.Step; $script:test = $keep4.Test; $script:upd = $keep4.Upd
+            ${function:Hide-ForgeWindow} = $keep4.Hide; ${function:Stop-ForgeRun} = $keep4.End; ${function:Stop-SpeedTest} = $keep4.StopSpeed; ${function:Show-ForgeWindow} = $keep4.Show
+        }
+    }
+    $want4 = 'close: [hide,closed=False] quitting=False | quit: [show,closed=False] asked quitting=False | quit idle: [end,closed=True] quitting=True'
+    Assert-Check (-not $miss4 -and -not $err4 -and ($out4 -join ' | ') -ceq $want4) "with the tray on, Close hides and keeps the server, and Quit asks before it stops work ($($out4 -join ' | ')$(if ($miss4) { " | missing: $($miss4 -join ', ')" })$(if ($err4) { " | error: $err4" }))"
+    # Plan item 4, AC-4.4: Quit asks the questions that Close asked before item 4, with the same words and in the same
+    # order. Confirm-Quit is the code that moved out of the Closing handler. A self test answers No, so a case ends at
+    # its first question and stops nothing. The flags of the jobs are cleared before each case; they and the logs
+    # are put back after.
+    $miss4b = Get-MissingFunctions 'Confirm-Quit'
+    $bad4b = @(); $err4b = ''
+    if (-not $miss4b) {
+        $keep4b = [pscustomobject]@{ Speed = $script:speedTest; SetupBusy = $script:setupBusy; Step = $script:step; Test = $script:test; Upd = $script:upd; Dl = $script:dl; Follow = $script:setupFollow; UpdLog = $ui.UpdLog.Text; SetupLog = $ui.SetupLog.Text }
+        try {
+            $cases4b = @(
+                @{ N = 'nothing runs';       Kind = '';         Text = '';                                                                                  Set = { } }
+                @{ N = 'speed test';         Kind = 'question'; Text = 'The speed test of the Performance page runs now.';                                  Set = { $script:speedTest = [pscustomobject]@{} } }
+                @{ N = 'Setup test';         Kind = 'question'; Text = 'The Setup test runs now.';                                                          Set = { $script:setupBusy = $true; $script:test = [pscustomobject]@{} } }
+                @{ N = 'model download';     Kind = 'question'; Text = 'A model download runs now. It continues at the same place the next time.';        Set = { $script:setupBusy = $true; $script:step = [pscustomobject]@{ NoCancel = $false }; $script:dl = [pscustomobject]@{ Backend = 'model' } } }
+                @{ N = 'programs download';  Kind = 'question'; Text = 'A download runs now.';                                                              Set = { $script:setupBusy = $true; $script:step = [pscustomobject]@{ NoCancel = $false }; $script:dl = [pscustomobject]@{ Backend = 'cpu' } } }
+                @{ N = 'an installer';       Kind = 'note';     Text = 'Setup installs a tool now. Wait until the install is complete, then close the window.'; Set = { $script:setupBusy = $true; $script:step = [pscustomobject]@{ NoCancel = $true } } }
+                @{ N = 'git writes files';   Kind = 'note';     Text = 'Git writes the source files now. Wait a moment, then close the window.';           Set = { $script:step = [pscustomobject]@{ NoCancel = $true } } }
+                @{ N = 'update or build';    Kind = 'question'; Text = 'An update or a build runs.';                                                        Set = { $script:upd = 'building' } }
+                @{ N = 'speed test, update'; Kind = 'question'; Text = 'The speed test of the Performance page runs now.';                                  Set = { $script:speedTest = [pscustomobject]@{}; $script:upd = 'building' } }
+                @{ N = 'download, update';   Kind = 'question'; Text = 'A download runs now.';                                                              Set = { $script:setupBusy = $true; $script:step = [pscustomobject]@{ NoCancel = $false }; $script:dl = [pscustomobject]@{ Backend = 'cpu' }; $script:upd = 'building' } }
+            )
+            foreach ($c4 in $cases4b) {
+                $script:speedTest = $null; $script:setupBusy = $false; $script:step = $null; $script:test = $null; $script:upd = ''; $script:dl = $null; $script:setupFollow = $false
+                & $c4.Set
+                $n0 = $ui.UpdLog.Text.Length
+                $r4 = Confirm-Quit
+                $asked4 = @([regex]::Matches($ui.UpdLog.Text.Substring($n0), '(?m)^(question|note) \((?:answered No|not shown) in a test\): ([^\r\n]*)') | ForEach-Object { "$($_.Groups[1].Value): $($_.Groups[2].Value)" })
+                $want4b = if ($c4.Kind) { "$($c4.Kind): $($c4.Text)" } else { '' }
+                if ([bool]$r4 -ne (-not $c4.Kind) -or ($asked4 -join '|') -cne $want4b) { $bad4b += "$($c4.N): $r4 [$($asked4 -join ' / ')]" }
+            }
+        } catch { $err4b = "$_" } finally {
+            $script:speedTest = $keep4b.Speed; $script:setupBusy = $keep4b.SetupBusy; $script:step = $keep4b.Step; $script:test = $keep4b.Test; $script:upd = $keep4b.Upd; $script:dl = $keep4b.Dl; $script:setupFollow = $keep4b.Follow
+            $ui.UpdLog.Text = $keep4b.UpdLog; $ui.SetupLog.Text = $keep4b.SetupLog
+        }
+    }
+    Assert-Check (-not $miss4b -and -not $err4b -and $bad4b.Count -eq 0) "Quit asks the questions that Close asked, with the same words and in the same order (wrong: [$($bad4b -join '; ')]$(if ($miss4b) { " | missing: $($miss4b -join ', ')" })$(if ($err4b) { " | error: $err4b" }))"
+    # Plan item 4: the real Stop-ForgeRun and Hide-ForgeWindow on stand-ins, and the Closing handler as this file has it.
+    # What ends with Forge: the loading progress, the server and the server of the Setup test (the timers do not run in
+    # a self test, so their Stop changes nothing). The hide is the Hide of the window that it is given. A check cannot
+    # close the real window, so it reads the line of the handler, as the check of the controls reads this file.
+    $miss4c = Get-MissingFunctions 'Stop-ForgeRun', 'Hide-ForgeWindow'
+    $script:calls4c = [System.Collections.Generic.List[string]]::new(); $err4c = ''
+    if (-not $miss4c) {
+        $keep4c = [pscustomobject]@{ Runner = $runner; Load = $loadProg; TestRunner = $script:testRunner }
+        try {
+            $f1 = [pscustomobject]@{}; $f1 | Add-Member ScriptMethod Stop { $script:calls4c.Add('server') }
+            $f2 = [pscustomobject]@{}; $f2 | Add-Member ScriptMethod Stop { $script:calls4c.Add('progress') }
+            $f3 = [pscustomobject]@{}; $f3 | Add-Member ScriptMethod Stop { $script:calls4c.Add('test server') }
+            $f4 = [pscustomobject]@{}; $f4 | Add-Member ScriptMethod Hide { $script:calls4c.Add('window hidden') }
+            $script:runner = $f1; $script:loadProg = $f2; $script:testRunner = $f3
+            Stop-ForgeRun
+            Hide-ForgeWindow $f4
+        } catch { $err4c = "$_" } finally { $script:runner = $keep4c.Runner; $script:loadProg = $keep4c.Load; $script:testRunner = $keep4c.TestRunner }
+    }
+    $closeLine = [regex]::Match((Get-Content -LiteralPath $PSCommandPath -Raw), '(?m)^\$win\.Add_Closing\(.*$').Value.TrimEnd()
+    Assert-Check (-not $miss4c -and -not $err4c -and (($script:calls4c | Sort-Object) -join ',') -ceq 'progress,server,test server,window hidden' -and $closeLine -ceq '$win.Add_Closing({ param($sender, $e) Invoke-Closing $e })') "what ends with Forge ends the progress, the server and the server of the Setup test, the hide hides its window, and the Closing event calls Invoke-Closing ([$(($script:calls4c | Sort-Object) -join ',')] | handler: $closeLine$(if ($miss4c) { " | missing: $($miss4c -join ', ')" })$(if ($err4c) { " | error: $err4c" }))"
     # each part that needs the server program is listed when it could not run (plan AC-5.2)
     $wantSkips = if ($script:selfHasServer) { 0 } else { 2 }
     "skipped parts: $($script:selfSkips.Count)$(if ($script:selfSkips.Count) { ': ' + ($script:selfSkips -join '; ') })"
