@@ -365,19 +365,62 @@ function Test-ForgeRuns([string]$name = $script:oneForgeName) {
     return $false
 }
 
-# A second start: say so, then bring the window of the Forge that runs to the front, and end.
-function Show-OtherForge {
-    [void][Windows.MessageBox]::Show('Forge already runs. Its window comes to the front when you press OK.', 'Forge', 'OK', 'Information')
+# An OK box. A self test and a build test have no person to read it: the text goes to the Update log.
+function Show-Note([string]$text, [string]$title, $owner = $null) {
+    if ($SelfTest -or $BuildTest) { try { Add-UpdLog "note (not shown in a test): $text" } catch { }; return }
+    if ($owner) { [void][Windows.MessageBox]::Show($owner, $text, $title, 'OK', 'Information') }
+    else { [void][Windows.MessageBox]::Show($text, $title, 'OK', 'Information') }
+}
+
+# The Forge that holds the lock also waits for a named event: a second start sets it, and the first Forge shows
+# its window, also when the window waits in the tray. The name is the name of the lock with -show: one for each
+# data folder (a semaphore and an event cannot share a name). Auto reset: one signal shows the window one time.
+function Get-ShowSignalName([string]$lockName = $script:oneForgeName) { return $lockName + '-show' }
+function New-ShowSignal([string]$name) { return [System.Threading.EventWaitHandle]::new($false, [System.Threading.EventResetMode]::AutoReset, $name) }
+
+# The second start: True when a Forge of this data folder waits for the signal and got it. A Forge that runs as
+# administrator refuses a normal start (no access); then the old way is used.
+function Send-ShowSignal([string]$name) {
+    $h = $null
+    try {
+        if (-not [System.Threading.EventWaitHandle]::TryOpenExisting($name, [ref]$h)) { return $false }
+        return [bool]$h.Set()
+    } catch { return $false } finally { if ($h) { $h.Dispose() } }
+}
+
+# The program that the user just started may bring a window to the front; a Forge that waits in the tray may
+# not. So this start waits until the window of the other Forge shows (3 s at most), then brings it to the front
+# as before item 4.
+function Set-OtherForgeFront {
     try {
         $other = Get-CimInstance Win32_Process -Filter "Name = 'pwsh.exe'" -ErrorAction Stop | Where-Object { $_.ProcessId -ne $PID -and [string]$_.CommandLine -like '*Forge.ps1*' } | Select-Object -First 1
-        if ($other) { [void](New-Object -ComObject WScript.Shell).AppActivate([int]$other.ProcessId) }
+        if (-not $other) { return }
+        for ($i = 0; $i -lt 30; $i++) {
+            if ((Get-Process -Id $other.ProcessId -ErrorAction Stop).MainWindowHandle -ne [IntPtr]::Zero) { break }
+            Start-Sleep -Milliseconds 100
+        }
+        [void](New-Object -ComObject WScript.Shell).AppActivate([int]$other.ProcessId)
     } catch { }
 }
 
-# a test run takes no part: it writes nothing, and it can run beside the Forge of the user
+# A second start: the Forge that runs shows its window (also from the tray), and this start ends. A start at
+# login (-Tray) shows nothing: the Forge that runs stays as it is.
+function Show-OtherForge {
+    if ($Tray) { return }
+    if (Send-ShowSignal (Get-ShowSignalName)) { Set-OtherForgeFront; return }
+    # a Forge from before item 4 waits for no signal: the old way
+    Show-Note 'Forge already runs. Its window comes to the front when you press OK.' 'Forge'
+    Set-OtherForgeFront
+}
+
+# a test run takes no part: it writes nothing, and it can run beside the Forge of the user. It makes no show
+# event either, so it can never take the signal that a second start gives to the Forge of the user.
+$script:showSignal = $null
 if (-not $script:testRun) {
     $script:oneForge = Get-OneForgeLock $script:oneForgeName
     if (-not $script:oneForge) { Show-OtherForge; exit 0 }
+    # an event that cannot be made does not stop the start: a second start then shows the old box
+    try { $script:showSignal = New-ShowSignal (Get-ShowSignalName) } catch { $script:showSignal = $null }
 }
 
 # A test run does not make the data folder either: on a new computer it finds no files and leaves none.
@@ -5838,6 +5881,24 @@ function Get-AutostartNote([string]$value = [string](& $script:readRunValue $scr
     return ''
 }
 
+# Show the window: also from the tray, also when it was never shown (a start with -Tray), and to the front.
+# Never from inside Closing: WPF refuses Show while a window closes.
+function Show-ForgeWindow($w = $win) {
+    $w.Show()
+    if ($w.WindowState -eq 'Minimized') { $w.WindowState = 'Normal' }
+    [void]$w.Activate()
+    # Windows lets a program that the user did not just use only flash its taskbar button. Topmost for a moment
+    # puts the window on top of the others all the same.
+    $w.Topmost = $true; $w.Topmost = $false
+}
+
+# A second start asked for the window: show it. True when there was a signal.
+function Receive-ShowSignal($signal = $script:showSignal, $w = $win) {
+    if (-not $signal -or -not $signal.WaitOne(0)) { return $false }
+    Show-ForgeWindow $w
+    return $true
+}
+
 if (-not $PSBoundParameters.ContainsKey('ModelsDir')) {
     $savedDir = [string](Get-ModelsData).modelsDir
     if ($savedDir -and (Test-Path -LiteralPath $savedDir -PathType Container)) { $ModelsDir = $savedDir }
@@ -6064,7 +6125,7 @@ $timer.Interval = [TimeSpan]::FromSeconds(1)
 $timer.Add_Tick({ try { Update-Status } catch { } })
 $taskTimer = [Windows.Threading.DispatcherTimer]::new()
 $taskTimer.Interval = [TimeSpan]::FromMilliseconds(300)
-$taskTimer.Add_Tick({ try { Update-Tasks } catch { Add-UpdLog "Task error: $_" }; try { Update-LoadBar } catch { }; try { Update-SetupProgress } catch { }; try { Update-SetupTest } catch { }; try { Update-HfJobs } catch { }; try { Clear-StaleBusy } catch { }; try { Update-SetupNext } catch { }; try { Update-DetailButtons } catch { }; try { Update-GoBackBtn } catch { }; try { Update-SpeedTest } catch { $ui.SpeedTestText.Text = "Failed: $_" }; try { Update-SpeedTestBtn } catch { } })
+$taskTimer.Add_Tick({ try { Update-Tasks } catch { Add-UpdLog "Task error: $_" }; try { Update-LoadBar } catch { }; try { Update-SetupProgress } catch { }; try { Update-SetupTest } catch { }; try { Update-HfJobs } catch { }; try { Clear-StaleBusy } catch { }; try { Update-SetupNext } catch { }; try { Update-DetailButtons } catch { }; try { Update-GoBackBtn } catch { }; try { Update-SpeedTest } catch { $ui.SpeedTestText.Text = "Failed: $_" }; try { Update-SpeedTestBtn } catch { }; try { [void](Receive-ShowSignal) } catch { } })
 $win.Add_Closing({
     param($sender, $e)
     $loadProg.Stop()
@@ -8002,6 +8063,67 @@ if ($SelfTest) {
     }
     $wantCmd = '"C:\Program Files\PowerShell\7\pwsh.exe" -NoProfile -STA -WindowStyle Hidden -ExecutionPolicy Bypass -File "C:\My Tools\Forge\Forge.ps1" -Tray'
     Assert-Check (-not $miss2c -and -not $cmdErr -and $cmd -ceq $wantCmd -and $back -ceq 'C:\My Tools\Forge\Forge.ps1' -and $pw1 -ceq $script:forgeScript -and $pw2 -ceq 'C:\Program Files\PowerShell\7\pwsh.exe' -and $n1 -match 'C:\\Gone\\Forge\.ps1' -and -not $n2) "the command of Start with Windows quotes both paths and gives back its Forge.ps1 ([$cmd] | Store pwsh: $($pw1 -ceq $script:forgeScript) | note for a moved Forge: $([bool]$n1), for this one: $([bool]$n2)$(if ($miss2c) { " | missing: $($miss2c -join ', ')" })$(if ($cmdErr) { " | error: $cmdErr" }))"
+    # Plan item 4, AC-4.3: a second start shows the Forge that waits in the tray, and ends. A second pwsh runs the
+    # functions of the second start as this file has them (their text), with a lock name of this test only: the
+    # event of the user's data folder is never used, so the test cannot show the Forge of the user. This Forge then
+    # shows a stand-in window (hidden and minimized), one time for one signal.
+    $miss3a = Get-MissingFunctions 'New-ShowSignal', 'Get-ShowSignalName', 'Send-ShowSignal', 'Receive-ShowSignal', 'Show-ForgeWindow'
+    $sig = $null; $childCode = 'not run'; $childErr = ''; $sigErr = ''; $before = $null; $first = $null; $second = $null; $namesOk = $false
+    $script:fakeShown = [pscustomobject]@{ Visibility = 'Hidden'; WindowState = 'Minimized'; Topmost = $false; Shows = 0; Activations = 0 }
+    $script:fakeShown | Add-Member ScriptMethod Show { $this.Shows++; $this.Visibility = 'Visible' }
+    $script:fakeShown | Add-Member ScriptMethod Activate { $this.Activations++; $true }
+    if (-not $miss3a) {
+        $sigLock = 'Local\Forge-selftest-' + [guid]::NewGuid().ToString('N').Substring(0, 12)
+        try {
+            $namesOk = (Get-ShowSignalName 'Local\Forge-a') -cne (Get-ShowSignalName 'Local\Forge-b') -and (Get-ShowSignalName $sigLock) -cne $sigLock
+            $sig = New-ShowSignal (Get-ShowSignalName $sigLock)
+            $before = Receive-ShowSignal $sig $script:fakeShown          # no signal yet: nothing shows
+            $code = "`$ErrorActionPreference = 'Stop'`n" +
+                "function Get-ShowSignalName {`n$(${function:Get-ShowSignalName})`n}`n" +
+                "function Send-ShowSignal {`n$(${function:Send-ShowSignal})`n}`n" +
+                "if (Send-ShowSignal (Get-ShowSignalName $(ConvertTo-PsLiteral $sigLock))) { exit 0 }`nexit 3"
+            $psi = [System.Diagnostics.ProcessStartInfo]::new([Environment]::ProcessPath)
+            foreach ($a in '-NoProfile', '-NonInteractive', '-EncodedCommand', [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($code))) { $psi.ArgumentList.Add($a) }
+            $psi.UseShellExecute = $false; $psi.CreateNoWindow = $true; $psi.RedirectStandardOutput = $true; $psi.RedirectStandardError = $true
+            $p = [System.Diagnostics.Process]::Start($psi)
+            if ($p.WaitForExit(30000)) { $childCode = [string]$p.ExitCode; $childErr = $p.StandardError.ReadToEnd().Trim() } else { $p.Kill($true); $childCode = 'did not end' }
+            $first = Receive-ShowSignal $sig $script:fakeShown
+            $second = Receive-ShowSignal $sig $script:fakeShown
+        } catch { $sigErr = "$_" } finally { if ($sig) { $sig.Dispose() } }
+    }
+    $fs = $script:fakeShown
+    Assert-Check (-not $miss3a -and -not $sigErr -and $before -eq $false -and $childCode -eq '0' -and $first -eq $true -and $second -eq $false -and $fs.Shows -eq 1 -and $fs.Visibility -eq 'Visible' -and $fs.WindowState -eq 'Normal' -and $fs.Activations -eq 1 -and -not $fs.Topmost -and $namesOk) "a second start shows the Forge that waits in the tray, and ends (second start: exit $childCode$(if ($childErr) { " ($childErr)" }) | shown: $($fs.Shows) time(s), $($fs.Visibility), $($fs.WindowState) | a second show needs a second signal: $($second -eq $false) | one name for each data folder: $namesOk$(if ($miss3a) { " | missing: $($miss3a -join ', ')" })$(if ($sigErr) { " | error: $sigErr" }))"
+    # The second start: no box when the Forge that runs got the signal, the old box (in a self test only a line in
+    # the Update log) when no Forge waits for one, and nothing at all for a start at login (-Tray). Stand-ins for
+    # the signal and for the front, so the Forge of the user is never touched. On a copy without the new functions
+    # the check stops before it calls Show-OtherForge: the old one shows a box and brings the Forge of the user to
+    # the front.
+    $miss3b = Get-MissingFunctions 'Show-Note', 'Send-ShowSignal', 'Set-OtherForgeFront', 'Get-ShowSignalName'
+    $script:ssLog = [System.Collections.Generic.List[string]]::new(); $ssOut = @(); $ssErr = ''
+    if (-not $miss3b) {
+        $keepSS = [pscustomobject]@{ Send = ${function:Send-ShowSignal}; Front = ${function:Set-OtherForgeFront}; Tray = $Tray }
+        try {
+            ${function:Set-OtherForgeFront} = { $script:ssLog.Add('front') }
+            ${function:Send-ShowSignal} = { param([string]$name) $script:ssLog.Add($(if ($name -ceq (Get-ShowSignalName)) { 'signal' } else { "signal to $name" })); $script:ssGot }
+            foreach ($c in @(@{ T = $false; Got = $true }, @{ T = $false; Got = $false }, @{ T = $true; Got = $true })) {
+                $script:ssLog.Clear(); $script:ssGot = $c.Got; $script:Tray = $c.T
+                $n0 = $ui.UpdLog.Text.Length
+                Show-OtherForge
+                $note = $ui.UpdLog.Text.Substring($n0) -match 'note \(not shown in a test\): Forge already runs'
+                $ssOut += "tray=$($c.T) got=$($c.Got) [$($script:ssLog -join ',')]$(if ($note) { ' note' })"
+            }
+        } catch { $ssErr = "$_" } finally { ${function:Send-ShowSignal} = $keepSS.Send; ${function:Set-OtherForgeFront} = $keepSS.Front; $script:Tray = $keepSS.Tray }
+    }
+    Assert-Check (-not $miss3b -and -not $ssErr -and ($ssOut -join ' | ') -ceq 'tray=False got=True [signal,front] | tray=False got=False [signal,front] note | tray=True got=True []') "a second start shows no box when the Forge that runs got the signal ($($ssOut -join ' | ')$(if ($miss3b) { " | missing: $($miss3b -join ', ')" })$(if ($ssErr) { " | error: $ssErr" }))"
+    # The wiring of the second start, read from this file as the check of the controls reads it (a timer swallows
+    # its errors, and no check starts a real second Forge). The Forge that holds the lock makes the show event: a
+    # test run makes none, so no check could see a missing line. The task timer asks for the signal each 300 ms.
+    # Without the first, no second start can show the window. Without the second, nothing shows it.
+    $wireText = Get-Content -LiteralPath $PSCommandPath -Raw
+    $tickLine = [regex]::Match($wireText, '(?m)^\$taskTimer\.Add_Tick\(.*$').Value
+    $lockBlock = [regex]::Match($wireText, '(?s)if \(-not \$script:testRun\) \{\r?\n    \$script:oneForge = Get-OneForgeLock.*?\r?\n\}\r?\n').Value
+    $wireTick = $tickLine -match 'Receive-ShowSignal'; $wireEvent = $lockBlock -match 'New-ShowSignal \(Get-ShowSignalName\)'; $wireSecond = $lockBlock -match 'Show-OtherForge; exit 0'
+    Assert-Check ($wireTick -and $wireEvent -and $wireSecond) "the Forge that holds the lock makes the show event, and the task timer asks for the signal (timer: $wireTick | event: $wireEvent | second start: $wireSecond)"
     # each part that needs the server program is listed when it could not run (plan AC-5.2)
     $wantSkips = if ($script:selfHasServer) { 0 } else { 2 }
     "skipped parts: $($script:selfSkips.Count)$(if ($script:selfSkips.Count) { ': ' + ($script:selfSkips -join '; ') })"
