@@ -1865,9 +1865,10 @@ function Get-ExtraToSave {
 }
 
 # ---- Settings for each model (plan item 2; decision of 2026-12-09: Forge shows them, Bryan presses Use) ----
-# Start keeps the values of the Performance page that the model ran with. When that model is selected again
-# and the boxes differ, the command line card offers them; only Use puts them in the boxes. Never the extra
-# options or the key: only these values, and only values that look like values when they are read back.
+# A start that reached Ready keeps the values of the Performance page that the model ran with. When that
+# model is selected again and the boxes differ, the command line card offers them; only Use puts them in the
+# boxes. Never the extra options or the key: only these values, and only values that look like values when
+# they are read back.
 $script:modelSettings = @{}
 $script:modelSetFields = 'Ctx', 'Ngl', 'Moe', 'Threads', 'UBatch', 'Fa', 'CacheTypeK', 'CacheTypeV'
 function Get-ModelSettingsNow {
@@ -1896,11 +1897,25 @@ function Format-ModelSettings($m) {
     if ([string]$m.Fa -eq 'True') { $parts += '-fa on' }
     return ($parts -join ' ')
 }
-# Start calls it: the values that the selected model runs with now (at most 50 models, the oldest goes)
-function Save-ModelSettingsNow {
+# Start keeps the values that it launches with, and writes nothing (Codex review F7): a start can still be
+# refused, or fail to load. The record changes only when the server of this window reaches Ready
+# (Save-StartSnapshot, from Update-Status); an adopted server writes none.
+$script:startSnapshot = $null
+function Get-StartSnapshot {
     $path = [string]$ui.ModelBox.SelectedItem.Path
-    if (-not $path) { return }
-    $script:modelSettings[$path] = Get-ModelSettingsNow
+    if (-not $path) { return $null }
+    return [pscustomobject]@{ Path = $path; Values = (Get-ModelSettingsNow) }
+}
+function Save-StartSnapshot {
+    $snap = $script:startSnapshot; $script:startSnapshot = $null
+    if (-not $snap) { return }
+    Save-ModelSettingsNow $snap
+    try { Save-Settings } catch { }
+}
+# the record of one model (at most 50 models, the oldest goes)
+function Save-ModelSettingsNow($snap) {
+    if (-not $snap -or -not $snap.Path) { return }
+    $script:modelSettings[[string]$snap.Path] = $snap.Values
     while ($script:modelSettings.Count -gt 50) { $old = @($script:modelSettings.GetEnumerator() | Sort-Object { [string]$_.Value.Saved } | Select-Object -First 1)[0].Key; $script:modelSettings.Remove($old) }
     Update-ModelSettingsOffer
 }
@@ -2028,7 +2043,6 @@ function Start-Server {
     }
     $a = Get-ServerArgs
     if ($a.Count -eq 0) { Add-Log "No model found in $ModelsDir"; return }
-    Save-ModelSettingsNow
     Save-Settings
     $script:stopAsked = $false
     $port = [string](Get-PortNumber)
@@ -2052,6 +2066,7 @@ function Start-Server {
     if ($script:toolsWarned) { Add-Log 'Coding tools are on: requests to this server can change files and run commands. Do not give it a public address (tunnel) in this state.' }
 
     $runner.Start((Resolve-Path $ServerExe).Path, [string[]]$a, (Split-Path (Resolve-Path $ServerExe).Path), $script:startKey)
+    $script:startSnapshot = Get-StartSnapshot
     $script:loadStart = Get-Date
     $script:loadModel = if ($ui.ModelBox.SelectedItem) { [string]$ui.ModelBox.SelectedItem.Path } else { '' }
     $script:loadMarks = 0
@@ -2169,6 +2184,7 @@ function Update-Status {
                 if ($took -ge 1 -and $took -lt 86400) { $script:loadTimes[(Get-LoadKey)] = [Math]::Round($took, 1); try { Save-Settings } catch { } }
                 Add-Log ("The model was ready after {0:N1} s." -f $took)
             }
+            if (-not $script:external) { Save-StartSnapshot }
             Set-State 'Ready' $(if ($script:external) { 'Ready (started outside)' } else { 'Ready' })
             Show-ToolsWarning $port
             Open-Chat "http://127.0.0.1:$port/"
@@ -6212,12 +6228,62 @@ if ($SelfTest) {
         Use-ModelSettings
         $used = $ui.CtxBox.Text -ceq '32768' -and $ui.MoeBox.Text -ceq '8' -and $ui['T_UBatch'].Text -ceq '1024' -and $ui.FaChk.IsChecked -and [string]$ui['T_CacheTypeK'].SelectedItem.Content -eq 'q8_0' -and $ui.ModelSetPanel.Visibility -ne 'Visible'
         Assert-Check ($offered -and $kept -and $used) "a model shows its settings and changes nothing until Use (offered: $offered | boxes kept: $kept | after Use: $used)"
-        # Start keeps the values of the model; the code of Start calls it before the settings are saved
+        # Codex review F7 (RC-5.1): a refused start keeps the record of the model. A stand-in answers /health, so
+        # Start refuses at the port. The program path is a folder, which cannot run, so no server can start.
         $ui.ModelBox.SelectedIndex = @(0..($ui.ModelBox.Items.Count - 1) | Where-Object { $ui.ModelBox.Items[$_].Path -ne $alpha })[0]
-        $ui.MoeBox.Text = '20'; Save-ModelSettingsNow
         $betaPath = [string]$ui.ModelBox.SelectedItem.Path
-        $startCalls = (${function:Start-Server}.ToString() -match 'Save-ModelSettingsNow\s+Save-Settings')
-        Assert-Check ($script:modelSettings.ContainsKey($betaPath) -and $script:modelSettings[$betaPath].Moe -ceq '20' -and $startCalls) "Start keeps the settings that the model runs with (kept: $($script:modelSettings.ContainsKey($betaPath)) | Start calls it: $startCalls)"
+        $recF = { [pscustomobject]@{ Ctx = '8192'; Ngl = '10'; Moe = '4'; Threads = '6'; UBatch = ''; Fa = 'False'; CacheTypeK = ''; CacheTypeV = ''; Saved = '2026-12-09T00:00:00Z' } }
+        $script:modelSettings[$betaPath] = & $recF
+        $ui.MoeBox.Text = '20'
+        $keepF = @{ Health = ${function:Get-LlamaHealth}; Exe = $script:ServerExe; Key = $ui.KeyChk.IsChecked; State = $script:state }
+        $logF = $ui.LogBox.Text.Length; $script:startSnapshot = $null
+        try {
+            ${function:Get-LlamaHealth} = { param([string]$port) 'ready' }
+            $script:ServerExe = [System.IO.Path]::GetTempPath(); $ui.KeyChk.IsChecked = $false
+            Start-Server
+        } finally { ${function:Get-LlamaHealth} = $keepF.Health; $script:ServerExe = $keepF.Exe; $ui.KeyChk.IsChecked = $keepF.Key; if ($script:state -ne $keepF.State) { Set-State $keepF.State $keepF.State } }
+        $refusedF = $ui.LogBox.Text.Substring($logF) -match 'already runs on port'
+        Assert-Check ($refusedF -and [string]$script:modelSettings[$betaPath].Moe -ceq '4' -and -not $script:startSnapshot) "a refused start keeps the record of the model (Start refused at the port: $refusedF | expert layers in the record: [$([string]$script:modelSettings[$betaPath].Moe)], want 4 | a snapshot kept: $([bool]$script:startSnapshot))"
+        # RC-5.2: Ready of the server of this window writes the values of its start: a snapshot at the start, then a
+        # change of a box, then Ready. Update-Status needs a running server for that state change, so the check
+        # calls what Update-Status calls, and reads where Update-Status and Start call it.
+        $ui.MoeBox.Text = '20'; $script:startSnapshot = Get-StartSnapshot
+        $ui.MoeBox.Text = '30'
+        Save-StartSnapshot
+        $statusBody = ${function:Update-Status}.ToString(); $startBody = ${function:Start-Server}.ToString()
+        $readyCalls = $statusBody -match 'if \(-not \$script:external\) \{ Save-StartSnapshot \}'
+        $startOrder = $startBody -notmatch 'Save-ModelSettingsNow' -and $startBody.IndexOf('$script:startSnapshot = Get-StartSnapshot') -gt $startBody.IndexOf('$runner.Start(')
+        Assert-Check ([string]$script:modelSettings[$betaPath].Moe -ceq '20' -and -not $script:startSnapshot -and $readyCalls -and $startOrder) "Ready writes the values of the start to the record of the model (expert layers: [$([string]$script:modelSettings[$betaPath].Moe)], want 20 | Update-Status calls it for the server of this window only: $readyCalls | Start keeps a snapshot after the launch: $startOrder)"
+        # RC-5.3: an adopted server (started outside Forge) writes no record, also when it was loading and then
+        # becomes Ready. Stand-ins answer /health, the port owner and the llama-server test; no request leaves.
+        $script:modelSettings[$betaPath] = & $recF
+        $ui.MoeBox.Text = '20'; $script:startSnapshot = Get-StartSnapshot      # as a start that was refused before
+        $keepA = @{ Health = ${function:Get-LlamaHealth}; Owner = ${function:Get-PortOwner}; IsLlama = ${function:Test-IsLlamaServer}; Tools = ${function:Show-ToolsWarning}; Chat = ${function:Open-Chat}; Text = ${function:Get-Text}
+            State = $script:state; Port = $ui.PortBox.Text; External = $script:external; Adopted = $script:adopted; Active = $script:activePort; KeyReq = $script:keyRequired; ToolsW = $script:toolsWarned; SpeedB = $script:speedBlocked; StopA = $script:stopAsked }
+        $script:healthAnswer = 'loading'; $adoptedF = $false; $readyF = $false
+        try {
+            ${function:Get-LlamaHealth} = { param([string]$port) $script:healthAnswer }
+            ${function:Get-PortOwner} = { param([string]$port) [pscustomobject]@{ Found = $false; Proc = $null } }
+            ${function:Test-IsLlamaServer} = { param([string]$port, $owner) $true }
+            ${function:Show-ToolsWarning} = { param([string]$port) }
+            ${function:Open-Chat} = { param([string]$url) }
+            ${function:Get-Text} = { param([string]$url) throw 'a stand-in: no request' }
+            $ui.PortBox.Text = '8099'; Set-State 'Stopped' 'Stopped'
+            Update-Status
+            $adoptedF = $script:external -and $script:state -eq 'Loading'
+            $script:healthAnswer = 'ready'
+            Update-Status
+            $readyF = $script:state -eq 'Ready'
+        } finally {
+            ${function:Get-LlamaHealth} = $keepA.Health; ${function:Get-PortOwner} = $keepA.Owner; ${function:Test-IsLlamaServer} = $keepA.IsLlama
+            ${function:Show-ToolsWarning} = $keepA.Tools; ${function:Open-Chat} = $keepA.Chat; ${function:Get-Text} = $keepA.Text
+            $script:external = $keepA.External; $script:adopted = $keepA.Adopted; $script:activePort = $keepA.Active; $script:keyRequired = $keepA.KeyReq
+            $script:toolsWarned = $keepA.ToolsW; $script:speedBlocked = $keepA.SpeedB; $script:stopAsked = $keepA.StopA
+            Set-State $keepA.State $keepA.State; $ui.PortBox.Text = $keepA.Port
+        }
+        Assert-Check ($adoptedF -and $readyF -and [string]$script:modelSettings[$betaPath].Moe -ceq '4' -and $script:startSnapshot) "an adopted server writes no record of the model (adopted while loading: $adoptedF | then Ready: $readyF | expert layers: [$([string]$script:modelSettings[$betaPath].Moe)], want 4 | the snapshot of the refused start stays unused: $([bool]$script:startSnapshot))"
+        $script:startSnapshot = $null
+        $ui.MoeBox.Text = '20'; Save-ModelSettingsNow (Get-StartSnapshot)
         $readBack = Read-ModelSettings ([pscustomobject]@{ 'C:\m\ok.gguf' = [pscustomobject]@{ Ctx = '8192'; Ngl = 'auto'; Moe = '0'; Threads = ''; UBatch = ''; Fa = 'False'; CacheTypeK = ''; CacheTypeV = '' }; 'C:\m\bad.gguf' = [pscustomobject]@{ Ctx = '8192 --api-key x'; Ngl = '99'; Moe = '0'; Threads = ''; UBatch = ''; Fa = 'False'; CacheTypeK = ''; CacheTypeV = '' } })
         Assert-Check ($readBack.ContainsKey('C:\m\ok.gguf') -and -not $readBack.ContainsKey('C:\m\bad.gguf')) "the saved settings of a model hold only plain values (read back: [$(@($readBack.Keys) -join ', ')])"
         $jsonMs = (Get-SettingsJson | ConvertFrom-Json).PerModel
