@@ -420,6 +420,12 @@ function Get-ApiKey([string]$path = $keyFile) {
 # and "mtp-" files are a small helper part (a prediction layer) that goes with a model.
 function Test-NotAModelName([string]$name) { return [bool]($name -match '(?i)(^|[._-])imatrix\.gguf$' -or $name -match '(?i)^mtp-') }
 
+# The repository of a checked file, while its record still fits the file (size and time of writing); else ''.
+function Get-RecordRepo($rec, $fi) {
+    if ($rec -and $fi -and $fi.Length -eq [long]$rec.size -and $fi.LastWriteTimeUtc.Ticks -eq [long]$rec.written) { return [string]$rec.repo }
+    return ''
+}
+
 function Get-Models([string]$dir) {
     if (-not (Test-Path $dir)) { return @() }
     $all = Get-ChildItem -Path $dir -Recurse -Filter *.gguf -File
@@ -434,11 +440,12 @@ function Get-Models([string]$dir) {
             $name = $Matches[1]
             $parts = @($all | Where-Object { $_.DirectoryName -eq $f.DirectoryName -and $_.Name -like "$name-*-of-$($Matches[3]).gguf" })
         }
-        # the picture file: one with a record of the repository of the model file comes first, and one with a
-        # record of another repository never counts (an old folder can hold the files of two publishers)
-        $mrepo = [string]$recs[$f.FullName].repo
-        $mms = @($all | Where-Object { $_.DirectoryName -eq $f.DirectoryName -and $_.Name -like 'mmproj*' } | Where-Object { -not $mrepo -or -not $recs[$_.FullName] -or [string]$recs[$_.FullName].repo -eq $mrepo })
-        $mmproj = @($mms | Where-Object { $mrepo -and [string]$recs[$_.FullName].repo -eq $mrepo }) + @($mms) | Select-Object -First 1
+        # The picture file: a checked model file gets only a picture file checked for the same repository, and a
+        # model file with no record only a picture file with no record, as before the records (an old folder can
+        # hold the files of two publishers). With none, the server runs the model without images: a wrong
+        # picture file is worse than none.
+        $mrepo = Get-RecordRepo $recs[$f.FullName] $f
+        $mmproj = $all | Where-Object { $_.DirectoryName -eq $f.DirectoryName -and $_.Name -like 'mmproj*' -and (Get-RecordRepo $recs[$_.FullName] $_) -eq $mrepo } | Select-Object -First 1
         $gb = ($parts | Measure-Object Length -Sum).Sum / 1GB
         $label = '{0}  ({1:N1} GB, {2} part{3}{4})' -f $name, $gb, $parts.Count, $(if ($parts.Count -ne 1) { 's' }), $(if ($mmproj) { ', vision' })
         [pscustomobject]@{ Label = $label; Path = $f.FullName; Mmproj = $mmproj.FullName; Name = $name }
@@ -5186,6 +5193,20 @@ if ($SelfTest) {
         Assert-Check (-not $readyF1 -and $readyF2) "a picture file counts only as a checked file of the repository of the model (with the picture file of another model: ready $readyF1 | after Check it of its own: ready $readyF2)"
         $pairF = [string]@(Get-Models $mRoot | Where-Object { $_.Path -eq (Join-Path $dirF 'Pic-Q4.gguf') })[0].Mmproj
         Assert-Check ($pairF -eq (Join-Path $dirF 'mmproj-Pic-f32.gguf')) "the model box gives a model the checked picture file of its repository ([$([System.IO.Path]::GetFileName($pairF))])"
+        # the model box gives a picture file only with a record of the same repository as the model file
+        $dirH = Join-Path $mRoot 'mix\Mix-GGUF'; New-Item -ItemType Directory -Force -Path $dirH | Out-Null
+        foreach ($n in 'Mix-Q4.gguf', 'mmproj-a.gguf') { [System.IO.File]::WriteAllBytes((Join-Path $dirH $n), $fileBytes) }
+        Set-FileRecord (Join-Path $dirH 'Mix-Q4.gguf') 'owner-h/Mix-GGUF' $shaA 3
+        $pairH1 = [string]@(Get-Models $mRoot | Where-Object { $_.Path -eq (Join-Path $dirH 'Mix-Q4.gguf') })[0].Mmproj
+        [System.IO.File]::WriteAllBytes((Join-Path $dirH 'Free-Q4.gguf'), $fileBytes)
+        Set-FileRecord (Join-Path $dirH 'mmproj-a.gguf') 'owner-h/Mix-GGUF' $shaA 3
+        $pairH2 = [string]@(Get-Models $mRoot | Where-Object { $_.Path -eq (Join-Path $dirH 'Free-Q4.gguf') })[0].Mmproj
+        $pairH3 = [string]@(Get-Models $mRoot | Where-Object { $_.Path -eq (Join-Path $dirH 'Mix-Q4.gguf') })[0].Mmproj
+        Assert-Check (-not $pairH1 -and -not $pairH2 -and $pairH3 -eq (Join-Path $dirH 'mmproj-a.gguf')) "the model box gives a picture file only with a record of the same repository as the model file (checked model, unchecked picture file: [$([System.IO.Path]::GetFileName($pairH1))] | unchecked model, picture file of a checked model: [$([System.IO.Path]::GetFileName($pairH2))] | both checked: [$([System.IO.Path]::GetFileName($pairH3))])"
+        # a picture file that changed after its check: its record no longer fits, so a checked model does not get it
+        [System.IO.File]::WriteAllBytes((Join-Path $dirH 'mmproj-a.gguf'), [byte[]](1, 2, 3, 4))
+        $pairH4 = [string]@(Get-Models $mRoot | Where-Object { $_.Path -eq (Join-Path $dirH 'Mix-Q4.gguf') })[0].Mmproj
+        Assert-Check (-not $pairH4) "a picture file that changed after its check is not given to a checked model ([$([System.IO.Path]::GetFileName($pairH4))])"
         # a replacement download that stopped: the old file stays, and its part counts
         $repoG = 'owner-g/Swap-GGUF'
         $dG = & $mkD $repoG @(, @('Swap-Q4.gguf', 40, ('9' * 64))); $script:hfCache[$repoG] = $dG
