@@ -3289,6 +3289,64 @@ function Receive-TestAnswer($t) {
 
 # only these three fields change; the context size, the API key, the tools and the extra options stay
 # as they are. The text names each change, so the user sees the values that were there before.
+# ---- Find the fastest settings (plan item 2): the speed test ----
+# One load of the test server for each set of values, at the context size of the Context box: --fit and
+# llama-fit-params stop when -ngl or --n-cpu-moe is set, so only a load shows that a set fits. The context
+# size is never a value of the test (rule of 2026-12-08). A set that does not load is not offered.
+$script:speedPrompt = ('Forge measures how fast this model reads a long prompt and writes an answer on this computer. ' * 24).Trim()
+function Get-SpeedSets {
+    $ngl = Get-LayersArg $ui.NglBox.Text; if (-not $ngl) { $ngl = 'auto' }
+    $m = 0; [void][int]::TryParse($ui.MoeBox.Text.Trim(), [ref]$m)
+    # expert layers on the CPU: 4 fewer and 4 more than now, when the box has a value (a model of experts)
+    $moes = if ($m -gt 0) { @(@(($m - 4), $m, ($m + 4)) | Where-Object { $_ -ge 0 } | Select-Object -Unique) } else { @(0) }
+    $sets = [System.Collections.Generic.List[object]]::new()
+    foreach ($x in $moes) { foreach ($ub in '512', '2048') { $sets.Add([pscustomobject]@{ Ngl = $ngl; Moe = [string]$x; UBatch = $ub; Kv = 'f16' }) } }
+    $sets.Add([pscustomobject]@{ Ngl = $ngl; Moe = [string]$m; UBatch = '2048'; Kv = 'q8_0' })
+    return @($sets)
+}
+function Get-SpeedArgs([string]$model, [int]$port, $set, [string]$ctx, [bool]$noAgent = $false) {
+    # one slot, so the one request of the test gets the whole context; -lv 4 for the layer count
+    $a = @('-m', $model, '--host', '127.0.0.1', '--port', [string]$port, '-c', $ctx, '-np', '1', '-ngl', [string]$set.Ngl, '--n-cpu-moe', [string]$set.Moe, '-ub', [string]$set.UBatch, '-fa', 'on', '-ctk', [string]$set.Kv, '-ctv', [string]$set.Kv, '-lv', '4')
+    if ($noAgent) { $a += '--no-agent' }
+    return [string[]]$a
+}
+# the speed of one answer, from the timings that llama-server adds to it
+function Read-SpeedTimings([string]$json) {
+    $r = try { $json | ConvertFrom-Json } catch { $null }
+    if (-not $r -or -not $r.timings) { return $null }
+    return [pscustomobject]@{ Prompt = [double]$r.timings.prompt_per_second; Gen = [double]$r.timings.predicted_per_second }
+}
+# the GPU memory of a load, from the buffer lines of llama.cpp ("CUDA0 model buffer size = 9876.54 MiB"). The
+# buffers of the CPU and of the host (CPU, CPU_Mapped, CUDA_Host) do not count.
+function Read-LoadMemory([string[]]$lines) {
+    $mib = 0.0
+    foreach ($l in $lines) { if ($l -match '\b(CUDA\d+|Vulkan\d+|ROCm\d+|SYCL\d+)\s+[A-Za-z0-9_ ]*?buffer size\s*=\s*([\d.]+)\s*MiB') { $mib += [double]$Matches[2] } }
+    return $mib
+}
+function Get-SpeedBest($rows) { return @($rows | Where-Object { $_.Loaded -and $_.Gen -gt 0 } | Sort-Object Gen -Descending | Select-Object -First 1)[0] }
+# Use: the layers, the expert layers, -ub, flash attention and the KV types of the set; the context size stays.
+# The other values of the Performance page stay too (Set-TuneValues would clear them).
+function Use-SpeedResult($row) {
+    if (-not $row) { return '' }
+    $changed = [System.Collections.Generic.List[string]]::new()
+    foreach ($f in @(@{ Box = 'NglBox'; Value = $row.Ngl; Name = 'layers on the GPU' }, @{ Box = 'MoeBox'; Value = $row.Moe; Name = 'expert layers on the CPU' }, @{ Box = 'T_UBatch'; Value = $row.UBatch; Name = 'physical batch size' })) {
+        $old = ([string]$ui[$f.Box].Text).Trim(); $new = [string]$f.Value
+        if ($old -cne $new) { $changed.Add("$($f.Name) from $(if ($old) { $old } else { 'empty' }) to $new") }
+        $ui[$f.Box].Text = $new
+    }
+    if (-not $ui.FaChk.IsChecked) { $ui.FaChk.IsChecked = $true; $changed.Add('flash attention on') }
+    foreach ($k in @(@{ Box = 'T_CacheTypeK'; Name = 'cache type K' }, @{ Box = 'T_CacheTypeV'; Name = 'cache type V' })) {
+        $c = $ui[$k.Box]; $old = if ($c.SelectedIndex -gt 0) { [string]$c.SelectedItem.Content } else { '' }
+        for ($i = 1; $i -lt $c.Items.Count; $i++) { if ([string]$c.Items[$i].Content -eq [string]$row.Kv) { $c.SelectedIndex = $i } }
+        if ($old -ne [string]$row.Kv) { $changed.Add("$($k.Name) to $($row.Kv)") }
+    }
+    Save-Settings
+    Update-CommandLine
+    $ctx = "The context size stays at $($ui.CtxBox.Text.Trim())."
+    if ($changed.Count) { return "Performance page: $($changed -join ', '). $ctx This applies at the next start of the server." }
+    return "The Performance page already has these settings. $ctx"
+}
+
 function Set-StartSettings {
     if (-not $script:testSettings) { return }
     $changed = [System.Collections.Generic.List[string]]::new()
@@ -5739,6 +5797,29 @@ if ($SelfTest) {
     Assert-Check (($toolsRows -join ' ') -ceq 'ok failed failed failed failed') "the Setup test goes on only when /tools answers 403 (403, 200, 404, 401, none -> $($toolsRows -join ', '))"
     $optRows = @((Test-OptionAccepted "version: 1.1.1-dev (build 13039, commit e07f2c6cb)`nbuilt with MSVC"), (Test-OptionAccepted 'error: invalid argument: --no-agent'), (Test-OptionAccepted ''))
     Assert-Check (($optRows -join ' ') -ceq 'True False False') "an option counts as known only when the program prints its version ($($optRows -join ', '))"
+    # Find the fastest settings (plan AC-2.1, 2.2, 2.3, 2.5), offline: the sets, the speed, the memory, Use
+    $keepSpeed = @{ Ctx = $ui.CtxBox.Text; Ngl = $ui.NglBox.Text; Moe = $ui.MoeBox.Text; Ub = $ui['T_UBatch'].Text; Fa = $ui.FaChk.IsChecked; K = $ui['T_CacheTypeK'].SelectedIndex; V = $ui['T_CacheTypeV'].SelectedIndex }
+    try {
+        $ui.CtxBox.Text = '64768'; $ui.NglBox.Text = '99'; $ui.MoeBox.Text = '32'; $ui['T_UBatch'].Text = ''; $ui.FaChk.IsChecked = $false; $ui['T_CacheTypeK'].SelectedIndex = 0; $ui['T_CacheTypeV'].SelectedIndex = 0
+        $sets = @(Get-SpeedSets)
+        $argSets = @($sets | ForEach-Object { , @(Get-SpeedArgs 'C:\m\Big.gguf' 8123 $_ $ui.CtxBox.Text.Trim() $true) })
+        $ctxOk = @($argSets | Where-Object { (' ' + ($_ -join ' ') + ' ') -match ' -c 64768 ' }).Count
+        $moeSeen = (@($argSets | ForEach-Object { if (($_ -join ' ') -match '--n-cpu-moe (\d+)') { $Matches[1] } }) | Select-Object -Unique) -join ','
+        $shapeBad = @($argSets | Where-Object { ($_ -join ' ') -notmatch '-ngl 99 --n-cpu-moe \d+ -ub (512|2048) -fa on -ctk (f16|q8_0) -ctv (f16|q8_0)' }).Count
+        Assert-Check ($sets.Count -eq 7 -and $ctxOk -eq 7 -and $moeSeen -eq '28,32,36' -and $shapeBad -eq 0) "the tune loads each set at the context of the Context box ($($sets.Count) sets | at 64768: $ctxOk | expert layers [$moeSeen] | other shape: $shapeBad)"
+        $tm = Read-SpeedTimings '{"choices":[{"message":{"content":"ok"}}],"timings":{"prompt_n":412,"prompt_per_second":655.25,"predicted_n":128,"predicted_per_second":36.5}}'
+        Assert-Check ($tm -and $tm.Prompt -eq 655.25 -and $tm.Gen -eq 36.5 -and $null -eq (Read-SpeedTimings 'not json')) "the tune reads the speed of each load (prompt $($tm.Prompt), generation $($tm.Gen))"
+        $memLines = @('load_tensors:        CUDA0 model buffer size =  9000.50 MiB', 'load_tensors:   CPU_Mapped model buffer size = 20000.00 MiB', 'llama_kv_cache:      CUDA0 KV buffer size =  1500.00 MiB', 'sched_reserve:      CUDA0 compute buffer size =   499.50 MiB', 'sched_reserve:  CUDA_Host compute buffer size =    80.00 MiB')
+        $memT = Read-LoadMemory $memLines
+        Assert-Check ($memT -eq 11000) "the tune counts the GPU memory of a load, not the memory of the CPU ($memT MiB)"
+        $rowsT = @([pscustomobject]@{ Moe = '28'; Loaded = $true; Gen = 30.0 }, [pscustomobject]@{ Moe = '24'; Loaded = $false; Gen = 99.0 }, [pscustomobject]@{ Moe = '32'; Loaded = $true; Gen = 36.0 })
+        $bestT = Get-SpeedBest $rowsT; $noneT = Get-SpeedBest @([pscustomobject]@{ Moe = '24'; Loaded = $false; Gen = 99.0 })
+        Assert-Check ($bestT.Moe -eq '32' -and $null -eq $noneT) "a set that does not load is not offered (best: $($bestT.Moe) | when no set loads: $(if ($noneT) { $noneT.Moe } else { 'none' }))"
+        $msgU = Use-SpeedResult ([pscustomobject]@{ Ngl = '99'; Moe = '28'; UBatch = '2048'; Kv = 'q8_0' })
+        Assert-Check ($ui.CtxBox.Text -ceq '64768' -and $ui.MoeBox.Text -ceq '28' -and $ui['T_UBatch'].Text -ceq '2048' -and [string]$ui['T_CacheTypeK'].SelectedItem.Content -eq 'q8_0' -and $ui.FaChk.IsChecked -and $msgU -match 'stays at 64768' -and $msgU -match 'expert layers on the CPU from 32 to 28') "the tune keeps the context size, and names each change ($msgU)"
+    } finally {
+        $ui.CtxBox.Text = $keepSpeed.Ctx; $ui.NglBox.Text = $keepSpeed.Ngl; $ui.MoeBox.Text = $keepSpeed.Moe; $ui['T_UBatch'].Text = $keepSpeed.Ub; $ui.FaChk.IsChecked = $keepSpeed.Fa; $ui['T_CacheTypeK'].SelectedIndex = $keepSpeed.K; $ui['T_CacheTypeV'].SelectedIndex = $keepSpeed.V
+    }
     if ($script:ServerExe -and (Test-Path -LiteralPath $script:ServerExe)) { "this llama-server knows --no-agent: $(Test-ServerOption $script:ServerExe '--no-agent') | a made-up option: $(Test-ServerOption $script:ServerExe '--no-such-forge-option')" }
     $ss1 = Get-StartSettings
     "start settings: ngl $($ss1.Ngl) moe $($ss1.Moe) threads $($ss1.Threads) | has a context size: $($null -ne $ss1.PSObject.Properties['Ctx'])"
