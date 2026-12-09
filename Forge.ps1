@@ -172,7 +172,8 @@ public class LlamaProcRunner {
         Start(exe, args, cwd, apiKey, null);
     }
 
-    // env, if given, is added to the environment of the child (used for the Visual Studio variables)
+    // env, if given, changes the environment of the child (the Visual Studio variables, the Setup test).
+    // A null value removes the name, so the child does not get it from Forge's own environment.
     public void Start(string exe, string[] args, string cwd, string apiKey, System.Collections.IDictionary env) {
         var psi = new ProcessStartInfo(exe) {
             RedirectStandardOutput = true,
@@ -185,7 +186,9 @@ public class LlamaProcRunner {
         };
         foreach (var a in args) psi.ArgumentList.Add(a);
         if (env != null) {
-            foreach (System.Collections.DictionaryEntry e in env) psi.Environment[(string)e.Key] = (string)e.Value;
+            foreach (System.Collections.DictionaryEntry e in env) {
+                if (e.Value == null) psi.Environment.Remove((string)e.Key); else psi.Environment[(string)e.Key] = (string)e.Value;
+            }
         }
         // the key goes in the child's environment: it does not depend on a file read later
         if (!string.IsNullOrEmpty(apiKey)) psi.Environment["LLAMA_API_KEY"] = apiKey;
@@ -2875,14 +2878,50 @@ $script:testRunner = [LlamaProcRunner]::new()
 $script:testRunner.SplitOnCr = $false
 
 # The test server has a fixed start: one model, this computer only, a free port, a small context.
-# It gets no API key, no tools and no extra options, so the test never sends a key.
+# It gets no API key, no extra options and no llama.cpp settings from the environment (Get-TestEnv).
+# --no-agent turns off the tools of a config.ini, and the test asks GET /tools before its question.
 # No -ngl: llama.cpp then fits the model to the free memory of the GPU itself. Its --fit is on by
 # default, and it stops when the layer count is set. A test run can force a count (0: the CPU only).
-function Get-TestArgs([string]$model, [int]$port, [int]$ngl = -1) {
+function Get-TestArgs([string]$model, [int]$port, [int]$ngl = -1, [bool]$noAgent = $false) {
     # -lv 4: llama.cpp prints the layer count that it chose ("offloaded N/M layers to GPU") only at this level
     $a = @('-m', $model, '--host', '127.0.0.1', '--port', [string]$port, '-c', [string]$script:testCtx, '-lv', '4')
     if ($ngl -ge 0) { $a += @('-ngl', [string]$ngl) }
+    # llama.cpp reads a config.ini first, then the environment, then the command line: this one wins
+    if ($noAgent) { $a += '--no-agent' }
     return [string[]]$a
+}
+
+# The environment of the test server: Forge's own, without any llama.cpp setting. llama.cpp reads each
+# LLAMA_ARG_* name as an option (common/arg.cpp): LLAMA_ARG_TOOLS or LLAMA_ARG_AGENT turn tools on, and
+# LLAMA_ARG_N_GPU_LAYERS changes what the test measures. A null value removes the name (LlamaProcRunner).
+function Get-TestEnv {
+    $e = @{ LLAMA_API_KEY = $null }
+    foreach ($n in [Environment]::GetEnvironmentVariables().Keys) { if ("$n" -like 'LLAMA_ARG_*') { $e["$n"] = $null } }
+    return $e
+}
+
+# True when the answer of "<program> <option> --version" shows that the program knows the option:
+# llama-server stops with "error: invalid argument: <option>" at an option that it does not know.
+function Test-OptionAccepted([string]$output) {
+    return [bool]($output -match '(?m)^version:' -and $output -notmatch 'invalid argument')
+}
+
+# --no-agent came to llama.cpp on 2026-06-19, and an older program stops at it. Asked once for each program.
+$script:optionCache = @{}
+function Test-ServerOption([string]$exe, [string]$option) {
+    $key = "$(Get-ProgramKey $exe)|$option"
+    if (-not $script:optionCache.ContainsKey($key)) { $script:optionCache[$key] = Test-OptionAccepted (Get-ToolOutput $exe @($option, '--version') 15000) }
+    return [bool]$script:optionCache[$key]
+}
+
+# The test row for the answer of GET /tools. Only 403 means "no tools": llama-server answers 403 when it
+# has neither tools nor MCP servers (tools/server/server.cpp). --no-agent does not remove MCP servers,
+# so the test asks the server itself, and it stops at any other answer.
+function Get-TestToolsRow([int]$code) {
+    if ($code -eq 403) { return [pscustomobject]@{ State = 'ok'; Name = 'Tools are off'; Detail = 'the server answered 403 to /tools' } }
+    if ($code -eq 200) { return [pscustomobject]@{ State = 'failed'; Name = 'The test server has tools on'; Detail = 'a config.ini (in %APPDATA%\llama.cpp or %PROGRAMDATA%\llama.cpp) or an MCP setting turns them on' } }
+    $why = if ($code -eq 404) { 'this llama.cpp gives no answer at /tools: update llama.cpp, then test again' } else { "the server answered /tools with code $code" }
+    return [pscustomobject]@{ State = 'failed'; Name = 'Forge cannot tell if the test server has tools on'; Detail = $why }
 }
 
 # the question goes out in the background, on a client of its own: this computer only, no proxy
@@ -2972,14 +3011,15 @@ function Start-SetupTest([string]$modelPath = '', [int]$ngl = -1) {
     $script:testRows = @(); $script:testSettings = $null
     $ui.SetupUseBtn.Visibility = 'Collapsed'
     $exe = (Resolve-Path -LiteralPath $script:ServerExe).Path
-    try { $script:testRunner.Start($exe, (Get-TestArgs $modelPath $port $ngl), (Split-Path $exe), '', @{ LLAMA_API_KEY = '' }) }
+    $noAgent = Test-ServerOption $exe '--no-agent'
+    try { $script:testRunner.Start($exe, (Get-TestArgs $modelPath $port $ngl $noAgent), (Split-Path $exe), '', (Get-TestEnv)) }
     catch { Add-TestRow 'failed' 'llama-server did not start' "$_"; Stop-SetupTest 'The test failed: the server program did not start.' $false; return }
     $script:test = [pscustomobject]@{ Port = $port; Model = $modelPath; Ngl = $ngl; Started = Get-Date; Hw = $hw; Tail = [System.Collections.Generic.List[string]]::new()
         Offloaded = -1; Layers = 0; Ask = $null; Asked = $null }
     $script:setupBusy = $true
     $ui.SetupLog.Visibility = 'Visible'
     Update-SetupNext
-    Add-TestRow 'ok' 'llama-server started' "port $port, this computer only, no API key, no tools"
+    Add-TestRow 'ok' 'llama-server started' "port $port, this computer only, no API key, no llama.cpp settings from the environment$(if ($noAgent) { ', --no-agent' })"
     Show-TestRows
     $ui.SetupText.Text = 'The test loads the model...'
 }
@@ -3012,6 +3052,11 @@ function Update-SetupTest {
         Add-TestRow 'failed' 'Another program answered on the test port' ''; Stop-SetupTest 'The test failed: another program uses the test port. Run the test again.' $false; return
     }
     Add-TestRow 'ok' 'The model loaded' "$secs seconds"
+    # the server says itself whether it has tools: a config.ini or an MCP setting can turn them on
+    $toolsCode = try { (Get-Text "http://127.0.0.1:$($t.Port)/tools").Code } catch { 0 }
+    $tr = Get-TestToolsRow $toolsCode
+    Add-TestRow $tr.State $tr.Name $tr.Detail
+    if ($tr.State -ne 'ok') { Stop-SetupTest 'The test stopped: its server can have tools on. The row above tells why.' $false; return }
     $gpuMiB = 0
     if ($script:nvidiaSmi) {
         try { foreach ($l in @(& $script:nvidiaSmi '--query-compute-apps=pid,used_memory' '--format=csv,noheader,nounits')) { $kv = "$l" -split ','; if ($kv.Count -ge 2 -and [int]$kv[0].Trim() -eq $script:testRunner.P.Id) { $gpuMiB = [int]$kv[1].Trim() } } } catch { }
@@ -5014,7 +5059,23 @@ if ($SelfTest) {
     "device list: $(($dl1 | ForEach-Object { '{0}{1}={2} {3} MiB' -f $_.Backend, $_.Index, $_.Name, $_.TotalMiB }) -join ' | ') | header only: $(@(Read-DeviceList 'Available devices:').Count)"
     $ctl = @([pscustomobject]@{ Name = 'AMD Radeon(TM) Graphics'; AdapterCompatibility = 'Advanced Micro Devices, Inc.' }, [pscustomobject]@{ Name = 'NVIDIA GeForce RTX 5070'; AdapterCompatibility = 'NVIDIA' })
     "gpu name with the GPU of the processor first: nvidia -> $(Select-GpuName $ctl 'nvidia') | amd -> $(Select-GpuName $ctl 'amd') | none -> $(Select-GpuName $ctl 'none')"
-    "test start: auto [$((Get-TestArgs 'C:\m.gguf' 5001) -join ' ')] | forced [$((Get-TestArgs 'C:\m.gguf' 5001 0) -join ' ')]"
+    "test start: auto [$((Get-TestArgs 'C:\m.gguf' 5001) -join ' ')] | forced [$((Get-TestArgs 'C:\m.gguf' 5001 0) -join ' ')] | with --no-agent [$((Get-TestArgs 'C:\m.gguf' 5001 -1 $true) -join ' ')]"
+    # The Setup test server gets no llama.cpp setting from the environment of Forge (review finding 1).
+    # A child of the real runner, with the environment of the test, prints what it sees.
+    $keepToolsEnv = $env:LLAMA_ARG_TOOLS; $env:LLAMA_ARG_TOOLS = 'get_info'
+    try {
+        $envRunner = [LlamaProcRunner]::new()
+        $envRunner.Start($env:ComSpec, [string[]]@('/d', '/c', 'set LLAMA_'), [System.IO.Path]::GetTempPath(), '', (Get-TestEnv))
+        $seenEnv = [System.Collections.Generic.List[string]]::new(); $envLine = $null
+        for ($i = 0; $i -lt 100 -and ($envRunner.Running -or $seenEnv.Count -eq 0); $i++) { Start-Sleep -Milliseconds 50; while ($envRunner.Lines.TryDequeue([ref]$envLine)) { $seenEnv.Add($envLine) } }
+        $badEnv = @($seenEnv | Where-Object { $_ -match '^LLAMA_(ARG_|API_KEY)' })
+        Assert-Check ($seenEnv.Count -gt 0 -and $badEnv.Count -eq 0) "the Setup test server gets no llama.cpp settings from the environment (the child saw [$($seenEnv -join ' | ')])"
+    } finally { $env:LLAMA_ARG_TOOLS = $keepToolsEnv }
+    $toolsRows = foreach ($c in 403, 200, 404, 401, 0) { (Get-TestToolsRow $c).State }
+    Assert-Check (($toolsRows -join ' ') -ceq 'ok failed failed failed failed') "the Setup test goes on only when /tools answers 403 (403, 200, 404, 401, none -> $($toolsRows -join ', '))"
+    $optRows = @((Test-OptionAccepted "version: 1.1.1-dev (build 13039, commit e07f2c6cb)`nbuilt with MSVC"), (Test-OptionAccepted 'error: invalid argument: --no-agent'), (Test-OptionAccepted ''))
+    Assert-Check (($optRows -join ' ') -ceq 'True False False') "an option counts as known only when the program prints its version ($($optRows -join ', '))"
+    if ($script:ServerExe -and (Test-Path -LiteralPath $script:ServerExe)) { "this llama-server knows --no-agent: $(Test-ServerOption $script:ServerExe '--no-agent') | a made-up option: $(Test-ServerOption $script:ServerExe '--no-such-forge-option')" }
     $ss1 = Get-StartSettings
     "start settings: ngl $($ss1.Ngl) moe $($ss1.Moe) threads $($ss1.Threads) | has a context size: $($null -ne $ss1.PSObject.Properties['Ctx'])"
     # "Use these settings" changes the layers, the expert layers and the threads, never the context size.
