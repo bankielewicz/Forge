@@ -6099,11 +6099,16 @@ if ($SelfTest) {
         Assert-Check ($nowPrint -ceq $script:selfDataPrint) "the self test and its start wrote and deleted nothing in the data folder of the user$(if ($printDiff) { " (changed: $printDiff)" })"
     }
     # Connect a coding tool (plan AC-1.1 to AC-1.7). The boxes are set here and put back after.
-    $keepConn = @{ Port = $ui.PortBox.Text; Ctx = $ui.CtxBox.Text; Np = $ui['T_Parallel'].Text; Key = $ui.KeyChk.IsChecked; Tool = $ui.ConnectToolBox.SelectedIndex; KeyFile = $keyFile; Clip = $script:setClipboard }
+    $keepConn = @{ Port = $ui.PortBox.Text; Ctx = $ui.CtxBox.Text; Np = $ui['T_Parallel'].Text; Key = $ui.KeyChk.IsChecked; Tool = $ui.ConnectToolBox.SelectedIndex; KeyFile = $keyFile; Clip = $script:setClipboard
+        Models = $script:ModelsDir; Sel = [string]$ui.ModelBox.SelectedItem.Path }
+    # a model of its own, so the checks do not depend on the models of this computer (a runner has none)
+    $connModels = Join-Path ([System.IO.Path]::GetTempPath()) ('forge-models-test-' + [guid]::NewGuid().ToString('N'))
     $tempKey = Join-Path ([System.IO.Path]::GetTempPath()) ('forge-connect-test-' + [guid]::NewGuid().ToString('N') + '.txt')
     $madeKey = 'forge-made-up-key-' + [guid]::NewGuid().ToString('N')
     try {
         [System.IO.File]::WriteAllText($tempKey, $madeKey); $script:keyFile = $tempKey
+        New-Item -ItemType Directory -Force -Path $connModels | Out-Null; [System.IO.File]::WriteAllBytes((Join-Path $connModels 'Connect-Q4.gguf'), [byte[]](1, 2, 3))
+        $script:ModelsDir = $connModels; Update-Models; $ui.ModelBox.SelectedIndex = 0
         $ui.PortBox.Text = '8099'; $ui.CtxBox.Text = '64768'; $ui['T_Parallel'].Text = ''; $ui.KeyChk.IsChecked = $true
         $connTools = @('Claude Code', 'opencode', 'Continue', 'Other (OpenAI API)')
         $blocks = @{}; foreach ($t in $connTools) { $blocks[$t] = Get-ConnectBlock $t (Get-ConnectFacts) }
@@ -6113,7 +6118,7 @@ if ($SelfTest) {
         Assert-Check ($ui.ConnectInfoText.Text -match 'http://127\.0\.0\.1:8099/v1 ' -and $ui.ConnectInfoText.Text -match 'http://127\.0\.0\.1:8099 ' -and $noPort.Count -eq 0) "the Connect card follows the port (blocks without port 8099: [$($noPort -join ', ')])"
         # AC-1.2: Claude Code gets the Anthropic address with no /v1, and the key as a Bearer token
         $cc = $blocks['Claude Code']
-        Assert-Check ($cc -match 'ANTHROPIC_BASE_URL = "http://127\.0\.0\.1:8099"' -and $cc -match 'ANTHROPIC_AUTH_TOKEN = ' -and $cc -notmatch 'ANTHROPIC_API_KEY') 'the Claude Code block sends the key in a header that the server reads'
+        Assert-Check ($cc -match 'ANTHROPIC_BASE_URL = "http://127\.0\.0\.1:8099"' -and $cc -match 'ANTHROPIC_AUTH_TOKEN = ' -and $cc -notmatch 'ANTHROPIC_API_KEY' -and $cc -match 'ANTHROPIC_MODEL = "Connect-Q4\.gguf"') 'the Claude Code block sends the key in a header that the server reads, and names the model as the server does'
         # AC-1.3: no block holds the key; each one reads the key file when it runs, and Copy gives the block
         $script:copiedText = ''; $script:setClipboard = { param([string]$text) $script:copiedText = $text }
         $ui.ConnectCopyBtn.RaiseEvent([Windows.RoutedEventArgs]::new([Windows.Controls.Primitives.ButtonBase]::ClickEvent))
@@ -6132,7 +6137,10 @@ if ($SelfTest) {
     } finally {
         $script:keyFile = $keepConn.KeyFile; $script:setClipboard = $keepConn.Clip
         $ui.PortBox.Text = $keepConn.Port; $ui.CtxBox.Text = $keepConn.Ctx; $ui['T_Parallel'].Text = $keepConn.Np; $ui.KeyChk.IsChecked = $keepConn.Key; $ui.ConnectToolBox.SelectedIndex = $keepConn.Tool
+        $script:ModelsDir = $keepConn.Models; Update-Models
+        for ($i = 0; $i -lt $ui.ModelBox.Items.Count; $i++) { if ($ui.ModelBox.Items[$i].Path -eq $keepConn.Sel) { $ui.ModelBox.SelectedIndex = $i; break } }
         Remove-Item -LiteralPath $tempKey -Force -ErrorAction Ignore
+        Remove-Item -LiteralPath $connModels -Recurse -Force -ErrorAction Ignore
     }
     # each part that needs the server program is listed when it could not run (plan AC-5.2)
     $wantSkips = if ($script:selfHasServer) { 0 } else { 2 }
