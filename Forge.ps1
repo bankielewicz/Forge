@@ -706,7 +706,7 @@ function Get-Models([string]$dir) {
     <Grid>
       <!-- Server -->
       <Grid x:Name="PageServer" Margin="26,22">
-        <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
+        <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
         <StackPanel Grid.Row="0" Margin="0,0,0,16"><TextBlock Text="Server" Style="{StaticResource H1}"/><TextBlock Text="Start the model, watch it load, and read what the server says." Foreground="{StaticResource Muted}" Margin="0,3,0,0"/></StackPanel>
         <Border Grid.Row="1" Style="{StaticResource Card}" Margin="0,0,0,14">
           <DockPanel>
@@ -728,7 +728,18 @@ function Get-Models([string]$dir) {
               <TextBox x:Name="CmdBox" IsReadOnly="True" FontFamily="{StaticResource Mono}" FontSize="12" TextWrapping="Wrap" MaxHeight="74" VerticalScrollBarVisibility="Auto" Margin="0,6,0,0"/></StackPanel>
           </DockPanel>
         </Border>
-        <Border Grid.Row="3" Style="{StaticResource Card}" Padding="0">
+        <Border Grid.Row="3" Style="{StaticResource Card}" Margin="0,0,0,14">
+          <DockPanel>
+            <StackPanel DockPanel.Dock="Right" Margin="12,0,0,0" VerticalAlignment="Top">
+              <ComboBox x:Name="ConnectToolBox" Width="160" SelectedIndex="0"><ComboBoxItem Content="Claude Code"/><ComboBoxItem Content="opencode"/><ComboBoxItem Content="Continue"/><ComboBoxItem Content="Other (OpenAI API)"/></ComboBox>
+              <Button x:Name="ConnectCopyBtn" Content="Copy" Margin="0,8,0,0"/>
+            </StackPanel>
+            <StackPanel><TextBlock Text="CONNECT A CODING TOOL" Style="{StaticResource Cap}"/>
+              <TextBlock x:Name="ConnectInfoText" Text=" " Style="{StaticResource Hint}" TextWrapping="Wrap" Margin="0,6,0,0"/>
+              <TextBox x:Name="ConnectBox" IsReadOnly="True" FontFamily="{StaticResource Mono}" FontSize="12" TextWrapping="NoWrap" MaxHeight="130" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Auto" Margin="0,6,0,0"/></StackPanel>
+          </DockPanel>
+        </Border>
+        <Border Grid.Row="4" Style="{StaticResource Card}" Padding="0">
           <DockPanel>
             <Border DockPanel.Dock="Top" BorderBrush="{StaticResource Line}" BorderThickness="0,0,0,1" Padding="18,10">
               <DockPanel><Button x:Name="ClearBtn" DockPanel.Dock="Right" Content="Clear" Margin="14,0,0,0"/>
@@ -1468,7 +1479,82 @@ function Format-CommandLine([switch]$MaskSecrets, [string[]]$Arguments = $null) 
     return ('"{0}" {1}' -f $exe, ($quoted -join ' '))
 }
 
-function Update-CommandLine { $ui.CmdBox.Text = Format-CommandLine -MaskSecrets }
+function Update-CommandLine { $ui.CmdBox.Text = Format-CommandLine -MaskSecrets; try { Update-ConnectCard } catch { } }
+
+# ---- Connect a coding tool (plan item 1) ----
+# A block for each tool, from the boxes of the Server page as Start uses them. A block never holds the key:
+# with the key box on, it reads the key file when it runs (Bryan, 2026-12-09: no key on the clipboard). The
+# server takes the key from Authorization or from X-Api-Key, and it names its model by the file name.
+function Get-ConnectFacts {
+    $port = $ui.PortBox.Text.Trim()
+    $model = if ($ui.ModelBox.SelectedItem) { [System.IO.Path]::GetFileName([string]$ui.ModelBox.SelectedItem.Path) } else { '' }
+    $ctx = $ui.CtxBox.Text.Trim(); $np = ([string]$ui['T_Parallel'].Text).Trim()
+    # Parallel empty: the server makes 4 slots that share the context, so one request can use all of it.
+    # A Parallel value N: each slot gets the context divided by N.
+    $one = if ($ctx -notmatch '^\d+$') { 0 } elseif ($np -match '^\d+$' -and [int]$np -gt 1) { [int][Math]::Floor([int]$ctx / [int]$np) } else { [int]$ctx }
+    return [pscustomobject]@{ Port = $port; OpenAI = "http://127.0.0.1:$port/v1"; Anthropic = "http://127.0.0.1:$port"; Model = $model; OneRequest = $one; Key = [bool]$ui.KeyChk.IsChecked }
+}
+
+function Get-ConnectBlock([string]$tool, $f) {
+    $m = if ($f.Model) { $f.Model } else { 'the-model' }
+    $readKey = '(Get-Content "' + $keyFile + '" -Raw).Trim()'
+    $lines = switch ($tool) {
+        'Claude Code' {
+            '# Claude Code, in PowerShell 7: run these lines. Claude Code then uses the model of Forge.'
+            '$env:ANTHROPIC_BASE_URL = "' + $f.Anthropic + '"'
+            if ($f.Key) { '$env:ANTHROPIC_AUTH_TOKEN = ' + $readKey } else { '$env:ANTHROPIC_AUTH_TOKEN = "none"   # the server has no key; Claude Code wants some value' }
+            '$env:ANTHROPIC_MODEL = "' + $m + '"'
+            '$env:ANTHROPIC_DEFAULT_HAIKU_MODEL = "' + $m + '"'
+            '$env:CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC = "1"'
+            'claude'
+        }
+        'opencode' {
+            '# opencode: put this in %USERPROFILE%\.config\opencode\opencode.json, or in opencode.json of the project.'
+            '{'
+            '  "$schema": "https://opencode.ai/config.json",'
+            '  "provider": {'
+            '    "forge": {'
+            '      "npm": "@ai-sdk/openai-compatible",'
+            '      "name": "Forge llama-server",'
+            ('      "options": { "baseURL": "' + $f.OpenAI + '"' + $(if ($f.Key) { ', "apiKey": "{env:FORGE_API_KEY}"' }) + ' },')
+            ('      "models": { "' + $m + '": { "name": "' + $m + '" } }')
+            '    }'
+            '  }'
+            '}'
+            if ($f.Key) { '# then start opencode in PowerShell 7; the key is read from the key file:'; '$env:FORGE_API_KEY = ' + $readKey } else { '# then start opencode:' }
+            'opencode'
+        }
+        'Continue' {
+            '# Continue (VS Code): add this model to %USERPROFILE%\.continue\config.yaml'
+            'models:'
+            '  - name: Forge llama-server'
+            '    provider: openai'
+            ('    model: ' + $m)
+            ('    apiBase: ' + $f.OpenAI)
+            if ($f.Key) {
+                '    apiKey: ${{ secrets.FORGE_API_KEY }}'
+                '# Continue reads a key only from a .env file. Put the line FORGE_API_KEY=<the text of the key file>'
+                ('# in %USERPROFILE%\.continue\.env, then start VS Code again. The key file: ' + $keyFile)
+            }
+        }
+        default {
+            '# Any tool that speaks the OpenAI API'
+            ('Base URL:  ' + $f.OpenAI)
+            ('Model:     ' + $m)
+            if ($f.Key) { 'API key:   the text of ' + $keyFile } else { 'API key:   none: the server has no key (a tool that wants one can get any text)' }
+        }
+    }
+    return (@($lines) -join "`r`n")
+}
+
+function Update-ConnectCard {
+    $tool = [string]$ui.ConnectToolBox.SelectedItem.Content
+    if (-not $tool) { $tool = 'Claude Code' }
+    $f = Get-ConnectFacts
+    $ui.ConnectBox.Text = Get-ConnectBlock $tool $f
+    $one = if ($f.OneRequest) { $f.OneRequest.ToString('N0', [Globalization.CultureInfo]::InvariantCulture) + ' tokens for one request' } else { 'the context of the model, set by the server' }
+    $ui.ConnectInfoText.Text = "OpenAI address $($f.OpenAI)   |   Anthropic address $($f.Anthropic)   |   context: $one   |   only this computer can connect"
+}
 
 # The box and the log show the command line that Start launches: the same list of arguments, so a file that
 # changes in between (a picture file) cannot make them differ.
@@ -4816,6 +4902,8 @@ $ui.RescanBtn.Add_Click({ Update-Models; Update-CommandLine })
 # self test can take the text and leave the clipboard of the user alone.
 $script:setClipboard = { param([string]$text) [Windows.Clipboard]::SetText($text) }
 $ui.CopyBtn.Add_Click({ Update-CommandLine; & $script:setClipboard $ui.CmdBox.Text })
+$ui.ConnectToolBox.Add_SelectionChanged({ param($sender, $e) $e.Handled = $true; try { Update-ConnectCard } catch { } })
+$ui.ConnectCopyBtn.Add_Click({ Update-ConnectCard; & $script:setClipboard $ui.ConnectBox.Text })
 $ui.ClearBtn.Add_Click({ $ui.LogBox.Clear() })
 $ui.StartBtn.Add_Click({ try { Start-Server } catch { Add-Log "Start failed: $_"; Set-State 'Failed' 'Start failed' } })
 $ui.StopBtn.Add_Click({ Stop-Server })
@@ -6009,6 +6097,42 @@ if ($SelfTest) {
         "data folder check not counted: the folder changed while a Forge window of it ran, and that window can write it (changed: $printDiff)"
     } else {
         Assert-Check ($nowPrint -ceq $script:selfDataPrint) "the self test and its start wrote and deleted nothing in the data folder of the user$(if ($printDiff) { " (changed: $printDiff)" })"
+    }
+    # Connect a coding tool (plan AC-1.1 to AC-1.7). The boxes are set here and put back after.
+    $keepConn = @{ Port = $ui.PortBox.Text; Ctx = $ui.CtxBox.Text; Np = $ui['T_Parallel'].Text; Key = $ui.KeyChk.IsChecked; Tool = $ui.ConnectToolBox.SelectedIndex; KeyFile = $keyFile; Clip = $script:setClipboard }
+    $tempKey = Join-Path ([System.IO.Path]::GetTempPath()) ('forge-connect-test-' + [guid]::NewGuid().ToString('N') + '.txt')
+    $madeKey = 'forge-made-up-key-' + [guid]::NewGuid().ToString('N')
+    try {
+        [System.IO.File]::WriteAllText($tempKey, $madeKey); $script:keyFile = $tempKey
+        $ui.PortBox.Text = '8099'; $ui.CtxBox.Text = '64768'; $ui['T_Parallel'].Text = ''; $ui.KeyChk.IsChecked = $true
+        $connTools = @('Claude Code', 'opencode', 'Continue', 'Other (OpenAI API)')
+        $blocks = @{}; foreach ($t in $connTools) { $blocks[$t] = Get-ConnectBlock $t (Get-ConnectFacts) }
+        $ui.ConnectToolBox.SelectedIndex = 0; Update-ConnectCard
+        # AC-1.1: the port of the Port box, in both addresses and in each block
+        $noPort = @($connTools | Where-Object { $blocks[$_] -notmatch '127\.0\.0\.1:8099' })
+        Assert-Check ($ui.ConnectInfoText.Text -match 'http://127\.0\.0\.1:8099/v1 ' -and $ui.ConnectInfoText.Text -match 'http://127\.0\.0\.1:8099 ' -and $noPort.Count -eq 0) "the Connect card follows the port (blocks without port 8099: [$($noPort -join ', ')])"
+        # AC-1.2: Claude Code gets the Anthropic address with no /v1, and the key as a Bearer token
+        $cc = $blocks['Claude Code']
+        Assert-Check ($cc -match 'ANTHROPIC_BASE_URL = "http://127\.0\.0\.1:8099"' -and $cc -match 'ANTHROPIC_AUTH_TOKEN = ' -and $cc -notmatch 'ANTHROPIC_API_KEY') 'the Claude Code block sends the key in a header that the server reads'
+        # AC-1.3: no block holds the key; each one reads the key file when it runs, and Copy gives the block
+        $script:copiedText = ''; $script:setClipboard = { param([string]$text) $script:copiedText = $text }
+        $ui.ConnectCopyBtn.RaiseEvent([Windows.RoutedEventArgs]::new([Windows.Controls.Primitives.ButtonBase]::ClickEvent))
+        $withKey = @(@($connTools | Where-Object { $blocks[$_].Contains($madeKey) }) + @(if ($script:copiedText.Contains($madeKey)) { 'Copy' }))
+        Assert-Check ($withKey.Count -eq 0 -and $script:copiedText -ceq $ui.ConnectBox.Text -and $cc.Contains($tempKey)) "a copied block holds no key (with the key: [$($withKey -join ', ')] | Copy gives the block: $($script:copiedText -ceq $ui.ConnectBox.Text))"
+        # AC-1.6: with the key box off, no block names the key file
+        $ui.KeyChk.IsChecked = $false
+        $named = @($connTools | Where-Object { $b = Get-ConnectBlock $_ (Get-ConnectFacts); $b.Contains('api-key.txt') -or $b.Contains($tempKey) })
+        Assert-Check ($named.Count -eq 0) "a server with no key gets blocks with no key (blocks that name the key file: [$($named -join ', ')])"
+        # AC-1.7: the context of one request: all of it with Parallel empty, a share with a Parallel value
+        $ui['T_Parallel'].Text = ''; Update-ConnectCard; $c1 = $ui.ConnectInfoText.Text
+        $ui['T_Parallel'].Text = '4'; Update-ConnectCard; $c4 = $ui.ConnectInfoText.Text
+        Assert-Check ($c1 -match '64,768 tokens for one request' -and $c4 -match '16,192 tokens for one request') 'the Connect card shows the context of one request (Parallel empty, and 4)'
+        # AC-1.4: only this computer can connect
+        Assert-Check ((@(Get-ServerArgs) -join ' ') -match '--host 127\.0\.0\.1 ' -and $c1 -match 'only this computer can connect') 'only this computer can connect (--host 127.0.0.1)'
+    } finally {
+        $script:keyFile = $keepConn.KeyFile; $script:setClipboard = $keepConn.Clip
+        $ui.PortBox.Text = $keepConn.Port; $ui.CtxBox.Text = $keepConn.Ctx; $ui['T_Parallel'].Text = $keepConn.Np; $ui.KeyChk.IsChecked = $keepConn.Key; $ui.ConnectToolBox.SelectedIndex = $keepConn.Tool
+        Remove-Item -LiteralPath $tempKey -Force -ErrorAction Ignore
     }
     # each part that needs the server program is listed when it could not run (plan AC-5.2)
     $wantSkips = if ($script:selfHasServer) { 0 } else { 2 }
