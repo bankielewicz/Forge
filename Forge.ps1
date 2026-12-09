@@ -4988,6 +4988,12 @@ if ($SelfTest) {
     function Assert-Check([bool]$ok, [string]$name) {
         if ($ok) { "check ok: $name" } else { $script:selfFailed.Add($name); "check FAILED: $name" }
     }
+    # A part that needs this computer (the server program of a llama.cpp folder) and cannot run here, as
+    # on a clean runner of GitHub: it prints "skipped:" with the reason, and the last lines list it. A skip
+    # is never a pass: it is not a check.
+    $script:selfSkips = [System.Collections.Generic.List[string]]::new()
+    function Skip-SelfPart([string]$what, [string]$why) { $script:selfSkips.Add("$what ($why)"); "skipped: $what ($why)" }
+    $script:selfHasServer = [bool]($ServerExe -and (Test-Path -LiteralPath $ServerExe))
     $script:selfForgeRan = Test-ForgeRuns              # a Forge window of this data folder can write it
     "models: $($ui.ModelBox.Items.Count)"
     "command: $(Format-CommandLine)"
@@ -5792,8 +5798,10 @@ if ($SelfTest) {
     Set-TuneValues @{ Temp = '0.7'; TopK = '40'; Reasoning = 'off'; Prio = 'high'; CacheTypeK = 'q8_0'; Predict = '-1'; Parallel = '2'; LoadMode = 'none' }
     "set fields give: $((Get-TuneArgs).Args -join ' ') | errors: $((Get-TuneArgs).Errors.Count)"
     $flagArgs = [string[]](@((Get-TuneArgs).Args) + '--version')
-    $fp = Start-Process -FilePath $ServerExe -ArgumentList $flagArgs -NoNewWindow -PassThru -Wait -RedirectStandardOutput ([System.IO.Path]::GetTempFileName()) -RedirectStandardError ([System.IO.Path]::GetTempFileName())
-    "the server accepts these flags: exit code $($fp.ExitCode)"
+    if ($script:selfHasServer) {
+        $fp = Start-Process -FilePath $ServerExe -ArgumentList $flagArgs -NoNewWindow -PassThru -Wait -RedirectStandardOutput ([System.IO.Path]::GetTempFileName()) -RedirectStandardError ([System.IO.Path]::GetTempFileName())
+        "the server accepts these flags: exit code $($fp.ExitCode)"
+    } else { Skip-SelfPart 'the server accepts the flags of the Performance page' 'no server program' }
     Set-TuneValues @{ Temp = '0,7'; TopP = '1.5'; TopK = 'abc' }
     "bad values: args=[$((Get-TuneArgs).Args -join ' ')] errors=$((Get-TuneArgs).Errors.Count): $((Get-TuneArgs).Errors -join ' / ')"
     $keepFile = $script:profilesFile
@@ -5923,13 +5931,15 @@ if ($SelfTest) {
     Add-Log 'loaded API key 3f9a1c0d7e2b4a6c8d0e ; api keys: 77aa88bb99cc00dd ; hf token hf_Abc123Def456Ghi ; API key in C:\Users\b\AppData\Local\Forge\api-key.txt'
     "server echo in log: $($ui.LogBox.Text.Trim())"
     $ui.ExtraBox.Text = ''
-    $exe = (Resolve-Path $ServerExe).Path
-    $runner.Start($exe, [string[]]@('--version'), (Split-Path $exe), '')
-    $runner.P.WaitForExit(20000) | Out-Null
-    Start-Sleep -Milliseconds 300
-    $line = $null; $n = 0
-    while ($runner.Lines.TryDequeue([ref]$line)) { if ($n++ -lt 2) { "server says: $line" } }
-    "exit code: $($runner.ExitCode)"
+    if ($script:selfHasServer) {
+        $exe = (Resolve-Path $ServerExe).Path
+        $runner.Start($exe, [string[]]@('--version'), (Split-Path $exe), '')
+        $runner.P.WaitForExit(20000) | Out-Null
+        Start-Sleep -Milliseconds 300
+        $line = $null; $n = 0
+        while ($runner.Lines.TryDequeue([ref]$line)) { if ($n++ -lt 2) { "server says: $line" } }
+        "exit code: $($runner.ExitCode)"
+    } else { Skip-SelfPart 'llama-server --version' 'no server program' }
     # the print of the start was taken before Forge did anything, so a change while it started counts too.
     # A Forge window of this data folder can write it during the test: such a change is not counted.
     $nowPrint = Get-DataFolderPrint $script:selfDataRoot
@@ -5939,6 +5949,10 @@ if ($SelfTest) {
     } else {
         Assert-Check ($nowPrint -ceq $script:selfDataPrint) "the self test and its start wrote and deleted nothing in the data folder of the user$(if ($printDiff) { " (changed: $printDiff)" })"
     }
+    # each part that needs the server program is listed when it could not run (plan AC-5.2)
+    $wantSkips = if ($script:selfHasServer) { 0 } else { 2 }
+    "skipped parts: $($script:selfSkips.Count)$(if ($script:selfSkips.Count) { ': ' + ($script:selfSkips -join '; ') })"
+    Assert-Check ($script:selfSkips.Count -eq $wantSkips) "the self test lists each part that it skipped (server program: $($script:selfHasServer) | want $wantSkips, listed $($script:selfSkips.Count))"
     "checks failed: $($script:selfFailed.Count)$(if ($script:selfFailed.Count) { ': ' + ($script:selfFailed -join '; ') })"
     if ($script:selfFailed.Count) { exit 1 }
     return

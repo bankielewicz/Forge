@@ -1,0 +1,21 @@
+# The self test of Forge on a clean Windows runner: no llama.cpp folder, no server program, no GPU.
+# The parts that need those print "skipped:" and are listed at the end; only the checks decide.
+name: selftest
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  selftest:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Self test
+        shell: pwsh
+        run: |
+          pwsh -NoProfile -STA -ExecutionPolicy Bypass -File ./Forge.ps1 -SelfTest
+          exit $LASTEXITCODE
