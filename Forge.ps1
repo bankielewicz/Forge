@@ -1518,11 +1518,13 @@ function Update-CommandLine { $ui.CmdBox.Text = Format-CommandLine -MaskSecrets;
 # of its tool (Codex review F2, gate G-11). PowerShell: a single-quoted string. PowerShell also ends such a
 # string at a typographic single quote, so each one is doubled too.
 function ConvertTo-PsLiteral([string]$s) { return "'" + ($s -replace '[''\u2018\u2019\u201A\u201B]', '$0$0') + "'" }
-# JSON (opencode): \u escapes for the quote, the backslash, control characters, and { }: opencode replaces
-# {env:...} and {file:...} in the text of its file before it reads the JSON.
+# JSON (opencode): \u escapes for the quote, the backslash, control characters, and { }. opencode fills in
+# {env:...} and {file:...} in its file (its documentation does not say before or after it reads the JSON);
+# the escape is a precaution, so a name with such a text is not filled in when it is done in the text.
 function ConvertTo-JsonText([string]$s) { return '"' + ($s -replace '["\\{}\x00-\x1f\x7f]', { '\u{0:x4}' -f [int][char]$_.Value }) + '"' }
 # YAML (Continue): a double-quoted string with escapes for the quote, the backslash, control characters, and
-# $ { }: Continue replaces ${{ ... }} in the text of its file before it reads the YAML.
+# $ { }. Continue fills in ${{ ... }} in its file (its documentation shows secrets so); the escape is the
+# same precaution.
 function ConvertTo-YamlText([string]$s) { return '"' + ($s -replace '["\\${}\x00-\x1f\x7f-\x9f\u2028\u2029\ufeff]', { $n = [int][char]$_.Value; if ($n -lt 256) { '\x{0:x2}' -f $n } else { '\u{0:x4}' -f $n } }) + '"' }
 
 # Port 0: the port is not valid. Then there is no address, no block and no Copy (Codex review F3).
