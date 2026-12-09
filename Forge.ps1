@@ -1752,8 +1752,8 @@ function Set-State([string]$s, [string]$text) {
         $ui["ChipText$n"].Foreground = $brush.ConvertFromString($(if ($n -eq $s) { '#FFFFFF' } else { '#A3A9B5' }))
     }
     if ($s -ne 'Loading') { $loadProg.Stop(); Set-LoadDisplay $false $null '' }
-    $pa = if ($script:activePort) { $script:activePort } else { Get-PortNumber }
-    $ui.AddrText.Text = if ($pa) { "http://127.0.0.1:$pa" } else { 'The port is not valid' }
+    $addr = Get-ServerAddress
+    $ui.AddrText.Text = if ($addr) { $addr } else { 'The port is not valid' }
     $busy = $s -in 'Loading', 'Ready'
     $ui.StartBtn.IsEnabled = -not $busy
     $ui.StopBtn.IsEnabled = $busy
@@ -2410,6 +2410,7 @@ function Receive-Slots([string[]]$res) {
 }
 
 function Update-RamNumbers {
+    if (Test-WindowHidden) { return }      # nobody sees the memory while the window is hidden
     try {
         $os = Get-CimInstance Win32_OperatingSystem -Property FreePhysicalMemory, TotalVisibleMemorySize -ErrorAction Stop
         $script:live.RamTotal = [double]$os.TotalVisibleMemorySize / 1MB
@@ -2623,13 +2624,7 @@ function Update-Status {
         # the live numbers of the Server page (plan item 3): only of the server that this window started
         Update-Monitor
     }
-    if ($script:tick % 3 -eq 0 -and $script:nvidiaSmi) {
-        try {
-            $v = (& $script:nvidiaSmi '--query-gpu=memory.used,memory.total' '--format=csv,noheader,nounits' | Select-Object -First 1) -split ','
-            $script:gpuMem = @([int]$v[0].Trim(), [int]$v[1].Trim())
-            $ui.VramText.Text = 'GPU memory: {0} / {1} GB' -f (Format-GpuGb $script:gpuMem[0]), (Format-GpuGb $script:gpuMem[1])
-        } catch { }
-    }
+    Update-GpuNumbers
 }
 
 $script:nvidiaSmi = (Get-Command nvidia-smi.exe -ErrorAction SilentlyContinue).Source
@@ -5966,7 +5961,7 @@ function Invoke-Closing($e) {
     Stop-ForgeRun
 }
 
-function Hide-ForgeWindow($w = $win) { $w.Hide() }     # Part 5 adds the one tip of the tray
+function Hide-ForgeWindow($w = $win) { $w.Hide(); Show-TrayTip }
 
 # Quit (the tray menu): ask as Close asks, then end. The questions need the window, and WPF refuses Show inside
 # Closing, so the window shows first when a job runs. With no job, a window in the tray closes as it is.
@@ -5974,6 +5969,200 @@ function Invoke-Quit($w = $win) {
     $script:quitting = $true
     if ((Test-WorkRuns) -or $script:test) { Show-ForgeWindow $w }
     $w.Close()
+}
+
+# ---- the tray icon (plan item 4, part 5) ----
+$script:trayIcon = $null              # the NotifyIcon, or $null
+$script:trayText = ''             # the tooltip that is set now
+$script:trayTipShown = $false     # the tip of the first hide was shown (one time for each run)
+
+# The icon is in every normal run and in no test run (Bryan, 2026-12-09). The flag is a parameter, so a check can
+# ask both answers without changing $script:testRun.
+function Test-TrayWanted([bool]$testRun = $script:testRun) { return -not $testRun }
+
+# The one function that makes the icon. A check replaces it with a stand-in, so no check puts an icon in the tray.
+# It also refuses by itself in a test run (as the registry writer does). The NotifyIcon of System.Windows.Forms
+# runs on the dispatcher of the window: the frame of Start-ForgeLoop pumps its messages, so it needs no loop.
+function New-TrayIcon {
+    if ($script:testRun) { throw 'A test run puts no icon in the tray.' }
+    Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+    $n = [System.Windows.Forms.NotifyIcon]::new()
+    $n.Icon = New-TrayIconImage
+    $n.Text = 'Forge'
+    return $n
+}
+
+# The picture, drawn in memory (no file): an orange disc (the Ember of the window) with the F of Forge in the dark
+# of the window, clear outside the disc.
+function New-TrayBitmap([int]$size = 32) {
+    Add-Type -AssemblyName System.Drawing
+    $bmp = [System.Drawing.Bitmap]::new($size, $size, [System.Drawing.Imaging.PixelFormat]::Format32bppArgb)
+    $g = [System.Drawing.Graphics]::FromImage($bmp)
+    $disc = [System.Drawing.SolidBrush]::new([System.Drawing.Color]::FromArgb(255, 255, 138, 61))
+    $ink = [System.Drawing.SolidBrush]::new([System.Drawing.Color]::FromArgb(255, 20, 22, 26))
+    $font = [System.Drawing.Font]::new('Segoe UI', [single]($size * 0.6), [System.Drawing.FontStyle]::Bold, [System.Drawing.GraphicsUnit]::Pixel)
+    $fmt = [System.Drawing.StringFormat]::new()
+    try {
+        $g.SmoothingMode = [System.Drawing.Drawing2D.SmoothingMode]::AntiAlias
+        $g.TextRenderingHint = [System.Drawing.Text.TextRenderingHint]::AntiAliasGridFit
+        $g.Clear([System.Drawing.Color]::Transparent)
+        $g.FillEllipse($disc, 1, 1, $size - 2, $size - 2)
+        $fmt.Alignment = [System.Drawing.StringAlignment]::Center
+        $fmt.LineAlignment = [System.Drawing.StringAlignment]::Center
+        $g.DrawString('F', $font, $ink, [System.Drawing.RectangleF]::new(0, 0, $size, $size), $fmt)
+    } finally { $fmt.Dispose(); $font.Dispose(); $ink.Dispose(); $disc.Dispose(); $g.Dispose() }
+    return $bmp
+}
+
+# The Icon of that picture. An Icon made from a handle does not own it, so one icon handle stays until Forge ends.
+function New-TrayIconImage {
+    $bmp = New-TrayBitmap
+    try { return [System.Drawing.Icon]::FromHandle($bmp.GetHicon()) } finally { $bmp.Dispose() }
+}
+
+# The address that the Server page shows (ADDRESS) and that the tray menu copies: one function for both (G-8).
+function Get-ServerAddress {
+    $pa = if ($script:activePort) { $script:activePort } else { Get-PortNumber }
+    if ($pa) { return "http://127.0.0.1:$pa" }
+    return ''
+}
+
+# The header line of the menu and the tooltip: "Forge", the state of the server, and the generation speed of the
+# last work for a server that this window started (the middle dot is [char]0x00B7: this file is ASCII).
+function Get-TrayHeader {
+    $dot = [string][char]0x00B7
+    $word = switch ($script:state) { 'Ready' { 'server runs' } 'Loading' { 'server loads' } 'Failed' { 'server failed' } default { 'server stopped' } }
+    $speed = ''
+    if ($script:state -eq 'Ready' -and -not $script:external -and $script:live -and $script:live.Gen -gt 0) {
+        $speed = " $dot " + ([Math]::Round([double]$script:live.Gen)).ToString('F0', [Globalization.CultureInfo]::InvariantCulture) + ' t/s'
+    }
+    return "Forge $dot $word$speed"
+}
+
+# The items of the menu as data: id, text, on or off, check mark. The state and the registry are read here.
+function Get-TrayModel {
+    $auto = $false
+    try { $auto = (Get-AutostartState ([string](& $script:readRunValue $script:runValueName))) -eq 'mine' } catch { }
+    return @(
+        [pscustomobject]@{ Id = 'header';    Text = (Get-TrayHeader);   Enabled = $false;                                      Checked = $false }
+        [pscustomobject]@{ Id = 'open';      Text = 'Open Forge';       Enabled = $true;                                       Checked = $false }
+        [pscustomobject]@{ Id = 'stop';      Text = 'Stop the server';  Enabled = [bool]($script:state -in 'Loading', 'Ready'); Checked = $false }
+        [pscustomobject]@{ Id = 'copy';      Text = 'Copy the address'; Enabled = [bool](Get-ServerAddress);                   Checked = $false }
+        [pscustomobject]@{ Id = 'autostart'; Text = 'Start with Windows'; Enabled = $true;                                     Checked = $auto }
+        [pscustomobject]@{ Id = 'quit';      Text = 'Quit';             Enabled = $true;                                       Checked = $false }
+    )
+}
+
+# The menu of the icon. It is made from the model, and it reads the model again each time it opens. The id of an
+# item is in its Tag, and its Click reads it from the sender (a loop variable would hold the last id).
+function New-TrayMenu {
+    Add-Type -AssemblyName System.Windows.Forms
+    $menu = [System.Windows.Forms.ContextMenuStrip]::new()
+    foreach ($m in (Get-TrayModel)) {
+        $item = [System.Windows.Forms.ToolStripMenuItem]::new($m.Text)
+        $item.Tag = $m.Id
+        $item.Enabled = $m.Enabled
+        $item.Checked = $m.Checked
+        if ($m.Id -ne 'header') { $item.Add_Click({ param($sender, $e) Invoke-TrayAction ([string]$sender.Tag) }) }
+        [void]$menu.Items.Add($item)
+    }
+    $menu.Add_Opening({ param($sender, $e) try { Update-TrayMenu $sender } catch { } })
+    return $menu
+}
+
+function Update-TrayMenu($menu) {
+    foreach ($m in (Get-TrayModel)) {
+        foreach ($item in $menu.Items) {
+            if ([string]$item.Tag -ceq $m.Id) { $item.Text = $m.Text; $item.Enabled = $m.Enabled; $item.Checked = $m.Checked }
+        }
+    }
+}
+
+# Start with Windows from the menu: on when it is not this Forge's value, else off. The question of Set-Autostart
+# (another program has the value) needs the window.
+function Switch-Autostart {
+    $now = [string](& $script:readRunValue $script:runValueName)
+    $state = Get-AutostartState $now
+    $on = $state -ne 'mine'
+    if ($on -and $state -eq 'other') { Show-ForgeWindow }
+    return (Set-Autostart $on)
+}
+
+# What an item does. Stop for a server that Forge did not start asks in a box, so the window shows first.
+function Invoke-TrayAction([string]$id) {
+    try {
+        switch ($id) {
+            'open' { Show-ForgeWindow }
+            'stop' { if ($script:external) { Show-ForgeWindow }; Stop-Server }
+            'copy' { $a = Get-ServerAddress; if ($a) { & $script:setClipboard $a } }
+            'autostart' { [void](Switch-Autostart) }
+            'quit' { Invoke-Quit }
+        }
+    } catch { Add-Log "The tray menu failed: $_" }
+}
+
+# Makes the icon, in a normal run only. When anything fails it leaves $script:trayOn false: Close then ends Forge
+# as before, because a window that hides with no icon could never come back. A left click opens the window.
+function Initialize-Tray {
+    if ($script:trayIcon) { return $true }
+    if (-not (Test-TrayWanted)) { return $false }
+    $n = $null
+    try {
+        $n = New-TrayIcon
+        $n.ContextMenuStrip = New-TrayMenu
+        $n.Add_MouseClick({ param($sender, $e) if ([string]$e.Button -ceq 'Left') { try { Show-ForgeWindow } catch { } } })
+        $n.Text = Get-TrayHeader
+        $n.Visible = $true
+        $script:trayIcon = $n; $script:trayText = [string]$n.Text; $script:trayOn = $true
+        return $true
+    } catch {
+        Add-Log "The tray icon is not there ($_). Close ends Forge, as before."
+        try { if ($n) { $n.Visible = $false; $n.Dispose() } } catch { }
+        $script:trayIcon = $null; $script:trayOn = $false
+        return $false
+    }
+}
+
+# Hides and disposes the icon, so that no ghost icon stays in the tray after Forge ends (the end of the file calls
+# this in a finally).
+function Remove-TrayIcon {
+    $n = $script:trayIcon
+    $script:trayIcon = $null; $script:trayOn = $false
+    if (-not $n) { return }
+    try { $n.Visible = $false } catch { }
+    try { if ($n.ContextMenuStrip) { $n.ContextMenuStrip.Dispose() } } catch { }
+    try { $n.Dispose() } catch { }
+}
+
+# The tooltip follows the header, each second (the tick of $timer). It is set only when it changed.
+function Update-TrayText {
+    if (-not $script:trayIcon) { return }
+    $t = Get-TrayHeader
+    if ($t -cne $script:trayText) { $script:trayIcon.Text = $t; $script:trayText = $t }
+}
+
+# One tip at the first hide of a run: Forge is still there.
+function Show-TrayTip {
+    if (-not $script:trayIcon -or $script:trayTipShown) { return }
+    $script:trayTipShown = $true
+    try { $script:trayIcon.ShowBalloonTip(8000, 'Forge', 'Forge keeps running in the tray. A server that runs stays on. Click the icon to open the window. Quit ends Forge.', 'Info') } catch { }
+}
+
+# A start with -Tray shows no window, but only when the icon is there to bring it back.
+function Test-StartHidden { return [bool]($Tray -and $script:trayOn) }
+
+# True while the window is hidden in the tray. A self test never has the tray on, so it is never true there.
+function Test-WindowHidden { return [bool]($script:trayOn -and -not $win.IsVisible) }
+
+# The memory of the NVIDIA card, each 3 s. Nobody sees it while the window is hidden, so nothing is read then. The
+# health check and /metrics go on: the menu shows the speed, and a server that ends must show.
+function Update-GpuNumbers {
+    if ($script:tick % 3 -ne 0 -or -not $script:nvidiaSmi -or (Test-WindowHidden)) { return }
+    try {
+        $v = (& $script:nvidiaSmi '--query-gpu=memory.used,memory.total' '--format=csv,noheader,nounits' | Select-Object -First 1) -split ','
+        $script:gpuMem = @([int]$v[0].Trim(), [int]$v[1].Trim())
+        $ui.VramText.Text = 'GPU memory: {0} / {1} GB' -f (Format-GpuGb $script:gpuMem[0]), (Format-GpuGb $script:gpuMem[1])
+    } catch { }
 }
 
 if (-not $PSBoundParameters.ContainsKey('ModelsDir')) {
@@ -6199,7 +6388,7 @@ $ui.CopyFixBtn.Add_Click({
 
 $timer = [Windows.Threading.DispatcherTimer]::new()
 $timer.Interval = [TimeSpan]::FromSeconds(1)
-$timer.Add_Tick({ try { Update-Status } catch { } })
+$timer.Add_Tick({ try { Update-Status } catch { }; try { Update-TrayText } catch { } })
 $taskTimer = [Windows.Threading.DispatcherTimer]::new()
 $taskTimer.Interval = [TimeSpan]::FromMilliseconds(300)
 $taskTimer.Add_Tick({ try { Update-Tasks } catch { Add-UpdLog "Task error: $_" }; try { Update-LoadBar } catch { }; try { Update-SetupProgress } catch { }; try { Update-SetupTest } catch { }; try { Update-HfJobs } catch { }; try { Clear-StaleBusy } catch { }; try { Update-SetupNext } catch { }; try { Update-DetailButtons } catch { }; try { Update-GoBackBtn } catch { }; try { Update-SpeedTest } catch { $ui.SpeedTestText.Text = "Failed: $_" }; try { Update-SpeedTestBtn } catch { }; try { [void](Receive-ShowSignal) } catch { } })
@@ -8262,6 +8451,240 @@ if ($SelfTest) {
     }
     $closeLine = [regex]::Match((Get-Content -LiteralPath $PSCommandPath -Raw), '(?m)^\$win\.Add_Closing\(.*$').Value.TrimEnd()
     Assert-Check (-not $miss4c -and -not $err4c -and (($script:calls4c | Sort-Object) -join ',') -ceq 'progress,server,test server,window hidden' -and $closeLine -ceq '$win.Add_Closing({ param($sender, $e) Invoke-Closing $e })') "what ends with Forge ends the progress, the server and the server of the Setup test, the hide hides its window, and the Closing event calls Invoke-Closing ([$(($script:calls4c | Sort-Object) -join ',')] | handler: $closeLine$(if ($miss4c) { " | missing: $($miss4c -join ', ')" })$(if ($err4c) { " | error: $err4c" }))"
+    # ---- Plan item 4, part 5: the tray icon and its menu ----
+    # No check here puts an icon in the tray, shows a window or a box, writes the registry or reaches the clipboard. The
+    # hook that makes the icon is a stand-in before the first call of Initialize-Tray (the real one also refuses in a
+    # test run), and Show-ForgeWindow, Stop-Server, Invoke-Quit, Set-Autostart, the clipboard hook, both registry hooks
+    # and the window of Hide-ForgeWindow are stand-ins wherever a check can reach them. On a copy that lacks the new
+    # functions each check stops at once and calls none of the old functions.
+    $trayNew = 'New-TrayIcon', 'New-TrayBitmap', 'New-TrayIconImage', 'Get-TrayHeader', 'Get-ServerAddress', 'Get-TrayModel', 'New-TrayMenu', 'Update-TrayMenu', 'Switch-Autostart', 'Invoke-TrayAction', 'Test-TrayWanted', 'Initialize-Tray', 'Remove-TrayIcon', 'Update-TrayText', 'Show-TrayTip', 'Test-StartHidden', 'Test-WindowHidden', 'Update-GpuNumbers'
+    $missTray = Get-MissingFunctions $trayNew
+    $missTrayText = if ($missTray) { " | missing: $($missTray -join ', ')" } else { '' }
+    $keepLog5 = [pscustomobject]@{ Box = $ui.LogBox.Text; Lines = @($script:logLines) }
+    # the icon: made in a normal run only, one time, left click opens, removed with no ghost
+    $outA = @(); $errA = ''
+    $script:madeIcons = [System.Collections.Generic.List[object]]::new(); $script:trayCalls = [System.Collections.Generic.List[string]]::new()
+    if (-not $missTray) {
+        $keepA = [pscustomobject]@{ Hook = ${function:New-TrayIcon}; Wanted = ${function:Test-TrayWanted}; Menu = ${function:New-TrayMenu}; Show = ${function:Show-ForgeWindow}; Tray = $script:trayIcon; On = $script:trayOn; Text = $script:trayText }
+        try {
+            $makerA = {
+                $f = [pscustomobject]@{ Visible = $false; Text = ''; ContextMenuStrip = $null; Disposed = 0; Tips = 0; OnClick = $null }
+                $f | Add-Member ScriptMethod Dispose { $this.Disposed++ }
+                $f | Add-Member ScriptMethod ShowBalloonTip { param($ms, $title, $text, $icon) $this.Tips++ }
+                $f | Add-Member ScriptMethod Add_MouseClick { param($h) $this.OnClick = $h }
+                $script:madeIcons.Add($f)
+                $f
+            }
+            ${function:New-TrayIcon} = $makerA
+            ${function:Show-ForgeWindow} = { param($w) $script:trayCalls.Add('show') }
+            $script:trayIcon = $null; $script:trayOn = $false
+            $r = Initialize-Tray
+            $outA += "test run: $r made=$($script:madeIcons.Count) on=$($script:trayOn)"
+            $outA += "wanted: $(& $keepA.Wanted $true) $(& $keepA.Wanted $false) $(& $keepA.Wanted)"
+            ${function:Test-TrayWanted} = { $true }
+            $r = Initialize-Tray
+            $f = if ($script:madeIcons.Count) { $script:madeIcons[0] } else { $null }
+            $ids = if ($f -and $f.ContextMenuStrip) { @($f.ContextMenuStrip.Items | ForEach-Object { [string]$_.Tag }) -join ',' } else { '' }
+            $outA += "normal run: $r made=$($script:madeIcons.Count) visible=$($f.Visible) on=$($script:trayOn) menu=$ids named=$([bool]($f.Text -like 'Forge*'))"
+            if ($f -and $f.OnClick) {
+                $script:trayCalls.Clear()
+                & $f.OnClick $f ([pscustomobject]@{ Button = 'Right' }); & $f.OnClick $f ([pscustomobject]@{ Button = 'Left' })
+                $outA += "clicks: [$($script:trayCalls -join ',')]"
+            } else { $outA += 'clicks: no handler' }
+            $r = Initialize-Tray
+            $outA += "again: $r made=$($script:madeIcons.Count)"
+            Remove-TrayIcon
+            $outA += "removed: visible=$($f.Visible) disposed=$($f.Disposed) on=$($script:trayOn) tray=$(if ($script:trayIcon) { 'set' } else { 'null' })"
+            ${function:New-TrayIcon} = { throw 'no taskbar' }
+            $r = Initialize-Tray
+            $outA += "no icon: $r on=$($script:trayOn) tray=$(if ($script:trayIcon) { 'set' } else { 'null' })"
+            ${function:New-TrayIcon} = $makerA; ${function:New-TrayMenu} = { throw 'no menu' }
+            $n0 = $script:madeIcons.Count
+            $r = Initialize-Tray
+            $g = if ($script:madeIcons.Count -gt $n0) { $script:madeIcons[$n0] } else { $null }
+            $outA += "no menu: $r disposed=$($g.Disposed) on=$($script:trayOn) tray=$(if ($script:trayIcon) { 'set' } else { 'null' })"
+        } catch { $errA = "$_" } finally {
+            if ($script:trayIcon) { try { Remove-TrayIcon } catch { } }
+            ${function:New-TrayIcon} = $keepA.Hook; ${function:Test-TrayWanted} = $keepA.Wanted; ${function:New-TrayMenu} = $keepA.Menu; ${function:Show-ForgeWindow} = $keepA.Show
+            $script:trayIcon = $keepA.Tray; $script:trayOn = $keepA.On; $script:trayText = $keepA.Text
+            $ui.LogBox.Text = $keepLog5.Box; $script:logLines.Clear(); $script:logLines.AddRange([string[]]$keepLog5.Lines)
+        }
+    }
+    $wantA = 'test run: False made=0 on=False | wanted: False True False | normal run: True made=1 visible=True on=True menu=header,open,stop,copy,autostart,quit named=True | clicks: [show] | again: True made=1 | removed: visible=False disposed=1 on=False tray=null | no icon: False on=False tray=null | no menu: False disposed=1 on=False tray=null'
+    Assert-Check (-not $missTray -and -not $errA -and ($outA -join ' | ') -ceq $wantA) "the tray icon is made in a normal run only, one time, opens the window on a left click, and goes away with no ghost ($($outA -join ' | ')$missTrayText$(if ($errA) { " | error: $errA" }))"
+    # the header and the items of the menu, and the menu that follows them when it opens
+    $badB = @(); $errB = ''
+    if (-not $missTray) {
+        $keepB = [pscustomobject]@{ State = $script:state; Live = $script:live; External = $script:external; Port = $script:activePort; PortText = $ui.PortBox.Text; Read = $script:readRunValue }
+        $menuB = $null
+        try {
+            $dot = [string][char]0x00B7
+            $script:external = $false; $script:activePort = $null; $ui.PortBox.Text = '8080'
+            $script:readRunValue = { param([string]$name) '' }
+            $rowsB = @(
+                @{ N = 'stopped';         S = 'Stopped'; Gen = 36.4;  Ext = $false; H = "Forge $dot server stopped";         Stop = $false }
+                @{ N = 'loading';         S = 'Loading'; Gen = 36.4;  Ext = $false; H = "Forge $dot server loads";           Stop = $true }
+                @{ N = 'ready, speed';    S = 'Ready';   Gen = 36.4;  Ext = $false; H = "Forge $dot server runs $dot 36 t/s"; Stop = $true }
+                @{ N = 'ready, no speed'; S = 'Ready';   Gen = $null; Ext = $false; H = "Forge $dot server runs";             Stop = $true }
+                @{ N = 'outside server';  S = 'Ready';   Gen = 36.4;  Ext = $true;  H = "Forge $dot server runs";             Stop = $true }
+                @{ N = 'failed';          S = 'Failed';  Gen = 36.4;  Ext = $false; H = "Forge $dot server failed";           Stop = $false }
+            )
+            foreach ($row in $rowsB) {
+                $script:state = $row.S; $script:external = $row.Ext; $script:live = New-LiveNumbers; $script:live.Gen = $row.Gen
+                $m = @(Get-TrayModel)
+                $stopOn = [bool]($m | Where-Object { $_.Id -ceq 'stop' }).Enabled
+                if ((Get-TrayHeader) -cne $row.H -or $m[0].Text -cne $row.H -or $stopOn -ne $row.Stop) { $badB += "$($row.N): [$(Get-TrayHeader)] stop=$stopOn" }
+            }
+            $script:state = 'Ready'; $script:external = $false; $script:live = New-LiveNumbers; $script:live.Gen = 36.4
+            $m = @(Get-TrayModel)
+            $order = ($m | ForEach-Object { $_.Id }) -join ','
+            $texts = ($m | Select-Object -Skip 1 | ForEach-Object { $_.Text }) -join ' / '
+            if ($order -cne 'header,open,stop,copy,autostart,quit' -or $texts -cne 'Open Forge / Stop the server / Copy the address / Start with Windows / Quit') { $badB += "items: $order | $texts" }
+            if ($m[0].Enabled -or -not $m[1].Enabled -or -not $m[5].Enabled) { $badB += 'the header is on, or Open Forge or Quit is off' }
+            $copyOn = [bool]($m | Where-Object { $_.Id -ceq 'copy' }).Enabled
+            $a1 = Get-ServerAddress; $script:activePort = '9090'; $a2 = Get-ServerAddress; $script:activePort = $null
+            $ui.PortBox.Text = 'abc'; $a3 = Get-ServerAddress; $copyOff = [bool](@(Get-TrayModel) | Where-Object { $_.Id -ceq 'copy' }).Enabled
+            if (-not $copyOn -or $copyOff -or $a1 -cne 'http://127.0.0.1:8080' -or $a2 -cne 'http://127.0.0.1:9090' -or $a3 -cne '') { $badB += "address: [$a1] [$a2] [$a3] copy on=$copyOn off=$copyOff" }
+            $ui.PortBox.Text = '8080'
+            $mine = Get-AutostartCommand
+            foreach ($v in @(@{ N = 'no'; V = ''; Want = $false }, @{ N = 'this Forge'; V = $mine; Want = $true }, @{ N = 'another program'; V = '"C:\Program Files\Forge\forge.exe" --hidden'; Want = $false })) {
+                $script:memV = $v.V; $script:readRunValue = { param([string]$name) $script:memV }
+                $chk = [bool](@(Get-TrayModel) | Where-Object { $_.Id -ceq 'autostart' }).Checked
+                if ($chk -ne $v.Want) { $badB += "Start with Windows with $($v.N) value: checked=$chk" }
+            }
+            # the real menu: it follows the state when it opens (the event is raised by hand, the menu is never shown)
+            $script:memV = ''; $script:state = 'Stopped'; $script:live = $null
+            $menuB = New-TrayMenu
+            $off0 = [bool]$menuB.Items[2].Enabled
+            $script:state = 'Ready'; $script:live = New-LiveNumbers; $script:live.Gen = 36.4; $script:memV = $mine
+            [void][System.Windows.Forms.ToolStripDropDown].GetMethod('OnOpening', [System.Reflection.BindingFlags]'Instance,NonPublic').Invoke($menuB, @([System.ComponentModel.CancelEventArgs]::new()))
+            if ($off0 -or -not $menuB.Items[2].Enabled -or $menuB.Items[0].Text -cne "Forge $dot server runs $dot 36 t/s" -or -not $menuB.Items[4].Checked) { $badB += "the menu after it opens: stop off before=$off0 now=$($menuB.Items[2].Enabled) header=[$($menuB.Items[0].Text)] checked=$($menuB.Items[4].Checked)" }
+            # G-8: the Server page and the menu share one address
+            if (${function:Set-State}.ToString() -notmatch 'Get-ServerAddress') { $badB += 'Set-State makes its own address' }
+        } catch { $errB = "$_" } finally {
+            if ($menuB) { $menuB.Dispose() }
+            $script:state = $keepB.State; $script:live = $keepB.Live; $script:external = $keepB.External; $script:activePort = $keepB.Port; $ui.PortBox.Text = $keepB.PortText; $script:readRunValue = $keepB.Read
+            $ui.LogBox.Text = $keepLog5.Box; $script:logLines.Clear(); $script:logLines.AddRange([string[]]$keepLog5.Lines)
+        }
+    }
+    Assert-Check (-not $missTray -and -not $errB -and $badB.Count -eq 0) "the menu of the tray icon has the header with the state and the speed, the five items, and follows the server when it opens (wrong: [$($badB -join '; ')]$missTrayText$(if ($errB) { " | error: $errB" }))"
+    # what each id does, and that each item calls its action with its own id
+    $badC = @(); $errC = ''
+    if (-not $missTray) {
+        $keepC = [pscustomobject]@{ Show = ${function:Show-ForgeWindow}; Stop = ${function:Stop-Server}; Quit = ${function:Invoke-Quit}; Auto = ${function:Set-Autostart}; Act = ${function:Invoke-TrayAction}; Clip = $script:setClipboard; Read = $script:readRunValue
+            External = $script:external; Port = $script:activePort; PortText = $ui.PortBox.Text; State = $script:state; Live = $script:live }
+        $menuC = $null
+        try {
+            $script:actCalls = [System.Collections.Generic.List[string]]::new()
+            ${function:Show-ForgeWindow} = { param($w) $script:actCalls.Add('show') }
+            ${function:Stop-Server} = { $script:actCalls.Add('stop') }
+            ${function:Invoke-Quit} = { param($w) $script:actCalls.Add('quit') }
+            ${function:Set-Autostart} = { param([bool]$on) $script:actCalls.Add("autostart $(if ($on) { 'on' } else { 'off' })"); 'set' }
+            $script:setClipboard = { param([string]$text) $script:actCalls.Add("copy $text") }
+            $script:activePort = $null
+            $mine = Get-AutostartCommand; $other = '"C:\Program Files\Forge\forge.exe" --hidden'
+            $casesC = @(
+                @{ N = 'open';                 Id = 'open';      Ext = $false; P = '8080'; V = '';    Want = 'show' }
+                @{ N = 'stop';                 Id = 'stop';      Ext = $false; P = '8080'; V = '';    Want = 'stop' }
+                @{ N = 'stop, outside server'; Id = 'stop';      Ext = $true;  P = '8080'; V = '';    Want = 'show,stop' }
+                @{ N = 'copy';                 Id = 'copy';      Ext = $false; P = '8080'; V = '';    Want = 'copy http://127.0.0.1:8080' }
+                @{ N = 'copy, no port';        Id = 'copy';      Ext = $false; P = 'abc';  V = '';    Want = '' }
+                @{ N = 'autostart on';         Id = 'autostart'; Ext = $false; P = '8080'; V = '';    Want = 'autostart on' }
+                @{ N = 'autostart off';        Id = 'autostart'; Ext = $false; P = '8080'; V = $mine; Want = 'autostart off' }
+                @{ N = 'autostart, other';     Id = 'autostart'; Ext = $false; P = '8080'; V = $other; Want = 'show,autostart on' }
+                @{ N = 'quit';                 Id = 'quit';      Ext = $false; P = '8080'; V = '';    Want = 'quit' }
+                @{ N = 'an id of no item';     Id = 'nothing';   Ext = $false; P = '8080'; V = '';    Want = '' }
+            )
+            foreach ($c in $casesC) {
+                $script:actCalls.Clear(); $script:external = $c.Ext; $ui.PortBox.Text = $c.P; $script:memV = $c.V
+                $script:readRunValue = { param([string]$name) $script:memV }
+                Invoke-TrayAction $c.Id
+                if (($script:actCalls -join ',') -cne $c.Want) { $badC += "$($c.N): [$($script:actCalls -join ',')]" }
+            }
+            # each item calls Invoke-TrayAction with its own id (the id is read from the sender)
+            $script:clickIds = [System.Collections.Generic.List[string]]::new()
+            ${function:Invoke-TrayAction} = { param([string]$id) $script:clickIds.Add($id) }
+            $script:external = $false; $ui.PortBox.Text = '8080'; $script:state = 'Ready'; $script:memV = ''
+            $menuC = New-TrayMenu
+            foreach ($item in $menuC.Items) { $item.PerformClick() }
+            if (($script:clickIds -join ',') -cne 'open,stop,copy,autostart,quit') { $badC += "the items called: [$($script:clickIds -join ',')]" }
+        } catch { $errC = "$_" } finally {
+            if ($menuC) { $menuC.Dispose() }
+            ${function:Show-ForgeWindow} = $keepC.Show; ${function:Stop-Server} = $keepC.Stop; ${function:Invoke-Quit} = $keepC.Quit; ${function:Set-Autostart} = $keepC.Auto; ${function:Invoke-TrayAction} = $keepC.Act
+            $script:setClipboard = $keepC.Clip; $script:readRunValue = $keepC.Read; $script:external = $keepC.External; $script:activePort = $keepC.Port; $ui.PortBox.Text = $keepC.PortText; $script:state = $keepC.State; $script:live = $keepC.Live
+            $ui.LogBox.Text = $keepLog5.Box; $script:logLines.Clear(); $script:logLines.AddRange([string[]]$keepLog5.Lines)
+        }
+    }
+    Assert-Check (-not $missTray -and -not $errC -and $badC.Count -eq 0) "each item of the tray menu does its own action: open, stop, copy the address, Start with Windows on or off, quit (wrong: [$($badC -join '; ')]$missTrayText$(if ($errC) { " | error: $errC" }))"
+    # the one tip at the first hide of a run
+    $outE = @(); $errE = ''
+    if (-not $missTray) {
+        $keepE = [pscustomobject]@{ Tray = $script:trayIcon; Shown = $script:trayTipShown }
+        try {
+            $fw = [pscustomobject]@{ Hides = 0 }; $fw | Add-Member ScriptMethod Hide { $this.Hides++ }
+            $ft = [pscustomobject]@{ Tips = 0 }; $ft | Add-Member ScriptMethod ShowBalloonTip { param($ms, $title, $text, $icon) $this.Tips++ }
+            $script:trayIcon = $ft; $script:trayTipShown = $false
+            Hide-ForgeWindow $fw; Hide-ForgeWindow $fw
+            $outE += "with the icon: hides=$($fw.Hides) tips=$($ft.Tips)"
+            $script:trayIcon = $null; $script:trayTipShown = $false
+            Hide-ForgeWindow $fw
+            $outE += "no icon: hides=$($fw.Hides) tips=$($ft.Tips) shown=$($script:trayTipShown)"
+        } catch { $errE = "$_" } finally { $script:trayIcon = $keepE.Tray; $script:trayTipShown = $keepE.Shown }
+    }
+    Assert-Check (-not $missTray -and -not $errE -and ($outE -join ' | ') -ceq 'with the icon: hides=2 tips=1 | no icon: hides=3 tips=1 shown=False') "the window hides each time, and the tip of the tray shows one time for each run, only with an icon ($($outE -join ' | ')$missTrayText$(if ($errE) { " | error: $errE" }))"
+    # a start with -Tray starts hidden only when the icon is there; while hidden, no nvidia-smi and no RAM read
+    $outF = @(); $outG = @(); $errG = ''
+    if (-not $missTray) {
+        $keepG = [pscustomobject]@{ Tray = $Tray; On = $script:trayOn; Smi = $script:nvidiaSmi; Tick = $script:tick; Gpu = $script:gpuMem; Vram = $ui.VramText.Text; Live = $script:live }
+        try {
+            foreach ($c in @(@{ T = $true; On = $true }, @{ T = $true; On = $false }, @{ T = $false; On = $true }, @{ T = $false; On = $false })) {
+                $script:Tray = $c.T; $script:trayOn = $c.On
+                $outF += "$($c.T)/$($c.On)=$(Test-StartHidden)"
+            }
+            $script:Tray = $keepG.Tray
+            $script:smiCalls = 0; $script:cimCalls = 0
+            $script:nvidiaSmi = { param($a, $b) $script:smiCalls++; '1000, 2000' }
+            ${function:Get-CimInstance} = { param($ClassName, $Property, $ErrorAction) $script:cimCalls++; [pscustomobject]@{ TotalVisibleMemorySize = 2097152; FreePhysicalMemory = 1048576 } }
+            $script:tick = 3
+            foreach ($on in $true, $false) {
+                $script:trayOn = $on; $script:smiCalls = 0; $script:cimCalls = 0; $script:live = New-LiveNumbers; $script:gpuMem = $null
+                Update-GpuNumbers; Update-RamNumbers
+                $outG += "tray=$on hidden=$(Test-WindowHidden) smi=$($script:smiCalls) ram reads=$($script:cimCalls) gpu=$($script:gpuMem -join '/') ram=$($script:live.RamUsed)"
+            }
+            # the health check and /metrics stay: neither Update-Status nor Update-Monitor asks if the window is hidden
+            $statusBody = ${function:Update-Status}.ToString(); $monitorBody = ${function:Update-Monitor}.ToString()
+            $outG += "Update-Status asks: $($statusBody -match 'Test-WindowHidden') and reads the GPU in a function: $($statusBody -match 'Update-GpuNumbers') | Update-Monitor asks: $($monitorBody -match 'Test-WindowHidden'), reads the RAM at $(([regex]::Matches($monitorBody, 'Update-RamNumbers')).Count) places"
+        } catch { $errG = "$_" } finally {
+            Remove-Item -LiteralPath Function:\Get-CimInstance -ErrorAction Ignore
+            $script:Tray = $keepG.Tray; $script:trayOn = $keepG.On; $script:nvidiaSmi = $keepG.Smi; $script:tick = $keepG.Tick; $script:gpuMem = $keepG.Gpu; $ui.VramText.Text = $keepG.Vram; $script:live = $keepG.Live
+        }
+    }
+    Assert-Check (-not $missTray -and ($outF -join ' ') -ceq 'True/True=True True/False=False False/True=False False/False=False') "a start with -Tray starts hidden only when the icon is there ($($outF -join ' ')$missTrayText)"
+    $wantG = 'tray=True hidden=True smi=0 ram reads=0 gpu= ram= | tray=False hidden=False smi=1 ram reads=1 gpu=1000/2000 ram=1 | Update-Status asks: False and reads the GPU in a function: True | Update-Monitor asks: False, reads the RAM at 2 places'
+    Assert-Check (-not $missTray -and -not $errG -and ($outG -join ' | ') -ceq $wantG) "while the window is hidden, Forge skips the nvidia-smi and the RAM reads and keeps the health check and /metrics ($($outG -join ' | ')$missTrayText$(if ($errG) { " | error: $errG" }))"
+    # the picture of the icon is drawn in memory: an orange disc with a letter F, clear outside the disc
+    $outH = ''; $errH = ''
+    if (-not $missTray) {
+        $bmpH = $null; $icoH = $null
+        try {
+            $bmpH = New-TrayBitmap
+            $clear = 0; $ink = 0; $orange = 0
+            foreach ($y in 0..($bmpH.Height - 1)) { foreach ($x in 0..($bmpH.Width - 1)) {
+                $p = $bmpH.GetPixel($x, $y)
+                if ($p.A -eq 0) { $clear++ } elseif ($p.A -gt 200 -and $p.R -lt 90 -and $p.G -lt 90 -and $p.B -lt 90) { $ink++ } elseif ($p.A -gt 250 -and $p.R -gt 230 -and $p.G -gt 110 -and $p.G -lt 160 -and $p.B -lt 90) { $orange++ }
+            } }
+            $icoH = New-TrayIconImage
+            $outH = "size=$($bmpH.Width)x$($bmpH.Height) corner alpha=$($bmpH.GetPixel(0, 0).A) clear>=100:$($clear -ge 100) orange>=300:$($orange -ge 300) letter>=15:$($ink -ge 15) icon=$($icoH.Width)x$($icoH.Height)"
+        } catch { $errH = "$_" } finally { if ($bmpH) { $bmpH.Dispose() }; if ($icoH) { $icoH.Dispose() } }
+    }
+    Assert-Check (-not $missTray -and -not $errH -and $outH -ceq 'size=32x32 corner alpha=0 clear>=100:True orange>=300:True letter>=15:True icon=32x32') "the picture of the tray icon is drawn in memory: an orange disc with an F, clear outside the disc ($outH$missTrayText$(if ($errH) { " | error: $errH" }))"
+    # the wiring, read from this file (a timer and the start swallow their errors, and no check starts a real Forge)
+    $wireText5 = Get-Content -LiteralPath $PSCommandPath -Raw
+    $tickLine5 = [regex]::Match($wireText5, '(?m)^\$timer\.Add_Tick\(.*$').Value
+    $wireTimer = $tickLine5 -match 'Update-TrayText'
+    $wireStart = $wireText5 -match '(?m)^\[void\]\(Initialize-Tray\)\r?\n\$timer\.Start\(\)\r?\n\$taskTimer\.Start\(\)\r?\ntry \{ Start-ForgeLoop -Hidden:\(Test-StartHidden\) \} finally \{ Remove-TrayIcon \}\r?$'
+    $wireRender = ($wireText5 -match '(?sm)^if \(-not \$SmokeTest -and -not \$Snapshot\) \{\r?\n    \$win\.Add_ContentRendered\(\{.*?Start-Check.*?Show-Page ''Setup''.*?\}\)\r?\n\}') -and -not ($wireText5 -match '(?m)^(?!\s).*CheckStartChk.*Start-Check')
+    Assert-Check ($wireTimer -and $wireStart -and $wireRender) "the tray is wired: the tooltip follows each second, the icon is made before the loop and removed in a finally, and the check for a new llama.cpp and the jump to Setup wait for the first render, which a start in the tray does not reach until the window shows (timer: $wireTimer | start: $wireStart | render: $wireRender)"
     # each part that needs the server program is listed when it could not run (plan AC-5.2)
     $wantSkips = if ($script:selfHasServer) { 0 } else { 2 }
     "skipped parts: $($script:selfSkips.Count)$(if ($script:selfSkips.Count) { ': ' + ($script:selfSkips -join '; ') })"
@@ -8365,7 +8788,8 @@ if (-not $SmokeTest -and -not $Snapshot) {
         if ($SetupTest -or (Test-SetupWanted $script:RepoDir (Get-SetupState))) { Show-Page 'Setup' }
     })
 }
+[void](Initialize-Tray)
 $timer.Start()
 $taskTimer.Start()
-Start-ForgeLoop
+try { Start-ForgeLoop -Hidden:(Test-StartHidden) } finally { Remove-TrayIcon }
 if ($SmokeTest) { $script:smokeResult }
