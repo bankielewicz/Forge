@@ -6862,6 +6862,7 @@ if ($SelfTest) {
         $script:test = $null; $script:speedTest = $null; $script:setupBusy = $false; $script:activePort = $keepPe.Active
         if ($script:state -ne $keepPe.State) { Set-State $keepPe.State $keepPe.State }
         $ui.SetupText.Text = $keepPe.SetupText; $ui.SpeedTestText.Text = $keepPe.SpeedText
+        if ($null -ne $logG -and $ui.LogBox.Text.Length -ge $logG) { $ui.LogBox.Text = $ui.LogBox.Text.Substring(0, $logG) }
         Remove-Item -LiteralPath $peDir -Recurse -Force -ErrorAction Ignore
     }
     # Go back (plan AC-5.5, remediation claim 1), in a temp llama.cpp folder: nothing in the folder of the user changes
