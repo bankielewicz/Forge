@@ -1667,7 +1667,8 @@ function Get-ConnectFacts {
     $ctx = $ui.CtxBox.Text.Trim(); $np = ([string]$ui['T_Parallel'].Text).Trim()
     # Parallel empty: the server makes 4 slots that share the context, so one request can use all of it.
     # A Parallel value N: each slot gets the context divided by N.
-    $one = if ($ctx -notmatch '^\d+$') { 0 } elseif ($np -match '^\d+$' -and [int]$np -gt 1) { [int][Math]::Floor([int]$ctx / [int]$np) } else { [int]$ctx }
+    # 9 digits at most: a longer number is no [int], and the card must not stop on it
+    $one = if ($ctx -notmatch '^\d{1,9}$') { 0 } elseif ($np -match '^\d{1,9}$' -and [int]$np -gt 1) { [int][Math]::Floor([int]$ctx / [int]$np) } else { [int]$ctx }
     $base = if ($port) { "http://127.0.0.1:$port" } else { '' }
     return [pscustomobject]@{ Port = $port; OpenAI = $(if ($port) { "$base/v1" } else { '' }); Anthropic = $base; Model = $model; OneRequest = $one; Key = [bool]$ui.KeyChk.IsChecked }
 }
@@ -2049,7 +2050,8 @@ function Get-ModelSettingsNow {
         CacheTypeK = $(if ($k.SelectedIndex -gt 0) { [string]$k.SelectedItem.Content } else { '' }); CacheTypeV = $(if ($v.SelectedIndex -gt 0) { [string]$v.SelectedItem.Content } else { '' })
         Saved = (Get-Date).ToUniversalTime().ToString('o') }
 }
-function Test-ModelSetValue([string]$v) { return $v -match '^(\d{1,7}|auto|all|True|False|f16|q8_0|q4_0|)$' }
+# a whole number can have a minus sign (-1 in the layers or the threads box)
+function Test-ModelSetValue([string]$v) { return $v -match '^(-?\d{1,7}|auto|all|True|False|f16|q8_0|q4_0|)$' }
 # the saved settings of the models from settings.json: at most 50, each with only the known values
 function Read-ModelSettings($obj) {
     $out = @{}
@@ -2057,7 +2059,9 @@ function Read-ModelSettings($obj) {
     foreach ($pr in @($obj.PSObject.Properties | Select-Object -First 50)) {
         $o = [ordered]@{}; $ok = $true
         foreach ($f in $script:modelSetFields) { $v = [string]$pr.Value.$f; if (-not (Test-ModelSetValue $v)) { $ok = $false }; $o[$f] = $v }
-        $o['Saved'] = [string]$pr.Value.Saved
+        # ConvertFrom-Json gives a time for such a text: write it back in the one form, so the oldest record is found
+        $sv = $pr.Value.Saved
+        $o['Saved'] = if ($sv -is [datetime]) { $sv.ToUniversalTime().ToString('o') } else { [string]$sv }
         if ($ok) { $out[[string]$pr.Name] = [pscustomobject]$o }
     }
     return $out
@@ -3482,6 +3486,7 @@ function Complete-ProgramsDownload {
     try {
         $exe = Join-Path $new 'llama-server.exe'
         if (-not (Test-Path -LiteralPath $exe)) { Stop-SetupWork 'The download holds no llama-server.exe. Nothing changed.'; return }
+        if (-not (Test-ProgramFile $exe)) { Stop-SetupWork 'The downloaded llama-server.exe is not a whole program file. Nothing changed.'; return }
         $line = Get-ToolLine $exe '--version'
         if (-not $line) {
             $why = if ($d.Backend -eq 'cuda') { ' The NVIDIA driver can be too old for it: update the driver, or build for this computer.' } else { '' }
@@ -3974,9 +3979,20 @@ function Add-SpeedRow($set, [bool]$loaded, [string]$why, $tm = $null, [double]$m
     $script:speedTest.Rows.Add([pscustomobject]@{ Ngl = $set.Ngl; Moe = $set.Moe; UBatch = $set.UBatch; Kv = $set.Kv; Loaded = $loaded; Why = $why
         Prompt = $(if ($tm) { $tm.Prompt } else { 0 }); Gen = $(if ($tm) { $tm.Gen } else { 0 }); GpuGB = [Math]::Round($mib / 1024, 1) })
 }
+# Stops the test server and waits until its process ended (15 s at most), then drops its last lines. The next
+# load must not start before that: the old process can still hold GPU memory, and its lines would count for
+# the next load (review of pull request #2). A question that still runs is cancelled.
+function Stop-SpeedServer {
+    try { if ($script:testCts) { $script:testCts.Cancel() } } catch { }
+    try { $script:testRunner.Stop() } catch { }
+    try { if ($script:testRunner.P) { [void]$script:testRunner.P.WaitForExit(15000) } } catch { }
+    try { $script:testRunner.WaitOutput(3000) } catch { }
+    $gone = $null
+    try { while ($script:testRunner.Lines.TryDequeue([ref]$gone)) { } } catch { }
+}
 function Start-NextSpeedLoad {
     $t = $script:speedTest
-    try { $script:testRunner.Stop() } catch { }
+    Stop-SpeedServer
     $t.Index++
     if ($t.Index -ge $t.Sets.Count) { Complete-SpeedTest; return }
     $t.Port = Get-FreePort; $t.Started = Get-Date; $t.Ask = $null; $t.Buffers.Clear(); $t.Tail.Clear()
@@ -4002,7 +4018,9 @@ function Update-SpeedTest {
         }
         $tm = $null
         try { if (-not $t.Ask.IsFaulted -and -not $t.Ask.IsCanceled -and $t.Ask.Result.IsSuccessStatusCode) { $tm = Read-SpeedTimings ($t.Ask.Result.Content.ReadAsStringAsync().GetAwaiter().GetResult()) } } catch { }
-        if ($tm) { Add-SpeedRow $set $true '' $tm (Read-LoadMemory @($t.Buffers)) } else { Add-SpeedRow $set $true 'the answer had no timings' }
+        if ($tm) { Add-SpeedRow $set $true '' $tm (Read-LoadMemory @($t.Buffers)) }
+        elseif (-not $script:testRunner.Running) { Add-SpeedRow $set $false 'the server stopped during the question' }
+        else { Add-SpeedRow $set $true 'the answer had no timings' }
         Start-NextSpeedLoad; return
     }
     $secs = [int]((Get-Date) - $t.Started).TotalSeconds
@@ -4029,7 +4047,7 @@ function Update-SpeedTest {
     Show-SpeedTable "Load $($t.Index + 1) of $($t.Sets.Count): it loaded, and it answers..."
 }
 function Complete-SpeedTest([string]$text = 'The test is complete.', [switch]$Stopped) {
-    try { $script:testRunner.Stop() } catch { }
+    Stop-SpeedServer
     $t = $script:speedTest; $script:speedTest = $null
     if (-not $t) { return }
     # a test that stopped offers no set
@@ -4063,7 +4081,7 @@ function Update-SpeedUseBtn {
 function Stop-SpeedTest {
     if (-not $script:speedTest) { return }
     try { if ($script:testCts) { $script:testCts.Cancel() } } catch { }
-    Complete-SpeedTest 'The test was cancelled.'
+    Complete-SpeedTest 'The test was cancelled.' -Stopped
 }
 function Show-SpeedTable([string]$status, $t = $script:speedTest) {
     if ($status) { $ui.SpeedTestText.Text = $status }
@@ -4075,7 +4093,7 @@ function Show-SpeedTable([string]$status, $t = $script:speedTest) {
         $head = '{0,-6} {1,-13} {2,-6} {3,-7}' -f $r.Ngl, $r.Moe, $r.UBatch, $r.Kv
         $row = if (-not $r.Loaded) { "$head  does not fit: $($r.Why)" }
                elseif ($r.Gen -le 0) { "$head  loaded, no speed: $($r.Why)" }
-               else { '{0} {1,11:N1} {2,9:N1}   {3:N1} GB{4}' -f $head, $r.Prompt, $r.Gen, $r.GpuGB, $(if ($r -eq $best) { '   <- fastest' }) }
+               else { [string]::Format([Globalization.CultureInfo]::InvariantCulture, '{0} {1,11:N1} {2,9:N1}   {3:N1} GB{4}', $head, $r.Prompt, $r.Gen, $r.GpuGB, $(if ($r -eq $best) { '   <- fastest' } else { '' })) }
         $lines.Add($row)
     }
     $ui.SpeedTestBox.Text = $lines -join "`r`n"
@@ -5472,7 +5490,7 @@ $script:copyFolder = { param([string]$from, [string]$to) Copy-Item -LiteralPath 
 
 # a build that stops in the middle leaves new DLLs beside an old program, so keep a copy
 function Backup-Programs {
-    $script:backupMade = $false
+    $script:backupMade = $false; $script:wentBackGoes = $false
     $bin = Join-Path $script:RepoDir 'build-win\bin'
     $old = Join-Path $script:RepoDir 'build-win\bin.before-update'
     # After a rollback that failed, bin can be a mix and the copy is the last build that works.
@@ -5504,8 +5522,18 @@ function Backup-Programs {
     [System.IO.Directory]::Move($new, $old)
     $script:backupMade = $true
     Add-UpdLog "Kept a copy of the programs in $old"
-    # the new complete copy is the way back now, so the build that Go back kept can go (RC-1.6)
-    Remove-WentBack
+    # The new complete copy is the way back, so the build that Go back kept can go (RC-1.6): when this build
+    # completes (Complete-Build), not now. A build that fails keeps it, and Go forward still works.
+    $script:wentBackGoes = $true
+}
+$script:wentBackGoes = $false
+# the end of a build that completed
+function Complete-Build {
+    $script:backupMade = $false
+    Clear-RestoreMarks
+    if ($script:wentBackGoes) { $script:wentBackGoes = $false; Remove-WentBack }
+    Add-UpdLog 'Build complete.'
+    Update-Versions
 }
 
 # Put the copy back as the whole folder. A copy over the top would leave the files that only
@@ -5538,12 +5566,24 @@ function Start-GoBack([switch]$Confirmed) {
     if (Test-Path -LiteralPath $went) { Add-UpdLog "$went holds the build of an earlier Go back. Press Go forward first, or move that folder."; return }
     $users = @(Get-BuildFolderUsers)
     if ($users.Count) { Add-UpdLog "Stop the programs of this build first: $(($users | ForEach-Object { $_.ProcessName }) -join ', ')."; return }
-    if (-not $Confirmed -and -not (Confirm-User "Go back to the previous build?`n`nThe programs of the current build stay in bin.went-back until the previous build reaches Ready. Go forward puts them back." 'Go back')) { return }
+    # After a build that failed and a rollback that failed, bin is a mix of two builds. Go back then does what
+    # the rollback could not: the copy goes back and the mix is removed. The mix is never kept as bin.went-back,
+    # where Go forward could put it back with no mark (review of pull request #2).
+    $mix = Test-RestoreNeeded
+    $ask = if ($mix) { "Put the copy of the last build that works back?`n`nThe programs in bin are a mix of two builds (a build failed). They are removed." }
+           else { "Go back to the previous build?`n`nThe programs of the current build stay in bin.went-back until the previous build reaches Ready. Go forward puts them back." }
+    if (-not $Confirmed -and -not (Confirm-User $ask 'Go back')) { return }
     try {
-        [System.IO.Directory]::Move($bin, $went)                # fails as a whole if a file is in use
-        try { [System.IO.Directory]::Move($old, $bin) } catch { [System.IO.Directory]::Move($went, $bin); throw }
-        Clear-RestoreMarks
-        Add-UpdLog 'The programs of the previous build are back. The Update tab shows them as older than the source. The programs that Go back replaced stay in bin.went-back until this build reaches Ready: Go forward puts them back.'
+        if ($mix) {
+            Restore-Folder $bin $old
+            Clear-RestoreMarks
+            Add-UpdLog 'The copy of the last build that works is back. The programs of the failed build were a mix of two builds, and are removed.'
+        } else {
+            [System.IO.Directory]::Move($bin, $went)                # fails as a whole if a file is in use
+            try { [System.IO.Directory]::Move($old, $bin) } catch { [System.IO.Directory]::Move($went, $bin); throw }
+            Clear-RestoreMarks
+            Add-UpdLog 'The programs of the previous build are back. The Update tab shows them as older than the source. The programs that Go back replaced stay in bin.went-back until this build reaches Ready: Go forward puts them back.'
+        }
     } catch { Add-UpdLog "Could not go back: $_" }
     Set-ServerExe
     try { Update-Versions } catch { }
@@ -5586,7 +5626,9 @@ function Clear-WentBack {
 }
 # the 300 ms timer: Go back works only with a complete copy, Go forward only with bin.went-back, and both only
 # when no work runs (the test of their click)
-function Update-GoBackBtn {
+function Update-GoBackBtn([switch]$Timer) {
+    # the timer reads the files of the copy only while the Update page shows; the clicks test for themselves
+    if ($Timer -and [string]$ui.PageUpdate.Visibility -ne 'Visible') { return }
     $free = -not (Test-WorkRuns)
     $on = $free -and (Test-PreviousBuild)
     if ($ui.GoBackBtn.IsEnabled -ne $on) { $ui.GoBackBtn.IsEnabled = $on }
@@ -5634,10 +5676,7 @@ function Start-Build([switch]$Checked) {
         (New-Step ("cmake " + ($configure -join ' ')) $cmake $configure $dir $script:vcEnv $null),
         (New-Step ("cmake " + ($build -join ' ')) $cmake $build $dir $script:vcEnv $null)
     ) {
-        $script:backupMade = $false
-        Clear-RestoreMarks
-        Add-UpdLog 'Build complete.'
-        Update-Versions
+        Complete-Build
     } {
         Restore-Programs
         Update-Versions
@@ -6394,7 +6433,7 @@ $timer.Interval = [TimeSpan]::FromSeconds(1)
 $timer.Add_Tick({ try { Update-Status } catch { }; try { Update-TrayText } catch { } })
 $taskTimer = [Windows.Threading.DispatcherTimer]::new()
 $taskTimer.Interval = [TimeSpan]::FromMilliseconds(300)
-$taskTimer.Add_Tick({ try { Update-Tasks } catch { Add-UpdLog "Task error: $_" }; try { Update-LoadBar } catch { }; try { Update-SetupProgress } catch { }; try { Update-SetupTest } catch { }; try { Update-HfJobs } catch { }; try { Clear-StaleBusy } catch { }; try { Update-SetupNext } catch { }; try { Update-DetailButtons } catch { }; try { Update-GoBackBtn } catch { }; try { Update-SpeedTest } catch { $ui.SpeedTestText.Text = "Failed: $_" }; try { Update-SpeedTestBtn } catch { }; try { [void](Receive-ShowSignal) } catch { } })
+$taskTimer.Add_Tick({ try { Update-Tasks } catch { Add-UpdLog "Task error: $_" }; try { Update-LoadBar } catch { }; try { Update-SetupProgress } catch { }; try { Update-SetupTest } catch { }; try { Update-HfJobs } catch { }; try { Clear-StaleBusy } catch { }; try { Update-SetupNext } catch { }; try { Update-DetailButtons } catch { }; try { Update-GoBackBtn -Timer } catch { }; try { Update-SpeedTest } catch { $ui.SpeedTestText.Text = "Failed: $_" }; try { Update-SpeedTestBtn } catch { }; try { [void](Receive-ShowSignal) } catch { } })
 $win.Add_Closing({ param($sender, $e) Invoke-Closing $e })
 
 if ($SelfTest) {
@@ -7692,7 +7731,9 @@ if ($SelfTest) {
         ${function:Get-BuiltVersion} = { $null }
         try { Backup-Programs } catch { }; $noRunKept = Test-Path -LiteralPath $gWent; $script:backupMade = $false
         ${function:Get-BuiltVersion} = { [pscustomobject]@{ Version = 'x'; Build = '1'; Commit = 'abc' } }
-        try { Backup-Programs } catch { }; $buildGone = -not (Test-Path -LiteralPath $gWent); $script:backupMade = $false
+        try { Backup-Programs } catch { }; $buildKept = Test-Path -LiteralPath $gWent
+        if (Get-Command Complete-Build -ErrorAction Ignore) { try { Complete-Build } catch { } }
+        $buildGone = $buildKept -and -not (Test-Path -LiteralPath $gWent); $script:backupMade = $false
         Update-GoBackBtn; $fwdOff = -not $ui.GoForwardBtn.IsEnabled -and $ui.GoForwardBtn.Visibility -ne 'Visible'
         Assert-Check ($fwdBack -and $wentThere -and $readyGone -and $readyCallsW -and $noRunKept -and $buildGone -and $fwdOff) "go forward puts the replaced build back, and a Ready or the next complete copy removes bin.went-back (Go forward: $fwdBack | Ready of a server from bin removes it: $readyGone, Update-Status calls it for the server of this window: $readyCallsW | a build with no new copy keeps it: $noRunKept | the next complete copy removes it: $buildGone | Go forward off after: $fwdOff)"
     } finally {
@@ -8701,6 +8742,99 @@ if ($SelfTest) {
     $wireStart = $wireText5 -match '(?m)^\[void\]\(Initialize-Tray\)\r?\n\$timer\.Start\(\)\r?\n\$taskTimer\.Start\(\)\r?\ntry \{ Start-ForgeLoop -Hidden:\(Test-StartHidden\) \} finally \{ Remove-TrayIcon \}\r?$'
     $wireRender = ($wireText5 -match '(?sm)^if \(-not \$SmokeTest -and -not \$Snapshot\) \{\r?\n    \$win\.Add_ContentRendered\(\{.*?Start-Check.*?Show-Page ''Setup''.*?\}\)\r?\n\}') -and -not ($wireText5 -match '(?m)^(?!\s).*CheckStartChk.*Start-Check')
     Assert-Check ($wireTimer -and $wireStart -and $wireRender) "the tray is wired: the tooltip follows each second, the icon is made before the loop and removed in a finally, and the check for a new llama.cpp and the jump to Setup wait for the first render, which a start in the tray does not reach until the window shows (timer: $wireTimer | start: $wireStart | render: $wireRender)"
+    # Review of pull request #2, finding 1: after a build that failed and a rollback that failed, bin is a mix of
+    # two builds. Go back then puts the copy back as a rollback does: the mix is not kept, so Go forward cannot
+    # put it back.
+    $keepV1 = [pscustomobject]@{ Repo = $script:RepoDir; Gbv = ${function:Get-BuiltVersion}; Failed = @($script:failedDirs) }
+    $vRoot = Join-Path ([System.IO.Path]::GetTempPath()) ('forge-goback-test-' + [guid]::NewGuid().ToString('N'))
+    $v1 = @{}; $v1Err = ''
+    try {
+        foreach ($d in 'bin', 'bin.before-update') { New-Item -ItemType Directory -Force -Path (Join-Path $vRoot "build-win\$d") | Out-Null }
+        Set-Content -LiteralPath (Join-Path $vRoot 'build-win\bin\llama-server.exe') -Value 'mix' -Encoding ascii
+        Set-Content -LiteralPath (Join-Path $vRoot 'build-win\bin.before-update\llama-server.exe') -Value 'old' -Encoding ascii
+        Write-CopyManifest (Join-Path $vRoot 'build-win\bin.before-update')
+        $script:RepoDir = $vRoot; ${function:Get-BuiltVersion} = { $null }
+        Set-Content -LiteralPath (Get-RestoreMark) -Value 'mark' -Encoding ascii
+        $v1.Needed = Test-RestoreNeeded
+        Start-GoBack -Confirmed
+        $v1.Bin = (Get-Content -LiteralPath (Join-Path $vRoot 'build-win\bin\llama-server.exe') -Raw).Trim()
+        $v1.Went = Test-Path -LiteralPath (Join-Path $vRoot 'build-win\bin.went-back')
+        $v1.Mark = Test-RestoreNeeded
+        Start-GoForward -Confirmed
+        $v1.After = (Get-Content -LiteralPath (Join-Path $vRoot 'build-win\bin\llama-server.exe') -Raw).Trim()
+    } catch { $v1Err = "$_" } finally {
+        ${function:Get-BuiltVersion} = $keepV1.Gbv; [void]$script:failedDirs.Remove($vRoot); $script:RepoDir = $keepV1.Repo; Set-ServerExe
+        try { Update-Versions } catch { }
+        Remove-Item -LiteralPath $vRoot -Recurse -Force -ErrorAction Ignore
+    }
+    Assert-Check (-not $v1Err -and $v1.Needed -and $v1.Bin -ceq 'old' -and -not $v1.Went -and -not $v1.Mark -and $v1.After -ceq 'old') "go back from a mix of two builds does not keep the mix for Go forward (bin after Go back: [$($v1.Bin)] | the mix kept as bin.went-back: $($v1.Went) | mark left: $($v1.Mark) | bin after Go forward: [$($v1.After)]$(if ($v1Err) { " | error: $v1Err" }))"
+    # Findings 2 and the speed test nits: the next load starts only after the server of the load before ended and
+    # its last lines are gone; a server that ends during the question is a set that does not fit; the table has
+    # one number format; a cancelled test offers no set.
+    $keepV2 = [pscustomobject]@{ Runner = $script:testRunner; Test = $script:speedTest; Best = $script:speedBest; For = $script:speedFor; Done = $script:speedDoneText; Cts = $script:testCts
+        Text = $ui.SpeedTestText.Text; Box = $ui.SpeedTestBox.Text; BoxV = $ui.SpeedTestBox.Visibility; UseV = $ui.SpeedTestUseBtn.Visibility; CanV = $ui.SpeedTestCancelBtn.Visibility; Cul = [System.Globalization.CultureInfo]::CurrentCulture }
+    $v2 = @{}; $v2Err = ''
+    try {
+        $script:v2Log = [System.Collections.Generic.List[string]]::new(); $script:v2AtStart = -1
+        $fake2 = [pscustomobject]@{ Running = $true; ExitCode = 1; Lines = [System.Collections.Concurrent.ConcurrentQueue[string]]::new(); P = $null }
+        $fake2.P = [pscustomobject]@{ Id = 4244 } | Add-Member -MemberType ScriptMethod -Name WaitForExit -Value { param($ms) $script:v2Log.Add('wait'); $true } -PassThru
+        $fake2 | Add-Member -MemberType ScriptMethod -Name Stop -Value { $script:v2Log.Add('stop'); $this.Lines.Enqueue('old server: buffer size = 999.00 MiB') }
+        $fake2 | Add-Member -MemberType ScriptMethod -Name WaitOutput -Value { param($ms) $script:v2Log.Add('output') }
+        $fake2 | Add-Member -MemberType ScriptMethod -Name Start -Value { param($exe, $arguments, $cwd, $key, $envs) $script:v2Log.Add('start'); $script:v2AtStart = $this.Lines.Count }
+        $script:testRunner = $fake2
+        $sets2 = @(Get-SpeedSets | Select-Object -First 3)
+        $script:speedTest = [pscustomobject]@{ Exe = 'C:\x\llama-server.exe'; Model = 'C:\m\x.gguf'; Ctx = '4096'; Base = [string[]]@('-m', 'C:\m\x.gguf', '-c', '4096'); Mmproj = ''; NoAgent = $false; Sets = $sets2; Index = -1
+            Rows = [System.Collections.Generic.List[object]]::new(); Port = 0; Started = $null; Ask = $null; Asked = $null
+            Buffers = [System.Collections.Generic.List[string]]::new(); Tail = [System.Collections.Generic.List[string]]::new() }
+        $cts2 = [System.Threading.CancellationTokenSource]::new(); $script:testCts = $cts2
+        Start-NextSpeedLoad
+        $v2.Order = $script:v2Log -join ' '; $v2.AtStart = $script:v2AtStart; $v2.Cancelled = $cts2.IsCancellationRequested
+        # the server ends during the question
+        $script:speedTest.Ask = [System.Threading.Tasks.Task]::FromException[System.Net.Http.HttpResponseMessage]([System.Exception]::new('the connection ended')); $script:speedTest.Asked = Get-Date
+        $fake2.Running = $false
+        Update-SpeedTest
+        $r0 = $script:speedTest.Rows[0]; $v2.Died = "$($r0.Loaded) $($r0.Why)"
+        # a row with speeds, shown with the German number format of Windows
+        $script:speedTest.Rows.Add([pscustomobject]@{ Ngl = '99'; Moe = '32'; UBatch = '512'; Kv = 'f16'; Loaded = $true; Why = ''; Prompt = 655.4; Gen = 30.5; GpuGB = 11.4 })
+        [System.Globalization.CultureInfo]::CurrentCulture = 'de-DE'
+        Show-SpeedTable 'x'
+        [System.Globalization.CultureInfo]::CurrentCulture = $keepV2.Cul
+        $v2.Table = [bool]($ui.SpeedTestBox.Text -match '655\.4\s+30\.5\s+11\.4 GB') -and -not ($ui.SpeedTestBox.Text -match '30,5')
+        # Cancel offers no set
+        Stop-SpeedTest
+        $v2.Offer = [bool]$script:speedBest -or [string]$ui.SpeedTestUseBtn.Visibility -eq 'Visible'
+    } catch { $v2Err = "$_" } finally {
+        [System.Globalization.CultureInfo]::CurrentCulture = $keepV2.Cul
+        $script:testRunner = $keepV2.Runner; $script:speedTest = $keepV2.Test; $script:speedBest = $keepV2.Best; $script:speedFor = $keepV2.For; $script:speedDoneText = $keepV2.Done; $script:testCts = $keepV2.Cts
+        $ui.SpeedTestText.Text = $keepV2.Text; $ui.SpeedTestBox.Text = $keepV2.Box; $ui.SpeedTestBox.Visibility = $keepV2.BoxV; $ui.SpeedTestUseBtn.Visibility = $keepV2.UseV; $ui.SpeedTestCancelBtn.Visibility = $keepV2.CanV
+    }
+    Assert-Check (-not $v2Err -and $v2.Order -ceq 'stop wait output start' -and $v2.AtStart -eq 0 -and $v2.Cancelled) "the next load of the speed test starts after the server before ended and its lines are gone (order: [$($v2.Order)], want [stop wait output start] | old lines at the start: $($v2.AtStart) | question cancelled: $($v2.Cancelled)$(if ($v2Err) { " | error: $v2Err" }))"
+    Assert-Check (-not $v2Err -and $v2.Died -ceq 'False the server stopped during the question' -and $v2.Table -and $v2.Offer -eq $false) "the speed test: a server that ends during the question does not fit, the table has one number format, and Cancel offers no set (row: [$($v2.Died)] | table: $($v2.Table) | a set offered after Cancel: $($v2.Offer)$(if ($v2Err) { " | error: $v2Err" }))"
+    # The nits of the settings: a record with -1 comes back; Saved keeps its text; a context of 11 digits does not
+    # stop the Connect card; a downloaded program file is checked before it is started; the 300 ms timer reads
+    # the copy only while the Update page shows.
+    $keepV3 = [pscustomobject]@{ Ctx = $ui.CtxBox.Text; Tpb = ${function:Test-PreviousBuild}; Vis = $ui.PageUpdate.Visibility }
+    $v3 = @{}; $v3Err = ''
+    try {
+        $rec3 = '{"C:\\\\m\\\\a.gguf":{"Ctx":"4096","Ngl":"-1","Moe":"","Threads":"-1","UBatch":"","Fa":"True","CacheTypeK":"","CacheTypeV":"","Saved":"2026-12-09T10:00:00.0000000Z"}}' | ConvertFrom-Json
+        $got3 = Read-ModelSettings $rec3
+        $one3 = @($got3.Values)[0]
+        $v3.Neg = "$($got3.Count) $($one3.Ngl) $($one3.Threads)"; $v3.Saved = [string]$one3.Saved
+        $v3.Bad = "$(Test-ModelSetValue '--1') $(Test-ModelSetValue '-') $(Test-ModelSetValue '-x')"
+        $ui.CtxBox.Text = '99999999999'
+        $v3.Facts = try { [string](Get-ConnectFacts).OneRequest } catch { "threw: $_" }
+        $ui.CtxBox.Text = $keepV3.Ctx
+        $body3 = ${function:Complete-ProgramsDownload}.ToString(); $i1 = $body3.IndexOf('Test-ProgramFile $exe'); $i2 = $body3.IndexOf('Get-ToolLine $exe')
+        $v3.Pe = $i1 -ge 0 -and $i2 -gt $i1
+        $script:v3Calls = 0; ${function:Test-PreviousBuild} = { $script:v3Calls++; $false }
+        $ui.PageUpdate.Visibility = 'Collapsed'; Update-GoBackBtn -Timer; $v3.Hidden = $script:v3Calls
+        $ui.PageUpdate.Visibility = 'Visible'; Update-GoBackBtn -Timer; $v3.Shown = $script:v3Calls
+        $v3.Wired = [bool]((Get-Content -LiteralPath $PSCommandPath -Raw) -match 'try \{ Update-GoBackBtn -Timer \} catch')
+    } catch { $v3Err = "$_" } finally {
+        $ui.CtxBox.Text = $keepV3.Ctx; ${function:Test-PreviousBuild} = $keepV3.Tpb; $ui.PageUpdate.Visibility = $keepV3.Vis
+        try { Update-GoBackBtn } catch { }
+    }
+    Assert-Check (-not $v3Err -and $v3.Neg -ceq '1 -1 -1' -and $v3.Saved -ceq '2026-12-09T10:00:00.0000000Z' -and $v3.Bad -ceq 'False False False' -and $v3.Facts -ceq '0' -and $v3.Pe -and $v3.Hidden -eq 0 -and $v3.Shown -eq 1 -and $v3.Wired) "the review nits: a record with -1 comes back with the text of its time, a context of 11 digits gives no number, a downloaded program is checked before its start, and the timer reads the copy only on the Update page (record: [$($v3.Neg)] | Saved: [$($v3.Saved)] | not values: [$($v3.Bad)] | one request: [$($v3.Facts)] | checked first: $($v3.Pe) | reads hidden $($v3.Hidden), shown $($v3.Shown), wired $($v3.Wired)$(if ($v3Err) { " | error: $v3Err" }))"
     # each part that needs the server program is listed when it could not run (plan AC-5.2)
     $wantSkips = if ($script:selfHasServer) { 0 } else { 2 }
     "skipped parts: $($script:selfSkips.Count)$(if ($script:selfSkips.Count) { ': ' + ($script:selfSkips -join '; ') })"
