@@ -957,7 +957,7 @@ function Get-Models([string]$dir) {
         </DockPanel>
         <Border Grid.Row="1" x:Name="UpdPill" Background="#2A2F38" BorderBrush="{StaticResource Line}" BorderThickness="1" CornerRadius="12" Padding="18,14" Margin="0,0,0,14">
           <DockPanel>
-            <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center"><Button x:Name="CheckBtn" Content="Check now"/><Button x:Name="UpdBtn" Content="Update and build" Style="{StaticResource Pri}"/><Button x:Name="CancelBtn" Content="Cancel" IsEnabled="False" Margin="0"/></StackPanel>
+            <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center"><Button x:Name="CheckBtn" Content="Check now"/><Button x:Name="UpdBtn" Content="Update and build" Style="{StaticResource Pri}"/><Button x:Name="GoBackBtn" Content="Go back" IsEnabled="False" ToolTip="Put the programs of the previous build back"/><Button x:Name="CancelBtn" Content="Cancel" IsEnabled="False" Margin="0"/></StackPanel>
             <TextBlock x:Name="UpdText" Text="-" FontFamily="{StaticResource Head}" FontSize="17" FontWeight="SemiBold" VerticalAlignment="Center" TextWrapping="Wrap" Margin="0,0,16,0"/>
           </DockPanel>
         </Border>
@@ -4543,6 +4543,30 @@ function Restore-Folder([string]$bin, [string]$old) {
     if (Test-Path -LiteralPath $bad) { Remove-Item -LiteralPath $bad -Recurse -Force }
 }
 
+# Go back: the copy of the programs from before the last build (bin.before-update) goes back in place of
+# bin, as a whole. A build that completes keeps that copy, and the next build replaces it (Backup-Programs).
+function Test-PreviousBuild {
+    if (-not $script:RepoDir) { return $false }
+    return Test-Path -LiteralPath (Join-Path $script:RepoDir 'build-win\bin.before-update\llama-server.exe')
+}
+function Start-GoBack([switch]$Confirmed) {
+    if (Test-WorkRuns) { Add-UpdLog 'Another task runs now. Try again when it is complete.'; return }
+    if (-not (Test-PreviousBuild)) { Add-UpdLog 'There is no previous build with a server program to go back to.'; return }
+    $users = @(Get-BuildFolderUsers)
+    if ($users.Count) { Add-UpdLog "Stop the programs of this build first: $(($users | ForEach-Object { $_.ProcessName }) -join ', ')."; return }
+    if (-not $Confirmed -and -not (Confirm-User "Go back to the previous build?`n`nThe programs of the current build are removed. Build makes them again." 'Go back')) { return }
+    $bin = Join-Path $script:RepoDir 'build-win\bin'; $old = Join-Path $script:RepoDir 'build-win\bin.before-update'
+    try { Restore-Folder $bin $old; Clear-RestoreMarks; Add-UpdLog 'The programs of the previous build are back. The Update tab shows them as older than the source.' }
+    catch { Add-UpdLog "Could not go back: $_" }
+    Set-ServerExe
+    try { Update-Versions } catch { }
+}
+# the 300 ms timer: Go back works only with a copy and when no work runs (the test of its click)
+function Update-GoBackBtn {
+    $on = (-not (Test-WorkRuns)) -and (Test-PreviousBuild)
+    if ($ui.GoBackBtn.IsEnabled -ne $on) { $ui.GoBackBtn.IsEnabled = $on }
+}
+
 function Restore-Programs {
     if (-not $script:backupMade) { return }
     $script:backupMade = $false
@@ -4807,6 +4831,7 @@ $ui.UpdBtn.Add_Click({
     } catch { Add-UpdLog "Failed: $_"; Update-Versions }
 })
 $ui.CancelBtn.Add_Click({ Stop-Task })
+$ui.GoBackBtn.Add_Click({ try { Start-GoBack } catch { Add-UpdLog "Failed: $_" } })
 $ui.BrowseBtn.Add_Click({ try { Select-RepoFolder } catch { Add-UpdLog "Failed: $_" } })
 $ui.CheckStartChk.Add_Click({ Save-Settings })
 
@@ -4939,7 +4964,7 @@ $timer.Interval = [TimeSpan]::FromSeconds(1)
 $timer.Add_Tick({ try { Update-Status } catch { } })
 $taskTimer = [Windows.Threading.DispatcherTimer]::new()
 $taskTimer.Interval = [TimeSpan]::FromMilliseconds(300)
-$taskTimer.Add_Tick({ try { Update-Tasks } catch { Add-UpdLog "Task error: $_" }; try { Update-LoadBar } catch { }; try { Update-SetupProgress } catch { }; try { Update-SetupTest } catch { }; try { Update-HfJobs } catch { }; try { Clear-StaleBusy } catch { }; try { Update-SetupNext } catch { }; try { Update-DetailButtons } catch { } })
+$taskTimer.Add_Tick({ try { Update-Tasks } catch { Add-UpdLog "Task error: $_" }; try { Update-LoadBar } catch { }; try { Update-SetupProgress } catch { }; try { Update-SetupTest } catch { }; try { Update-HfJobs } catch { }; try { Clear-StaleBusy } catch { }; try { Update-SetupNext } catch { }; try { Update-DetailButtons } catch { }; try { Update-GoBackBtn } catch { } })
 $win.Add_Closing({
     param($sender, $e)
     $loadProg.Stop()
@@ -5871,6 +5896,42 @@ if ($SelfTest) {
     [void]$script:failedDirs.Add($script:RepoDir); $one = Test-RestoreNeeded
     $keepDir = $script:RepoDir; $script:RepoDir = 'C:\other-repo'; $other = Test-RestoreNeeded; $script:RepoDir = $keepDir
     [void]$script:failedDirs.Remove($script:RepoDir)
+    # Go back (plan AC-5.5), in a temp llama.cpp folder: nothing in the folder of the user changes
+    $keepRepoG = $script:RepoDir; $keepUpdG = $script:upd; $keepGbv = ${function:Get-BuiltVersion}
+    $gRoot = Join-Path ([System.IO.Path]::GetTempPath()) ('forge-goback-test-' + [guid]::NewGuid().ToString('N'))
+    $gBin = Join-Path $gRoot 'build-win\bin'; $gOld = Join-Path $gRoot 'build-win\bin.before-update'
+    $mkBuild = {
+        foreach ($d in $gBin, $gOld) { Remove-Item -LiteralPath $d -Recurse -Force -ErrorAction Ignore; New-Item -ItemType Directory -Force -Path $d | Out-Null }
+        Set-Content -LiteralPath (Join-Path $gBin 'llama-server.exe') -Value 'new' -Encoding ascii
+        Set-Content -LiteralPath (Join-Path $gBin 'only-in-new.dll') -Value 'new' -Encoding ascii
+        Set-Content -LiteralPath (Join-Path $gOld 'llama-server.exe') -Value 'old' -Encoding ascii
+    }
+    $readBin = { $f = Join-Path $gBin 'llama-server.exe'; if (Test-Path -LiteralPath $f) { (Get-Content -LiteralPath $f -Raw).Trim() } else { '(no program)' } }
+    try {
+        $script:RepoDir = $gRoot
+        # the files here are text, not programs: Forge must not start one to read its version
+        ${function:Get-BuiltVersion} = { $null }
+        # 1. a build runs: Go back refuses, and its button is off
+        & $mkBuild; $script:upd = 'building'; Update-GoBackBtn; $btnBusy = $ui.GoBackBtn.IsEnabled
+        Start-GoBack -Confirmed; $busyKept = (& $readBin) -eq 'new'
+        $script:upd = 'current'; Update-GoBackBtn; $btnFree = $ui.GoBackBtn.IsEnabled
+        Assert-Check (-not $btnBusy -and $busyKept -and $btnFree) "go back waits for other work (button during a build: $btnBusy | the new build stays: $busyKept | button after it: $btnFree)"
+        # 2. Go back puts the copy back as a whole: no file of the new build stays, and the copy is used up
+        Start-GoBack -Confirmed
+        $back = (& $readBin) -eq 'old'; $noNew = -not (Test-Path -LiteralPath (Join-Path $gBin 'only-in-new.dll')); $usedUp = -not (Test-Path -LiteralPath $gOld)
+        Update-GoBackBtn; $btnAfter = $ui.GoBackBtn.IsEnabled
+        # 3. a copy with no llama-server.exe is no build to go back to
+        & $mkBuild; Remove-Item -LiteralPath (Join-Path $gOld 'llama-server.exe') -Force
+        Update-GoBackBtn; $btnPart = $ui.GoBackBtn.IsEnabled
+        Start-GoBack -Confirmed; $partKept = (& $readBin) -eq 'new'
+        Assert-Check ($back -and $noNew -and $usedUp -and -not $btnAfter -and -not $btnPart -and $partKept) "go back puts the previous build back as a whole (old program back: $back | no file of the new build: $noNew | copy used up: $usedUp | button after: $btnAfter | a copy with no server program: button $btnPart, refused $partKept)"
+    } finally {
+        ${function:Get-BuiltVersion} = $keepGbv
+        $script:RepoDir = $keepRepoG; $script:upd = $keepUpdG; Set-ServerExe
+        try { Update-Versions } catch { }
+        Update-GoBackBtn
+        Remove-Item -LiteralPath $gRoot -Recurse -Force -ErrorAction Ignore
+    }
     "one spelling: [$(Get-CanonicalDir 'C:\llama.cpp-git\')] [$(Get-CanonicalDir 'c:\LLAMA.CPP-GIT\gui-prototype\..')] [$(Get-CanonicalDir 'C:\LLAMA~1.CPP\.')] [$(Get-CanonicalDir '')]"
     "failed rollback is per folder: this folder=$one, another folder=$other, after clear=$(Test-RestoreNeeded)"
     "merge step is not cancellable: $((New-Step 'x' 'x' @('x') 'x' $null $null -noCancel).NoCancel) | other steps: $((New-Step 'x' 'x' @('x') 'x' $null $null).NoCancel)"
@@ -5955,7 +6016,8 @@ if ($SelfTest) {
     Assert-Check ($script:selfSkips.Count -eq $wantSkips) "the self test lists each part that it skipped (server program: $($script:selfHasServer) | want $wantSkips, listed $($script:selfSkips.Count))"
     "checks failed: $($script:selfFailed.Count)$(if ($script:selfFailed.Count) { ': ' + ($script:selfFailed -join '; ') })"
     if ($script:selfFailed.Count) { exit 1 }
-    return
+    # an explicit code: the code of the last program that ran (git, in a folder that is no repository) must not decide it
+    exit 0
 }
 
 if ($BuildTest) {
