@@ -426,6 +426,21 @@ function Get-RecordRepo($rec, $fi) {
     return ''
 }
 
+# The picture file of a model file, now: a checked model file gets only a picture file checked for the same
+# repository, and a model file with no record only a picture file with no record, as before the records (an
+# old folder can hold the files of two publishers). With none, the server runs the model without images: a
+# wrong picture file is worse than none. Start asks again (Get-ServerArgs): a file can change after a scan.
+function Get-ModelMmproj([string]$modelPath, $recs = $null) {
+    if (-not $modelPath) { return $null }
+    $fi = Get-Item -LiteralPath $modelPath -ErrorAction Ignore
+    if (-not $fi) { return $null }
+    if ($null -eq $recs) { $recs = (Get-ModelsData).files }
+    $mrepo = Get-RecordRepo $recs[$fi.FullName] $fi
+    $mm = Get-ChildItem -LiteralPath $fi.DirectoryName -Filter 'mmproj*.gguf' -File -ErrorAction Ignore | Where-Object { (Get-RecordRepo $recs[$_.FullName] $_) -eq $mrepo } | Select-Object -First 1
+    if ($mm) { return $mm.FullName }
+    return $null
+}
+
 function Get-Models([string]$dir) {
     if (-not (Test-Path $dir)) { return @() }
     $all = Get-ChildItem -Path $dir -Recurse -Filter *.gguf -File
@@ -440,15 +455,11 @@ function Get-Models([string]$dir) {
             $name = $Matches[1]
             $parts = @($all | Where-Object { $_.DirectoryName -eq $f.DirectoryName -and $_.Name -like "$name-*-of-$($Matches[3]).gguf" })
         }
-        # The picture file: a checked model file gets only a picture file checked for the same repository, and a
-        # model file with no record only a picture file with no record, as before the records (an old folder can
-        # hold the files of two publishers). With none, the server runs the model without images: a wrong
-        # picture file is worse than none.
-        $mrepo = Get-RecordRepo $recs[$f.FullName] $f
-        $mmproj = $all | Where-Object { $_.DirectoryName -eq $f.DirectoryName -and $_.Name -like 'mmproj*' -and (Get-RecordRepo $recs[$_.FullName] $_) -eq $mrepo } | Select-Object -First 1
+        # the picture file by the rule of Get-ModelMmproj; Start asks the rule again
+        $mmproj = Get-ModelMmproj $f.FullName $recs
         $gb = ($parts | Measure-Object Length -Sum).Sum / 1GB
         $label = '{0}  ({1:N1} GB, {2} part{3}{4})' -f $name, $gb, $parts.Count, $(if ($parts.Count -ne 1) { 's' }), $(if ($mmproj) { ', vision' })
-        [pscustomobject]@{ Label = $label; Path = $f.FullName; Mmproj = $mmproj.FullName; Name = $name }
+        [pscustomobject]@{ Label = $label; Path = $f.FullName; Mmproj = $mmproj; Name = $name }
     }
     # two publishers can have one file name (<models>\owner\name): such labels also show the folder
     $dups = @($list | Group-Object Name | Where-Object Count -gt 1 | ForEach-Object Name)
@@ -1383,7 +1394,9 @@ function Get-ServerArgs([switch]$NoExtra) {
     $m = $ui.ModelBox.SelectedItem
     if (-not $m) { return @() }
     $a = @('-m', $m.Path)
-    if ($ui.VisionChk.IsChecked -and $m.Mmproj) { $a += @('--mmproj', $m.Mmproj) }
+    # the picture file now, not as the scan of the model box found it: a file can change after the scan
+    $mm = if ($ui.VisionChk.IsChecked) { Get-ModelMmproj ([string]$m.Path) } else { $null }
+    if ($mm) { $a += @('--mmproj', $mm) }
     $a += '--jinja'
     if ($ui.FaChk.IsChecked) { $a += @('-fa', 'on') }
     $a += @(Get-CoreArgs)
@@ -5207,6 +5220,19 @@ if ($SelfTest) {
         [System.IO.File]::WriteAllBytes((Join-Path $dirH 'mmproj-a.gguf'), [byte[]](1, 2, 3, 4))
         $pairH4 = [string]@(Get-Models $mRoot | Where-Object { $_.Path -eq (Join-Path $dirH 'Mix-Q4.gguf') })[0].Mmproj
         Assert-Check (-not $pairH4) "a picture file that changed after its check is not given to a checked model ([$([System.IO.Path]::GetFileName($pairH4))])"
+        # Start asks for the picture file again: a file that changed after the scan of the model box is not passed
+        $dirJ = Join-Path $mRoot 'owner-j\Look-GGUF'; New-Item -ItemType Directory -Force -Path $dirJ | Out-Null
+        foreach ($n in 'Look-Q4.gguf', 'mmproj-Look-f16.gguf') { [System.IO.File]::WriteAllBytes((Join-Path $dirJ $n), $fileBytes); Set-FileRecord (Join-Path $dirJ $n) 'owner-j/Look-GGUF' $shaA 3 }
+        $keepVision = $ui.VisionChk.IsChecked; $ui.VisionChk.IsChecked = $true
+        Update-Models
+        $itemJ = @($ui.ModelBox.Items | Where-Object { $_.Path -eq (Join-Path $dirJ 'Look-Q4.gguf') })[0]
+        $ui.ModelBox.SelectedItem = $itemJ
+        $argsJ1 = @(Get-ServerArgs)
+        [System.IO.File]::WriteAllBytes((Join-Path $dirJ 'mmproj-Look-f16.gguf'), [byte[]](9, 9, 9, 9))
+        $argsJ2 = @(Get-ServerArgs)
+        $ui.VisionChk.IsChecked = $keepVision
+        $mmJ1 = if ($argsJ1 -contains '--mmproj') { $argsJ1[[array]::IndexOf($argsJ1, '--mmproj') + 1] } else { '' }
+        Assert-Check ($mmJ1 -eq (Join-Path $dirJ 'mmproj-Look-f16.gguf') -and $argsJ2 -notcontains '--mmproj' -and $itemJ.Mmproj) "Start passes a picture file only while it still fits its check (before the change: [$([System.IO.Path]::GetFileName($mmJ1))] | after the change: --mmproj $($argsJ2 -contains '--mmproj') | the scan still has [$([System.IO.Path]::GetFileName([string]$itemJ.Mmproj))])"
         # a replacement download that stopped: the old file stays, and its part counts
         $repoG = 'owner-g/Swap-GGUF'
         $dG = & $mkD $repoG @(, @('Swap-Q4.gguf', 40, ('9' * 64))); $script:hfCache[$repoG] = $dG
