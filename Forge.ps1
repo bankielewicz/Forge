@@ -1823,7 +1823,9 @@ function Start-Server {
     if ($script:keyRequired) { try { $raw += @(Get-Content -LiteralPath $keyFile | Where-Object { $_ -and -not $_.StartsWith('#') }) } catch { } }
     $script:secretValues = @($raw | Where-Object { $_ } | ForEach-Object { $_; $_ -split ',' } | ForEach-Object { $_.Trim() } | Where-Object { $_ } | Select-Object -Unique | Sort-Object Length -Descending)
     $script:hidden = 0
-    Add-Log ('> ' + (Format-CommandLine -MaskSecrets))
+    # the box and the log show the command line as it is now
+    Update-CommandLine
+    Add-Log ('> ' + $ui.CmdBox.Text)
     $script:toolsWarned = [bool](Test-ToolsOn $a)
     if ($script:toolsWarned) { Set-ToolsBadge 'Coding tools are on' '#3D3013' }
     if ($script:toolsWarned) { Add-Log 'Coding tools are on: requests to this server can change files and run commands. Do not give it a public address (tunnel) in this state.' }
@@ -4722,7 +4724,11 @@ $ui.CopyKeyBtn.Add_Click({
     Add-Log 'The API key is on the clipboard.'
 })
 $ui.RescanBtn.Add_Click({ Update-Models; Update-CommandLine })
-$ui.CopyBtn.Add_Click({ [Windows.Clipboard]::SetText($ui.CmdBox.Text) })
+# Copy gives the command line as Start would run it now (secrets masked), not an older text of the box: a file
+# can change after the last update of the box, for example the picture file. The clipboard is one step, so the
+# self test can take the text and leave the clipboard of the user alone.
+$script:setClipboard = { param([string]$text) [Windows.Clipboard]::SetText($text) }
+$ui.CopyBtn.Add_Click({ Update-CommandLine; & $script:setClipboard $ui.CmdBox.Text })
 $ui.ClearBtn.Add_Click({ $ui.LogBox.Clear() })
 $ui.StartBtn.Add_Click({ try { Start-Server } catch { Add-Log "Start failed: $_"; Set-State 'Failed' 'Start failed' } })
 $ui.StopBtn.Add_Click({ Stop-Server })
@@ -5233,6 +5239,15 @@ if ($SelfTest) {
         $ui.VisionChk.IsChecked = $keepVision
         $mmJ1 = if ($argsJ1 -contains '--mmproj') { $argsJ1[[array]::IndexOf($argsJ1, '--mmproj') + 1] } else { '' }
         Assert-Check ($mmJ1 -eq (Join-Path $dirJ 'mmproj-Look-f16.gguf') -and $argsJ2 -notcontains '--mmproj' -and $itemJ.Mmproj) "Start passes a picture file only while it still fits its check (before the change: [$([System.IO.Path]::GetFileName($mmJ1))] | after the change: --mmproj $($argsJ2 -contains '--mmproj') | the scan still has [$([System.IO.Path]::GetFileName([string]$itemJ.Mmproj))])"
+        # Copy gives the command line as Start would run it now, not an older text of the box
+        [System.IO.File]::WriteAllBytes((Join-Path $dirJ 'mmproj-Look-f16.gguf'), $fileBytes); Set-FileRecord (Join-Path $dirJ 'mmproj-Look-f16.gguf') 'owner-j/Look-GGUF' $shaA 3
+        $ui.VisionChk.IsChecked = $true; Update-CommandLine
+        $boxBefore = $ui.CmdBox.Text -match '--mmproj'
+        [System.IO.File]::WriteAllBytes((Join-Path $dirJ 'mmproj-Look-f16.gguf'), [byte[]](8, 8, 8, 8))
+        $keepClip = $script:setClipboard; $script:copiedText = ''
+        $script:setClipboard = { param([string]$text) $script:copiedText = $text }
+        try { $ui.CopyBtn.RaiseEvent([Windows.RoutedEventArgs]::new([Windows.Controls.Primitives.ButtonBase]::ClickEvent)) } finally { $script:setClipboard = $keepClip; $ui.VisionChk.IsChecked = $keepVision }
+        Assert-Check ($boxBefore -and $script:copiedText -and $script:copiedText -notmatch '--mmproj') "Copy gives the command line as Start would run it now (the box had --mmproj: $boxBefore | the copy has it: $($script:copiedText -match '--mmproj') | a copy was made: $([bool]$script:copiedText))"
         # a replacement download that stopped: the old file stays, and its part counts
         $repoG = 'owner-g/Swap-GGUF'
         $dG = & $mkD $repoG @(, @('Swap-Q4.gguf', 40, ('9' * 64))); $script:hfCache[$repoG] = $dG
