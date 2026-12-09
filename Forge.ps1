@@ -745,6 +745,8 @@ function Get-Models([string]$dir) {
             <Border DockPanel.Dock="Top" BorderBrush="{StaticResource Line}" BorderThickness="0,0,0,1" Padding="18,10">
               <DockPanel><Button x:Name="ClearBtn" DockPanel.Dock="Right" Content="Clear" Margin="14,0,0,0"/>
                 <CheckBox x:Name="HideChk" DockPanel.Dock="Right" Content="Hide 'unused tensor' lines" IsChecked="True" VerticalAlignment="Center"/>
+                <TextBox x:Name="LogFilterBox" DockPanel.Dock="Right" Width="210" Padding="8,4" Margin="0,0,20,0" VerticalAlignment="Center" ToolTip="Show only the lines that hold each of these words. Empty: all lines."/>
+                <TextBlock DockPanel.Dock="Right" Text="Show lines with" Foreground="{StaticResource Muted}" VerticalAlignment="Center" Margin="0,0,8,0"/>
                 <TextBlock Text="Log" Style="{StaticResource H2}" Margin="0" VerticalAlignment="Center"/></DockPanel></Border>
             <TextBox x:Name="LogBox" IsReadOnly="True" FontFamily="{StaticResource Mono}" FontSize="12" Background="Transparent" BorderThickness="0" Padding="14,10" TextWrapping="NoWrap" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Auto"/>
           </DockPanel>
@@ -1753,6 +1755,9 @@ function Update-LoadBar {
     }
 }
 
+# the lines of the log, each one after the masks of Add-Log; the log filter reads only these
+$script:logLines = [System.Collections.Generic.List[string]]::new()
+
 function Add-Log([string]$line) {
     # the server can echo its arguments, for example in an error about one of them
     foreach ($v in $script:secretValues) { if ($v) { $line = $line.Replace($v, '***') } }
@@ -1769,8 +1774,33 @@ function Add-Log([string]$line) {
     # like a key (12 or more characters with a digit), so plain words and file names stay.
     $line = $line -replace '(?i)((?:api[-_ ]?key|hf[-_ ]?token)(?![-_]file)\w*["'']?\s*[:=]?\s*["'']?)(?=[^\s"'',;*=:]*\d)[^\s"'',;*=:\\/.]{12,}', '$1***'
     if ($ui.HideChk.IsChecked -and $line -match 'unused tensor') { $script:hidden++; return }
+    # The line goes in the list after the masks above, so the filtered view cannot show a key that the
+    # full view masks (plan AC-3.4).
+    $script:logLines.Add($line)
+    if ($script:logLines.Count -gt 20000) { $script:logLines.RemoveRange(0, 10000) }
+    if (-not (Test-LogLineShown $line)) { return }
     if ($ui.LogBox.Text.Length -gt 400000) { $ui.LogBox.Text = $ui.LogBox.Text.Substring(200000) }
     $ui.LogBox.AppendText($line + "`r`n")
+    $ui.LogBox.ScrollToEnd()
+}
+
+# The log filter (plan item 3): a line shows when it holds each word of the filter box, case ignored.
+# The words are plain text, not a pattern. An empty box shows every line.
+function Get-LogFilterWords { return @("$($ui.LogFilterBox.Text)".Trim() -split '\s+' | Where-Object { $_ }) }
+function Test-LogLineShown([string]$line, [string[]]$words = (Get-LogFilterWords)) {
+    foreach ($w in $words) { if ($line.IndexOf($w, [System.StringComparison]::OrdinalIgnoreCase) -lt 0) { return $false } }
+    return $true
+}
+
+# draws the log box again from the kept lines, after a change of the filter
+function Show-LogLines {
+    $words = Get-LogFilterWords
+    $sb = [System.Text.StringBuilder]::new()
+    foreach ($l in $script:logLines) { if (Test-LogLineShown $l $words) { [void]$sb.Append($l).Append("`r`n") } }
+    $t = $sb.ToString()
+    # the limit of Add-Log, cut at the start of a line
+    if ($t.Length -gt 400000) { $t = $t.Substring($t.IndexOf("`n", $t.Length - 200000) + 1) }
+    $ui.LogBox.Text = $t
     $ui.LogBox.ScrollToEnd()
 }
 
@@ -5445,7 +5475,8 @@ $ui.SpeedTestBtn.Add_Click({ try { Start-SpeedTest } catch { $ui.SpeedTestText.T
 $ui.SpeedTestCancelBtn.Add_Click({ try { Stop-SpeedTest } catch { $ui.SpeedTestText.Text = "Failed: $_" } })
 $ui.ModelSetBtn.Add_Click({ try { Use-ModelSettings } catch { Add-Log "Failed: $_" } })
 $ui.SpeedTestUseBtn.Add_Click({ try { if (-not (Test-SpeedResultFits)) { $ui.SpeedTestText.Text = $script:speedUseOff; return }; $ui.SpeedTestText.Text = Use-SpeedResult $script:speedBest; $ui.SpeedTestUseBtn.Visibility = 'Collapsed' } catch { $ui.SpeedTestText.Text = "Failed: $_" } })
-$ui.ClearBtn.Add_Click({ $ui.LogBox.Clear() })
+$ui.ClearBtn.Add_Click({ $ui.LogBox.Clear(); $script:logLines.Clear() })
+$ui.LogFilterBox.Add_TextChanged({ try { Show-LogLines } catch { } })
 $ui.StartBtn.Add_Click({ try { Start-Server } catch { Add-Log "Start failed: $_"; Set-State 'Failed' 'Start failed' } })
 $ui.StopBtn.Add_Click({ Stop-Server })
 $ui.CheckBtn.Add_Click({ try { Start-Check } catch { Add-UpdLog "Check failed: $_"; Update-Versions } })
@@ -7126,6 +7157,35 @@ if ($SelfTest) {
         Remove-Item -LiteralPath $connModels -Recurse -Force -ErrorAction Ignore
         if ($hostDir) { Remove-Item -LiteralPath (Split-Path $hostDir) -Recurse -Force -ErrorAction Ignore }
     }
+    # Plan item 3, AC-3.4: the log filter shows only the lines that hold each typed word (case ignored), new
+    # lines too, and it reads the lines after Add-Log masked them, so a key stays masked in the filtered view.
+    # Clear also empties the kept lines.
+    $keepLF = [pscustomobject]@{ Sv = $script:secretValues; Log = $ui.LogBox.Text }
+    $fKey = 'sk-filter-test-' + [guid]::NewGuid().ToString('N').Substring(0, 12)
+    $fShown = ''; $fMore = ''; $fAll = ''; $fErr = ''
+    try {
+        $script:secretValues = @($fKey)
+        $ui.LogFilterBox.Text = ''
+        $ui.ClearBtn.RaiseEvent([Windows.RoutedEventArgs]::new([Windows.Controls.Primitives.ButtonBase]::ClickEvent))
+        Add-Log 'srv  load_model: loading the model'
+        Add-Log "srv  send_error: task 7: the request is larger than the context, key $fKey"
+        Add-Log 'srv  update_slots: all slots are idle'
+        $ui.LogFilterBox.Text = 'ERROR larger'
+        $fShown = $ui.LogBox.Text
+        Add-Log "srv  send_error: task 8: larger than the context again, key $fKey"
+        Add-Log 'srv  update_slots: an error of another kind'
+        $fMore = $ui.LogBox.Text
+        $ui.LogFilterBox.Text = ''
+        $fAll = $ui.LogBox.Text
+    } catch { $fErr = "$_" } finally {
+        try { $ui.LogFilterBox.Text = '' } catch { }
+        $script:secretValues = $keepLF.Sv
+        $ui.LogBox.Text = $keepLF.Log
+    }
+    $fl1 = @($fShown -split "`r`n" | Where-Object { $_ }); $fl2 = @($fMore -split "`r`n" | Where-Object { $_ }); $fl3 = @($fAll -split "`r`n" | Where-Object { $_ })
+    $fKeyShown = ($fShown + $fMore + $fAll).Contains($fKey)
+    $fOk = -not $fErr -and $fl1.Count -eq 1 -and $fl1[0] -match 'task 7' -and $fl1[0] -match '\*\*\*' -and $fl2.Count -eq 2 -and $fl2[1] -match 'task 8' -and $fl3.Count -eq 5 -and -not $fKeyShown
+    Assert-Check $fOk "the log filter shows only the lines with each typed word, and no key (filtered: $($fl1.Count), want 1 | with two new lines: $($fl2.Count), want 2 | all after Clear: $($fl3.Count), want 5 | key shown: $fKeyShown$(if ($fErr) { " | error: $fErr" }))"
     # each part that needs the server program is listed when it could not run (plan AC-5.2)
     $wantSkips = if ($script:selfHasServer) { 0 } else { 2 }
     "skipped parts: $($script:selfSkips.Count)$(if ($script:selfSkips.Count) { ': ' + ($script:selfSkips -join '; ') })"
