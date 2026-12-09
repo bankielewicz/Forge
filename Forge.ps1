@@ -1507,7 +1507,7 @@ function Format-CommandLine([switch]$MaskSecrets, [string[]]$Arguments = $null) 
     return ('"{0}" {1}' -f $exe, ($quoted -join ' '))
 }
 
-function Update-CommandLine { $ui.CmdBox.Text = Format-CommandLine -MaskSecrets; try { Update-ConnectCard } catch { }; try { Update-ModelSettingsOffer } catch { } }
+function Update-CommandLine { $ui.CmdBox.Text = Format-CommandLine -MaskSecrets; try { Update-ConnectCard } catch { }; try { Update-ModelSettingsOffer } catch { }; try { Update-SpeedUseBtn } catch { } }
 
 # ---- Connect a coding tool (plan item 1) ----
 # A block for each tool, from the boxes of the Server page as Start uses them. A block never holds the key:
@@ -3422,7 +3422,8 @@ function Receive-TestAnswer($t) {
 # only these three fields change; the context size, the API key, the tools and the extra options stay
 # as they are. The text names each change, so the user sees the values that were there before.
 # ---- Find the fastest settings (plan item 2): the speed test ----
-# One load of the test server for each set of values, at the context size of the Context box: --fit and
+# One load of the test server for each set of values, with the arguments of Start at the context size of the
+# Context box, on a server with no tools (it asks /tools before its question): --fit and
 # llama-fit-params stop when -ngl or --n-cpu-moe is set, so only a load shows that a set fits. The context
 # size is never a value of the test (rule of 2026-12-08). A set that does not load is not offered.
 $script:speedPrompt = ('Forge measures how fast this model reads a long prompt and writes an answer on this computer. ' * 24).Trim()
@@ -3436,10 +3437,26 @@ function Get-SpeedSets {
     $sets.Add([pscustomobject]@{ Ngl = $ngl; Moe = [string]$m; UBatch = '2048'; Kv = 'q8_0' })
     return @($sets)
 }
-function Get-SpeedArgs([string]$model, [int]$port, $set, [string]$ctx, [bool]$noAgent = $false) {
-    # one slot, so the one request of the test gets the whole context; -lv 4 for the layer count
-    $a = @('-m', $model, '--host', '127.0.0.1', '--port', [string]$port, '-c', $ctx, '-np', '1', '-ngl', [string]$set.Ngl, '--n-cpu-moe', [string]$set.Moe, '-ub', [string]$set.UBatch, '-fa', 'on', '-ctk', [string]$set.Kv, '-ctv', [string]$set.Kv, '-lv', '4')
-    if ($noAgent) { $a += '--no-agent' }
+# Each load has the arguments of Start (Bryan, 2026-12-09: "From the list of Start, with the values of the
+# set"; Codex review F6): the picture file, the threads, the batch sizes and the other values of the
+# Performance page, as Start passes them, from a list that Start-SpeedTest takes one time. Not passed: the
+# key, the tools and the extra options. The test has its own port on 127.0.0.1, and one slot, so its one
+# request gets the whole context; -lv 4 gives the layer count.
+function Get-SpeedArgs([string[]]$base, [int]$port, $set, [bool]$noAgent = $false) {
+    $a = [System.Collections.Generic.List[string]]::new()
+    $drop = @{ '--api-key-file' = 1; '--tools' = 1; '--host' = 1; '--port' = 1 }
+    for ($i = 0; $i -lt @($base).Count; $i++) {
+        $x = [string]$base[$i]
+        if ($drop.ContainsKey($x)) { $i += $drop[$x]; continue }
+        $a.Add($x)
+    }
+    $vals = [ordered]@{ '-ngl' = [string]$set.Ngl; '--n-cpu-moe' = [string]$set.Moe; '-ub' = [string]$set.UBatch; '-fa' = 'on'; '-ctk' = [string]$set.Kv; '-ctv' = [string]$set.Kv; '-np' = '1' }
+    foreach ($k in $vals.Keys) {
+        $j = $a.IndexOf([string]$k)
+        if ($j -ge 0 -and $j + 1 -lt $a.Count) { $a[$j + 1] = $vals[$k] } else { $a.Add([string]$k); $a.Add($vals[$k]) }
+    }
+    $a.AddRange([string[]]@('--host', '127.0.0.1', '--port', [string]$port, '-lv', '4'))
+    if ($noAgent) { $a.Add('--no-agent') }
     return [string[]]$a
 }
 # the speed of one answer, from the timings that llama-server adds to it
@@ -3491,8 +3508,13 @@ function Start-SpeedTest {
     if (-not $model -or -not (Test-Path -LiteralPath $model)) { $ui.SpeedTestText.Text = 'Select a model in the box at the top first.'; return }
     $ctx = $ui.CtxBox.Text.Trim()
     if ($ctx -notmatch '^\d+$') { $ui.SpeedTestText.Text = 'Set the context size on this page first: the test loads at that size.'; return }
+    $bad = @((Get-TuneArgs).Errors)
+    if ($bad) { $ui.SpeedTestText.Text = "Correct the Performance settings first, as for Start: $($bad[0])"; return }
+    # the arguments of Start, taken one time: a box that changes during the test does not change its loads
+    $base = [string[]]@(Get-ServerArgs -NoExtra)
+    $mi = [array]::IndexOf($base, '--mmproj')
     $exe = (Resolve-Path -LiteralPath $script:ServerExe).Path
-    $script:speedTest = [pscustomobject]@{ Exe = $exe; Model = $model; Ctx = $ctx; NoAgent = (Test-ServerOption $exe '--no-agent'); Sets = @(Get-SpeedSets); Index = -1
+    $script:speedTest = [pscustomobject]@{ Exe = $exe; Model = $model; Ctx = $ctx; Base = $base; Mmproj = $(if ($mi -ge 0 -and $mi + 1 -lt $base.Count) { $base[$mi + 1] } else { '' }); NoAgent = (Test-ServerOption $exe '--no-agent'); Sets = @(Get-SpeedSets); Index = -1
         Rows = [System.Collections.Generic.List[object]]::new(); Port = 0; Started = $null; Ask = $null; Asked = $null
         Buffers = [System.Collections.Generic.List[string]]::new(); Tail = [System.Collections.Generic.List[string]]::new() }
     $script:speedBest = $null
@@ -3510,7 +3532,7 @@ function Start-NextSpeedLoad {
     if ($t.Index -ge $t.Sets.Count) { Complete-SpeedTest; return }
     $t.Port = Get-FreePort; $t.Started = Get-Date; $t.Ask = $null; $t.Buffers.Clear(); $t.Tail.Clear()
     $set = $t.Sets[$t.Index]
-    try { $script:testRunner.Start($t.Exe, (Get-SpeedArgs $t.Model $t.Port $set $t.Ctx $t.NoAgent), (Split-Path $t.Exe), '', (Get-TestEnv)) }
+    try { $script:testRunner.Start($t.Exe, (Get-SpeedArgs $t.Base $t.Port $set $t.NoAgent), (Split-Path $t.Exe), '', (Get-TestEnv)) }
     catch { Add-SpeedRow $set $false "the server did not start: $_"; Start-NextSpeedLoad; return }
     Show-SpeedTable "Load $($t.Index + 1) of $($t.Sets.Count)..."
 }
@@ -3545,18 +3567,49 @@ function Update-SpeedTest {
     # the answer must come from the server that this test started
     $owner = Get-PortOwner ([string]$t.Port)
     if (-not $owner.Found -or -not $owner.Proc -or $owner.Proc.Id -ne $script:testRunner.P.Id) { Add-SpeedRow $set $false 'another program answered on the test port'; Start-NextSpeedLoad; return }
+    # Tools off: only an answer of 403 at /tools says so, as for the Setup test. Any other answer stops the whole
+    # test before a question (Codex review F5): a config.ini with MCP servers can turn tools on.
+    $toolsRow = Get-TestToolsRow $(try { (Get-Text "http://127.0.0.1:$($t.Port)/tools").Code } catch { 0 })
+    if ($toolsRow.State -ne 'ok') {
+        Add-SpeedRow $set $true "stopped before the question: $($toolsRow.Name)"
+        Complete-SpeedTest "The test stopped: $($toolsRow.Name) ($($toolsRow.Detail)). No question was sent." -Stopped
+        return
+    }
     $t.Ask = Start-TestQuestion $t.Port ($script:speedPrompt + ' Now write a story of five sentences about a lighthouse.') 128
     $t.Asked = Get-Date
     Show-SpeedTable "Load $($t.Index + 1) of $($t.Sets.Count): it loaded, and it answers..."
 }
-function Complete-SpeedTest([string]$text = 'The test is complete.') {
+function Complete-SpeedTest([string]$text = 'The test is complete.', [switch]$Stopped) {
     try { $script:testRunner.Stop() } catch { }
     $t = $script:speedTest; $script:speedTest = $null
     if (-not $t) { return }
-    $script:speedBest = Get-SpeedBest $t.Rows
+    # a test that stopped offers no set
+    $script:speedBest = if ($Stopped) { $null } else { Get-SpeedBest $t.Rows }
+    $script:speedFor = [pscustomobject]@{ Model = [string]$t.Model; Ctx = [string]$t.Ctx; Mmproj = [string]$t.Mmproj }
     $ui.SpeedTestCancelBtn.Visibility = 'Collapsed'
     $ui.SpeedTestUseBtn.Visibility = if ($script:speedBest) { 'Visible' } else { 'Collapsed' }
-    Show-SpeedTable $(if ($script:speedBest) { "$text The fastest set that fits is marked. Use these settings writes it on this page." } else { "$text No set loaded at this context size." }) $t
+    $script:speedDoneText = if ($Stopped) { $text } elseif ($script:speedBest) { "$text The fastest set that fits is marked. Use these settings writes it on this page." } else { "$text No set loaded at this context size." }
+    Show-SpeedTable $script:speedDoneText $t
+    Update-SpeedUseBtn
+}
+# Use these settings fits only the model, the context size and the picture file of the test (Codex review F6):
+# for another one, the test measured nothing. The button and its click both ask this.
+$script:speedFor = $null; $script:speedDoneText = ''
+function Test-SpeedResultFits {
+    $f = $script:speedFor
+    if (-not $f -or -not $script:speedBest) { return $false }
+    $model = [string]$ui.ModelBox.SelectedItem.Path
+    $mm = if ($ui.VisionChk.IsChecked -and $model) { [string](Get-ModelMmproj $model) } else { '' }
+    return ($model -ceq $f.Model -and $ui.CtxBox.Text.Trim() -ceq $f.Ctx -and $mm -ceq $f.Mmproj)
+}
+$script:speedUseOff = 'Use these settings is off: the model, the context size or Images changed after the test. Put them back, or run the test again.'
+function Update-SpeedUseBtn {
+    if (-not $script:speedBest -or $ui.SpeedTestUseBtn.Visibility -ne 'Visible') { return }
+    $ok = Test-SpeedResultFits
+    if ($ui.SpeedTestUseBtn.IsEnabled -ne $ok) { $ui.SpeedTestUseBtn.IsEnabled = $ok }
+    # the page says why the button is off, and the text of the test comes back when it is on again
+    if (-not $ok -and $ui.SpeedTestText.Text -cne $script:speedUseOff) { $ui.SpeedTestText.Text = $script:speedUseOff }
+    elseif ($ok -and $ui.SpeedTestText.Text -ceq $script:speedUseOff) { $ui.SpeedTestText.Text = $script:speedDoneText }
 }
 function Stop-SpeedTest {
     if (-not $script:speedTest) { return }
@@ -5255,7 +5308,7 @@ $ui.ConnectCopyBtn.Add_Click({ Update-ConnectCard; if ((Get-ConnectFacts).Port) 
 $ui.SpeedTestBtn.Add_Click({ try { Start-SpeedTest } catch { $ui.SpeedTestText.Text = "Failed: $_" } })
 $ui.SpeedTestCancelBtn.Add_Click({ try { Stop-SpeedTest } catch { $ui.SpeedTestText.Text = "Failed: $_" } })
 $ui.ModelSetBtn.Add_Click({ try { Use-ModelSettings } catch { Add-Log "Failed: $_" } })
-$ui.SpeedTestUseBtn.Add_Click({ try { $ui.SpeedTestText.Text = Use-SpeedResult $script:speedBest; $ui.SpeedTestUseBtn.Visibility = 'Collapsed' } catch { $ui.SpeedTestText.Text = "Failed: $_" } })
+$ui.SpeedTestUseBtn.Add_Click({ try { if (-not (Test-SpeedResultFits)) { $ui.SpeedTestText.Text = $script:speedUseOff; return }; $ui.SpeedTestText.Text = Use-SpeedResult $script:speedBest; $ui.SpeedTestUseBtn.Visibility = 'Collapsed' } catch { $ui.SpeedTestText.Text = "Failed: $_" } })
 $ui.ClearBtn.Add_Click({ $ui.LogBox.Clear() })
 $ui.StartBtn.Add_Click({ try { Start-Server } catch { Add-Log "Start failed: $_"; Set-State 'Failed' 'Start failed' } })
 $ui.StopBtn.Add_Click({ Stop-Server })
@@ -6165,10 +6218,11 @@ if ($SelfTest) {
     try {
         $ui.CtxBox.Text = '64768'; $ui.NglBox.Text = '99'; $ui.MoeBox.Text = '32'; $ui['T_UBatch'].Text = ''; $ui.FaChk.IsChecked = $false; $ui['T_CacheTypeK'].SelectedIndex = 0; $ui['T_CacheTypeV'].SelectedIndex = 0
         $sets = @(Get-SpeedSets)
-        $argSets = @($sets | ForEach-Object { , @(Get-SpeedArgs 'C:\m\Big.gguf' 8123 $_ $ui.CtxBox.Text.Trim() $true) })
+        $baseT = @('-m', 'C:\m\Big.gguf', '--jinja', '-c', '64768', '-ngl', '99', '--n-cpu-moe', '32', '-t', '12', '--host', '127.0.0.1', '--port', '8080', '--metrics')
+        $argSets = @($sets | ForEach-Object { , @(Get-SpeedArgs $baseT 8123 $_ $true) })
         $ctxOk = @($argSets | Where-Object { (' ' + ($_ -join ' ') + ' ') -match ' -c 64768 ' }).Count
         $moeSeen = (@($argSets | ForEach-Object { if (($_ -join ' ') -match '--n-cpu-moe (\d+)') { $Matches[1] } }) | Select-Object -Unique) -join ','
-        $shapeBad = @($argSets | Where-Object { ($_ -join ' ') -notmatch '-ngl 99 --n-cpu-moe \d+ -ub (512|2048) -fa on -ctk (f16|q8_0) -ctv (f16|q8_0)' }).Count
+        $shapeBad = @($argSets | Where-Object { $j = ' ' + ($_ -join ' ') + ' '; $j -notmatch ' -ngl 99 ' -or $j -notmatch ' -ub (512|2048) ' -or $j -notmatch ' -fa on ' -or $j -notmatch ' -ctk (f16|q8_0) ' -or $j -notmatch ' -ctv (f16|q8_0) ' }).Count
         Assert-Check ($sets.Count -eq 7 -and $ctxOk -eq 7 -and $moeSeen -eq '28,32,36' -and $shapeBad -eq 0) "the tune loads each set at the context of the Context box ($($sets.Count) sets | at 64768: $ctxOk | expert layers [$moeSeen] | other shape: $shapeBad)"
         $tm = Read-SpeedTimings '{"choices":[{"message":{"content":"ok"}}],"timings":{"prompt_n":412,"prompt_per_second":655.25,"predicted_n":128,"predicted_per_second":36.5}}'
         Assert-Check ($tm -and $tm.Prompt -eq 655.25 -and $tm.Gen -eq 36.5 -and $null -eq (Read-SpeedTimings 'not json')) "the tune reads the speed of each load (prompt $($tm.Prompt), generation $($tm.Gen))"
@@ -6208,6 +6262,99 @@ if ($SelfTest) {
         Assert-Check ($fast.Count -eq 1 -and $fast[0] -match '^99\s+32\s' -and $noFit -eq 1) "the table marks the fastest set that fits ($(if ($fast.Count) { ($fast -join ' / ').Trim() } else { 'no mark' }) | does not fit: $noFit)"
     } finally {
         $script:upd = $keepSt.Upd; $script:speedTest = $keepSt.St; $ui.SpeedTestText.Text = $keepSt.Text; $ui.CtxBox.Text = $keepSt.Ctx; $ui.SpeedTestBox.Text = $keepSt.Box; Update-SpeedTestBtn
+    }
+    # Codex review F5 and F6 (RC-4.1 to RC-4.4), offline: a stand-in runner keeps the arguments of each load and
+    # starts nothing; stand-ins answer /health, the port owner and /tools, and count the questions.
+    $spDir = Join-Path ([System.IO.Path]::GetTempPath()) ('forge-models-test-' + [guid]::NewGuid().ToString('N'))
+    $keepSp = @{ Runner = $script:testRunner; Exe = $script:ServerExe; SetExe = ${function:Set-ServerExe}; Opt = ${function:Test-ServerOption}; Health = ${function:Get-LlamaHealth}
+        Owner = ${function:Get-PortOwner}; Text = ${function:Get-Text}; Ask = ${function:Start-TestQuestion}; Models = $script:ModelsDir; Sel = [string]$ui.ModelBox.SelectedItem.Path
+        Vision = $ui.VisionChk.IsChecked; Thr = $ui.ThreadsBox.Text; Mtp = $ui.MtpChk.IsChecked; Key = $ui.KeyChk.IsChecked; Tools = $ui.ToolsChk.IsChecked; Extra = $ui.ExtraBox.Text
+        Np = $ui['T_Parallel'].Text; Ctx = $ui.CtxBox.Text; Ngl = $ui.NglBox.Text; Moe = $ui.MoeBox.Text; Port = $ui.PortBox.Text; Temp = $ui['T_Temp'].Text; Status = $ui.SpeedTestText.Text; Box = $ui.SpeedTestBox.Text
+        Best = $script:speedBest; For = $script:speedFor; UseVis = $ui.SpeedTestUseBtn.Visibility; UseOn = $ui.SpeedTestUseBtn.IsEnabled; Ub = $ui['T_UBatch'].Text; Fa = $ui.FaChk.IsChecked; K = $ui['T_CacheTypeK'].SelectedIndex; V = $ui['T_CacheTypeV'].SelectedIndex }
+    $fakeRun = [pscustomobject]@{ Running = $false; ExitCode = 0; P = [pscustomobject]@{ Id = 4242 }; Lines = [System.Collections.Concurrent.ConcurrentQueue[string]]::new(); Calls = [System.Collections.Generic.List[object]]::new(); Stops = 0 }
+    $fakeRun | Add-Member -MemberType ScriptMethod -Name Start -Value { param($exe, $arguments, $cwd, $key, $envs) $this.Calls.Add([string[]]$arguments); $this.Running = $true }
+    $fakeRun | Add-Member -MemberType ScriptMethod -Name Stop -Value { $this.Stops++; $this.Running = $false }
+    $argOf = { param($list, $flag) $l = @($list); $i = [array]::IndexOf($l, $flag); if ($i -ge 0 -and $i + 1 -lt $l.Count) { [string]$l[$i + 1] } else { $null } }
+    try {
+        New-Item -ItemType Directory -Force -Path $spDir | Out-Null
+        foreach ($n in 'Spd-Q4.gguf', 'mmproj-Spd-f16.gguf') { [System.IO.File]::WriteAllBytes((Join-Path $spDir $n), [byte[]](1, 2, 3)) }
+        $script:ModelsDir = $spDir; Update-Models
+        for ($i = 0; $i -lt $ui.ModelBox.Items.Count; $i++) { if ($ui.ModelBox.Items[$i].Path -eq (Join-Path $spDir 'Spd-Q4.gguf')) { $ui.ModelBox.SelectedIndex = $i } }
+        $ui.VisionChk.IsChecked = $true; $ui.ThreadsBox.Text = '7'; $ui.MtpChk.IsChecked = $true; $ui.KeyChk.IsChecked = $true; $ui.ToolsChk.IsChecked = $true
+        $ui.ExtraBox.Text = '--seed 5'; $ui['T_Parallel'].Text = '4'; $ui.CtxBox.Text = '4096'; $ui.NglBox.Text = '99'; $ui.MoeBox.Text = '0'; $ui.PortBox.Text = '8099'
+        $script:testRunner = $fakeRun; $script:ServerExe = [System.IO.Path]::GetTempPath()
+        ${function:Set-ServerExe} = { }
+        ${function:Test-ServerOption} = { param([string]$exe, [string]$option) $true }
+        ${function:Get-LlamaHealth} = { param([string]$port) 'ready' }
+        ${function:Get-PortOwner} = { param([string]$port) [pscustomobject]@{ Found = $true; Proc = [pscustomobject]@{ Id = 4242 } } }
+        ${function:Get-Text} = { param([string]$url) if ($script:toolsAnswer -eq 0) { throw 'a stand-in: no answer' }; [pscustomobject]@{ Code = $script:toolsAnswer; Body = '' } }
+        ${function:Start-TestQuestion} = { param([int]$port, [string]$text, [int]$max) $script:questions++; $null }
+        # RC-4.3: a load has the arguments of Start with the values of the set
+        $script:toolsAnswer = 403; $script:questions = 0
+        Start-SpeedTest
+        $a1 = if ($fakeRun.Calls.Count) { @($fakeRun.Calls[0]) } else { @() }
+        Stop-SpeedTest
+        $mmWant = Join-Path $spDir 'mmproj-Spd-f16.gguf'
+        $argsOk = [ordered]@{
+            mmproj = (& $argOf $a1 '--mmproj') -eq $mmWant; threads = (& $argOf $a1 '-t') -ceq '7'; mtp = (& $argOf $a1 '--spec-type') -ceq 'draft-mtp'
+            noKey = $a1 -notcontains '--api-key-file'; noTools = $a1 -notcontains '--tools'; noExtra = $a1 -notcontains '--seed'
+            host = (& $argOf $a1 '--host') -ceq '127.0.0.1' -and @($a1 | Where-Object { $_ -ceq '--port' }).Count -eq 1 -and (& $argOf $a1 '--port') -cne '8099'
+            slot = (& $argOf $a1 '-np') -ceq '1' -and @($a1 | Where-Object { $_ -ceq '-np' }).Count -eq 1
+            set = (& $argOf $a1 '-ngl') -ceq '99' -and (& $argOf $a1 '--n-cpu-moe') -ceq '0' -and (& $argOf $a1 '-ub') -ceq '512' -and (& $argOf $a1 '-fa') -ceq 'on' -and (& $argOf $a1 '-ctk') -ceq 'f16' -and (& $argOf $a1 '-ctv') -ceq 'f16'
+            ctx = (& $argOf $a1 '-c') -ceq '4096'
+        }
+        $argsBad = @($argsOk.Keys | Where-Object { -not $argsOk[$_] })
+        Assert-Check ($a1.Count -gt 0 -and $argsBad.Count -eq 0) "a load of the speed test has the arguments of Start with the values of the set (not as wanted: [$($argsBad -join ', ')] | load 1: $($a1 -join ' '))"
+        # RC-4.1 and RC-4.2: the speed test asks /tools before its question; any answer but 403 stops the whole run
+        $toolsRes = [ordered]@{}
+        foreach ($code in 200, 404, 0, 403) {
+            $script:toolsAnswer = $code; $script:questions = 0
+            Start-SpeedTest
+            $stops0 = $fakeRun.Stops
+            Update-SpeedTest
+            $toolsRes["$code"] = [pscustomobject]@{ Asked = $script:questions; Runs = [bool]$script:speedTest; Stopped = $fakeRun.Stops -gt $stops0; Text = $ui.SpeedTestText.Text }
+            if ($script:speedTest) { Stop-SpeedTest }
+        }
+        $stoppedAll = @('200', '404', '0' | Where-Object { $toolsRes[$_].Asked -eq 0 -and -not $toolsRes[$_].Runs -and $toolsRes[$_].Stopped -and $toolsRes[$_].Text -match 'No question was sent' }).Count -eq 3
+        Assert-Check ($stoppedAll -and $toolsRes['403'].Asked -eq 1 -and $toolsRes['403'].Runs) "the speed test asks /tools before its question, and any answer but 403 stops it (200, 404, none: $(@('200', '404', '0' | ForEach-Object { "asked $($toolsRes[$_].Asked), runs $($toolsRes[$_].Runs)" }) -join ' / ') | 403: asked $($toolsRes['403'].Asked), runs $($toolsRes['403'].Runs))"
+        # a value of the Performance page that Start refuses also stops the speed test before a load
+        $calls0 = $fakeRun.Calls.Count; $ui['T_Temp'].Text = 'not-a-number'
+        Start-SpeedTest
+        $tuneRefused = $ui.SpeedTestText.Text -clike 'Correct the Performance settings first*' -and $fakeRun.Calls.Count -eq $calls0 -and -not $script:speedTest
+        $ui['T_Temp'].Text = $keepSp.Temp
+        if ($script:speedTest) { Stop-SpeedTest }
+        Assert-Check $tuneRefused "the speed test refuses a value that Start refuses (refused before a load: $tuneRefused | page says: $($ui.SpeedTestText.Text))"
+        # RC-4.4: Use these settings fits only the model, the context size and the picture file of the test
+        $script:toolsAnswer = 403
+        Start-SpeedTest
+        $tU = $script:speedTest
+        $tU.Rows.Add([pscustomobject]@{ Ngl = '99'; Moe = '4'; UBatch = '2048'; Kv = 'f16'; Loaded = $true; Why = ''; Prompt = 600.0; Gen = 30.0; GpuGB = 5.0 })
+        Complete-SpeedTest
+        $useOn1 = $ui.SpeedTestUseBtn.Visibility -eq 'Visible' -and $ui.SpeedTestUseBtn.IsEnabled
+        $ui.CtxBox.Text = '8192'; $useCtx = $ui.SpeedTestUseBtn.IsEnabled; $textOff = $ui.SpeedTestText.Text -match 'is off'
+        $moeBefore = $ui.MoeBox.Text
+        $ui.SpeedTestUseBtn.RaiseEvent([Windows.RoutedEventArgs]::new([Windows.Controls.Primitives.ButtonBase]::ClickEvent))
+        $clickRefused = $ui.MoeBox.Text -ceq $moeBefore -and $ui.SpeedTestUseBtn.Visibility -eq 'Visible'
+        $ui.CtxBox.Text = '4096'; $useBack = $ui.SpeedTestUseBtn.IsEnabled; $textBack = $ui.SpeedTestText.Text -match 'The fastest set that fits is marked'
+        $ui.VisionChk.IsChecked = $false; $ui.VisionChk.RaiseEvent([Windows.RoutedEventArgs]::new([Windows.Controls.Primitives.ButtonBase]::ClickEvent)); $useImages = $ui.SpeedTestUseBtn.IsEnabled
+        $ui.VisionChk.IsChecked = $true; $ui.VisionChk.RaiseEvent([Windows.RoutedEventArgs]::new([Windows.Controls.Primitives.ButtonBase]::ClickEvent))
+        [System.IO.File]::WriteAllBytes((Join-Path $spDir 'Other-Q4.gguf'), [byte[]](1, 2, 3)); Update-Models
+        for ($i = 0; $i -lt $ui.ModelBox.Items.Count; $i++) { if ($ui.ModelBox.Items[$i].Path -eq (Join-Path $spDir 'Other-Q4.gguf')) { $ui.ModelBox.SelectedIndex = $i } }
+        $useModel = $ui.SpeedTestUseBtn.IsEnabled
+        Assert-Check ($useOn1 -and -not $useCtx -and $textOff -and $clickRefused -and $useBack -and $textBack -and -not $useImages -and -not $useModel) "Use these settings is off when the model, the context size or Images changed after the test (after the test: $useOn1 | other context: $useCtx, the page says why: $textOff, its click refused: $clickRefused | context back: $useBack, the text of the test is back: $textBack | Images off: $useImages | another model: $useModel)"
+    } finally {
+        if ($script:speedTest) { try { Stop-SpeedTest } catch { $script:speedTest = $null } }
+        $script:testRunner = $keepSp.Runner; $script:ServerExe = $keepSp.Exe
+        ${function:Set-ServerExe} = $keepSp.SetExe; ${function:Test-ServerOption} = $keepSp.Opt; ${function:Get-LlamaHealth} = $keepSp.Health
+        ${function:Get-PortOwner} = $keepSp.Owner; ${function:Get-Text} = $keepSp.Text; ${function:Start-TestQuestion} = $keepSp.Ask
+        $ui.VisionChk.IsChecked = $keepSp.Vision; $ui.ThreadsBox.Text = $keepSp.Thr; $ui.MtpChk.IsChecked = $keepSp.Mtp; $ui.KeyChk.IsChecked = $keepSp.Key; $ui.ToolsChk.IsChecked = $keepSp.Tools
+        $ui.ExtraBox.Text = $keepSp.Extra; $ui['T_Parallel'].Text = $keepSp.Np; $ui.CtxBox.Text = $keepSp.Ctx; $ui.NglBox.Text = $keepSp.Ngl; $ui.MoeBox.Text = $keepSp.Moe; $ui.PortBox.Text = $keepSp.Port; $ui['T_Temp'].Text = $keepSp.Temp
+        $ui['T_UBatch'].Text = $keepSp.Ub; $ui.FaChk.IsChecked = $keepSp.Fa; $ui['T_CacheTypeK'].SelectedIndex = $keepSp.K; $ui['T_CacheTypeV'].SelectedIndex = $keepSp.V
+        $script:speedBest = $keepSp.Best; $script:speedFor = $keepSp.For; $ui.SpeedTestUseBtn.Visibility = $keepSp.UseVis; $ui.SpeedTestUseBtn.IsEnabled = $keepSp.UseOn
+        $script:ModelsDir = $keepSp.Models; Update-Models
+        for ($i = 0; $i -lt $ui.ModelBox.Items.Count; $i++) { if ($ui.ModelBox.Items[$i].Path -eq $keepSp.Sel) { $ui.ModelBox.SelectedIndex = $i; break } }
+        $ui.SpeedTestText.Text = $keepSp.Status; $ui.SpeedTestBox.Text = $keepSp.Box
+        Remove-Item -LiteralPath $spDir -Recurse -Force -ErrorAction Ignore
     }
     # settings for each model (plan AC-2.6): a model shows the settings that it ran with, and only Use puts
     # them in the boxes; Start keeps them; only plain values come back from settings.json
