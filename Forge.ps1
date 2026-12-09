@@ -388,7 +388,7 @@ function Test-NotAModelName([string]$name) { return [bool]($name -match '(?i)(^|
 function Get-Models([string]$dir) {
     if (-not (Test-Path $dir)) { return @() }
     $all = Get-ChildItem -Path $dir -Recurse -Filter *.gguf -File
-    foreach ($f in $all) {
+    $list = foreach ($f in $all) {
         if ($f.Name -like 'mmproj*' -or (Test-NotAModelName $f.Name)) { continue }
         $parts = @($f)
         $name = $f.BaseName
@@ -400,8 +400,12 @@ function Get-Models([string]$dir) {
         $mmproj = $all | Where-Object { $_.DirectoryName -eq $f.DirectoryName -and $_.Name -like 'mmproj*' } | Select-Object -First 1
         $gb = ($parts | Measure-Object Length -Sum).Sum / 1GB
         $label = '{0}  ({1:N1} GB, {2} part{3}{4})' -f $name, $gb, $parts.Count, $(if ($parts.Count -ne 1) { 's' }), $(if ($mmproj) { ', vision' })
-        [pscustomobject]@{ Label = $label; Path = $f.FullName; Mmproj = $mmproj.FullName }
+        [pscustomobject]@{ Label = $label; Path = $f.FullName; Mmproj = $mmproj.FullName; Name = $name }
     }
+    # two publishers can have one file name (<models>\owner\name): such labels also show the folder
+    $dups = @($list | Group-Object Name | Where-Object Count -gt 1 | ForEach-Object Name)
+    foreach ($m in @($list)) { if ($m.Name -in $dups) { $m.Label += '  [' + (Split-Path $m.Path).Substring($dir.TrimEnd('\').Length).TrimStart('\') + ']' } }
+    return @($list)
 }
 
 [xml]$xaml = @'
@@ -3189,13 +3193,24 @@ function Test-HfQuery([string]$text) { return [bool]($text -match '^[A-Za-z0-9][
 # ---- the file with the favorites and the models folder ----
 
 function Get-ModelsData {
-    $d = @{ modelsDir = ''; favorites = @(); parts = @{} }
+    $d = @{ modelsDir = ''; favorites = @(); parts = @{}; files = @{} }
     try {
         $o = Get-Content -LiteralPath $script:modelsFile -Raw -ErrorAction Stop | ConvertFrom-Json -AsHashtable
         if ($o.modelsDir -is [string]) { $d.modelsDir = $o.modelsDir }
         # an entry that is not a plain owner/name is dropped
         $d.favorites = @($o.favorites | Where-Object { $_ -is [System.Collections.IDictionary] -and (Test-HfName ([string]$_.repo)) } | ForEach-Object { @{ repo = [string]$_.repo; saved = [string]$_.saved } })
         if ($o.parts -is [System.Collections.IDictionary]) { foreach ($k in $o.parts.Keys) { if (Test-HfName ([string]$o.parts[$k])) { $d.parts[[string]$k] = [string]$o.parts[$k] } } }
+        # the record of a checked file (Set-FileRecord); a record that is not complete is dropped
+        if ($o.files -is [System.Collections.IDictionary]) {
+            foreach ($k in $o.files.Keys) {
+                $r = $o.files[$k]
+                try {
+                    if ($r -is [System.Collections.IDictionary] -and (Test-HfName ([string]$r.repo)) -and [string]$r.sha256 -cmatch '^[0-9a-f]{64}$') {
+                        $d.files[[string]$k] = @{ repo = [string]$r.repo; sha256 = [string]$r.sha256; size = [long]$r.size; written = [long]$r.written }
+                    }
+                } catch { }
+            }
+        }
     } catch { }
     return $d
 }
@@ -3219,6 +3234,71 @@ function Set-PartSource([string]$partPath, [string]$repo) {
     $d = Get-ModelsData
     if ($repo) { $d.parts[$partPath] = $repo } else { $d.parts.Remove($partPath) }
     Save-ModelsData $d
+}
+
+# The folder of a model: <models folder>\<owner>\<name>, as on huggingface.co/<owner>/<name>. Two
+# publishers can use one repository name and one file name, so the owner is a part of the folder.
+function Get-ModelDir([string]$repo) {
+    if (-not (Test-HfName $repo)) { throw "not a model name: $repo" }
+    $o, $n = $repo -split '/'
+    return (Join-Path (Join-Path $ModelsDir $o) $n)
+}
+
+# Before 2026-12-08 Forge put a model in <models folder>\<name>, without the owner.
+function Get-LegacyModelDir([string]$repo) { return (Join-Path $ModelsDir ($repo -split '/')[1]) }
+
+# The record of a file that certutil checked: its repository, SHA-256, size and time of writing. A file
+# counts as a file of a model only with a record of that model, and only while it stays as it was.
+function Set-FileRecord([string]$path, [string]$repo, [string]$sha, [long]$size) {
+    $it = Get-Item -LiteralPath $path -ErrorAction Stop
+    $d = Get-ModelsData
+    $d.files[$path] = @{ repo = $repo; sha256 = $sha.ToLowerInvariant(); size = $size; written = $it.LastWriteTimeUtc.Ticks }
+    Save-ModelsData $d
+}
+
+function Test-FileRecord($rec, [string]$repo, $f, [string]$path) {
+    if (-not $rec -or $rec.repo -ne $repo -or [string]$rec.sha256 -cne ([string]$f.sha).ToLowerInvariant() -or [long]$rec.size -ne [long]$f.size) { return $false }
+    $it = Get-Item -LiteralPath $path -ErrorAction Ignore
+    return [bool]($it -and $it.Length -eq [long]$f.size -and $it.LastWriteTimeUtc.Ticks -eq [long]$rec.written)
+}
+
+# One row for each file that a model needs: its parts and, for a vision model with no picture file in
+# its folder, the picture file (mmproj) of the repository. The details, the download, the disk check and
+# Check it read these rows (review findings 2, 4 and 5). State: verified (a record fits), unknown (a file
+# with no record), part, check (a full part: only certutil is left), restart (a part too large) or missing.
+# Dir is <models>\owner\name, or the old <models>\name when Check it found every part of the model there.
+# Other: files with these names in the old folder that no record ties to this model.
+function Get-ModelFileState($model, [string]$repo) {
+    $new = Get-ModelDir $repo; $old = Get-LegacyModelDir $repo
+    $rec = (Get-ModelsData).files
+    $oldOk = @($model.Files).Count -gt 0 -and @($model.Files | Where-Object { $p = Join-Path $old $_.name; -not (Test-FileRecord $rec[$p] $repo $_ $p) }).Count -eq 0
+    $dir = if ($oldOk) { $old } else { $new }
+    $need = @($model.Files)
+    $mm = if ($script:hfCache.ContainsKey($repo)) { $script:hfCache[$repo].Mmproj } else { $null }
+    if ($mm -and -not @(Get-ChildItem -LiteralPath $dir -Filter 'mmproj*.gguf' -File -ErrorAction Ignore).Count) { $need += $mm }
+    $rows = foreach ($f in $need) {
+        $final = Join-Path $dir $f.name; $part = $final + '.part'
+        $have = if (Test-Path -LiteralPath $part) { [long](Get-Item -LiteralPath $part).Length } else { [long]0 }
+        $state = if (Test-Path -LiteralPath $final) { if (Test-FileRecord $rec[$final] $repo $f $final) { 'verified' } else { 'unknown' } }
+                 elseif (Test-Path -LiteralPath $part) { switch (Get-PartAction $have ([long]$f.size)) { 'check' { 'check' } 'restart' { 'restart' } default { 'part' } } }
+                 else { 'missing' }
+        [pscustomobject]@{ Name = $f.name; Rel = $f.rel; Size = [long]$f.size; Sha = $f.sha; Path = $final; Have = $have; State = $state }
+    }
+    $other = if ($oldOk) { @() } else {
+        @($model.Files | ForEach-Object {
+            $p = Join-Path $old $_.name
+            if ((Test-Path -LiteralPath $p) -and -not (Test-FileRecord $rec[$p] $repo $_ $p)) { [pscustomobject]@{ Name = $_.name; Size = [long]$_.size; Sha = $_.sha; Path = $p } }
+        })
+    }
+    return [pscustomobject]@{ Dir = $dir; Rows = @($rows); Other = @($other) }
+}
+
+# The bytes that a download still needs on the disk (review finding 5): a checked file stays, a full part
+# needs only certutil, curl goes on at the end of a part, and the rest comes in full.
+function Get-DownloadNeed($rows) {
+    $need = [long]0
+    foreach ($r in @($rows)) { $need += switch ($r.State) { 'verified' { 0 } 'check' { 0 } 'part' { $r.Size - $r.Have } default { $r.Size } } }
+    return $need
 }
 
 # ---- pure helpers: text and numbers ----
@@ -3737,12 +3817,13 @@ function Show-ModelDetail($d) {
     } else {
         $hw = Get-ModelsHw
         $script:mDetailSig = Get-HwSignature $hw
-        $dir = Join-Path $ModelsDir (($d.Repo -split '/')[1])
         foreach ($m in $d.Models) {
             $fit = Get-ModelFit $m.Bytes $hw.VramMiB $hw.RamGB ([bool]$hw.Shared)
-            $first = $m.Files[0].name
-            $here = @($m.Files | Where-Object { -not (Test-Path -LiteralPath (Join-Path $dir $_.name)) }).Count -eq 0
-            $part = Test-Path -LiteralPath (Join-Path $dir ($first + '.part'))
+            # one answer for the details, the download, the disk check and Check it (Get-ModelFileState)
+            $fs = Get-ModelFileState $m $d.Repo
+            $here = @($fs.Rows | Where-Object { $_.State -ne 'verified' }).Count -eq 0
+            $part = @($fs.Rows | Where-Object { $_.State -in 'part', 'check', 'restart', 'verified' }).Count -gt 0
+            $checks = @($fs.Other) + @($fs.Rows | Where-Object { $_.State -eq 'unknown' })
             $grid = [Windows.Controls.Grid]::new()
             foreach ($w in '84', '*', 'Auto') {
                 $col = [Windows.Controls.ColumnDefinition]::new()
@@ -3755,7 +3836,7 @@ function Show-ModelDetail($d) {
             $mid = [Windows.Controls.StackPanel]::new(); $mid.VerticalAlignment = 'Center'
             $mn = New-ModelsLine $m.Name '' 13.5 'Medium'; $mn.TextWrapping = 'Wrap'; $mn.TextTrimming = 'None'
             $mid.Children.Add($mn) | Out-Null
-            $sub = ('{0:N1} GB{1}   {2}' -f ($m.Bytes / 1GB), $(if ($m.Files.Count -gt 1) { ", $($m.Files.Count) parts" }), $(if ($here) { 'on this computer' } else { $fit.Text }))
+            $sub = ('{0:N1} GB{1}   {2}' -f ($m.Bytes / 1GB), $(if ($m.Files.Count -gt 1) { ", $($m.Files.Count) parts" }), $(if ($here) { 'on this computer' } elseif ($part) { '{0:N1} GB left to download   {1}' -f ((Get-DownloadNeed $fs.Rows) / 1GB), $fit.Text } else { $fit.Text }))
             $mid.Children.Add((New-ModelsLine $sub '#A3A9B5' 12 '')) | Out-Null
             [Windows.Controls.Grid]::SetColumn($mid, 1); $grid.Children.Add($mid) | Out-Null
             if (-not $here -and $fit.State -ne 'too large') {
@@ -3770,6 +3851,20 @@ function Show-ModelDetail($d) {
             $line = [Windows.Controls.Border]::new(); $line.BorderBrush = $win.FindResource('Line'); $line.BorderThickness = [Windows.Thickness]::new(0, 0, 0, 1)
             $line.Padding = [Windows.Thickness]::new(18, 8, 18, 8); $line.Child = $grid
             $p.Children.Add($line) | Out-Null
+            # a file with one of these names that no record ties to this model: Check it reads it
+            if ($checks.Count) {
+                $differs = @($checks | Where-Object { $script:otherSource[$_.Path] -eq $d.Repo })
+                $text = if ($differs.Count) { 'The file {0} is not a file of this model: its SHA-256 is different. A download of this model goes into {1}.' -f $differs[0].Path, (Get-ModelDir $d.Repo) }
+                        else { 'A file with this name is in {0}. Forge cannot tell if it came from this publisher.' -f (Split-Path $checks[0].Path) }
+                $p.Children.Add((New-DetailText $text '#F2C14E')) | Out-Null
+                if (-not $differs.Count) {
+                    $cb = [Windows.Controls.Button]::new(); $cb.Content = 'Check it'; $cb.HorizontalAlignment = 'Left'; $cb.Margin = [Windows.Thickness]::new(18, 0, 18, 8)
+                    $cb.IsEnabled = -not $script:setupBusy
+                    $cb.Tag = [pscustomobject]@{ Model = $m; Repo = $d.Repo }
+                    $cb.Add_Click({ param($sender, $e) try { Start-ModelCheck $sender.Tag.Model $sender.Tag.Repo } catch { $ui.ModelsText.Text = "Failed: $_" } })
+                    $p.Children.Add($cb) | Out-Null
+                }
+            }
         }
     }
     $open = [Windows.Controls.Button]::new(); $open.Content = 'Open on Hugging Face'; $open.HorizontalAlignment = 'Left'; $open.Margin = [Windows.Thickness]::new(18, 12, 18, 14); $open.Tag = $d.Repo
@@ -3830,16 +3925,19 @@ function Start-ModelDownload($model, [string]$repo, [switch]$Confirmed) {
     if (-not (Test-HfName $repo)) { return }
     $curl = Join-Path $env:SystemRoot 'System32\curl.exe'; $cert = Join-Path $env:SystemRoot 'System32\certutil.exe'
     if (-not (Test-Path -LiteralPath $curl) -or -not (Test-Path -LiteralPath $cert)) { Set-ModelsStatus 'This Windows has no curl.exe or certutil.exe. Download the file in a browser, and put it in the models folder.'; return }
-    $dir = Join-Path $ModelsDir (($repo -split '/')[1])
+    # one answer for the details, the download, the disk check and Check it (Get-ModelFileState): the files
+    # that this model still needs in its own folder, with the picture file (mmproj) of a vision model
+    $fs = Get-ModelFileState $model $repo
+    $dir = $fs.Dir
+    $files = @($fs.Rows | Where-Object { $_.State -ne 'verified' })
+    if (-not $files.Count) { Set-ModelsStatus "$($model.Name) is on this computer already."; return }
+    $mm = @($files | Where-Object { $_.Name -like 'mmproj*' })
+    $need = Get-DownloadNeed $fs.Rows; $total = [long](($fs.Rows | Measure-Object Size -Sum).Sum)
+    if ((Get-FreeGB $dir) * 1GB -lt $need * 1.02) { Set-ModelsStatus ('Not sufficient disk space: the download needs {0:N1} GB more on the drive of {1}.' -f ($need / 1GB), $ModelsDir); return }
+    if (-not $Confirmed -and -not (Confirm-User ("Download this model?`n`n{0}{4}`nFrom: huggingface.co/{1}`nTo: {2}`nSize: {3:N1} GB   {5:N1} GB are here   {6:N1} GB to download`n`nA download that stops continues at the same place the next time." -f $model.Name, $repo, $dir, ($total / 1GB), $(if ($mm.Count) { "`nWith: $($mm[0].Name) (for images)" }), (($total - $need) / 1GB), ($need / 1GB)) 'Models')) { return }
     try { New-Item -ItemType Directory -Force -Path $dir | Out-Null } catch { Set-ModelsStatus "Cannot make the folder $dir : $_"; return }
-    # a vision model also needs its picture file (mmproj); get it when it is not there
-    $files = @($model.Files)
-    $mm = if ($script:hfCache.ContainsKey($repo)) { $script:hfCache[$repo].Mmproj } else { $null }
-    $hasMm = @(Get-ChildItem -LiteralPath $dir -Filter 'mmproj*.gguf' -File -ErrorAction Ignore).Count -gt 0
-    if ($mm -and -not $hasMm) { $files += $mm }
-    $gb = (($files | Measure-Object size -Sum).Sum) / 1GB
-    if ((Get-FreeGB $dir) -lt $gb * 1.02) { Set-ModelsStatus ('Not sufficient disk space: the model needs {0:N1} GB on the drive of {1}.' -f $gb, $ModelsDir); return }
-    if (-not $Confirmed -and -not (Confirm-User ("Download this model?`n`n{0}{4}`nFrom: huggingface.co/{1}`nTo: {2}`nSize: {3:N1} GB`n`nA download that stops continues at the same place the next time." -f $model.Name, $repo, $dir, $gb, $(if ($files.Count -gt $model.Files.Count) { "`nWith: $($mm.name) (for images)" })) 'Models')) { return }
+    # a file with no record becomes a part again: certutil checks it, or curl goes on, or it starts again
+    foreach ($r in @($files | Where-Object { $_.State -eq 'unknown' })) { Move-Item -LiteralPath $r.Path -Destination ($r.Path + '.part') -Force }
     $script:dl = [pscustomobject]@{ Assets = $files; Index = 0; Dir = $dir; Release = $model.Name; Tag = $repo; Backend = 'model' }
     $script:setupBusy = $true
     try {
@@ -3848,11 +3946,6 @@ function Start-ModelDownload($model, [string]$repo, [switch]$Confirmed) {
         $list = [System.Collections.Generic.List[object]]::new()
         foreach ($f in $files) {
             $part = Join-Path $dir ($f.name + '.part'); $final = Join-Path $dir $f.name
-            if (Test-Path -LiteralPath $final) {
-                # this file is complete from an earlier run
-                $list.Add((New-Step "have $($f.name)" $env:ComSpec ([string[]]@('/d', '/c', 'exit 0')) $dir $null { $script:dl.Index++ }))
-                continue
-            }
             $have = if (Test-Path -LiteralPath $part) { (Get-Item -LiteralPath $part).Length } else { 0 }
             $action = Get-PartAction $have $f.size
             if ($action -eq 'restart') { Remove-Item -LiteralPath $part -Force }
@@ -3877,6 +3970,8 @@ function Start-ModelDownload($model, [string]$repo, [switch]$Confirmed) {
                 }
                 Move-Item -LiteralPath $part -Destination (Join-Path $script:dl.Dir $f.name) -Force
                 Set-PartSource $part ''
+                # the record ties the checked file to this model (Test-FileRecord)
+                Set-FileRecord (Join-Path $script:dl.Dir $f.name) $script:dl.Tag $f.sha $f.size
                 Add-UpdLog "$($f.name): size and checksum are correct."
                 $script:lastHash = ''
                 $script:dl.Index++
@@ -3903,6 +3998,50 @@ function Start-ModelDownload($model, [string]$repo, [switch]$Confirmed) {
             Stop-SetupWork $why
         } { Stop-SetupWork 'The download was stopped. Press Continue to go on at the same place.' }
     } catch { Stop-SetupWork "The download could not start: $($_.Exception.Message)" }
+}
+
+# Check it: certutil reads the files that have the names of this model's files but no record of it, and
+# compares each SHA-256 with the one of Hugging Face. A match writes the record; a difference is kept in
+# $script:otherSource, and the details then say that the file came from another source.
+$script:otherSource = @{}
+function Start-ModelCheck($model, [string]$repo) {
+    if ($script:setupBusy -or $script:step -or $script:upd -in $script:updBusy) { Set-ModelsStatus 'Another task runs now. Try again when it is complete.'; return }
+    if (-not (Test-HfName $repo)) { return }
+    $cert = Join-Path $env:SystemRoot 'System32\certutil.exe'
+    if (-not (Test-Path -LiteralPath $cert)) { Set-ModelsStatus 'This Windows has no certutil.exe, so Forge cannot check the file.'; return }
+    $fs = Get-ModelFileState $model $repo
+    $items = @(@($fs.Other) + @($fs.Rows | Where-Object { $_.State -eq 'unknown' }))
+    if (-not $items.Count) { return }
+    $script:dl = [pscustomobject]@{ Assets = $items; Index = 0; Dir = (Split-Path $items[0].Path); Release = $model.Name; Tag = $repo; Backend = 'model' }
+    $script:setupBusy = $true
+    try {
+        Show-ModelsBusy $true
+        $list = [System.Collections.Generic.List[object]]::new()
+        foreach ($it in $items) {
+            $list.Add((New-Step "check $($it.Name)" $cert ([string[]]@('-hashfile', $it.Path, 'SHA256')) (Split-Path $it.Path) $null {
+                $c = $script:dl.Assets[$script:dl.Index]
+                if ($script:lastHash -and $script:lastHash -ceq ([string]$c.Sha).ToLowerInvariant()) {
+                    Set-FileRecord $c.Path $script:dl.Tag $c.Sha $c.Size
+                    [void]$script:otherSource.Remove($c.Path)
+                    Add-UpdLog "$($c.Name): the SHA-256 is the one of $($script:dl.Tag)."
+                } else {
+                    $script:otherSource[$c.Path] = $script:dl.Tag
+                    Add-UpdLog "$($c.Name): the SHA-256 is not the one of $($script:dl.Tag). The file came from another source."
+                }
+                $script:lastHash = ''
+                $script:dl.Index++
+            }))
+        }
+        $script:lastHash = ''
+        Set-ModelsStatus "Checking $($items.Count) file(s) of $($model.Name). A large file takes some minutes..."
+        Start-Steps $list {
+            $script:dl = $null; $script:setupBusy = $false
+            Show-ModelsBusy $false
+            Update-Models
+            try { Update-ModelsView; if ($script:mSelected -and $script:hfCache.ContainsKey($script:mSelected)) { Show-ModelDetail $script:hfCache[$script:mSelected] } } catch { }
+            Set-ModelsStatus 'The check is complete. The details show the result.'
+        } { param($s, $code) Stop-SetupWork "Forge could not compute the checksum of the file (certutil code $code)." } { Stop-SetupWork 'The check was stopped.' }
+    } catch { Stop-SetupWork "The check could not start: $($_.Exception.Message)" }
 }
 
 # ---- Setup: install or update one tool with winget ----
@@ -4909,6 +5048,62 @@ if ($SelfTest) {
     $md = Get-ModelsData
     "favorites: after add, add, bad, remove [$fav1] | a changed file keeps [$(($md.favorites | ForEach-Object { $_.repo }) -join ', ')] and parts [$($md.parts.Count)] | folder [$($md.modelsDir)]"
     Remove-Item -LiteralPath $tempMf -Force -ErrorAction Ignore; $script:modelsFile = $keepMf
+    # Review findings 2, 4 and 5: a model counts as here only with its own checked files. A temp models
+    # folder and a temp models file stand in for the user's; two owners use one name and one file name.
+    $keepMd = $script:ModelsDir; $keepMf3 = $script:modelsFile; $keepSelM = [string]$ui.ModelBox.SelectedItem.Path
+    $mRoot = Join-Path ([System.IO.Path]::GetTempPath()) ('forge-models-test-' + [guid]::NewGuid().ToString('N'))
+    $tempMf3 = Join-Path ([System.IO.Path]::GetTempPath()) ('forge-models-' + [guid]::NewGuid().ToString('N') + '.json')
+    New-Item -ItemType Directory -Force -Path $mRoot | Out-Null
+    $repoA = 'owner-a/Foo-GGUF'; $repoB = 'owner-b/Foo-GGUF'; $repoC = 'owner-c/Vis-GGUF'; $repoD = 'owner-d/Big-GGUF'
+    try {
+        $script:ModelsDir = $mRoot; $script:modelsFile = $tempMf3
+        $fileBytes = [byte[]](1, 2, 3)
+        $shaA = [System.Convert]::ToHexString([System.Security.Cryptography.SHA256]::HashData($fileBytes)).ToLowerInvariant()
+        $mkD = { param($repo, $files) Convert-HfDetail ([pscustomobject]@{ id = $repo; downloads = 1; likes = 0; lastModified = '2026-12-01T00:00:00.000Z'; gated = $false; pipeline_tag = 'text-generation'
+            cardData = [pscustomobject]@{ license = 'mit'; base_model = @() }; gguf = [pscustomobject]@{ chat_template = ''; architecture = 'x'; context_length = 4096; total = 1 }
+            siblings = @($files | ForEach-Object { & $mkS $_[0] $_[1] $_[2] }) }) }
+        $dA = & $mkD $repoA @(, @('Foo-Q4_K_M.gguf', 3, $shaA)); $dB = & $mkD $repoB @(, @('Foo-Q4_K_M.gguf', 3, ('b' * 64)))
+        foreach ($x in $dA, $dB) { $script:hfCache[$x.Repo] = $x }
+        # the file of owner a, where 9b54289 put it: <models>\Foo-GGUF, with no owner and no record
+        $oldFile = Join-Path $mRoot 'Foo-GGUF\Foo-Q4_K_M.gguf'
+        New-Item -ItemType Directory -Force -Path (Split-Path $oldFile) | Out-Null; [System.IO.File]::WriteAllBytes($oldFile, $fileBytes)
+        $fsB = Get-ModelFileState $dB.Models[0] $repoB
+        Assert-Check (@($fsB.Rows | Where-Object State -ne 'verified').Count -gt 0 -and $fsB.Other.Count -eq 1) "a file with the name of another owner's file is not this model's file (owner b: [$(($fsB.Rows | ForEach-Object State) -join ', ')], other files [$($fsB.Other.Count)])"
+        Assert-Check ((Get-ModelDir $repoB) -eq (Join-Path $mRoot 'owner-b\Foo-GGUF')) "a new download goes into the folder of its owner ($((Get-ModelDir $repoB).Substring($mRoot.Length)))"
+        # Check it: certutil reads the old file; it is the file of owner a, not of owner b
+        $pumpM = { for ($i = 0; $i -lt 150 -and ($script:step -or $script:steps.Count -or $script:setupBusy); $i++) { Start-Sleep -Milliseconds 100; Update-Tasks } }
+        Start-ModelCheck $dA.Models[0] $repoA; & $pumpM
+        $fsA = Get-ModelFileState $dA.Models[0] $repoA
+        Start-ModelCheck $dB.Models[0] $repoB; & $pumpM
+        $fsB2 = Get-ModelFileState $dB.Models[0] $repoB
+        Assert-Check ($fsA.Dir -eq (Split-Path $oldFile) -and @($fsA.Rows | Where-Object State -ne 'verified').Count -eq 0 -and @($fsB2.Rows | Where-Object State -eq 'verified').Count -eq 0 -and $script:otherSource[$oldFile] -eq $repoB) "Check it ties a file to the model whose SHA-256 it has (owner a: [$(($fsA.Rows | ForEach-Object State) -join ', ')] in $(Split-Path $fsA.Dir -Leaf), owner b: [$(($fsB2.Rows | ForEach-Object State) -join ', ')], another source for owner b: $($script:otherSource[$oldFile] -eq $repoB))"
+        # a vision model: the model file is here and checked; the picture file stopped as a part
+        $dC = & $mkD $repoC @(@('Vis-Q4_K_M.gguf', 3, $shaA), @('mmproj-Vis-f16.gguf', 3, ('c' * 64))); $script:hfCache[$repoC] = $dC
+        $dirC = Get-ModelDir $repoC; New-Item -ItemType Directory -Force -Path $dirC | Out-Null
+        [System.IO.File]::WriteAllBytes((Join-Path $dirC 'Vis-Q4_K_M.gguf'), $fileBytes); Set-FileRecord (Join-Path $dirC 'Vis-Q4_K_M.gguf') $repoC $shaA 3
+        [System.IO.File]::WriteAllBytes((Join-Path $dirC 'mmproj-Vis-f16.gguf.part'), [byte[]](1))
+        $fsC = Get-ModelFileState $dC.Models[0] $repoC
+        Assert-Check (@($fsC.Rows | Where-Object State -ne 'verified').Count -gt 0 -and @($fsC.Rows | Where-Object { $_.Name -like 'mmproj*' -and $_.State -eq 'part' }).Count -eq 1) "a stopped picture file keeps the model from ready ([$(($fsC.Rows | ForEach-Object { "$($_.Name)=$($_.State)" }) -join ', ')])"
+        # a continued download: 35 of 40 bytes are here, then all 40
+        $dD = & $mkD $repoD @(, @('Big-Q4_K_M.gguf', 40, ('d' * 64))); $script:hfCache[$repoD] = $dD
+        $dirD = Get-ModelDir $repoD; New-Item -ItemType Directory -Force -Path $dirD | Out-Null
+        [System.IO.File]::WriteAllBytes((Join-Path $dirD 'Big-Q4_K_M.gguf.part'), [byte[]]::new(35))
+        $needPart = Get-DownloadNeed (Get-ModelFileState $dD.Models[0] $repoD).Rows
+        [System.IO.File]::WriteAllBytes((Join-Path $dirD 'Big-Q4_K_M.gguf.part'), [byte[]]::new(40))
+        $needFull = Get-DownloadNeed (Get-ModelFileState $dD.Models[0] $repoD).Rows
+        Assert-Check ($needPart -eq 5 -and $needFull -eq 0) "a continued download needs only the bytes left (35 of 40 here: $needPart | a full part: $needFull)"
+        # the model box: one file name from two owners
+        foreach ($o in 'owner-x', 'owner-y') { $dx = Join-Path $mRoot "$o\Dup-GGUF"; New-Item -ItemType Directory -Force -Path $dx | Out-Null; [System.IO.File]::WriteAllBytes((Join-Path $dx 'Dup-Q4.gguf'), $fileBytes) }
+        $dupLabels = @(Get-Models $mRoot | Where-Object { $_.Path -like '*Dup-Q4.gguf' } | ForEach-Object Label)
+        Assert-Check ($dupLabels.Count -eq 2 -and ($dupLabels -join ' ') -match 'owner-x\\Dup-GGUF' -and ($dupLabels -join ' ') -match 'owner-y\\Dup-GGUF') "the model box shows the folder when two owners have one file name ([$($dupLabels -join ' | ')])"
+    } finally {
+        foreach ($k in $repoA, $repoB, $repoC, $repoD) { [void]$script:hfCache.Remove($k) }
+        $script:otherSource.Clear()
+        $script:ModelsDir = $keepMd; $script:modelsFile = $keepMf3; Update-Models
+        for ($i = 0; $i -lt $ui.ModelBox.Items.Count; $i++) { if ($ui.ModelBox.Items[$i].Path -eq $keepSelM) { $ui.ModelBox.SelectedIndex = $i; break } }
+        Remove-Item -LiteralPath $mRoot -Recurse -Force -ErrorAction Ignore
+        Remove-Item -LiteralPath $tempMf3 -Force -ErrorAction Ignore
+    }
     $pumpHf = { param($max) for ($i = 0; $i -lt $max -and ($script:hfJobs.Count -or $script:fitQueue.Count); $i++) { Start-Sleep -Milliseconds 100; Update-HfJobs } }
     if ($script:setupSim['mrepo']) {
         try {
@@ -4942,11 +5137,14 @@ if ($SelfTest) {
     function Invoke-WithTempModels([scriptblock]$body) {
         $keepModels = $script:ModelsDir; $keepSel = [string]$ui.ModelBox.SelectedItem.Path
         $tempModels = Join-Path ([System.IO.Path]::GetTempPath()) ('forge-hftest-' + [guid]::NewGuid().ToString('N'))
-        $script:ModelsDir = $tempModels
+        $keepMfT = $script:modelsFile; $tempMfT = $tempModels + '.json'
+        $script:ModelsDir = $tempModels; $script:modelsFile = $tempMfT
         try { & $body }
         finally {
-            # only the temp folder of this test goes, whatever the models folder is now
+            # only the temp folder and the temp models file of this test go, whatever the variables hold now
             try { Remove-Item -LiteralPath $tempModels -Recurse -Force -ErrorAction Stop } catch { }
+            try { Remove-Item -LiteralPath $tempMfT -Force -ErrorAction Stop } catch { }
+            $script:modelsFile = $keepMfT
             $script:ModelsDir = $keepModels; Update-Models
             for ($i = 0; $i -lt $ui.ModelBox.Items.Count; $i++) { if ($ui.ModelBox.Items[$i].Path -eq $keepSel) { $ui.ModelBox.SelectedIndex = $i; break } }
         }
@@ -4994,6 +5192,7 @@ if ($SelfTest) {
                 Start-ModelDownload $real[0] $script:setupSim['hftest'] -Confirmed; & $waitDl
                 $got = @(Get-ChildItem -LiteralPath $ModelsDir -Recurse -File -ErrorAction Ignore)
                 "hf download test: files [$(($got | ForEach-Object { "$($_.Name) $([math]::Round($_.Length / 1MB)) MB" }) -join ', ')] | page says: $($ui.ModelsText.Text)"
+                "hf download test state: $(((Get-ModelFileState $real[0] $script:setupSim['hftest']).Rows | ForEach-Object { "$($_.Name)=$($_.State)" }) -join ', ') | folder: $((Get-ModelFileState $real[0] $script:setupSim['hftest']).Dir.Substring($ModelsDir.Length))"
                 if ($got.Count) {
                     # the case of a stop during the checksum: the part file is complete. The next run must go to the check.
                     $logBefore = $ui.UpdLog.Text.Length
