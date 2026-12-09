@@ -28,7 +28,8 @@ using System.Text;
 // Reads the loading progress that llama-server sends on /models/sse while a model loads.
 // With no key given it asks again until the server answers. With a key it makes ONE request and
 // never a second one: the caller gives a key only for the server this window started, after it
-// checked that this server owns the port. This is the only place where Forge sends the key.
+// checked that this server owns the port. Forge sends the key only here and in LlamaStats (the live
+// numbers, below), both times on a connection that the caller checked (Open-CheckedConnection).
 public class LlamaLoadProgress {
     public volatile int Status;        // 0 = no answer yet, 200 = events arrive, other = the HTTP code of a refusal
     public volatile string Stage = "";
@@ -161,6 +162,55 @@ public class LlamaLoadProgress {
             }
         } catch { }
         return true;
+    }
+}
+
+// The live numbers of the server this window started: /metrics and /slots (plan item 3). The caller opens a
+// connection and looks up the process that holds its server side (Open-CheckedConnection); only when that is
+// the server this window started does it make this client, with that connection. The client never opens a
+// connection of its own: when the connection ends, each later request fails and Spent is true, and the caller
+// makes a new checked connection. So the key goes only to the process that was checked.
+public class LlamaStats : IDisposable {
+    readonly System.Net.Http.HttpClient client;
+    readonly System.Net.Sockets.Socket sock;
+    int used;
+    // true when the connection ended (the server closed it, or said that it will): make a new checked one
+    public volatile bool Spent;
+
+    public LlamaStats(System.Net.Sockets.Socket sock) {
+        this.sock = sock;
+        var h = new System.Net.Http.SocketsHttpHandler {
+            AllowAutoRedirect = false, UseProxy = false, UseCookies = false,
+            MaxConnectionsPerServer = 1,
+            PooledConnectionIdleTimeout = System.TimeSpan.FromMinutes(10),
+            PooledConnectionLifetime = System.Threading.Timeout.InfiniteTimeSpan
+        };
+        h.ConnectCallback = (ctx, ct) => {
+            // the checked connection, one time; never a second one
+            if (System.Threading.Interlocked.Exchange(ref used, 1) != 0) { Spent = true; throw new System.IO.IOException("no checked connection"); }
+            return new System.Threading.Tasks.ValueTask<System.IO.Stream>(new System.Net.Sockets.NetworkStream(sock, true));
+        };
+        client = new System.Net.Http.HttpClient(h) { Timeout = System.TimeSpan.FromSeconds(20), MaxResponseContentBufferSize = 4 << 20 };
+    }
+
+    // the answer as { HTTP code, body }; code 0: no answer (the connection ended, the time ran out, or the body was too large)
+    public async System.Threading.Tasks.Task<string[]> Get(string url, string key) {
+        try {
+            using (var req = new System.Net.Http.HttpRequestMessage(System.Net.Http.HttpMethod.Get, url)) {
+                if (!string.IsNullOrEmpty(key)) req.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", key);
+                using (var r = await client.SendAsync(req)) {
+                    if (r.Headers.ConnectionClose == true) Spent = true;
+                    string body = await r.Content.ReadAsStringAsync();
+                    return new string[] { ((int)r.StatusCode).ToString(), body };
+                }
+            }
+        } catch { return new string[] { "0", "" }; }
+    }
+
+    public void Dispose() {
+        try { client.Dispose(); } catch { }
+        // a socket that the client never took is closed here
+        if (System.Threading.Interlocked.Exchange(ref used, 1) == 0) { try { sock.Dispose(); } catch { } }
     }
 }
 
@@ -714,10 +764,15 @@ function Get-Models([string]$dir) {
             <StackPanel DockPanel.Dock="Right" Margin="0,0,36,0" VerticalAlignment="Center"><TextBlock Text="ADDRESS" Style="{StaticResource Cap}"/><TextBlock x:Name="AddrText" Text="http://127.0.0.1:8080" FontFamily="{StaticResource Mono}" FontSize="14" Margin="0,4,0,0"/></StackPanel>
             <StackPanel><TextBlock Text="STATE" Style="{StaticResource Cap}"/>
               <StackPanel Orientation="Horizontal" Margin="0,7,0,0"><Border x:Name="ChipStopped" CornerRadius="13" Padding="12,4" Margin="0,0,8,0" BorderThickness="1" BorderBrush="{StaticResource Line}"><TextBlock x:Name="ChipTextStopped" Text="Stopped" Foreground="{StaticResource Muted}"/></Border><Border x:Name="ChipLoading" CornerRadius="13" Padding="12,4" Margin="0,0,8,0" BorderThickness="1" BorderBrush="{StaticResource Line}"><TextBlock x:Name="ChipTextLoading" Text="Loading" Foreground="{StaticResource Muted}"/></Border><Border x:Name="ChipReady" CornerRadius="13" Padding="12,4" Margin="0,0,8,0" BorderThickness="1" BorderBrush="{StaticResource Line}"><TextBlock x:Name="ChipTextReady" Text="Ready" Foreground="{StaticResource Muted}"/></Border><Border x:Name="ChipFailed" CornerRadius="13" Padding="12,4" Margin="0,0,8,0" BorderThickness="1" BorderBrush="{StaticResource Line}"><TextBlock x:Name="ChipTextFailed" Text="Failed" Foreground="{StaticResource Muted}"/></Border></StackPanel>
-              <StackPanel x:Name="LoadPanel" Visibility="Hidden" Margin="0,12,28,0">
+              <Grid Margin="0,12,28,0">
+              <StackPanel x:Name="LoadPanel" Visibility="Hidden">
                 <ProgressBar x:Name="LoadBar" Height="8" Minimum="0" Maximum="100" Value="0" Background="#2E333D" Foreground="#FF8A3D" BorderThickness="0"/>
                 <TextBlock x:Name="LoadText" Text=" " Style="{StaticResource Hint}" Margin="0,6,0,0"/>
-              </StackPanel></StackPanel>
+              </StackPanel>
+              <StackPanel x:Name="LivePanel" Visibility="Hidden">
+                <TextBlock x:Name="LiveText" Text=" " FontFamily="{StaticResource Mono}" FontSize="12.5" TextWrapping="Wrap"/>
+                <TextBlock x:Name="SlotsText" Text=" " Style="{StaticResource Hint}" TextWrapping="Wrap" Margin="0,5,0,0"/>
+              </StackPanel></Grid></StackPanel>
           </DockPanel>
         </Border>
         <Border Grid.Row="2" Style="{StaticResource Card}" Margin="0,0,0,14">
@@ -1169,7 +1224,13 @@ $script:loadModeSet = $false   # the load mode was set to none one time for exac
 $win.TaskbarItemInfo = [System.Windows.Shell.TaskbarItemInfo]::new()
 $script:loadStart = $null      # when the start of the model began
 $script:loadTimes = @{}        # model file -> seconds its last load took, for the estimate
-$script:speedBlocked = $false # the server refused the speed request (it has a key); ask no more
+$script:speedBlocked = $false # the server refused the request for its numbers (401, 403, 404, 501): ask no more until the next start
+$script:stats = $null         # LlamaStats: the client of the checked connection to the server of this window
+$script:statsRound = $null    # the request that runs: Kind (metrics or slots) and Task
+$script:statsNext = 0         # the tick of the next round of requests
+$script:live = $null          # the numbers that the Server page shows (Show-Live)
+$script:slotsOff = $false     # the server refused /slots (for example --no-slots): ask no more until the next start
+$script:gpuMem = $null        # used and total MiB of the NVIDIA card, from nvidia-smi
 $script:keyRequired = $false # the key box, as it was at the last start
 $script:startKey = ''       # key given to the server this window started
 $script:secretValues = @()  # masked in every log line while set
@@ -1192,8 +1253,9 @@ $script:lastCheck = ''
 $script:web = $null
 $script:smokeResult = 'webview: not started'
 
-# No request made here carries an API key: the chat page asks for the key itself. The one place
-# that sends the key is the loading progress request (LlamaLoadProgress), to our own server only.
+# No request made here carries an API key: the chat page asks for the key itself. Only two kinds of request
+# send the key, both to the server that this window started and on a connection that Open-CheckedConnection
+# checked: the loading progress (LlamaLoadProgress) and the live numbers (LlamaStats, Update-Monitor).
 function Get-Text([string]$url) {
     $r = $http.GetAsync($url).GetAwaiter().GetResult()
     return [pscustomobject]@{ Code = [int]$r.StatusCode; Body = $r.Content.ReadAsStringAsync().GetAwaiter().GetResult() }
@@ -1632,6 +1694,9 @@ function Set-State([string]$s, [string]$text) {
     $ui.ModelBox.IsEnabled = -not $busy
     # stays editable for an outside server: a new port lets go of it
     $ui.PortBox.IsEnabled = (-not $busy) -or $script:external
+    # the live numbers: only while Ready; each other state ends the requests for them (plan AC-3.5)
+    if ($s -ne 'Ready') { Stop-Monitor }
+    Show-Live
 }
 
 # A line that the server printed. The reader ends a server line only at a line feed, so a value
@@ -1684,16 +1749,21 @@ function Get-KeyFileProblem([string]$path) {
 # a key or token with a line break or another control character cannot be masked in a log
 function Test-KeyHasControlChar([string]$value) { return [bool]($value -match '[\x00-\x1F\x7F]') }
 
-# A connection to the port whose server side is held by the process $serverPid, or $null.
-# The connection is opened first and looked up after, so the answer is about this very connection
-# and not about who listened a moment before. The caller sends the API key on it and nowhere else.
-function Open-CheckedConnection([int]$port, [int]$serverPid) {
+# A connection to the port whose server side is held by the process $serverPid that started at $serverStart,
+# or $null. The connection is opened first and looked up after, so the answer is about this very connection
+# and not about who listened a moment before. The start time makes sure that it is the same process, not a
+# new one with an old id (plan AC-3.1); a call without a start time gets no connection. The caller sends the
+# API key on it and nowhere else. The lookup takes about 0.4 s.
+function Open-CheckedConnection([int]$port, [int]$serverPid, [datetime]$serverStart) {
     $sock = [System.Net.Sockets.Socket]::new([System.Net.Sockets.AddressFamily]::InterNetwork, [System.Net.Sockets.SocketType]::Stream, [System.Net.Sockets.ProtocolType]::Tcp)
     try {
         $sock.Connect([System.Net.IPAddress]::Loopback, $port)
         $mine = $sock.LocalEndPoint.Port
         $rows = @(Get-NetTCPConnection -LocalPort $port -RemotePort $mine -ErrorAction SilentlyContinue | Where-Object { $_.LocalAddress -eq '127.0.0.1' })
-        if ($rows.Count -eq 1 -and $serverPid -gt 0 -and [int]$rows[0].OwningProcess -eq $serverPid) { return $sock }
+        if ($rows.Count -eq 1 -and $serverPid -gt 0 -and [int]$rows[0].OwningProcess -eq $serverPid) {
+            $p = Get-Process -Id $serverPid -ErrorAction SilentlyContinue
+            if ($p -and $p.StartTime -eq $serverStart) { return $sock }
+        }
     } catch { }
     $sock.Dispose()
     return $null
@@ -2136,6 +2206,208 @@ function Stop-Server {
     $ui.SpeedText.Text = 'Speed: -'
 }
 
+# ---- the live numbers of the server (plan item 3) ----
+# Forge asks /metrics and /slots only of the server that this window started: the same process (id and start
+# time) holds the server side of the connection (plan AC-3.1). The key goes with them when that server needs
+# one (Bryan, 2026-12-09: "Yes, only to the server that this window started"). The lookup of the owner of a
+# connection takes about 0.4 s, so the checked connection is kept for the next requests; the server ends it
+# after 100 requests or 5 s with no request, and a new checked connection is made then. /metrics neither wakes
+# a sleeping server (--sleep-idle-seconds) nor counts as work for it, but /slots does both: so /slots is asked
+# only while /metrics shows a request in work. While the server is not Ready, nothing is asked (AC-3.5).
+function Test-MonitorOwn { return [bool]($script:state -eq 'Ready' -and -not $script:external -and $script:activePort -and $runner.Running) }
+function Get-MonitorKey { if ($script:keyRequired) { return $script:startKey } else { return '' } }
+function New-LiveNumbers { return [pscustomobject]@{ Gen = $null; Prompt = $null; Slots = $null; Note = ''; SlotsNote = ''; RamUsed = $null; RamTotal = $null } }
+
+function Stop-Stats {
+    if ($script:stats) { try { $script:stats.Dispose() } catch { } }
+    $script:stats = $null
+    $script:statsRound = $null
+}
+
+# no client, no request, no numbers: the server is not Ready, or it starts again
+function Stop-Monitor {
+    Stop-Stats
+    $script:live = $null
+    $script:statsNext = 0
+    $script:slotsOff = $false
+}
+
+# One value of /metrics: lines "llamacpp:<name> <value>". $null when the line is not there.
+function Get-MetricValue([string]$text, [string]$name) {
+    if ($text -cmatch "(?m)^llamacpp:$([regex]::Escape($name))[ \t]+(\S+)[ \t]*\r?$") {
+        $v = 0.0
+        if ([double]::TryParse($Matches[1], [Globalization.NumberStyles]::Float, [Globalization.CultureInfo]::InvariantCulture, [ref]$v)) { return $v }
+    }
+    return $null
+}
+
+# The two speeds are gauges of the server over the time since the last request for /metrics, so they are 0
+# after a time with no work. requests_processing and requests_deferred tell if a request is in work.
+function Read-ServerMetrics([string]$text) {
+    $gen = Get-MetricValue $text 'predicted_tokens_seconds'
+    $pr = Get-MetricValue $text 'prompt_tokens_seconds'
+    if ($null -eq $gen -and $null -eq $pr) { return $null }
+    return [pscustomobject]@{ Gen = [double]$gen; Prompt = [double]$pr; Busy = [int](Get-MetricValue $text 'requests_processing'); Deferred = [int](Get-MetricValue $text 'requests_deferred') }
+}
+
+# /slots: one entry for each slot. A slot is busy while is_processing is true; n_prompt_tokens is what its
+# context holds now (the prompt and the tokens made so far), n_ctx the size of its context. Older builds lack
+# some fields: a missing number stays unknown ($null), not 0. The body can hold the text of the prompts
+# (LLAMA_SERVER_SLOTS_DEBUG), so it is never shown or logged.
+function Read-ServerSlots([string]$json) {
+    try {
+        $all = @($json | ConvertFrom-Json -ErrorAction Stop)
+        if (-not $all.Count -or @($all | Where-Object { $_ -isnot [pscustomobject] }).Count) { return $null }
+        $num = { param($o, [string]$n) $v = $o.$n; if ($v -is [long] -or $v -is [int] -or $v -is [double]) { [long]$v } else { $null } }
+        $busy = @($all | Where-Object { $_.is_processing -eq $true })
+        $pick = $null; $most = -1
+        foreach ($b in $busy) { $u = & $num $b 'n_prompt_tokens'; if ($null -ne $u -and $u -gt $most) { $most = $u; $pick = $b } }
+        return [pscustomobject]@{ Busy = $busy.Count; Idle = $all.Count - $busy.Count
+            Used = $(if ($pick) { & $num $pick 'n_prompt_tokens' } else { $null }); Ctx = $(if ($pick) { & $num $pick 'n_ctx' } else { $null }) }
+    } catch { return $null }
+}
+
+function Format-SlotsText($sl) {
+    if (-not $sl) { return 'Slots: -' }
+    $inv = [Globalization.CultureInfo]::InvariantCulture
+    $held = if ($null -ne $sl.Used -and $null -ne $sl.Ctx) { '{0} of {1} tokens' -f ([long]$sl.Used).ToString('N0', $inv), ([long]$sl.Ctx).ToString('N0', $inv) } else { '' }
+    if ($sl.Busy -gt 0) {
+        $t = "Slots: $($sl.Busy) busy, $($sl.Idle) idle."
+        if ($held) { $t += $(if ($sl.Busy -eq 1) { " The busy slot holds $held." } else { " The fullest busy slot holds $held." }) }
+        return $t
+    }
+    if ($held) { return "Slots: all idle. At the last look, a busy slot held $held." }
+    return 'Slots: all idle.'
+}
+
+# One answer to /metrics. True when /slots is to be asked next: only while a request is in work, because a
+# request for /slots wakes a sleeping server and counts as work for it.
+function Receive-Metrics([string[]]$res) {
+    $code = [int]$res[0]
+    if ($code -in 401, 403, 404, 501) {
+        # refused (for example a key in the extra options that is not the key of this start): ask no more
+        # until the next start
+        $script:speedBlocked = $true
+        Stop-Stats
+        $script:live.Note = "Speed: not shown, the server refused the request (HTTP $code)."
+        return $false
+    }
+    if ($code -ne 200) { $script:live.Note = "Speed: not shown, the server answered HTTP $code."; return $false }
+    $m = Read-ServerMetrics $res[1]
+    if (-not $m) { $script:live.Note = 'Speed: not shown, the answer of the server holds no speed.'; return $false }
+    $script:live.Note = ''
+    # 0 means no work since the last request: the speed of the last work stays
+    if ($m.Gen -gt 0) { $script:live.Gen = $m.Gen }
+    if ($m.Prompt -gt 0) { $script:live.Prompt = $m.Prompt }
+    $busy = $m.Busy -gt 0 -or $m.Deferred -gt 0
+    if (-not $busy) {
+        $old = $script:live.Slots
+        $script:live.Slots = [pscustomobject]@{ Busy = 0; Idle = $(if ($old) { $old.Busy + $old.Idle } else { 0 }); Used = $(if ($old) { $old.Used } else { $null }); Ctx = $(if ($old) { $old.Ctx } else { $null }) }
+    }
+    return ($busy -and -not $script:slotsOff)
+}
+
+# One answer to /slots. A refusal (for example --no-slots) stops the requests for /slots until the next start.
+function Receive-Slots([string[]]$res) {
+    $code = [int]$res[0]
+    if ($code -ne 200) { $script:slotsOff = $true; $script:live.SlotsNote = "Slots: not shown, the server answered HTTP $code (for example, it was started with --no-slots)."; return }
+    $sl = Read-ServerSlots $res[1]
+    if (-not $sl) { return }
+    if ($sl.Busy -eq 0 -and $script:live.Slots) { $sl.Used = $script:live.Slots.Used; $sl.Ctx = $script:live.Slots.Ctx }
+    $script:live.Slots = $sl
+}
+
+function Update-RamNumbers {
+    try {
+        $os = Get-CimInstance Win32_OperatingSystem -Property FreePhysicalMemory, TotalVisibleMemorySize -ErrorAction Stop
+        $script:live.RamTotal = [double]$os.TotalVisibleMemorySize / 1MB
+        $script:live.RamUsed = ([double]$os.TotalVisibleMemorySize - [double]$os.FreePhysicalMemory) / 1MB
+    } catch { }
+}
+
+function Format-LiveText($l) {
+    $inv = [Globalization.CultureInfo]::InvariantCulture
+    $parts = [System.Collections.Generic.List[string]]::new()
+    if ($l.Note) { $parts.Add($l.Note) } else {
+        $parts.Add('Generation ' + $(if ($l.Gen) { ([double]$l.Gen).ToString('N1', $inv) + ' t/s' } else { '-' }))
+        $parts.Add('Prompt ' + $(if ($l.Prompt) { ([double]$l.Prompt).ToString('N1', $inv) + ' t/s' } else { '-' }))
+    }
+    # the format and its values in their own parentheses: in a method call, a comma separates the arguments
+    if ($script:gpuMem) { $parts.Add(('GPU {0} / {1} GB' -f ([double]$script:gpuMem[0] / 1024).ToString('N1', $inv), ([double]$script:gpuMem[1] / 1024).ToString('N1', $inv))) }
+    if ($l.RamTotal) { $parts.Add(('RAM {0} / {1} GB' -f ([double]$l.RamUsed).ToString('N0', $inv), ([double]$l.RamTotal).ToString('N0', $inv))) }
+    return ($parts -join '   ')
+}
+
+# The card of the Server page and the bar at the bottom show the same numbers.
+function Show-Live {
+    $hid = if ($script:hidden) { "   |   $($script:hidden) log lines hidden" } else { '' }
+    if ($script:state -ne 'Ready') {
+        if ([string]$ui.LivePanel.Visibility -ne 'Hidden') { $ui.LivePanel.Visibility = 'Hidden' }
+        $ui.SpeedText.Text = "Speed: -$hid"
+        return
+    }
+    $ui.LivePanel.Visibility = 'Visible'
+    if ($script:external) {
+        $ui.LiveText.Text = 'Forge shows numbers only for a server that it started.'
+        $ui.SlotsText.Text = ' '
+        $ui.SpeedText.Text = "Speed: not shown for a server that Forge did not start$hid"
+        return
+    }
+    $l = if ($script:live) { $script:live } else { New-LiveNumbers }
+    $ui.LiveText.Text = Format-LiveText $l
+    $ui.SlotsText.Text = if ($l.SlotsNote) { $l.SlotsNote } else { Format-SlotsText $l.Slots }
+    $inv = [Globalization.CultureInfo]::InvariantCulture
+    $ui.SpeedText.Text = if ($l.Note) { $l.Note + $hid } elseif ($l.Gen -or $l.Prompt) {
+        'Speed: generation {0} t/s, prompt {1} t/s{2}' -f $(if ($l.Gen) { ([double]$l.Gen).ToString('N1', $inv) } else { '-' }), $(if ($l.Prompt) { ([double]$l.Prompt).ToString('N1', $inv) } else { '-' }), $hid
+    } else { "Speed: -$hid" }
+}
+
+# Each second (Update-Status): reads a round that is complete, else starts the next round each 3 s. A round is
+# /metrics, then /slots only while a request is in work.
+function Update-Monitor {
+    try {
+        if (-not (Test-MonitorOwn)) { if ($script:stats -or $script:statsRound) { Stop-Stats }; Show-Live; return }
+        $r = $script:statsRound
+        if ($r) {
+            if (-not $r.Task.IsCompleted) { return }
+            $script:statsRound = $null
+            $res = $r.Task.Result
+            if ($res[0] -eq '0') {
+                # No answer. The end of the connection is normal (the server ends it after 100 requests): the next
+                # round makes a new checked one. Any other failure waits 30 s, so a server that does not answer
+                # costs no lookup each 3 s.
+                $spent = [bool]($script:stats -and $script:stats.Spent)
+                Stop-Stats
+                if (-not $spent) { $script:statsNext = $script:tick + 30 }
+            } elseif ($r.Kind -eq 'metrics') {
+                if ((Receive-Metrics $res) -and $script:stats -and -not $script:stats.Spent) {
+                    $script:statsRound = [pscustomobject]@{ Kind = 'slots'; Task = $script:stats.Get("http://127.0.0.1:$($script:activePort)/slots", (Get-MonitorKey)) }
+                }
+            } else { Receive-Slots $res }
+            # the server said that it ends this connection: the next round makes a new checked one
+            if ($script:stats -and $script:stats.Spent -and -not $script:statsRound) { Stop-Stats }
+            Show-Live
+            return
+        }
+        if ($script:tick -lt $script:statsNext) { return }
+        $script:statsNext = $script:tick + 3
+        if (-not $script:live) { $script:live = New-LiveNumbers }
+        Update-RamNumbers
+        if ($script:speedBlocked) { Show-Live; return }
+        if (-not $script:stats) {
+            $sock = Open-CheckedConnection ([int]$script:activePort) ([int]$runner.P.Id) $runner.P.StartTime
+            if (-not $sock) {
+                $script:live.Note = 'Speed: not asked, the port is not held by the server that this window started. Forge tries again in 30 s.'
+                $script:statsNext = $script:tick + 30
+                Show-Live
+                return
+            }
+            $script:stats = [LlamaStats]::new($sock)
+        }
+        $script:statsRound = [pscustomobject]@{ Kind = 'metrics'; Task = $script:stats.Get("http://127.0.0.1:$($script:activePort)/metrics", (Get-MonitorKey)) }
+    } catch { Stop-Stats; $script:statsNext = $script:tick + 30 }
+}
+
 function Update-Status {
     $line = $null
     while ($runner.Lines.TryDequeue([ref]$line)) { Add-ServerLog $line }
@@ -2186,7 +2458,7 @@ function Update-Status {
         if ($script:state -eq 'Loading' -and -not $script:external -and $script:keyRequired -and -not $script:feedStarted -and $script:startKey -and $port -match '^\d{1,5}$') {
             if (Test-PortIsOurs $port) {
                 $script:feedStarted = $true
-                $sock = Open-CheckedConnection ([int]$port) ([int]$runner.P.Id)
+                $sock = Open-CheckedConnection ([int]$port) ([int]$runner.P.Id) $runner.P.StartTime
                 if ($sock) { $loadProg.Start("http://127.0.0.1:$port/models/sse", $script:startKey, $sock) }
                 else { Add-Log 'The loading progress was not asked for: the connection was not to the server started here. The bar shows an estimate.' }
             }
@@ -2207,9 +2479,6 @@ function Update-Status {
                     Set-State 'Failed' 'Stopped: key not enforced'
                     return
                 }
-                # the speed needs /metrics, which a server with a key refuses: do not ask at all
-                $script:speedBlocked = $true
-                $ui.SpeedText.Text = 'Speed: not shown, the server has an API key'
                 Add-Log 'Checked: the server refuses a request without the key. The "Invalid API Key" line above is from this one check.'
             }
             if (-not $script:external -and $script:loadStart -and $script:loadModel) {
@@ -2231,23 +2500,14 @@ function Update-Status {
             Add-Log "The outside server on port $port is gone."
             return
         }
-        if ($script:state -eq 'Ready' -and $script:tick % 3 -eq 0 -and -not $script:speedBlocked) {
-            try {
-                $m = Get-Text "http://127.0.0.1:$port/metrics"
-                if ($m.Code -eq 401) { $script:speedBlocked = $true; throw 'key' }
-                $t = $m.Body
-                $gen = if ($t -match '(?m)^llamacpp:predicted_tokens_seconds\s+([\d.eE+-]+)') { [double]$Matches[1] } else { 0 }
-                $pr = if ($t -match '(?m)^llamacpp:prompt_tokens_seconds\s+([\d.eE+-]+)') { [double]$Matches[1] } else { 0 }
-                $ui.SpeedText.Text = 'Speed: generation {0:N1} tok/s, prompt {1:N1} tok/s (average){2}' -f $gen, $pr, $(if ($script:hidden) { "   |   $($script:hidden) log lines hidden" })
-            } catch {
-                if ("$_" -match 'key') { $ui.SpeedText.Text = 'Speed: not shown, the server has an API key' }
-            }
-        }
+        # the live numbers of the Server page (plan item 3): only of the server that this window started
+        Update-Monitor
     }
     if ($script:tick % 3 -eq 0 -and $script:nvidiaSmi) {
         try {
             $v = (& $script:nvidiaSmi '--query-gpu=memory.used,memory.total' '--format=csv,noheader,nounits' | Select-Object -First 1) -split ','
-            $ui.VramText.Text = 'GPU memory: {0:N1} / {1:N1} GB' -f ([int]$v[0].Trim() / 1024), ([int]$v[1].Trim() / 1024)
+            $script:gpuMem = @([int]$v[0].Trim(), [int]$v[1].Trim())
+            $ui.VramText.Text = 'GPU memory: {0:N1} / {1:N1} GB' -f ($script:gpuMem[0] / 1024), ($script:gpuMem[1] / 1024)
         } catch { }
     }
 }
@@ -5700,11 +5960,11 @@ if ($SelfTest) {
     # a real listener in this process. Asked for with another process id: no connection is given, so no key can go out
     $listener = [System.Net.Sockets.TcpListener]::new([System.Net.IPAddress]::Loopback, 0); $listener.Start()
     $lport = $listener.LocalEndpoint.Port
-    $c1 = Open-CheckedConnection $lport 999999
+    $c1 = Open-CheckedConnection $lport 999999 (Get-Date)
     "connection to a listener of another process: given=$([bool]$c1)"
     if ($listener.Pending()) { $listener.AcceptTcpClient().Close() }
     # asked for with the right process id (this one): the connection is given and the request goes out on it
-    $c2 = Open-CheckedConnection $lport $PID
+    $c2 = Open-CheckedConnection $lport $PID (Get-Process -Id $PID).StartTime
     "connection to a listener of the expected process: given=$([bool]$c2)"
     $got = ''
     if ($c2) {
@@ -7186,6 +7446,208 @@ if ($SelfTest) {
     $fKeyShown = ($fShown + $fMore + $fAll).Contains($fKey)
     $fOk = -not $fErr -and $fl1.Count -eq 1 -and $fl1[0] -match 'task 7' -and $fl1[0] -match '\*\*\*' -and $fl2.Count -eq 2 -and $fl2[1] -match 'task 8' -and $fl3.Count -eq 5 -and -not $fKeyShown
     Assert-Check $fOk "the log filter shows only the lines with each typed word, and no key (filtered: $($fl1.Count), want 1 | with two new lines: $($fl2.Count), want 2 | all after Clear: $($fl3.Count), want 5 | key shown: $fKeyShown$(if ($fErr) { " | error: $fErr" }))"
+    # Plan item 3: saved answers of llama-server, in the form of tools/server/server-task.cpp (to_metrics) and
+    # tools/server/server-context.cpp (server_slot::to_json) of e07f2c6cb. The counters have other values than
+    # the two speeds, so a reader of the wrong line gets a wrong number.
+    $sampleMetricsBusy = (@('# HELP llamacpp:prompt_tokens_total Number of prompt tokens processed, excluding cached tokens', '# TYPE llamacpp:prompt_tokens_total counter', 'llamacpp:prompt_tokens_total 21904',
+        '# HELP llamacpp:prompt_seconds_total Total time spent processing prompts', '# TYPE llamacpp:prompt_seconds_total counter', 'llamacpp:prompt_seconds_total 33.4352',
+        '# HELP llamacpp:tokens_predicted_total Number of generation tokens processed', '# TYPE llamacpp:tokens_predicted_total counter', 'llamacpp:tokens_predicted_total 1203',
+        '# HELP llamacpp:tokens_predicted_seconds_total Total time spent generating tokens', '# TYPE llamacpp:tokens_predicted_seconds_total counter', 'llamacpp:tokens_predicted_seconds_total 33.2311',
+        '# HELP llamacpp:n_tokens_max Largest observed sequence length (prompt + generation)', '# TYPE llamacpp:n_tokens_max counter', 'llamacpp:n_tokens_max 23107',
+        '# HELP llamacpp:prompt_tokens_seconds Average prompt throughput in tokens/s', '# TYPE llamacpp:prompt_tokens_seconds gauge', 'llamacpp:prompt_tokens_seconds 655.123',
+        '# HELP llamacpp:predicted_tokens_seconds Average generation throughput in tokens/s', '# TYPE llamacpp:predicted_tokens_seconds gauge', 'llamacpp:predicted_tokens_seconds 36.2',
+        '# HELP llamacpp:requests_processing Number of requests processing', '# TYPE llamacpp:requests_processing gauge', 'llamacpp:requests_processing 1',
+        '# HELP llamacpp:requests_deferred Number of requests deferred', '# TYPE llamacpp:requests_deferred gauge', 'llamacpp:requests_deferred 0') -join "`n") + "`n"
+    $sampleMetricsIdle = (@('llamacpp:prompt_tokens_total 25000', 'llamacpp:prompt_seconds_total 38.1', 'llamacpp:tokens_predicted_total 1500', 'llamacpp:tokens_predicted_seconds_total 41.4',
+        'llamacpp:n_tokens_max 25300', 'llamacpp:prompt_tokens_seconds 0', 'llamacpp:predicted_tokens_seconds 0', 'llamacpp:requests_processing 0', 'llamacpp:requests_deferred 0') -join "`n") + "`n"
+    $sampleSlotsBusy = '[{"id":0,"n_ctx":64768,"speculative":false,"is_processing":true,"id_task":12,"n_prompt_tokens":21904,"n_prompt_tokens_processed":2048,"n_prompt_tokens_cache":19856,"params":{"n_predict":-1},"next_token":[{"has_next_token":true,"has_new_line":false,"n_remain":-1,"n_decoded":120}]},' +
+        '{"id":1,"n_ctx":64768,"speculative":false,"is_processing":false,"id_task":9,"n_prompt_tokens":30000,"n_prompt_tokens_processed":30000,"n_prompt_tokens_cache":0,"params":{"n_predict":-1},"next_token":[{"has_next_token":false,"has_new_line":false,"n_remain":-1,"n_decoded":800}]},' +
+        '{"id":2,"n_ctx":64768,"speculative":false,"is_processing":false},{"id":3,"n_ctx":64768,"speculative":false,"is_processing":false}]'
+    $sampleSlots2Busy = '[{"id":0,"n_ctx":64768,"is_processing":true,"id_task":12,"n_prompt_tokens":21904},{"id":1,"n_ctx":64768,"is_processing":false,"id_task":9,"n_prompt_tokens":50000},' +
+        '{"id":2,"n_ctx":64768,"is_processing":false},{"id":3,"n_ctx":64768,"is_processing":true,"id_task":14,"n_prompt_tokens":40000}]'
+    $sampleSlotsOld = '[{"id":0,"n_ctx":4096,"is_processing":true,"id_task":3},{"id":1,"n_ctx":4096,"is_processing":false}]'
+    # helpers for the checks on real connections; each wait has an end, so a check fails and never hangs
+    $waitPending = { param($l, [int]$ms) $end = [DateTime]::UtcNow.AddMilliseconds($ms); while (-not $l.Pending() -and [DateTime]::UtcNow -lt $end) { Start-Sleep -Milliseconds 20 }; $l.Pending() }
+    $readHead = { param($st) $buf = [byte[]]::new(8192); $sb = [System.Text.StringBuilder]::new(); try { while (-not $sb.ToString().Contains("`r`n`r`n")) { $n = $st.Read($buf, 0, $buf.Length); if ($n -le 0) { break }; [void]$sb.Append([System.Text.Encoding]::ASCII.GetString($buf, 0, $n)) } } catch { }; $sb.ToString() }
+    $answer = { param($st, [string]$body, [string]$type) $b = [System.Text.Encoding]::UTF8.GetBytes($body); $h = [System.Text.Encoding]::ASCII.GetBytes("HTTP/1.1 200 OK`r`nContent-Type: $type`r`nContent-Length: $($b.Length)`r`n`r`n"); $st.Write($h, 0, $h.Length); $st.Write($b, 0, $b.Length); $st.Flush() }
+    $waitRound = { param([int]$ms) $end = [DateTime]::UtcNow.AddMilliseconds($ms); while ($script:statsRound -and -not $script:statsRound.Task.IsCompleted -and [DateTime]::UtcNow -lt $end) { Start-Sleep -Milliseconds 20 } }
+    # true when the other side closed the connection with no byte sent (an end, or a reset), false on a byte or a timeout
+    $closedNoBytes = { param($st, [int]$ms) $st.ReadTimeout = $ms; try { return ($st.Read([byte[]]::new(64), 0, 64) -eq 0) } catch { $se = $_.Exception; while ($se -and $se -isnot [System.Net.Sockets.SocketException]) { $se = $se.InnerException }; return [bool]($se -and $se.SocketErrorCode -eq 'ConnectionReset') } }
+    # Plan item 3, AC-3.1 and AC-3.5, on real connections in this process (127.0.0.1 only). A stand-in for the
+    # runner names this process as the server, and a listener plays the server. The live numbers go out only on a
+    # connection that Open-CheckedConnection checked, with the key: /metrics, then /slots (a request is in work),
+    # on that one connection. The port of the Port box gets nothing. When the server ends, the connection closes
+    # and no new one comes. A connection that the server closed is not made again without a check. A process
+    # with another id, or with this id and another start time, gets no byte.
+    $keepM = [pscustomobject]@{ Runner = $script:runner; Health = ${function:Get-LlamaHealth}; Text = ${function:Get-Text}; State = $script:state; Port = $ui.PortBox.Text
+        Active = $script:activePort; External = $script:external; KeyReq = $script:keyRequired; Key = $script:startKey; Tick = $script:tick; Stop = $script:stopAsked; Blocked = $script:speedBlocked }
+    $mKey = 'sk-live-test-' + [guid]::NewGuid().ToString('N').Substring(0, 12)
+    $meStart = (Get-Process -Id $PID).StartTime
+    $mL1 = $null; $mL2 = $null; $mErr = ''
+    $mR = @{ Req1 = ''; Req2 = ''; Shown = ''; Slots = ''; Bar = ''; L1More = $null; L2Got = $null; Closed = $null; AfterStop = $null; Reconnect = $null; OtherPid = 'not run'; OtherStart = 'not run' }
+    try {
+        ${function:Get-LlamaHealth} = { param([string]$port) if ($script:state -eq 'Ready') { 'ready' } else { 'none' } }
+        ${function:Get-Text} = { param([string]$url) throw 'a stand-in: no request' }
+        $mL1 = [System.Net.Sockets.TcpListener]::new([System.Net.IPAddress]::Loopback, 0); $mL1.Start(); $mP1 = $mL1.LocalEndpoint.Port
+        $mL2 = [System.Net.Sockets.TcpListener]::new([System.Net.IPAddress]::Loopback, 0); $mL2.Start(); $mP2 = $mL2.LocalEndpoint.Port
+        $fakeM = [pscustomobject]@{ Running = $true; ExitCode = 0; P = [pscustomobject]@{ Id = $PID; StartTime = $meStart }; Lines = [System.Collections.Concurrent.ConcurrentQueue[string]]::new() }
+        $fakeM | Add-Member -MemberType ScriptMethod -Name Start -Value { param($exe, $arguments, $cwd, $key, $envs) }
+        $fakeM | Add-Member -MemberType ScriptMethod -Name Stop -Value { $this.Running = $false }
+        $script:runner = $fakeM
+        $script:external = $false; $script:activePort = [string]$mP1; $ui.PortBox.Text = [string]$mP2
+        $script:keyRequired = $true; $script:startKey = $mKey; $script:stopAsked = $false; $script:speedBlocked = $false
+        Set-State 'Stopped' 'Stopped'; Set-State 'Ready' 'Ready'
+        $script:tick = 0
+        Update-Status                                   # the first round: /metrics
+        if (& $waitPending $mL1 5000) {
+            $mC1 = $mL1.AcceptTcpClient(); $st1 = $mC1.GetStream(); $st1.ReadTimeout = 5000
+            $mR.Req1 = & $readHead $st1
+            & $answer $st1 $sampleMetricsBusy 'text/plain; version=0.0.4'
+            & $waitRound 5000
+            Update-Status                               # reads /metrics: a request is in work, so /slots comes next
+            $mR.Req2 = & $readHead $st1
+            & $answer $st1 $sampleSlotsBusy 'application/json; charset=utf-8'
+            & $waitRound 5000
+            Update-Status                               # reads /slots
+            $mR.Shown = $ui.LiveText.Text; $mR.Slots = $ui.SlotsText.Text; $mR.Bar = $ui.SpeedText.Text
+            $mR.L1More = $mL1.Pending(); $mR.L2Got = $mL2.Pending()
+            # the server ends: Update-Status sets Failed, and the connection of the numbers closes
+            $fakeM.Running = $false
+            Update-Status
+            $mR.Closed = & $closedNoBytes $st1 3000
+            foreach ($i in 1..4) { Update-Status }
+            $mR.AfterStop = $mL1.Pending() -or $mL2.Pending()
+            $mC1.Close()
+        }
+        # a connection that the server closed: the client makes no new one by itself
+        $fakeM.Running = $true; $script:stopAsked = $false
+        Set-State 'Stopped' 'Stopped'; Set-State 'Ready' 'Ready'
+        Update-Status
+        if (& $waitPending $mL1 5000) {
+            $mC3 = $mL1.AcceptTcpClient(); $st3 = $mC3.GetStream(); $st3.ReadTimeout = 5000
+            [void](& $readHead $st3); & $answer $st3 $sampleMetricsIdle 'text/plain; version=0.0.4'
+            & $waitRound 5000
+            Update-Status                               # reads /metrics: nothing in work, so no /slots
+            $mC3.Close()                                # the server ends this connection
+            $script:statsNext = 0
+            Update-Status                               # the next round: its request finds the connection closed
+            & $waitRound 5000
+            Update-Status                               # reads the failure
+            Start-Sleep -Milliseconds 300
+            $mR.Reconnect = $mL1.Pending()
+        }
+        # another process holds the server side: first a process with another id, then a process with this id
+        # and another start time (a new process with an old id)
+        foreach ($case in @(@{ Name = 'OtherPid'; Id = 4; Start = $meStart }, @{ Name = 'OtherStart'; Id = $PID; Start = $meStart.AddMinutes(-5) })) {
+            if ($mL1.Pending()) { $mL1.AcceptTcpClient().Close() }
+            $fakeM.P = [pscustomobject]@{ Id = $case.Id; StartTime = $case.Start }
+            Set-State 'Stopped' 'Stopped'; Set-State 'Ready' 'Ready'
+            Update-Status
+            $got = 'no connection'
+            if (& $waitPending $mL1 5000) { $cs = $mL1.AcceptTcpClient(); $got = if (& $closedNoBytes $cs.GetStream() 3000) { 'closed with no byte' } else { 'bytes or open' }; $cs.Close() }
+            $mR[$case.Name] = "$got | said not asked: $($ui.LiveText.Text -match 'not asked')"
+        }
+    } catch { $mErr = "$_" } finally {
+        try { if (Get-Command Stop-Monitor -ErrorAction Ignore) { Stop-Monitor } } catch { }
+        foreach ($l in $mL1, $mL2) { if ($l) { try { $l.Stop() } catch { } } }
+        $script:runner = $keepM.Runner; ${function:Get-LlamaHealth} = $keepM.Health; ${function:Get-Text} = $keepM.Text
+        $script:activePort = $keepM.Active; $script:external = $keepM.External; $script:keyRequired = $keepM.KeyReq; $script:startKey = $keepM.Key
+        $script:tick = $keepM.Tick; $script:stopAsked = $keepM.Stop; $script:speedBlocked = $keepM.Blocked
+        Set-State $keepM.State $keepM.State; $ui.PortBox.Text = $keepM.Port
+    }
+    $mBearer = "(?m)^Authorization: Bearer $([regex]::Escape($mKey))\r?$"
+    $okReq = $mR.Req1 -match '^GET /metrics HTTP/1\.1' -and $mR.Req1 -match $mBearer -and $mR.Req2 -match '^GET /slots HTTP/1\.1' -and $mR.Req2 -match $mBearer
+    $okShown = $mR.Shown -match 'Generation 36\.2 t/s   Prompt 655\.1 t/s' -and $mR.Slots -ceq 'Slots: 1 busy, 3 idle. The busy slot holds 21,904 of 64,768 tokens.' -and $mR.Bar -match '^Speed: generation 36\.2 t/s, prompt 655\.1 t/s'
+    $okConn = $mR.L1More -eq $false -and $mR.L2Got -eq $false -and $mR.Closed -eq $true -and $mR.AfterStop -eq $false -and $mR.Reconnect -eq $false
+    $okOther = $mR.OtherPid -ceq 'closed with no byte | said not asked: True' -and $mR.OtherStart -ceq 'closed with no byte | said not asked: True'
+    Assert-Check (-not $mErr -and $okReq -and $okShown -and $okConn -and $okOther) "the live numbers come only from the server of this window, with its key, on one checked connection, and stop with it (two requests with the key: $okReq | shown: [$($mR.Shown)] [$($mR.Slots)] [$($mR.Bar)] | a second connection: $($mR.L1More) | to the Port box port: $($mR.L2Got) | closed when the server ended: $($mR.Closed) | a connection after: $($mR.AfterStop) | a new connection without a check: $($mR.Reconnect) | another id: $($mR.OtherPid) | another start time: $($mR.OtherStart)$(if ($mErr) { " | error: $mErr" }))"
+    # Plan item 3, AC-3.1 (which server): the monitor gives Open-CheckedConnection the port of the server that this
+    # window started, with the id and the start time of its process, never the port of the Port box. It asks
+    # nothing of a server started outside Forge, of a server that loads, of a stopped one, or after a refusal.
+    # After a failed check it waits 30 s. A stand-in records each call; nothing connects.
+    $keepR = [pscustomobject]@{ Occ = ${function:Open-CheckedConnection}; Runner = $script:runner; Health = ${function:Get-LlamaHealth}; Text = ${function:Get-Text}; State = $script:state; Port = $ui.PortBox.Text
+        Active = $script:activePort; External = $script:external; Tick = $script:tick; Stop = $script:stopAsked; Blocked = $script:speedBlocked; KeyReq = $script:keyRequired
+        Key = $script:startKey; Feed = $script:feedStarted; Ours = ${function:Test-PortIsOurs} }
+    $script:occCalls = [System.Collections.Generic.List[string]]::new(); $rErr = ''; $rSeen = @{}
+    try {
+        ${function:Open-CheckedConnection} = { param([int]$port, [int]$serverPid, [datetime]$serverStart) $script:occCalls.Add("$port|$serverPid|$($serverStart.ToString('s'))"); return $null }
+        ${function:Get-LlamaHealth} = { param([string]$port) $script:healthNow }
+        ${function:Get-Text} = { param([string]$url) $script:occCalls.Add("text $url"); throw 'a stand-in: no request' }
+        $fakeR = [pscustomobject]@{ Running = $true; ExitCode = 0; P = [pscustomobject]@{ Id = 4242; StartTime = [datetime]'2026-12-09T10:00:00' }; Lines = [System.Collections.Concurrent.ConcurrentQueue[string]]::new() }
+        $fakeR | Add-Member -MemberType ScriptMethod -Name Start -Value { param($exe, $arguments, $cwd, $key, $envs) }
+        $fakeR | Add-Member -MemberType ScriptMethod -Name Stop -Value { $this.Running = $false }
+        $script:runner = $fakeR; $script:activePort = '8123'; $ui.PortBox.Text = '8124'; $script:external = $false; $script:stopAsked = $false; $script:speedBlocked = $false; $script:keyRequired = $false
+        $script:healthNow = 'ready'; Set-State 'Stopped' 'Stopped'; Set-State 'Ready' 'Ready'; $script:tick = 100
+        Update-Status; $rSeen.First = ($script:occCalls -join ', ')
+        foreach ($i in 1..20) { Update-Status }
+        $rSeen.During = $script:occCalls.Count
+        $script:tick += 30; Update-Status; $rSeen.After = $script:occCalls.Count
+        $script:speedBlocked = $true; $script:tick += 60; Update-Status; $rSeen.Blocked = $script:occCalls.Count
+        $script:speedBlocked = $false; $script:occCalls.Clear()
+        $script:external = $true; Set-State 'Ready' 'Ready (started outside)'; foreach ($i in 1..6) { $script:tick += 3; Update-Status }
+        $rSeen.Outside = $script:occCalls.Count; $rSeen.OutsideText = $ui.LiveText.Text
+        $script:external = $false; $script:healthNow = 'loading'; Set-State 'Loading' 'Loading model...'; foreach ($i in 1..6) { $script:tick += 3; Update-Status }
+        $rSeen.Loading = $script:occCalls.Count
+        $script:healthNow = 'none'; Set-State 'Stopped' 'Stopped'; foreach ($i in 1..6) { $script:tick += 3; Update-Status }
+        $rSeen.Stopped = $script:occCalls.Count
+        # the loading progress of a start with a key (the one other request with the key): the same port, id and start time
+        ${function:Test-PortIsOurs} = { param([string]$port) $true }
+        $script:healthNow = 'loading'; Set-State 'Loading' 'Loading model...'
+        $script:keyRequired = $true; $script:startKey = 'sk-progress-test'; $script:feedStarted = $false; $script:occCalls.Clear()
+        Update-Status; $rSeen.Progress = ($script:occCalls -join ', ')
+    } catch { $rErr = "$_" } finally {
+        try { Stop-Monitor } catch { }
+        ${function:Open-CheckedConnection} = $keepR.Occ; $script:runner = $keepR.Runner; ${function:Get-LlamaHealth} = $keepR.Health; ${function:Get-Text} = $keepR.Text
+        $script:activePort = $keepR.Active; $script:external = $keepR.External; $script:tick = $keepR.Tick; $script:stopAsked = $keepR.Stop; $script:speedBlocked = $keepR.Blocked; $script:keyRequired = $keepR.KeyReq
+        $script:startKey = $keepR.Key; $script:feedStarted = $keepR.Feed; ${function:Test-PortIsOurs} = $keepR.Ours
+        Set-State $keepR.State $keepR.State; $ui.PortBox.Text = $keepR.Port
+    }
+    $rOk = -not $rErr -and $rSeen.First -ceq '8123|4242|2026-12-09T10:00:00' -and $rSeen.During -eq 1 -and $rSeen.After -eq 2 -and $rSeen.Blocked -eq 2 -and $rSeen.Outside -eq 0 -and $rSeen.OutsideText -ceq 'Forge shows numbers only for a server that it started.' -and $rSeen.Loading -eq 0 -and $rSeen.Stopped -eq 0 -and $rSeen.Progress -ceq '8123|4242|2026-12-09T10:00:00'
+    Assert-Check $rOk "the live numbers ask only the port, id and start time of the server of this window, never a server started outside, and wait after a failed check (first: [$($rSeen.First)] | in the next 20 s: $($rSeen.During), want 1 | after 30 s: $($rSeen.After), want 2 | after a refusal: $($rSeen.Blocked), want 2 | started outside: $($rSeen.Outside) [$($rSeen.OutsideText)] | loading: $($rSeen.Loading) | stopped: $($rSeen.Stopped) | the loading progress with a key: [$($rSeen.Progress)]$(if ($rErr) { " | error: $rErr" }))"
+    # Plan item 3, AC-3.2: the speed comes from a saved /metrics sample (the two gauges, not the counters). A 0
+    # after a time with no work keeps the speed of the last work. /slots is asked only while a request is in work
+    # (a request for /slots wakes a sleeping server). A refusal stops the requests until the next start. The bar
+    # at the bottom shows the same numbers.
+    $keepS = [pscustomobject]@{ Live = $script:live; State = $script:state; External = $script:external; Blocked = $script:speedBlocked; SlotsOff = $script:slotsOff; Gpu = $script:gpuMem; Hidden = $script:hidden }
+    $sErr = ''; $sR = @{}
+    try {
+        $mb = Read-ServerMetrics $sampleMetricsBusy; $sR.Parse = "$($mb.Gen) $($mb.Prompt) $($mb.Busy)"
+        $sR.None = $null -eq (Read-ServerMetrics 'not metrics')
+        $script:external = $false; $script:speedBlocked = $false; $script:slotsOff = $false; $script:gpuMem = @(11673, 12227); $script:hidden = 0
+        Set-State 'Ready' 'Ready'
+        $script:live = New-LiveNumbers; $script:live.RamUsed = 41.2; $script:live.RamTotal = 95.3
+        $sR.AskBusy = Receive-Metrics @('200', $sampleMetricsBusy)
+        $sR.AskIdle = Receive-Metrics @('200', $sampleMetricsIdle)
+        Show-Live; $sR.Text = $ui.LiveText.Text; $sR.Bar = $ui.SpeedText.Text
+        $sR.Ask401 = Receive-Metrics @('401', '{"error":{"code":401,"message":"Invalid API Key","type":"authentication_error"}}')
+        $sR.Blocked = $script:speedBlocked
+        Show-Live; $sR.Text401 = $ui.LiveText.Text
+    } catch { $sErr = "$_" } finally {
+        $script:live = $keepS.Live; $script:external = $keepS.External; $script:speedBlocked = $keepS.Blocked; $script:slotsOff = $keepS.SlotsOff; $script:gpuMem = $keepS.Gpu; $script:hidden = $keepS.Hidden
+        Set-State $keepS.State $keepS.State
+    }
+    $sWant = 'Generation 36.2 t/s   Prompt 655.1 t/s   GPU 11.4 / 11.9 GB   RAM 41 / 95 GB'
+    $sOk = -not $sErr -and $sR.Parse -ceq '36.2 655.123 1' -and $sR.None -and $sR.AskBusy -eq $true -and $sR.AskIdle -eq $false -and $sR.Text -ceq $sWant -and $sR.Bar -ceq 'Speed: generation 36.2 t/s, prompt 655.1 t/s' -and $sR.Ask401 -eq $false -and $sR.Blocked -eq $true -and $sR.Text401 -match '^Speed: not shown, the server refused the request \(HTTP 401\)\.'
+    Assert-Check $sOk "the live numbers read the speed from /metrics, keep the speed of the last work, and ask /slots only while a request is in work (read: [$($sR.Parse)], want [36.2 655.123 1] | /slots asked: busy $($sR.AskBusy), idle $($sR.AskIdle) | shown: [$($sR.Text)] | bar: [$($sR.Bar)] | after HTTP 401: asked $($sR.Ask401), stopped $($sR.Blocked) [$($sR.Text401)]$(if ($sErr) { " | error: $sErr" }))"
+    # Plan item 3, AC-3.3: busy slots and the tokens that they hold come from a saved /slots sample. Idle slots do
+    # not count as busy; the fullest busy slot gives the tokens; an older build without those fields shows no
+    # number instead of 0; a body that is not /slots gives no slots; after the work, the last numbers stay; a
+    # refusal says why.
+    $keepT = [pscustomobject]@{ Live = $script:live; SlotsOff = $script:slotsOff }
+    $tErr = ''; $tR = @{}
+    try {
+        $tR.One = Format-SlotsText (Read-ServerSlots $sampleSlotsBusy)
+        $tR.Two = Format-SlotsText (Read-ServerSlots $sampleSlots2Busy)
+        $tR.Old = Format-SlotsText (Read-ServerSlots $sampleSlotsOld)
+        $tR.Bad = $null -eq (Read-ServerSlots 'not json {')
+        $script:slotsOff = $false; $script:live = New-LiveNumbers
+        Receive-Slots @('200', $sampleSlotsBusy); [void](Receive-Metrics @('200', $sampleMetricsIdle))
+        $tR.After = Format-SlotsText $script:live.Slots
+        Receive-Slots @('501', '{"error":{"code":501,"message":"This server does not support slots endpoint. Start it with `--slots`","type":"not_supported_error"}}')
+        $tR.Off = "$($script:slotsOff) $($script:live.SlotsNote)"
+    } catch { $tErr = "$_" } finally { $script:live = $keepT.Live; $script:slotsOff = $keepT.SlotsOff }
+    $tOk = -not $tErr -and $tR.One -ceq 'Slots: 1 busy, 3 idle. The busy slot holds 21,904 of 64,768 tokens.' -and $tR.Two -ceq 'Slots: 2 busy, 2 idle. The fullest busy slot holds 40,000 of 64,768 tokens.' -and $tR.Old -ceq 'Slots: 1 busy, 1 idle.' -and $tR.Bad -and $tR.After -ceq 'Slots: all idle. At the last look, a busy slot held 21,904 of 64,768 tokens.' -and $tR.Off -match '^True Slots: not shown, the server answered HTTP 501'
+    Assert-Check $tOk "the live numbers read busy slots and their tokens from /slots (one busy: [$($tR.One)] | two busy: [$($tR.Two)] | an older build: [$($tR.Old)] | not /slots: $($tR.Bad) | after the work: [$($tR.After)] | refused: [$($tR.Off)]$(if ($tErr) { " | error: $tErr" }))"
     # each part that needs the server program is listed when it could not run (plan AC-5.2)
     $wantSkips = if ($script:selfHasServer) { 0 } else { 2 }
     "skipped parts: $($script:selfSkips.Count)$(if ($script:selfSkips.Count) { ': ' + ($script:selfSkips -join '; ') })"
