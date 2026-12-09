@@ -2784,7 +2784,8 @@ function Remove-SetupTemp {
 function Stop-SetupWork([string]$text) {
     $wasModel = [bool]($script:dl -and $script:dl.Backend -eq 'model')
     $script:dl = $null; $script:setupBusy = $false
-    if ($wasModel) { Set-ModelsStatus $text; Show-ModelsBusy $false; try { Update-ModelsView } catch { }; return }
+    # the list and the details show the files as they are now (review: the details kept the buttons off)
+    if ($wasModel) { Set-ModelsStatus $text; Show-ModelsBusy $false; try { Update-ModelsView } catch { }; try { Update-ShownDetail } catch { }; return }
     Remove-SetupTemp
     try { Update-Setup } catch { }
     $ui.SetupText.Text = $text
@@ -3705,6 +3706,7 @@ function Show-ModelsBusy([bool]$on) {
 # read again when the server program changes (a download or a build): its devices give the GPU memory
 $script:hwKey = ''
 $script:mListSig = ''; $script:mDetailSig = ''     # the facts that the list and the details were drawn with
+$script:mActionBtns = [System.Collections.Generic.List[object]]::new()     # Download, Continue and Check it in the details
 
 # the facts that a fit label depends on, as one text
 function Get-HwSignature($hw) { return "$($hw.VramMiB)|$($hw.Shared)|$($hw.Offload)|$($hw.RamGB)" }
@@ -3877,7 +3879,7 @@ function New-DetailRule {
 
 # the right side: one model of Hugging Face
 function Show-ModelDetail($d) {
-    $p = $ui.ModelsDetail; $p.Children.Clear(); $script:mExcerpt = $null; $script:mExcerptRepo = ''; $script:mShown = $d.Repo
+    $p = $ui.ModelsDetail; $p.Children.Clear(); $script:mExcerpt = $null; $script:mExcerptRepo = ''; $script:mShown = $d.Repo; $script:mActionBtns.Clear()
     $head = [Windows.Controls.DockPanel]::new(); $head.Margin = [Windows.Thickness]::new(18, 14, 18, 4)
     $isFav = $d.Repo -in @(Get-Favorites)
     $fav = [Windows.Controls.Button]::new(); $fav.Content = if ($isFav) { '* Favorite: on' } else { 'Favorite' }; $fav.Margin = [Windows.Thickness]::new(10, 0, 0, 0); $fav.Tag = $d.Repo
@@ -3934,7 +3936,7 @@ function Show-ModelDetail($d) {
                 $b = [Windows.Controls.Button]::new(); $b.Margin = [Windows.Thickness]::new(8, 0, 0, 0); $b.VerticalAlignment = 'Center'
                 $b.Content = if ($part) { 'Continue' } else { 'Download' }
                 if ($fit.State -eq 'fits' -or $part) { $b.Style = $win.FindResource('Pri') }
-                $b.IsEnabled = -not $script:setupBusy
+                $b.IsEnabled = -not $script:setupBusy; $script:mActionBtns.Add($b)
                 $b.Tag = [pscustomobject]@{ Model = $m; Repo = $d.Repo }
                 $b.Add_Click({ param($sender, $e) try { Start-ModelDownload $sender.Tag.Model $sender.Tag.Repo } catch { $ui.ModelsText.Text = "Failed: $_" } })
                 [Windows.Controls.Grid]::SetColumn($b, 2); $grid.Children.Add($b) | Out-Null
@@ -3950,7 +3952,7 @@ function Show-ModelDetail($d) {
                 $p.Children.Add((New-DetailText $text '#F2C14E')) | Out-Null
                 if (-not $differs.Count) {
                     $cb = [Windows.Controls.Button]::new(); $cb.Content = 'Check it'; $cb.HorizontalAlignment = 'Left'; $cb.Margin = [Windows.Thickness]::new(18, 0, 18, 8)
-                    $cb.IsEnabled = -not $script:setupBusy
+                    $cb.IsEnabled = -not $script:setupBusy; $script:mActionBtns.Add($cb)
                     $cb.Tag = [pscustomobject]@{ Model = $m; Repo = $d.Repo }
                     $cb.Add_Click({ param($sender, $e) try { Start-ModelCheck $sender.Tag.Model $sender.Tag.Repo } catch { $ui.ModelsText.Text = "Failed: $_" } })
                     $p.Children.Add($cb) | Out-Null
@@ -3995,17 +3997,45 @@ function Show-LocalDetail([string]$path) {
     $p.Children.Add($row) | Out-Null
 }
 
+# The details show the files of the models folder as they were when they were drawn. Draw them again when
+# that changed: at the end of a download or a check, and with a new models folder (review: they still said
+# ready, or kept the buttons of a stopped download off). Only the selected model, or on the Local tab its
+# file. This sends no request to Hugging Face (Select-Model does).
+function Update-ShownDetail {
+    $k = $script:mSelected
+    if (-not $k) { return }
+    if ($script:mTab -eq 'Local' -and -not (Test-HfName $k)) { Show-LocalDetail $k; return }
+    if (Test-HfName $k) { Show-SelectedDetail $k }
+}
+
+# The Download, Continue and Check it buttons work only when no other work runs. Work on the Setup page (the
+# test, a tool install, the programs) also ends while the details that were drawn during it stay, so the
+# 300 ms timer sets the buttons from $script:setupBusy, as Update-SetupNext does for the Next button.
+function Update-DetailButtons {
+    $on = -not $script:setupBusy
+    foreach ($b in $script:mActionBtns) { if ($b.IsEnabled -ne $on) { $b.IsEnabled = $on } }
+}
+
 function Select-ModelsDir {
     if ($script:setupBusy) { Set-ModelsStatus 'A download runs now. Change the folder when it is complete.'; return }
     $dlg = [Microsoft.Win32.OpenFolderDialog]::new()
     $dlg.Title = 'Folder for the models'
     if (Test-Path -LiteralPath $ModelsDir) { $dlg.InitialDirectory = $ModelsDir }
     if (-not $dlg.ShowDialog($win)) { return }
-    $script:ModelsDir = $dlg.FolderName
+    Set-ModelsDir $dlg.FolderName
+}
+
+# A new models folder. Each part of the window that shows the models of the folder is drawn again: the model
+# box, the list, the details, and the Setup page, which counts the models and names the folder (review).
+function Set-ModelsDir([string]$dir) {
+    if ($script:setupBusy) { Set-ModelsStatus 'A download runs now. Change the folder when it is complete.'; return }
+    $script:ModelsDir = $dir
     $d = Get-ModelsData; $d.modelsDir = $script:ModelsDir; Save-ModelsData $d
     $ui.ModelsDirText.Text = "Models folder: $ModelsDir"
     Update-Models
     Update-ModelsView
+    try { Update-ShownDetail } catch { }
+    if ($script:setupShown) { try { Update-Setup } catch { } }
     Set-ModelsStatus "The models folder is now $ModelsDir. Files in the old folder stay where they are."
 }
 
@@ -4074,7 +4104,7 @@ function Start-ModelDownload($model, [string]$repo, [switch]$Confirmed) {
             $script:dl = $null; $script:setupBusy = $false
             Show-ModelsBusy $false
             Update-Models
-            try { Update-ModelsView; if ($script:mSelected -and $script:hfCache.ContainsKey($script:mSelected)) { Show-ModelDetail $script:hfCache[$script:mSelected] } } catch { }
+            try { Update-ModelsView } catch { }; try { Update-ShownDetail } catch { }
             if ($script:setupShown) { try { Update-Setup } catch { } }
             Set-ModelsStatus "The model $name is ready. Select it in the box at the top, then press Start."
         } {
@@ -4129,7 +4159,7 @@ function Start-ModelCheck($model, [string]$repo) {
             $script:dl = $null; $script:setupBusy = $false
             Show-ModelsBusy $false
             Update-Models
-            try { Update-ModelsView; if ($script:mSelected -and $script:hfCache.ContainsKey($script:mSelected)) { Show-ModelDetail $script:hfCache[$script:mSelected] } } catch { }
+            try { Update-ModelsView } catch { }; try { Update-ShownDetail } catch { }
             Set-ModelsStatus 'The check is complete. The details show the result.'
         } { param($s, $code) Stop-SetupWork "Forge could not compute the checksum of the file (certutil code $code)." } { Stop-SetupWork 'The check was stopped.' }
     } catch { Stop-SetupWork "The check could not start: $($_.Exception.Message)" }
@@ -4888,7 +4918,7 @@ $timer.Interval = [TimeSpan]::FromSeconds(1)
 $timer.Add_Tick({ try { Update-Status } catch { } })
 $taskTimer = [Windows.Threading.DispatcherTimer]::new()
 $taskTimer.Interval = [TimeSpan]::FromMilliseconds(300)
-$taskTimer.Add_Tick({ try { Update-Tasks } catch { Add-UpdLog "Task error: $_" }; try { Update-LoadBar } catch { }; try { Update-SetupProgress } catch { }; try { Update-SetupTest } catch { }; try { Update-HfJobs } catch { }; try { Clear-StaleBusy } catch { }; try { Update-SetupNext } catch { } })
+$taskTimer.Add_Tick({ try { Update-Tasks } catch { Add-UpdLog "Task error: $_" }; try { Update-LoadBar } catch { }; try { Update-SetupProgress } catch { }; try { Update-SetupTest } catch { }; try { Update-HfJobs } catch { }; try { Clear-StaleBusy } catch { }; try { Update-SetupNext } catch { }; try { Update-DetailButtons } catch { } })
 $win.Add_Closing({
     param($sender, $e)
     $loadProg.Stop()
@@ -5287,8 +5317,91 @@ if ($SelfTest) {
         foreach ($o in 'owner-x', 'owner-y') { $dx = Join-Path $mRoot "$o\Dup-GGUF"; New-Item -ItemType Directory -Force -Path $dx | Out-Null; [System.IO.File]::WriteAllBytes((Join-Path $dx 'Dup-Q4.gguf'), $fileBytes) }
         $dupLabels = @(Get-Models $mRoot | Where-Object { $_.Path -like '*Dup-Q4.gguf' } | ForEach-Object Label)
         Assert-Check ($dupLabels.Count -eq 2 -and ($dupLabels -join ' ') -match 'owner-x\\Dup-GGUF' -and ($dupLabels -join ' ') -match 'owner-y\\Dup-GGUF') "the model box shows the folder when two owners have one file name ([$($dupLabels -join ' | ')])"
+        # The details are drawn again when what they show changed (review). The hardware facts are fixed,
+        # so the fit does not depend on this computer. $paneBtns finds the buttons of the drawn details.
+        $script:setupHw = $hwNew; $script:hwKey = $key
+        $keepTabD = $script:mTab; $keepSelD = $script:mSelected
+        $paneBtns = {
+            $out = @(); $todo = [System.Collections.Generic.Stack[object]]::new()
+            foreach ($c in $ui.ModelsDetail.Children) { $todo.Push($c) }
+            while ($todo.Count) {
+                $e = $todo.Pop()
+                if ($e -is [Windows.Controls.Button]) { $out += $e }
+                elseif ($e -is [Windows.Controls.Panel]) { foreach ($c in $e.Children) { $todo.Push($c) } }
+                elseif ($e -is [Windows.Controls.Border] -and $e.Child) { $todo.Push($e.Child) }
+            }
+            @($out | Where-Object { [string]$_.Content -in 'Download', 'Continue', 'Check it', 'Use this model' })
+        }
+        try {
+            # 1. a download that stops: the details are drawn again, and Continue works (review: the buttons
+            #    that were drawn during the download stayed off). Offline: nothing answers at 127.0.0.1:9.
+            $repoS = 'owner-s/Stop-GGUF'
+            $dS = & $mkD $repoS @(, @('Stop-Q4.gguf', 40, ('5' * 64))); $script:hfCache[$repoS] = $dS
+            $dirS = Get-ModelDir $repoS; New-Item -ItemType Directory -Force -Path $dirS | Out-Null
+            [System.IO.File]::WriteAllBytes((Join-Path $dirS 'Stop-Q4.gguf.part'), [byte[]]::new(10))
+            $script:mTab = 'Search'; $script:mSelected = $repoS; Show-ModelDetail $dS
+            $keepSiteS = $script:hfSite; $script:hfSite = 'http://127.0.0.1:9'
+            try {
+                Start-ModelDownload $dS.Models[0] $repoS -Confirmed
+                Show-ModelDetail $dS                  # drawn during the download, as a click on Favorite does
+                $busyS = @(& $paneBtns)
+                & $pumpM
+            } finally { $script:hfSite = $keepSiteS }
+            $afterS = @(& $paneBtns)
+            $offS = @($busyS | Where-Object { -not $_.IsEnabled }).Count
+            $newS = [bool]($afterS.Count -and -not ($busyS -contains $afterS[0]))
+            Assert-Check ($busyS.Count -and $offS -eq $busyS.Count -and $newS -and @($afterS | Where-Object { -not $_.IsEnabled }).Count -eq 0 -and [string]$afterS[0].Content -ceq 'Continue') "a download that stops draws the details again, and Continue works (during the download: $($busyS.Count) button(s), $offS off | after: [$((@($afterS | ForEach-Object { "$($_.Content) on=$($_.IsEnabled)" })) -join ', ')], drawn again: $newS | page says: $($ui.ModelsText.Text))"
+            # 2. work on the Setup page ends (the test, a tool install, the programs): the 300 ms timer sets
+            #    the buttons from $script:setupBusy, also in details that were drawn during that work
+            $script:setupBusy = $true; Show-ModelDetail $dS
+            $btnT = @(& $paneBtns); $offT = @($btnT | Where-Object { -not $_.IsEnabled }).Count
+            $script:setupBusy = $false; Update-DetailButtons
+            $onT = @($btnT | Where-Object { $_.IsEnabled }).Count
+            $script:setupBusy = $true; Update-DetailButtons
+            $offT2 = @($btnT | Where-Object { -not $_.IsEnabled }).Count
+            $script:setupBusy = $false; Update-DetailButtons
+            Assert-Check ($btnT.Count -and $offT -eq $btnT.Count -and $onT -eq $btnT.Count -and $offT2 -eq $btnT.Count) "the buttons of the details follow the end and the start of other work ($($btnT.Count) button(s): drawn during work, off $offT | work ended, on $onT | work started, off $offT2)"
+            # 3. Check it that ends: the details are drawn again with its result
+            $repoK = 'owner-k/Kit-GGUF'
+            $dK = & $mkD $repoK @(, @('Kit-Q4.gguf', 3, $shaA)); $script:hfCache[$repoK] = $dK
+            $dirK = Get-ModelDir $repoK; New-Item -ItemType Directory -Force -Path $dirK | Out-Null
+            [System.IO.File]::WriteAllBytes((Join-Path $dirK 'Kit-Q4.gguf'), $fileBytes)
+            $script:mSelected = $repoK; Show-ModelDetail $dK
+            $checkK = @(& $paneBtns | Where-Object { [string]$_.Content -ceq 'Check it' }).Count
+            Start-ModelCheck $dK.Models[0] $repoK; & $pumpM
+            $leftK = @(& $paneBtns)
+            Assert-Check ($checkK -eq 1 -and $leftK.Count -eq 0) "Check it draws the details again with its result (Check it before: $checkK | buttons after, for a ready model: [$((@($leftK | ForEach-Object Content)) -join ', ')])"
+            # 4. a new models folder: the details of the selected model are drawn again for that folder
+            #    (review: they still said ready for a model of the old folder)
+            $script:mSelected = $repoA; Show-ModelDetail $dA
+            $readyA = @(& $paneBtns).Count -eq 0
+            $emptyDir = Join-Path $mRoot 'empty'; New-Item -ItemType Directory -Force -Path $emptyDir | Out-Null
+            $keepUS = ${function:Update-Setup}; $keepShown = $script:setupShown; $script:usCalls = 0
+            try {
+                ${function:Update-Setup} = { $script:usCalls++ }
+                $script:setupShown = $true
+                Set-ModelsDir $emptyDir
+            } finally { ${function:Update-Setup} = $keepUS; $script:setupShown = $keepShown }
+            $dlA = @(& $paneBtns | Where-Object { [string]$_.Content -ceq 'Download' }).Count
+            Assert-Check ($readyA -and $dlA -eq 1) "a new models folder draws the details again (ready in the old folder: $readyA | Download buttons in the empty folder: $dlA)"
+            # 5. the Setup page counts the models in the box and names the folder: it is drawn again too
+            Assert-Check ($script:usCalls -eq 1) "a new models folder draws the Setup page again when it was open (calls: $($script:usCalls))"
+            # 6. the Local tab: a new models folder shows no file of the old folder (its "Use this model" did
+            #    nothing, as the box has only the models of the new folder)
+            $script:ModelsDir = $mRoot; Update-Models
+            $script:mTab = 'Local'; Select-Model $oldFile
+            $useBefore = @(& $paneBtns | Where-Object { [string]$_.Content -ceq 'Use this model' }).Count
+            Set-ModelsDir $emptyDir
+            $useAfter = @(& $paneBtns | Where-Object { [string]$_.Content -ceq 'Use this model' }).Count
+            Assert-Check ($useBefore -eq 1 -and $useAfter -eq 0) "a new models folder draws the Local details again (Use this model for a file of the old folder: before $useBefore | after $useAfter)"
+        } finally {
+            $script:mTab = $keepTabD; $script:mSelected = $keepSelD
+            if (-not $script:dl) { $script:setupBusy = $false }
+            $ui.ModelsDetail.Children.Clear(); $script:mShown = ''; $script:mActionBtns.Clear()
+            $ui.ModelsDirText.Text = "Models folder: $keepMd"
+        }
     } finally {
-        foreach ($k in $repoA, $repoB, $repoC, $repoD, 'owner-e/Keep-GGUF', 'owner-f/Pic-GGUF', 'owner-g/Swap-GGUF') { [void]$script:hfCache.Remove($k) }
+        foreach ($k in $repoA, $repoB, $repoC, $repoD, 'owner-e/Keep-GGUF', 'owner-f/Pic-GGUF', 'owner-g/Swap-GGUF', 'owner-s/Stop-GGUF', 'owner-k/Kit-GGUF') { [void]$script:hfCache.Remove($k) }
         $script:otherSource.Clear()
         $script:ModelsDir = $keepMd; $script:modelsFile = $keepMf3; Update-Models
         for ($i = 0; $i -lt $ui.ModelBox.Items.Count; $i++) { if ($ui.ModelBox.Items[$i].Path -eq $keepSelM) { $ui.ModelBox.SelectedIndex = $i; break } }
