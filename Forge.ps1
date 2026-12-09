@@ -5715,6 +5715,18 @@ function Select-RepoFolder {
     }
 }
 
+# ---- the tray and Start with Windows (plan item 4) ----
+
+# The window runs until it closes for real (Quit, or Close with no tray). ShowDialog cannot do this: WPF ends a
+# ShowDialog when its window hides (Window.Hide calls DoDialogHide), and Close with the tray hides the window.
+# So Forge shows the window and runs a frame of the dispatcher itself. Only Closed ends the frame.
+function Start-ForgeLoop($w = $win, [switch]$Hidden) {
+    $script:mainFrame = [Windows.Threading.DispatcherFrame]::new()
+    $w.Add_Closed({ $script:mainFrame.Continue = $false })
+    if (-not $Hidden) { $w.Show() }
+    [Windows.Threading.Dispatcher]::PushFrame($script:mainFrame)
+}
+
 if (-not $PSBoundParameters.ContainsKey('ModelsDir')) {
     $savedDir = [string](Get-ModelsData).modelsDir
     if ($savedDir -and (Test-Path -LiteralPath $savedDir -PathType Container)) { $ModelsDir = $savedDir }
@@ -5998,6 +6010,10 @@ if ($SelfTest) {
     # is never a pass: it is not a check.
     $script:selfSkips = [System.Collections.Generic.List[string]]::new()
     function Skip-SelfPart([string]$what, [string]$why) { $script:selfSkips.Add("$what ($why)"); "skipped: $what ($why)" }
+    # Plan item 4: the new functions that a check needs. On a copy without them, the check fails at once and
+    # changes nothing: it swaps no function, queues no work and calls no old function in their place (an old
+    # function can show a box, or reach the Forge of the user).
+    function Get-MissingFunctions([string[]]$names) { return @($names | Where-Object { -not (Get-Command -Name $_ -CommandType Function -ErrorAction Ignore) }) }
     $script:selfHasServer = [bool]($ServerExe -and (Test-Path -LiteralPath $ServerExe))
     $script:selfForgeRan = Test-ForgeRuns              # a Forge window of this data folder can write it
     "models: $($ui.ModelBox.Items.Count)"
@@ -7747,6 +7763,36 @@ if ($SelfTest) {
     }
     $wOk = -not $wErr -and $wR.Secs -ceq '600 30 0 0' -and $wR.Builds -ceq 'False True True False False' -and $wR.NoVer -eq $false -and $wR.Start -and $wR.Calls -eq 0 -and $wR.Text -match '^Speed: not asked\. On this llama\.cpp build'
     Assert-Check $wOk "the live numbers ask nothing when Unload when idle is on and the llama.cpp build wakes a sleeping server for /metrics (seconds: [$($wR.Secs)], want [600 30 0 0] | builds 7491 7492 10518 10519 13039: [$($wR.Builds)] | no version: $($wR.NoVer) | Start sets the mark: $($wR.Start) | lookups: $($wR.Calls), want 0 | card: [$($wR.Text)]$(if ($wErr) { " | error: $wErr" }))"
+    # Plan item 4: the run ends when the window closes, and not before (ShowDialog ended when its window hid).
+    # A stand-in window: Show counts, Add_Closed keeps the handler. Two operations run inside the frame; the
+    # second is the Closed event. A watchdog ends a frame that nothing ends, and the queue is emptied after each
+    # round, so a broken loop can neither hang the test nor leave work for a later check.
+    $miss1 = Get-MissingFunctions 'Start-ForgeLoop'
+    $loopOut = @(); $loopErr = ''
+    if (-not $miss1) {
+        foreach ($hid in $false, $true) {
+            $script:loopLog = [System.Collections.Generic.List[string]]::new()
+            $script:loopWin = [pscustomobject]@{ Shows = 0; OnClosed = $null }
+            $script:loopWin | Add-Member ScriptMethod Show { $this.Shows++ }
+            $script:loopWin | Add-Member ScriptMethod Add_Closed { param($h) $this.OnClosed = $h }
+            $dog = [Windows.Threading.DispatcherTimer]::new()
+            $dog.Interval = [TimeSpan]::FromSeconds(5)
+            $dog.Add_Tick({ $script:loopLog.Add('watchdog'); if ($script:mainFrame) { $script:mainFrame.Continue = $false } })
+            $disp = [Windows.Threading.Dispatcher]::CurrentDispatcher
+            try {
+                [void]$disp.BeginInvoke([Action]{ $script:loopLog.Add('runs') })
+                [void]$disp.BeginInvoke([Action]{ $script:loopLog.Add('closed'); if ($script:loopWin.OnClosed) { & $script:loopWin.OnClosed $script:loopWin ([EventArgs]::Empty) } })
+                $dog.Start()
+                Start-ForgeLoop $script:loopWin -Hidden:$hid
+                $script:loopLog.Add('returned')
+            } catch { $loopErr = "$_" } finally {
+                $dog.Stop()
+                $disp.Invoke([Action]{}, [Windows.Threading.DispatcherPriority]::Background)     # nothing of this round stays queued
+            }
+            $loopOut += "hidden=$hid shows=$($script:loopWin.Shows) [$($script:loopLog -join ',')]"
+        }
+    }
+    Assert-Check (-not $miss1 -and -not $loopErr -and ($loopOut -join ' | ') -ceq 'hidden=False shows=1 [runs,closed,returned] | hidden=True shows=0 [runs,closed,returned]') "the window runs until Closed, and a start in the tray shows no window ($($loopOut -join ' | ')$(if ($miss1) { " | missing: $($miss1 -join ', ')" })$(if ($loopErr) { " | error: $loopErr" }))"
     # each part that needs the server program is listed when it could not run (plan AC-5.2)
     $wantSkips = if ($script:selfHasServer) { 0 } else { 2 }
     "skipped parts: $($script:selfSkips.Count)$(if ($script:selfSkips.Count) { ': ' + ($script:selfSkips -join '; ') })"
@@ -7852,5 +7898,5 @@ if (-not $SmokeTest -and -not $Snapshot) {
 }
 $timer.Start()
 $taskTimer.Start()
-[void]$win.ShowDialog()
+Start-ForgeLoop
 if ($SmokeTest) { $script:smokeResult }
