@@ -763,6 +763,18 @@ function Get-Models([string]$dir) {
             </StackPanel>
             <StackPanel><TextBlock Text="Performance settings" Style="{StaticResource H1}"/><TextBlock Text="Changes take effect at the next start of the server." Foreground="{StaticResource Muted}" Margin="0,3,0,0"/></StackPanel>
           </DockPanel>
+          <Border Style="{StaticResource Card}" Margin="0,0,0,16">
+            <DockPanel>
+              <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Top">
+                <Button x:Name="SpeedTestBtn" Content="Find the fastest settings" Style="{StaticResource Pri}"/>
+                <Button x:Name="SpeedTestCancelBtn" Content="Cancel" Visibility="Collapsed"/>
+                <Button x:Name="SpeedTestUseBtn" Content="Use these settings" Visibility="Collapsed" Margin="0"/>
+              </StackPanel>
+              <StackPanel><TextBlock Text="FIND THE FASTEST SETTINGS" Style="{StaticResource Cap}"/>
+                <TextBlock x:Name="SpeedTestText" Text="Loads the model one time for each set of values, at the context size of this page, and measures the speed. The context size does not change." Style="{StaticResource Hint}" TextWrapping="Wrap" Margin="0,6,0,0"/>
+                <TextBox x:Name="SpeedTestBox" IsReadOnly="True" FontFamily="{StaticResource Mono}" FontSize="12" TextWrapping="NoWrap" Visibility="Collapsed" MaxHeight="190" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Auto" Margin="0,8,0,0"/></StackPanel>
+            </DockPanel>
+          </Border>
           <Grid>
             <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="16"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
             <StackPanel Grid.Column="0">
@@ -1167,7 +1179,8 @@ $script:updBusy = 'checking', 'updating', 'building', 'cloning'
 # Other work runs: Setup work, a step of the step runner (an update, a build, a clone, a download), or a busy
 # state of the Update tab. A click that starts work refuses then, and the buttons of that work are off (review:
 # Download, Continue and Check it were on during a build of llama.cpp, and each click failed).
-function Test-WorkRuns { return [bool]($script:setupBusy -or $script:step -or $script:upd -in $script:updBusy) }
+# (also the speed test of the Performance page, which loads the model in the test server)
+function Test-WorkRuns { return [bool]($script:setupBusy -or $script:step -or $script:upd -in $script:updBusy -or $script:speedTest) }
 
 # Setup's own work runs: a download or an install of Setup, a build that Setup follows, or the Setup test.
 # The Setup page is not drawn again then (Update-Setup), because that would redraw the buttons of that work.
@@ -1866,6 +1879,7 @@ function Update-Models {
 }
 
 function Start-Server {
+    if ($script:speedTest) { Add-Log 'Not started: the speed test of the Performance page runs its own server now. Wait until it is complete, or cancel it.'; return }
     if ($script:test) { Add-Log 'Not started: the Setup test runs its own server now. Wait until the test is complete, or cancel it on the Setup page.'; return }
     if ($script:dl -and $script:dl.Backend -ne 'model') { Add-Log 'Not started: Setup replaces the server programs now. Wait until that download is complete.'; return }
     if ($script:upd -in $script:updBusy) { Add-Log 'Not started: an update or a build runs. See the Update tab.'; return }
@@ -3111,13 +3125,13 @@ function Get-TestToolsRow([int]$code) {
 
 # the question goes out in the background, on a client of its own: this computer only, no proxy
 $script:testClient = $null; $script:testCts = $null
-function Start-TestQuestion([int]$port) {
+function Start-TestQuestion([int]$port, [string]$text = 'Say hello in one short sentence.', [int]$max = 48) {
     if (-not $script:testClient) {
         $handler = [System.Net.Http.SocketsHttpHandler]::new(); $handler.UseProxy = $false
         $script:testClient = [System.Net.Http.HttpClient]::new($handler)
         $script:testClient.Timeout = [TimeSpan]::FromSeconds(200)
     }
-    $body = @{ messages = @(@{ role = 'user'; content = 'Say hello in one short sentence.' }); max_tokens = 48 } | ConvertTo-Json -Depth 5
+    $body = @{ messages = @(@{ role = 'user'; content = $text }); max_tokens = $max } | ConvertTo-Json -Depth 5
     $content = [System.Net.Http.StringContent]::new($body, [System.Text.Encoding]::UTF8, 'application/json')
     $script:testCts = [System.Threading.CancellationTokenSource]::new()
     return $script:testClient.PostAsync("http://127.0.0.1:$port/v1/chat/completions", $content, $script:testCts.Token)
@@ -3345,6 +3359,111 @@ function Use-SpeedResult($row) {
     $ctx = "The context size stays at $($ui.CtxBox.Text.Trim())."
     if ($changed.Count) { return "Performance page: $($changed -join ', '). $ctx This applies at the next start of the server." }
     return "The Performance page already has these settings. $ctx"
+}
+
+# The run: the test server loads the model one time for each set, and answers one long question. A load
+# that stops, or that does not complete in 15 minutes, is a set that does not fit.
+$script:speedTest = $null; $script:speedBest = $null
+function Start-SpeedTest {
+    if (Test-WorkRuns) { $ui.SpeedTestText.Text = 'Another task runs now. Try again when it is complete.'; return }
+    if ($script:state -in 'Loading', 'Ready') { $ui.SpeedTestText.Text = 'Stop the server first: the test loads the model, and the memory is not sufficient for two.'; return }
+    Set-ServerExe
+    if (-not $script:ServerExe -or -not (Test-Path -LiteralPath $script:ServerExe)) { $ui.SpeedTestText.Text = 'There is no llama-server.exe to test.'; return }
+    $model = [string]$ui.ModelBox.SelectedItem.Path
+    if (-not $model -or -not (Test-Path -LiteralPath $model)) { $ui.SpeedTestText.Text = 'Select a model in the box at the top first.'; return }
+    $ctx = $ui.CtxBox.Text.Trim()
+    if ($ctx -notmatch '^\d+$') { $ui.SpeedTestText.Text = 'Set the context size on this page first: the test loads at that size.'; return }
+    $exe = (Resolve-Path -LiteralPath $script:ServerExe).Path
+    $script:speedTest = [pscustomobject]@{ Exe = $exe; Model = $model; Ctx = $ctx; NoAgent = (Test-ServerOption $exe '--no-agent'); Sets = @(Get-SpeedSets); Index = -1
+        Rows = [System.Collections.Generic.List[object]]::new(); Port = 0; Started = $null; Ask = $null; Asked = $null
+        Buffers = [System.Collections.Generic.List[string]]::new(); Tail = [System.Collections.Generic.List[string]]::new() }
+    $script:speedBest = $null
+    $ui.SpeedTestUseBtn.Visibility = 'Collapsed'; $ui.SpeedTestCancelBtn.Visibility = 'Visible'; $ui.SpeedTestBox.Visibility = 'Visible'
+    Start-NextSpeedLoad
+}
+function Add-SpeedRow($set, [bool]$loaded, [string]$why, $tm = $null, [double]$mib = 0) {
+    $script:speedTest.Rows.Add([pscustomobject]@{ Ngl = $set.Ngl; Moe = $set.Moe; UBatch = $set.UBatch; Kv = $set.Kv; Loaded = $loaded; Why = $why
+        Prompt = $(if ($tm) { $tm.Prompt } else { 0 }); Gen = $(if ($tm) { $tm.Gen } else { 0 }); GpuGB = [Math]::Round($mib / 1024, 1) })
+}
+function Start-NextSpeedLoad {
+    $t = $script:speedTest
+    try { $script:testRunner.Stop() } catch { }
+    $t.Index++
+    if ($t.Index -ge $t.Sets.Count) { Complete-SpeedTest; return }
+    $t.Port = Get-FreePort; $t.Started = Get-Date; $t.Ask = $null; $t.Buffers.Clear(); $t.Tail.Clear()
+    $set = $t.Sets[$t.Index]
+    try { $script:testRunner.Start($t.Exe, (Get-SpeedArgs $t.Model $t.Port $set $t.Ctx $t.NoAgent), (Split-Path $t.Exe), '', (Get-TestEnv)) }
+    catch { Add-SpeedRow $set $false "the server did not start: $_"; Start-NextSpeedLoad; return }
+    Show-SpeedTable "Load $($t.Index + 1) of $($t.Sets.Count)..."
+}
+# runs on the 300 ms timer while the speed test runs
+function Update-SpeedTest {
+    $t = $script:speedTest
+    if (-not $t -or $t.Index -lt 0 -or $t.Index -ge $t.Sets.Count) { return }
+    $set = $t.Sets[$t.Index]
+    $line = $null
+    while ($script:testRunner.Lines.TryDequeue([ref]$line)) {
+        if ($line -match 'buffer size') { $t.Buffers.Add($line) }
+        $t.Tail.Add($line); if ($t.Tail.Count -gt 30) { $t.Tail.RemoveAt(0) }
+    }
+    if ($t.Ask) {
+        if (-not $t.Ask.IsCompleted) {
+            if (((Get-Date) - $t.Asked).TotalSeconds -gt 180) { Add-SpeedRow $set $true 'no answer in 3 minutes'; Start-NextSpeedLoad }
+            return
+        }
+        $tm = $null
+        try { if (-not $t.Ask.IsFaulted -and -not $t.Ask.IsCanceled -and $t.Ask.Result.IsSuccessStatusCode) { $tm = Read-SpeedTimings ($t.Ask.Result.Content.ReadAsStringAsync().GetAwaiter().GetResult()) } } catch { }
+        if ($tm) { Add-SpeedRow $set $true '' $tm (Read-LoadMemory @($t.Buffers)) } else { Add-SpeedRow $set $true 'the answer had no timings' }
+        Start-NextSpeedLoad; return
+    }
+    $secs = [int]((Get-Date) - $t.Started).TotalSeconds
+    if (-not $script:testRunner.Running) {
+        $last = @($t.Tail | Where-Object { $_ -match 'error|failed|unable|not enough|out of memory' } | Select-Object -Last 1)
+        Add-SpeedRow $set $false $(if ($last.Count) { $last[0] } else { "the server stopped (exit code $($script:testRunner.ExitCode))" })
+        Start-NextSpeedLoad; return
+    }
+    if ($secs -gt 900) { Add-SpeedRow $set $false 'it did not load in 15 minutes'; Start-NextSpeedLoad; return }
+    if ((Get-LlamaHealth ([string]$t.Port)) -ne 'ready') { Show-SpeedTable "Load $($t.Index + 1) of $($t.Sets.Count): $secs s"; return }
+    # the answer must come from the server that this test started
+    $owner = Get-PortOwner ([string]$t.Port)
+    if (-not $owner.Found -or -not $owner.Proc -or $owner.Proc.Id -ne $script:testRunner.P.Id) { Add-SpeedRow $set $false 'another program answered on the test port'; Start-NextSpeedLoad; return }
+    $t.Ask = Start-TestQuestion $t.Port ($script:speedPrompt + ' Now write a story of five sentences about a lighthouse.') 128
+    $t.Asked = Get-Date
+    Show-SpeedTable "Load $($t.Index + 1) of $($t.Sets.Count): it loaded, and it answers..."
+}
+function Complete-SpeedTest([string]$text = 'The test is complete.') {
+    try { $script:testRunner.Stop() } catch { }
+    $t = $script:speedTest; $script:speedTest = $null
+    if (-not $t) { return }
+    $script:speedBest = Get-SpeedBest $t.Rows
+    $ui.SpeedTestCancelBtn.Visibility = 'Collapsed'
+    $ui.SpeedTestUseBtn.Visibility = if ($script:speedBest) { 'Visible' } else { 'Collapsed' }
+    Show-SpeedTable $(if ($script:speedBest) { "$text The fastest set that fits is marked. Use these settings writes it on this page." } else { "$text No set loaded at this context size." }) $t
+}
+function Stop-SpeedTest {
+    if (-not $script:speedTest) { return }
+    try { if ($script:testCts) { $script:testCts.Cancel() } } catch { }
+    Complete-SpeedTest 'The test was cancelled.'
+}
+function Show-SpeedTable([string]$status, $t = $script:speedTest) {
+    if ($status) { $ui.SpeedTestText.Text = $status }
+    if (-not $t) { return }
+    $best = Get-SpeedBest $t.Rows
+    $lines = [System.Collections.Generic.List[string]]::new()
+    $lines.Add('-ngl   --n-cpu-moe   -ub    KV       prompt t/s   gen t/s   GPU')
+    foreach ($r in $t.Rows) {
+        $head = '{0,-6} {1,-13} {2,-6} {3,-7}' -f $r.Ngl, $r.Moe, $r.UBatch, $r.Kv
+        $row = if (-not $r.Loaded) { "$head  does not fit: $($r.Why)" }
+               elseif ($r.Gen -le 0) { "$head  loaded, no speed: $($r.Why)" }
+               else { '{0} {1,11:N1} {2,9:N1}   {3:N1} GB{4}' -f $head, $r.Prompt, $r.Gen, $r.GpuGB, $(if ($r -eq $best) { '   <- fastest' }) }
+        $lines.Add($row)
+    }
+    $ui.SpeedTestBox.Text = $lines -join "`r`n"
+}
+# the button follows the test of its click (Test-WorkRuns), and a server that runs
+function Update-SpeedTestBtn {
+    $on = (-not (Test-WorkRuns)) -and $script:state -notin 'Loading', 'Ready'
+    if ($ui.SpeedTestBtn.IsEnabled -ne $on) { $ui.SpeedTestBtn.IsEnabled = $on }
 }
 
 function Set-StartSettings {
@@ -4962,6 +5081,9 @@ $script:setClipboard = { param([string]$text) [Windows.Clipboard]::SetText($text
 $ui.CopyBtn.Add_Click({ Update-CommandLine; & $script:setClipboard $ui.CmdBox.Text })
 $ui.ConnectToolBox.Add_SelectionChanged({ param($sender, $e) $e.Handled = $true; try { Update-ConnectCard } catch { } })
 $ui.ConnectCopyBtn.Add_Click({ Update-ConnectCard; & $script:setClipboard $ui.ConnectBox.Text })
+$ui.SpeedTestBtn.Add_Click({ try { Start-SpeedTest } catch { $ui.SpeedTestText.Text = "Failed: $_" } })
+$ui.SpeedTestCancelBtn.Add_Click({ try { Stop-SpeedTest } catch { $ui.SpeedTestText.Text = "Failed: $_" } })
+$ui.SpeedTestUseBtn.Add_Click({ try { $ui.SpeedTestText.Text = Use-SpeedResult $script:speedBest; $ui.SpeedTestUseBtn.Visibility = 'Collapsed' } catch { $ui.SpeedTestText.Text = "Failed: $_" } })
 $ui.ClearBtn.Add_Click({ $ui.LogBox.Clear() })
 $ui.StartBtn.Add_Click({ try { Start-Server } catch { Add-Log "Start failed: $_"; Set-State 'Failed' 'Start failed' } })
 $ui.StopBtn.Add_Click({ Stop-Server })
@@ -5110,10 +5232,14 @@ $timer.Interval = [TimeSpan]::FromSeconds(1)
 $timer.Add_Tick({ try { Update-Status } catch { } })
 $taskTimer = [Windows.Threading.DispatcherTimer]::new()
 $taskTimer.Interval = [TimeSpan]::FromMilliseconds(300)
-$taskTimer.Add_Tick({ try { Update-Tasks } catch { Add-UpdLog "Task error: $_" }; try { Update-LoadBar } catch { }; try { Update-SetupProgress } catch { }; try { Update-SetupTest } catch { }; try { Update-HfJobs } catch { }; try { Clear-StaleBusy } catch { }; try { Update-SetupNext } catch { }; try { Update-DetailButtons } catch { }; try { Update-GoBackBtn } catch { } })
+$taskTimer.Add_Tick({ try { Update-Tasks } catch { Add-UpdLog "Task error: $_" }; try { Update-LoadBar } catch { }; try { Update-SetupProgress } catch { }; try { Update-SetupTest } catch { }; try { Update-HfJobs } catch { }; try { Clear-StaleBusy } catch { }; try { Update-SetupNext } catch { }; try { Update-DetailButtons } catch { }; try { Update-GoBackBtn } catch { }; try { Update-SpeedTest } catch { $ui.SpeedTestText.Text = "Failed: $_" }; try { Update-SpeedTestBtn } catch { } })
 $win.Add_Closing({
     param($sender, $e)
     $loadProg.Stop()
+    if ($script:speedTest) {
+        if (-not (Confirm-User "The speed test of the Performance page runs now.`n`nStop it and close the window?" 'Close')) { $e.Cancel = $true; return }
+        Stop-SpeedTest
+    }
     if ($script:setupBusy -or $script:test) {
         if ($script:step -and $script:step.NoCancel -and -not $script:setupFollow) {
             # an installer must run to its end
@@ -5819,6 +5945,32 @@ if ($SelfTest) {
         Assert-Check ($ui.CtxBox.Text -ceq '64768' -and $ui.MoeBox.Text -ceq '28' -and $ui['T_UBatch'].Text -ceq '2048' -and [string]$ui['T_CacheTypeK'].SelectedItem.Content -eq 'q8_0' -and $ui.FaChk.IsChecked -and $msgU -match 'stays at 64768' -and $msgU -match 'expert layers on the CPU from 32 to 28') "the tune keeps the context size, and names each change ($msgU)"
     } finally {
         $ui.CtxBox.Text = $keepSpeed.Ctx; $ui.NglBox.Text = $keepSpeed.Ngl; $ui.MoeBox.Text = $keepSpeed.Moe; $ui['T_UBatch'].Text = $keepSpeed.Ub; $ui.FaChk.IsChecked = $keepSpeed.Fa; $ui['T_CacheTypeK'].SelectedIndex = $keepSpeed.K; $ui['T_CacheTypeV'].SelectedIndex = $keepSpeed.V
+    }
+    # the speed test (plan AC-2.4): it is work, it waits for other work, Start waits for it; the table. The
+    # context box is empty here, so no load can start, even in a copy without a guard.
+    $keepSt = @{ Upd = $script:upd; St = $script:speedTest; Text = $ui.SpeedTestText.Text; Ctx = $ui.CtxBox.Text; Box = $ui.SpeedTestBox.Text }
+    try {
+        $ui.CtxBox.Text = ''; $script:speedTest = $null; $script:upd = 'building'
+        Update-SpeedTestBtn; $btnB = $ui.SpeedTestBtn.IsEnabled
+        Start-SpeedTest; $refusedB = $ui.SpeedTestText.Text -clike 'Another task runs now*'; $startedB = [bool]$script:speedTest
+        $script:upd = 'current'; Update-SpeedTestBtn; $btnF = $ui.SpeedTestBtn.IsEnabled -or $script:state -in 'Loading', 'Ready'
+        Assert-Check (-not $btnB -and $refusedB -and -not $startedB -and $btnF) "the tune waits for other work (button during a build: $btnB | refused: $refusedB | started: $startedB | button after it: $btnF)"
+        $script:speedTest = [pscustomobject]@{ Index = 0; Sets = @(); Rows = [System.Collections.Generic.List[object]]::new() }
+        $isWork = Test-WorkRuns; Update-SpeedTestBtn; $btnRun = $ui.SpeedTestBtn.IsEnabled
+        $lbS = $ui.LogBox.Text.Length; Start-Server; $saidS = $ui.LogBox.Text.Substring($lbS) -match 'the speed test of the Performance page runs'
+        $script:speedTest = $null
+        Assert-Check ($isWork -and -not $btnRun -and $saidS) "the speed test counts as work, and Start waits for it (work: $isWork | its button: $btnRun | Start refused: $saidS)"
+        $rowsS = [System.Collections.Generic.List[object]]::new()
+        $rowsS.Add([pscustomobject]@{ Ngl = '99'; Moe = '28'; UBatch = '2048'; Kv = 'f16'; Loaded = $true; Why = ''; Prompt = 600.0; Gen = 30.0; GpuGB = 11.1 })
+        $rowsS.Add([pscustomobject]@{ Ngl = '99'; Moe = '24'; UBatch = '2048'; Kv = 'f16'; Loaded = $false; Why = 'out of memory'; Prompt = 0; Gen = 0; GpuGB = 0 })
+        $rowsS.Add([pscustomobject]@{ Ngl = '99'; Moe = '32'; UBatch = '2048'; Kv = 'f16'; Loaded = $true; Why = ''; Prompt = 650.0; Gen = 36.0; GpuGB = 10.4 })
+        Show-SpeedTable 'done' ([pscustomobject]@{ Rows = $rowsS })
+        $tbl = @($ui.SpeedTestBox.Text -split "`r`n")
+        $fast = @($tbl | Where-Object { $_ -match '<- fastest' })
+        $noFit = @($tbl | Where-Object { $_ -match '^99\s+24\s.*does not fit' }).Count
+        Assert-Check ($fast.Count -eq 1 -and $fast[0] -match '^99\s+32\s' -and $noFit -eq 1) "the table marks the fastest set that fits ($(if ($fast.Count) { ($fast -join ' / ').Trim() } else { 'no mark' }) | does not fit: $noFit)"
+    } finally {
+        $script:upd = $keepSt.Upd; $script:speedTest = $keepSt.St; $ui.SpeedTestText.Text = $keepSt.Text; $ui.CtxBox.Text = $keepSt.Ctx; $ui.SpeedTestBox.Text = $keepSt.Box; Update-SpeedTestBtn
     }
     if ($script:ServerExe -and (Test-Path -LiteralPath $script:ServerExe)) { "this llama-server knows --no-agent: $(Test-ServerOption $script:ServerExe '--no-agent') | a made-up option: $(Test-ServerOption $script:ServerExe '--no-such-forge-option')" }
     $ss1 = Get-StartSettings
