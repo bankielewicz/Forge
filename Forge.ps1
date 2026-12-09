@@ -725,7 +725,8 @@ function Get-Models([string]$dir) {
             <Button x:Name="GoPerfBtn" DockPanel.Dock="Right" Content="Change settings" Margin="0" VerticalAlignment="Bottom"/>
             <Button x:Name="CopyBtn" DockPanel.Dock="Right" Content="Copy" Margin="12,0,8,0" VerticalAlignment="Bottom"/>
             <StackPanel><TextBlock Text="COMMAND LINE" Style="{StaticResource Cap}"/>
-              <TextBox x:Name="CmdBox" IsReadOnly="True" FontFamily="{StaticResource Mono}" FontSize="12" TextWrapping="Wrap" MaxHeight="74" VerticalScrollBarVisibility="Auto" Margin="0,6,0,0"/></StackPanel>
+              <TextBox x:Name="CmdBox" IsReadOnly="True" FontFamily="{StaticResource Mono}" FontSize="12" TextWrapping="Wrap" MaxHeight="74" VerticalScrollBarVisibility="Auto" Margin="0,6,0,0"/>
+              <DockPanel x:Name="ModelSetPanel" Visibility="Collapsed" Margin="0,8,0,0"><Button x:Name="ModelSetBtn" DockPanel.Dock="Right" Content="Use them" Margin="8,0,0,0"/><TextBlock x:Name="ModelSetText" Text=" " Style="{StaticResource Hint}" TextWrapping="Wrap" VerticalAlignment="Center"/></DockPanel></StackPanel>
           </DockPanel>
         </Border>
         <Border Grid.Row="3" Style="{StaticResource Card}" Margin="0,0,0,14">
@@ -1492,7 +1493,7 @@ function Format-CommandLine([switch]$MaskSecrets, [string[]]$Arguments = $null) 
     return ('"{0}" {1}' -f $exe, ($quoted -join ' '))
 }
 
-function Update-CommandLine { $ui.CmdBox.Text = Format-CommandLine -MaskSecrets; try { Update-ConnectCard } catch { } }
+function Update-CommandLine { $ui.CmdBox.Text = Format-CommandLine -MaskSecrets; try { Update-ConnectCard } catch { }; try { Update-ModelSettingsOffer } catch { } }
 
 # ---- Connect a coding tool (plan item 1) ----
 # A block for each tool, from the boxes of the Server page as Start uses them. A block never holds the key:
@@ -1831,15 +1832,77 @@ function Get-ExtraToSave {
     return $script:savedExtra
 }
 
+# ---- Settings for each model (plan item 2; decision of 2026-12-09: Forge shows them, Bryan presses Use) ----
+# Start keeps the values of the Performance page that the model ran with. When that model is selected again
+# and the boxes differ, the command line card offers them; only Use puts them in the boxes. Never the extra
+# options or the key: only these values, and only values that look like values when they are read back.
+$script:modelSettings = @{}
+$script:modelSetFields = 'Ctx', 'Ngl', 'Moe', 'Threads', 'UBatch', 'Fa', 'CacheTypeK', 'CacheTypeV'
+function Get-ModelSettingsNow {
+    $k = $ui['T_CacheTypeK']; $v = $ui['T_CacheTypeV']
+    return [pscustomobject]@{ Ctx = $ui.CtxBox.Text.Trim(); Ngl = $ui.NglBox.Text.Trim(); Moe = $ui.MoeBox.Text.Trim(); Threads = $ui.ThreadsBox.Text.Trim()
+        UBatch = ([string]$ui['T_UBatch'].Text).Trim(); Fa = [string][bool]$ui.FaChk.IsChecked
+        CacheTypeK = $(if ($k.SelectedIndex -gt 0) { [string]$k.SelectedItem.Content } else { '' }); CacheTypeV = $(if ($v.SelectedIndex -gt 0) { [string]$v.SelectedItem.Content } else { '' })
+        Saved = (Get-Date).ToUniversalTime().ToString('o') }
+}
+function Test-ModelSetValue([string]$v) { return $v -match '^(\d{1,7}|auto|all|True|False|f16|q8_0|q4_0|)$' }
+# the saved settings of the models from settings.json: at most 50, each with only the known values
+function Read-ModelSettings($obj) {
+    $out = @{}
+    if (-not $obj) { return $out }
+    foreach ($pr in @($obj.PSObject.Properties | Select-Object -First 50)) {
+        $o = [ordered]@{}; $ok = $true
+        foreach ($f in $script:modelSetFields) { $v = [string]$pr.Value.$f; if (-not (Test-ModelSetValue $v)) { $ok = $false }; $o[$f] = $v }
+        $o['Saved'] = [string]$pr.Value.Saved
+        if ($ok) { $out[[string]$pr.Name] = [pscustomobject]$o }
+    }
+    return $out
+}
+function Format-ModelSettings($m) {
+    $parts = @()
+    foreach ($pair in @(@('Ctx', '-c'), @('Ngl', '-ngl'), @('Moe', '--n-cpu-moe'), @('Threads', '-t'), @('UBatch', '-ub'), @('CacheTypeK', '-ctk'), @('CacheTypeV', '-ctv'))) { if ([string]$m.($pair[0])) { $parts += "$($pair[1]) $($m.($pair[0]))" } }
+    if ([string]$m.Fa -eq 'True') { $parts += '-fa on' }
+    return ($parts -join ' ')
+}
+# Start calls it: the values that the selected model runs with now (at most 50 models, the oldest goes)
+function Save-ModelSettingsNow {
+    $path = [string]$ui.ModelBox.SelectedItem.Path
+    if (-not $path) { return }
+    $script:modelSettings[$path] = Get-ModelSettingsNow
+    while ($script:modelSettings.Count -gt 50) { $old = @($script:modelSettings.GetEnumerator() | Sort-Object { [string]$_.Value.Saved } | Select-Object -First 1)[0].Key; $script:modelSettings.Remove($old) }
+    Update-ModelSettingsOffer
+}
+function Update-ModelSettingsOffer {
+    $path = [string]$ui.ModelBox.SelectedItem.Path
+    $saved = if ($path -and $script:modelSettings.ContainsKey($path)) { $script:modelSettings[$path] } else { $null }
+    $differs = [bool]($saved -and ((Format-ModelSettings $saved) -cne (Format-ModelSettings (Get-ModelSettingsNow))))
+    $ui.ModelSetPanel.Visibility = if ($differs) { 'Visible' } else { 'Collapsed' }
+    if ($differs) { $ui.ModelSetText.Text = "This model ran with: $(Format-ModelSettings $saved). Use them, or keep the boxes as they are." }
+}
+function Use-ModelSettings {
+    $path = [string]$ui.ModelBox.SelectedItem.Path
+    if (-not $path -or -not $script:modelSettings.ContainsKey($path)) { return }
+    $m = $script:modelSettings[$path]
+    $ui.CtxBox.Text = [string]$m.Ctx; $ui.NglBox.Text = [string]$m.Ngl; $ui.MoeBox.Text = [string]$m.Moe; $ui.ThreadsBox.Text = [string]$m.Threads; $ui['T_UBatch'].Text = [string]$m.UBatch
+    $ui.FaChk.IsChecked = ([string]$m.Fa -eq 'True')
+    foreach ($pair in @(@('T_CacheTypeK', [string]$m.CacheTypeK), @('T_CacheTypeV', [string]$m.CacheTypeV))) { $c = $ui[$pair[0]]; $c.SelectedIndex = 0; for ($i = 1; $i -lt $c.Items.Count; $i++) { if ([string]$c.Items[$i].Content -eq $pair[1]) { $c.SelectedIndex = $i } } }
+    Update-CommandLine
+    Add-Log "The settings that this model ran with are in the boxes: $(Format-ModelSettings $m)."
+}
+
 function Save-Settings {
     if (Test-UserFileBlocked $settingsFile) { return }     # a test run does not write the file of the user
+    Get-SettingsJson | Set-Content -Path $settingsFile -Encoding utf8
+}
+# the text of settings.json (a check reads it back: a test run writes no file)
+function Get-SettingsJson {
     @{
         Model = $ui.ModelBox.SelectedItem.Path; Moe = $ui.MoeBox.Text; Ctx = $ui.CtxBox.Text; Ngl = $ui.NglBox.Text
         Threads = $ui.ThreadsBox.Text; Port = $ui.PortBox.Text; Extra = (Get-ExtraToSave)
         Vision = [bool]$ui.VisionChk.IsChecked; Fa = [bool]$ui.FaChk.IsChecked; Tools = [bool]$ui.ToolsChk.IsChecked; Mtp = [bool]$ui.MtpChk.IsChecked; Key = [bool]$ui.KeyChk.IsChecked
         RepoDir = $script:RepoDir; CheckAtStart = [bool]$ui.CheckStartChk.IsChecked; LastCheck = $script:lastCheck
-        Channel = (Get-Channel); LoadTimes = $script:loadTimes; LoadModeSet = $true; Tune = (Get-TuneValues); Profile = [string]$ui.ProfileBox.SelectedItem; Advanced = [bool]$ui.AdvChk.IsChecked
-    } | ConvertTo-Json | Set-Content -Path $settingsFile -Encoding utf8
+        Channel = (Get-Channel); LoadTimes = $script:loadTimes; PerModel = $script:modelSettings; LoadModeSet = $true; Tune = (Get-TuneValues); Profile = [string]$ui.ProfileBox.SelectedItem; Advanced = [bool]$ui.AdvChk.IsChecked
+    } | ConvertTo-Json
 }
 
 function Restore-Settings {
@@ -1858,11 +1921,14 @@ function Restore-Settings {
         # seconds only, and only for a few models: nothing else from the file is used
         if ($s.LoadTimes) { foreach ($pr in @($s.LoadTimes.PSObject.Properties | Select-Object -First 50)) { $v = 0.0; if ([double]::TryParse([string]$pr.Value, [ref]$v) -and $v -ge 1 -and $v -lt 86400) { $script:loadTimes[[string]$pr.Name] = $v } } }
         Set-TuneValues $s.Tune
+        $script:modelSettings = Read-ModelSettings $s.PerModel
         $script:loadModeSet = [bool]$s.LoadModeSet
         $ui.AdvChk.IsChecked = [bool]$s.Advanced
         $script:savedProfile = [string]$s.Profile
         $match = $ui.ModelBox.Items | Where-Object { $_.Path -eq $s.Model } | Select-Object -First 1
         if ($match) { $ui.ModelBox.SelectedItem = $match }
+        # the saved settings of the models came after the boxes and the model: draw the offer again
+        Update-ModelSettingsOffer
     } catch { }
 }
 
@@ -1929,6 +1995,7 @@ function Start-Server {
     }
     $a = Get-ServerArgs
     if ($a.Count -eq 0) { Add-Log "No model found in $ModelsDir"; return }
+    Save-ModelSettingsNow
     Save-Settings
     $script:stopAsked = $false
     $port = $ui.PortBox.Text.Trim()
@@ -5083,6 +5150,7 @@ $ui.ConnectToolBox.Add_SelectionChanged({ param($sender, $e) $e.Handled = $true;
 $ui.ConnectCopyBtn.Add_Click({ Update-ConnectCard; & $script:setClipboard $ui.ConnectBox.Text })
 $ui.SpeedTestBtn.Add_Click({ try { Start-SpeedTest } catch { $ui.SpeedTestText.Text = "Failed: $_" } })
 $ui.SpeedTestCancelBtn.Add_Click({ try { Stop-SpeedTest } catch { $ui.SpeedTestText.Text = "Failed: $_" } })
+$ui.ModelSetBtn.Add_Click({ try { Use-ModelSettings } catch { Add-Log "Failed: $_" } })
 $ui.SpeedTestUseBtn.Add_Click({ try { $ui.SpeedTestText.Text = Use-SpeedResult $script:speedBest; $ui.SpeedTestUseBtn.Visibility = 'Collapsed' } catch { $ui.SpeedTestText.Text = "Failed: $_" } })
 $ui.ClearBtn.Add_Click({ $ui.LogBox.Clear() })
 $ui.StartBtn.Add_Click({ try { Start-Server } catch { Add-Log "Start failed: $_"; Set-State 'Failed' 'Start failed' } })
@@ -5971,6 +6039,42 @@ if ($SelfTest) {
         Assert-Check ($fast.Count -eq 1 -and $fast[0] -match '^99\s+32\s' -and $noFit -eq 1) "the table marks the fastest set that fits ($(if ($fast.Count) { ($fast -join ' / ').Trim() } else { 'no mark' }) | does not fit: $noFit)"
     } finally {
         $script:upd = $keepSt.Upd; $script:speedTest = $keepSt.St; $ui.SpeedTestText.Text = $keepSt.Text; $ui.CtxBox.Text = $keepSt.Ctx; $ui.SpeedTestBox.Text = $keepSt.Box; Update-SpeedTestBtn
+    }
+    # settings for each model (plan AC-2.6): a model shows the settings that it ran with, and only Use puts
+    # them in the boxes; Start keeps them; only plain values come back from settings.json
+    $keepMs = @{ Ms = $script:modelSettings; Models = $script:ModelsDir; Sel = [string]$ui.ModelBox.SelectedItem.Path; Ctx = $ui.CtxBox.Text; Ngl = $ui.NglBox.Text; Moe = $ui.MoeBox.Text; Thr = $ui.ThreadsBox.Text; Ub = $ui['T_UBatch'].Text; Fa = $ui.FaChk.IsChecked; K = $ui['T_CacheTypeK'].SelectedIndex; V = $ui['T_CacheTypeV'].SelectedIndex }
+    $msModels = Join-Path ([System.IO.Path]::GetTempPath()) ('forge-models-test-' + [guid]::NewGuid().ToString('N'))
+    try {
+        New-Item -ItemType Directory -Force -Path $msModels | Out-Null
+        foreach ($n in 'Alpha-Q4.gguf', 'Beta-Q4.gguf') { [System.IO.File]::WriteAllBytes((Join-Path $msModels $n), [byte[]](1, 2, 3)) }
+        $script:ModelsDir = $msModels; Update-Models
+        $alpha = (Join-Path $msModels 'Alpha-Q4.gguf')
+        $script:modelSettings = @{ $alpha = [pscustomobject]@{ Ctx = '32768'; Ngl = '40'; Moe = '8'; Threads = '10'; UBatch = '1024'; Fa = 'True'; CacheTypeK = 'q8_0'; CacheTypeV = 'q8_0'; Saved = '2026-12-09T00:00:00Z' } }
+        $ui.CtxBox.Text = '64768'; $ui.NglBox.Text = '99'; $ui.MoeBox.Text = '32'; $ui.ThreadsBox.Text = '12'; $ui['T_UBatch'].Text = ''; $ui.FaChk.IsChecked = $false; $ui['T_CacheTypeK'].SelectedIndex = 0; $ui['T_CacheTypeV'].SelectedIndex = 0
+        # select another model, then this one, as a user does
+        for ($i = 0; $i -lt $ui.ModelBox.Items.Count; $i++) { if ($ui.ModelBox.Items[$i].Path -ne $alpha) { $ui.ModelBox.SelectedIndex = $i; break } }
+        for ($i = 0; $i -lt $ui.ModelBox.Items.Count; $i++) { if ($ui.ModelBox.Items[$i].Path -eq $alpha) { $ui.ModelBox.SelectedIndex = $i } }
+        $offered = $ui.ModelSetPanel.Visibility -eq 'Visible' -and $ui.ModelSetText.Text -match '-c 32768' -and $ui.ModelSetText.Text -match '--n-cpu-moe 8'
+        $kept = $ui.CtxBox.Text -ceq '64768' -and $ui.MoeBox.Text -ceq '32'
+        Use-ModelSettings
+        $used = $ui.CtxBox.Text -ceq '32768' -and $ui.MoeBox.Text -ceq '8' -and $ui['T_UBatch'].Text -ceq '1024' -and $ui.FaChk.IsChecked -and [string]$ui['T_CacheTypeK'].SelectedItem.Content -eq 'q8_0' -and $ui.ModelSetPanel.Visibility -ne 'Visible'
+        Assert-Check ($offered -and $kept -and $used) "a model shows its settings and changes nothing until Use (offered: $offered | boxes kept: $kept | after Use: $used)"
+        # Start keeps the values of the model; the code of Start calls it before the settings are saved
+        $ui.ModelBox.SelectedIndex = @(0..($ui.ModelBox.Items.Count - 1) | Where-Object { $ui.ModelBox.Items[$_].Path -ne $alpha })[0]
+        $ui.MoeBox.Text = '20'; Save-ModelSettingsNow
+        $betaPath = [string]$ui.ModelBox.SelectedItem.Path
+        $startCalls = (${function:Start-Server}.ToString() -match 'Save-ModelSettingsNow\s+Save-Settings')
+        Assert-Check ($script:modelSettings.ContainsKey($betaPath) -and $script:modelSettings[$betaPath].Moe -ceq '20' -and $startCalls) "Start keeps the settings that the model runs with (kept: $($script:modelSettings.ContainsKey($betaPath)) | Start calls it: $startCalls)"
+        $readBack = Read-ModelSettings ([pscustomobject]@{ 'C:\m\ok.gguf' = [pscustomobject]@{ Ctx = '8192'; Ngl = 'auto'; Moe = '0'; Threads = ''; UBatch = ''; Fa = 'False'; CacheTypeK = ''; CacheTypeV = '' }; 'C:\m\bad.gguf' = [pscustomobject]@{ Ctx = '8192 --api-key x'; Ngl = '99'; Moe = '0'; Threads = ''; UBatch = ''; Fa = 'False'; CacheTypeK = ''; CacheTypeV = '' } })
+        Assert-Check ($readBack.ContainsKey('C:\m\ok.gguf') -and -not $readBack.ContainsKey('C:\m\bad.gguf')) "the saved settings of a model hold only plain values (read back: [$(@($readBack.Keys) -join ', ')])"
+        $jsonMs = (Get-SettingsJson | ConvertFrom-Json).PerModel
+        $jsonMoe = if ($jsonMs) { [string]$jsonMs.$betaPath.Moe } else { '' }
+        Assert-Check ($jsonMoe -ceq '20') "the settings file keeps the settings of each model (expert layers read back: [$jsonMoe])"
+    } finally {
+        $script:modelSettings = $keepMs.Ms; $script:ModelsDir = $keepMs.Models; Update-Models
+        for ($i = 0; $i -lt $ui.ModelBox.Items.Count; $i++) { if ($ui.ModelBox.Items[$i].Path -eq $keepMs.Sel) { $ui.ModelBox.SelectedIndex = $i; break } }
+        $ui.CtxBox.Text = $keepMs.Ctx; $ui.NglBox.Text = $keepMs.Ngl; $ui.MoeBox.Text = $keepMs.Moe; $ui.ThreadsBox.Text = $keepMs.Thr; $ui['T_UBatch'].Text = $keepMs.Ub; $ui.FaChk.IsChecked = $keepMs.Fa; $ui['T_CacheTypeK'].SelectedIndex = $keepMs.K; $ui['T_CacheTypeV'].SelectedIndex = $keepMs.V
+        Remove-Item -LiteralPath $msModels -Recurse -Force -ErrorAction Ignore
     }
     if ($script:ServerExe -and (Test-Path -LiteralPath $script:ServerExe)) { "this llama-server knows --no-agent: $(Test-ServerOption $script:ServerExe '--no-agent') | a made-up option: $(Test-ServerOption $script:ServerExe '--no-such-forge-option')" }
     $ss1 = Get-StartSettings
