@@ -8342,6 +8342,8 @@ if ($SelfTest) {
         Fn = @{}; Secrets = $script:secretValues; KeyReq = $script:keyRequired; StartKey = $script:startKey
         ModelSet = $script:modelSettings; Snap = $script:startSnapshot; LoadMode = $ui['T_LoadMode'].SelectedIndex; Built = $script:built; Last = $script:lastLaunch; Clip = $script:setClipboard; Log = $script:loadLog; StartFacts = $script:startFacts }
     foreach ($n in 'Test-RestoreNeeded', 'Test-ProgramFile', 'Set-ServerExe', 'Get-LlamaHealth', 'Get-ApiKey', 'Test-KeyFileEmpty', 'Get-KeyFileProblem', 'Test-ServerOption', 'Get-MemoryFacts', 'Get-LargestPrograms', 'Confirm-User', 'Get-ServerArgs') { $keepG.Fn[$n] = (Get-Item "function:$n").ScriptBlock }
+    # the checks do not depend on the environment of the person who runs them: Start takes the load mode of this name
+    $env:LLAMA_ARG_LOAD_MODE = $null
     $gDir = Join-Path ([System.IO.Path]::GetTempPath()) ('forge-gate-test-' + [guid]::NewGuid().ToString('N'))
     $gSeen = [ordered]@{}; $mSeen = [ordered]@{}; $fSeen = [ordered]@{}; $gErr = ''
     try {
@@ -8509,7 +8511,7 @@ if ($SelfTest) {
             $script:test = $null; $script:setupBusy = $false; $script:speedTest = $null
             if ($script:state -ne 'Stopped') { Set-State 'Stopped' 'Stopped' }
         }
-        $ui.ExtraBox.Text = ''; $ui['T_LoadMode'].SelectedIndex = 0; $env:LLAMA_ARG_LOAD_MODE = $keepG.LoadModeEnv
+        $ui.ExtraBox.Text = ''; $ui['T_LoadMode'].SelectedIndex = 0; $env:LLAMA_ARG_LOAD_MODE = $null
         # the record: CommitMiB is the private memory of the server at Ready (section 7 of the brief: within 0.4 GB of
         # the commit memory that the load took), kept beside the settings of the model and read back from settings.json
         & $applyG; $script:modelSettings = @{}
