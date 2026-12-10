@@ -174,14 +174,17 @@ namespace Forge.Native.Tests {
 
         [Fact]
         public void NoServer_KeepsStatusZeroAndAsksAgain() {
-            int port;
-            using (var srv = new TinyServer((i, h) => null)) { port = srv.Port; }
-            var p = new LlamaLoadProgress();
-            p.Start("http://127.0.0.1:" + port + "/models/sse");
-            try {
-                System.Threading.Thread.Sleep(1000);
-                Assert.Equal(0, p.Status);
-            } finally { p.Stop(); }
+            // a port that is held for the whole test and does not listen: no other test can take it
+            using (var held = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp)) {
+                held.Bind(new System.Net.IPEndPoint(System.Net.IPAddress.Loopback, 0));
+                int port = ((System.Net.IPEndPoint)held.LocalEndPoint).Port;
+                var p = new LlamaLoadProgress();
+                p.Start("http://127.0.0.1:" + port + "/models/sse");
+                try {
+                    System.Threading.Thread.Sleep(1000);
+                    Assert.Equal(0, p.Status);
+                } finally { p.Stop(); }
+            }
         }
 
         [Fact]

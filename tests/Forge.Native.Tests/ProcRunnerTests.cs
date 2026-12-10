@@ -51,9 +51,15 @@ namespace Forge.Native.Tests {
 
         [Fact]
         public void NoKey_GivesNoKeyVariable() {
+            // the child says only whether the name is set, never a value: a real key must not reach a log. The
+            // name is removed through the table, so a key in the environment of the test cannot count.
+            var env = new Hashtable { { "LLAMA_API_KEY", null } };
             var r = new LlamaProcRunner();
-            r.Start(Child.Pwsh, Child.Cmd("'[' + $env:LLAMA_API_KEY + ']'"), Child.Temp, null);
-            Assert.Contains("[]", RunToEnd(r));
+            r.Start(Child.Pwsh, Child.Cmd("if ($env:LLAMA_API_KEY) { 'key: set' } else { 'key: none' }"), Child.Temp, null, env);
+            Assert.Contains("key: none", RunToEnd(r));
+            var r2 = new LlamaProcRunner();
+            r2.Start(Child.Pwsh, Child.Cmd("if ($env:LLAMA_API_KEY) { 'key: set' } else { 'key: none' }"), Child.Temp, "", env);
+            Assert.Contains("key: none", RunToEnd(r2));
         }
 
         [Fact]
