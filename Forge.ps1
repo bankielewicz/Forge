@@ -2392,7 +2392,8 @@ function Stop-Server {
 # (Test-MetricsKeepAwake). While the server is not Ready, nothing is asked (AC-3.5).
 function Test-MonitorOwn { return [bool]($script:state -eq 'Ready' -and -not $script:external -and $script:activePort -and $runner.Running) }
 function Get-MonitorKey { if ($script:keyRequired) { return $script:startKey } else { return '' } }
-function New-LiveNumbers { return [pscustomobject]@{ Gen = $null; Prompt = $null; Slots = $null; Note = ''; SlotsNote = ''; RamUsed = $null; RamTotal = $null } }
+# Old: a round had no answer, so the numbers shown are those of the answer before, until the next answer
+function New-LiveNumbers { return [pscustomobject]@{ Gen = $null; Prompt = $null; Slots = $null; Note = ''; SlotsNote = ''; RamUsed = $null; RamTotal = $null; Old = $false } }
 
 # The seconds of Unload when idle in a list of server arguments ("--sleep-idle-seconds N" or "=N"; the last one
 # counts, as for the server), else 0.
@@ -2482,6 +2483,7 @@ function Format-SlotsText($sl) {
 # request for /slots wakes a sleeping server and counts as work for it.
 function Receive-Metrics([string[]]$res) {
     $code = [int]$res[0]
+    $script:live.Old = $false
     if ($code -in 401, 403, 404, 501) {
         # refused (for example a key in the extra options that is not the key of this start): ask no more
         # until the next start
@@ -2511,6 +2513,7 @@ function Receive-Metrics([string[]]$res) {
 # for /metrics. Another code (a 503 of a busy moment) shows a note, and the next round asks again.
 function Receive-Slots([string[]]$res) {
     $code = [int]$res[0]
+    $script:live.Old = $false
     if ($code -in 401, 403, 404, 501) { $script:slotsOff = $true; $script:live.SlotsNote = "Slots: not shown, the server answered HTTP $code (for example, it was started with --no-slots)."; return }
     if ($code -ne 200) { $script:live.SlotsNote = "Slots: not shown now, the server answered HTTP $code. Forge asks again."; return }
     $script:live.SlotsNote = ''
@@ -2551,6 +2554,7 @@ function Format-LiveText($l) {
     }
     $mem = Format-MemoryText $l
     if ($mem) { $parts.Add($mem) }
+    if ($l.Old) { $parts.Add('(old: the server did not answer. Forge asks again in 30 s.)') }
     return ($parts -join '   ')
 }
 
@@ -2575,7 +2579,7 @@ function Show-Live {
     $ui.SlotsText.Text = if ($l.SlotsNote) { $l.SlotsNote } else { Format-SlotsText $l.Slots }
     $inv = [Globalization.CultureInfo]::InvariantCulture
     $ui.SpeedText.Text = if ($l.Note) { $l.Note + $hid } elseif ($l.Gen -or $l.Prompt) {
-        'Speed: generation {0} t/s, prompt {1} t/s{2}' -f $(if ($l.Gen) { ([double]$l.Gen).ToString('N1', $inv) } else { '-' }), $(if ($l.Prompt) { ([double]$l.Prompt).ToString('N1', $inv) } else { '-' }), $hid
+        'Speed: generation {0} t/s, prompt {1} t/s{2}{3}' -f $(if ($l.Gen) { ([double]$l.Gen).ToString('N1', $inv) } else { '-' }), $(if ($l.Prompt) { ([double]$l.Prompt).ToString('N1', $inv) } else { '-' }), $(if ($l.Old) { ' (old)' } else { '' }), $hid
     } else { "Speed: -$hid" }
 }
 
@@ -2605,7 +2609,11 @@ function Update-Monitor {
                 # costs no lookup each 3 s.
                 $spent = [bool]($script:stats -and $script:stats.Spent)
                 Stop-Stats
-                if (-not $spent) { $script:statsNext = $script:tick + 30 }
+                if (-not $spent) {
+                    $script:statsNext = $script:tick + 30
+                    # the numbers stay, and the card and the bar say that they are old until the next answer
+                    if ($script:live) { $script:live.Old = $true }
+                }
             } elseif ($r.Kind -eq 'metrics') {
                 if ((Receive-Metrics $res) -and $script:stats -and -not $script:stats.Spent) {
                     $script:statsRound = [pscustomobject]@{ Kind = 'slots'; Task = $script:stats.Get("http://127.0.0.1:$($script:activePort)/slots", (Get-MonitorKey)) }
@@ -9030,6 +9038,34 @@ if ($SelfTest) {
     } catch { $q3Err = "$_" } finally { $script:live = $keepQ3.Live; $script:slotsOff = $keepQ3.SlotsOff }
     $q3Ok = -not $q3Err -and $q3.Busy -match '^False \[Slots: not shown now, the server answered HTTP 503\. Forge asks again\.\]$' -and $q3.Back -ceq '[] Slots: 1 busy, 3 idle. The busy slot holds 21,904 of 64,768 tokens.' -and $q3.Idle -ceq '[]' -and $q3.Off -match '^True \[Slots: not shown, the server answered HTTP 404'
     Assert-Check $q3Ok "only a refusal of /slots stops its requests until the next start; another answer shows a note and the next round asks again (HTTP 503: [$($q3.Busy)] | the next answer: [$($q3.Back)] | no work: [$($q3.Idle)] | HTTP 404: [$($q3.Off)]$(if ($q3Err) { " | error: $q3Err" }))"
+    # Review of pull request #2, round 2, finding 4: a round with no answer waits 30 s, and the card and the bar say
+    # that the numbers are old until the next answer. The end of a connection that the server ended (Spent) is no
+    # failure: no wait, no note. Stand-ins: the server of this window and the connection; nothing is asked.
+    $keepQ4 = [pscustomobject]@{ Live = $script:live; State = $script:state; External = $script:external; Active = $script:activePort; Runner = $script:runner; Stats = $script:stats; Round = $script:statsRound
+        Tick = $script:tick; Next = $script:statsNext; Blocked = $script:speedBlocked; SlotsOff = $script:slotsOff; Gpu = $script:gpuMem; Hidden = $script:hidden }
+    $q4 = @{}; $q4Err = ''
+    try {
+        $script:runner = [pscustomobject]@{ Running = $true; P = $null; Lines = [System.Collections.Concurrent.ConcurrentQueue[string]]::new() }
+        Set-State 'Ready' 'Ready'; $script:external = $false; $script:activePort = '8123'; $script:speedBlocked = $false; $script:slotsOff = $false; $script:gpuMem = $null; $script:hidden = 0
+        $script:live = New-LiveNumbers; $script:live.Gen = 36.2; $script:live.Prompt = 655.1
+        $noAnswer = [System.Threading.Tasks.Task]::FromResult([string[]]@('0', ''))
+        $mkStats = { param($spent) [pscustomobject]@{ Spent = $spent } | Add-Member -MemberType ScriptMethod -Name Dispose -Value { } -PassThru }
+        $script:tick = 100; $script:stats = & $mkStats $false; $script:statsRound = [pscustomobject]@{ Kind = 'slots'; Task = $noAnswer }
+        Update-Monitor
+        $q4.Wait = $script:statsNext - $script:tick; $q4.Text = $ui.LiveText.Text; $q4.Bar = $ui.SpeedText.Text
+        [void](Receive-Metrics @('200', $sampleMetricsIdle)); Show-Live
+        $q4.After = $ui.LiveText.Text
+        $script:statsNext = 0; $script:stats = & $mkStats $true; $script:statsRound = [pscustomobject]@{ Kind = 'metrics'; Task = $noAnswer }
+        Update-Monitor
+        $q4.SpentWait = $script:statsNext; $q4.SpentText = $ui.LiveText.Text
+    } catch { $q4Err = "$_" } finally {
+        $script:live = $keepQ4.Live; $script:external = $keepQ4.External; $script:activePort = $keepQ4.Active; $script:runner = $keepQ4.Runner; $script:stats = $keepQ4.Stats; $script:statsRound = $keepQ4.Round
+        $script:tick = $keepQ4.Tick; $script:statsNext = $keepQ4.Next; $script:speedBlocked = $keepQ4.Blocked; $script:slotsOff = $keepQ4.SlotsOff; $script:gpuMem = $keepQ4.Gpu; $script:hidden = $keepQ4.Hidden
+        Set-State $keepQ4.State $keepQ4.State
+    }
+    $q4Old = 'Generation 36.2 t/s   Prompt 655.1 t/s   (old: the server did not answer. Forge asks again in 30 s.)'
+    $q4Ok = -not $q4Err -and $q4.Wait -eq 30 -and $q4.Text -ceq $q4Old -and $q4.Bar -ceq 'Speed: generation 36.2 t/s, prompt 655.1 t/s (old)' -and $q4.After -ceq 'Generation 36.2 t/s   Prompt 655.1 t/s' -and $q4.SpentWait -eq 0 -and $q4.SpentText -ceq 'Generation 36.2 t/s   Prompt 655.1 t/s'
+    Assert-Check $q4Ok "a round with no answer waits 30 s and says that the numbers are old until the next answer; the end of a connection does not (wait: $($q4.Wait), want 30 | card: [$($q4.Text)] | bar: [$($q4.Bar)] | after the next answer: [$($q4.After)] | a connection that ended: wait $($q4.SpentWait), [$($q4.SpentText)]$(if ($q4Err) { " | error: $q4Err" }))"
     # each part that needs the server program is listed when it could not run (plan AC-5.2)
     $wantSkips = if ($script:selfHasServer) { 0 } else { 2 }
     "skipped parts: $($script:selfSkips.Count)$(if ($script:selfSkips.Count) { ': ' + ($script:selfSkips -join '; ') })"
