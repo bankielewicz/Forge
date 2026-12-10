@@ -1925,7 +1925,22 @@ function Get-ExtraToSave {
 $script:modelSettings = @{}
 $script:modelSetFields = 'Ctx', 'Ngl', 'Moe', 'Threads', 'UBatch', 'Fa', 'CacheTypeK', 'CacheTypeV'
 # what a load of the model took, in MiB: no box shows these, Use puts them in none, and they make no offer
-$script:modelMemFields = 'CommitMiB', 'TestGpuMiB'
+$script:modelMemFields = 'CommitMiB', 'TestGpuMiB', 'CommitMode'
+# the load modes of llama-server, and "default" for a start with none on its command line
+$script:loadModeWords = 'default', 'none', 'mmap', 'mlock', 'mmap+mlock', 'dio'
+# The load mode of a start: the one that its command line gets, from its list of arguments. The last --load-mode
+# (or -lm) wins, as on the command line of llama-server; with none it is "default". The gate and the record of a
+# start both ask this one function (section 7 of the brief, rule 2).
+function Get-LaunchLoadMode([string[]]$arguments) {
+    $mode = 'default'
+    $l = @($arguments)
+    for ($i = 0; $i -lt $l.Count; $i++) {
+        $t = [string]$l[$i]
+        if ($t -match '^(--load[-_]mode|-lm)=(.+)$') { $mode = $Matches[2] }
+        elseif ($t -match '^(--load[-_]mode|-lm)$' -and $i + 1 -lt $l.Count) { $mode = [string]$l[$i + 1]; $i++ }
+    }
+    return $mode.Trim('"', "'").ToLowerInvariant()
+}
 function Get-ModelSettingsNow {
     $k = $ui['T_CacheTypeK']; $v = $ui['T_CacheTypeV']
     return [pscustomobject]@{ Ctx = $ui.CtxBox.Text.Trim(); Ngl = $ui.NglBox.Text.Trim(); Moe = $ui.MoeBox.Text.Trim(); Threads = $ui.ThreadsBox.Text.Trim()
@@ -1942,7 +1957,9 @@ function Read-ModelSettings($obj) {
     foreach ($pr in @($obj.PSObject.Properties | Select-Object -First 50)) {
         $o = [ordered]@{}; $ok = $true
         foreach ($f in $script:modelSetFields) { $v = [string]$pr.Value.$f; if (-not (Test-ModelSetValue $v)) { $ok = $false }; $o[$f] = $v }
-        foreach ($f in $script:modelMemFields) { $v = [string]$pr.Value.$f; $o[$f] = if ($v -match '^\d{1,7}$') { $v } else { '' } }
+        # a number is digits; the load mode of the number is one of the known words; else it is empty, and the gate
+        # does not use the number
+        foreach ($f in $script:modelMemFields) { $v = [string]$pr.Value.$f; $o[$f] = if ($f -eq 'CommitMode') { if ($v -cin $script:loadModeWords) { $v } else { '' } } elseif ($v -match '^\d{1,7}$') { $v } else { '' } }
         # ConvertFrom-Json gives a time for such a text: write it back in the one form, so the oldest record is found
         $sv = $pr.Value.Saved
         $o['Saved'] = if ($sv -is [datetime]) { $sv.ToUniversalTime().ToString('o') } else { [string]$sv }
@@ -1960,10 +1977,12 @@ function Format-ModelSettings($m) {
 # refused, or fail to load. The record changes only when the server of this window reaches Ready
 # (Save-StartSnapshot, from Update-Status); an adopted server writes none.
 $script:startSnapshot = $null
-function Get-StartSnapshot {
+# $arguments: the list that the start launches; its load mode goes with the commit memory of the record
+function Get-StartSnapshot([string[]]$arguments = $null) {
     $path = [string]$ui.ModelBox.SelectedItem.Path
     if (-not $path) { return $null }
-    return [pscustomobject]@{ Path = $path; Values = (Get-ModelSettingsNow) }
+    if ($null -eq $arguments) { $arguments = Get-ServerArgs }
+    return [pscustomobject]@{ Path = $path; Values = (Get-ModelSettingsNow); Mode = (Get-LaunchLoadMode $arguments) }
 }
 function Save-StartSnapshot {
     $snap = $script:startSnapshot; $script:startSnapshot = $null
@@ -1973,7 +1992,8 @@ function Save-StartSnapshot {
     $old = if ($script:modelSettings.ContainsKey([string]$snap.Path)) { $script:modelSettings[[string]$snap.Path] } else { $null }
     foreach ($f in $script:modelMemFields) { $snap.Values | Add-Member -NotePropertyName $f -NotePropertyValue $(if ($old) { [string]$old.$f } else { '' }) -Force }
     $commit = Get-ServerCommitMiB
-    if ($commit -gt 0) { $snap.Values.CommitMiB = [string]$commit }
+    # the number and its load mode change only together
+    if ($commit -gt 0) { $snap.Values.CommitMiB = [string]$commit; $snap.Values.CommitMode = [string]$snap.Mode }
     Save-ModelSettingsNow $snap
     try { Save-Settings } catch { }
 }
@@ -1983,14 +2003,15 @@ function Get-ServerCommitMiB {
 }
 # The commit memory before a start (LC-3.3): a warning, one question, the last one. True when the start goes on.
 # The largest programs are read only when there is a warning. The record of the model gives the number of its
-# last load; with none, the floor decides.
-function Confirm-LaunchMemory([string]$For) {
+# last load with the load mode of this start (Get-LaunchLoadMode of its arguments); with none, the floor decides.
+function Confirm-LaunchMemory([string]$For, [string[]]$arguments) {
     $f = [LaunchFacts]::new(); $f.For = $For
     $f.Memory = Get-MemoryFacts
     $path = [string]$ui.ModelBox.SelectedItem.Path
     $rec = if ($path -and $script:modelSettings.ContainsKey($path)) { [string]$script:modelSettings[$path].CommitMiB } else { '' }
+    $f.LastLoadCommitMode = if ($path -and $script:modelSettings.ContainsKey($path)) { [string]$script:modelSettings[$path].CommitMode } else { '' }
     $f.LastLoadCommitMiB = if ($rec -match '^\d{1,7}$') { [long]$rec } else { -1 }
-    $f.LoadMode = [string](Get-TuneText ($script:tune | Where-Object { $_.Name -eq 'LoadMode' }))
+    $f.LoadMode = Get-LaunchLoadMode $arguments
     if (-not @([LaunchCheck]::Evaluate($f, 'memory')).Count) { return $true }
     $f.Memory.LargestPrograms = Get-LargestPrograms
     $w = @([LaunchCheck]::Evaluate($f, 'memory'))[0]
@@ -2208,7 +2229,7 @@ function Start-Server {
     $script:stopAsked = $false
     $port = [string](Get-PortNumber)
     if ((Get-LlamaHealth $port) -ne 'none') { Add-Log "A llama-server already runs on port $port."; return }
-    if (-not (Confirm-LaunchMemory 'Start')) { return }
+    if (-not (Confirm-LaunchMemory 'Start' $a)) { return }
     $script:external = $false
     $script:activePort = $port
     $script:warnedPort = $false
@@ -2234,7 +2255,7 @@ function Start-Server {
     $runner.Start((Resolve-Path $ServerExe).Path, [string[]]$a, (Split-Path (Resolve-Path $ServerExe).Path), $script:startKey)
     if ($runner.JobError) { Add-Log "Note: this server does not end by itself if Forge is ended by force ($($runner.JobError))." }
     New-LaunchRecord 'Start' (Format-CommandLine -MaskSecrets -Arguments $a) $script:startFacts
-    $script:startSnapshot = Get-StartSnapshot
+    $script:startSnapshot = Get-StartSnapshot $a
     $script:loadStart = Get-Date
     $script:loadModel = if ($ui.ModelBox.SelectedItem) { [string]$ui.ModelBox.SelectedItem.Path } else { '' }
     $script:loadMarks = 0
@@ -3980,7 +4001,7 @@ function Start-SpeedTest {
     if (Test-LaunchRefused 'SpeedTest' 'work') { return }
     Set-ServerExe
     if (Test-LaunchRefused 'SpeedTest' 'model') { return }
-    if (-not (Confirm-LaunchMemory 'SpeedTest')) { return }
+    if (-not (Confirm-LaunchMemory 'SpeedTest' (Get-ServerArgs -NoExtra))) { return }
     $model = [string]$ui.ModelBox.SelectedItem.Path
     $ctx = $ui.CtxBox.Text.Trim()
     # the arguments of Start, taken one time: a box that changes during the test does not change its loads
@@ -8418,7 +8439,7 @@ if ($SelfTest) {
                 & $applyG
                 $ui['T_LoadMode'].SelectedIndex = if ($mc.Mmap) { 2 } else { 0 }
                 $script:modelSettings = @{}
-                if ($mc.Rec) { $rec = Get-ModelSettingsNow; $rec | Add-Member -NotePropertyName CommitMiB -NotePropertyValue $mc.Rec; $rec | Add-Member -NotePropertyName TestGpuMiB -NotePropertyValue ''; $script:modelSettings[$gModel] = $rec }
+                if ($mc.Rec) { $rec = Get-ModelSettingsNow; $rec | Add-Member -NotePropertyName CommitMiB -NotePropertyValue $mc.Rec; $rec | Add-Member -NotePropertyName TestGpuMiB -NotePropertyValue ''; $rec | Add-Member -NotePropertyName CommitMode -NotePropertyValue $(if ($mc.Mmap) { 'mmap' } else { 'default' }); $script:modelSettings[$gModel] = $rec }
                 $script:gFree = $mc.Free; $script:gYes = $mc.Yes; $script:gAsked.Clear()
                 $logBefore = $script:logLines.Count
                 switch ($who) {
@@ -8431,23 +8452,49 @@ if ($SelfTest) {
             }
         }
         $ui['T_LoadMode'].SelectedIndex = 0
+        # Bryan, 2026-12-10 (section 7 of the brief): the number holds only for the load mode of its load. The mode of a
+        # start is the one of its command line: for Start the extra options win over the box; the loads of the speed
+        # test get no extra options. The gate and the record of the start find it in one way.
+        foreach ($mc in @(@{ Name = 'extra wins'; Who = 'Start'; Extra = '--load-mode mmap'; Box = 1; Free = 20480; RecMode = 'mmap' },
+                @{ Name = 'speed no extra'; Who = 'SpeedTest'; Extra = '--load-mode mmap'; Box = 1; Free = 20480; RecMode = 'default' },
+                @{ Name = 'other mode'; Who = 'Start'; Extra = ''; Box = 2; Free = 20480; RecMode = 'none' },
+                @{ Name = 'other mode, short'; Who = 'Start'; Extra = ''; Box = 2; Free = 1946; RecMode = 'none' },
+                @{ Name = 'record of before'; Who = 'Start'; Extra = ''; Box = 0; Free = 20480; RecMode = $null })) {
+            $script:runner = & $mkG; $script:testRunner = & $mkG; $script:gStarts = 0
+            & $applyG
+            $ui.ExtraBox.Text = $mc.Extra; $ui['T_LoadMode'].SelectedIndex = $mc.Box
+            $rec = Get-ModelSettingsNow; $rec | Add-Member -NotePropertyName CommitMiB -NotePropertyValue '27853'; $rec | Add-Member -NotePropertyName TestGpuMiB -NotePropertyValue ''
+            if ($null -ne $mc.RecMode) { $rec | Add-Member -NotePropertyName CommitMode -NotePropertyValue $mc.RecMode }
+            $script:modelSettings = @{}; $script:modelSettings[$gModel] = $rec
+            $script:gFree = $mc.Free; $script:gYes = $true; $script:gAsked.Clear(); $script:startSnapshot = $null
+            if ($mc.Who -eq 'Start') { Start-Server } else { $ui.SpeedTestText.Text = ''; Start-SpeedTest }
+            $mSeen["mode: $($mc.Name)"] = "asked $($script:gAsked.Count): $($script:gAsked -join ' ') | starts $($script:gStarts)$(if ($mc.Who -eq 'Start') { " | record mode: $($script:startSnapshot.Mode)" })"
+            $script:test = $null; $script:setupBusy = $false; $script:speedTest = $null
+            if ($script:state -ne 'Stopped') { Set-State 'Stopped' 'Stopped' }
+        }
+        $ui.ExtraBox.Text = ''; $ui['T_LoadMode'].SelectedIndex = 0
         # the record: CommitMiB is the private memory of the server at Ready (section 7 of the brief: within 0.4 GB of
         # the commit memory that the load took), kept beside the settings of the model and read back from settings.json
         & $applyG; $script:modelSettings = @{}
         $script:runner = & $mkG
         $script:runner.P | Add-Member -NotePropertyName PrivateMemorySize64 -NotePropertyValue ([long]27853 * 1MB + 5)
         $script:runner.P | Add-Member -MemberType ScriptMethod -Name Refresh -Value { }
+        # with its load mode (the box at mmap here)
+        $ui['T_LoadMode'].SelectedIndex = 2
         $script:startSnapshot = Get-StartSnapshot; Save-StartSnapshot
-        $mSeen.Record = [string]$script:modelSettings[$gModel].CommitMiB
+        $mSeen.Record = "$($script:modelSettings[$gModel].CommitMiB) $($script:modelSettings[$gModel].CommitMode)"
         $mBack = Read-ModelSettings ((Get-SettingsJson | ConvertFrom-Json).PerModel)
-        $mSeen.RoundTrip = "$($mBack[$gModel].CommitMiB) | $($mBack[$gModel].Ctx)"
-        # a reading that fails keeps the number of before
+        $mSeen.RoundTrip = "$($mBack[$gModel].CommitMiB) $($mBack[$gModel].CommitMode) | $($mBack[$gModel].Ctx)"
+        # a reading that fails keeps the number of before and its mode, also when this start has another mode
+        $ui['T_LoadMode'].SelectedIndex = 1
         $script:runner.P.PrivateMemorySize64 = 0
         $script:startSnapshot = Get-StartSnapshot; Save-StartSnapshot
-        $mSeen.Kept = [string]$script:modelSettings[$gModel].CommitMiB
+        $mSeen.Kept = "$($script:modelSettings[$gModel].CommitMiB) $($script:modelSettings[$gModel].CommitMode)"
+        $ui['T_LoadMode'].SelectedIndex = 0
         # a value that is not a number is not kept; the settings of the model are
-        $mBad = Read-ModelSettings ([pscustomobject]@{ $gModel = [pscustomobject]@{ Ctx = '4096'; CommitMiB = '12 GB'; TestGpuMiB = '-3' } })
-        $mSeen.Bad = "[$($mBad[$gModel].CommitMiB)] [$($mBad[$gModel].TestGpuMiB)] $($mBad[$gModel].Ctx)"
+        $mBad = Read-ModelSettings ([pscustomobject]@{ $gModel = [pscustomobject]@{ Ctx = '4096'; CommitMiB = '12 GB'; TestGpuMiB = '-3'; CommitMode = 'fast' } })
+        $mSeen.Bad = "[$($mBad[$gModel].CommitMiB)] [$($mBad[$gModel].TestGpuMiB)] [$($mBad[$gModel].CommitMode)] $($mBad[$gModel].Ctx)"
+        $mSeen.ModeWord = [string](Read-ModelSettings ([pscustomobject]@{ $gModel = [pscustomobject]@{ Ctx = '4096'; CommitMiB = '11878'; CommitMode = 'mmap+mlock' } }))[$gModel].CommitMode
         # only the memory differs: no offer; Use puts it into no box
         $script:modelSettings[$gModel].CommitMiB = '99999'
         Update-ModelSettingsOffer; $mSeen.Offer = [string]$ui.ModelSetPanel.Visibility
@@ -8587,7 +8634,9 @@ if ($SelfTest) {
     $gBad = @(foreach ($k in $gWant.Keys) { if ([string]$gSeen[$k] -cne [string]$gWant[$k]) { "$k [$($gSeen[$k])], want [$($gWant[$k])]" } })
     if ($gSeen.Count -ne $gWant.Count) { $gBad += "recorded $($gSeen.Count) cases, want $($gWant.Count)" }
     Assert-Check (-not $gErr -and $gBad.Count -eq 0) "each starter refuses with the texts of today, in their order, and starts no server then (differs: $(if ($gBad.Count) { $gBad -join ' ; ' } else { 'none' })$(if ($gErr) { " | error: $gErr" }))"
-    $mAsk = 'Windows has 1.9 GB of commit memory free. The last load of this model took 27.2 GB. The largest programs: vmmemWSL 62.0 GB, sqlservr 28.2 GB.'
+    $mAsk = 'Windows has 1.9 GB of commit memory free. The last load of this model with the default load mode took 27.2 GB. The largest programs: vmmemWSL 62.0 GB, sqlservr 28.2 GB.'
+    $mAskM = 'Windows has 1.9 GB of commit memory free. The last load of this model with load mode mmap took 27.2 GB. The largest programs: vmmemWSL 62.0 GB, sqlservr 28.2 GB.'
+    $mTop = 'The largest programs: vmmemWSL 62.0 GB, sqlservr 28.2 GB.'; $mFixM = 'Stop a program that holds memory, or make the page file larger.'
     $mFix = 'Stop a program that holds memory, make the page file larger, or set Load mode to mmap (it needs less commit memory, but reads a prompt at less than half the speed).'
     $mNo = 'Not started: the commit memory of Windows is low.'
     $mFloor = 'Windows has 1.9 GB of commit memory free. No load of this model is known; under 4.0 GB a load is likely to fail. The largest programs: vmmemWSL 62.0 GB, sqlservr 28.2 GB.'
@@ -8602,9 +8651,14 @@ if ($SelfTest) {
         'SpeedTest no record, short' = "asked 1: $mFloor $mFix Start anyway? | starts 0 | $mNo"
         'Start no record, enough' = 'asked 0:  | starts 1 | '
         'SpeedTest no record, enough' = 'asked 0:  | starts 1 | Load 1 of N...'
-        'Start mmap, short' = "asked 1: $mAsk Stop a program that holds memory, or make the page file larger. Start anyway? | starts 0 | $mNo"
-        'SpeedTest mmap, short' = "asked 1: $mAsk Stop a program that holds memory, or make the page file larger. Start anyway? | starts 0 | $mNo"
-        Record = '27853'; RoundTrip = '27853 | 4096'; Kept = '27853'; Bad = '[] [] 4096'; Offer = 'Collapsed'; Use = 'False'
+        'Start mmap, short' = "asked 1: $mAskM Stop a program that holds memory, or make the page file larger. Start anyway? | starts 0 | $mNo"
+        'SpeedTest mmap, short' = "asked 1: $mAskM Stop a program that holds memory, or make the page file larger. Start anyway? | starts 0 | $mNo"
+        'mode: extra wins' = "asked 1: Windows has 20.0 GB of commit memory free. The last load of this model with load mode mmap took 27.2 GB. $mTop $mFixM Start anyway? | starts 1 | record mode: mmap"
+        'mode: speed no extra' = "asked 1: Windows has 20.0 GB of commit memory free. The last load of this model with the default load mode took 27.2 GB. $mTop $mFix Start anyway? | starts 1"
+        'mode: other mode' = 'asked 0:  | starts 1 | record mode: mmap'
+        'mode: other mode, short' = "asked 1: Windows has 1.9 GB of commit memory free. No load of this model with load mode mmap is known; under 4.0 GB a load is likely to fail. $mTop $mFixM Start anyway? | starts 1 | record mode: mmap"
+        'mode: record of before' = 'asked 0:  | starts 1 | record mode: default'
+        Record = '27853 mmap'; RoundTrip = '27853 mmap | 4096'; Kept = '27853 mmap'; Bad = '[] [] [] 4096'; ModeWord = 'mmap+mlock'; Offer = 'Collapsed'; Use = 'False'
     }
     $mBadList = @(foreach ($k in $mWant.Keys) { if ([string]$mSeen[$k] -cne [string]$mWant[$k]) { "$k [$($mSeen[$k])], want [$($mWant[$k])]" } })
     Assert-Check (-not $gErr -and $mBadList.Count -eq 0) "the commit memory asks one question, last, and refuses nothing by itself; the record of a load keeps its commit memory beside the settings of the model (differs: $(if ($mBadList.Count) { $mBadList -join ' ; ' } else { 'none' })$(if ($gErr) { " | error: $gErr" }))"

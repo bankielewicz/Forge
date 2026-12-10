@@ -30,6 +30,7 @@ public class LaunchFacts {
     public string[] TuneErrors = new string[0], MissingParts = new string[0];
     public MemoryFacts Memory;               // step "memory" only
     public long LastLoadCommitMiB = -1;      // CommitMiB of the record of the model, -1: none
+    public string LastLoadCommitMode = "";   // the load mode of that number ("default", "none", "mmap"...), "": not known
     public string LoadMode = "";
 }
 
@@ -97,12 +98,18 @@ public static class LaunchCheck {
         if (f.Memory == null || f.Memory.CommitFreeMiB < 0) return null;
         long free = f.Memory.CommitFreeMiB;
         string first;
-        if (f.LastLoadCommitMiB > 0) {
+        // the number of a load holds only for its load mode (Bryan, 2026-12-10: 26.2 to 26.6 GB with none, 11.6 GB with
+        // mmap for one model). A number of another mode, or of no known mode, is not used: the floor decides.
+        bool sameMode = f.LastLoadCommitMiB > 0 && !string.IsNullOrEmpty(f.LastLoadCommitMode)
+            && string.Equals(f.LastLoadCommitMode, f.LoadMode, StringComparison.OrdinalIgnoreCase);
+        string mode = string.IsNullOrEmpty(f.LoadMode) || string.Equals(f.LoadMode, "default", StringComparison.OrdinalIgnoreCase)
+            ? "the default load mode" : "load mode " + f.LoadMode;
+        if (sameMode) {
             if (free >= f.LastLoadCommitMiB) return null;
-            first = "Windows has " + LoadDiagnosis.Gb(free) + " of commit memory free. The last load of this model took " + LoadDiagnosis.Gb(f.LastLoadCommitMiB) + ".";
+            first = "Windows has " + LoadDiagnosis.Gb(free) + " of commit memory free. The last load of this model with " + mode + " took " + LoadDiagnosis.Gb(f.LastLoadCommitMiB) + ".";
         } else {
             if (free >= LaunchLimits.CommitFloorMiB) return null;
-            first = "Windows has " + LoadDiagnosis.Gb(free) + " of commit memory free. No load of this model is known; under " + LoadDiagnosis.Gb(LaunchLimits.CommitFloorMiB) + " a load is likely to fail.";
+            first = "Windows has " + LoadDiagnosis.Gb(free) + " of commit memory free. No load of this model" + (f.LastLoadCommitMiB > 0 ? " with " + mode : "") + " is known; under " + LoadDiagnosis.Gb(LaunchLimits.CommitFloorMiB) + " a load is likely to fail.";
         }
         var lines = new List<string>();
         lines.Add(first);

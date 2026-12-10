@@ -133,9 +133,10 @@ namespace Forge.Native.Tests {
             Assert.Empty(LaunchCheck.ModelParts(null));
         }
 
-        static LaunchFacts Commit(long free, long record, string mode = "") {
+        // the record of the model has the load mode of this start, unless another is named
+        static LaunchFacts Commit(long free, long record, string mode = "default", string recordMode = null) {
             var f = new LaunchFacts(); f.Memory = new MemoryFacts(); f.Memory.CommitFreeMiB = free; f.Memory.CommitLimitMiB = 127386;
-            f.LastLoadCommitMiB = record; f.LoadMode = mode;
+            f.LastLoadCommitMiB = record; f.LoadMode = mode; f.LastLoadCommitMode = record > 0 ? (recordMode ?? mode) : "";
             return f;
         }
 
@@ -147,7 +148,7 @@ namespace Forge.Native.Tests {
         public void Commit_WithARecord() {
             var w = Warn(Commit(1946, 27853));
             Assert.NotNull(w);
-            Assert.Equal(new[] { "Windows has 1.9 GB of commit memory free. The last load of this model took 27.2 GB.", "Stop a program that holds memory, make the page file larger, or set Load mode to mmap (it needs less commit memory, but reads a prompt at less than half the speed)." }, w.Lines);
+            Assert.Equal(new[] { "Windows has 1.9 GB of commit memory free. The last load of this model with the default load mode took 27.2 GB.", "Stop a program that holds memory, make the page file larger, or set Load mode to mmap (it needs less commit memory, but reads a prompt at less than half the speed)." }, w.Lines);
             Assert.Null(Warn(Commit(30720, 27853)));
             Assert.DoesNotContain(LaunchCheck.Evaluate(Commit(1946, 27853), "memory"), p => p.Severity == Severity.Refuse);
             // a record under the floor: the record decides, not the floor
@@ -175,8 +176,32 @@ namespace Forge.Native.Tests {
             Assert.Empty(LaunchCheck.Evaluate(n, "memory"));
             var f = Commit(1946, 27853, "mmap"); f.Memory.LargestPrograms = new[] { "vmmemWSL 62.0 GB", "sqlservr 28.2 GB" };
             var w = Warn(f);
-            Assert.Equal(new[] { "Windows has 1.9 GB of commit memory free. The last load of this model took 27.2 GB.", "The largest programs: vmmemWSL 62.0 GB, sqlservr 28.2 GB.", "Stop a program that holds memory, or make the page file larger." }, w.Lines);
+            Assert.Equal(new[] { "Windows has 1.9 GB of commit memory free. The last load of this model with load mode mmap took 27.2 GB.", "The largest programs: vmmemWSL 62.0 GB, sqlservr 28.2 GB.", "Stop a program that holds memory, or make the page file larger." }, w.Lines);
             Assert.Equal(Severity.Warn, w.Severity);
+        }
+
+        // Bryan, 2026-12-10 (section 7 of the brief): the number of a load holds only for its load mode (26.2 to 26.6 GB
+        // with none, 11.6 GB with mmap for one model). With a number of another mode, or of no known mode (a record of
+        // before this rule), the floor decides, as with no record, and the text says which mode has no load known.
+        [Fact]
+        public void Commit_TheRecordOfAnotherMode_TheFloorDecides() {
+            // a load with none took 27.2 GB; a start with mmap and 20 GB free: no warning
+            Assert.Null(Warn(Commit(20480, 27853, "mmap", "none")));
+            var w = Warn(Commit(1946, 27853, "mmap", "none"));
+            Assert.Equal("Windows has 1.9 GB of commit memory free. No load of this model with load mode mmap is known; under 4.0 GB a load is likely to fail.", w.Lines[0]);
+            // a load with mmap took 11.6 GB; a start with none is not compared with it
+            Assert.Null(Warn(Commit(20480, 11878, "none", "mmap")));
+            // the same mode: the number decides
+            Assert.Equal("Windows has 11.0 GB of commit memory free. The last load of this model with load mode mmap took 11.6 GB.", Warn(Commit(11264, 11878, "mmap", "mmap")).Lines[0]);
+            // the words of a mode in another case are the same mode
+            Assert.NotNull(Warn(Commit(11264, 11878, "mmap", "MMAP")));
+        }
+
+        // A record of before this rule has a number and no mode: it matches no start.
+        [Fact]
+        public void Commit_ANumberWithNoMode_IsNotUsed() {
+            Assert.Null(Warn(Commit(20480, 27853, "default", "")));
+            Assert.Equal("Windows has 1.9 GB of commit memory free. No load of this model with the default load mode is known; under 4.0 GB a load is likely to fail.", Warn(Commit(1946, 27853, "default", "")).Lines[0]);
         }
 
         [Fact]
