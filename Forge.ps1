@@ -19,290 +19,39 @@ Add-Type -Path (Join-Path $lib 'Microsoft.Web.WebView2.Core.dll')
 Add-Type -Path (Join-Path $lib 'Microsoft.Web.WebView2.Wpf.dll')
 [Microsoft.Web.WebView2.Core.CoreWebView2Environment]::SetLoaderDllFolderPath($lib)
 
-# output handlers run on .NET threads, so they only fill a queue; the UI timer drains it
-Add-Type -TypeDefinition @'
-using System;
-using System.Collections.Concurrent;
-using System.Diagnostics;
-using System.Text;
+# Forge's own C# is in src\ and ships compiled as lib\Forge.Native.dll (tools\Build-Native.ps1), so a normal start
+# compiles nothing. Bitdefender refused some of this code when PowerShell compiled it in memory, and a virus scanner
+# on another computer may do the same. When the DLL is missing, cannot load, or is made for a newer .NET than this
+# PowerShell runs on, Forge compiles the source as before, in the same parts (the job last and alone, in
+# Initialize-KillJob).
+$script:nativeDir = Join-Path $PSScriptRoot 'src'
+$script:nativeDll = Join-Path $lib 'Forge.Native.dll'
+$script:nativeError = ''      # why the DLL was not used, or ''
 
-// Reads the loading progress that llama-server sends on /models/sse while a model loads.
-// With no key given it asks again until the server answers. With a key it makes ONE request and
-// never a second one: the caller gives a key only for the server this window started, after it
-// checked that this server owns the port. Forge sends the key only here and in LlamaStats (the live
-// numbers, below), both times on a connection that the caller checked (Open-CheckedConnection).
-public class LlamaLoadProgress {
-    public volatile int Status;        // 0 = no answer yet, 200 = events arrive, other = the HTTP code of a refusal
-    public volatile string Stage = "";
-    public volatile int StageIndex;
-    public volatile int StageCount;
-    double val;
-    public double Value { get { return System.Threading.Volatile.Read(ref val); } }
-    System.Threading.CancellationTokenSource cts;
-
-    // Each start and each stop makes a new run number. A reader of an older run can still be on
-    // its way out; what it reads is dropped, so the values here are always those of the current run.
-    // The run number changes, and every value is written, only while this lock is held. A reader
-    // gives its own run number with each write; the write happens only if that is still the
-    // current run. So a reader that was stopped cannot write over the values of the next load,
-    // not even when it was between its check and its write at the moment of the stop.
-    int run;
-    readonly object gate = new object();
-
-    void Reset() {
-        Status = 0; Stage = ""; StageIndex = 0; StageCount = 0;
-        System.Threading.Volatile.Write(ref val, 0.0);
-    }
-
-    bool SetStatus(int mine, int code) {
-        lock (gate) { if (mine != run) return false; Status = code; return true; }
-    }
-
-    public void Start(string url) { Start(url, null, null); }
-
-    // key and sock: see Run. Give them only for the server this window started.
-    public void Start(string url, string key, System.Net.Sockets.Socket sock) {
-        Stop();
-        cts = new System.Threading.CancellationTokenSource();
-        var tok = cts.Token;
-        int mine;
-        lock (gate) { mine = run; }
-        System.Threading.Tasks.Task.Run(() => Run(url, key, sock, mine, tok));
-    }
-
-    public void Stop() {
-        try { if (cts != null) cts.Cancel(); } catch { }
-        lock (gate) { run++; Reset(); }
-    }
-
-    bool Current(int mine) { lock (gate) { return mine == run; } }
-
-    // With a key, the caller gives a connection that is open already. The caller looked up which
-    // process holds its server side and gives the key only when that is the server this window
-    // started. The request goes out on that connection and on no other, so a program that takes
-    // the port later cannot receive the key.
-    async System.Threading.Tasks.Task Run(string url, string key, System.Net.Sockets.Socket sock, int mine, System.Threading.CancellationToken tok) {
-        var h = new System.Net.Http.SocketsHttpHandler { AllowAutoRedirect = false, UseProxy = false };
-        if (!string.IsNullOrEmpty(key)) {
-            int used = 0;
-            h.ConnectCallback = (ctx, ct) => {
-                // one use: a second connection is never made with the key
-                if (sock == null || System.Threading.Interlocked.Exchange(ref used, 1) != 0) throw new System.IO.IOException("no checked connection");
-                return new System.Threading.Tasks.ValueTask<System.IO.Stream>(new System.Net.Sockets.NetworkStream(sock, true));
-            };
-        }
-        using (var c = new System.Net.Http.HttpClient(h)) {
-            c.Timeout = System.Threading.Timeout.InfiniteTimeSpan;
-            bool withKey = !string.IsNullOrEmpty(key);
-            while (!tok.IsCancellationRequested) {
-                try {
-                    var req = new System.Net.Http.HttpRequestMessage(System.Net.Http.HttpMethod.Get, url);
-                    if (withKey) { req.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", key); key = null; }
-                    using (var r = await c.SendAsync(req, System.Net.Http.HttpCompletionOption.ResponseHeadersRead, tok)) {
-                        int code = (int)r.StatusCode;
-                        if (!SetStatus(mine, code)) return;
-                        if (code != 200) {
-                            if (code == 401 || code == 403 || code == 404) return;   // refused: do not ask again
-                        } else {
-                            using (var st = await r.Content.ReadAsStreamAsync(tok))
-                            using (var rd = new System.IO.StreamReader(st)) {
-                                string line;
-                                while ((line = await rd.ReadLineAsync(tok)) != null) { if (!Feed(line, mine)) return; }
-                            }
-                        }
-                    }
-                } catch (OperationCanceledException) { return; } catch { if (withKey) { lock (gate) { if (mine == run && Status == 0) Status = -1; } } }
-                if (withKey) return;          // one request with the key, whatever its result
-                try { await System.Threading.Tasks.Task.Delay(400, tok); } catch { return; }
-            }
-        }
-    }
-
-    // one line of the event stream: "data: {json}". For a test: it writes as the current run.
-    public void Feed(string line) { int mine; lock (gate) { mine = run; } Feed(line, mine); }
-
-    // false = this reader is not the current run any more, and nothing was written
-    bool Feed(string line, int mine) {
-        if (!Current(mine)) return false;
-        if (line == null || line.Length > 200000) return true;
-        int i = line.IndexOf('{');
-        if (i < 0) return true;
-        try {
-            using (var doc = System.Text.Json.JsonDocument.Parse(line.Substring(i))) {
-                System.Text.Json.JsonElement data, prog, e;
-                if (!doc.RootElement.TryGetProperty("data", out data) || data.ValueKind != System.Text.Json.JsonValueKind.Object) return true;
-                if (data.TryGetProperty("status", out e) && e.ValueKind == System.Text.Json.JsonValueKind.String && e.GetString() == "loaded") {
-                    lock (gate) {
-                        if (mine != run) return false;
-                        System.Threading.Volatile.Write(ref val, 1.0);
-                        if (StageCount > 0) StageIndex = StageCount - 1;
-                    }
-                    return true;
-                }
-                if (!data.TryGetProperty("progress", out prog) || prog.ValueKind != System.Text.Json.JsonValueKind.Object) return true;
-                string cur = "";
-                if (prog.TryGetProperty("current", out e) && e.ValueKind == System.Text.Json.JsonValueKind.String) cur = e.GetString() ?? "";
-                // a stage name is shown in the window: take only a short plain word
-                if (cur.Length > 40 || !System.Text.RegularExpressions.Regex.IsMatch(cur, "^[a-z_]*$")) cur = "";
-                int count = 0, index = 0;
-                if (prog.TryGetProperty("stages", out e) && e.ValueKind == System.Text.Json.JsonValueKind.Array) {
-                    foreach (var x in e.EnumerateArray()) {
-                        if (x.ValueKind == System.Text.Json.JsonValueKind.String && x.GetString() == cur) index = count;
-                        count++;
-                        if (count >= 16) break;
-                    }
-                }
-                double v = 0.0;
-                if (prog.TryGetProperty("value", out e) && e.ValueKind == System.Text.Json.JsonValueKind.Number) v = e.GetDouble();
-                if (double.IsNaN(v) || v < 0) v = 0; if (v > 1) v = 1;
-                lock (gate) {
-                    if (mine != run) return false;
-                    Stage = cur; StageCount = count; StageIndex = index;
-                    System.Threading.Volatile.Write(ref val, v);
-                }
-            }
-        } catch { }
-        return true;
-    }
+# The SHA-256 of the source of the DLL: the project file and each .cs file, in name order, each name and its text
+# with LF line ends. The build writes it beside the DLL (lib\Forge.Native.sha256); the self test compares.
+function Get-NativeSourceHash([string]$dir = $script:nativeDir) {
+    $names = [string[]]@(Get-ChildItem -LiteralPath $dir -File | Where-Object { $_.Extension -in '.cs', '.csproj' } | ForEach-Object { $_.Name })
+    [Array]::Sort($names, [StringComparer]::Ordinal)
+    $sb = [System.Text.StringBuilder]::new()
+    foreach ($n in $names) { [void]$sb.Append($n).Append("`n").Append([System.IO.File]::ReadAllText((Join-Path $dir $n)).Replace("`r`n", "`n")).Append("`n") }
+    $sha = [System.Security.Cryptography.SHA256]::Create()
+    try { $h = $sha.ComputeHash([System.Text.Encoding]::UTF8.GetBytes($sb.ToString())) } finally { $sha.Dispose() }
+    return ([BitConverter]::ToString($h) -replace '-', '').ToLowerInvariant()
 }
 
-// The live numbers of the server this window started: /metrics and /slots (plan item 3). The caller opens a
-// connection and looks up the process that holds its server side (Open-CheckedConnection); only when that is
-// the server this window started does it make this client, with that connection. The client never opens a
-// connection of its own: when the connection ends, each later request fails and Spent is true, and the caller
-// makes a new checked connection. So the key goes only to the process that was checked.
-public class LlamaStats : IDisposable {
-    readonly System.Net.Http.HttpClient client;
-    readonly System.Net.Sockets.Socket sock;
-    int used;
-    // true when the connection ended (the server closed it, or said that it will): make a new checked one
-    public volatile bool Spent;
-
-    public LlamaStats(System.Net.Sockets.Socket sock) {
-        this.sock = sock;
-        var h = new System.Net.Http.SocketsHttpHandler {
-            AllowAutoRedirect = false, UseProxy = false, UseCookies = false,
-            MaxConnectionsPerServer = 1,
-            PooledConnectionIdleTimeout = System.TimeSpan.FromMinutes(10),
-            PooledConnectionLifetime = System.Threading.Timeout.InfiniteTimeSpan
-        };
-        h.ConnectCallback = (ctx, ct) => {
-            // the checked connection, one time; never a second one
-            if (System.Threading.Interlocked.Exchange(ref used, 1) != 0) { Spent = true; throw new System.IO.IOException("no checked connection"); }
-            return new System.Threading.Tasks.ValueTask<System.IO.Stream>(new System.Net.Sockets.NetworkStream(sock, true));
-        };
-        client = new System.Net.Http.HttpClient(h) { Timeout = System.TimeSpan.FromSeconds(20), MaxResponseContentBufferSize = 4 << 20 };
+# Loads the classes: 'lib' when the DLL gave them, else 'source'. A check gives other values.
+function Import-ForgeNative([string]$dll = $script:nativeDll, [string]$dir = $script:nativeDir, [int]$major = [Environment]::Version.Major) {
+    if ($major -lt 8) { $script:nativeError = "the DLL is made for .NET 8, this PowerShell runs on .NET $major" }
+    elseif (-not (Test-Path -LiteralPath $dll -PathType Leaf)) { $script:nativeError = "$dll is missing" }
+    else {
+        try { Add-Type -Path $dll; return 'lib' } catch { $script:nativeError = "$dll did not load: $_" }
     }
-
-    // the answer as { HTTP code, body }; code 0: no answer (the connection ended, the time ran out, or the body was too large)
-    public async System.Threading.Tasks.Task<string[]> Get(string url, string key) {
-        try {
-            using (var req = new System.Net.Http.HttpRequestMessage(System.Net.Http.HttpMethod.Get, url)) {
-                if (!string.IsNullOrEmpty(key)) req.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", key);
-                using (var r = await client.SendAsync(req)) {
-                    if (r.Headers.ConnectionClose == true) Spent = true;
-                    string body = await r.Content.ReadAsStringAsync();
-                    return new string[] { ((int)r.StatusCode).ToString(), body };
-                }
-            }
-        } catch { return new string[] { "0", "" }; }
-    }
-
-    public void Dispose() {
-        try { client.Dispose(); } catch { }
-        // a socket that the client never took is closed here
-        if (System.Threading.Interlocked.Exchange(ref used, 1) == 0) { try { sock.Dispose(); } catch { } }
-    }
+    if (-not ('LlamaProcRunner' -as [type])) { Add-Type -TypeDefinition ([System.IO.File]::ReadAllText((Join-Path $dir 'LlamaNative.cs'))) }
+    if (-not ('LlamaGui.FinalPath' -as [type])) { Add-Type -TypeDefinition ([System.IO.File]::ReadAllText((Join-Path $dir 'FinalPath.cs'))) }
+    return 'source'
 }
-
-public class LlamaProcRunner {
-    public Process P;
-    public ConcurrentQueue<string> Lines = new ConcurrentQueue<string>();
-    // Called right after each start, or null. Forge sets it for the server and the test server: it puts the
-    // process in the job that ends it with Forge (LlamaKillJob, in an Add-Type of its own). It gives "" or why
-    // not. The step runner has none: a build that the end of Forge kills in the middle is worse than one that
-    // completes.
-    public Func<Process, string> OnStart;
-    public string JobError = "";
-
-    public void Start(string exe, string[] args, string cwd, string apiKey) {
-        Start(exe, args, cwd, apiKey, null);
-    }
-
-    // env, if given, changes the environment of the child (the Visual Studio variables, the Setup test).
-    // A null value removes the name, so the child does not get it from Forge's own environment.
-    public void Start(string exe, string[] args, string cwd, string apiKey, System.Collections.IDictionary env) {
-        var psi = new ProcessStartInfo(exe) {
-            RedirectStandardOutput = true,
-            RedirectStandardError = true,
-            UseShellExecute = false,
-            CreateNoWindow = true,
-            WorkingDirectory = cwd,
-            StandardOutputEncoding = Encoding.UTF8,
-            StandardErrorEncoding = Encoding.UTF8
-        };
-        foreach (var a in args) psi.ArgumentList.Add(a);
-        if (env != null) {
-            foreach (System.Collections.DictionaryEntry e in env) {
-                if (e.Value == null) psi.Environment.Remove((string)e.Key); else psi.Environment[(string)e.Key] = (string)e.Value;
-            }
-        }
-        // the key goes in the child's environment: it does not depend on a file read later
-        if (!string.IsNullOrEmpty(apiKey)) psi.Environment["LLAMA_API_KEY"] = apiKey;
-        P = new Process { StartInfo = psi };
-        P.Start();
-        JobError = "";
-        if (OnStart != null) { try { JobError = OnStart(P) ?? ""; } catch (Exception e) { JobError = e.Message; } }
-        var o = P.StandardOutput; var er = P.StandardError;
-        t1 = System.Threading.Tasks.Task.Run(() => Pump(o));
-        t2 = System.Threading.Tasks.Task.Run(() => Pump(er));
-    }
-
-    System.Threading.Tasks.Task t1, t2;
-
-    // True: a line also ends at a carriage return alone (git and cmake draw progress that way).
-    // False: a line ends only at a line feed. The server log needs this: one printed line then
-    // stays one line here, whatever characters a value in it holds.
-    public bool SplitOnCr = true;
-
-    void Pump(System.IO.StreamReader r) {
-        var sb = new StringBuilder();
-        try {
-            int c;
-            while ((c = r.Read()) >= 0) {
-                if (c == '\n' || (SplitOnCr && c == '\r')) {
-                    if (c == '\r' && r.Peek() == '\n') r.Read();
-                    Emit(sb);
-                } else sb.Append((char)c);
-            }
-        } catch { }
-        if (sb.Length > 0) Emit(sb);
-    }
-
-    void Emit(StringBuilder sb) {
-        string s = sb.ToString();
-        sb.Clear();
-        if (s.EndsWith("\r")) s = s.Substring(0, s.Length - 1);
-        Lines.Enqueue(s);
-    }
-
-    // waits until both output streams are read to their end, ms at most
-    public void WaitOutput(int ms) {
-        try { if (t1 != null && t2 != null) System.Threading.Tasks.Task.WaitAll(new[] { t1, t2 }, ms); } catch { }
-    }
-
-    public bool Running { get { return P != null && !P.HasExited; } }
-    public int ExitCode { get { return (P != null && P.HasExited) ? P.ExitCode : 0; } }
-
-    // set while a step runs that must not be killed (git writes the source folder)
-    public bool Protected;
-
-    public void Stop() {
-        if (Protected) return;
-        try { if (Running) P.Kill(true); } catch { }
-    }
-}
-'@
+$script:nativeFrom = Import-ForgeNative
 
 $dataDir = Join-Path $env:LOCALAPPDATA 'Forge'
 $settingsFile = Join-Path $dataDir 'settings.json'
@@ -457,30 +206,7 @@ function Test-IsRepo([string]$dir) {
     return [bool]($dir -and (Test-Path -LiteralPath (Join-Path $dir '.git')) -and (Test-Path -LiteralPath (Join-Path $dir 'CMakeLists.txt')) -and (Test-Path -LiteralPath (Join-Path $dir 'tools\server')))
 }
 
-# Windows gives the final path of an open folder: every link and junction in the path is
-# followed, also one in a parent folder, and short names and letter case are made the real ones.
-Add-Type -Namespace LlamaGui -Name FinalPath -MemberDefinition @'
-[DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
-static extern Microsoft.Win32.SafeHandles.SafeFileHandle CreateFileW(string name, uint access, uint share, IntPtr security, uint disposition, uint flags, IntPtr template);
-
-[DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
-static extern uint GetFinalPathNameByHandleW(Microsoft.Win32.SafeHandles.SafeFileHandle handle, System.Text.StringBuilder path, uint size, uint flags);
-
-public static string Get(string dir) {
-    // access 0 (attributes only), share all, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS (needed for a folder)
-    using (var h = CreateFileW(dir, 0, 7, IntPtr.Zero, 3, 0x02000000, IntPtr.Zero)) {
-        if (h.IsInvalid) return null;
-        var sb = new System.Text.StringBuilder(1024);
-        uint n = GetFinalPathNameByHandleW(h, sb, (uint)sb.Capacity, 0);
-        if (n == 0) return null;
-        if (n > sb.Capacity) { sb = new System.Text.StringBuilder((int)n + 1); if (GetFinalPathNameByHandleW(h, sb, (uint)sb.Capacity, 0) == 0) return null; }
-        string p = sb.ToString();
-        if (p.StartsWith(@"\\?\UNC\")) return @"\\" + p.Substring(8);
-        if (p.StartsWith(@"\\?\")) return p.Substring(4);
-        return p;
-    }
-}
-'@
+# LlamaGui.FinalPath (src\FinalPath.cs): the final path of an open folder, every link and junction followed.
 
 # One spelling for one folder. Checks that compare folders then cannot be passed with a second
 # path to the same place.
@@ -1287,78 +1013,14 @@ $runner.SplitOnCr = $false
 # The server and the test server end with Forge, however Forge ends (Quit, the console of Start-Forge.cmd closed, a
 # kill): right after its start each joins a Windows job that kills it when the last handle of the job closes, and
 # Windows closes that handle when Forge ends (review of pull request #2). A server started outside Forge (adopted)
-# is never in it. The class is in an Add-Type of its own: Windows Defender refused it once in the big block above,
-# and then nothing of Forge loaded. If Windows refuses it, Forge starts as before (Initialize-KillJob).
-$script:killJobCode = @'
-using System;
-using System.Diagnostics;
-using System.Runtime.InteropServices;
-
-public class LlamaKillJob {
-    [StructLayout(LayoutKind.Sequential)]
-    struct BasicLimits { public long PerProcessUserTimeLimit; public long PerJobUserTimeLimit; public uint LimitFlags; public UIntPtr MinimumWorkingSetSize; public UIntPtr MaximumWorkingSetSize; public uint ActiveProcessLimit; public UIntPtr Affinity; public uint PriorityClass; public uint SchedulingClass; }
-    [StructLayout(LayoutKind.Sequential)]
-    struct IoCounters { public ulong ReadOps, WriteOps, OtherOps, ReadBytes, WriteBytes, OtherBytes; }
-    [StructLayout(LayoutKind.Sequential)]
-    struct ExtendedLimits { public BasicLimits Basic; public IoCounters Io; public UIntPtr ProcessMemoryLimit; public UIntPtr JobMemoryLimit; public UIntPtr PeakProcessMemoryUsed; public UIntPtr PeakJobMemoryUsed; }
-    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
-    static extern IntPtr CreateJobObject(IntPtr attributes, string name);
-    [DllImport("kernel32.dll", SetLastError = true)]
-    static extern bool SetInformationJobObject(IntPtr job, int infoClass, ref ExtendedLimits info, int length);
-    [DllImport("kernel32.dll", SetLastError = true)]
-    static extern bool AssignProcessToJobObject(IntPtr job, IntPtr process);
-    [DllImport("kernel32.dll", SetLastError = true)]
-    static extern bool IsProcessInJob(IntPtr process, IntPtr job, out bool result);
-    [DllImport("kernel32.dll", SetLastError = true)]
-    static extern bool CloseHandle(IntPtr handle);
-
-    // a plain IntPtr with no finalizer: the handle closes only when Forge ends, or by Close
-    IntPtr h;
-    public bool KillOnClose;
-    public string Error = "";
-
-    public LlamaKillJob() {
-        // no security attributes: the children (whose output is redirected) do not inherit the handle
-        h = CreateJobObject(IntPtr.Zero, null);
-        if (h == IntPtr.Zero) { Error = "no job object (Windows error " + Marshal.GetLastWin32Error() + ")"; return; }
-        var info = new ExtendedLimits();
-        info.Basic.LimitFlags = 0x2000;    // JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
-        if (SetInformationJobObject(h, 9, ref info, Marshal.SizeOf(typeof(ExtendedLimits)))) KillOnClose = true;
-        else Error = "the job object takes no kill on close (Windows error " + Marshal.GetLastWin32Error() + ")";
-    }
-
-    // the hook of LlamaProcRunner
-    public Func<Process, string> Hook { get { return Add; } }
-
-    // "" when the process is in the job now, else why not. A process that ended already is no error.
-    public string Add(Process p) {
-        if (h == IntPtr.Zero || !KillOnClose) return Error;
-        try {
-            if (AssignProcessToJobObject(h, p.Handle)) return "";
-            int err = Marshal.GetLastWin32Error();
-            if (p.HasExited) return "";
-            return "not in the job (Windows error " + err + ")";
-        } catch (Exception e) {
-            try { if (p.HasExited) return ""; } catch { }
-            return "not in the job: " + e.Message;
-        }
-    }
-
-    public bool Contains(Process p) {
-        bool r = false;
-        if (h == IntPtr.Zero) return false;
-        try { IsProcessInJob(p.Handle, h, out r); } catch { }
-        return r;
-    }
-
-    public void Close() { if (h != IntPtr.Zero) { CloseHandle(h); h = IntPtr.Zero; } }
-}
-'@
+# is never in it. The class is in src\KillJob.cs, in lib\Forge.Native.dll. Without the DLL it is compiled alone:
+# Bitdefender refused it in one block with the other classes, and then nothing of Forge loaded. If Windows refuses
+# it, Forge starts as before (Initialize-KillJob).
 $script:killJob = $null
 $script:killJobNote = ''
 # Loads the job and gives its hook to the server and the test server. $load gives the job; a check gives a stand-in
 # that fails. On any failure the runners get no hook, and one log line says what that means.
-function Initialize-KillJob([scriptblock]$load = { if (-not ('LlamaKillJob' -as [type])) { Add-Type -TypeDefinition $script:killJobCode }; [LlamaKillJob]::new() }) {
+function Initialize-KillJob([scriptblock]$load = { if (-not ('LlamaKillJob' -as [type])) { Add-Type -TypeDefinition ([System.IO.File]::ReadAllText((Join-Path $script:nativeDir 'KillJob.cs'))) }; [LlamaKillJob]::new() }) {
     $script:killJob = $null; $script:killJobNote = ''
     $runner.OnStart = $null; $script:testRunner.OnStart = $null
     try {
@@ -6349,6 +6011,7 @@ if (-not $script:loadModeSet) {
 }
 Update-CommandLine
 Set-State 'Stopped' 'Stopped'
+if ($script:nativeFrom -ne 'lib') { Add-Log "Note: Forge compiled its C# at start, because lib\Forge.Native.dll was not used ($($script:nativeError))." }
 Initialize-KillJob
 try { $autoNote = Get-AutostartNote; if ($autoNote) { Add-Log $autoNote } } catch { }
 if ($script:loadModeNote) { Add-Log 'Load mode is now "none", for exact loading progress. To set it back: Performance, Advanced, Load mode.'; try { Save-Settings } catch { } }
@@ -8976,7 +8639,7 @@ if ($SelfTest) {
         try { if ($j1Job) { $j1Job.Close() } } catch { }
     }
     Assert-Check (-not $j1Err -and $j1.Shared -and $j1.Task -and $j1.Flag -and $j1.In -and -not $j1.JobError -and $j1.Before -and $j1.Ended) "the server and the test server end with Forge however it ends: they join a job that kills them when it closes, the step runner does not (the two server runners use Forge's job: $($j1.Shared) | the step runner has none: $($j1.Task) | kill on close: $($j1.Flag) | a child in the job: $($j1.In)$(if ($j1.JobError) { " [$($j1.JobError)]" }) | ran: $($j1.Before) | ended when the job closed: $($j1.Ended)$(if ($j1Err) { " | error: $j1Err" }))"
-    # The same finding: when Windows refuses the job (Defender refused such a block once), Forge starts as before,
+    # The same finding: when Windows refuses the job (Bitdefender refused such a block once), Forge starts as before,
     # the runners get no hook, and one log line says so. A stand-in takes the place of the load.
     $j2 = @{}; $j2Err = ''
     $keepJ2 = [pscustomobject]@{ Job = $script:killJob; Hook = $runner.OnStart; THook = $script:testRunner.OnStart; Note = $script:killJobNote }
@@ -9094,6 +8757,39 @@ if ($SelfTest) {
     $q5Dot = [string][char]0x00B7
     $q5Ok = -not $q5Err -and $q5.Fresh -ceq "Forge $q5Dot server runs $q5Dot 36 t/s" -and $q5.Old -ceq "Forge $q5Dot server runs $q5Dot 36 t/s (old)" -and $q5.Wait -eq 30 -and $q5.Thrown -eq $true
     Assert-Check $q5Ok "the tray marks old numbers, and a round that failed marks them old too (tray: [$($q5.Fresh)], old: [$($q5.Old)] | a round that threw: wait $($q5.Wait), old $($q5.Thrown)$(if ($q5Err) { " | error: $q5Err" }))"
+    # Round 3 (Bryan, 2026-12-10): Forge's C# comes from lib\Forge.Native.dll, a .NET SDK build of src\, so a normal
+    # start compiles nothing (a virus scanner refused some of it compiled in memory). Each class is from that file.
+    $n1Dll = Join-Path $lib 'Forge.Native.dll'
+    $n1Loc = foreach ($n1T in 'LlamaProcRunner', 'LlamaLoadProgress', 'LlamaStats', 'LlamaKillJob', 'LlamaGui.FinalPath') { $n1Ty = $n1T -as [type]; "$n1T=$(if ($n1Ty) { $n1Ty.Assembly.Location } else { 'none' })" }
+    $n1Bad = @($n1Loc | Where-Object { ($_ -split '=', 2)[1] -ne $n1Dll })
+    Assert-Check ($script:nativeFrom -eq 'lib' -and $n1Bad.Count -eq 0) "the C# of Forge comes from lib\Forge.Native.dll, so a normal start compiles nothing (from: [$($script:nativeFrom)] | .NET $([Environment]::Version) | not from the DLL: [$($n1Bad -join ' ')]$(if ($script:nativeError) { " | $($script:nativeError)" }))"
+    # The DLL matches the source: the hash that the build wrote beside it equals the hash of src\ now. Line ends do
+    # not count (a checkout can give CRLF); a change of a .cs file or of the project file counts.
+    $n2 = @{}; $n2Err = ''; $n2Dir = Join-Path ([System.IO.Path]::GetTempPath()) ('forge-native-test-' + [guid]::NewGuid().ToString('N'))
+    try {
+        $n2.Recorded = ([System.IO.File]::ReadAllText((Join-Path $lib 'Forge.Native.sha256'))).Trim()
+        $n2.Now = Get-NativeSourceHash (Join-Path $PSScriptRoot 'src')
+        New-Item -ItemType Directory -Path $n2Dir | Out-Null
+        Copy-Item -Path (Join-Path $PSScriptRoot 'src\*') -Destination $n2Dir
+        $n2Cs = Join-Path $n2Dir 'LlamaNative.cs'; $n2Proj = Join-Path $n2Dir 'Forge.Native.csproj'
+        $n2Text = [System.IO.File]::ReadAllText($n2Cs)
+        [System.IO.File]::WriteAllText($n2Cs, $n2Text.Replace("`r`n", "`n").Replace("`n", "`r`n")); $n2.Crlf = Get-NativeSourceHash $n2Dir
+        [System.IO.File]::WriteAllText($n2Cs, $n2Text + "// a change`n"); $n2.Changed = Get-NativeSourceHash $n2Dir
+        [System.IO.File]::WriteAllText($n2Cs, $n2Text)
+        [System.IO.File]::WriteAllText($n2Proj, [System.IO.File]::ReadAllText($n2Proj) + "<!-- a change -->`n"); $n2.Proj = Get-NativeSourceHash $n2Dir
+    } catch { $n2Err = "$_" } finally { Remove-Item -LiteralPath $n2Dir -Recurse -Force -ErrorAction Ignore }
+    Assert-Check (-not $n2Err -and $n2.Recorded -match '^[0-9a-f]{64}$' -and $n2.Now -ceq $n2.Recorded -and $n2.Crlf -ceq $n2.Now -and $n2.Changed -ne $n2.Now -and $n2.Proj -ne $n2.Now) "lib\Forge.Native.dll matches src\ (the hash of its build: [$($n2.Recorded)] | of src\ now: [$($n2.Now)] | with CRLF: same $($n2.Crlf -ceq $n2.Now) | a changed .cs: differs $($n2.Changed -ne $n2.Now) | a changed project: differs $($n2.Proj -ne $n2.Now)$(if ($n2Err) { " | error: $n2Err" }))$(if ($n2.Now -and $n2.Now -cne $n2.Recorded) { ' | build it again: tools\Build-Native.ps1' })"
+    # When the DLL is missing, cannot load, or is made for a newer .NET, Forge compiles the source as before. The
+    # classes are loaded already, so here no compile runs: the check shows the choice and the reason.
+    $n3 = @{}; $n3Err = ''; $keepN3 = $script:nativeError; $n3Bad = Join-Path ([System.IO.Path]::GetTempPath()) ('forge-native-test-' + [guid]::NewGuid().ToString('N') + '.dll')
+    try {
+        $n3.Missing = "$(Import-ForgeNative 'C:\forge-no-such-folder\Forge.Native.dll') [$($script:nativeError)]"
+        $n3.Old = "$(Import-ForgeNative -major 7) [$($script:nativeError)]"
+        [System.IO.File]::WriteAllText($n3Bad, 'not a program file')
+        $script:nativeError = ''; $n3.Bad = "$(Import-ForgeNative $n3Bad) [$(if ($script:nativeError) { 'an error' })]"
+        $n3.Types = [bool](('LlamaProcRunner' -as [type]) -and ('LlamaGui.FinalPath' -as [type]))
+    } catch { $n3Err = "$_" } finally { $script:nativeError = $keepN3; Remove-Item -LiteralPath $n3Bad -Force -ErrorAction Ignore }
+    Assert-Check (-not $n3Err -and $n3.Missing -match '^source \[.*is missing\]$' -and $n3.Old -match '^source \[the DLL is made for \.NET 8, this PowerShell runs on \.NET 7\]$' -and $n3.Bad -ceq 'source [an error]' -and $n3.Types) "without a DLL that loads, Forge compiles its C# as before (missing: [$($n3.Missing)] | an older .NET: [$($n3.Old)] | not a DLL: [$($n3.Bad)] | classes there: $($n3.Types)$(if ($n3Err) { " | error: $n3Err" }))"
     # each part that needs the server program is listed when it could not run (plan AC-5.2)
     $wantSkips = if ($script:selfHasServer) { 0 } else { 2 }
     "skipped parts: $($script:selfSkips.Count)$(if ($script:selfSkips.Count) { ': ' + ($script:selfSkips -join '; ') })"
