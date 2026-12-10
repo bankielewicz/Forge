@@ -1616,7 +1616,7 @@ function Format-LastLaunch {
     if ($f) { $lines.Add("before: GPU $(& $gb $f.GpuFreeMiB $f.GpuTotalMiB), commit $(& $gb $f.CommitFreeMiB $f.CommitLimitMiB), RAM $(& $gb $f.RamFreeMiB $f.RamTotalMiB)") }
     foreach ($q in $r.Problems) { $lines.Add("question: $q (answer: start anyway)") }
     $secs = if ($null -ne $r.Seconds) { " after $($r.Seconds.ToString([Globalization.CultureInfo]::InvariantCulture)) s" } else { '' }
-    $lines.Add('result: ' + $(switch ($r.Result) { 'exited' { "exited with code $($r.ExitCode)$secs" } 'ready' { "ready$secs" } 'stopped' { "stopped by the user$secs" } default { 'still loading' } }))
+    $lines.Add('result: ' + $(switch ($r.Result) { 'exited' { "exited with code $($r.ExitCode)$secs" } 'ready' { "ready$secs" } 'stopped' { "stopped by the user$secs" } 'timeout' { 'did not load in 15 minutes' } default { 'still loading' } }))
     if ($r.Failure) {
         $lines.Add("cause: $($r.Failure.Text) $($r.Failure.Remedy)".TrimEnd())
         if ($r.Failure.Line -and $r.Failure.Line -cne $r.Failure.Text) { $lines.Add("first error: $($r.Failure.Line)") }
@@ -2071,7 +2071,9 @@ function Restore-Settings {
 
 # The model box keeps the model that was selected, when it is still there: a download or a new
 # folder must not change the model of the next Start without a word.
-function Update-Models {
+# $signature: what Sync-Models read just before; each read keeps it, so Sync-Models sees the next change
+function Update-Models($signature = $null) {
+    $script:modelsSignature = if ($signature -is [string]) { $signature } else { Get-ModelsSignature $ModelsDir }
     $keep = [string]$ui.ModelBox.SelectedItem.Path
     $ui.ModelBox.Items.Clear()
     foreach ($m in @(Get-Models $ModelsDir)) { [void]$ui.ModelBox.Items.Add($m) }
@@ -2090,8 +2092,7 @@ function Get-ModelsSignature([string]$dir) {
 # model that the box shows now (LC-4.2)
 function Update-ModelBox($signature = $null) {
     $before = [string]$ui.ModelBox.SelectedItem.Path
-    Update-Models
-    $script:modelsSignature = if ($signature -is [string]) { $signature } else { Get-ModelsSignature $ModelsDir }
+    Update-Models $signature
     if ($before -and [string]$ui.ModelBox.SelectedItem.Path -cne $before -and -not (Test-Path -LiteralPath $before)) {
         Add-Log "The selected model is not in $ModelsDir any more: $before"
         Add-Log $(if ($ui.ModelBox.SelectedItem) { "The box shows $($ui.ModelBox.SelectedItem.Name) now." } else { 'The box shows no model now.' })
@@ -3824,7 +3825,7 @@ function Update-SetupTest {
         Stop-SetupTest 'The test failed. The log below has the reason.' $false; return
     }
     if ($t.Ask) { Receive-TestAnswer $t; return }
-    if ($secs -gt 900) { Add-TestRow 'failed' 'The model did not load in 15 minutes' ''; Stop-SetupTest 'The test failed: the load took too long.' $false; return }
+    if ($secs -gt 900) { Set-LaunchResult 'SetupTest' 'timeout'; Add-TestRow 'failed' 'The model did not load in 15 minutes' ''; Stop-SetupTest 'The test failed: the load took too long.' $false; return }
     $h = Get-LlamaHealth ([string]$t.Port)
     if ($h -ne 'ready') { $ui.SetupText.Text = "The test loads the model... $secs s"; return }
     Set-LaunchResult 'SetupTest' 'ready'
@@ -4041,7 +4042,7 @@ function Update-SpeedTest {
         Add-SpeedRow $set $false (Format-LoadFailure $failNow)
         Start-NextSpeedLoad; return
     }
-    if ($secs -gt 900) { Add-SpeedRow $set $false 'it did not load in 15 minutes'; Start-NextSpeedLoad; return }
+    if ($secs -gt 900) { Set-LaunchResult 'SpeedTest' 'timeout'; Add-SpeedRow $set $false 'it did not load in 15 minutes'; Start-NextSpeedLoad; return }
     if ((Get-LlamaHealth ([string]$t.Port)) -ne 'ready') { Show-SpeedTable "Load $($t.Index + 1) of $($t.Sets.Count): $secs s"; return }
     Set-LaunchResult 'SpeedTest' 'ready'
     # the answer must come from the server that this test started
@@ -6227,7 +6228,6 @@ if (-not $PSBoundParameters.ContainsKey('ModelsDir')) {
     if ($savedDir -and (Test-Path -LiteralPath $savedDir -PathType Container)) { $ModelsDir = $savedDir }
 }
 Update-Models
-$script:modelsSignature = Get-ModelsSignature $ModelsDir
 if (-not (Test-Path $settingsFile)) {
     $cores = try { [int]((Get-CimInstance Win32_Processor -ErrorAction Stop | Measure-Object NumberOfCores -Sum).Sum) } catch { 0 }
     if ($cores -ge 1) { $ui.ThreadsBox.Text = [string]$cores }
@@ -8468,6 +8468,12 @@ if ($SelfTest) {
         $script:testRunner.Lines.Enqueue('0.00.100.000 E srv  load_model: a new failure near made-up-gate-key-4417')
         Update-SetupTest
         $fSeen.Setup = & $fCopy
+        # a Setup test whose load takes more than 15 minutes was not stopped by the user
+        $script:testRunner = & $mkG; & $applyG
+        Start-SetupTest
+        $script:test.Started = (Get-Date).AddSeconds(-901)
+        Update-SetupTest
+        $fSeen.SetupLate = & $fCopy
         # the speed test: load 1 ends, load 2 is stopped by the user
         $script:testRunner = & $mkG; & $applyG
         Start-SpeedTest
@@ -8578,13 +8584,14 @@ if ($SelfTest) {
             'result: exited with code 1 after N s', 'cause: Likely cause: Windows had too little commit memory left.', 'first error: 0.00.968.863 E ggml_backend_cuda_buffer_type_alloc_buffer: allocating 8469.32 MiB on device 0: cudaMalloc failed: out of memory',
             'placement: CUDA0 (NVIDIA GeForce RTX 4070): 41 layers (33 overflowing), 7832 MiB used, 3202 MiB free')
         Setup = @('Forge, last start: <time> UTC (Setup test)', 'result: exited with code 1 after N s', 'cause: 0.00.100.000 E srv  load_model: a new failure near ***')
+        SetupLate = @('Forge, last start: <time> UTC (Setup test)', 'result: did not load in 15 minutes')
         Speed = @('Forge, last start: <time> UTC (speed test, load 2 of ', 'result: stopped by the user after N s')
     }
     $fBad = @(foreach ($k in $fNeed.Keys) { foreach ($n in $fNeed[$k]) { if (-not ([string]$fSeen[$k]).Contains($n)) { "$k lacks [$n]" } }; if ([string]$fSeen[$k] -match 'made-up-gate-key-4417') { "$k holds the key" } })
     if ($fSeen.Kept -cne 'exited') { $fBad += "the result of Start: [$($fSeen.Kept)]" }
     if ($fSeen.Settings -ne $false) { $fBad += 'settings.json holds a part of the record' }
     if ($fSeen.Ready -cne 'True True True') { $fBad += "the result ready is written by: [$($fSeen.Ready)]" }
-    foreach ($k in 'Start', 'Setup', 'Speed') { "copied ($k): $(([string]$fSeen[$k]) -replace "`r?`n", ' | ')" }
+    foreach ($k in 'Start', 'Setup', 'SetupLate', 'Speed') { "copied ($k): $(([string]$fSeen[$k]) -replace "`r?`n", ' | ')" }
     Assert-Check (-not $gErr -and $fBad.Count -eq 0) "each starter writes the record of its start in memory, and Copy the last start copies it with no key (missing: $(if ($fBad.Count) { $fBad -join ' ; ' } else { 'none' })$(if ($gErr) { " | error: $gErr" }))"
     # Part E (plan claim 4, LC-4.1 to 4.3): the model box follows the models folder. The self test shows no window, so
     # the Activated event does not fire: the check calls the script block that the event calls, and reads the line
@@ -8618,6 +8625,13 @@ if ($SelfTest) {
         Remove-Item -LiteralPath (Join-Path $eDir 'Beta-Q4.gguf') -Force
         $l0 = $script:logLines.Count; & $script:onActivated
         $eSeen.Gone = "$(& $eBox) | scans $($script:eScans) | log: $(& $eLog $l0)"
+        # a read by another way (a download that ends, the gate) keeps what it saw too: a model that came so and is then
+        # deleted while it is selected goes from the box
+        [System.IO.File]::WriteAllBytes((Join-Path $eDir 'Eps-Q4.gguf'), [byte[]](1, 2, 3)); Update-Models; & $eSel 'Eps-Q4'
+        Remove-Item -LiteralPath (Join-Path $eDir 'Eps-Q4.gguf') -Force
+        $script:modelsScanned = (Get-Date).AddSeconds(-6)
+        $l0 = $script:logLines.Count; & $script:onActivated
+        $eSeen.OtherRead = "$(& $eBox) | log: $(& $eLog $l0)"
         # LC-4.3: no read while a server loads or runs, or other work runs (the Connect card keeps the model that runs)
         foreach ($st in 'Loading', 'Ready', 'speed test', 'download') {
             $script:modelsScanned = [datetime]::MinValue
@@ -8651,6 +8665,7 @@ if ($SelfTest) {
         Soon = 'Alpha-Q4,Beta-Q4,Gamma-Q4 | Beta-Q4 | scans 1'
         Gone = 'Alpha-Q4,Delta-Q4,Gamma-Q4 | Alpha-Q4 | scans 2 | log: The selected model is not in <dir> any more: <dir>\Beta-Q4.gguf / The box shows Alpha-Q4 now.'
         Loading = 'scans 0 | shows the new file: False'; Ready = 'scans 0 | shows the new file: False'; 'speed test' = 'scans 0 | shows the new file: False'; download = 'scans 0 | shows the new file: False'
+        OtherRead = 'Alpha-Q4,Delta-Q4,Gamma-Q4 | Alpha-Q4 | log: The selected model is not in <dir> any more: <dir>\Eps-Q4.gguf / The box shows Alpha-Q4 now.'
         Rescan = 'Alpha-Q4,Delta-Q4 | Alpha-Q4 | log: The selected model is not in <dir> any more: <dir>\Gamma-Q4.gguf / The box shows Alpha-Q4 now.'
         Quiet = 'log: '; Event = 'True'
     }
