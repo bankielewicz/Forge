@@ -1,0 +1,188 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using Xunit;
+
+namespace Forge.Native.Tests {
+    // LaunchCheck: the problems of a start, from facts (plan claim 3, LC-3.1 to LC-3.4). The texts and the order of
+    // the refusals are those that the three starters of Forge.ps1 gave on 25a830f; the self test of Forge.ps1
+    // recorded them by running each starter ("each starter refuses with the texts of today"). Only a fact refuses;
+    // the commit memory only warns (G-18).
+    public class LaunchCheckTests {
+        const string Restore = "Not started: the last build failed and the old programs could not be put back. Press Build again on the Update tab.";
+        const string Damaged = "The llama-server.exe of this computer is damaged: its headers are cut off. Build again on the Update tab, or download the programs again on the Setup page.";
+        const string Exe = @"C:\l\build-win\bin\llama-server.exe";
+        const string Model = @"C:\Models\Gate-Q4.gguf";
+
+        // all conditions on: the order of today decides which one is first
+        static LaunchFacts AllBad(string who) {
+            var f = new LaunchFacts();
+            f.For = who;
+            f.SpeedTestRuns = f.SetupTestRuns = f.DownloadRuns = f.UpdateRuns = f.WorkRuns = f.RestoreNeeded = f.ServerRuns = true;
+            f.PortValid = false; f.ProgramThere = false; f.ProgramWhole = false; f.KeyInOptions = true;
+            f.TuneErrors = new[] { "Physical batch size: use a whole number from 1 to 1000000." };
+            f.ModelSelected = false; f.ModelThere = false; f.ContextValid = false;
+            f.RestoreText = Restore; f.DamagedText = Damaged; f.ServerExe = Exe; f.ModelsDir = @"C:\Models"; f.ModelPath = "";
+            return f;
+        }
+
+        static LaunchProblem First(LaunchFacts f, string step) {
+            return LaunchCheck.Evaluate(f, step).FirstOrDefault(p => p.Severity == Severity.Refuse);
+        }
+
+        static string Show(LaunchProblem p) { return p == null ? "(none)" : string.Join(" / ", p.Lines) + " | " + p.State; }
+
+        // LC-3.1: Start, step "work" (before the key file and the settings are written), text by text and in order
+        [Fact]
+        public void Start_TheRefusalsOfToday_InTheirOrder() {
+            var f = AllBad("Start");
+            var want = new List<KeyValuePair<Action, string>> {
+                Kv(() => f.SpeedTestRuns = false, "Not started: the speed test of the Performance page runs its own server now. Wait until it is complete, or cancel it. | "),
+                Kv(() => f.SetupTestRuns = false, "Not started: the Setup test runs its own server now. Wait until the test is complete, or cancel it on the Setup page. | "),
+                Kv(() => f.DownloadRuns = false, "Not started: Setup replaces the server programs now. Wait until that download is complete. | "),
+                Kv(() => f.UpdateRuns = false, "Not started: an update or a build runs. See the Update tab. | "),
+                Kv(() => f.RestoreNeeded = false, Restore + " | "),
+                Kv(() => f.PortValid = true, "Not started: the port must be a whole number from 1 to 65535. | Not started: port not valid"),
+                Kv(() => f.ProgramThere = true, "llama-server.exe not found: " + Exe + ". See the Update tab. | "),
+                Kv(() => f.ProgramWhole = true, "Not started: " + Exe + " is not a whole program file. " + Damaged + " | Not started: program damaged"),
+                Kv(() => f.KeyInOptions = false, "Not started: the extra options hold a key or token (--api-key, --hf-token). / Put the key in a text file and use --api-key-file <file>. For a Hugging Face token, set HF_TOKEN in Windows. | Not started: key in options"),
+                Kv(() => f.TuneErrors = new string[0], "Not started: Physical batch size: use a whole number from 1 to 1000000. / Correct the value in Performance settings, or make the field empty. | Not started: a setting is not valid"),
+            };
+            foreach (var w in want) { Assert.Equal(w.Value, Show(First(f, "work"))); w.Key(); }
+            // the work of the tests (WorkRuns), the server state and the context, still on, are no refusals of Start
+            Assert.Null(First(f, "work"));
+        }
+
+        // Start, step "model" (after the key): no model, as today
+        [Fact]
+        public void Start_NoModel_TheTextOfToday() {
+            var f = new LaunchFacts(); f.ModelSelected = false; f.ModelsDir = @"C:\Models";
+            Assert.Equal(@"No model found in C:\Models | ", Show(First(f, "model")));
+        }
+
+        static KeyValuePair<Action, string> Kv(Action a, string s) { return new KeyValuePair<Action, string>(a, s); }
+
+        // LC-3.1: the Setup test, steps "work" and "model" (Set-ServerExe runs between them in Forge.ps1)
+        [Fact]
+        public void SetupTest_TheRefusalsOfToday_InTheirOrder() {
+            var f = AllBad("SetupTest");
+            Assert.Equal("Another task runs now. Try again when it is complete. | ", Show(First(f, "work"))); f.WorkRuns = false;
+            Assert.Equal(Restore + " | ", Show(First(f, "work"))); f.RestoreNeeded = false;
+            Assert.Equal("Stop the server first. The test loads the model a second time, and the memory is not sufficient for two. | ", Show(First(f, "work"))); f.ServerRuns = false;
+            Assert.Null(First(f, "work"));
+            Assert.Equal("There is no llama-server.exe to test. | ", Show(First(f, "model"))); f.ProgramThere = true;
+            Assert.Equal(Damaged + " | ", Show(First(f, "model"))); f.ProgramWhole = true;
+            Assert.Equal("Select a model in the box at the top first. | ", Show(First(f, "model"))); f.ModelSelected = true; f.ModelPath = Model; f.ModelThere = true;
+            // the port, the key, a setting and the context are no refusals of the Setup test today
+            Assert.Null(First(f, "model"));
+            Assert.Null(First(f, "work"));
+        }
+
+        // A model given by the Setup flow is tested also while a server runs (the rule of today).
+        [Fact]
+        public void SetupTest_AGivenModel_SkipsTheServerRule() {
+            var f = new LaunchFacts(); f.For = "SetupTest"; f.ServerRuns = true; f.ModelGiven = true;
+            Assert.Null(First(f, "work"));
+        }
+
+        [Fact]
+        public void SpeedTest_TheRefusalsOfToday_InTheirOrder() {
+            var f = AllBad("SpeedTest");
+            Assert.Equal("Another task runs now. Try again when it is complete. | ", Show(First(f, "work"))); f.WorkRuns = false;
+            Assert.Equal(Restore + " | ", Show(First(f, "work"))); f.RestoreNeeded = false;
+            Assert.Equal("Stop the server first: the test loads the model, and the memory is not sufficient for two. | ", Show(First(f, "work"))); f.ServerRuns = false;
+            Assert.Null(First(f, "work"));
+            Assert.Equal("There is no llama-server.exe to test. | ", Show(First(f, "model"))); f.ProgramThere = true;
+            Assert.Equal(Damaged + " | ", Show(First(f, "model"))); f.ProgramWhole = true;
+            Assert.Equal("Select a model in the box at the top first. | ", Show(First(f, "model"))); f.ModelSelected = true; f.ModelPath = Model; f.ModelThere = true;
+            Assert.Equal("Set the context size on this page first: the test loads at that size. | ", Show(First(f, "model"))); f.ContextValid = true;
+            Assert.Equal("Correct the Performance settings first, as for Start: Physical batch size: use a whole number from 1 to 1000000. | ", Show(First(f, "model"))); f.TuneErrors = new string[0];
+            Assert.Null(First(f, "model"));
+        }
+
+        // LC-3.2: the model file, a part of a split model, the picture file (Images on): a refusal with the path, for
+        // each starter, after the refusal of no model. The tests show the lines as one text.
+        [Fact]
+        public void FilesGone_RefuseWithThePath() {
+            foreach (var who in new[] { "Start", "SetupTest", "SpeedTest" }) {
+                var f = new LaunchFacts(); f.For = who; f.ModelPath = Model; f.ModelThere = false;
+                var p = First(f, "model");
+                Assert.Equal("model file", p.Id);
+                Assert.Equal(new[] { "Not started: the model file is not on the disk: " + Model, "Forge read the models folder again. Select a model." }, p.Lines);
+                Assert.Equal(who == "Start" ? "Not started: file not found" : "", p.State);
+                f.ModelThere = true; f.MissingParts = new[] { @"C:\Models\Big-Q4-00002-of-00002.gguf" };
+                p = First(f, "model");
+                Assert.Equal("Not started: a part of the model is not on the disk: C:\\Models\\Big-Q4-00002-of-00002.gguf Forge read the models folder again. Select a model.", p.Text);
+                f.MissingParts = new string[0]; f.PictureFile = @"C:\Models\mmproj-BF16.gguf"; f.PictureThere = false;
+                p = First(f, "model");
+                Assert.Equal("Not started: the picture file is not on the disk: C:\\Models\\mmproj-BF16.gguf Forge read the models folder again. Put the file back, or turn Images off.", p.Text);
+                f.PictureThere = true;
+                Assert.Null(First(f, "model"));
+            }
+            // no model selected keeps the text of today, before the rule of the files
+            var g = new LaunchFacts(); g.For = "SpeedTest"; g.ModelSelected = false; g.ModelThere = false;
+            Assert.Equal("Select a model in the box at the top first.", First(g, "model").Text);
+        }
+
+        // The parts of a split model, from the name of its first part (the rule of Get-Models of Forge.ps1).
+        [Fact]
+        public void ModelParts_FromTheFirstPart() {
+            Assert.Equal(new[] { @"C:\M\Big-Q4-00001-of-00003.gguf", @"C:\M\Big-Q4-00002-of-00003.gguf", @"C:\M\Big-Q4-00003-of-00003.gguf" }, LaunchCheck.ModelParts(@"C:\M\Big-Q4-00001-of-00003.gguf"));
+            Assert.Equal(new[] { @"C:\M\x.gguf" }, LaunchCheck.ModelParts(@"C:\M\x.gguf"));
+            Assert.Empty(LaunchCheck.ModelParts(""));
+            Assert.Empty(LaunchCheck.ModelParts(null));
+        }
+
+        static LaunchFacts Commit(long free, long record, string mode = "") {
+            var f = new LaunchFacts(); f.Memory = new MemoryFacts(); f.Memory.CommitFreeMiB = free; f.Memory.CommitLimitMiB = 127386;
+            f.LastLoadCommitMiB = record; f.LoadMode = mode;
+            return f;
+        }
+
+        static LaunchProblem Warn(LaunchFacts f) { return LaunchCheck.Evaluate(f, "memory").FirstOrDefault(p => p.Severity == Severity.Warn && p.Id == "commit"); }
+
+        // LC-3.3 and 3.4: with a record of an earlier load, the gate warns when the free commit memory is less; the
+        // text names the record. Only a warning (G-18).
+        [Fact]
+        public void Commit_WithARecord() {
+            var w = Warn(Commit(1946, 27853));
+            Assert.NotNull(w);
+            Assert.Equal(new[] { "Windows has 1.9 GB of commit memory free. The last load of this model took 27.2 GB.", "Stop a program that holds memory, make the page file larger, or set Load mode to mmap (it needs less commit memory, but reads a prompt at less than half the speed)." }, w.Lines);
+            Assert.Null(Warn(Commit(30720, 27853)));
+            Assert.DoesNotContain(LaunchCheck.Evaluate(Commit(1946, 27853), "memory"), p => p.Severity == Severity.Refuse);
+            // a record under the floor: the record decides, not the floor
+            Assert.Null(Warn(Commit(3000, 2000)));
+        }
+
+        // With no record, the gate warns only under the floor, and the text names the floor. The start of
+        // 2026-12-10 that worked had 29082 MiB free: no warning (a rule "the size of the files" would warn there).
+        [Fact]
+        public void Commit_WithNoRecord_TheFloor() {
+            var w = Warn(Commit(1946, -1));
+            Assert.Equal("Windows has 1.9 GB of commit memory free. No load of this model is known; under 4.0 GB a load is likely to fail.", w.Lines[0]);
+            Assert.Null(Warn(Commit(30720, -1)));
+            Assert.Null(Warn(Commit(29082, -1)));
+            Assert.Null(Warn(Commit(LaunchLimits.CommitFloorMiB, -1)));
+            Assert.NotNull(Warn(Commit(LaunchLimits.CommitFloorMiB - 1, -1)));
+        }
+
+        // The free memory not known: no warning. The largest programs show when Forge gives them. Load mode mmap has
+        // the same rules, and its remedy does not name mmap.
+        [Fact]
+        public void Commit_NotKnown_Programs_Mmap() {
+            Assert.Null(Warn(Commit(-1, 27853)));
+            var n = new LaunchFacts(); n.LastLoadCommitMiB = 27853;
+            Assert.Empty(LaunchCheck.Evaluate(n, "memory"));
+            var f = Commit(1946, 27853, "mmap"); f.Memory.LargestPrograms = new[] { "vmmemWSL 62.0 GB", "sqlservr 28.2 GB" };
+            var w = Warn(f);
+            Assert.Equal(new[] { "Windows has 1.9 GB of commit memory free. The last load of this model took 27.2 GB.", "The largest programs: vmmemWSL 62.0 GB, sqlservr 28.2 GB.", "Stop a program that holds memory, or make the page file larger." }, w.Lines);
+            Assert.Equal(Severity.Warn, w.Severity);
+        }
+
+        [Fact]
+        public void AnUnknownStep_GivesNothing() {
+            Assert.Empty(LaunchCheck.Evaluate(AllBad("Start"), "other"));
+            Assert.Empty(LaunchCheck.Evaluate(null, "work"));
+        }
+    }
+}

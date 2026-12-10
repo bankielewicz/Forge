@@ -31,7 +31,7 @@ namespace Forge.Native.Tests {
             return f;
         }
 
-        const string CommitRemedy = "Stop a program that holds memory, make the page file larger, or set Load mode to mmap. Then press Start again.";
+        const string CommitRemedy = "Stop a program that holds memory, make the page file larger, or set Load mode to mmap (it needs less commit memory, but reads a prompt at less than half the speed). Then press Start again.";
         const string InklingLine = "0.00.968.863 E ggml_backend_cuda_buffer_type_alloc_buffer: allocating 8469.32 MiB on device 0: cudaMalloc failed: out of memory";
 
         // LC-2.1: the GPU had room for the allocation, and the commit memory was under the floor: likely the commit.
@@ -39,7 +39,7 @@ namespace Forge.Native.Tests {
         public void Inkling_GpuHadRoom_CommitShort_IsLikelyTheCommit() {
             var r = LoadDiagnosis.Classify(Collect(Log("inkling-cuda-oom-gpu-had-room.log")), 1, Facts(10146, 1946));
             Assert.Equal(LoadCause.CommitMemoryShort, r.Cause);
-            Assert.Equal("Likely cause: Windows had almost no commit memory left. The load asked for 8.3 GB on the GPU, and the GPU had 9.9 GB free. Windows had 1.9 GB of commit memory free of 124.4 GB. The largest programs: vmmemWSL 62.0 GB, sqlservr 28.2 GB.", r.Text);
+            Assert.Equal("Likely cause: Windows had too little commit memory left. The load asked for 8.3 GB on the GPU, and the GPU had 9.9 GB free. Windows had 1.9 GB of commit memory free of 124.4 GB. The largest programs: vmmemWSL 62.0 GB, sqlservr 28.2 GB.", r.Text);
             Assert.Equal(CommitRemedy, r.Remedy);
             Assert.Equal(InklingLine, r.Line);
         }
@@ -50,7 +50,7 @@ namespace Forge.Native.Tests {
         public void Qwen_TheSameFacts_IsLikelyTheCommit() {
             var r = LoadDiagnosis.Classify(Collect(Log("qwen-km-oom.log")), 1, Facts(10146, 1946));
             Assert.Equal(LoadCause.CommitMemoryShort, r.Cause);
-            Assert.StartsWith("Likely cause: Windows had almost no commit memory left. The load asked for 6.8 GB on the GPU, and the GPU had 9.9 GB free.", r.Text);
+            Assert.StartsWith("Likely cause: Windows had too little commit memory left. The load asked for 6.8 GB on the GPU, and the GPU had 9.9 GB free.", r.Text);
             Assert.Contains("allocating 6937.78 MiB on device 0: cudaMalloc failed", r.Line);
         }
 
@@ -73,13 +73,26 @@ namespace Forge.Native.Tests {
             Assert.Equal(InklingLine, r.Line);
         }
 
-        // Exactly at the floor is not under it.
+        // Exactly at the floor is not under it (an allocation smaller than the floor, so that only the floor decides).
         [Fact]
         public void CommitAtTheFloor_IsNotShort() {
-            var r = LoadDiagnosis.Classify(Collect(Log("inkling-cuda-oom-gpu-had-room.log")), 1, Facts(10146, LaunchLimits.CommitFloorMiB));
+            var small = new List<string> { "0.00.968.863 E ggml_backend_cuda_buffer_type_alloc_buffer: allocating 2000.00 MiB on device 0: cudaMalloc failed: out of memory" };
+            var r = LoadDiagnosis.Classify(Collect(small), 1, Facts(10146, LaunchLimits.CommitFloorMiB));
             Assert.Equal(LoadCause.Unknown, r.Cause);
-            var s = LoadDiagnosis.Classify(Collect(Log("inkling-cuda-oom-gpu-had-room.log")), 1, Facts(10146, LaunchLimits.CommitFloorMiB - 1));
+            var s = LoadDiagnosis.Classify(Collect(small), 1, Facts(10146, LaunchLimits.CommitFloorMiB - 1));
             Assert.Equal(LoadCause.CommitMemoryShort, s.Cause);
+        }
+
+        // Section 7 of the brief (2026-12-10): GPU memory counts against the commit memory (with mmap the commit of a load
+        // was the GPU part plus about 1.7 GB). So the commit memory is short also above the floor, when it is under the
+        // size of the allocation that failed (8469.32 MiB here); at that size or more the cause is not known.
+        [Fact]
+        public void CommitUnderTheAllocation_AboveTheFloor_IsLikelyTheCommit() {
+            var r = LoadDiagnosis.Classify(Collect(Log("inkling-cuda-oom-gpu-had-room.log")), 1, Facts(10146, 8000));
+            Assert.Equal(LoadCause.CommitMemoryShort, r.Cause);
+            Assert.StartsWith("Likely cause: Windows had too little commit memory left. The load asked for 8.3 GB on the GPU, and the GPU had 9.9 GB free. Windows had 7.8 GB of commit memory free", r.Text);
+            Assert.Equal(LoadCause.CommitMemoryShort, LoadDiagnosis.Classify(Collect(Log("inkling-cuda-oom-gpu-had-room.log")), 1, Facts(10146, 8469)).Cause);
+            Assert.Equal(LoadCause.Unknown, LoadDiagnosis.Classify(Collect(Log("inkling-cuda-oom-gpu-had-room.log")), 1, Facts(10146, 8470)).Cause);
         }
 
         // The same line is printed for each buffer of the GPU: the buffers that this load had taken before do not

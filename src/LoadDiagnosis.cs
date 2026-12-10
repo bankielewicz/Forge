@@ -144,11 +144,13 @@ public static class LoadDiagnosis {
             r.Remedy = "Put fewer layers on the GPU, make the context smaller, or stop a program that uses the GPU. Then press Start again.";
             return;
         }
-        if (f.CommitFreeMiB >= 0 && f.CommitFreeMiB < LaunchLimits.CommitFloorMiB) {
+        // GPU memory counts against the commit memory (section 7 of the brief, measured 2026-12-10): under the floor,
+        // or under the size of the allocation that failed, the commit memory is the likely cause
+        if (f.CommitFreeMiB >= 0 && (f.CommitFreeMiB < LaunchLimits.CommitFloorMiB || f.CommitFreeMiB < needMiB)) {
             r.Cause = LoadCause.CommitMemoryShort;
             string top = f.LargestPrograms != null && f.LargestPrograms.Length > 0 ? " The largest programs: " + string.Join(", ", f.LargestPrograms) + "." : "";
-            r.Text = "Likely cause: Windows had almost no commit memory left. The load asked for " + Gb(needMiB) + " on the GPU, and " + had + commit + top;
-            r.Remedy = "Stop a program that holds memory, make the page file larger, or set Load mode to mmap. Then press Start again.";
+            r.Text = "Likely cause: Windows had too little commit memory left. The load asked for " + Gb(needMiB) + " on the GPU, and " + had + commit + top;
+            r.Remedy = "Stop a program that holds memory, make the page file larger, or set Load mode to mmap (it needs less commit memory, but reads a prompt at less than half the speed). Then press Start again.";
             return;
         }
         r.Cause = LoadCause.Unknown;

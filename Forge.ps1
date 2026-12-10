@@ -1987,30 +1987,57 @@ function Update-Models {
 
 # bin is a mix of two builds (a build failed, and its rollback too): Start, the Setup test and the speed test refuse
 $script:restoreRefusal = 'Not started: the last build failed and the old programs could not be put back. Press Build again on the Update tab.'
+# The facts of a start for the gate (src\LaunchCheck.cs): the flags of the work, the boxes and the files, read one
+# time for one step of a starter. $modelPath: the model that the Setup flow gives to its test.
+function Get-LaunchFacts([string]$For, [string]$modelPath = '') {
+    $f = [LaunchFacts]::new()
+    $f.For = $For
+    $f.SpeedTestRuns = [bool]$script:speedTest; $f.SetupTestRuns = [bool]$script:test
+    $f.DownloadRuns = [bool]($script:dl -and $script:dl.Backend -ne 'model'); $f.UpdateRuns = [bool]($script:upd -in $script:updBusy)
+    $f.WorkRuns = Test-WorkRuns; $f.RestoreNeeded = [bool](Test-RestoreNeeded); $f.ServerRuns = $script:state -in 'Loading', 'Ready'
+    $f.RestoreText = $script:restoreRefusal; $f.DamagedText = $script:damagedText
+    $f.PortValid = [bool](Get-PortNumber)
+    $f.ServerExe = [string]$script:ServerExe
+    $f.ProgramThere = [bool]($f.ServerExe -and (Test-Path -LiteralPath $f.ServerExe))
+    $f.ProgramWhole = if ($f.ProgramThere) { [bool](Test-ProgramFile $f.ServerExe) } else { $true }
+    $f.KeyInOptions = [bool](Test-HasSecret $ui.ExtraBox.Text)
+    $f.TuneErrors = [string[]]@((Get-TuneArgs).Errors)
+    $f.ModelsDir = [string]$ModelsDir
+    $f.ModelGiven = [bool]$modelPath
+    if (-not $modelPath -and $ui.ModelBox.SelectedItem) { $modelPath = [string]$ui.ModelBox.SelectedItem.Path }
+    $f.ModelSelected = [bool]$modelPath
+    $f.ModelPath = $modelPath
+    # LC-3.2: each file of the start is on the disk: the model, each part of a split model, and the picture file
+    # that the scan found for the selected model when Images is on (Start and the speed test load it)
+    $f.ModelThere = $f.ModelSelected -and (Test-Path -LiteralPath $modelPath -PathType Leaf)
+    if ($f.ModelThere) { $f.MissingParts = [string[]]@([LaunchCheck]::ModelParts($modelPath) | Where-Object { -not (Test-Path -LiteralPath $_ -PathType Leaf) }) }
+    if ($For -ne 'SetupTest' -and -not $f.ModelGiven -and $ui.VisionChk.IsChecked -and $ui.ModelBox.SelectedItem -and $ui.ModelBox.SelectedItem.Mmproj) {
+        $f.PictureFile = [string]$ui.ModelBox.SelectedItem.Mmproj
+        $f.PictureThere = Test-Path -LiteralPath $f.PictureFile -PathType Leaf
+    }
+    $f.ContextValid = $ui.CtxBox.Text.Trim() -match '^\d+$'
+    return $f
+}
+# The first refusal of the gate for this step, shown where the starter showed it before: Start in the log and,
+# for some, in the state; a test in its status line. True when the start must stop.
+function Test-LaunchRefused([string]$For, [string]$Step, [string]$modelPath = '') {
+    $p = @([LaunchCheck]::Evaluate((Get-LaunchFacts $For $modelPath), $Step) | Where-Object { $_.Severity -eq [Severity]::Refuse } | Select-Object -First 1)
+    if (-not $p.Count) { return $false }
+    $p = $p[0]
+    switch ($For) {
+        'Start' { foreach ($l in $p.Lines) { Add-Log $l }; if ($p.State) { Set-State 'Failed' $p.State } }
+        'SetupTest' { $ui.SetupText.Text = $p.Text }
+        'SpeedTest' { $ui.SpeedTestText.Text = $p.Text }
+    }
+    # a file that is gone: the box shows the models folder as it is now
+    if ($p.Id -in 'model file', 'model part', 'picture file') { Update-Models }
+    return $true
+}
+
 function Start-Server {
-    if ($script:speedTest) { Add-Log 'Not started: the speed test of the Performance page runs its own server now. Wait until it is complete, or cancel it.'; return }
-    if ($script:test) { Add-Log 'Not started: the Setup test runs its own server now. Wait until the test is complete, or cancel it on the Setup page.'; return }
-    if ($script:dl -and $script:dl.Backend -ne 'model') { Add-Log 'Not started: Setup replaces the server programs now. Wait until that download is complete.'; return }
-    if ($script:upd -in $script:updBusy) { Add-Log 'Not started: an update or a build runs. See the Update tab.'; return }
-    if (Test-RestoreNeeded) { Add-Log $script:restoreRefusal; return }
-    if (-not (Get-PortNumber)) { Add-Log 'Not started: the port must be a whole number from 1 to 65535.'; Set-State 'Failed' 'Not started: port not valid'; return }
-    if (-not $ServerExe -or -not (Test-Path $ServerExe)) { Add-Log "llama-server.exe not found: $ServerExe. See the Update tab."; return }
-    if (-not (Test-ProgramFile $ServerExe)) { Add-Log "Not started: $ServerExe is not a whole program file. $script:damagedText"; Set-State 'Failed' 'Not started: program damaged'; return }
-    # A key typed here would be on the command line, where the server and this log can repeat it.
-    # So this window never starts a server with one: the key must come from a file.
-    if (Test-HasSecret $ui.ExtraBox.Text) {
-        Add-Log 'Not started: the extra options hold a key or token (--api-key, --hf-token).'
-        Add-Log 'Put the key in a text file and use --api-key-file <file>. For a Hugging Face token, set HF_TOKEN in Windows.'
-        Set-State 'Failed' 'Not started: key in options'
-        return
-    }
-    $bad = @((Get-TuneArgs).Errors)
-    if ($bad) {
-        foreach ($b in $bad) { Add-Log "Not started: $b" }
-        Add-Log 'Correct the value in Performance settings, or make the field empty.'
-        Set-State 'Failed' 'Not started: a setting is not valid'
-        return
-    }
+    # the work that runs, the port, the program, a key in the extra options (the command line can repeat it, so the
+    # key must come from a file) and the settings: the gate, in the order of before
+    if (Test-LaunchRefused 'Start' 'work') { return }
     # A ticked box must never give a server without a key. The key is read into memory one time;
     # that value is what the server gets, so a later change to the file cannot remove it.
     $script:keyRequired = [bool]$ui.KeyChk.IsChecked
@@ -2038,8 +2065,8 @@ function Start-Server {
         Set-State 'Failed' 'Not started: key not usable'
         return
     }
+    if (Test-LaunchRefused 'Start' 'model') { return }
     $a = Get-ServerArgs
-    if ($a.Count -eq 0) { Add-Log "No model found in $ModelsDir"; return }
     Save-Settings
     $script:stopAsked = $false
     $port = [string](Get-PortNumber)
@@ -3615,14 +3642,10 @@ function Stop-SetupTest([string]$text, [bool]$passed) {
 
 # $modelPath and $ngl are given only by a test run; normally the selected model and the GPU are used
 function Start-SetupTest([string]$modelPath = '', [int]$ngl = -1) {
-    if (Test-WorkRuns) { $ui.SetupText.Text = 'Another task runs now. Try again when it is complete.'; return }
-    if (Test-RestoreNeeded) { $ui.SetupText.Text = $script:restoreRefusal; return }
-    if (-not $modelPath -and $script:state -in 'Loading', 'Ready') { $ui.SetupText.Text = 'Stop the server first. The test loads the model a second time, and the memory is not sufficient for two.'; return }
+    if (Test-LaunchRefused 'SetupTest' 'work' $modelPath) { return }
     Set-ServerExe
-    if (-not $script:ServerExe -or -not (Test-Path -LiteralPath $script:ServerExe)) { $ui.SetupText.Text = 'There is no llama-server.exe to test.'; return }
-    if (-not (Test-ProgramFile $script:ServerExe)) { $ui.SetupText.Text = $script:damagedText; return }
+    if (Test-LaunchRefused 'SetupTest' 'model' $modelPath) { return }
     if (-not $modelPath) { $modelPath = [string]$ui.ModelBox.SelectedItem.Path }
-    if (-not $modelPath -or -not (Test-Path -LiteralPath $modelPath)) { $ui.SetupText.Text = 'Select a model in the box at the top first.'; return }
     $hw = Get-Hardware (Split-Path $modelPath)
     $port = Get-FreePort
     $script:testRows = @(); $script:testSettings = $null
@@ -3802,18 +3825,11 @@ function Use-SpeedResult($row) {
 # that stops, or that does not complete in 15 minutes, is a set that does not fit.
 $script:speedTest = $null; $script:speedBest = $null
 function Start-SpeedTest {
-    if (Test-WorkRuns) { $ui.SpeedTestText.Text = 'Another task runs now. Try again when it is complete.'; return }
-    if (Test-RestoreNeeded) { $ui.SpeedTestText.Text = $script:restoreRefusal; return }
-    if ($script:state -in 'Loading', 'Ready') { $ui.SpeedTestText.Text = 'Stop the server first: the test loads the model, and the memory is not sufficient for two.'; return }
+    if (Test-LaunchRefused 'SpeedTest' 'work') { return }
     Set-ServerExe
-    if (-not $script:ServerExe -or -not (Test-Path -LiteralPath $script:ServerExe)) { $ui.SpeedTestText.Text = 'There is no llama-server.exe to test.'; return }
-    if (-not (Test-ProgramFile $script:ServerExe)) { $ui.SpeedTestText.Text = $script:damagedText; return }
+    if (Test-LaunchRefused 'SpeedTest' 'model') { return }
     $model = [string]$ui.ModelBox.SelectedItem.Path
-    if (-not $model -or -not (Test-Path -LiteralPath $model)) { $ui.SpeedTestText.Text = 'Select a model in the box at the top first.'; return }
     $ctx = $ui.CtxBox.Text.Trim()
-    if ($ctx -notmatch '^\d+$') { $ui.SpeedTestText.Text = 'Set the context size on this page first: the test loads at that size.'; return }
-    $bad = @((Get-TuneArgs).Errors)
-    if ($bad) { $ui.SpeedTestText.Text = "Correct the Performance settings first, as for Start: $($bad[0])"; return }
     # the arguments of Start, taken one time: a box that changes during the test does not change its loads
     $base = [string[]]@(Get-ServerArgs -NoExtra)
     $mi = [array]::IndexOf($base, '--mmproj')
@@ -8040,7 +8056,7 @@ if ($SelfTest) {
         # the error lines of the saved log inkling-cuda-oom-gpu-had-room (tests\Forge.Native.Tests\logs), then 200 more
         $dOom = @('0.00.781.085 W load: special_eos_id is not in special_eog_ids - the tokenizer config may be incorrect', '0.00.968.863 E ggml_backend_cuda_buffer_type_alloc_buffer: allocating 8469.32 MiB on device 0: cudaMalloc failed: out of memory', '0.00.968.870 E ggml_backend_buft_alloc_buffer_n_default: failed to allocate CUDA0 buffer of size 8880730240', '0.01.063.214 E llama_model_load: error loading model: unable to allocate CUDA0 buffer') + @(1..200 | ForEach-Object { "0.01.064.$_ E srv  later error line $_" })
         $dKey = @('0.00.100.000 E srv  load_model: a new failure near made-up-secret-7713', '0.00.200.000 E srv  server_run_i: exiting due to model loading error')
-        $dCases = @(@{ Name = 'oom'; Lines = $dOom; Text = 'Likely cause: Windows had almost no commit memory left. The load asked for 8.3 GB on the GPU, and the GPU had 9.9 GB free. Windows had 1.9 GB of commit memory free of 124.4 GB. The largest programs: vmmemWSL 62.0 GB, sqlservr 28.2 GB.'; Remedy = 'Stop a program that holds memory, make the page file larger, or set Load mode to mmap. Then press Start again.' },
+        $dCases = @(@{ Name = 'oom'; Lines = $dOom; Text = 'Likely cause: Windows had too little commit memory left. The load asked for 8.3 GB on the GPU, and the GPU had 9.9 GB free. Windows had 1.9 GB of commit memory free of 124.4 GB. The largest programs: vmmemWSL 62.0 GB, sqlservr 28.2 GB.'; Remedy = 'Stop a program that holds memory, make the page file larger, or set Load mode to mmap (it needs less commit memory, but reads a prompt at less than half the speed). Then press Start again.' },
                     @{ Name = 'key'; Lines = $dKey; Text = '0.00.100.000 E srv  load_model: a new failure near ***'; Remedy = 'The log has the details.' })
         $mkFake = { param($lines) $f = [pscustomobject]@{ Running = $false; ExitCode = 1; Lines = [System.Collections.Concurrent.ConcurrentQueue[string]]::new(); P = $null }
             $f.P = [pscustomobject]@{ Id = 4245; StartTime = [datetime]'2026-12-10T10:00:00' } | Add-Member -MemberType ScriptMethod -Name WaitForExit -Value { param($ms) $true } -PassThru
@@ -8228,6 +8244,8 @@ if ($SelfTest) {
     foreach ($k in @($gSeen.Keys)) { $gSeen[$k] = ([string]$gSeen[$k]).Replace($gDir, '<dir>').Replace($keyFile, '<key file>') }
     $gRun = 'Not started: the last build failed and the old programs could not be put back. Press Build again on the Update tab.'
     $gDamaged = 'The llama-server.exe of this computer is damaged: its headers are cut off. Build again on the Update tab, or download the programs again on the Setup page.'
+    $gGone = 'Not started: the model file is not on the disk:'; $gPart = 'Not started: a part of the model is not on the disk:'; $gAgain = 'Forge read the models folder again. Select a model.'
+    $gPicGone = 'Not started: the picture file is not on the disk:'; $gPicAgain = 'Forge read the models folder again. Put the file back, or turn Images off.'
     $gWant = [ordered]@{
         'Start speed test' = 'Not started: the speed test of the Performance page runs its own server now. Wait until it is complete, or cancel it. | Stopped | starts 0'
         'Start setup test' = 'Not started: the Setup test runs its own server now. Wait until the test is complete, or cancel it on the Setup page. | Stopped | starts 0'
@@ -8260,14 +8278,16 @@ if ($SelfTest) {
         'SpeedTest context' = 'Set the context size on this page first: the test loads at that size. | starts 0'
         'SpeedTest setting' = 'Correct the Performance settings first, as for Start: Physical batch size: use a whole number from 1 to 1000000. | starts 0'
         'SpeedTest (none)' = 'Load 1 of 7... | starts 1'
-        'Start file gone' = '(launched) | Loading model... | starts 1 | in the box: True'
-        'SetupTest file gone' = 'Select a model in the box at the top first. | starts 0 | in the box: True'
-        'SpeedTest file gone' = 'Select a model in the box at the top first. | starts 0 | in the box: True'
-        'Start part gone' = '(launched) | Loading model... | starts 1 | in the box: True'
-        'SetupTest part gone' = 'The test loads the model... | starts 1 | in the box: True'
-        'SpeedTest part gone' = 'Load 1 of 7... | starts 1 | in the box: True'
-        'Start picture gone' = '(launched) | Loading model... | starts 1 | in the box: True'
-        'SpeedTest picture gone' = 'Load 1 of 7... | starts 1 | in the box: True'
+        # LC-3.2 (Part C): a file of the start that is gone is refused with its path, for each starter, and the box
+        # shows the models folder as it is now. The Setup test does not load the picture file.
+        'Start file gone' = "$gGone <dir>\Gate-Q4.gguf / $gAgain | Not started: file not found | starts 0 | in the box: False"
+        'SetupTest file gone' = "$gGone <dir>\Gate-Q4.gguf $gAgain | starts 0 | in the box: False"
+        'SpeedTest file gone' = "$gGone <dir>\Gate-Q4.gguf $gAgain | starts 0 | in the box: False"
+        'Start part gone' = "$gPart <dir>\Big-Q4-00002-of-00002.gguf / $gAgain | Not started: file not found | starts 0 | in the box: True"
+        'SetupTest part gone' = "$gPart <dir>\Big-Q4-00002-of-00002.gguf $gAgain | starts 0 | in the box: True"
+        'SpeedTest part gone' = "$gPart <dir>\Big-Q4-00002-of-00002.gguf $gAgain | starts 0 | in the box: True"
+        'Start picture gone' = "$gPicGone <dir>\mmproj-Gate-f16.gguf / $gPicAgain | Not started: file not found | starts 0 | in the box: False"
+        'SpeedTest picture gone' = "$gPicGone <dir>\mmproj-Gate-f16.gguf $gPicAgain | starts 0 | in the box: False"
     }
     $gBad = @(foreach ($k in $gWant.Keys) { if ([string]$gSeen[$k] -cne [string]$gWant[$k]) { "$k [$($gSeen[$k])], want [$($gWant[$k])]" } })
     if ($gSeen.Count -ne $gWant.Count) { $gBad += "recorded $($gSeen.Count) cases, want $($gWant.Count)" }
@@ -9108,7 +9128,7 @@ if ($SelfTest) {
     # Round 3 (Bryan, 2026-12-10): Forge's C# comes from lib\Forge.Native.dll, a .NET SDK build of src\, so a normal
     # start compiles nothing (a virus scanner refused some of it compiled in memory). Each class is from that file.
     $n1Dll = Join-Path $lib 'Forge.Native.dll'
-    $n1Loc = foreach ($n1T in 'LlamaProcRunner', 'LlamaLoadProgress', 'LlamaStats', 'LlamaKillJob', 'LlamaGui.FinalPath', 'FitReport', 'FitDevice', 'LoadDiagnosis', 'LoadLog', 'MemoryFacts', 'LaunchLimits') { $n1Ty = $n1T -as [type]; "$n1T=$(if ($n1Ty) { $n1Ty.Assembly.Location } else { 'none' })" }
+    $n1Loc = foreach ($n1T in 'LlamaProcRunner', 'LlamaLoadProgress', 'LlamaStats', 'LlamaKillJob', 'LlamaGui.FinalPath', 'FitReport', 'FitDevice', 'LoadDiagnosis', 'LoadLog', 'MemoryFacts', 'LaunchLimits', 'LaunchCheck', 'LaunchFacts', 'LaunchProblem', 'Severity') { $n1Ty = $n1T -as [type]; "$n1T=$(if ($n1Ty) { $n1Ty.Assembly.Location } else { 'none' })" }
     $n1Bad = @($n1Loc | Where-Object { ($_ -split '=', 2)[1] -ne $n1Dll })
     Assert-Check ($script:nativeFrom -eq 'lib' -and $n1Bad.Count -eq 0) "the C# of Forge comes from lib\Forge.Native.dll, so a normal start compiles nothing (from: [$($script:nativeFrom)] | .NET $([Environment]::Version) | not from the DLL: [$($n1Bad -join ' ')]$(if ($script:nativeError) { " | $($script:nativeError)" }))"
     # The DLL matches the source: the hash that the build wrote beside it equals the hash of src\ now. Line ends do
@@ -9138,7 +9158,7 @@ if ($SelfTest) {
         $n3.Old = "$(Import-ForgeNative -major 7) [$($script:nativeError)]"
         [System.IO.File]::WriteAllText($n3Bad, 'not a program file')
         $script:nativeError = ''; $n3.Bad = "$(Import-ForgeNative $n3Bad) [$(if ($script:nativeError) { 'an error' })]"
-        $n3.Types = [bool](('LlamaProcRunner' -as [type]) -and ('LlamaGui.FinalPath' -as [type]) -and ('FitReport' -as [type]) -and ('LoadDiagnosis' -as [type]))
+        $n3.Types = [bool](('LlamaProcRunner' -as [type]) -and ('LlamaGui.FinalPath' -as [type]) -and ('FitReport' -as [type]) -and ('LoadDiagnosis' -as [type]) -and ('LaunchCheck' -as [type]))
     } catch { $n3Err = "$_" } finally { $script:nativeError = $keepN3; Remove-Item -LiteralPath $n3Bad -Force -ErrorAction Ignore }
     Assert-Check (-not $n3Err -and $n3.Missing -match '^source \[.*is missing\]$' -and $n3.Old -match '^source \[the DLL is made for \.NET 8, this PowerShell runs on \.NET 7\]$' -and $n3.Bad -ceq 'source [an error]' -and $n3.Types) "without a DLL that loads, Forge compiles its C# as before (missing: [$($n3.Missing)] | an older .NET: [$($n3.Old)] | not a DLL: [$($n3.Bad)] | classes there: $($n3.Types)$(if ($n3Err) { " | error: $n3Err" }))"
     # The DLL that runs was built from src\ as it is now: the build writes the hash of src\ into the DLL itself, so a

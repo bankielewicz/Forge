@@ -1,0 +1,129 @@
+// The problems of a start, from facts (plan claim 3). No window code: Forge.ps1 fills LaunchFacts from the window
+// and the disk, and shows the answer. The refusals have the texts and the order that the three starters of
+// Forge.ps1 had before (25a830f). Only a fact refuses; an estimate or a number of an earlier load warns (G-18).
+// A starter asks in steps, because some of its own work runs between them and stays in Forge.ps1: "work" (Start:
+// before it writes a key file or the settings; the tests: before Set-ServerExe), "model" (Start: after the key;
+// the tests: after Set-ServerExe), "memory" (last, after the port is asked).
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.Text.RegularExpressions;
+
+public enum Severity { Refuse, Warn }
+
+public class LaunchProblem {
+    public string Id = "";
+    public Severity Severity;
+    public string[] Lines = new string[0];   // Start writes each line to the log; a test shows them as one text
+    public string State = "";                // Start: the text of the state Failed, or "" for no change
+    public string Text { get { return string.Join(" ", Lines); } }
+}
+
+public class LaunchFacts {
+    public string For = "Start";             // "Start", "SetupTest" or "SpeedTest"
+    public bool SpeedTestRuns, SetupTestRuns, DownloadRuns, UpdateRuns, WorkRuns, RestoreNeeded, ServerRuns;
+    public bool PortValid = true, ProgramThere = true, ProgramWhole = true, KeyInOptions;
+    public bool ModelGiven;                  // the Setup flow gave the model (a test with no server question)
+    public bool ModelSelected = true, ModelThere = true, ContextValid = true;
+    public string RestoreText = "", DamagedText = "", ServerExe = "", ModelsDir = "", ModelPath = "", PictureFile = "";
+    public bool PictureThere = true;         // PictureFile: the picture file when Images is on, else ""
+    public string[] TuneErrors = new string[0], MissingParts = new string[0];
+    public MemoryFacts Memory;               // step "memory" only
+    public long LastLoadCommitMiB = -1;      // CommitMiB of the record of the model, -1: none
+    public string LoadMode = "";
+}
+
+public static class LaunchCheck {
+    static LaunchProblem Refuse(string id, string state, params string[] lines) {
+        var p = new LaunchProblem(); p.Id = id; p.Severity = Severity.Refuse; p.State = state; p.Lines = lines; return p;
+    }
+
+    public static List<LaunchProblem> Evaluate(LaunchFacts f, string step) {
+        var r = new List<LaunchProblem>();
+        if (f == null) return r;
+        bool start = f.For == "Start";
+        if (step == "work") {
+            if (start) {
+                if (f.SpeedTestRuns) r.Add(Refuse("speed test", "", "Not started: the speed test of the Performance page runs its own server now. Wait until it is complete, or cancel it."));
+                if (f.SetupTestRuns) r.Add(Refuse("setup test", "", "Not started: the Setup test runs its own server now. Wait until the test is complete, or cancel it on the Setup page."));
+                if (f.DownloadRuns) r.Add(Refuse("download", "", "Not started: Setup replaces the server programs now. Wait until that download is complete."));
+                if (f.UpdateRuns) r.Add(Refuse("work", "", "Not started: an update or a build runs. See the Update tab."));
+                if (f.RestoreNeeded) r.Add(Refuse("restore", "", f.RestoreText));
+                if (!f.PortValid) r.Add(Refuse("port", "Not started: port not valid", "Not started: the port must be a whole number from 1 to 65535."));
+                if (!f.ProgramThere) r.Add(Refuse("program", "", "llama-server.exe not found: " + f.ServerExe + ". See the Update tab."));
+                else if (!f.ProgramWhole) r.Add(Refuse("damaged", "Not started: program damaged", "Not started: " + f.ServerExe + " is not a whole program file. " + f.DamagedText));
+                if (f.KeyInOptions) r.Add(Refuse("key in options", "Not started: key in options", "Not started: the extra options hold a key or token (--api-key, --hf-token).", "Put the key in a text file and use --api-key-file <file>. For a Hugging Face token, set HF_TOKEN in Windows."));
+                if (f.TuneErrors != null && f.TuneErrors.Length > 0) {
+                    var lines = new List<string>();
+                    foreach (var e in f.TuneErrors) lines.Add("Not started: " + e);
+                    lines.Add("Correct the value in Performance settings, or make the field empty.");
+                    r.Add(Refuse("setting", "Not started: a setting is not valid", lines.ToArray()));
+                }
+            } else {
+                if (f.WorkRuns) r.Add(Refuse("work", "", "Another task runs now. Try again when it is complete."));
+                if (f.RestoreNeeded) r.Add(Refuse("restore", "", f.RestoreText));
+                if (f.ServerRuns && !f.ModelGiven) r.Add(Refuse("server runs", "", f.For == "SetupTest"
+                    ? "Stop the server first. The test loads the model a second time, and the memory is not sufficient for two."
+                    : "Stop the server first: the test loads the model, and the memory is not sufficient for two."));
+            }
+        } else if (step == "model") {
+            if (!start) {
+                if (!f.ProgramThere) r.Add(Refuse("program", "", "There is no llama-server.exe to test."));
+                else if (!f.ProgramWhole) r.Add(Refuse("damaged", "", f.DamagedText));
+            }
+            if (!f.ModelSelected) r.Add(start ? Refuse("no model", "", "No model found in " + f.ModelsDir) : Refuse("no model", "", "Select a model in the box at the top first."));
+            else {
+                // LC-3.2: each file of the start is on the disk
+                string state = start ? "Not started: file not found" : "";
+                const string again = "Forge read the models folder again. Select a model.";
+                if (!f.ModelThere) r.Add(Refuse("model file", state, "Not started: the model file is not on the disk: " + f.ModelPath, again));
+                else if (f.MissingParts != null && f.MissingParts.Length > 0) r.Add(Refuse("model part", state, "Not started: a part of the model is not on the disk: " + f.MissingParts[0], again));
+                if (!string.IsNullOrEmpty(f.PictureFile) && !f.PictureThere) r.Add(Refuse("picture file", state, "Not started: the picture file is not on the disk: " + f.PictureFile, "Forge read the models folder again. Put the file back, or turn Images off."));
+            }
+            if (f.For == "SpeedTest") {
+                if (!f.ContextValid) r.Add(Refuse("context", "", "Set the context size on this page first: the test loads at that size."));
+                if (f.TuneErrors != null && f.TuneErrors.Length > 0) r.Add(Refuse("setting", "", "Correct the Performance settings first, as for Start: " + f.TuneErrors[0]));
+            }
+        } else if (step == "memory") {
+            var w = CommitWarning(f);
+            if (w != null) r.Add(w);
+        }
+        return r;
+    }
+
+    // LC-3.3: with the commit memory of an earlier load of this model, a warning when less is free; with none, a
+    // warning only under the floor. The text says where the number comes from (LC-3.4). Never a refusal.
+    static LaunchProblem CommitWarning(LaunchFacts f) {
+        if (f.Memory == null || f.Memory.CommitFreeMiB < 0) return null;
+        long free = f.Memory.CommitFreeMiB;
+        string first;
+        if (f.LastLoadCommitMiB > 0) {
+            if (free >= f.LastLoadCommitMiB) return null;
+            first = "Windows has " + LoadDiagnosis.Gb(free) + " of commit memory free. The last load of this model took " + LoadDiagnosis.Gb(f.LastLoadCommitMiB) + ".";
+        } else {
+            if (free >= LaunchLimits.CommitFloorMiB) return null;
+            first = "Windows has " + LoadDiagnosis.Gb(free) + " of commit memory free. No load of this model is known; under " + LoadDiagnosis.Gb(LaunchLimits.CommitFloorMiB) + " a load is likely to fail.";
+        }
+        var lines = new List<string>();
+        lines.Add(first);
+        if (f.Memory.LargestPrograms != null && f.Memory.LargestPrograms.Length > 0) lines.Add("The largest programs: " + string.Join(", ", f.Memory.LargestPrograms) + ".");
+        lines.Add(string.Equals(f.LoadMode, "mmap", StringComparison.OrdinalIgnoreCase)
+            ? "Stop a program that holds memory, or make the page file larger."
+            : "Stop a program that holds memory, make the page file larger, or set Load mode to mmap (it needs less commit memory, but reads a prompt at less than half the speed).");
+        var p = new LaunchProblem(); p.Id = "commit"; p.Severity = Severity.Warn; p.Lines = lines.ToArray();
+        return p;
+    }
+
+    static readonly Regex Split = new Regex(@"^(.*)-(\d{5})-of-(\d{5})\.gguf$");
+
+    // The files of a model: each part of a split model ("-00001-of-00003.gguf", the rule of Get-Models), else the file.
+    public static string[] ModelParts(string modelPath) {
+        if (string.IsNullOrEmpty(modelPath)) return new string[0];
+        Match m = Split.Match(modelPath);
+        if (!m.Success) return new[] { modelPath };
+        int n = int.Parse(m.Groups[3].Value, CultureInfo.InvariantCulture);
+        var r = new string[n];
+        for (int i = 0; i < n; i++) r[i] = m.Groups[1].Value + "-" + (i + 1).ToString("00000", CultureInfo.InvariantCulture) + "-of-" + m.Groups[3].Value + ".gguf";
+        return r;
+    }
+}
