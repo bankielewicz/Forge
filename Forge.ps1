@@ -2262,12 +2262,14 @@ function Update-Models {
     if ($pick -ge 0) { $ui.ModelBox.SelectedIndex = $pick }
 }
 
+# bin is a mix of two builds (a build failed, and its rollback too): Start, the Setup test and the speed test refuse
+$script:restoreRefusal = 'Not started: the last build failed and the old programs could not be put back. Press Build again on the Update tab.'
 function Start-Server {
     if ($script:speedTest) { Add-Log 'Not started: the speed test of the Performance page runs its own server now. Wait until it is complete, or cancel it.'; return }
     if ($script:test) { Add-Log 'Not started: the Setup test runs its own server now. Wait until the test is complete, or cancel it on the Setup page.'; return }
     if ($script:dl -and $script:dl.Backend -ne 'model') { Add-Log 'Not started: Setup replaces the server programs now. Wait until that download is complete.'; return }
     if ($script:upd -in $script:updBusy) { Add-Log 'Not started: an update or a build runs. See the Update tab.'; return }
-    if (Test-RestoreNeeded) { Add-Log 'Not started: the last build failed and the old programs could not be put back. Press Build again on the Update tab.'; return }
+    if (Test-RestoreNeeded) { Add-Log $script:restoreRefusal; return }
     if (-not (Get-PortNumber)) { Add-Log 'Not started: the port must be a whole number from 1 to 65535.'; Set-State 'Failed' 'Not started: port not valid'; return }
     if (-not $ServerExe -or -not (Test-Path $ServerExe)) { Add-Log "llama-server.exe not found: $ServerExe. See the Update tab."; return }
     if (-not (Test-ProgramFile $ServerExe)) { Add-Log "Not started: $ServerExe is not a whole program file. $script:damagedText"; Set-State 'Failed' 'Not started: program damaged'; return }
@@ -3867,6 +3869,7 @@ function Stop-SetupTest([string]$text, [bool]$passed) {
 # $modelPath and $ngl are given only by a test run; normally the selected model and the GPU are used
 function Start-SetupTest([string]$modelPath = '', [int]$ngl = -1) {
     if (Test-WorkRuns) { $ui.SetupText.Text = 'Another task runs now. Try again when it is complete.'; return }
+    if (Test-RestoreNeeded) { $ui.SetupText.Text = $script:restoreRefusal; return }
     if (-not $modelPath -and $script:state -in 'Loading', 'Ready') { $ui.SetupText.Text = 'Stop the server first. The test loads the model a second time, and the memory is not sufficient for two.'; return }
     Set-ServerExe
     if (-not $script:ServerExe -or -not (Test-Path -LiteralPath $script:ServerExe)) { $ui.SetupText.Text = 'There is no llama-server.exe to test.'; return }
@@ -4051,6 +4054,7 @@ function Use-SpeedResult($row) {
 $script:speedTest = $null; $script:speedBest = $null
 function Start-SpeedTest {
     if (Test-WorkRuns) { $ui.SpeedTestText.Text = 'Another task runs now. Try again when it is complete.'; return }
+    if (Test-RestoreNeeded) { $ui.SpeedTestText.Text = $script:restoreRefusal; return }
     if ($script:state -in 'Loading', 'Ready') { $ui.SpeedTestText.Text = 'Stop the server first: the test loads the model, and the memory is not sufficient for two.'; return }
     Set-ServerExe
     if (-not $script:ServerExe -or -not (Test-Path -LiteralPath $script:ServerExe)) { $ui.SpeedTestText.Text = 'There is no llama-server.exe to test.'; return }
@@ -8974,6 +8978,34 @@ if ($SelfTest) {
         try { $runner.OnStart = $keepJ2.Hook; $script:testRunner.OnStart = $keepJ2.THook } catch { }
     }
     Assert-Check (-not $j2Err -and $j2.Job -and $j2.Hooks -and $j2.Ran -and $j2.Log -match 'does not end by itself when the console of Forge is closed' -and $j2.Log -match 'refused \(a stand-in of the check\)') "when Windows refuses the job, Forge starts as before and says so in one log line (no job: $($j2.Job) | no hooks: $($j2.Hooks) | a start with no hook: $($j2.Ran) | log: [$($j2.Log)]$(if ($j2Err) { " | error: $j2Err" }))"
+    # Review of pull request #2, round 2, finding 2: after a build that failed and a rollback that failed, bin is a
+    # mix of two builds. The Setup test and the speed test refuse then, as Start does. Stand-ins: the mark, the
+    # program (a folder) and the test runner, so nothing can start.
+    $keepR2 = [pscustomobject]@{ Trn = ${function:Test-RestoreNeeded}; Twr = ${function:Test-WorkRuns}; Sse = ${function:Set-ServerExe}; Exe = $script:ServerExe; Runner = $script:testRunner
+        State = $script:state; SetupText = $ui.SetupText.Text; SpeedText = $ui.SpeedTestText.Text }
+    $r2 = @{}; $r2Err = ''
+    try {
+        $script:r2Starts = 0
+        $fakeR2 = [pscustomobject]@{ Running = $false; Lines = [System.Collections.Concurrent.ConcurrentQueue[string]]::new(); P = $null; OnStart = $null }
+        $fakeR2 | Add-Member -MemberType ScriptMethod -Name Start -Value { param($exe, $arguments, $cwd, $key, $envs) $script:r2Starts++ }
+        $fakeR2 | Add-Member -MemberType ScriptMethod -Name Stop -Value { }
+        $script:testRunner = $fakeR2
+        ${function:Test-RestoreNeeded} = { $true }; ${function:Test-WorkRuns} = { $false }; ${function:Set-ServerExe} = { }
+        $script:ServerExe = [System.IO.Path]::GetTempPath()
+        Set-State 'Stopped' 'Stopped'
+        Start-SetupTest 'C:\forge-no-such-model.gguf'
+        $r2.Setup = $ui.SetupText.Text; $r2.SetupRuns = $null -ne $script:test
+        Start-SpeedTest
+        $r2.Speed = $ui.SpeedTestText.Text; $r2.SpeedRuns = $null -ne $script:speedTest
+        $r2.Starts = $script:r2Starts
+    } catch { $r2Err = "$_" } finally {
+        if ($script:speedTest) { try { Stop-SpeedTest } catch { }; $script:speedTest = $null }
+        if ($script:test) { $script:test = $null; $script:setupBusy = $false }
+        ${function:Test-RestoreNeeded} = $keepR2.Trn; ${function:Test-WorkRuns} = $keepR2.Twr; ${function:Set-ServerExe} = $keepR2.Sse; $script:ServerExe = $keepR2.Exe; $script:testRunner = $keepR2.Runner
+        Set-State $keepR2.State $keepR2.State; $ui.SetupText.Text = $keepR2.SetupText; $ui.SpeedTestText.Text = $keepR2.SpeedText
+    }
+    $r2Want = 'Not started: the last build failed and the old programs could not be put back. Press Build again on the Update tab.'
+    Assert-Check (-not $r2Err -and $r2.Setup -ceq $r2Want -and $r2.Speed -ceq $r2Want -and -not $r2.SetupRuns -and -not $r2.SpeedRuns -and $r2.Starts -eq 0) "the Setup test and the speed test refuse a bin that is a mix of two builds, as Start does (Setup: [$($r2.Setup)] | speed test: [$($r2.Speed)] | a test runs: $($r2.SetupRuns) $($r2.SpeedRuns) | starts: $($r2.Starts)$(if ($r2Err) { " | error: $r2Err" }))"
     # each part that needs the server program is listed when it could not run (plan AC-5.2)
     $wantSkips = if ($script:selfHasServer) { 0 } else { 2 }
     "skipped parts: $($script:selfSkips.Count)$(if ($script:selfSkips.Count) { ': ' + ($script:selfSkips -join '; ') })"
