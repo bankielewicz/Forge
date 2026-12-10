@@ -218,6 +218,12 @@ public class LlamaStats : IDisposable {
 public class LlamaProcRunner {
     public Process P;
     public ConcurrentQueue<string> Lines = new ConcurrentQueue<string>();
+    // Called right after each start, or null. Forge sets it for the server and the test server: it puts the
+    // process in the job that ends it with Forge (LlamaKillJob, in an Add-Type of its own). It gives "" or why
+    // not. The step runner has none: a build that the end of Forge kills in the middle is worse than one that
+    // completes.
+    public Func<Process, string> OnStart;
+    public string JobError = "";
 
     public void Start(string exe, string[] args, string cwd, string apiKey) {
         Start(exe, args, cwd, apiKey, null);
@@ -245,6 +251,8 @@ public class LlamaProcRunner {
         if (!string.IsNullOrEmpty(apiKey)) psi.Environment["LLAMA_API_KEY"] = apiKey;
         P = new Process { StartInfo = psi };
         P.Start();
+        JobError = "";
+        if (OnStart != null) { try { JobError = OnStart(P) ?? ""; } catch (Exception e) { JobError = e.Message; } }
         var o = P.StandardOutput; var er = P.StandardError;
         t1 = System.Threading.Tasks.Task.Run(() => Pump(o));
         t2 = System.Threading.Tasks.Task.Run(() => Pump(er));
@@ -1275,6 +1283,94 @@ foreach ($n in $xaml.SelectNodes('//*[@*[local-name()="Name"]]')) { $ui[$n.Name]
 
 $runner = [LlamaProcRunner]::new()
 $runner.SplitOnCr = $false
+
+# The server and the test server end with Forge, however Forge ends (Quit, the console of Start-Forge.cmd closed, a
+# kill): right after its start each joins a Windows job that kills it when the last handle of the job closes, and
+# Windows closes that handle when Forge ends (review of pull request #2). A server started outside Forge (adopted)
+# is never in it. The class is in an Add-Type of its own: Windows Defender refused it once in the big block above,
+# and then nothing of Forge loaded. If Windows refuses it, Forge starts as before (Initialize-KillJob).
+$script:killJobCode = @'
+using System;
+using System.Diagnostics;
+using System.Runtime.InteropServices;
+
+public class LlamaKillJob {
+    [StructLayout(LayoutKind.Sequential)]
+    struct BasicLimits { public long PerProcessUserTimeLimit; public long PerJobUserTimeLimit; public uint LimitFlags; public UIntPtr MinimumWorkingSetSize; public UIntPtr MaximumWorkingSetSize; public uint ActiveProcessLimit; public UIntPtr Affinity; public uint PriorityClass; public uint SchedulingClass; }
+    [StructLayout(LayoutKind.Sequential)]
+    struct IoCounters { public ulong ReadOps, WriteOps, OtherOps, ReadBytes, WriteBytes, OtherBytes; }
+    [StructLayout(LayoutKind.Sequential)]
+    struct ExtendedLimits { public BasicLimits Basic; public IoCounters Io; public UIntPtr ProcessMemoryLimit; public UIntPtr JobMemoryLimit; public UIntPtr PeakProcessMemoryUsed; public UIntPtr PeakJobMemoryUsed; }
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    static extern IntPtr CreateJobObject(IntPtr attributes, string name);
+    [DllImport("kernel32.dll", SetLastError = true)]
+    static extern bool SetInformationJobObject(IntPtr job, int infoClass, ref ExtendedLimits info, int length);
+    [DllImport("kernel32.dll", SetLastError = true)]
+    static extern bool AssignProcessToJobObject(IntPtr job, IntPtr process);
+    [DllImport("kernel32.dll", SetLastError = true)]
+    static extern bool IsProcessInJob(IntPtr process, IntPtr job, out bool result);
+    [DllImport("kernel32.dll", SetLastError = true)]
+    static extern bool CloseHandle(IntPtr handle);
+
+    // a plain IntPtr with no finalizer: the handle closes only when Forge ends, or by Close
+    IntPtr h;
+    public bool KillOnClose;
+    public string Error = "";
+
+    public LlamaKillJob() {
+        // no security attributes: the children (whose output is redirected) do not inherit the handle
+        h = CreateJobObject(IntPtr.Zero, null);
+        if (h == IntPtr.Zero) { Error = "no job object (Windows error " + Marshal.GetLastWin32Error() + ")"; return; }
+        var info = new ExtendedLimits();
+        info.Basic.LimitFlags = 0x2000;    // JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+        if (SetInformationJobObject(h, 9, ref info, Marshal.SizeOf(typeof(ExtendedLimits)))) KillOnClose = true;
+        else Error = "the job object takes no kill on close (Windows error " + Marshal.GetLastWin32Error() + ")";
+    }
+
+    // the hook of LlamaProcRunner
+    public Func<Process, string> Hook { get { return Add; } }
+
+    // "" when the process is in the job now, else why not. A process that ended already is no error.
+    public string Add(Process p) {
+        if (h == IntPtr.Zero || !KillOnClose) return Error;
+        try {
+            if (AssignProcessToJobObject(h, p.Handle)) return "";
+            int err = Marshal.GetLastWin32Error();
+            if (p.HasExited) return "";
+            return "not in the job (Windows error " + err + ")";
+        } catch (Exception e) {
+            try { if (p.HasExited) return ""; } catch { }
+            return "not in the job: " + e.Message;
+        }
+    }
+
+    public bool Contains(Process p) {
+        bool r = false;
+        if (h == IntPtr.Zero) return false;
+        try { IsProcessInJob(p.Handle, h, out r); } catch { }
+        return r;
+    }
+
+    public void Close() { if (h != IntPtr.Zero) { CloseHandle(h); h = IntPtr.Zero; } }
+}
+'@
+$script:killJob = $null
+$script:killJobNote = ''
+# Loads the job and gives its hook to the server and the test server. $load gives the job; a check gives a stand-in
+# that fails. On any failure the runners get no hook, and one log line says what that means.
+function Initialize-KillJob([scriptblock]$load = { if (-not ('LlamaKillJob' -as [type])) { Add-Type -TypeDefinition $script:killJobCode }; [LlamaKillJob]::new() }) {
+    $script:killJob = $null; $script:killJobNote = ''
+    $runner.OnStart = $null; $script:testRunner.OnStart = $null
+    try {
+        $j = & $load
+        if (-not $j.KillOnClose) { throw $j.Error }
+        $script:killJob = $j
+        $runner.OnStart = $j.Hook; $script:testRunner.OnStart = $j.Hook
+    } catch {
+        $script:killJobNote = "Note: on this computer the server does not end by itself when the console of Forge is closed or Forge is ended by force (Windows refused the job: $_). Quit stops it as before."
+        Add-Log $script:killJobNote
+    }
+}
 $handler = [System.Net.Http.HttpClientHandler]::new()
 $handler.AllowAutoRedirect = $false
 $handler.UseProxy = $false
@@ -2244,6 +2340,7 @@ function Start-Server {
     # Unload when idle on a llama.cpp build that /metrics keeps awake: the live numbers are not asked for this start
     $script:statsSleepOld = [bool]((Get-SleepIdleSeconds $a) -and (Test-MetricsKeepAwake $(if ($script:built) { $script:built } else { Get-BuiltVersion })))
     $runner.Start((Resolve-Path $ServerExe).Path, [string[]]$a, (Split-Path (Resolve-Path $ServerExe).Path), $script:startKey)
+    if ($runner.JobError) { Add-Log "Note: this server does not end by itself if Forge is ended by force ($($runner.JobError))." }
     $script:startSnapshot = Get-StartSnapshot
     $script:loadStart = Get-Date
     $script:loadModel = if ($ui.ModelBox.SelectedItem) { [string]$ui.ModelBox.SelectedItem.Path } else { '' }
@@ -6231,6 +6328,7 @@ if (-not $script:loadModeSet) {
 }
 Update-CommandLine
 Set-State 'Stopped' 'Stopped'
+Initialize-KillJob
 try { $autoNote = Get-AutostartNote; if ($autoNote) { Add-Log $autoNote } } catch { }
 if ($script:loadModeNote) { Add-Log 'Load mode is now "none", for exact loading progress. To set it back: Performance, Advanced, Load mode.'; try { Save-Settings } catch { } }
 Update-Versions
@@ -8835,6 +8933,47 @@ if ($SelfTest) {
         try { Update-GoBackBtn } catch { }
     }
     Assert-Check (-not $v3Err -and $v3.Neg -ceq '1 -1 -1' -and $v3.Saved -ceq '2026-12-09T10:00:00.0000000Z' -and $v3.Bad -ceq 'False False False' -and $v3.Facts -ceq '0' -and $v3.Pe -and $v3.Hidden -eq 0 -and $v3.Shown -eq 1 -and $v3.Wired) "the review nits: a record with -1 comes back with the text of its time, a context of 11 digits gives no number, a downloaded program is checked before its start, and the timer reads the copy only on the Update page (record: [$($v3.Neg)] | Saved: [$($v3.Saved)] | not values: [$($v3.Bad)] | one request: [$($v3.Facts)] | checked first: $($v3.Pe) | reads hidden $($v3.Hidden), shown $($v3.Shown), wired $($v3.Wired)$(if ($v3Err) { " | error: $v3Err" }))"
+    # Review of pull request #2, round 2, finding 1: a hard end of Forge (the console of Start-Forge.cmd closed, a
+    # kill) left llama-server running. The server and the test server join a job that kills them when its last
+    # handle closes, so they end with Forge. The check uses a job of its own and a harmless child (a pwsh that
+    # sleeps) through the real Start of LlamaProcRunner: it never starts llama-server, and Forge's job stays open.
+    $j1 = @{}; $j1Err = ''; $j1Job = $null; $j1Run = $null
+    try {
+        $j1.Shared = [bool]($script:killJob -and $runner.OnStart -and $script:testRunner.OnStart -and [object]::ReferenceEquals($runner.OnStart.Target, $script:killJob) -and [object]::ReferenceEquals($script:testRunner.OnStart.Target, $script:killJob))
+        $j1.Task = $null -eq $task.OnStart
+        $j1.Flag = [bool]$script:killJob.KillOnClose
+        $j1Job = [LlamaKillJob]::new()
+        $j1Run = [LlamaProcRunner]::new(); $j1Run.OnStart = $j1Job.Hook
+        $j1Run.Start((Get-Process -Id $PID).Path, [string[]]@('-NoProfile', '-NonInteractive', '-Command', 'Start-Sleep -Seconds 30'), [System.IO.Path]::GetTempPath(), '')
+        $j1.In = $j1Job.Contains($j1Run.P); $j1.JobError = $j1Run.JobError
+        Start-Sleep -Milliseconds 300
+        $j1.Before = $j1Run.Running
+        $j1Job.Close()
+        $j1.Ended = $j1Run.P.WaitForExit(5000)
+    } catch { $j1Err = "$_" } finally {
+        try { if ($j1Run -and $j1Run.Running) { $j1Run.P.Kill($true) } } catch { }
+        try { if ($j1Job) { $j1Job.Close() } } catch { }
+    }
+    Assert-Check (-not $j1Err -and $j1.Shared -and $j1.Task -and $j1.Flag -and $j1.In -and -not $j1.JobError -and $j1.Before -and $j1.Ended) "the server and the test server end with Forge however it ends: they join a job that kills them when it closes, the step runner does not (the two server runners use Forge's job: $($j1.Shared) | the step runner has none: $($j1.Task) | kill on close: $($j1.Flag) | a child in the job: $($j1.In)$(if ($j1.JobError) { " [$($j1.JobError)]" }) | ran: $($j1.Before) | ended when the job closed: $($j1.Ended)$(if ($j1Err) { " | error: $j1Err" }))"
+    # The same finding: when Windows refuses the job (Defender refused such a block once), Forge starts as before,
+    # the runners get no hook, and one log line says so. A stand-in takes the place of the load.
+    $j2 = @{}; $j2Err = ''
+    $keepJ2 = [pscustomobject]@{ Job = $script:killJob; Hook = $runner.OnStart; THook = $script:testRunner.OnStart; Note = $script:killJobNote }
+    try {
+        $logBeforeJ2 = $ui.LogBox.Text.Length
+        Initialize-KillJob { throw 'refused (a stand-in of the check)' }
+        $j2.Job = $null -eq $script:killJob
+        $j2.Hooks = $null -eq $runner.OnStart -and $null -eq $script:testRunner.OnStart -and $null -eq $task.OnStart
+        $j2.Log = $ui.LogBox.Text.Substring($logBeforeJ2).Trim()
+        # a start with no hook still works
+        $j2Run = [LlamaProcRunner]::new()
+        $j2Run.Start($env:ComSpec, [string[]]@('/d', '/c', 'exit 0'), [System.IO.Path]::GetTempPath(), '')
+        $j2.Ran = $j2Run.P.WaitForExit(5000) -and -not $j2Run.JobError
+    } catch { $j2Err = "$_" } finally {
+        $script:killJob = $keepJ2.Job; $script:killJobNote = $keepJ2.Note
+        try { $runner.OnStart = $keepJ2.Hook; $script:testRunner.OnStart = $keepJ2.THook } catch { }
+    }
+    Assert-Check (-not $j2Err -and $j2.Job -and $j2.Hooks -and $j2.Ran -and $j2.Log -match 'does not end by itself when the console of Forge is closed' -and $j2.Log -match 'refused \(a stand-in of the check\)') "when Windows refuses the job, Forge starts as before and says so in one log line (no job: $($j2.Job) | no hooks: $($j2.Hooks) | a start with no hook: $($j2.Ran) | log: [$($j2.Log)]$(if ($j2Err) { " | error: $j2Err" }))"
     # each part that needs the server program is listed when it could not run (plan AC-5.2)
     $wantSkips = if ($script:selfHasServer) { 0 } else { 2 }
     "skipped parts: $($script:selfSkips.Count)$(if ($script:selfSkips.Count) { ': ' + ($script:selfSkips -join '; ') })"
