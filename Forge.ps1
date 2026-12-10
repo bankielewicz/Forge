@@ -8652,7 +8652,14 @@ if ($SelfTest) {
         $script:ModelsDir = Join-Path $eDir 'other'
         try { Update-Models } catch { }
         $eSeen.OtherFolderFails = & $eBox
-        ${function:Get-Models} = $keepE.GetModels; $script:ModelsDir = $eDir; Update-Models
+        # the new folder can be read later: the next focus fills the box
+        $eOther = Join-Path $eDir 'other'; New-Item -ItemType Directory -Path $eOther | Out-Null
+        [System.IO.File]::WriteAllBytes((Join-Path $eOther 'Other-Q4.gguf'), [byte[]](1, 2, 3))
+        ${function:Get-Models} = $keepE.GetModels
+        $script:modelsScanned = (Get-Date).AddSeconds(-6); & $script:onActivated
+        $eSeen.OtherFolderLater = & $eBox
+        Remove-Item -LiteralPath $eOther -Recurse -Force
+        $script:ModelsDir = $eDir; Update-Models
         # LC-4.3: no read while a server loads or runs, or other work runs (the Connect card keeps the model that runs)
         foreach ($st in 'Loading', 'Ready', 'speed test', 'download') {
             $script:modelsScanned = [datetime]::MinValue
@@ -8688,7 +8695,7 @@ if ($SelfTest) {
         Gone = 'Alpha-Q4,Delta-Q4,Gamma-Q4 | Alpha-Q4 | scans 2 | log: The selected model is not in <dir> any more: <dir>\Beta-Q4.gguf / The box shows Alpha-Q4 now.'
         Loading = 'scans 0 | shows the new file: False'; Ready = 'scans 0 | shows the new file: False'; 'speed test' = 'scans 0 | shows the new file: False'; download = 'scans 0 | shows the new file: False'
         OtherRead = 'Alpha-Q4,Delta-Q4,Gamma-Q4 | Alpha-Q4 | log: The selected model is not in <dir> any more: <dir>\Eps-Q4.gguf / The box shows Alpha-Q4 now.'
-        ReadFails = 'Alpha-Q4,Delta-Q4,Gamma-Q4 | Alpha-Q4'; ReadAgain = 'Alpha-Q4,Delta-Q4,Gamma-Q4,Zeta-Q4 | Alpha-Q4'; OtherFolderFails = ' | '
+        ReadFails = 'Alpha-Q4,Delta-Q4,Gamma-Q4 | Alpha-Q4'; ReadAgain = 'Alpha-Q4,Delta-Q4,Gamma-Q4,Zeta-Q4 | Alpha-Q4'; OtherFolderFails = ' | '; OtherFolderLater = 'Other-Q4 | Other-Q4'
         Rescan = 'Alpha-Q4,Delta-Q4,Zeta-Q4 | Alpha-Q4 | log: The selected model is not in <dir> any more: <dir>\Gamma-Q4.gguf / The box shows Alpha-Q4 now.'
         Quiet = 'log: '; Event = 'True'
     }
