@@ -8342,7 +8342,9 @@ if ($SelfTest) {
         Remove-Item -LiteralPath $gDir -Recurse -Force -ErrorAction Ignore
     }
     # the texts with no temp folder and no user folder in them (the repository is public)
-    foreach ($k in @($gSeen.Keys)) { $gSeen[$k] = ([string]$gSeen[$k]).Replace($gDir, '<dir>').Replace($keyFile, '<key file>') }
+    # the number of the sets of the speed test depends on the computer: the check is not about it
+    foreach ($k in @($gSeen.Keys)) { $gSeen[$k] = ([string]$gSeen[$k]).Replace($gDir, '<dir>').Replace($keyFile, '<key file>') -replace 'Load 1 of \d+\.\.\.', 'Load 1 of N...' }
+    foreach ($k in @($mSeen.Keys)) { $mSeen[$k] = [string]$mSeen[$k] -replace 'Load 1 of \d+\.\.\.', 'Load 1 of N...' }
     $gRun = 'Not started: the last build failed and the old programs could not be put back. Press Build again on the Update tab.'
     $gDamaged = 'The llama-server.exe of this computer is damaged: its headers are cut off. Build again on the Update tab, or download the programs again on the Setup page.'
     $gGone = 'Not started: the model file is not on the disk:'; $gPart = 'Not started: a part of the model is not on the disk:'; $gAgain = 'Forge read the models folder again. Select a model.'
@@ -8378,7 +8380,7 @@ if ($SelfTest) {
         'SpeedTest no model' = 'Select a model in the box at the top first. | starts 0'
         'SpeedTest context' = 'Set the context size on this page first: the test loads at that size. | starts 0'
         'SpeedTest setting' = 'Correct the Performance settings first, as for Start: Physical batch size: use a whole number from 1 to 1000000. | starts 0'
-        'SpeedTest (none)' = 'Load 1 of 7... | starts 1'
+        'SpeedTest (none)' = 'Load 1 of N... | starts 1'
         # LC-3.2 (Part C): a file of the start that is gone is refused with its path, for each starter, and the box
         # shows the models folder as it is now. The Setup test does not load the picture file.
         'Start file gone' = "$gGone <dir>\Gate-Q4.gguf / $gAgain | Not started: file not found | starts 0 | in the box: False"
@@ -8401,13 +8403,13 @@ if ($SelfTest) {
         'Start record, short, No' = "asked 1: $mAsk $mFix Start anyway? | starts 0 | $mNo"
         'SpeedTest record, short, No' = "asked 1: $mAsk $mFix Start anyway? | starts 0 | $mNo"
         'Start record, short, Yes' = "asked 1: $mAsk $mFix Start anyway? | starts 1 | Forge: $mAsk $mFix"
-        'SpeedTest record, short, Yes' = "asked 1: $mAsk $mFix Start anyway? | starts 1 | Load 1 of 7..."
+        'SpeedTest record, short, Yes' = "asked 1: $mAsk $mFix Start anyway? | starts 1 | Load 1 of N..."
         'Start record, enough' = 'asked 0:  | starts 1 | '
-        'SpeedTest record, enough' = 'asked 0:  | starts 1 | Load 1 of 7...'
+        'SpeedTest record, enough' = 'asked 0:  | starts 1 | Load 1 of N...'
         'Start no record, short' = "asked 1: $mFloor $mFix Start anyway? | starts 0 | $mNo"
         'SpeedTest no record, short' = "asked 1: $mFloor $mFix Start anyway? | starts 0 | $mNo"
         'Start no record, enough' = 'asked 0:  | starts 1 | '
-        'SpeedTest no record, enough' = 'asked 0:  | starts 1 | Load 1 of 7...'
+        'SpeedTest no record, enough' = 'asked 0:  | starts 1 | Load 1 of N...'
         'Start mmap, short' = "asked 1: $mAsk Stop a program that holds memory, or make the page file larger. Start anyway? | starts 0 | $mNo"
         'SpeedTest mmap, short' = "asked 1: $mAsk Stop a program that holds memory, or make the page file larger. Start anyway? | starts 0 | $mNo"
         Record = '27853'; RoundTrip = '27853 | 4096'; Kept = '27853'; Bad = '[] [] 4096'; Offer = 'Collapsed'; Use = 'False'
