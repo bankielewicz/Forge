@@ -1,0 +1,4 @@
+# build output: Forge builds and tests outside the repository (tools\Build-Native.ps1, tools\Test-Native.ps1)
+bin/
+obj/
+TestResults/
