@@ -31,12 +31,14 @@ $out = Join-Path $home2 'out'
 foreach ($d in $work, $out) { New-Item -ItemType Directory -Force -Path $d | Out-Null }
 [System.IO.File]::WriteAllText($mark, "Made by tools\Build-Native.ps1 of Forge. It removes this folder at its next build.`n")
 Copy-Item -Path (Join-Path $src '*') -Destination $work
-& dotnet build (Join-Path $work 'Forge.Native.csproj') -c Release -o $out -nologo
+# the hash of the source that is built goes into the DLL (ForgeSourceHash), from the copy that is built
+$hash = Get-NativeSourceHash $work
+& dotnet build (Join-Path $work 'Forge.Native.csproj') -c Release -o $out -nologo "-p:ForgeSourceHash=$hash"
 if ($LASTEXITCODE -ne 0) { throw "dotnet build failed with exit code $LASTEXITCODE." }
 
 $dll = Join-Path $lib 'Forge.Native.dll'
 Copy-Item -LiteralPath (Join-Path $out 'Forge.Native.dll') -Destination $dll -Force
-$hash = Get-NativeSourceHash $src
+if ((Get-NativeSourceHash $src) -cne $hash) { throw 'src changed during the build: build again.' }
 $dllHash = (Get-FileHash -LiteralPath $dll -Algorithm SHA256).Hash.ToLowerInvariant()
 [System.IO.File]::WriteAllText((Join-Path $lib 'Forge.Native.sha256'), "source $hash`ndll $dllHash`n")
 

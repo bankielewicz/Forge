@@ -12,4 +12,9 @@
     <GenerateDependencyFile>false</GenerateDependencyFile>
     <ProduceReferenceAssembly>false</ProduceReferenceAssembly>
   </PropertyGroup>
+  <!-- the hash of src\ (Get-NativeSourceHash of Forge.ps1), given by tools\Build-Native.ps1: the self test compares it
+       with src\ as it is, so a DLL from older source fails -->
+  <ItemGroup Condition="'$(ForgeSourceHash)' != ''">
+    <AssemblyMetadata Include="ForgeSourceHash" Value="$(ForgeSourceHash)" />
+  </ItemGroup>
 </Project>

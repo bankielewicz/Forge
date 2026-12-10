@@ -8793,6 +8793,15 @@ if ($SelfTest) {
         $n3.Types = [bool](('LlamaProcRunner' -as [type]) -and ('LlamaGui.FinalPath' -as [type]))
     } catch { $n3Err = "$_" } finally { $script:nativeError = $keepN3; Remove-Item -LiteralPath $n3Bad -Force -ErrorAction Ignore }
     Assert-Check (-not $n3Err -and $n3.Missing -match '^source \[.*is missing\]$' -and $n3.Old -match '^source \[the DLL is made for \.NET 8, this PowerShell runs on \.NET 7\]$' -and $n3.Bad -ceq 'source [an error]' -and $n3.Types) "without a DLL that loads, Forge compiles its C# as before (missing: [$($n3.Missing)] | an older .NET: [$($n3.Old)] | not a DLL: [$($n3.Bad)] | classes there: $($n3.Types)$(if ($n3Err) { " | error: $n3Err" }))"
+    # The DLL that runs was built from src\ as it is now: the build writes the hash of src\ into the DLL itself, so a
+    # record beside it that was changed by hand cannot hide an old DLL (a review at the end of a session).
+    $n4 = @{}; $n4Err = ''
+    try {
+        $n4A = @([LlamaProcRunner].Assembly.GetCustomAttributes([System.Reflection.AssemblyMetadataAttribute], $false) | Where-Object { $_.Key -eq 'ForgeSourceHash' })
+        $n4.Built = if ($n4A.Count -eq 1) { [string]$n4A[0].Value } else { "$($n4A.Count) values" }
+        $n4.Now = Get-NativeSourceHash (Join-Path $PSScriptRoot 'src')
+    } catch { $n4Err = "$_" }
+    Assert-Check (-not $n4Err -and $script:nativeFrom -eq 'lib' -and $n4.Built -match '^[0-9a-f]{64}$' -and $n4.Built -ceq $n4.Now) "the DLL that runs was built from src\ as it is now (the hash in the DLL: [$($n4.Built)] | of src\ now: [$($n4.Now)]$(if ($n4Err) { " | error: $n4Err" }))$(if ($n4.Now -and $n4.Built -cne $n4.Now) { ' | build it again: tools\Build-Native.ps1' })"
     # each part that needs the server program is listed when it could not run (plan AC-5.2)
     $wantSkips = if ($script:selfHasServer) { 0 } else { 2 }
     "skipped parts: $($script:selfSkips.Count)$(if ($script:selfSkips.Count) { ': ' + ($script:selfSkips -join '; ') })"
