@@ -1935,22 +1935,28 @@ $script:serverLoadModes = 'auto', 'none', 'mmap', 'mlock', 'mmap+mlock', 'dio'
 # load mode, Get-TuneArgs does not pass the box. llama-server (b13039) takes no "--name=value", reads each word
 # strictly, and its one option with two values takes two numbers. So in a load that reaches Ready, a separate
 # --load-mode (or --load_mode, -lm) with a mode word after it is the option, and the last one wins; any other is the
-# value of another option (an alias named "--load-mode") and sets nothing. With none, the mode is "default" (auto).
-# $NoExtra: the loads of the speed test, which get no extra options (Get-ServerArgs -NoExtra).
+# value of another option (an alias named "--load-mode") and sets nothing. With none on the command line, Start
+# gets the mode of LLAMA_ARG_LOAD_MODE, as Start passes the environment of Forge to the server; else the mode is
+# "default" (auto).
+# $NoExtra: the loads of the speed test, which get no extra options (Get-ServerArgs -NoExtra) and no LLAMA_ARG_*
+# names (Get-TestEnv).
 function Get-LaunchLoadMode([switch]$NoExtra) {
     $extra = [string]$ui.ExtraBox.Text
+    $mode = ''
     if ($extra -match '(^|\s)(--load[-_]mode|-lm)(\s|=|$)') {
-        $mode = 'default'
-        if ($NoExtra) { return $mode }
-        $l = @($extra.Trim() -split '\s+')
-        for ($i = 0; $i + 1 -lt $l.Count; $i++) {
-            if ($l[$i] -cmatch '^(--load[-_]mode|-lm)$' -and $l[$i + 1] -cin $script:serverLoadModes) { $mode = $l[$i + 1] }
+        if (-not $NoExtra) {
+            $l = @($extra.Trim() -split '\s+')
+            for ($i = 0; $i + 1 -lt $l.Count; $i++) {
+                if ($l[$i] -cmatch '^(--load[-_]mode|-lm)$' -and $l[$i + 1] -cin $script:serverLoadModes) { $mode = $l[$i + 1] }
+            }
         }
-        return $(if ($mode -ceq 'auto') { 'default' } else { $mode })
+    } else {
+        $d = $script:tune | Where-Object { $_.Name -eq 'LoadMode' }
+        $t = Get-TuneText $d
+        if ($t -and $d.Map.ContainsKey($t)) { $mode = [string]$d.Map[$t] }
     }
-    $d = $script:tune | Where-Object { $_.Name -eq 'LoadMode' }
-    $t = Get-TuneText $d
-    return $(if ($t -and $d.Map.ContainsKey($t)) { [string]$d.Map[$t] } else { 'default' })
+    if (-not $mode -and -not $NoExtra -and [string]$env:LLAMA_ARG_LOAD_MODE -cin $script:serverLoadModes) { $mode = [string]$env:LLAMA_ARG_LOAD_MODE }
+    return $(if (-not $mode -or $mode -ceq 'auto') { 'default' } else { $mode })
 }
 function Get-ModelSettingsNow {
     $k = $ui['T_CacheTypeK']; $v = $ui['T_CacheTypeV']
@@ -8330,7 +8336,7 @@ if ($SelfTest) {
     # 25a830f before the gate takes them. Each condition of a refusal is made true, the starter runs, and the top
     # condition is taken away, until the starter launches. Stand-ins give the runners, the program file, the
     # key, the port and the health; a temp models folder gives the model. No server starts.
-    $keepG = [pscustomobject]@{ Runner = $script:runner; TestRunner = $script:testRunner; Load = $script:loadProg; Exe = $script:ServerExe; Dir = $script:ModelsDir; Speed = $script:speedTest; Test = $script:test; Dl = $script:dl; Upd = $script:upd
+    $keepG = [pscustomobject]@{ LoadModeEnv = $env:LLAMA_ARG_LOAD_MODE; Runner = $script:runner; TestRunner = $script:testRunner; Load = $script:loadProg; Exe = $script:ServerExe; Dir = $script:ModelsDir; Speed = $script:speedTest; Test = $script:test; Dl = $script:dl; Upd = $script:upd
         Busy = $script:setupBusy; State = $script:state; Port = $ui.PortBox.Text; Extra = $ui.ExtraBox.Text; Ub = $ui['T_UBatch'].Text; Key = $ui.KeyChk.IsChecked; Ctx = $ui.CtxBox.Text; Vision = $ui.VisionChk.IsChecked
         SetupText = $ui.SetupText.Text; SpeedText = $ui.SpeedTestText.Text; Active = $script:activePort; External = $script:external; Rows = $script:testRows; Cts = $script:testCts; SpBest = $script:speedBest; SpFor = $script:speedFor
         Fn = @{}; Secrets = $script:secretValues; KeyReq = $script:keyRequired; StartKey = $script:startKey
@@ -8482,10 +8488,18 @@ if ($SelfTest) {
                 @{ Name = 'short, after a value'; Who = 'Start'; Extra = '-ngl 99 -lm mmap'; Box = 1; Free = 20480; RecMode = 'mmap' },
                 @{ Name = 'alias, then the option'; Who = 'Start'; Extra = '--alias --load-mode --load-mode mmap'; Box = 1; Free = 20480; RecMode = 'mmap' },
                 @{ Name = 'the option, then an alias'; Who = 'Start'; Extra = '--load-mode mmap --alias --load-mode'; Box = 1; Free = 20480; RecMode = 'mmap' },
-                @{ Name = 'alias, then other options'; Who = 'Start'; Extra = '--alias --load-mode --threads 8'; Box = 1; Free = 20480; RecMode = 'default' })) {
+                @{ Name = 'alias, then other options'; Who = 'Start'; Extra = '--alias --load-mode --threads 8'; Box = 1; Free = 20480; RecMode = 'default' },
+                # Start passes the environment of Forge to the server: with no load mode on the command line, the server
+                # takes LLAMA_ARG_LOAD_MODE (common/arg.cpp). The speed test removes it (Get-TestEnv).
+                @{ Name = 'env'; Who = 'Start'; Extra = ''; Box = 0; Free = 20480; RecMode = 'mmap'; Env = 'mmap' },
+                @{ Name = 'env, alias'; Who = 'Start'; Extra = '--alias --load-mode=none'; Box = 1; Free = 20480; RecMode = 'mmap'; Env = 'mmap' },
+                @{ Name = 'env auto'; Who = 'Start'; Extra = ''; Box = 0; Free = 20480; RecMode = 'default'; Env = 'auto' },
+                @{ Name = 'env, the box wins'; Who = 'Start'; Extra = ''; Box = 1; Free = 20480; RecMode = 'mmap'; Env = 'mmap' },
+                @{ Name = 'env, the extra options win'; Who = 'Start'; Extra = '--load-mode none'; Box = 0; Free = 20480; RecMode = 'mmap'; Env = 'mmap' },
+                @{ Name = 'env, speed test'; Who = 'SpeedTest'; Extra = ''; Box = 0; Free = 20480; RecMode = 'default'; Env = 'mmap' })) {
             $script:runner = & $mkG; $script:testRunner = & $mkG; $script:gStarts = 0
             & $applyG
-            $ui.ExtraBox.Text = $mc.Extra; $ui['T_LoadMode'].SelectedIndex = $mc.Box
+            $ui.ExtraBox.Text = $mc.Extra; $ui['T_LoadMode'].SelectedIndex = $mc.Box; $env:LLAMA_ARG_LOAD_MODE = $mc.Env
             $rec = Get-ModelSettingsNow; $rec | Add-Member -NotePropertyName CommitMiB -NotePropertyValue '27853'; $rec | Add-Member -NotePropertyName TestGpuMiB -NotePropertyValue ''
             if ($null -ne $mc.RecMode) { $rec | Add-Member -NotePropertyName CommitMode -NotePropertyValue $mc.RecMode }
             $script:modelSettings = @{}; $script:modelSettings[$gModel] = $rec
@@ -8495,7 +8509,7 @@ if ($SelfTest) {
             $script:test = $null; $script:setupBusy = $false; $script:speedTest = $null
             if ($script:state -ne 'Stopped') { Set-State 'Stopped' 'Stopped' }
         }
-        $ui.ExtraBox.Text = ''; $ui['T_LoadMode'].SelectedIndex = 0
+        $ui.ExtraBox.Text = ''; $ui['T_LoadMode'].SelectedIndex = 0; $env:LLAMA_ARG_LOAD_MODE = $keepG.LoadModeEnv
         # the record: CommitMiB is the private memory of the server at Ready (section 7 of the brief: within 0.4 GB of
         # the commit memory that the load took), kept beside the settings of the model and read back from settings.json
         & $applyG; $script:modelSettings = @{}
@@ -8598,6 +8612,7 @@ if ($SelfTest) {
             [bool](${function:Update-SpeedTest}.ToString() -match "-ne 'ready'\) \{ Show-SpeedTable[^\n]*\}\s+Set-LaunchResult 'SpeedTest' 'ready'")
     } catch { $gErr = "$_ at $($_.InvocationInfo.ScriptLineNumber)" } finally {
         foreach ($n in $keepG.Fn.Keys) { Set-Item "function:$n" $keepG.Fn[$n] }
+        $env:LLAMA_ARG_LOAD_MODE = $keepG.LoadModeEnv
         $script:runner = $keepG.Runner; $script:testRunner = $keepG.TestRunner; $script:loadProg = $keepG.Load; $script:ServerExe = $keepG.Exe; $script:speedTest = $keepG.Speed; $script:test = $keepG.Test; $script:dl = $keepG.Dl; $script:upd = $keepG.Upd
         $script:setupBusy = $keepG.Busy; $ui.PortBox.Text = $keepG.Port; $ui.ExtraBox.Text = $keepG.Extra; $ui['T_UBatch'].Text = $keepG.Ub; $ui.KeyChk.IsChecked = $keepG.Key; $ui.CtxBox.Text = $keepG.Ctx; $ui.VisionChk.IsChecked = $keepG.Vision
         $ui.SetupText.Text = $keepG.SetupText; $ui.SpeedTestText.Text = $keepG.SpeedText; $script:activePort = $keepG.Active; $script:external = $keepG.External; $script:testRows = $keepG.Rows; $script:testCts = $keepG.Cts; $script:speedBest = $keepG.SpBest; $script:speedFor = $keepG.SpFor
@@ -8698,6 +8713,12 @@ if ($SelfTest) {
         'mode: alias, then the option' = $wM
         'mode: the option, then an alias' = $wM
         'mode: alias, then other options' = $wD
+        'mode: env' = $wM
+        'mode: env, alias' = $wM
+        'mode: env auto' = $wD
+        'mode: env, the box wins' = 'asked 0:  | starts 1 | record mode: none'
+        'mode: env, the extra options win' = 'asked 0:  | starts 1 | record mode: none'
+        'mode: env, speed test' = "asked 1: Windows has 20.0 GB of commit memory free. The last load of this model with the default load mode took 27.2 GB. $mTop $mFix Start anyway? | starts 1"
         Record = '27853 mmap'; RoundTrip = '27853 mmap | 4096'; Kept = '27853 mmap'; AliasSaved = '30000 default'; Bad = '[] [] [] 4096'; ModeWord = 'mmap+mlock'; Offer = 'Collapsed'; Use = 'False'
     }
     $mBadList = @(foreach ($k in $mWant.Keys) { if ([string]$mSeen[$k] -cne [string]$mWant[$k]) { "$k [$($mSeen[$k])], want [$($mWant[$k])]" } })
