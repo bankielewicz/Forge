@@ -41,6 +41,15 @@ public class FitReport {
     // Forge.ps1 before it called this (its -match ignores the case of the letters)
     static readonly Regex Buffer = new Regex(@"\b(CUDA\d+|Vulkan\d+|ROCm\d+|SYCL\d+)\s+[A-Za-z0-9_ ]*?buffer size\s*=\s*([\d.]+)\s*MiB", RegexOptions.IgnoreCase);
 
+    // the MiB of one "buffer size" line of a GPU, else 0 (LoadLog counts them too)
+    public static double GpuBufferLineMiB(string line) {
+        if (string.IsNullOrEmpty(line)) return 0;
+        Match m = Buffer.Match(line);
+        double v;
+        if (m.Success && double.TryParse(m.Groups[2].Value, NumberStyles.Float, CultureInfo.InvariantCulture, out v)) return v;
+        return 0;
+    }
+
     public static FitReport Parse(IList<string> lines) {
         var r = new FitReport();
         if (lines == null) return r;
@@ -68,10 +77,7 @@ public class FitReport {
                 r.GpuLayers = int.Parse(m.Groups[1].Value, CultureInfo.InvariantCulture);
                 r.Layers = int.Parse(m.Groups[2].Value, CultureInfo.InvariantCulture);
             }
-            if ((m = Buffer.Match(line)).Success) {
-                double v;
-                if (double.TryParse(m.Groups[2].Value, NumberStyles.Float, CultureInfo.InvariantCulture, out v)) r.GpuBufferMiB += v;
-            }
+            r.GpuBufferMiB += GpuBufferLineMiB(line);
         }
         if (r.Devices.Count == 0) return r;
         r.UsedMiB = 0; r.FreeAfterMiB = 0;
