@@ -1862,6 +1862,8 @@ function Get-ExtraToSave {
 # they are read back.
 $script:modelSettings = @{}
 $script:modelSetFields = 'Ctx', 'Ngl', 'Moe', 'Threads', 'UBatch', 'Fa', 'CacheTypeK', 'CacheTypeV'
+# what a load of the model took, in MiB: no box shows these, Use puts them in none, and they make no offer
+$script:modelMemFields = 'CommitMiB', 'TestGpuMiB'
 function Get-ModelSettingsNow {
     $k = $ui['T_CacheTypeK']; $v = $ui['T_CacheTypeV']
     return [pscustomobject]@{ Ctx = $ui.CtxBox.Text.Trim(); Ngl = $ui.NglBox.Text.Trim(); Moe = $ui.MoeBox.Text.Trim(); Threads = $ui.ThreadsBox.Text.Trim()
@@ -1878,6 +1880,7 @@ function Read-ModelSettings($obj) {
     foreach ($pr in @($obj.PSObject.Properties | Select-Object -First 50)) {
         $o = [ordered]@{}; $ok = $true
         foreach ($f in $script:modelSetFields) { $v = [string]$pr.Value.$f; if (-not (Test-ModelSetValue $v)) { $ok = $false }; $o[$f] = $v }
+        foreach ($f in $script:modelMemFields) { $v = [string]$pr.Value.$f; $o[$f] = if ($v -match '^\d{1,7}$') { $v } else { '' } }
         # ConvertFrom-Json gives a time for such a text: write it back in the one form, so the oldest record is found
         $sv = $pr.Value.Saved
         $o['Saved'] = if ($sv -is [datetime]) { $sv.ToUniversalTime().ToString('o') } else { [string]$sv }
@@ -1903,8 +1906,40 @@ function Get-StartSnapshot {
 function Save-StartSnapshot {
     $snap = $script:startSnapshot; $script:startSnapshot = $null
     if (-not $snap) { return }
+    # the memory of the load: the private memory of the server at Ready was the commit memory that the load took,
+    # within 0.4 GB (section 7 of the brief, 2026-12-10). A reading that fails keeps the number of before.
+    $old = if ($script:modelSettings.ContainsKey([string]$snap.Path)) { $script:modelSettings[[string]$snap.Path] } else { $null }
+    foreach ($f in $script:modelMemFields) { $snap.Values | Add-Member -NotePropertyName $f -NotePropertyValue $(if ($old) { [string]$old.$f } else { '' }) -Force }
+    $commit = Get-ServerCommitMiB
+    if ($commit -gt 0) { $snap.Values.CommitMiB = [string]$commit }
     Save-ModelSettingsNow $snap
     try { Save-Settings } catch { }
+}
+# the private memory of the server of this window in MiB, or -1
+function Get-ServerCommitMiB {
+    try { $p = $script:runner.P; $p.Refresh(); return [long][Math]::Floor([double]$p.PrivateMemorySize64 / 1MB) } catch { return [long]-1 }
+}
+# The commit memory before a start (LC-3.3): a warning, one question, the last one. True when the start goes on.
+# The largest programs are read only when there is a warning. The record of the model gives the number of its
+# last load; with none, the floor decides.
+function Confirm-LaunchMemory([string]$For) {
+    $f = [LaunchFacts]::new(); $f.For = $For
+    $f.Memory = Get-MemoryFacts
+    $path = [string]$ui.ModelBox.SelectedItem.Path
+    $rec = if ($path -and $script:modelSettings.ContainsKey($path)) { [string]$script:modelSettings[$path].CommitMiB } else { '' }
+    $f.LastLoadCommitMiB = if ($rec -match '^\d{1,7}$') { [long]$rec } else { -1 }
+    $f.LoadMode = [string](Get-TuneText ($script:tune | Where-Object { $_.Name -eq 'LoadMode' }))
+    if (-not @([LaunchCheck]::Evaluate($f, 'memory')).Count) { return $true }
+    $f.Memory.LargestPrograms = Get-LargestPrograms
+    $w = @([LaunchCheck]::Evaluate($f, 'memory'))[0]
+    $text = Protect-LogText ($w.Lines -join ' ')
+    if (Confirm-User "$text Start anyway?" 'Forge') {
+        if ($For -eq 'Start') { Add-Log "Forge: $text" }
+        return $true
+    }
+    $no = 'Not started: the commit memory of Windows is low.'
+    if ($For -eq 'Start') { Add-Log $no } else { $ui.SpeedTestText.Text = $no }
+    return $false
 }
 # the record of one model (at most 50 models, the oldest goes)
 function Save-ModelSettingsNow($snap) {
@@ -2071,6 +2106,7 @@ function Start-Server {
     $script:stopAsked = $false
     $port = [string](Get-PortNumber)
     if ((Get-LlamaHealth $port) -ne 'none') { Add-Log "A llama-server already runs on port $port."; return }
+    if (-not (Confirm-LaunchMemory 'Start')) { return }
     $script:external = $false
     $script:activePort = $port
     $script:warnedPort = $false
@@ -2447,8 +2483,10 @@ function Update-Status {
                 try { $runner.WaitOutput(2000) } catch { }
                 while ($runner.Lines.TryDequeue([ref]$line)) { Add-ServerLog $line }
                 Hide-Chat
+                # after Ready the memory facts of the start are old: no cause of memory then (the facts stay)
+                $factsNow = if ($script:state -eq 'Loading') { $script:startFacts } else { $null }
                 Set-State 'Failed' ("Exited with code {0}" -f $runner.ExitCode)
-                Show-LoadFailure (Get-LoadFailure $script:loadLog $runner.ExitCode $script:startFacts)
+                Show-LoadFailure (Get-LoadFailure $script:loadLog $runner.ExitCode $factsNow)
                 # the lines gave their cause; the next start keeps its own
                 $script:loadLog.Reset()
             }
@@ -3828,6 +3866,7 @@ function Start-SpeedTest {
     if (Test-LaunchRefused 'SpeedTest' 'work') { return }
     Set-ServerExe
     if (Test-LaunchRefused 'SpeedTest' 'model') { return }
+    if (-not (Confirm-LaunchMemory 'SpeedTest')) { return }
     $model = [string]$ui.ModelBox.SelectedItem.Path
     $ctx = $ui.CtxBox.Text.Trim()
     # the arguments of Start, taken one time: a box that changes during the test does not change its loads
@@ -7080,7 +7119,7 @@ if ($SelfTest) {
     # Codex review F5 and F6 (RC-4.1 to RC-4.4), offline: a stand-in runner keeps the arguments of each load and
     # starts nothing; stand-ins answer /health, the port owner and /tools, and count the questions.
     $spDir = Join-Path ([System.IO.Path]::GetTempPath()) ('forge-models-test-' + [guid]::NewGuid().ToString('N'))
-    $keepSp = @{ Runner = $script:testRunner; Exe = $script:ServerExe; SetExe = ${function:Set-ServerExe}; PeOk = ${function:Test-ProgramFile}; Opt = ${function:Test-ServerOption}; Health = ${function:Get-LlamaHealth}
+    $keepSp = @{ MemF = ${function:Get-MemoryFacts}; Runner = $script:testRunner; Exe = $script:ServerExe; SetExe = ${function:Set-ServerExe}; PeOk = ${function:Test-ProgramFile}; Opt = ${function:Test-ServerOption}; Health = ${function:Get-LlamaHealth}
         Owner = ${function:Get-PortOwner}; Text = ${function:Get-Text}; Ask = ${function:Start-TestQuestion}; Models = $script:ModelsDir; Sel = [string]$ui.ModelBox.SelectedItem.Path
         Vision = $ui.VisionChk.IsChecked; Thr = $ui.ThreadsBox.Text; Mtp = $ui.MtpChk.IsChecked; Key = $ui.KeyChk.IsChecked; Tools = $ui.ToolsChk.IsChecked; Extra = $ui.ExtraBox.Text
         Np = $ui['T_Parallel'].Text; Ctx = $ui.CtxBox.Text; Ngl = $ui.NglBox.Text; Moe = $ui.MoeBox.Text; Port = $ui.PortBox.Text; Temp = $ui['T_Temp'].Text; Status = $ui.SpeedTestText.Text; Box = $ui.SpeedTestBox.Text
@@ -7104,6 +7143,7 @@ if ($SelfTest) {
         ${function:Get-PortOwner} = { param([string]$port) [pscustomobject]@{ Found = $true; Proc = [pscustomobject]@{ Id = 4242 } } }
         ${function:Get-Text} = { param([string]$url) if ($script:toolsAnswer -eq 0) { throw 'a stand-in: no answer' }; [pscustomobject]@{ Code = $script:toolsAnswer; Body = '' } }
         ${function:Start-TestQuestion} = { param([int]$port, [string]$text, [int]$max) $script:questions++; $null }
+        ${function:Get-MemoryFacts} = { [MemoryFacts]::new() }    # free memory not known: no question
         # RC-4.3: a load has the arguments of Start with the values of the set
         $script:toolsAnswer = 403; $script:questions = 0
         Start-SpeedTest
@@ -7161,7 +7201,7 @@ if ($SelfTest) {
         if ($script:speedTest) { try { Stop-SpeedTest } catch { $script:speedTest = $null } }
         $script:testRunner = $keepSp.Runner; $script:ServerExe = $keepSp.Exe
         ${function:Set-ServerExe} = $keepSp.SetExe; ${function:Test-ProgramFile} = $keepSp.PeOk; ${function:Test-ServerOption} = $keepSp.Opt; ${function:Get-LlamaHealth} = $keepSp.Health
-        ${function:Get-PortOwner} = $keepSp.Owner; ${function:Get-Text} = $keepSp.Text; ${function:Start-TestQuestion} = $keepSp.Ask
+        ${function:Get-PortOwner} = $keepSp.Owner; ${function:Get-Text} = $keepSp.Text; ${function:Start-TestQuestion} = $keepSp.Ask; ${function:Get-MemoryFacts} = $keepSp.MemF
         $ui.VisionChk.IsChecked = $keepSp.Vision; $ui.ThreadsBox.Text = $keepSp.Thr; $ui.MtpChk.IsChecked = $keepSp.Mtp; $ui.KeyChk.IsChecked = $keepSp.Key; $ui.ToolsChk.IsChecked = $keepSp.Tools
         $ui.ExtraBox.Text = $keepSp.Extra; $ui['T_Parallel'].Text = $keepSp.Np; $ui.CtxBox.Text = $keepSp.Ctx; $ui.NglBox.Text = $keepSp.Ngl; $ui.MoeBox.Text = $keepSp.Moe; $ui.PortBox.Text = $keepSp.Port; $ui['T_Temp'].Text = $keepSp.Temp
         $ui['T_UBatch'].Text = $keepSp.Ub; $ui.FaChk.IsChecked = $keepSp.Fa; $ui['T_CacheTypeK'].SelectedIndex = $keepSp.K; $ui['T_CacheTypeV'].SelectedIndex = $keepSp.V
@@ -8095,6 +8135,13 @@ if ($SelfTest) {
         Set-State 'Ready' 'Ready'
         Update-Status
         $dSeen.LaterEnd = "$($script:state) | $($ui.FailText.Text)"
+        # a failure after Ready (Part C): the facts of the start are old then, so no cause of memory; they stay for the record
+        $script:runner = & $mkFake @(); $script:runner.ExitCode = 1
+        $script:loadLog = [LoadLog]::new(); $script:startFacts = Get-MemoryFacts
+        Set-State 'Loading' 'Loading model...'; Set-State 'Ready' 'Ready'
+        $script:runner.Lines.Enqueue('0.09.968.863 E ggml_backend_cuda_buffer_type_alloc_buffer: allocating 8469.32 MiB on device 0: cudaMalloc failed: out of memory')
+        Update-Status
+        $dSeen.ReadyOom = "$($script:state) | $($ui.FailText.Text) | facts kept: $([bool]$script:startFacts)"
         Set-State 'Stopped' 'Stopped'; $dSeen.Hidden = [string]$ui.FailPanel.Visibility
     } catch { $dErr = "$_" } finally {
         $script:runner = $keepD.Runner; $script:testRunner = $keepD.TestRunner; $script:test = $keepD.Test; $script:speedTest = $keepD.Speed; $script:external = $keepD.External; $script:stopAsked = $keepD.Stop; $script:activePort = $keepD.Port
@@ -8108,6 +8155,7 @@ if ($SelfTest) {
         $dWant["$($c.Name) setup"] = "$($c.Text) $($c.Remedy)"; $dWant["$($c.Name) speed"] = "$($c.Text) $($c.Remedy)"
     }
     $dWant.LaterEnd = 'Failed | Exited with code 3'; $dWant.Hidden = 'Collapsed'
+    $dWant.ReadyOom = 'Failed | The GPU could not allocate 8.3 GB. The free memory of that GPU is not known. | facts kept: True'
     $dBad = @(foreach ($k in $dWant.Keys) { if ([string]$dSeen[$k] -cne [string]$dWant[$k]) { "$k [$($dSeen[$k])], want [$($dWant[$k])]" } })
     $dLeak = @($dSeen.Values | Where-Object { "$_" -match 'made-up-secret-7713' }).Count
     Assert-Check (-not $dErr -and $dBad.Count -eq 0 -and $dLeak -eq 0) "a failed load gives one cause, the same text for the server, the Setup test and the speed test; the first error line decides when 200 lines follow; an unknown line shows after the masks; the lines of a load that reached Ready are no cause (differs: $(if ($dBad.Count) { $dBad -join ' ; ' } else { 'none' }) | the key shows: $dLeak times$(if ($dErr) { " | error: $dErr" }))"
@@ -8131,10 +8179,11 @@ if ($SelfTest) {
     $keepG = [pscustomobject]@{ Runner = $script:runner; TestRunner = $script:testRunner; Load = $script:loadProg; Exe = $script:ServerExe; Dir = $script:ModelsDir; Speed = $script:speedTest; Test = $script:test; Dl = $script:dl; Upd = $script:upd
         Busy = $script:setupBusy; State = $script:state; Port = $ui.PortBox.Text; Extra = $ui.ExtraBox.Text; Ub = $ui['T_UBatch'].Text; Key = $ui.KeyChk.IsChecked; Ctx = $ui.CtxBox.Text; Vision = $ui.VisionChk.IsChecked
         SetupText = $ui.SetupText.Text; SpeedText = $ui.SpeedTestText.Text; Active = $script:activePort; External = $script:external; Rows = $script:testRows; Cts = $script:testCts; SpBest = $script:speedBest; SpFor = $script:speedFor
-        Fn = @{}; Secrets = $script:secretValues; KeyReq = $script:keyRequired; StartKey = $script:startKey }
-    foreach ($n in 'Test-RestoreNeeded', 'Test-ProgramFile', 'Set-ServerExe', 'Get-LlamaHealth', 'Get-ApiKey', 'Test-KeyFileEmpty', 'Get-KeyFileProblem', 'Test-ServerOption', 'Get-MemoryFacts') { $keepG.Fn[$n] = (Get-Item "function:$n").ScriptBlock }
+        Fn = @{}; Secrets = $script:secretValues; KeyReq = $script:keyRequired; StartKey = $script:startKey
+        ModelSet = $script:modelSettings; Snap = $script:startSnapshot; LoadMode = $ui['T_LoadMode'].SelectedIndex }
+    foreach ($n in 'Test-RestoreNeeded', 'Test-ProgramFile', 'Set-ServerExe', 'Get-LlamaHealth', 'Get-ApiKey', 'Test-KeyFileEmpty', 'Get-KeyFileProblem', 'Test-ServerOption', 'Get-MemoryFacts', 'Get-LargestPrograms', 'Confirm-User') { $keepG.Fn[$n] = (Get-Item "function:$n").ScriptBlock }
     $gDir = Join-Path ([System.IO.Path]::GetTempPath()) ('forge-gate-test-' + [guid]::NewGuid().ToString('N'))
-    $gSeen = [ordered]@{}; $gErr = ''
+    $gSeen = [ordered]@{}; $mSeen = [ordered]@{}; $gErr = ''
     try {
         New-Item -ItemType Directory -Path $gDir | Out-Null
         $gExe = Join-Path $gDir 'llama-server.exe'; [System.IO.File]::WriteAllBytes($gExe, [byte[]](1, 2, 3))
@@ -8230,12 +8279,64 @@ if ($SelfTest) {
                 if ($script:state -ne 'Stopped') { Set-State 'Stopped' 'Stopped' }
             }
         }
+        # Part C (LC-3.3, 3.4): the commit memory warns, last, one question for Start and one for the speed test,
+        # and refuses nothing by itself (G-18): No stops the start, Yes starts. With a record of the model, the record
+        # decides; with none, the floor. Load mode mmap has a remedy with no mmap in it.
+        $script:gOn = @{}; [System.IO.File]::WriteAllBytes($gModel, [byte[]](1, 2, 3)); Update-Models
+        $script:gAsked = [System.Collections.Generic.List[string]]::new()
+        ${function:Get-LargestPrograms} = { param([int]$count = 2) @('vmmemWSL 62.0 GB', 'sqlservr 28.2 GB') }
+        ${function:Get-MemoryFacts} = { $f = [MemoryFacts]::new(); $f.CommitFreeMiB = $script:gFree; $f.CommitLimitMiB = 127386; $f }
+        ${function:Confirm-User} = { param([string]$text, [string]$title) $script:gAsked.Add($text); $script:gYes }
+        foreach ($mc in @(@{ Name = 'record, short, No'; Free = 1946; Rec = '27853'; Yes = $false }, @{ Name = 'record, short, Yes'; Free = 1946; Rec = '27853'; Yes = $true },
+                @{ Name = 'record, enough'; Free = 30720; Rec = '27853'; Yes = $false }, @{ Name = 'no record, short'; Free = 1946; Rec = ''; Yes = $false },
+                @{ Name = 'no record, enough'; Free = 29082; Rec = ''; Yes = $false }, @{ Name = 'mmap, short'; Free = 1946; Rec = '27853'; Yes = $false; Mmap = $true })) {
+            foreach ($who in 'Start', 'SpeedTest') {
+                $script:runner = & $mkG; $script:testRunner = & $mkG; $script:gStarts = 0
+                & $applyG
+                $ui['T_LoadMode'].SelectedIndex = if ($mc.Mmap) { 2 } else { 0 }
+                $script:modelSettings = @{}
+                if ($mc.Rec) { $rec = Get-ModelSettingsNow; $rec | Add-Member -NotePropertyName CommitMiB -NotePropertyValue $mc.Rec; $rec | Add-Member -NotePropertyName TestGpuMiB -NotePropertyValue ''; $script:modelSettings[$gModel] = $rec }
+                $script:gFree = $mc.Free; $script:gYes = $mc.Yes; $script:gAsked.Clear()
+                $logBefore = $script:logLines.Count
+                switch ($who) {
+                    'Start' { Start-Server; $said = @($script:logLines | Select-Object -Skip $logBefore | Where-Object { $_ -match 'commit memory' }) -join ' / ' }
+                    'SpeedTest' { $ui.SpeedTestText.Text = ''; Start-SpeedTest; $said = $ui.SpeedTestText.Text -replace '(?s)\r?\n.*$', '' }
+                }
+                $mSeen["$who $($mc.Name)"] = "asked $($script:gAsked.Count): $($script:gAsked -join ' ') | starts $($script:gStarts) | $said"
+                $script:test = $null; $script:setupBusy = $false; $script:speedTest = $null
+                if ($script:state -ne 'Stopped') { Set-State 'Stopped' 'Stopped' }
+            }
+        }
+        $ui['T_LoadMode'].SelectedIndex = 0
+        # the record: CommitMiB is the private memory of the server at Ready (section 7 of the brief: within 0.4 GB of
+        # the commit memory that the load took), kept beside the settings of the model and read back from settings.json
+        & $applyG; $script:modelSettings = @{}
+        $script:runner = & $mkG
+        $script:runner.P | Add-Member -NotePropertyName PrivateMemorySize64 -NotePropertyValue ([long]27853 * 1MB + 5)
+        $script:runner.P | Add-Member -MemberType ScriptMethod -Name Refresh -Value { }
+        $script:startSnapshot = Get-StartSnapshot; Save-StartSnapshot
+        $mSeen.Record = [string]$script:modelSettings[$gModel].CommitMiB
+        $mBack = Read-ModelSettings ((Get-SettingsJson | ConvertFrom-Json).PerModel)
+        $mSeen.RoundTrip = "$($mBack[$gModel].CommitMiB) | $($mBack[$gModel].Ctx)"
+        # a reading that fails keeps the number of before
+        $script:runner.P.PrivateMemorySize64 = 0
+        $script:startSnapshot = Get-StartSnapshot; Save-StartSnapshot
+        $mSeen.Kept = [string]$script:modelSettings[$gModel].CommitMiB
+        # a value that is not a number is not kept; the settings of the model are
+        $mBad = Read-ModelSettings ([pscustomobject]@{ $gModel = [pscustomobject]@{ Ctx = '4096'; CommitMiB = '12 GB'; TestGpuMiB = '-3' } })
+        $mSeen.Bad = "[$($mBad[$gModel].CommitMiB)] [$($mBad[$gModel].TestGpuMiB)] $($mBad[$gModel].Ctx)"
+        # only the memory differs: no offer; Use puts it into no box
+        $script:modelSettings[$gModel].CommitMiB = '99999'
+        Update-ModelSettingsOffer; $mSeen.Offer = [string]$ui.ModelSetPanel.Visibility
+        Use-ModelSettings
+        $mSeen.Use = [bool](@($ui.CtxBox.Text, $ui.NglBox.Text, $ui.MoeBox.Text, $ui.ThreadsBox.Text, [string]$ui['T_UBatch'].Text) -contains '99999')
     } catch { $gErr = "$_ at $($_.InvocationInfo.ScriptLineNumber)" } finally {
         foreach ($n in $keepG.Fn.Keys) { Set-Item "function:$n" $keepG.Fn[$n] }
         $script:runner = $keepG.Runner; $script:testRunner = $keepG.TestRunner; $script:loadProg = $keepG.Load; $script:ServerExe = $keepG.Exe; $script:speedTest = $keepG.Speed; $script:test = $keepG.Test; $script:dl = $keepG.Dl; $script:upd = $keepG.Upd
         $script:setupBusy = $keepG.Busy; $ui.PortBox.Text = $keepG.Port; $ui.ExtraBox.Text = $keepG.Extra; $ui['T_UBatch'].Text = $keepG.Ub; $ui.KeyChk.IsChecked = $keepG.Key; $ui.CtxBox.Text = $keepG.Ctx; $ui.VisionChk.IsChecked = $keepG.Vision
         $ui.SetupText.Text = $keepG.SetupText; $ui.SpeedTestText.Text = $keepG.SpeedText; $script:activePort = $keepG.Active; $script:external = $keepG.External; $script:testRows = $keepG.Rows; $script:testCts = $keepG.Cts; $script:speedBest = $keepG.SpBest; $script:speedFor = $keepG.SpFor
         $script:secretValues = $keepG.Secrets; $script:keyRequired = $keepG.KeyReq; $script:startKey = $keepG.StartKey
+        $script:modelSettings = $keepG.ModelSet; $script:startSnapshot = $keepG.Snap; $ui['T_LoadMode'].SelectedIndex = $keepG.LoadMode; Update-ModelSettingsOffer
         if ($script:state -ne $keepG.State) { Set-State $keepG.State $keepG.State }
         $script:ModelsDir = $keepG.Dir; Update-Models
         Remove-Item -LiteralPath $gDir -Recurse -Force -ErrorAction Ignore
@@ -8292,6 +8393,27 @@ if ($SelfTest) {
     $gBad = @(foreach ($k in $gWant.Keys) { if ([string]$gSeen[$k] -cne [string]$gWant[$k]) { "$k [$($gSeen[$k])], want [$($gWant[$k])]" } })
     if ($gSeen.Count -ne $gWant.Count) { $gBad += "recorded $($gSeen.Count) cases, want $($gWant.Count)" }
     Assert-Check (-not $gErr -and $gBad.Count -eq 0) "each starter refuses with the texts of today, in their order, and starts no server then (differs: $(if ($gBad.Count) { $gBad -join ' ; ' } else { 'none' })$(if ($gErr) { " | error: $gErr" }))"
+    $mAsk = 'Windows has 1.9 GB of commit memory free. The last load of this model took 27.2 GB. The largest programs: vmmemWSL 62.0 GB, sqlservr 28.2 GB.'
+    $mFix = 'Stop a program that holds memory, make the page file larger, or set Load mode to mmap (it needs less commit memory, but reads a prompt at less than half the speed).'
+    $mNo = 'Not started: the commit memory of Windows is low.'
+    $mFloor = 'Windows has 1.9 GB of commit memory free. No load of this model is known; under 4.0 GB a load is likely to fail. The largest programs: vmmemWSL 62.0 GB, sqlservr 28.2 GB.'
+    $mWant = [ordered]@{
+        'Start record, short, No' = "asked 1: $mAsk $mFix Start anyway? | starts 0 | $mNo"
+        'SpeedTest record, short, No' = "asked 1: $mAsk $mFix Start anyway? | starts 0 | $mNo"
+        'Start record, short, Yes' = "asked 1: $mAsk $mFix Start anyway? | starts 1 | Forge: $mAsk $mFix"
+        'SpeedTest record, short, Yes' = "asked 1: $mAsk $mFix Start anyway? | starts 1 | Load 1 of 7..."
+        'Start record, enough' = 'asked 0:  | starts 1 | '
+        'SpeedTest record, enough' = 'asked 0:  | starts 1 | Load 1 of 7...'
+        'Start no record, short' = "asked 1: $mFloor $mFix Start anyway? | starts 0 | $mNo"
+        'SpeedTest no record, short' = "asked 1: $mFloor $mFix Start anyway? | starts 0 | $mNo"
+        'Start no record, enough' = 'asked 0:  | starts 1 | '
+        'SpeedTest no record, enough' = 'asked 0:  | starts 1 | Load 1 of 7...'
+        'Start mmap, short' = "asked 1: $mAsk Stop a program that holds memory, or make the page file larger. Start anyway? | starts 0 | $mNo"
+        'SpeedTest mmap, short' = "asked 1: $mAsk Stop a program that holds memory, or make the page file larger. Start anyway? | starts 0 | $mNo"
+        Record = '27853'; RoundTrip = '27853 | 4096'; Kept = '27853'; Bad = '[] [] 4096'; Offer = 'Collapsed'; Use = 'False'
+    }
+    $mBadList = @(foreach ($k in $mWant.Keys) { if ([string]$mSeen[$k] -cne [string]$mWant[$k]) { "$k [$($mSeen[$k])], want [$($mWant[$k])]" } })
+    Assert-Check (-not $gErr -and $mBadList.Count -eq 0) "the commit memory asks one question, last, and refuses nothing by itself; the record of a load keeps its commit memory beside the settings of the model (differs: $(if ($mBadList.Count) { $mBadList -join ' ; ' } else { 'none' })$(if ($gErr) { " | error: $gErr" }))"
     # Plan item 3, AC-3.2: the speed comes from a saved /metrics sample (the two gauges, not the counters). A 0
     # after a time with no work keeps the speed of the last work. /slots is asked only while a request is in work
     # (a request for /slots wakes a sleeping server). A refusal stops the requests until the next start. The bar
