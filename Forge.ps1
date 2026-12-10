@@ -1931,8 +1931,10 @@ $script:loadModeWords = 'default', 'none', 'mmap', 'mlock', 'mmap+mlock', 'dio'
 # The load mode of a start: the one that its command line gets (section 7 of the brief, rule 2). The gate and the
 # record of a start both ask this one function, when the start takes its arguments. When the extra options name a
 # load mode, Get-TuneArgs does not pass the box, and llama-server takes the last one of the extra options; a start
-# with none has "default". Forge does not know which options take a value: a word after another option can be its
-# value (an alias named "--load-mode=mmap"). Then, and for a word that is no load mode, the mode is not known: "".
+# with none has "default". Forge does not know which options take a value, or how many: a word after another option
+# or a value can be a value (an alias named "--load-mode=mmap", the second value of --lora-scaled). So the mode of the
+# extra options is known only when each word before it is a whole option (-x=y). Else, and for a word that is no
+# load mode, the mode is not known: "".
 # $NoExtra: the loads of the speed test, which get no extra options (Get-ServerArgs -NoExtra).
 function Get-LaunchLoadMode([switch]$NoExtra) {
     $extra = [string]$ui.ExtraBox.Text
@@ -1942,8 +1944,8 @@ function Get-LaunchLoadMode([switch]$NoExtra) {
         $mode = ''
         for ($i = 0; $i -lt $l.Count; $i++) {
             if ($l[$i] -notmatch '^(--load[-_]mode|-lm)(=(.*))?$') { continue }
-            if ($i -gt 0 -and $l[$i - 1] -like '-*' -and $l[$i - 1] -notlike '*=*') { return '' }
             $mode = if ($Matches[2]) { $Matches[3] } elseif ($i + 1 -lt $l.Count) { $l[$i + 1] } else { '' }
+            for ($j = 0; $j -lt $i; $j++) { if ($l[$j] -notmatch '^-[^=]+=.') { return '' } }
         }
         $mode = $mode.Trim('"', "'").ToLowerInvariant()
         return $(if ($mode -cin $script:loadModeWords -and $mode -ne 'default') { $mode } else { '' })
@@ -8474,7 +8476,13 @@ if ($SelfTest) {
                 # an alias named "--load-mode=mmap": llama-server takes it as the alias, and the load has the default mode
                 # (Get-TuneArgs does not pass the box then). Forge cannot know which options take a value: the mode is not known.
                 @{ Name = 'alias'; Who = 'Start'; Extra = '--alias --load-mode=mmap'; Box = 1; Free = 20480; RecMode = 'default' },
-                @{ Name = 'value not a mode'; Who = 'Start'; Extra = '--load-mode fast'; Box = 1; Free = 20480; RecMode = 'default' })) {
+                @{ Name = 'value not a mode'; Who = 'Start'; Extra = '--load-mode fast'; Box = 1; Free = 20480; RecMode = 'default' },
+                # an option with two values (--lora-scaled FILE SCALE) can take it as its second value
+                @{ Name = 'second value'; Who = 'Start'; Extra = '--lora-scaled a.gguf --load-mode=mmap'; Box = 1; Free = 20480; RecMode = 'default' },
+                @{ Name = 'second value, after a whole word'; Who = 'Start'; Extra = '--lora-scaled --a=1 --load-mode=mmap'; Box = 1; Free = 20480; RecMode = 'default' },
+                @{ Name = 'after a value'; Who = 'Start'; Extra = '--threads 8 --load-mode mmap'; Box = 1; Free = 20480; RecMode = 'default' },
+                @{ Name = 'after a whole option'; Who = 'Start'; Extra = '--threads=8 --load-mode mmap'; Box = 1; Free = 20480; RecMode = 'mmap' },
+                @{ Name = 'whole, after a whole option'; Who = 'Start'; Extra = '--threads=8 --load-mode=mmap'; Box = 1; Free = 20480; RecMode = 'mmap' })) {
             $script:runner = & $mkG; $script:testRunner = & $mkG; $script:gStarts = 0
             & $applyG
             $ui.ExtraBox.Text = $mc.Extra; $ui['T_LoadMode'].SelectedIndex = $mc.Box
@@ -8680,6 +8688,11 @@ if ($SelfTest) {
         'mode: record of before' = 'asked 0:  | starts 1 | record mode: default'
         'mode: alias' = 'asked 0:  | starts 1 | record mode: '
         'mode: value not a mode' = 'asked 0:  | starts 1 | record mode: '
+        'mode: second value' = 'asked 0:  | starts 1 | record mode: '
+        'mode: second value, after a whole word' = 'asked 0:  | starts 1 | record mode: '
+        'mode: after a value' = 'asked 0:  | starts 1 | record mode: '
+        'mode: after a whole option' = "asked 1: Windows has 20.0 GB of commit memory free. The last load of this model with load mode mmap took 27.2 GB. $mTop $mFixM Start anyway? | starts 1 | record mode: mmap"
+        'mode: whole, after a whole option' = "asked 1: Windows has 20.0 GB of commit memory free. The last load of this model with load mode mmap took 27.2 GB. $mTop $mFixM Start anyway? | starts 1 | record mode: mmap"
         Record = '27853 mmap'; RoundTrip = '27853 mmap | 4096'; Kept = '27853 mmap'; ModeNotKnown = '27853 mmap'; Bad = '[] [] [] 4096'; ModeWord = 'mmap+mlock'; Offer = 'Collapsed'; Use = 'False'
     }
     $mBadList = @(foreach ($k in $mWant.Keys) { if ([string]$mSeen[$k] -cne [string]$mWant[$k]) { "$k [$($mSeen[$k])], want [$($mWant[$k])]" } })
