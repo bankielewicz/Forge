@@ -609,6 +609,7 @@ function Get-Models([string]$dir) {
           <DockPanel>
             <Border DockPanel.Dock="Top" BorderBrush="{StaticResource Line}" BorderThickness="0,0,0,1" Padding="18,10">
               <DockPanel><Button x:Name="ClearBtn" DockPanel.Dock="Right" Content="Clear" Margin="14,0,0,0"/>
+                <Button x:Name="CopyStartBtn" DockPanel.Dock="Right" Content="Copy the last start" Margin="14,0,0,0" ToolTip="Copies what happened at the last start (Server, Setup test or speed test), with no key."/>
                 <CheckBox x:Name="HideChk" DockPanel.Dock="Right" Content="Hide 'unused tensor' lines" IsChecked="True" VerticalAlignment="Center"/>
                 <TextBox x:Name="LogFilterBox" DockPanel.Dock="Right" Width="210" Padding="8,4" Margin="0,0,20,0" VerticalAlignment="Center" ToolTip="Show only the lines that hold each of these words. Empty: all lines."/>
                 <TextBlock DockPanel.Dock="Right" Text="Show lines with" Foreground="{StaticResource Muted}" VerticalAlignment="Center" Margin="0,0,8,0"/>
@@ -1548,6 +1549,7 @@ function Set-State([string]$s, [string]$text) {
 # load is read from them, not from the last lines.
 function Add-ServerLog([string]$line) {
     Add-Log $line
+    Add-LaunchLine $line
     $script:loadLog.Add($line)
 }
 
@@ -1572,6 +1574,64 @@ function Get-MemoryFacts {
 # the programs with the most private memory, as "name 62.0 GB"
 function Get-LargestPrograms([int]$count = 2) {
     try { return [string[]]@(Get-Process | Sort-Object PrivateMemorySize64 -Descending | Select-Object -First $count | ForEach-Object { '{0} {1}' -f $_.ProcessName, [LoadDiagnosis]::Gb($_.PrivateMemorySize64 / 1MB) }) } catch { return [string[]]@() }
+}
+# The record of the last start (plan claim 5): one, in memory only, never in a file (LC-5.3). Each starter writes
+# it: the facts before, the arguments after the masks, the question about the memory and its answer, the result and
+# the cause. GpuTookMiB stays empty: the speed test of Part D reads it.
+$script:lastLaunch = $null
+$script:launchProblems = @()
+function New-LaunchRecord([string]$For, [string]$Arguments, $Facts, [string]$Which = '') {
+    $script:lastLaunch = [pscustomobject]@{
+        When = (Get-Date).ToUniversalTime(); For = $For; Which = $Which
+        Build = $(if ($script:built) { [string]$script:built.Build } else { '' })
+        Arguments = (Protect-LogText $Arguments); Before = $Facts; Problems = @($script:launchProblems)
+        Result = 'loading'; ExitCode = $null; Seconds = $null; Failure = $null
+        FitLines = [System.Collections.Generic.List[string]]::new(); GpuTookMiB = $null
+    }
+    $script:launchProblems = @()
+}
+# a line of the load: the lines of the placement are kept for the copy
+function Add-LaunchLine([string]$line) {
+    $r = $script:lastLaunch
+    if ($r -and $r.Result -eq 'loading' -and $r.FitLines.Count -lt 300 -and $line -match 'MiB|layers to GPU|failed to fit') { $r.FitLines.Add($line) }
+}
+# the end of the load: ready, exited (with its cause) or stopped by the user. Only a record that still loads changes.
+function Set-LaunchResult([string]$For, [string]$Result, $ExitCode = $null, $Failure = $null) {
+    $r = $script:lastLaunch
+    if (-not $r -or $r.For -ne $For -or $r.Result -ne 'loading') { return }
+    $r.Result = $Result; $r.ExitCode = $ExitCode; $r.Failure = $Failure
+    $r.Seconds = [Math]::Round(((Get-Date).ToUniversalTime() - $r.When).TotalSeconds, 1)
+}
+# the record as text: each part goes through the masks of Add-Log (G-17)
+function Format-LastLaunch {
+    $r = $script:lastLaunch
+    if (-not $r) { return '' }
+    $where = switch ($r.For) { 'Start' { 'Server page' } 'SetupTest' { 'Setup test' } default { "speed test$(if ($r.Which) { ', ' + $r.Which })" } }
+    $gb = { param($free, $total) if ($free -ge 0 -and $total -ge 0) { "$([LoadDiagnosis]::Gb($free)) of $([LoadDiagnosis]::Gb($total)) free" } else { 'not known' } }
+    $lines = [System.Collections.Generic.List[string]]::new()
+    $lines.Add("Forge, last start: $($r.When.ToString('yyyy-MM-dd HH:mm', [Globalization.CultureInfo]::InvariantCulture)) UTC ($where)")
+    $lines.Add("llama.cpp build $(if ($r.Build) { $r.Build } else { 'not known' })")
+    $lines.Add("arguments: $($r.Arguments)")
+    $f = $r.Before
+    if ($f) { $lines.Add("before: GPU $(& $gb $f.GpuFreeMiB $f.GpuTotalMiB), commit $(& $gb $f.CommitFreeMiB $f.CommitLimitMiB), RAM $(& $gb $f.RamFreeMiB $f.RamTotalMiB)") }
+    foreach ($q in $r.Problems) { $lines.Add("question: $q (answer: start anyway)") }
+    $secs = if ($null -ne $r.Seconds) { " after $($r.Seconds.ToString([Globalization.CultureInfo]::InvariantCulture)) s" } else { '' }
+    $lines.Add('result: ' + $(switch ($r.Result) { 'exited' { "exited with code $($r.ExitCode)$secs" } 'ready' { "ready$secs" } 'stopped' { "stopped by the user$secs" } default { 'still loading' } }))
+    if ($r.Failure) {
+        $lines.Add("cause: $($r.Failure.Text) $($r.Failure.Remedy)".TrimEnd())
+        if ($r.Failure.Line -and $r.Failure.Line -cne $r.Failure.Text) { $lines.Add("first error: $($r.Failure.Line)") }
+    }
+    if ($r.FitLines.Count) {
+        $fit = [FitReport]::Parse($r.FitLines)
+        foreach ($d in $fit.Devices) { $lines.Add("placement: $($d.Name): $($d.Layers) layers$(if ($d.Overflowing -ge 0) { " ($($d.Overflowing) overflowing)" }), $($d.UsedMiB) MiB used, $($d.FreeMiB) MiB free") }
+        if ($fit.GpuLayers -ge 0) { $lines.Add("offloaded: $($fit.GpuLayers) of $($fit.Layers) layers to the GPU") }
+    }
+    return (@($lines | ForEach-Object { Protect-LogText $_ }) -join "`r`n")
+}
+function Copy-LastLaunch {
+    if (-not $script:lastLaunch) { Add-Log 'There is no start to copy yet.'; return }
+    & $script:setClipboard (Format-LastLaunch)
+    Add-Log 'The record of the last start is on the clipboard.'
 }
 # One cause for a failed load: the one call of the server, the Setup test and the speed test, so the same log and
 # the same facts give the same text (LC-2.3). Each text goes through the masks of Add-Log here (G-17).
@@ -1935,6 +1995,7 @@ function Confirm-LaunchMemory([string]$For) {
     $text = Protect-LogText ($w.Lines -join ' ')
     if (Confirm-User "$text Start anyway?" 'Forge') {
         if ($For -eq 'Start') { Add-Log "Forge: $text" }
+        $script:launchProblems = @($w.Lines[0])
         return $true
     }
     $no = 'Not started: the commit memory of Windows is low.'
@@ -2161,6 +2222,7 @@ function Start-Server {
     $script:loadLog.Reset()
     $runner.Start((Resolve-Path $ServerExe).Path, [string[]]$a, (Split-Path (Resolve-Path $ServerExe).Path), $script:startKey)
     if ($runner.JobError) { Add-Log "Note: this server does not end by itself if Forge is ended by force ($($runner.JobError))." }
+    New-LaunchRecord 'Start' (Format-CommandLine -MaskSecrets -Arguments $a) $script:startFacts
     $script:startSnapshot = Get-StartSnapshot
     $script:loadStart = Get-Date
     $script:loadModel = if ($ui.ModelBox.SelectedItem) { [string]$ui.ModelBox.SelectedItem.Path } else { '' }
@@ -2176,6 +2238,7 @@ function Start-Server {
 
 function Stop-Server {
     $script:stopAsked = $true
+    Set-LaunchResult 'Start' 'stopped'
     if ($script:external) {
         # end only the process pinned at adoption, if it is still the same one
         $p = if ($script:adopted) { Get-Process -Id $script:adopted.Id -ErrorAction SilentlyContinue }
@@ -2516,7 +2579,9 @@ function Update-Status {
                 # after Ready the memory facts of the start are old: no cause of memory then (the facts stay)
                 $factsNow = if ($script:state -eq 'Loading') { $script:startFacts } else { $null }
                 Set-State 'Failed' ("Exited with code {0}" -f $runner.ExitCode)
-                Show-LoadFailure (Get-LoadFailure $script:loadLog $runner.ExitCode $factsNow)
+                $failNow = Get-LoadFailure $script:loadLog $runner.ExitCode $factsNow
+                Show-LoadFailure $failNow
+                Set-LaunchResult 'Start' 'exited' $runner.ExitCode $failNow
                 # the lines gave their cause; the next start keeps its own
                 $script:loadLog.Reset()
             }
@@ -2556,6 +2621,7 @@ function Update-Status {
                 Add-Log ("The model was ready after {0:N1} s." -f $took)
             }
             if (-not $script:external) { Save-StartSnapshot }
+            if (-not $script:external) { Set-LaunchResult 'Start' 'ready' }
             if (-not $script:external) { Clear-WentBack }
             Set-State 'Ready' $(if ($script:external) { 'Ready (started outside)' } else { 'Ready' })
             Show-ToolsWarning $port
@@ -3699,6 +3765,7 @@ function Show-TestRows {
 }
 
 function Stop-SetupTest([string]$text, [bool]$passed) {
+    Set-LaunchResult 'SetupTest' 'stopped'
     try { if ($script:testCts) { $script:testCts.Cancel() } } catch { }
     try { $script:testRunner.Stop() } catch { }
     $script:test = $null; $script:setupBusy = $false
@@ -3723,6 +3790,7 @@ function Start-SetupTest([string]$modelPath = '', [int]$ngl = -1) {
     $facts = Get-MemoryFacts
     try { $script:testRunner.Start($exe, (Get-TestArgs $modelPath $port $ngl $noAgent), (Split-Path $exe), '', (Get-TestEnv)) }
     catch { Add-TestRow 'failed' 'llama-server did not start' "$_"; Stop-SetupTest 'The test failed: the server program did not start.' $false; return }
+    New-LaunchRecord 'SetupTest' ("`"$exe`" " + ((Get-TestArgs $modelPath $port $ngl $noAgent | ForEach-Object { if ($_ -match '\s') { '"' + $_ + '"' } else { $_ } }) -join ' ')) $facts
     $script:test = [pscustomobject]@{ Port = $port; Model = $modelPath; Ngl = $ngl; Started = Get-Date; Hw = $hw; LoadLog = [LoadLog]::new(); Facts = $facts
         Offloaded = -1; Layers = 0; Ask = $null; Asked = $null }
     $script:setupBusy = $true
@@ -3741,7 +3809,7 @@ function Update-SetupTest {
     while ($script:testRunner.Lines.TryDequeue([ref]$line)) {
         # the layer count that llama.cpp chose; read as the lines come
         if ($line -match 'offloaded (\d+)/(\d+) layers to GPU') { $t.Offloaded = [int]$Matches[1]; $t.Layers = [int]$Matches[2] }
-        $t.LoadLog.Add($line)
+        $t.LoadLog.Add($line); Add-LaunchLine $line
         if ($ui.SetupLog.Text.Length -gt 100000) { $ui.SetupLog.Text = $ui.SetupLog.Text.Substring(50000) }
         $ui.SetupLog.AppendText($line + "`r`n"); $ui.SetupLog.ScrollToEnd()
     }
@@ -3750,13 +3818,16 @@ function Update-SetupTest {
         # the last lines can come after the process ended
         try { $script:testRunner.WaitOutput(2000) } catch { }
         while ($script:testRunner.Lines.TryDequeue([ref]$line)) { $t.LoadLog.Add($line); $ui.SetupLog.AppendText($line + "`r`n") }
-        Add-TestRow 'failed' 'The server stopped before the model was ready' (Format-LoadFailure (Get-LoadFailure $t.LoadLog $script:testRunner.ExitCode $t.Facts))
+        $failNow = Get-LoadFailure $t.LoadLog $script:testRunner.ExitCode $t.Facts
+        Set-LaunchResult 'SetupTest' 'exited' $script:testRunner.ExitCode $failNow
+        Add-TestRow 'failed' 'The server stopped before the model was ready' (Format-LoadFailure $failNow)
         Stop-SetupTest 'The test failed. The log below has the reason.' $false; return
     }
     if ($t.Ask) { Receive-TestAnswer $t; return }
     if ($secs -gt 900) { Add-TestRow 'failed' 'The model did not load in 15 minutes' ''; Stop-SetupTest 'The test failed: the load took too long.' $false; return }
     $h = Get-LlamaHealth ([string]$t.Port)
     if ($h -ne 'ready') { $ui.SetupText.Text = "The test loads the model... $secs s"; return }
+    Set-LaunchResult 'SetupTest' 'ready'
     # the answer must come from the server that this test started
     $owner = Get-PortOwner ([string]$t.Port)
     if (-not $owner.Found -or -not $owner.Proc -or $owner.Proc.Id -ne $script:testRunner.P.Id) {
@@ -3932,7 +4003,9 @@ function Start-NextSpeedLoad {
     if ($t.Index -ge $t.Sets.Count) { Complete-SpeedTest; return }
     $t.Port = Get-FreePort; $t.Started = Get-Date; $t.Ask = $null; $t.Buffers.Clear(); $t.LoadLog.Reset(); $t.Facts = Get-MemoryFacts
     $set = $t.Sets[$t.Index]
-    try { $script:testRunner.Start($t.Exe, (Get-SpeedArgs $t.Base $t.Port $set $t.NoAgent), (Split-Path $t.Exe), '', (Get-TestEnv)) }
+    $spArgs = Get-SpeedArgs $t.Base $t.Port $set $t.NoAgent
+    New-LaunchRecord 'SpeedTest' ("`"$($t.Exe)`" " + (($spArgs | ForEach-Object { if ($_ -match '\s') { '"' + $_ + '"' } else { $_ } }) -join ' ')) $t.Facts "load $($t.Index + 1) of $($t.Sets.Count)"
+    try { $script:testRunner.Start($t.Exe, $spArgs, (Split-Path $t.Exe), '', (Get-TestEnv)) }
     catch { Add-SpeedRow $set $false "the server did not start: $_"; Start-NextSpeedLoad; return }
     Show-SpeedTable "Load $($t.Index + 1) of $($t.Sets.Count)..."
 }
@@ -3944,7 +4017,7 @@ function Update-SpeedTest {
     $line = $null
     while ($script:testRunner.Lines.TryDequeue([ref]$line)) {
         if ($line -match 'buffer size') { $t.Buffers.Add($line) }
-        $t.LoadLog.Add($line)
+        $t.LoadLog.Add($line); Add-LaunchLine $line
     }
     if ($t.Ask) {
         if (-not $t.Ask.IsCompleted) {
@@ -3963,11 +4036,14 @@ function Update-SpeedTest {
         # the last lines can come after the process ended
         try { $script:testRunner.WaitOutput(2000) } catch { }
         while ($script:testRunner.Lines.TryDequeue([ref]$line)) { if ($line -match 'buffer size') { $t.Buffers.Add($line) }; $t.LoadLog.Add($line) }
-        Add-SpeedRow $set $false (Format-LoadFailure (Get-LoadFailure $t.LoadLog $script:testRunner.ExitCode $t.Facts))
+        $failNow = Get-LoadFailure $t.LoadLog $script:testRunner.ExitCode $t.Facts
+        Set-LaunchResult 'SpeedTest' 'exited' $script:testRunner.ExitCode $failNow
+        Add-SpeedRow $set $false (Format-LoadFailure $failNow)
         Start-NextSpeedLoad; return
     }
     if ($secs -gt 900) { Add-SpeedRow $set $false 'it did not load in 15 minutes'; Start-NextSpeedLoad; return }
     if ((Get-LlamaHealth ([string]$t.Port)) -ne 'ready') { Show-SpeedTable "Load $($t.Index + 1) of $($t.Sets.Count): $secs s"; return }
+    Set-LaunchResult 'SpeedTest' 'ready'
     # the answer must come from the server that this test started
     $owner = Get-PortOwner ([string]$t.Port)
     if (-not $owner.Found -or -not $owner.Proc -or $owner.Proc.Id -ne $script:testRunner.P.Id) { Add-SpeedRow $set $false 'another program answered on the test port'; Start-NextSpeedLoad; return }
@@ -4017,6 +4093,7 @@ function Update-SpeedUseBtn {
 }
 function Stop-SpeedTest {
     if (-not $script:speedTest) { return }
+    Set-LaunchResult 'SpeedTest' 'stopped'
     try { if ($script:testCts) { $script:testCts.Cancel() } } catch { }
     Complete-SpeedTest 'The test was cancelled.' -Stopped
 }
@@ -6225,6 +6302,7 @@ $ui.SpeedTestCancelBtn.Add_Click({ try { Stop-SpeedTest } catch { $ui.SpeedTestT
 $ui.ModelSetBtn.Add_Click({ try { Use-ModelSettings } catch { Add-Log "Failed: $_" } })
 $ui.SpeedTestUseBtn.Add_Click({ try { if (-not (Test-SpeedResultFits)) { $ui.SpeedTestText.Text = $script:speedUseOff; return }; $ui.SpeedTestText.Text = Use-SpeedResult $script:speedBest; $ui.SpeedTestUseBtn.Visibility = 'Collapsed' } catch { $ui.SpeedTestText.Text = "Failed: $_" } })
 $ui.ClearBtn.Add_Click({ $ui.LogBox.Clear(); $script:logLines.Clear() })
+$ui.CopyStartBtn.Add_Click({ try { Copy-LastLaunch } catch { Add-Log "Copy failed: $_" } })
 $ui.LogFilterBox.Add_TextChanged({ try { Show-LogLines } catch { } })
 $ui.StartBtn.Add_Click({ try { Start-Server } catch { Add-Log "Start failed: $_"; Set-State 'Failed' 'Start failed' } })
 $ui.StopBtn.Add_Click({ Stop-Server })
@@ -8212,10 +8290,10 @@ if ($SelfTest) {
         Busy = $script:setupBusy; State = $script:state; Port = $ui.PortBox.Text; Extra = $ui.ExtraBox.Text; Ub = $ui['T_UBatch'].Text; Key = $ui.KeyChk.IsChecked; Ctx = $ui.CtxBox.Text; Vision = $ui.VisionChk.IsChecked
         SetupText = $ui.SetupText.Text; SpeedText = $ui.SpeedTestText.Text; Active = $script:activePort; External = $script:external; Rows = $script:testRows; Cts = $script:testCts; SpBest = $script:speedBest; SpFor = $script:speedFor
         Fn = @{}; Secrets = $script:secretValues; KeyReq = $script:keyRequired; StartKey = $script:startKey
-        ModelSet = $script:modelSettings; Snap = $script:startSnapshot; LoadMode = $ui['T_LoadMode'].SelectedIndex }
-    foreach ($n in 'Test-RestoreNeeded', 'Test-ProgramFile', 'Set-ServerExe', 'Get-LlamaHealth', 'Get-ApiKey', 'Test-KeyFileEmpty', 'Get-KeyFileProblem', 'Test-ServerOption', 'Get-MemoryFacts', 'Get-LargestPrograms', 'Confirm-User') { $keepG.Fn[$n] = (Get-Item "function:$n").ScriptBlock }
+        ModelSet = $script:modelSettings; Snap = $script:startSnapshot; LoadMode = $ui['T_LoadMode'].SelectedIndex; Built = $script:built; Last = $script:lastLaunch; Clip = $script:setClipboard; Log = $script:loadLog; StartFacts = $script:startFacts }
+    foreach ($n in 'Test-RestoreNeeded', 'Test-ProgramFile', 'Set-ServerExe', 'Get-LlamaHealth', 'Get-ApiKey', 'Test-KeyFileEmpty', 'Get-KeyFileProblem', 'Test-ServerOption', 'Get-MemoryFacts', 'Get-LargestPrograms', 'Confirm-User', 'Get-ServerArgs') { $keepG.Fn[$n] = (Get-Item "function:$n").ScriptBlock }
     $gDir = Join-Path ([System.IO.Path]::GetTempPath()) ('forge-gate-test-' + [guid]::NewGuid().ToString('N'))
-    $gSeen = [ordered]@{}; $mSeen = [ordered]@{}; $gErr = ''
+    $gSeen = [ordered]@{}; $mSeen = [ordered]@{}; $fSeen = [ordered]@{}; $gErr = ''
     try {
         New-Item -ItemType Directory -Path $gDir | Out-Null
         $gExe = Join-Path $gDir 'llama-server.exe'; [System.IO.File]::WriteAllBytes($gExe, [byte[]](1, 2, 3))
@@ -8362,12 +8440,55 @@ if ($SelfTest) {
         Update-ModelSettingsOffer; $mSeen.Offer = [string]$ui.ModelSetPanel.Visibility
         Use-ModelSettings
         $mSeen.Use = [bool](@($ui.CtxBox.Text, $ui.NglBox.Text, $ui.MoeBox.Text, $ui.ThreadsBox.Text, [string]$ui['T_UBatch'].Text) -contains '99999')
+        # Part F (plan claim 5, LC-5.1 to 5.3): each starter writes the record of its start, in memory only; the button
+        # copies it after the masks. A made-up key is in the arguments of Start and in an error line of the Setup test.
+        $script:gOn = @{}; [System.IO.File]::WriteAllBytes($gModel, [byte[]](1, 2, 3)); Update-Models; $script:modelSettings = @{}
+        $script:built = [pscustomobject]@{ Version = '13039'; Build = '13039'; Commit = 'e07f2c6cb' }
+        ${function:Get-MemoryFacts} = { $f = [MemoryFacts]::new(); $f.GpuFreeMiB = 10146; $f.GpuTotalMiB = 12227; $f.GpuCount = 1; $f.CommitFreeMiB = 1946; $f.CommitLimitMiB = 127386; $f.RamFreeMiB = 30720; $f.RamTotalMiB = 97587; $f }
+        ${function:Confirm-User} = { param([string]$text, [string]$title) $true }
+        ${function:Get-ServerArgs} = { param([switch]$NoExtra) [string[]]@('-m', $gModel, '--api-key', 'made-up-gate-key-4417', '-c', '4096', '--port', '8131') }
+        $script:gCopied = ''; $script:setClipboard = { param([string]$text) $script:gCopied = $text }
+        $fCopy = { $script:gCopied = ''; $ui.CopyStartBtn.RaiseEvent([System.Windows.RoutedEventArgs]::new([System.Windows.Controls.Primitives.ButtonBase]::ClickEvent)); ([string]$script:gCopied).Replace($gDir, '<dir>') -replace 'after \d+(\.\d+)? s', 'after N s' -replace 'last start: [0-9-]+ [0-9:]+ UTC', 'last start: <time> UTC' }
+        # no start yet: the button says so and copies nothing
+        $script:lastLaunch = $null; $l0 = $script:logLines.Count
+        $fSeen.None = "[$(& $fCopy)] $(@($script:logLines | Select-Object -Skip $l0) -join ' / ')"
+        # Start: the server ends while it loads
+        $script:runner = & $mkG; $script:testRunner = & $mkG; & $applyG
+        Start-Server
+        $script:runner.ExitCode = 1; $script:runner.Running = $false
+        foreach ($l in '0.00.500.000 I llama_params_fit_impl:   - CUDA0 (NVIDIA GeForce RTX 4070):  41 layers (33 overflowing),   7832 MiB used,   3202 MiB free', '0.00.968.863 E ggml_backend_cuda_buffer_type_alloc_buffer: allocating 8469.32 MiB on device 0: cudaMalloc failed: out of memory', '0.01.000.000 E srv  load_model: a later line near made-up-gate-key-4417') { $script:runner.Lines.Enqueue($l) }
+        Update-Status
+        $fSeen.Start = & $fCopy
+        $fSeen.Kept = [string]$script:lastLaunch.Result
+        # the Setup test: its first error line holds the key
+        if ($script:state -ne 'Stopped') { Set-State 'Stopped' 'Stopped' }
+        $script:testRunner = & $mkG; & $applyG
+        Start-SetupTest
+        $script:testRunner.ExitCode = 1; $script:testRunner.Running = $false
+        $script:testRunner.Lines.Enqueue('0.00.100.000 E srv  load_model: a new failure near made-up-gate-key-4417')
+        Update-SetupTest
+        $fSeen.Setup = & $fCopy
+        # the speed test: load 1 ends, load 2 is stopped by the user
+        $script:testRunner = & $mkG; & $applyG
+        Start-SpeedTest
+        $script:testRunner.ExitCode = 3; $script:testRunner.Running = $false
+        Update-SpeedTest
+        Stop-SpeedTest
+        $fSeen.Speed = & $fCopy
+        # in memory only (LC-5.3): settings.json holds no part of it
+        $fSeen.Settings = [bool]((Get-SettingsJson) -match 'made-up-gate-key|last start|lastLaunch')
+        # Ready needs a server that answers, so the check reads where each starter writes it: after the record of the
+        # model (Start), and after the answer of /health (the two tests)
+        $fSeen.Ready = '{0} {1} {2}' -f [bool](${function:Update-Status}.ToString() -match "Save-StartSnapshot \}\s+if \(-not \`$script:external\) \{ Set-LaunchResult 'Start' 'ready' \}"),
+            [bool](${function:Update-SetupTest}.ToString() -match "if \(\`$h -ne 'ready'\) \{[^\n]*\}\s+Set-LaunchResult 'SetupTest' 'ready'"),
+            [bool](${function:Update-SpeedTest}.ToString() -match "-ne 'ready'\) \{ Show-SpeedTable[^\n]*\}\s+Set-LaunchResult 'SpeedTest' 'ready'")
     } catch { $gErr = "$_ at $($_.InvocationInfo.ScriptLineNumber)" } finally {
         foreach ($n in $keepG.Fn.Keys) { Set-Item "function:$n" $keepG.Fn[$n] }
         $script:runner = $keepG.Runner; $script:testRunner = $keepG.TestRunner; $script:loadProg = $keepG.Load; $script:ServerExe = $keepG.Exe; $script:speedTest = $keepG.Speed; $script:test = $keepG.Test; $script:dl = $keepG.Dl; $script:upd = $keepG.Upd
         $script:setupBusy = $keepG.Busy; $ui.PortBox.Text = $keepG.Port; $ui.ExtraBox.Text = $keepG.Extra; $ui['T_UBatch'].Text = $keepG.Ub; $ui.KeyChk.IsChecked = $keepG.Key; $ui.CtxBox.Text = $keepG.Ctx; $ui.VisionChk.IsChecked = $keepG.Vision
         $ui.SetupText.Text = $keepG.SetupText; $ui.SpeedTestText.Text = $keepG.SpeedText; $script:activePort = $keepG.Active; $script:external = $keepG.External; $script:testRows = $keepG.Rows; $script:testCts = $keepG.Cts; $script:speedBest = $keepG.SpBest; $script:speedFor = $keepG.SpFor
         $script:secretValues = $keepG.Secrets; $script:keyRequired = $keepG.KeyReq; $script:startKey = $keepG.StartKey
+        $script:built = $keepG.Built; $script:lastLaunch = $keepG.Last; $script:setClipboard = $keepG.Clip; $script:loadLog = $keepG.Log; $script:startFacts = $keepG.StartFacts
         $script:modelSettings = $keepG.ModelSet; $script:startSnapshot = $keepG.Snap; $ui['T_LoadMode'].SelectedIndex = $keepG.LoadMode; Update-ModelSettingsOffer
         if ($script:state -ne $keepG.State) { Set-State $keepG.State $keepG.State }
         $script:ModelsDir = $keepG.Dir; Update-Models
@@ -8448,6 +8569,23 @@ if ($SelfTest) {
     }
     $mBadList = @(foreach ($k in $mWant.Keys) { if ([string]$mSeen[$k] -cne [string]$mWant[$k]) { "$k [$($mSeen[$k])], want [$($mWant[$k])]" } })
     Assert-Check (-not $gErr -and $mBadList.Count -eq 0) "the commit memory asks one question, last, and refuses nothing by itself; the record of a load keeps its commit memory beside the settings of the model (differs: $(if ($mBadList.Count) { $mBadList -join ' ; ' } else { 'none' })$(if ($gErr) { " | error: $gErr" }))"
+    # each text holds these lines (the time and the seconds vary), and no key
+    $fNeed = [ordered]@{
+        None = @('[] There is no start to copy yet.')
+        Start = @('Forge, last start: <time> UTC (Server page)', 'llama.cpp build 13039', 'arguments: "<dir>\llama-server.exe" -m <dir>\Gate-Q4.gguf --api-key *** -c 4096 --port 8131',
+            'before: GPU 9.9 GB of 11.9 GB free, commit 1.9 GB of 124.4 GB free, RAM 30.0 GB of 95.3 GB free',
+            'question: Windows has 1.9 GB of commit memory free. No load of this model is known; under 4.0 GB a load is likely to fail.', '(answer: start anyway)',
+            'result: exited with code 1 after N s', 'cause: Likely cause: Windows had too little commit memory left.', 'first error: 0.00.968.863 E ggml_backend_cuda_buffer_type_alloc_buffer: allocating 8469.32 MiB on device 0: cudaMalloc failed: out of memory',
+            'placement: CUDA0 (NVIDIA GeForce RTX 4070): 41 layers (33 overflowing), 7832 MiB used, 3202 MiB free')
+        Setup = @('Forge, last start: <time> UTC (Setup test)', 'result: exited with code 1 after N s', 'cause: 0.00.100.000 E srv  load_model: a new failure near ***')
+        Speed = @('Forge, last start: <time> UTC (speed test, load 2 of ', 'result: stopped by the user after N s')
+    }
+    $fBad = @(foreach ($k in $fNeed.Keys) { foreach ($n in $fNeed[$k]) { if (-not ([string]$fSeen[$k]).Contains($n)) { "$k lacks [$n]" } }; if ([string]$fSeen[$k] -match 'made-up-gate-key-4417') { "$k holds the key" } })
+    if ($fSeen.Kept -cne 'exited') { $fBad += "the result of Start: [$($fSeen.Kept)]" }
+    if ($fSeen.Settings -ne $false) { $fBad += 'settings.json holds a part of the record' }
+    if ($fSeen.Ready -cne 'True True True') { $fBad += "the result ready is written by: [$($fSeen.Ready)]" }
+    foreach ($k in 'Start', 'Setup', 'Speed') { "copied ($k): $(([string]$fSeen[$k]) -replace "`r?`n", ' | ')" }
+    Assert-Check (-not $gErr -and $fBad.Count -eq 0) "each starter writes the record of its start in memory, and Copy the last start copies it with no key (missing: $(if ($fBad.Count) { $fBad -join ' ; ' } else { 'none' })$(if ($gErr) { " | error: $gErr" }))"
     # Part E (plan claim 4, LC-4.1 to 4.3): the model box follows the models folder. The self test shows no window, so
     # the Activated event does not fire: the check calls the script block that the event calls, and reads the line
     # that adds it. A stand-in counts the reads of the folder.
