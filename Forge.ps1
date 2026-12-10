@@ -2020,6 +2020,36 @@ function Update-Models {
     if ($pick -ge 0) { $ui.ModelBox.SelectedIndex = $pick }
 }
 
+# The names, sizes and times of the .gguf files of the folder: a change of the folder changes this text.
+function Get-ModelsSignature([string]$dir) {
+    if (-not $dir -or -not (Test-Path -LiteralPath $dir)) { return '' }
+    return (@(Get-ChildItem -LiteralPath $dir -Recurse -Filter *.gguf -File -ErrorAction SilentlyContinue | Sort-Object FullName | ForEach-Object { '{0}|{1}|{2}' -f $_.FullName, $_.Length, $_.LastWriteTimeUtc.Ticks }) -join "`n")
+}
+# Update-Models for Rescan and the focus of the window: when the selected model is gone, the log names it and the
+# model that the box shows now (LC-4.2)
+function Update-ModelBox($signature = $null) {
+    $before = [string]$ui.ModelBox.SelectedItem.Path
+    Update-Models
+    $script:modelsSignature = if ($signature -is [string]) { $signature } else { Get-ModelsSignature $ModelsDir }
+    if ($before -and [string]$ui.ModelBox.SelectedItem.Path -cne $before -and -not (Test-Path -LiteralPath $before)) {
+        Add-Log "The selected model is not in $ModelsDir any more: $before"
+        Add-Log $(if ($ui.ModelBox.SelectedItem) { "The box shows $($ui.ModelBox.SelectedItem.Name) now." } else { 'The box shows no model now.' })
+    }
+}
+# When the window gets the focus (LC-4.1, 4.3): the folder is read one time in 5 seconds at most, and not while a
+# server loads or runs (the Connect card keeps the name of the model that runs) or other work runs
+$script:modelsScanned = [datetime]::MinValue
+$script:modelsSignature = ''
+function Sync-Models {
+    if (((Get-Date) - $script:modelsScanned).TotalSeconds -lt 5) { return }
+    if ($script:state -in 'Loading', 'Ready' -or (Test-WorkRuns) -or $script:dl) { return }
+    $script:modelsScanned = Get-Date
+    $now = Get-ModelsSignature $ModelsDir
+    if ($now -ceq $script:modelsSignature) { return }
+    Update-ModelBox $now
+}
+$script:onActivated = { try { Sync-Models } catch { } }
+
 # bin is a mix of two builds (a build failed, and its rollback too): Start, the Setup test and the speed test refuse
 $script:restoreRefusal = 'Not started: the last build failed and the old programs could not be put back. Press Build again on the Update tab.'
 # The facts of a start for the gate (src\LaunchCheck.cs): the flags of the work, the boxes and the files, read one
@@ -6120,6 +6150,7 @@ if (-not $PSBoundParameters.ContainsKey('ModelsDir')) {
     if ($savedDir -and (Test-Path -LiteralPath $savedDir -PathType Container)) { $ModelsDir = $savedDir }
 }
 Update-Models
+$script:modelsSignature = Get-ModelsSignature $ModelsDir
 if (-not (Test-Path $settingsFile)) {
     $cores = try { [int]((Get-CimInstance Win32_Processor -ErrorAction Stop | Measure-Object NumberOfCores -Sum).Sum) } catch { 0 }
     if ($cores -ge 1) { $ui.ThreadsBox.Text = [string]$cores }
@@ -6181,7 +6212,7 @@ $ui.CopyKeyBtn.Add_Click({
     [Windows.Clipboard]::SetText($k)
     Add-Log 'The API key is on the clipboard.'
 })
-$ui.RescanBtn.Add_Click({ Update-Models; Update-CommandLine })
+$ui.RescanBtn.Add_Click({ Update-ModelBox; Update-CommandLine })
 # Copy gives the command line as Start would run it now (secrets masked), not an older text of the box: a file
 # can change after the last update of the box, for example the picture file. The clipboard is one step, so the
 # self test can take the text and leave the clipboard of the user alone.
@@ -6345,6 +6376,7 @@ $taskTimer = [Windows.Threading.DispatcherTimer]::new()
 $taskTimer.Interval = [TimeSpan]::FromMilliseconds(300)
 $taskTimer.Add_Tick({ try { Update-Tasks } catch { Add-UpdLog "Task error: $_" }; try { Update-LoadBar } catch { }; try { Update-SetupProgress } catch { }; try { Update-SetupTest } catch { }; try { Update-HfJobs } catch { }; try { Clear-StaleBusy } catch { }; try { Update-SetupNext } catch { }; try { Update-DetailButtons } catch { }; try { Update-GoBackBtn -Timer } catch { }; try { Update-SpeedTest } catch { $ui.SpeedTestText.Text = "Failed: $_" }; try { Update-SpeedTestBtn } catch { }; try { [void](Receive-ShowSignal) } catch { } })
 $win.Add_Closing({ param($sender, $e) Invoke-Closing $e })
+$win.Add_Activated($script:onActivated)
 
 if ($SelfTest) {
     # A check that must hold. It prints "check ok" or "check FAILED"; one FAILED check makes the
@@ -8416,6 +8448,76 @@ if ($SelfTest) {
     }
     $mBadList = @(foreach ($k in $mWant.Keys) { if ([string]$mSeen[$k] -cne [string]$mWant[$k]) { "$k [$($mSeen[$k])], want [$($mWant[$k])]" } })
     Assert-Check (-not $gErr -and $mBadList.Count -eq 0) "the commit memory asks one question, last, and refuses nothing by itself; the record of a load keeps its commit memory beside the settings of the model (differs: $(if ($mBadList.Count) { $mBadList -join ' ; ' } else { 'none' })$(if ($gErr) { " | error: $gErr" }))"
+    # Part E (plan claim 4, LC-4.1 to 4.3): the model box follows the models folder. The self test shows no window, so
+    # the Activated event does not fire: the check calls the script block that the event calls, and reads the line
+    # that adds it. A stand-in counts the reads of the folder.
+    $eDir = Join-Path ([System.IO.Path]::GetTempPath()) ('forge-sync-test-' + [guid]::NewGuid().ToString('N'))
+    $keepE = [pscustomobject]@{ Dir = $script:ModelsDir; State = $script:state; Speed = $script:speedTest; Dl = $script:dl; Scanned = $script:modelsScanned; Sig = $script:modelsSignature; SigFn = ${function:Get-ModelsSignature} }
+    $eSeen = [ordered]@{}; $eErr = ''
+    try {
+        New-Item -ItemType Directory -Path $eDir | Out-Null
+        foreach ($n in 'Alpha-Q4.gguf', 'Beta-Q4.gguf') { [System.IO.File]::WriteAllBytes((Join-Path $eDir $n), [byte[]](1, 2, 3)) }
+        if ($script:state -ne 'Stopped') { Set-State 'Stopped' 'Stopped' }
+        $script:ModelsDir = $eDir; Update-Models
+        $script:modelsSignature = Get-ModelsSignature $eDir
+        $script:eScans = 0; $script:eSigReal = ${function:Get-ModelsSignature}
+        ${function:Get-ModelsSignature} = { param([string]$dir) $script:eScans++; & $script:eSigReal $dir }
+        $eBox = { (@($ui.ModelBox.Items | ForEach-Object { $_.Name }) -join ',') + ' | ' + [string]$ui.ModelBox.SelectedItem.Name }
+        $eLog = { param($from) (@($script:logLines | Select-Object -Skip $from) -join ' / ').Replace($eDir, '<dir>') }
+        $eSel = { param($name) for ($i = 0; $i -lt $ui.ModelBox.Items.Count; $i++) { if ($ui.ModelBox.Items[$i].Name -eq $name) { $ui.ModelBox.SelectedIndex = $i } } }
+        & $eSel 'Beta-Q4'
+        # LC-4.1: a file added shows after the window gets the focus
+        $script:modelsScanned = [datetime]::MinValue
+        [System.IO.File]::WriteAllBytes((Join-Path $eDir 'Gamma-Q4.gguf'), [byte[]](1, 2, 3))
+        $l0 = $script:logLines.Count; & $script:onActivated
+        $eSeen.Added = "$(& $eBox) | scans $($script:eScans) | log: $(& $eLog $l0)"
+        # LC-4.3: one read in 5 seconds at most
+        [System.IO.File]::WriteAllBytes((Join-Path $eDir 'Delta-Q4.gguf'), [byte[]](1, 2, 3))
+        & $script:onActivated
+        $eSeen.Soon = "$(& $eBox) | scans $($script:eScans)"
+        # LC-4.2: the selected model is gone: the log names it and the model that the box shows now
+        $script:modelsScanned = (Get-Date).AddSeconds(-6)
+        Remove-Item -LiteralPath (Join-Path $eDir 'Beta-Q4.gguf') -Force
+        $l0 = $script:logLines.Count; & $script:onActivated
+        $eSeen.Gone = "$(& $eBox) | scans $($script:eScans) | log: $(& $eLog $l0)"
+        # LC-4.3: no read while a server loads or runs, or other work runs (the Connect card keeps the model that runs)
+        foreach ($st in 'Loading', 'Ready', 'speed test', 'download') {
+            $script:modelsScanned = [datetime]::MinValue
+            if ($st -in 'Loading', 'Ready') { Set-State $st $st } elseif ($st -eq 'speed test') { $script:speedTest = [pscustomobject]@{ StandIn = $true } } else { $script:dl = [pscustomobject]@{ Backend = 'model' } }
+            [System.IO.File]::WriteAllBytes((Join-Path $eDir "New-$($st -replace ' ', '')-Q4.gguf"), [byte[]](1, 2, 3))
+            $n0 = $script:eScans; & $script:onActivated
+            $eSeen[$st] = "scans $($script:eScans - $n0) | shows the new file: $([bool]@($ui.ModelBox.Items | Where-Object { $_.Name -like 'New-*' }).Count)"
+            Remove-Item -LiteralPath (Join-Path $eDir "New-$($st -replace ' ', '')-Q4.gguf") -Force
+            $script:speedTest = $null; $script:dl = $null; if ($script:state -ne 'Stopped') { Set-State 'Stopped' 'Stopped' }
+        }
+        # LC-4.2 for Rescan
+        & $eSel 'Gamma-Q4'
+        Remove-Item -LiteralPath (Join-Path $eDir 'Gamma-Q4.gguf') -Force
+        $l0 = $script:logLines.Count
+        $ui.RescanBtn.RaiseEvent([System.Windows.RoutedEventArgs]::new([System.Windows.Controls.Primitives.ButtonBase]::ClickEvent))
+        $eSeen.Rescan = "$(& $eBox) | log: $(& $eLog $l0)"
+        # a Rescan with the selected model there says nothing
+        $l0 = $script:logLines.Count
+        $ui.RescanBtn.RaiseEvent([System.Windows.RoutedEventArgs]::new([System.Windows.Controls.Primitives.ButtonBase]::ClickEvent))
+        $eSeen.Quiet = "log: $(& $eLog $l0)"
+        $eSeen.Event = [bool]((Get-Content -LiteralPath $PSCommandPath -Raw) -cmatch '(?m)^\$win\.Add_Activated\(\$script:onActivated\)\r?$')
+    } catch { $eErr = "$_ at $($_.InvocationInfo.ScriptLineNumber)" } finally {
+        if ($keepE.SigFn) { Set-Item function:Get-ModelsSignature $keepE.SigFn }
+        $script:speedTest = $keepE.Speed; $script:dl = $keepE.Dl; $script:modelsScanned = $keepE.Scanned; $script:modelsSignature = $keepE.Sig
+        if ($script:state -ne $keepE.State) { Set-State $keepE.State $keepE.State }
+        $script:ModelsDir = $keepE.Dir; Update-Models
+        Remove-Item -LiteralPath $eDir -Recurse -Force -ErrorAction Ignore
+    }
+    $eWant = [ordered]@{
+        Added = 'Alpha-Q4,Beta-Q4,Gamma-Q4 | Beta-Q4 | scans 1 | log: '
+        Soon = 'Alpha-Q4,Beta-Q4,Gamma-Q4 | Beta-Q4 | scans 1'
+        Gone = 'Alpha-Q4,Delta-Q4,Gamma-Q4 | Alpha-Q4 | scans 2 | log: The selected model is not in <dir> any more: <dir>\Beta-Q4.gguf / The box shows Alpha-Q4 now.'
+        Loading = 'scans 0 | shows the new file: False'; Ready = 'scans 0 | shows the new file: False'; 'speed test' = 'scans 0 | shows the new file: False'; download = 'scans 0 | shows the new file: False'
+        Rescan = 'Alpha-Q4,Delta-Q4 | Alpha-Q4 | log: The selected model is not in <dir> any more: <dir>\Gamma-Q4.gguf / The box shows Alpha-Q4 now.'
+        Quiet = 'log: '; Event = 'True'
+    }
+    $eBad = @(foreach ($k in $eWant.Keys) { if ([string]$eSeen[$k] -cne [string]$eWant[$k]) { "$k [$($eSeen[$k])], want [$($eWant[$k])]" } })
+    Assert-Check (-not $eErr -and $eBad.Count -eq 0) "the model box follows the models folder when the window gets the focus, one read in 5 seconds at most and none while a server or other work runs; a selected model that is gone is named in the log (differs: $(if ($eBad.Count) { $eBad -join ' ; ' } else { 'none' })$(if ($eErr) { " | error: $eErr" }))"
     # Plan item 3, AC-3.2: the speed comes from a saved /metrics sample (the two gauges, not the counters). A 0
     # after a time with no work keeps the speed of the last work. /slots is asked only while a request is in work
     # (a request for /slots wakes a sleeping server). A refusal stops the requests until the next start. The bar
