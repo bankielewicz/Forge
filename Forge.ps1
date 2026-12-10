@@ -2645,7 +2645,10 @@ function Update-Monitor {
             $script:stats = [LlamaStats]::new($sock)
         }
         $script:statsRound = [pscustomobject]@{ Kind = 'metrics'; Task = $script:stats.Get("http://127.0.0.1:$($script:activePort)/metrics", (Get-MonitorKey)) }
-    } catch { Stop-Stats; $script:statsNext = $script:tick + 30 }
+    } catch {
+        Stop-Stats; $script:statsNext = $script:tick + 30
+        if ($script:live) { $script:live.Old = $true }
+    }
 }
 
 function Update-Status {
@@ -6191,6 +6194,7 @@ function Get-TrayHeader {
     $speed = ''
     if ($script:state -eq 'Ready' -and -not $script:external -and $script:live -and $script:live.Gen -gt 0) {
         $speed = " $dot " + ([Math]::Round([double]$script:live.Gen)).ToString('F0', [Globalization.CultureInfo]::InvariantCulture) + ' t/s'
+        if ($script:live.Old) { $speed += ' (old)' }
     }
     return "Forge $dot $word$speed"
 }
@@ -9066,6 +9070,30 @@ if ($SelfTest) {
     $q4Old = 'Generation 36.2 t/s   Prompt 655.1 t/s   (old: the server did not answer. Forge asks again in 30 s.)'
     $q4Ok = -not $q4Err -and $q4.Wait -eq 30 -and $q4.Text -ceq $q4Old -and $q4.Bar -ceq 'Speed: generation 36.2 t/s, prompt 655.1 t/s (old)' -and $q4.After -ceq 'Generation 36.2 t/s   Prompt 655.1 t/s' -and $q4.SpentWait -eq 0 -and $q4.SpentText -ceq 'Generation 36.2 t/s   Prompt 655.1 t/s'
     Assert-Check $q4Ok "a round with no answer waits 30 s and says that the numbers are old until the next answer; the end of a connection does not (wait: $($q4.Wait), want 30 | card: [$($q4.Text)] | bar: [$($q4.Bar)] | after the next answer: [$($q4.After)] | a connection that ended: wait $($q4.SpentWait), [$($q4.SpentText)]$(if ($q4Err) { " | error: $q4Err" }))"
+    # Finding 4 of round 2, also in the tray and after a round that threw: the header of the tray menu marks old
+    # numbers, and a failure in Update-Monitor (it waits 30 s too) marks them old. Stand-ins: the server and the
+    # checked connection (it throws); nothing is asked.
+    $keepQ5 = [pscustomobject]@{ Live = $script:live; State = $script:state; External = $script:external; Active = $script:activePort; Runner = $script:runner; Stats = $script:stats; Round = $script:statsRound
+        Tick = $script:tick; Next = $script:statsNext; Blocked = $script:speedBlocked; Occ = ${function:Open-CheckedConnection}; SleepOld = $script:statsSleepOld }
+    $q5 = @{}; $q5Err = ''
+    try {
+        $script:runner = [pscustomobject]@{ Running = $true; P = $null; Lines = [System.Collections.Concurrent.ConcurrentQueue[string]]::new() }
+        Set-State 'Ready' 'Ready'; $script:external = $false; $script:activePort = '8123'; $script:speedBlocked = $false; $script:statsSleepOld = $false
+        $script:live = New-LiveNumbers; $script:live.Gen = 36.2
+        $q5.Fresh = Get-TrayHeader
+        $script:live.Old = $true; $q5.Old = Get-TrayHeader; $script:live.Old = $false
+        ${function:Open-CheckedConnection} = { throw 'a stand-in of the check' }
+        $script:stats = $null; $script:statsRound = $null; $script:tick = 100; $script:statsNext = 0
+        Update-Monitor
+        $q5.Wait = $script:statsNext - $script:tick; $q5.Thrown = $script:live.Old
+    } catch { $q5Err = "$_" } finally {
+        $script:live = $keepQ5.Live; $script:external = $keepQ5.External; $script:activePort = $keepQ5.Active; $script:runner = $keepQ5.Runner; $script:stats = $keepQ5.Stats; $script:statsRound = $keepQ5.Round
+        $script:tick = $keepQ5.Tick; $script:statsNext = $keepQ5.Next; $script:speedBlocked = $keepQ5.Blocked; ${function:Open-CheckedConnection} = $keepQ5.Occ; $script:statsSleepOld = $keepQ5.SleepOld
+        Set-State $keepQ5.State $keepQ5.State
+    }
+    $q5Dot = [string][char]0x00B7
+    $q5Ok = -not $q5Err -and $q5.Fresh -ceq "Forge $q5Dot server runs $q5Dot 36 t/s" -and $q5.Old -ceq "Forge $q5Dot server runs $q5Dot 36 t/s (old)" -and $q5.Wait -eq 30 -and $q5.Thrown -eq $true
+    Assert-Check $q5Ok "the tray marks old numbers, and a round that failed marks them old too (tray: [$($q5.Fresh)], old: [$($q5.Old)] | a round that threw: wait $($q5.Wait), old $($q5.Thrown)$(if ($q5Err) { " | error: $q5Err" }))"
     # each part that needs the server program is listed when it could not run (plan AC-5.2)
     $wantSkips = if ($script:selfHasServer) { 0 } else { 2 }
     "skipped parts: $($script:selfSkips.Count)$(if ($script:selfSkips.Count) { ': ' + ($script:selfSkips -join '; ') })"
