@@ -48,5 +48,11 @@ if (Test-Path -LiteralPath $report) {
         'line coverage {0}: {1:N1}% ({2} of {3}){4}' -f $f, (100.0 * $h / [Math]::Max($t, 1)), $h, $t, $(if ($miss) { "; lines not run: $($miss -join ', ')" } else { '' })
     }
     'line coverage of src in total: {0:N1}% ({1} of {2}), wanted {3}% or more' -f (100.0 * $hit / [Math]::Max($all, 1)), $hit, $all, $Threshold
-} else { 'no coverage report' }
+    # the gate does not trust coverlet alone: no lines, or a total under the threshold, fails here too
+    if ($all -eq 0) { 'The report has no lines of src: the coverage was not measured.'; if ($code -eq 0) { $code = 1 } }
+    elseif (100.0 * $hit / $all -lt $Threshold) { 'The line coverage of src is under the threshold.'; if ($code -eq 0) { $code = 1 } }
+} else {
+    'No coverage report: the coverage was not measured.'
+    if ($code -eq 0) { $code = 1 }
+}
 exit $code
