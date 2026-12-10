@@ -2076,7 +2076,8 @@ function Update-Models($signature = $null) {
     $sig = if ($signature -is [string]) { $signature } else { Get-ModelsSignature $ModelsDir }
     # the folder is read before the box changes: a read that fails keeps the box, and no signature, so the next
     # focus reads again
-    $found = @(Get-Models $ModelsDir)
+    try { $found = @(Get-Models $ModelsDir) }
+    catch { if ($script:modelsBoxDir -cne [string]$ModelsDir) { $ui.ModelBox.Items.Clear(); $script:modelsBoxDir = [string]$ModelsDir }; throw }
     $keep = [string]$ui.ModelBox.SelectedItem.Path
     $ui.ModelBox.Items.Clear()
     foreach ($m in $found) { [void]$ui.ModelBox.Items.Add($m) }
@@ -2085,6 +2086,7 @@ function Update-Models($signature = $null) {
     if ($pick -lt 0 -and $ui.ModelBox.Items.Count -gt 0) { $pick = 0 }
     if ($pick -ge 0) { $ui.ModelBox.SelectedIndex = $pick }
     $script:modelsSignature = $sig
+    $script:modelsBoxDir = [string]$ModelsDir
 }
 
 # The names, sizes and times of the .gguf files of the folder: a change of the folder changes this text.
@@ -2106,6 +2108,7 @@ function Update-ModelBox($signature = $null) {
 # server loads or runs (the Connect card keeps the name of the model that runs) or other work runs
 $script:modelsScanned = [datetime]::MinValue
 $script:modelsSignature = ''
+$script:modelsBoxDir = ''               # the folder whose models the box shows
 function Sync-Models {
     if (((Get-Date) - $script:modelsScanned).TotalSeconds -lt 5) { return }
     if ($script:state -in 'Loading', 'Ready' -or (Test-WorkRuns) -or $script:dl) { return }
@@ -8644,6 +8647,12 @@ if ($SelfTest) {
         ${function:Get-Models} = $keepE.GetModels
         $script:modelsScanned = (Get-Date).AddSeconds(-6); & $script:onActivated
         $eSeen.ReadAgain = & $eBox
+        # a read of another folder that fails empties the box: no model of the old folder stays there to start
+        ${function:Get-Models} = { param([string]$dir) throw 'a stand-in: the folder cannot be read' }
+        $script:ModelsDir = Join-Path $eDir 'other'
+        try { Update-Models } catch { }
+        $eSeen.OtherFolderFails = & $eBox
+        ${function:Get-Models} = $keepE.GetModels; $script:ModelsDir = $eDir; Update-Models
         # LC-4.3: no read while a server loads or runs, or other work runs (the Connect card keeps the model that runs)
         foreach ($st in 'Loading', 'Ready', 'speed test', 'download') {
             $script:modelsScanned = [datetime]::MinValue
@@ -8679,7 +8688,7 @@ if ($SelfTest) {
         Gone = 'Alpha-Q4,Delta-Q4,Gamma-Q4 | Alpha-Q4 | scans 2 | log: The selected model is not in <dir> any more: <dir>\Beta-Q4.gguf / The box shows Alpha-Q4 now.'
         Loading = 'scans 0 | shows the new file: False'; Ready = 'scans 0 | shows the new file: False'; 'speed test' = 'scans 0 | shows the new file: False'; download = 'scans 0 | shows the new file: False'
         OtherRead = 'Alpha-Q4,Delta-Q4,Gamma-Q4 | Alpha-Q4 | log: The selected model is not in <dir> any more: <dir>\Eps-Q4.gguf / The box shows Alpha-Q4 now.'
-        ReadFails = 'Alpha-Q4,Delta-Q4,Gamma-Q4 | Alpha-Q4'; ReadAgain = 'Alpha-Q4,Delta-Q4,Gamma-Q4,Zeta-Q4 | Alpha-Q4'
+        ReadFails = 'Alpha-Q4,Delta-Q4,Gamma-Q4 | Alpha-Q4'; ReadAgain = 'Alpha-Q4,Delta-Q4,Gamma-Q4,Zeta-Q4 | Alpha-Q4'; OtherFolderFails = ' | '
         Rescan = 'Alpha-Q4,Delta-Q4,Zeta-Q4 | Alpha-Q4 | log: The selected model is not in <dir> any more: <dir>\Gamma-Q4.gguf / The box shows Alpha-Q4 now.'
         Quiet = 'log: '; Event = 'True'
     }
