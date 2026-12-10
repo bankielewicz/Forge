@@ -2499,16 +2499,21 @@ function Receive-Metrics([string[]]$res) {
     if ($m.Prompt -gt 0) { $script:live.Prompt = $m.Prompt }
     $busy = $m.Busy -gt 0 -or $m.Deferred -gt 0
     if (-not $busy) {
+        # no work: /slots is not asked, so a note of a passing answer goes (the note of a refusal stays)
+        if (-not $script:slotsOff) { $script:live.SlotsNote = '' }
         $old = $script:live.Slots
         $script:live.Slots = [pscustomobject]@{ Busy = 0; Idle = $(if ($old) { $old.Busy + $old.Idle } else { 0 }); Used = $(if ($old) { $old.Used } else { $null }); Ctx = $(if ($old) { $old.Ctx } else { $null }) }
     }
     return ($busy -and -not $script:slotsOff)
 }
 
-# One answer to /slots. A refusal (for example --no-slots) stops the requests for /slots until the next start.
+# One answer to /slots. A refusal (for example --no-slots) stops the requests for /slots until the next start, as
+# for /metrics. Another code (a 503 of a busy moment) shows a note, and the next round asks again.
 function Receive-Slots([string[]]$res) {
     $code = [int]$res[0]
-    if ($code -ne 200) { $script:slotsOff = $true; $script:live.SlotsNote = "Slots: not shown, the server answered HTTP $code (for example, it was started with --no-slots)."; return }
+    if ($code -in 401, 403, 404, 501) { $script:slotsOff = $true; $script:live.SlotsNote = "Slots: not shown, the server answered HTTP $code (for example, it was started with --no-slots)."; return }
+    if ($code -ne 200) { $script:live.SlotsNote = "Slots: not shown now, the server answered HTTP $code. Forge asks again."; return }
+    $script:live.SlotsNote = ''
     $sl = Read-ServerSlots $res[1]
     if (-not $sl) { return }
     if ($sl.Busy -eq 0 -and $script:live.Slots) { $sl.Used = $script:live.Slots.Used; $sl.Ctx = $script:live.Slots.Ctx }
@@ -9006,6 +9011,25 @@ if ($SelfTest) {
     }
     $r2Want = 'Not started: the last build failed and the old programs could not be put back. Press Build again on the Update tab.'
     Assert-Check (-not $r2Err -and $r2.Setup -ceq $r2Want -and $r2.Speed -ceq $r2Want -and -not $r2.SetupRuns -and -not $r2.SpeedRuns -and $r2.Starts -eq 0) "the Setup test and the speed test refuse a bin that is a mix of two builds, as Start does (Setup: [$($r2.Setup)] | speed test: [$($r2.Speed)] | a test runs: $($r2.SetupRuns) $($r2.SpeedRuns) | starts: $($r2.Starts)$(if ($r2Err) { " | error: $r2Err" }))"
+    # Review of pull request #2, round 2, finding 3: only a refusal of /slots (401, 403, 404, 501) stops the requests
+    # until the next start. Another code (a 503) shows a note, the next round asks again, and the next answer clears
+    # the note; a time with no work clears it too, but never the note of a refusal.
+    $keepQ3 = [pscustomobject]@{ Live = $script:live; SlotsOff = $script:slotsOff }
+    $q3 = @{}; $q3Err = ''
+    try {
+        $script:slotsOff = $false; $script:live = New-LiveNumbers
+        Receive-Slots @('503', '{"error":{"code":503,"message":"Loading model","type":"unavailable_error"}}')
+        $q3.Busy = "$($script:slotsOff) [$($script:live.SlotsNote)]"
+        Receive-Slots @('200', $sampleSlotsBusy)
+        $q3.Back = "[$($script:live.SlotsNote)] $(Format-SlotsText $script:live.Slots)"
+        Receive-Slots @('503', 'x'); [void](Receive-Metrics @('200', $sampleMetricsIdle))
+        $q3.Idle = "[$($script:live.SlotsNote)]"
+        Receive-Slots @('404', '{"error":{"code":404,"message":"Not found","type":"not_found_error"}}')
+        [void](Receive-Metrics @('200', $sampleMetricsIdle))
+        $q3.Off = "$($script:slotsOff) [$($script:live.SlotsNote)]"
+    } catch { $q3Err = "$_" } finally { $script:live = $keepQ3.Live; $script:slotsOff = $keepQ3.SlotsOff }
+    $q3Ok = -not $q3Err -and $q3.Busy -match '^False \[Slots: not shown now, the server answered HTTP 503\. Forge asks again\.\]$' -and $q3.Back -ceq '[] Slots: 1 busy, 3 idle. The busy slot holds 21,904 of 64,768 tokens.' -and $q3.Idle -ceq '[]' -and $q3.Off -match '^True \[Slots: not shown, the server answered HTTP 404'
+    Assert-Check $q3Ok "only a refusal of /slots stops its requests until the next start; another answer shows a note and the next round asks again (HTTP 503: [$($q3.Busy)] | the next answer: [$($q3.Back)] | no work: [$($q3.Idle)] | HTTP 404: [$($q3.Off)]$(if ($q3Err) { " | error: $q3Err" }))"
     # each part that needs the server program is listed when it could not run (plan AC-5.2)
     $wantSkips = if ($script:selfHasServer) { 0 } else { 2 }
     "skipped parts: $($script:selfSkips.Count)$(if ($script:selfSkips.Count) { ': ' + ($script:selfSkips -join '; ') })"
