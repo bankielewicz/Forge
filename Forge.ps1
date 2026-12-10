@@ -1928,32 +1928,29 @@ $script:modelSetFields = 'Ctx', 'Ngl', 'Moe', 'Threads', 'UBatch', 'Fa', 'CacheT
 $script:modelMemFields = 'CommitMiB', 'TestGpuMiB', 'CommitMode'
 # the load modes of llama-server, and "default" for a start with none on its command line
 $script:loadModeWords = 'default', 'none', 'mmap', 'mlock', 'mmap+mlock', 'dio'
+# the values that llama-server takes for --load-mode (b13039); "auto" is its default
+$script:serverLoadModes = 'auto', 'none', 'mmap', 'mlock', 'mmap+mlock', 'dio'
 # The load mode of a start: the one that its command line gets (section 7 of the brief, rule 2). The gate and the
 # record of a start both ask this one function, when the start takes its arguments. When the extra options name a
-# load mode, Get-TuneArgs does not pass the box, and llama-server takes the last one of the extra options; a start
-# with none has "default". Forge does not know which options take a value, or how many: a word after another option
-# or a value can be a value (an alias named "--load-mode=mmap", the second value of --lora-scaled). So the mode of the
-# extra options is known only when each word before it is a whole option (-x=y). Else, and for a word that is no
-# load mode, the mode is not known: "".
+# load mode, Get-TuneArgs does not pass the box. llama-server (b13039) takes no "--name=value", reads each word
+# strictly, and its one option with two values takes two numbers. So in a load that reaches Ready, a separate
+# --load-mode (or --load_mode, -lm) with a mode word after it is the option, and the last one wins; any other is the
+# value of another option (an alias named "--load-mode") and sets nothing. With none, the mode is "default" (auto).
 # $NoExtra: the loads of the speed test, which get no extra options (Get-ServerArgs -NoExtra).
 function Get-LaunchLoadMode([switch]$NoExtra) {
     $extra = [string]$ui.ExtraBox.Text
     if ($extra -match '(^|\s)(--load[-_]mode|-lm)(\s|=|$)') {
-        if ($NoExtra) { return 'default' }
+        $mode = 'default'
+        if ($NoExtra) { return $mode }
         $l = @($extra.Trim() -split '\s+')
-        $mode = ''
-        for ($i = 0; $i -lt $l.Count; $i++) {
-            if ($l[$i] -notmatch '^(--load[-_]mode|-lm)(=(.*))?$') { continue }
-            $mode = if ($Matches[2]) { $Matches[3] } elseif ($i + 1 -lt $l.Count) { $l[$i + 1] } else { '' }
-            for ($j = 0; $j -lt $i; $j++) { if ($l[$j] -notmatch '^-[^=]+=.') { return '' } }
+        for ($i = 0; $i + 1 -lt $l.Count; $i++) {
+            if ($l[$i] -cmatch '^(--load[-_]mode|-lm)$' -and $l[$i + 1] -cin $script:serverLoadModes) { $mode = $l[$i + 1] }
         }
-        $mode = $mode.Trim('"', "'").ToLowerInvariant()
-        return $(if ($mode -cin $script:loadModeWords -and $mode -ne 'default') { $mode } else { '' })
+        return $(if ($mode -ceq 'auto') { 'default' } else { $mode })
     }
     $d = $script:tune | Where-Object { $_.Name -eq 'LoadMode' }
     $t = Get-TuneText $d
-    if (-not $t) { return 'default' }
-    return $(if ($d.Map.ContainsKey($t)) { [string]$d.Map[$t] } else { '' })
+    return $(if ($t -and $d.Map.ContainsKey($t)) { [string]$d.Map[$t] } else { 'default' })
 }
 function Get-ModelSettingsNow {
     $k = $ui['T_CacheTypeK']; $v = $ui['T_CacheTypeV']
@@ -2005,8 +2002,8 @@ function Save-StartSnapshot {
     $old = if ($script:modelSettings.ContainsKey([string]$snap.Path)) { $script:modelSettings[[string]$snap.Path] } else { $null }
     foreach ($f in $script:modelMemFields) { $snap.Values | Add-Member -NotePropertyName $f -NotePropertyValue $(if ($old) { [string]$old.$f } else { '' }) -Force }
     $commit = Get-ServerCommitMiB
-    # the number and its load mode change only together; a load whose mode is not known keeps both of before
-    if ($commit -gt 0 -and $snap.Mode) { $snap.Values.CommitMiB = [string]$commit; $snap.Values.CommitMode = [string]$snap.Mode }
+    # the number and its load mode change only together
+    if ($commit -gt 0) { $snap.Values.CommitMiB = [string]$commit; $snap.Values.CommitMode = [string]$snap.Mode }
     Save-ModelSettingsNow $snap
     try { Save-Settings } catch { }
 }
@@ -8473,16 +8470,19 @@ if ($SelfTest) {
                 @{ Name = 'other mode'; Who = 'Start'; Extra = ''; Box = 2; Free = 20480; RecMode = 'none' },
                 @{ Name = 'other mode, short'; Who = 'Start'; Extra = ''; Box = 2; Free = 1946; RecMode = 'none' },
                 @{ Name = 'record of before'; Who = 'Start'; Extra = ''; Box = 0; Free = 20480; RecMode = $null },
-                # an alias named "--load-mode=mmap": llama-server takes it as the alias, and the load has the default mode
-                # (Get-TuneArgs does not pass the box then). Forge cannot know which options take a value: the mode is not known.
-                @{ Name = 'alias'; Who = 'Start'; Extra = '--alias --load-mode=mmap'; Box = 1; Free = 20480; RecMode = 'default' },
+                # llama-server b13039 takes no "--name=value", reads each word strictly, and its only option with two
+                # values takes two numbers. So for a load that reaches Ready, a separate --load-mode (or -lm) with a mode
+                # word after it is the option; any other --load-mode is the value of another option and sets no mode.
+                @{ Name = 'alias ='; Who = 'Start'; Extra = '--alias --load-mode=mmap'; Box = 1; Free = 20480; RecMode = 'default' },
+                @{ Name = 'alias =, then options'; Who = 'Start'; Extra = '--alias --load-mode=mmap --threads 8'; Box = 1; Free = 20480; RecMode = 'default' },
                 @{ Name = 'value not a mode'; Who = 'Start'; Extra = '--load-mode fast'; Box = 1; Free = 20480; RecMode = 'default' },
-                # an option with two values (--lora-scaled FILE SCALE) can take it as its second value
-                @{ Name = 'second value'; Who = 'Start'; Extra = '--lora-scaled a.gguf --load-mode=mmap'; Box = 1; Free = 20480; RecMode = 'default' },
-                @{ Name = 'second value, after a whole word'; Who = 'Start'; Extra = '--lora-scaled --a=1 --load-mode=mmap'; Box = 1; Free = 20480; RecMode = 'default' },
-                @{ Name = 'after a value'; Who = 'Start'; Extra = '--threads 8 --load-mode mmap'; Box = 1; Free = 20480; RecMode = 'default' },
-                @{ Name = 'after a whole option'; Who = 'Start'; Extra = '--threads=8 --load-mode mmap'; Box = 1; Free = 20480; RecMode = 'mmap' },
-                @{ Name = 'whole, after a whole option'; Who = 'Start'; Extra = '--threads=8 --load-mode=mmap'; Box = 1; Free = 20480; RecMode = 'mmap' })) {
+                @{ Name = 'upper case'; Who = 'Start'; Extra = '--load-mode MMAP'; Box = 1; Free = 20480; RecMode = 'default' },
+                @{ Name = 'auto'; Who = 'Start'; Extra = '--load-mode auto'; Box = 1; Free = 20480; RecMode = 'default' },
+                @{ Name = 'after a value'; Who = 'Start'; Extra = '--threads 8 --load-mode mmap'; Box = 1; Free = 20480; RecMode = 'mmap' },
+                @{ Name = 'short, after a value'; Who = 'Start'; Extra = '-ngl 99 -lm mmap'; Box = 1; Free = 20480; RecMode = 'mmap' },
+                @{ Name = 'alias, then the option'; Who = 'Start'; Extra = '--alias --load-mode --load-mode mmap'; Box = 1; Free = 20480; RecMode = 'mmap' },
+                @{ Name = 'the option, then an alias'; Who = 'Start'; Extra = '--load-mode mmap --alias --load-mode'; Box = 1; Free = 20480; RecMode = 'mmap' },
+                @{ Name = 'alias, then other options'; Who = 'Start'; Extra = '--alias --load-mode --threads 8'; Box = 1; Free = 20480; RecMode = 'default' })) {
             $script:runner = & $mkG; $script:testRunner = & $mkG; $script:gStarts = 0
             & $applyG
             $ui.ExtraBox.Text = $mc.Extra; $ui['T_LoadMode'].SelectedIndex = $mc.Box
@@ -8513,10 +8513,10 @@ if ($SelfTest) {
         $script:runner.P.PrivateMemorySize64 = 0
         $script:startSnapshot = Get-StartSnapshot; Save-StartSnapshot
         $mSeen.Kept = "$($script:modelSettings[$gModel].CommitMiB) $($script:modelSettings[$gModel].CommitMode)"
-        # a reading of a load whose mode is not known keeps the number of before and its mode
+        # an alias named "--load-mode=mmap": the load has the default mode, and its reading is saved with it
         $script:runner.P.PrivateMemorySize64 = [long]30000 * 1MB; $ui.ExtraBox.Text = '--alias --load-mode=mmap'
         $script:startSnapshot = Get-StartSnapshot; Save-StartSnapshot
-        $mSeen.ModeNotKnown = "$($script:modelSettings[$gModel].CommitMiB) $($script:modelSettings[$gModel].CommitMode)"
+        $mSeen.AliasSaved = "$($script:modelSettings[$gModel].CommitMiB) $($script:modelSettings[$gModel].CommitMode)"
         $ui.ExtraBox.Text = ''
         $ui['T_LoadMode'].SelectedIndex = 0
         # a value that is not a number is not kept; the settings of the model are
@@ -8666,6 +8666,8 @@ if ($SelfTest) {
     $mAskM = 'Windows has 1.9 GB of commit memory free. The last load of this model with load mode mmap took 27.2 GB. The largest programs: vmmemWSL 62.0 GB, sqlservr 28.2 GB.'
     $mTop = 'The largest programs: vmmemWSL 62.0 GB, sqlservr 28.2 GB.'; $mFixM = 'Stop a program that holds memory, or make the page file larger.'
     $mFix = 'Stop a program that holds memory, make the page file larger, or set Load mode to mmap (it needs less commit memory, but reads a prompt at less than half the speed).'
+    $wD = "asked 1: Windows has 20.0 GB of commit memory free. The last load of this model with the default load mode took 27.2 GB. $mTop $mFix Start anyway? | starts 1 | record mode: default"
+    $wM = "asked 1: Windows has 20.0 GB of commit memory free. The last load of this model with load mode mmap took 27.2 GB. $mTop $mFixM Start anyway? | starts 1 | record mode: mmap"
     $mNo = 'Not started: the commit memory of Windows is low.'
     $mFloor = 'Windows has 1.9 GB of commit memory free. No load of this model is known; under 4.0 GB a load is likely to fail. The largest programs: vmmemWSL 62.0 GB, sqlservr 28.2 GB.'
     $mWant = [ordered]@{
@@ -8686,14 +8688,17 @@ if ($SelfTest) {
         'mode: other mode' = 'asked 0:  | starts 1 | record mode: mmap'
         'mode: other mode, short' = "asked 1: Windows has 1.9 GB of commit memory free. No load of this model with load mode mmap is known; under 4.0 GB a load is likely to fail. $mTop $mFixM Start anyway? | starts 1 | record mode: mmap"
         'mode: record of before' = 'asked 0:  | starts 1 | record mode: default'
-        'mode: alias' = 'asked 0:  | starts 1 | record mode: '
-        'mode: value not a mode' = 'asked 0:  | starts 1 | record mode: '
-        'mode: second value' = 'asked 0:  | starts 1 | record mode: '
-        'mode: second value, after a whole word' = 'asked 0:  | starts 1 | record mode: '
-        'mode: after a value' = 'asked 0:  | starts 1 | record mode: '
-        'mode: after a whole option' = "asked 1: Windows has 20.0 GB of commit memory free. The last load of this model with load mode mmap took 27.2 GB. $mTop $mFixM Start anyway? | starts 1 | record mode: mmap"
-        'mode: whole, after a whole option' = "asked 1: Windows has 20.0 GB of commit memory free. The last load of this model with load mode mmap took 27.2 GB. $mTop $mFixM Start anyway? | starts 1 | record mode: mmap"
-        Record = '27853 mmap'; RoundTrip = '27853 mmap | 4096'; Kept = '27853 mmap'; ModeNotKnown = '27853 mmap'; Bad = '[] [] [] 4096'; ModeWord = 'mmap+mlock'; Offer = 'Collapsed'; Use = 'False'
+        'mode: alias =' = $wD
+        'mode: alias =, then options' = $wD
+        'mode: value not a mode' = $wD
+        'mode: upper case' = $wD
+        'mode: auto' = $wD
+        'mode: after a value' = $wM
+        'mode: short, after a value' = $wM
+        'mode: alias, then the option' = $wM
+        'mode: the option, then an alias' = $wM
+        'mode: alias, then other options' = $wD
+        Record = '27853 mmap'; RoundTrip = '27853 mmap | 4096'; Kept = '27853 mmap'; AliasSaved = '30000 default'; Bad = '[] [] [] 4096'; ModeWord = 'mmap+mlock'; Offer = 'Collapsed'; Use = 'False'
     }
     $mBadList = @(foreach ($k in $mWant.Keys) { if ([string]$mSeen[$k] -cne [string]$mWant[$k]) { "$k [$($mSeen[$k])], want [$($mWant[$k])]" } })
     Assert-Check (-not $gErr -and $mBadList.Count -eq 0) "the commit memory asks one question, last, and refuses nothing by itself; the record of a load keeps its commit memory beside the settings of the model (differs: $(if ($mBadList.Count) { $mBadList -join ' ; ' } else { 'none' })$(if ($gErr) { " | error: $gErr" }))"
