@@ -31,7 +31,7 @@ public class LaunchFacts {
     public MemoryFacts Memory;               // step "memory" only
     public long LastLoadCommitMiB = -1;      // CommitMiB of the record of the model, -1: none
     public string LastLoadCommitMode = "";   // the load mode of that number ("default", "none", "mmap"...), "": not known
-    public string LoadMode = "";
+    public string LoadMode = "";             // the load mode of this start: "default", "none", "mmap"...; "": not known
 }
 
 public static class LaunchCheck {
@@ -100,10 +100,11 @@ public static class LaunchCheck {
         string first;
         // the number of a load holds only for its load mode (Bryan, 2026-12-10: 26.2 to 26.6 GB with none, 11.6 GB with
         // mmap for one model). A number of another mode, or of no known mode, is not used: the floor decides.
+        // a record mode is a known word, so a start whose mode is not known ("") matches no number
         bool sameMode = f.LastLoadCommitMiB > 0 && !string.IsNullOrEmpty(f.LastLoadCommitMode)
             && string.Equals(f.LastLoadCommitMode, f.LoadMode, StringComparison.OrdinalIgnoreCase);
-        string mode = string.IsNullOrEmpty(f.LoadMode) || string.Equals(f.LoadMode, "default", StringComparison.OrdinalIgnoreCase)
-            ? "the default load mode" : "load mode " + f.LoadMode;
+        string mode = string.IsNullOrEmpty(f.LoadMode) ? "this load mode"
+            : string.Equals(f.LoadMode, "default", StringComparison.OrdinalIgnoreCase) ? "the default load mode" : "load mode " + f.LoadMode;
         if (sameMode) {
             if (free >= f.LastLoadCommitMiB) return null;
             first = "Windows has " + LoadDiagnosis.Gb(free) + " of commit memory free. The last load of this model with " + mode + " took " + LoadDiagnosis.Gb(f.LastLoadCommitMiB) + ".";

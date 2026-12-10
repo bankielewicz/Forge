@@ -204,6 +204,15 @@ namespace Forge.Native.Tests {
             Assert.Equal("Windows has 1.9 GB of commit memory free. No load of this model with the default load mode is known; under 4.0 GB a load is likely to fail.", Warn(Commit(1946, 27853, "default", "")).Lines[0]);
         }
 
+        // A start whose load mode Forge cannot know for sure (an option before --load-mode in the extra options can take it
+        // as its value) has the mode "": no number is used, also a number with no mode, and the text says "this load mode".
+        [Fact]
+        public void Commit_AModeNotKnown_UsesNoNumber() {
+            Assert.Null(Warn(Commit(20480, 27853, "", "")));
+            Assert.Null(Warn(Commit(20480, 27853, "", "default")));
+            Assert.Equal("Windows has 1.9 GB of commit memory free. No load of this model with this load mode is known; under 4.0 GB a load is likely to fail.", Warn(Commit(1946, 27853, "", "")).Lines[0]);
+        }
+
         [Fact]
         public void AnUnknownStep_GivesNothing() {
             Assert.Empty(LaunchCheck.Evaluate(AllBad("Start"), "other"));
