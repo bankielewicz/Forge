@@ -6948,6 +6948,12 @@ if ($SelfTest) {
         $memLines = @('load_tensors:        CUDA0 model buffer size =  9000.50 MiB', 'load_tensors:   CPU_Mapped model buffer size = 20000.00 MiB', 'llama_kv_cache:      CUDA0 KV buffer size =  1500.00 MiB', 'sched_reserve:      CUDA0 compute buffer size =   499.50 MiB', 'sched_reserve:  CUDA_Host compute buffer size =    80.00 MiB')
         $memT = Read-LoadMemory $memLines
         Assert-Check ($memT -eq 11000) "the tune counts the GPU memory of a load, not the memory of the CPU ($memT MiB)"
+        # the rule of today, kept before FitReport (src\FitReport.cs) reads it: decimals add up, any GPU backend
+        # counts, the debug and warning lines of a compute buffer ("is", "of", no "=") do not, the case of the
+        # letters does not matter, and a line can end with a CR
+        $memLines2 = @("load_tensors:      Vulkan0 model buffer size =  1234.25 MiB`r", 'llama_context:      cuda1 compute buffer size =    10.50 MiB', 'sched_reserve:      CUDA0 compute buffer size is   499.5000 MiB, matches expectation of 499.5000 MiB', 'sched_reserve:      CUDA0 compute buffer size of   499.5000 MiB, does not match expectation of 400.0000 MiB', 'load_tensors:          CPU model buffer size =   100.00 MiB', 'not a buffer line')
+        $memT2 = Read-LoadMemory $memLines2; $memT3 = Read-LoadMemory @()
+        Assert-Check ($memT2 -eq 1244.75 -and $memT3 -eq 0) "the tune counts each GPU buffer line of llama.cpp, and nothing else ($memT2 MiB, want 1244.75 | no lines: $memT3)"
         $rowsT = @([pscustomobject]@{ Moe = '28'; Loaded = $true; Gen = 30.0 }, [pscustomobject]@{ Moe = '24'; Loaded = $false; Gen = 99.0 }, [pscustomobject]@{ Moe = '32'; Loaded = $true; Gen = 36.0 })
         $bestT = Get-SpeedBest $rowsT; $noneT = Get-SpeedBest @([pscustomobject]@{ Moe = '24'; Loaded = $false; Gen = 99.0 })
         Assert-Check ($bestT.Moe -eq '32' -and $null -eq $noneT) "a set that does not load is not offered (best: $($bestT.Moe) | when no set loads: $(if ($noneT) { $noneT.Moe } else { 'none' }))"
