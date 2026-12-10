@@ -1,8 +1,8 @@
 #requires -Version 7.0
 # Builds lib\Forge.Native.dll from src\ (Forge's own C#) and writes lib\Forge.Native.sha256, the hash of the source
-# that the self test compares with src\. Needs the .NET SDK 8 or newer (dotnet). The build runs in -BuildDir, a
-# folder outside this repository: the source is copied there, obj and bin stay there, and only the finished DLL
-# comes back to lib\. A Forge or a self test that runs from this checkout locks lib\Forge.Native.dll: end it first.
+# that the self test compares with src\, and the hash of the DLL. Needs the .NET SDK 8 or newer (dotnet). The build
+# runs in the folder forge-native-build in -BuildDir, a folder outside this repository: the source is copied there,
+# obj and bin stay there, and only the finished DLL comes back to lib\. Nothing else in -BuildDir is touched. A Forge or a self test that runs from this checkout locks lib\Forge.Native.dll: end it first.
 # Example: pwsh -NoProfile -File tools\Build-Native.ps1 -BuildDir C:\Projects\_buildtmp\forge-native
 param([Parameter(Mandatory)][string]$BuildDir)
 $ErrorActionPreference = 'Stop'
@@ -19,12 +19,17 @@ $fn = $ast.Find({ param($a) $a -is [System.Management.Automation.Language.Functi
 if (-not $fn) { throw 'Get-NativeSourceHash is not in Forge.ps1.' }
 . ([scriptblock]::Create($fn.Extent.Text))
 
-$work = Join-Path $BuildDir 'src'
-$out = Join-Path $BuildDir 'out'
-foreach ($d in $work, $out) {
-    if (Test-Path -LiteralPath $d) { Remove-Item -LiteralPath $d -Recurse -Force }
-    New-Item -ItemType Directory -Force -Path $d | Out-Null
+# Only a folder that this script made is emptied: it holds the mark file.
+$home2 = Join-Path $BuildDir 'forge-native-build'
+$mark = Join-Path $home2 'made-by-Build-Native.txt'
+if (Test-Path -LiteralPath $home2) {
+    if (-not (Test-Path -LiteralPath $mark -PathType Leaf)) { throw "$home2 exists and was not made by this script. Remove it, or give another -BuildDir." }
+    Remove-Item -LiteralPath $home2 -Recurse -Force
 }
+$work = Join-Path $home2 'src'
+$out = Join-Path $home2 'out'
+foreach ($d in $work, $out) { New-Item -ItemType Directory -Force -Path $d | Out-Null }
+[System.IO.File]::WriteAllText($mark, "Made by tools\Build-Native.ps1 of Forge. It removes this folder at its next build.`n")
 Copy-Item -Path (Join-Path $src '*') -Destination $work
 & dotnet build (Join-Path $work 'Forge.Native.csproj') -c Release -o $out -nologo
 if ($LASTEXITCODE -ne 0) { throw "dotnet build failed with exit code $LASTEXITCODE." }
@@ -32,7 +37,8 @@ if ($LASTEXITCODE -ne 0) { throw "dotnet build failed with exit code $LASTEXITCO
 $dll = Join-Path $lib 'Forge.Native.dll'
 Copy-Item -LiteralPath (Join-Path $out 'Forge.Native.dll') -Destination $dll -Force
 $hash = Get-NativeSourceHash $src
-[System.IO.File]::WriteAllText((Join-Path $lib 'Forge.Native.sha256'), "$hash`n")
+$dllHash = (Get-FileHash -LiteralPath $dll -Algorithm SHA256).Hash.ToLowerInvariant()
+[System.IO.File]::WriteAllText((Join-Path $lib 'Forge.Native.sha256'), "source $hash`ndll $dllHash`n")
 
 # A virus scanner looks at each new DLL: load it in a new process before it ships.
 & (Get-Process -Id $PID).Path -NoProfile -Command "Add-Type -Path '$dll'; foreach (`$t in 'LlamaProcRunner', 'LlamaLoadProgress', 'LlamaStats', 'LlamaKillJob', 'LlamaGui.FinalPath') { if (-not (`$t -as [type])) { throw ""The DLL has no `$t."" } }; 'The DLL loads in a new process.'"

@@ -8767,7 +8767,10 @@ if ($SelfTest) {
     # not count (a checkout can give CRLF); a change of a .cs file or of the project file counts.
     $n2 = @{}; $n2Err = ''; $n2Dir = Join-Path ([System.IO.Path]::GetTempPath()) ('forge-native-test-' + [guid]::NewGuid().ToString('N'))
     try {
-        $n2.Recorded = ([System.IO.File]::ReadAllText((Join-Path $lib 'Forge.Native.sha256'))).Trim()
+        # the record: "source <hash>" and "dll <hash>", one per line
+        $n2Rec = @{}; foreach ($n2L in [System.IO.File]::ReadAllLines((Join-Path $lib 'Forge.Native.sha256'))) { $n2P = $n2L.Trim() -split '\s+', 2; if ($n2P.Count -eq 2) { $n2Rec[$n2P[0]] = $n2P[1] } }
+        $n2.Recorded = [string]$n2Rec['source']; $n2.DllRec = [string]$n2Rec['dll']
+        $n2.DllNow = (Get-FileHash -LiteralPath (Join-Path $lib 'Forge.Native.dll') -Algorithm SHA256).Hash.ToLowerInvariant()
         $n2.Now = Get-NativeSourceHash (Join-Path $PSScriptRoot 'src')
         New-Item -ItemType Directory -Path $n2Dir | Out-Null
         Copy-Item -Path (Join-Path $PSScriptRoot 'src\*') -Destination $n2Dir
@@ -8778,7 +8781,7 @@ if ($SelfTest) {
         [System.IO.File]::WriteAllText($n2Cs, $n2Text)
         [System.IO.File]::WriteAllText($n2Proj, [System.IO.File]::ReadAllText($n2Proj) + "<!-- a change -->`n"); $n2.Proj = Get-NativeSourceHash $n2Dir
     } catch { $n2Err = "$_" } finally { Remove-Item -LiteralPath $n2Dir -Recurse -Force -ErrorAction Ignore }
-    Assert-Check (-not $n2Err -and $n2.Recorded -match '^[0-9a-f]{64}$' -and $n2.Now -ceq $n2.Recorded -and $n2.Crlf -ceq $n2.Now -and $n2.Changed -ne $n2.Now -and $n2.Proj -ne $n2.Now) "lib\Forge.Native.dll matches src\ (the hash of its build: [$($n2.Recorded)] | of src\ now: [$($n2.Now)] | with CRLF: same $($n2.Crlf -ceq $n2.Now) | a changed .cs: differs $($n2.Changed -ne $n2.Now) | a changed project: differs $($n2.Proj -ne $n2.Now)$(if ($n2Err) { " | error: $n2Err" }))$(if ($n2.Now -and $n2.Now -cne $n2.Recorded) { ' | build it again: tools\Build-Native.ps1' })"
+    Assert-Check (-not $n2Err -and $n2.Recorded -match '^[0-9a-f]{64}$' -and $n2.Now -ceq $n2.Recorded -and $n2.DllRec -match '^[0-9a-f]{64}$' -and $n2.DllNow -ceq $n2.DllRec -and $n2.Crlf -ceq $n2.Now -and $n2.Changed -ne $n2.Now -and $n2.Proj -ne $n2.Now) "lib\Forge.Native.dll matches src\ (the hash of its build: [$($n2.Recorded)] | of src\ now: [$($n2.Now)] | the DLL is the one of that build: $($n2.DllRec -and $n2.DllNow -ceq $n2.DllRec) | with CRLF: same $($n2.Crlf -ceq $n2.Now) | a changed .cs: differs $($n2.Changed -ne $n2.Now) | a changed project: differs $($n2.Proj -ne $n2.Now)$(if ($n2Err) { " | error: $n2Err" }))$(if ($n2.Now -and $n2.Now -cne $n2.Recorded) { ' | build it again: tools\Build-Native.ps1' })"
     # When the DLL is missing, cannot load, or is made for a newer .NET, Forge compiles the source as before. The
     # classes are loaded already, so here no compile runs: the check shows the choice and the reason.
     $n3 = @{}; $n3Err = ''; $keepN3 = $script:nativeError; $n3Bad = Join-Path ([System.IO.Path]::GetTempPath()) ('forge-native-test-' + [guid]::NewGuid().ToString('N') + '.dll')
