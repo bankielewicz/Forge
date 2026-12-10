@@ -8108,6 +8108,170 @@ if ($SelfTest) {
         $mf.Top = @(Get-LargestPrograms).Count
     } catch { $mfErr = "$_" } finally { $script:nvidiaSmi = $keepMf.Smi; ${function:Get-CimInstance} = $keepMf.Cim }
     Assert-Check (-not $mfErr -and $mf.One -ceq '10146 12227 1 1946 127386 30720 97587' -and $mf.Two -ceq '2' -and $mf.None -ceq '-1 -1 -1 -1' -and $mf.Top -eq 2) "Get-MemoryFacts reads the GPU, the commit memory and the RAM, and -1 for what it cannot read (one card: [$($mf.One)] | two cards: [$($mf.Two)] | nothing: [$($mf.None)] | the largest programs: $($mf.Top)$(if ($mfErr) { " | error: $mfErr" }))"
+    # Part C (plan claim 3, LC-3.1): what the three starters refuse today, text by text and in order, recorded on
+    # 25a830f before the gate takes them. Each condition of a refusal is made true, the starter runs, and the top
+    # condition is taken away, until the starter launches. Stand-ins give the runners, the program file, the
+    # key, the port and the health; a temp models folder gives the model. No server starts.
+    $keepG = [pscustomobject]@{ Runner = $script:runner; TestRunner = $script:testRunner; Load = $script:loadProg; Exe = $script:ServerExe; Dir = $script:ModelsDir; Speed = $script:speedTest; Test = $script:test; Dl = $script:dl; Upd = $script:upd
+        Busy = $script:setupBusy; State = $script:state; Port = $ui.PortBox.Text; Extra = $ui.ExtraBox.Text; Ub = $ui['T_UBatch'].Text; Key = $ui.KeyChk.IsChecked; Ctx = $ui.CtxBox.Text; Vision = $ui.VisionChk.IsChecked
+        SetupText = $ui.SetupText.Text; SpeedText = $ui.SpeedTestText.Text; Active = $script:activePort; External = $script:external; Rows = $script:testRows; Cts = $script:testCts; SpBest = $script:speedBest; SpFor = $script:speedFor
+        Fn = @{}; Secrets = $script:secretValues; KeyReq = $script:keyRequired; StartKey = $script:startKey }
+    foreach ($n in 'Test-RestoreNeeded', 'Test-ProgramFile', 'Set-ServerExe', 'Get-LlamaHealth', 'Get-ApiKey', 'Test-KeyFileEmpty', 'Get-KeyFileProblem', 'Test-ServerOption', 'Get-MemoryFacts') { $keepG.Fn[$n] = (Get-Item "function:$n").ScriptBlock }
+    $gDir = Join-Path ([System.IO.Path]::GetTempPath()) ('forge-gate-test-' + [guid]::NewGuid().ToString('N'))
+    $gSeen = [ordered]@{}; $gErr = ''
+    try {
+        New-Item -ItemType Directory -Path $gDir | Out-Null
+        $gExe = Join-Path $gDir 'llama-server.exe'; [System.IO.File]::WriteAllBytes($gExe, [byte[]](1, 2, 3))
+        $gModel = Join-Path $gDir 'Gate-Q4.gguf'; [System.IO.File]::WriteAllBytes($gModel, [byte[]](1, 2, 3))
+        $script:ModelsDir = $gDir; Update-Models
+        $script:gStarts = 0
+        $mkG = { $f = [pscustomobject]@{ Running = $false; ExitCode = 0; JobError = ''; Lines = [System.Collections.Concurrent.ConcurrentQueue[string]]::new(); P = [pscustomobject]@{ Id = 4246; StartTime = [datetime]'2026-12-10T10:00:00' } }
+            $f | Add-Member -MemberType ScriptMethod -Name Start -Value { param($exe, $arguments, $cwd, $key, $envs) $script:gStarts++; $this.Running = $true }
+            $f | Add-Member -MemberType ScriptMethod -Name Stop -Value { $this.Running = $false }
+            $f | Add-Member -MemberType ScriptMethod -Name WaitOutput -Value { param($ms) }
+            $f.P | Add-Member -MemberType ScriptMethod -Name WaitForExit -Value { param($ms) $true }; $f }
+        $fakeLoadG = [pscustomobject]@{}; $fakeLoadG | Add-Member ScriptMethod Stop { }; $fakeLoadG | Add-Member ScriptMethod Start { param($url, $key, $sock) }
+        $script:loadProg = $fakeLoadG
+        ${function:Test-RestoreNeeded} = { [bool]$script:gOn['restore'] }
+        ${function:Test-ProgramFile} = { param([string]$path) -not $script:gOn['damaged'] }
+        ${function:Set-ServerExe} = { $script:ServerExe = if ($script:gOn['exe']) { Join-Path $script:gDirNow 'none\llama-server.exe' } else { Join-Path $script:gDirNow 'llama-server.exe' } }
+        ${function:Get-LlamaHealth} = { param([string]$port) if ($script:gOn['port in use']) { 'ready' } else { 'none' } }
+        ${function:Get-ApiKey} = { if ($script:gOn['no key']) { '' } else { 'made-up-gate-key-4417' } }
+        ${function:Test-KeyFileEmpty} = { param([string]$path) $false }
+        ${function:Get-KeyFileProblem} = { param([string]$path) if ($script:gOn['key problem']) { 'The key file has a line that is not usable.' } else { '' } }
+        ${function:Test-ServerOption} = { param([string]$exe, [string]$option) $false }
+        ${function:Get-MemoryFacts} = { [MemoryFacts]::new() }
+        $script:gDirNow = $gDir
+        # puts the window in the state of the conditions that are on
+        $applyG = {
+            $o = $script:gOn
+            $script:speedTest = if ($o['speed test']) { [pscustomobject]@{ StandIn = $true } } else { $null }
+            $script:test = if ($o['setup test']) { [pscustomobject]@{ Port = 1 } } else { $null }
+            $script:dl = if ($o['download']) { [pscustomobject]@{ Backend = 'cpu' } } else { $null }
+            $script:upd = if ($o['work']) { 'building' } else { $null }
+            $script:setupBusy = $false
+            $ui.PortBox.Text = if ($o['port']) { 'x' } else { '8131' }
+            & ${function:Set-ServerExe}
+            $ui.ExtraBox.Text = if ($o['key in options']) { '--api-key sk-made-up-77' } else { '' }
+            $ui['T_UBatch'].Text = if ($o['setting']) { 'abc' } else { '' }
+            $ui.KeyChk.IsChecked = [bool]($o['no key'] -or $o['key problem'])
+            $ui.CtxBox.Text = if ($o['context']) { 'x' } else { '4096' }
+            if ($o['no model']) { $ui.ModelBox.SelectedIndex = -1 } else { for ($i = 0; $i -lt $ui.ModelBox.Items.Count; $i++) { if ($ui.ModelBox.Items[$i].Path -eq $gModel) { $ui.ModelBox.SelectedIndex = $i } } }
+            if ($o['running']) { if ($script:state -ne 'Loading') { Set-State 'Loading' 'Loading model...' } } elseif ($script:state -ne 'Stopped') { Set-State 'Stopped' 'Stopped' }
+        }
+        $gOrder = @{
+            Start = @('speed test', 'setup test', 'download', 'work', 'restore', 'port', 'exe', 'damaged', 'key in options', 'setting', 'no key', 'key problem', 'no model', 'port in use')
+            SetupTest = @('work', 'restore', 'running', 'exe', 'damaged', 'no model')
+            SpeedTest = @('work', 'restore', 'running', 'exe', 'damaged', 'no model', 'context', 'setting')
+        }
+        foreach ($who in 'Start', 'SetupTest', 'SpeedTest') {
+            $script:gOn = @{}; foreach ($c in $gOrder[$who]) { $script:gOn[$c] = $true }
+            foreach ($c in @($gOrder[$who]) + @('(none)')) {
+                $script:runner = & $mkG; $script:testRunner = & $mkG; $script:gStarts = 0
+                & $applyG
+                $logBefore = $script:logLines.Count
+                switch ($who) {
+                    'Start' {
+                        # the error lines of an earlier start are no cause of this one (Part B: reset at each start)
+                        $script:loadLog.Reset(); $script:loadLog.Add('0.00.000.001 E an error line of an earlier start')
+                        Start-Server
+                        $said = if ($c -eq '(none)') { "(launched), error lines kept: $($script:loadLog.ErrorLines.Count)" } else { (@($script:logLines | Select-Object -Skip $logBefore) -join ' / ') }
+                        $gSeen["$who $c"] = "$said | $($ui.StateText.Text) | starts $($script:gStarts)"
+                    }
+                    'SetupTest' { $ui.SetupText.Text = ''; Start-SetupTest; $gSeen["$who $c"] = "$($ui.SetupText.Text) | starts $($script:gStarts)" }
+                    'SpeedTest' { $ui.SpeedTestText.Text = ''; Start-SpeedTest; $gSeen["$who $c"] = "$($ui.SpeedTestText.Text -replace '(?s)\r?\n.*$', '') | starts $($script:gStarts)" }
+                }
+                # after a launch: back to no work
+                try { if ($script:speedTest -and -not $script:speedTest.StandIn) { $script:speedTest = $null } } catch { }
+                $script:test = $null; $script:setupBusy = $false; $script:upd = $null; $script:speedTest = $null
+                if ($script:state -ne 'Stopped') { Set-State 'Stopped' 'Stopped' }
+                if ($c -ne '(none)') { $script:gOn[$c] = $false }
+            }
+        }
+        # a file of the start is gone after the scan: the model file, a part of a split model, the picture file
+        # (Images on). Today the tests say the text of no model, and Start has no such refusal.
+        $gBig1 = Join-Path $gDir 'Big-Q4-00001-of-00002.gguf'; $gBig2 = Join-Path $gDir 'Big-Q4-00002-of-00002.gguf'; $gPic = Join-Path $gDir 'mmproj-Gate-f16.gguf'
+        $script:gOn = @{}
+        foreach ($gone in 'file gone', 'part gone', 'picture gone') {
+            foreach ($who in 'Start', 'SetupTest', 'SpeedTest') {
+                if ($who -eq 'SetupTest' -and $gone -eq 'picture gone') { continue }
+                $script:runner = & $mkG; $script:testRunner = & $mkG; $script:gStarts = 0
+                foreach ($fp in $gModel, $gBig1, $gBig2, $gPic) { [System.IO.File]::WriteAllBytes($fp, [byte[]](1, 2, 3)) }
+                Update-Models; & $applyG
+                $gSel = if ($gone -eq 'part gone') { $gBig1 } else { $gModel }
+                for ($i = 0; $i -lt $ui.ModelBox.Items.Count; $i++) { if ($ui.ModelBox.Items[$i].Path -eq $gSel) { $ui.ModelBox.SelectedIndex = $i } }
+                $ui.VisionChk.IsChecked = ($gone -eq 'picture gone')
+                Remove-Item -LiteralPath $(switch ($gone) { 'file gone' { $gModel } 'part gone' { $gBig2 } default { $gPic } }) -Force
+                $logBefore = $script:logLines.Count
+                switch ($who) {
+                    'Start' { Start-Server; $said = if ($script:gStarts) { '(launched)' } else { (@($script:logLines | Select-Object -Skip $logBefore) -join ' / ') }; $said = "$said | $($ui.StateText.Text)" }
+                    'SetupTest' { $ui.SetupText.Text = ''; Start-SetupTest; $said = $ui.SetupText.Text }
+                    'SpeedTest' { $ui.SpeedTestText.Text = ''; Start-SpeedTest; $said = $ui.SpeedTestText.Text -replace '(?s)\r?\n.*$', '' }
+                }
+                $inBox = [bool]@($ui.ModelBox.Items | Where-Object { $_.Path -eq $gSel -and ($gone -ne 'picture gone' -or $_.Mmproj) }).Count
+                $gSeen["$who $gone"] = "$said | starts $($script:gStarts) | in the box: $inBox"
+                $script:test = $null; $script:setupBusy = $false; $script:speedTest = $null
+                if ($script:state -ne 'Stopped') { Set-State 'Stopped' 'Stopped' }
+            }
+        }
+    } catch { $gErr = "$_ at $($_.InvocationInfo.ScriptLineNumber)" } finally {
+        foreach ($n in $keepG.Fn.Keys) { Set-Item "function:$n" $keepG.Fn[$n] }
+        $script:runner = $keepG.Runner; $script:testRunner = $keepG.TestRunner; $script:loadProg = $keepG.Load; $script:ServerExe = $keepG.Exe; $script:speedTest = $keepG.Speed; $script:test = $keepG.Test; $script:dl = $keepG.Dl; $script:upd = $keepG.Upd
+        $script:setupBusy = $keepG.Busy; $ui.PortBox.Text = $keepG.Port; $ui.ExtraBox.Text = $keepG.Extra; $ui['T_UBatch'].Text = $keepG.Ub; $ui.KeyChk.IsChecked = $keepG.Key; $ui.CtxBox.Text = $keepG.Ctx; $ui.VisionChk.IsChecked = $keepG.Vision
+        $ui.SetupText.Text = $keepG.SetupText; $ui.SpeedTestText.Text = $keepG.SpeedText; $script:activePort = $keepG.Active; $script:external = $keepG.External; $script:testRows = $keepG.Rows; $script:testCts = $keepG.Cts; $script:speedBest = $keepG.SpBest; $script:speedFor = $keepG.SpFor
+        $script:secretValues = $keepG.Secrets; $script:keyRequired = $keepG.KeyReq; $script:startKey = $keepG.StartKey
+        if ($script:state -ne $keepG.State) { Set-State $keepG.State $keepG.State }
+        $script:ModelsDir = $keepG.Dir; Update-Models
+        Remove-Item -LiteralPath $gDir -Recurse -Force -ErrorAction Ignore
+    }
+    # the texts with no temp folder and no user folder in them (the repository is public)
+    foreach ($k in @($gSeen.Keys)) { $gSeen[$k] = ([string]$gSeen[$k]).Replace($gDir, '<dir>').Replace($keyFile, '<key file>') }
+    $gRun = 'Not started: the last build failed and the old programs could not be put back. Press Build again on the Update tab.'
+    $gDamaged = 'The llama-server.exe of this computer is damaged: its headers are cut off. Build again on the Update tab, or download the programs again on the Setup page.'
+    $gWant = [ordered]@{
+        'Start speed test' = 'Not started: the speed test of the Performance page runs its own server now. Wait until it is complete, or cancel it. | Stopped | starts 0'
+        'Start setup test' = 'Not started: the Setup test runs its own server now. Wait until the test is complete, or cancel it on the Setup page. | Stopped | starts 0'
+        'Start download' = 'Not started: Setup replaces the server programs now. Wait until that download is complete. | Stopped | starts 0'
+        'Start work' = 'Not started: an update or a build runs. See the Update tab. | Stopped | starts 0'
+        'Start restore' = "$gRun | Stopped | starts 0"
+        'Start port' = 'Not started: the port must be a whole number from 1 to 65535. | Not started: port not valid | starts 0'
+        'Start exe' = 'llama-server.exe not found: <dir>\none\llama-server.exe. See the Update tab. | Stopped | starts 0'
+        'Start damaged' = "Not started: <dir>\llama-server.exe is not a whole program file. $gDamaged | Not started: program damaged | starts 0"
+        'Start key in options' = 'Not started: the extra options hold a key or token (--api-key, --hf-token). / Put the key in a text file and use --api-key-file <file>. For a Hugging Face token, set HF_TOKEN in Windows. | Not started: key in options | starts 0'
+        'Start setting' = 'Not started: Physical batch size: use a whole number from 1 to 1000000. / Correct the value in Performance settings, or make the field empty. | Not started: a setting is not valid | starts 0'
+        'Start no key' = 'Not started: an API key is required, and <key file> holds no usable key. Press New key to replace the file. | Not started: no API key | starts 0'
+        'Start key problem' = 'Not started: The key file has a line that is not usable. Use a key of normal characters. | Not started: key not usable | starts 0'
+        'Start no model' = 'No model found in <dir> | Stopped | starts 0'
+        'Start port in use' = 'A llama-server already runs on port 8131. | Stopped | starts 0'
+        'Start (none)' = '(launched), error lines kept: 0 | Loading model... | starts 1'
+        'SetupTest work' = 'Another task runs now. Try again when it is complete. | starts 0'
+        'SetupTest restore' = "$gRun | starts 0"
+        'SetupTest running' = 'Stop the server first. The test loads the model a second time, and the memory is not sufficient for two. | starts 0'
+        'SetupTest exe' = 'There is no llama-server.exe to test. | starts 0'
+        'SetupTest damaged' = "$gDamaged | starts 0"
+        'SetupTest no model' = 'Select a model in the box at the top first. | starts 0'
+        'SetupTest (none)' = 'The test loads the model... | starts 1'
+        'SpeedTest work' = 'Another task runs now. Try again when it is complete. | starts 0'
+        'SpeedTest restore' = "$gRun | starts 0"
+        'SpeedTest running' = 'Stop the server first: the test loads the model, and the memory is not sufficient for two. | starts 0'
+        'SpeedTest exe' = 'There is no llama-server.exe to test. | starts 0'
+        'SpeedTest damaged' = "$gDamaged | starts 0"
+        'SpeedTest no model' = 'Select a model in the box at the top first. | starts 0'
+        'SpeedTest context' = 'Set the context size on this page first: the test loads at that size. | starts 0'
+        'SpeedTest setting' = 'Correct the Performance settings first, as for Start: Physical batch size: use a whole number from 1 to 1000000. | starts 0'
+        'SpeedTest (none)' = 'Load 1 of 7... | starts 1'
+        'Start file gone' = '(launched) | Loading model... | starts 1 | in the box: True'
+        'SetupTest file gone' = 'Select a model in the box at the top first. | starts 0 | in the box: True'
+        'SpeedTest file gone' = 'Select a model in the box at the top first. | starts 0 | in the box: True'
+        'Start part gone' = '(launched) | Loading model... | starts 1 | in the box: True'
+        'SetupTest part gone' = 'The test loads the model... | starts 1 | in the box: True'
+        'SpeedTest part gone' = 'Load 1 of 7... | starts 1 | in the box: True'
+        'Start picture gone' = '(launched) | Loading model... | starts 1 | in the box: True'
+        'SpeedTest picture gone' = 'Load 1 of 7... | starts 1 | in the box: True'
+    }
+    $gBad = @(foreach ($k in $gWant.Keys) { if ([string]$gSeen[$k] -cne [string]$gWant[$k]) { "$k [$($gSeen[$k])], want [$($gWant[$k])]" } })
+    if ($gSeen.Count -ne $gWant.Count) { $gBad += "recorded $($gSeen.Count) cases, want $($gWant.Count)" }
+    Assert-Check (-not $gErr -and $gBad.Count -eq 0) "each starter refuses with the texts of today, in their order, and starts no server then (differs: $(if ($gBad.Count) { $gBad -join ' ; ' } else { 'none' })$(if ($gErr) { " | error: $gErr" }))"
     # Plan item 3, AC-3.2: the speed comes from a saved /metrics sample (the two gauges, not the counters). A 0
     # after a time with no work keeps the speed of the last work. /slots is asked only while a request is in work
     # (a request for /slots wakes a sleeping server). A refusal stops the requests until the next start. The bar
