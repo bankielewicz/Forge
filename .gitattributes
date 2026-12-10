@@ -4,6 +4,7 @@
 *.cs text eol=lf
 *.csproj text eol=lf
 *.sha256 text eol=lf
+*.log text eol=lf
 *.cmd text eol=crlf
 *.dll binary
 *.png binary

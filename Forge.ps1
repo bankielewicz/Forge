@@ -49,6 +49,10 @@ function Import-ForgeNative([string]$dll = $script:nativeDll, [string]$dir = $sc
     }
     if (-not ('LlamaProcRunner' -as [type])) { Add-Type -TypeDefinition ([System.IO.File]::ReadAllText((Join-Path $dir 'LlamaNative.cs'))) }
     if (-not ('LlamaGui.FinalPath' -as [type])) { Add-Type -TypeDefinition ([System.IO.File]::ReadAllText((Join-Path $dir 'FinalPath.cs'))) }
+    # the rules (FitReport and the files that come after it) have no window code and no call into Windows; one
+    # compile for all of them, so that one can use the classes of another
+    $rules = @(Get-ChildItem -LiteralPath $dir -File | Where-Object { $_.Extension -eq '.cs' -and $_.Name -notin 'LlamaNative.cs', 'FinalPath.cs', 'KillJob.cs' } | ForEach-Object { $_.FullName })
+    if ($rules.Count -and -not ('FitReport' -as [type])) { Add-Type -Path $rules }
     return 'source'
 }
 $script:nativeFrom = Import-ForgeNative
@@ -3697,11 +3701,10 @@ function Read-SpeedTimings([string]$json) {
     return [pscustomobject]@{ Prompt = [double]$r.timings.prompt_per_second; Gen = [double]$r.timings.predicted_per_second }
 }
 # the GPU memory of a load, from the buffer lines of llama.cpp ("CUDA0 model buffer size = 9876.54 MiB"). The
-# buffers of the CPU and of the host (CPU, CPU_Mapped, CUDA_Host) do not count.
+# buffers of the CPU and of the host (CPU, CPU_Mapped, CUDA_Host) do not count. FitReport (src\FitReport.cs) has
+# the rule; it also reads the placement lines of the fit.
 function Read-LoadMemory([string[]]$lines) {
-    $mib = 0.0
-    foreach ($l in $lines) { if ($l -match '\b(CUDA\d+|Vulkan\d+|ROCm\d+|SYCL\d+)\s+[A-Za-z0-9_ ]*?buffer size\s*=\s*([\d.]+)\s*MiB') { $mib += [double]$Matches[2] } }
-    return $mib
+    return [FitReport]::Parse([string[]]@($lines)).GpuBufferMiB
 }
 function Get-SpeedBest($rows) { return @($rows | Where-Object { $_.Loaded -and $_.Gen -gt 0 } | Sort-Object Gen -Descending | Select-Object -First 1)[0] }
 # Use: the layers, the expert layers, -ub, flash attention and the KV types of the set; the context size stays.
@@ -8766,7 +8769,7 @@ if ($SelfTest) {
     # Round 3 (Bryan, 2026-12-10): Forge's C# comes from lib\Forge.Native.dll, a .NET SDK build of src\, so a normal
     # start compiles nothing (a virus scanner refused some of it compiled in memory). Each class is from that file.
     $n1Dll = Join-Path $lib 'Forge.Native.dll'
-    $n1Loc = foreach ($n1T in 'LlamaProcRunner', 'LlamaLoadProgress', 'LlamaStats', 'LlamaKillJob', 'LlamaGui.FinalPath') { $n1Ty = $n1T -as [type]; "$n1T=$(if ($n1Ty) { $n1Ty.Assembly.Location } else { 'none' })" }
+    $n1Loc = foreach ($n1T in 'LlamaProcRunner', 'LlamaLoadProgress', 'LlamaStats', 'LlamaKillJob', 'LlamaGui.FinalPath', 'FitReport', 'FitDevice') { $n1Ty = $n1T -as [type]; "$n1T=$(if ($n1Ty) { $n1Ty.Assembly.Location } else { 'none' })" }
     $n1Bad = @($n1Loc | Where-Object { ($_ -split '=', 2)[1] -ne $n1Dll })
     Assert-Check ($script:nativeFrom -eq 'lib' -and $n1Bad.Count -eq 0) "the C# of Forge comes from lib\Forge.Native.dll, so a normal start compiles nothing (from: [$($script:nativeFrom)] | .NET $([Environment]::Version) | not from the DLL: [$($n1Bad -join ' ')]$(if ($script:nativeError) { " | $($script:nativeError)" }))"
     # The DLL matches the source: the hash that the build wrote beside it equals the hash of src\ now. Line ends do
@@ -8796,7 +8799,7 @@ if ($SelfTest) {
         $n3.Old = "$(Import-ForgeNative -major 7) [$($script:nativeError)]"
         [System.IO.File]::WriteAllText($n3Bad, 'not a program file')
         $script:nativeError = ''; $n3.Bad = "$(Import-ForgeNative $n3Bad) [$(if ($script:nativeError) { 'an error' })]"
-        $n3.Types = [bool](('LlamaProcRunner' -as [type]) -and ('LlamaGui.FinalPath' -as [type]))
+        $n3.Types = [bool](('LlamaProcRunner' -as [type]) -and ('LlamaGui.FinalPath' -as [type]) -and ('FitReport' -as [type]))
     } catch { $n3Err = "$_" } finally { $script:nativeError = $keepN3; Remove-Item -LiteralPath $n3Bad -Force -ErrorAction Ignore }
     Assert-Check (-not $n3Err -and $n3.Missing -match '^source \[.*is missing\]$' -and $n3.Old -match '^source \[the DLL is made for \.NET 8, this PowerShell runs on \.NET 7\]$' -and $n3.Bad -ceq 'source [an error]' -and $n3.Types) "without a DLL that loads, Forge compiles its C# as before (missing: [$($n3.Missing)] | an older .NET: [$($n3.Old)] | not a DLL: [$($n3.Bad)] | classes there: $($n3.Types)$(if ($n3Err) { " | error: $n3Err" }))"
     # The DLL that runs was built from src\ as it is now: the build writes the hash of src\ into the DLL itself, so a

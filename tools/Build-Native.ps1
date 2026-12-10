@@ -44,6 +44,6 @@ $dllHash = (Get-FileHash -LiteralPath $dll -Algorithm SHA256).Hash.ToLowerInvari
 [System.IO.File]::WriteAllText((Join-Path $lib 'Forge.Native.sha256'), "source $hash`ndll $dllHash`n")
 
 # A virus scanner looks at each new DLL: load it in a new process before it ships.
-& (Get-Process -Id $PID).Path -NoProfile -Command "Add-Type -Path '$dll'; foreach (`$t in 'LlamaProcRunner', 'LlamaLoadProgress', 'LlamaStats', 'LlamaKillJob', 'LlamaGui.FinalPath') { if (-not (`$t -as [type])) { throw ""The DLL has no `$t."" } }; 'The DLL loads in a new process.'"
+& (Get-Process -Id $PID).Path -NoProfile -Command "Add-Type -Path '$dll'; foreach (`$t in 'LlamaProcRunner', 'LlamaLoadProgress', 'LlamaStats', 'LlamaKillJob', 'LlamaGui.FinalPath', 'FitReport', 'FitDevice') { if (-not (`$t -as [type])) { throw ""The DLL has no `$t."" } }; 'The DLL loads in a new process.'"
 if ($LASTEXITCODE -ne 0) { throw 'The new DLL did not load.' }
 "Built lib\Forge.Native.dll. Source hash: $hash"
