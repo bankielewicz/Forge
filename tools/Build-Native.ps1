@@ -36,9 +36,10 @@ $hash = Get-NativeSourceHash $work
 & dotnet build (Join-Path $work 'Forge.Native.csproj') -c Release -o $out -nologo "-p:ForgeSourceHash=$hash"
 if ($LASTEXITCODE -ne 0) { throw "dotnet build failed with exit code $LASTEXITCODE." }
 
+# src\ must still be the source that was built, before anything in lib\ is written
+if ((Get-NativeSourceHash $src) -cne $hash) { throw 'src changed during the build: build again. lib is not changed.' }
 $dll = Join-Path $lib 'Forge.Native.dll'
 Copy-Item -LiteralPath (Join-Path $out 'Forge.Native.dll') -Destination $dll -Force
-if ((Get-NativeSourceHash $src) -cne $hash) { throw 'src changed during the build: build again.' }
 $dllHash = (Get-FileHash -LiteralPath $dll -Algorithm SHA256).Hash.ToLowerInvariant()
 [System.IO.File]::WriteAllText((Join-Path $lib 'Forge.Native.sha256'), "source $hash`ndll $dllHash`n")
 
