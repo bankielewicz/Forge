@@ -7933,6 +7933,28 @@ if ($SelfTest) {
     }
     $rOk = -not $rErr -and $rSeen.First -ceq '8123|4242|2026-12-09T10:00:00' -and $rSeen.During -eq 1 -and $rSeen.After -eq 2 -and $rSeen.Blocked -eq 2 -and $rSeen.Outside -eq 0 -and $rSeen.OutsideText -ceq 'Forge shows the speed and the slots only for a server that it started.' -and $rSeen.OutsideMem -match 'RAM \d+ / \d+ GB' -and $rSeen.FailWait -eq 0 -and $rSeen.Loading -eq 0 -and $rSeen.Stopped -eq 0 -and $rSeen.Progress -ceq '8123|4242|2026-12-09T10:00:00'
     Assert-Check $rOk "the live numbers ask only the port, id and start time of the server of this window, never a server started outside, and wait after a failed check (first: [$($rSeen.First)] | in the next 20 s: $($rSeen.During), want 1 | after 30 s: $($rSeen.After), want 2 | after a refusal: $($rSeen.Blocked), want 2 | started outside: $($rSeen.Outside) [$($rSeen.OutsideText)] [$($rSeen.OutsideMem)] | after a round with no answer: $($rSeen.FailWait), want 0 | loading: $($rSeen.Loading) | stopped: $($rSeen.Stopped) | the loading progress with a key: [$($rSeen.Progress)]$(if ($rErr) { " | error: $rErr" }))"
+    # The two texts of Forge for "unknown model architecture" (src/llama.cpp:374 with src/llama-model.cpp:436): the
+    # log has each one time after that server ended. Recorded before they move into the table of the causes (Part B).
+    $keepU = [pscustomobject]@{ Runner = $script:runner; State = $script:state; External = $script:external; Stop = $script:stopAsked; Port = $script:activePort }
+    $uSeen = @{}; $uErr = ''
+    try {
+        foreach ($uCase in @(@{ Name = 'NotAModel'; Line = "0.00.900.100 E llama_model_load: error loading model: unknown model architecture: ''"; Text = 'Forge: this file is not a model (for example an "imatrix" data file). Select a different file.' },
+                             @{ Name = 'TooOld'; Line = "0.00.900.100 E llama_model_load: error loading model: unknown model architecture: 'qwen9'"; Text = 'Forge: this llama.cpp is too old for this model, or the file is not a model. Update llama.cpp, or select a different file.' })) {
+            $fakeU = [pscustomobject]@{ Running = $true; ExitCode = 1; P = [pscustomobject]@{ Id = 4243; StartTime = [datetime]'2026-12-10T10:00:00' }; Lines = [System.Collections.Concurrent.ConcurrentQueue[string]]::new() }
+            $fakeU | Add-Member -MemberType ScriptMethod -Name Stop -Value { $this.Running = $false }
+            $script:runner = $fakeU; $script:external = $false; $script:stopAsked = $false; $script:activePort = '8123'
+            Set-State 'Loading' 'Loading model...'
+            $uBefore = @($script:logLines | Where-Object { $_ -ceq $uCase.Text }).Count
+            $fakeU.Lines.Enqueue("0.00.090.874 I srv    load_model: loading model 'C:\m\x.gguf'"); $fakeU.Lines.Enqueue($uCase.Line); $fakeU.Lines.Enqueue('0.01.064.763 E srv  server_run_i: exiting due to model loading error')
+            $fakeU.Running = $false
+            Update-Status; Update-Status
+            $uSeen[$uCase.Name] = "$(@($script:logLines | Where-Object { $_ -ceq $uCase.Text }).Count - $uBefore) $($script:state)"
+        }
+    } catch { $uErr = "$_" } finally {
+        $script:runner = $keepU.Runner; $script:external = $keepU.External; $script:stopAsked = $keepU.Stop; $script:activePort = $keepU.Port
+        Set-State $keepU.State $keepU.State
+    }
+    Assert-Check (-not $uErr -and $uSeen.NotAModel -ceq '1 Failed' -and $uSeen.TooOld -ceq '1 Failed') "the log gives the text of Forge for an unknown model architecture one time after the server ended (not a model: [$($uSeen.NotAModel)] | too old: [$($uSeen.TooOld)], want 1 Failed$(if ($uErr) { " | error: $uErr" }))"
     # Plan item 3, AC-3.2: the speed comes from a saved /metrics sample (the two gauges, not the counters). A 0
     # after a time with no work keeps the speed of the last work. /slots is asked only while a request is in work
     # (a request for /slots wakes a sleeping server). A refusal stops the requests until the next start. The bar
