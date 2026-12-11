@@ -6762,7 +6762,7 @@ function Get-DocLinkProblems([string]$text, [string]$dir, [string]$root = $dir) 
     $out = [System.Collections.Generic.List[string]]::new()
     $top = [System.IO.Path]::GetFullPath($root).TrimEnd('\')
     foreach ($link in @(Get-DocLinks $text)) {
-        $cur = $dir; $ok = -not $link.StartsWith('/')
+        $cur = $dir; $ok = $link -notmatch '^[\\/]'   # a browser reads \ as /
         foreach ($part in (($link -split '#', 2)[0] -split '[\\/]')) {
             if (-not $ok) { break }
             if (-not $part -or $part -eq '.') { continue }
@@ -10670,10 +10670,12 @@ if ($SelfTest) {
         $dl.ClimbsOut = @(Get-DocLinkProblems '[c](../CHANGELOG.md)' $dlSub $dlSub) -join ','
         $dl.RootHigher = @(Get-DocLinkProblems '[c](../CHANGELOG.md)' $dlSub $dlDir) -join ','
         $dl.HostRoot = & $dlT '![p](/screenshots/Perf.png)'
+        # a browser reads \ as /: a link that starts with \ goes to the root of the host too
+        $dl.HostRootBack = & $dlT '<img src="\screenshots\Perf.png">'
     } catch { $dlErr = "$_" } finally { Remove-Item -LiteralPath $dlDir -Recurse -Force -ErrorAction Ignore }
     $dlWant = [ordered]@{ Good = ''; MissingPic = 'screenshots/Gone.png'; Web = ''; Anchor = ''; FileAnchorThere = ''; FileAnchorGone = 'gone.html#features'
         MdPicture = ''; HtmlSrc = 'screenshots/Gone2.png'; HtmlHref = 'gone2.html'; Case = 'screenshots/perf.png'
-        ClimbsOut = '../CHANGELOG.md'; RootHigher = ''; HostRoot = '/screenshots/Perf.png' }
+        ClimbsOut = '../CHANGELOG.md'; RootHigher = ''; HostRoot = '/screenshots/Perf.png'; HostRootBack = '\screenshots\Perf.png' }
     $dlDiff = @($dlWant.Keys | Where-Object { [string]$dl[$_] -cne $dlWant[$_] } | ForEach-Object { "$_ [$($dl[$_])], want [$($dlWant[$_])]" })
     Assert-Check (-not $dlErr -and $dlDiff.Count -eq 0) "the check of the links of the docs finds each local file that is not there, by case too (D-a; differs: $($dlDiff -join ' ; ')$(if ($dlErr) { " | error: $dlErr" }))"
     # Part D (b): README.md, CHANGELOG.md and the two pages of docs\ are there, and each local link and picture works
