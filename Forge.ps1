@@ -5718,7 +5718,7 @@ function Backup-Programs {
     # leftover does.
     $side = "$old$($script:copySideSuffix)"
     if (-not (Test-Path -LiteralPath $old) -and (Test-Path -LiteralPath $side) -and (Test-Path -LiteralPath "$old.new") -and [System.IO.File]::Exists((Join-Path $side $script:copyManifestName))) {
-        throw "the earlier copy of the programs is in $side and could not be put back. Close the program that uses it, then build again. If no program uses it, move that folder out of build-win and keep it (it can still be the earlier build), then build again: this build then has no way back."
+        throw "the earlier copy of the programs is in $side and could not be put back. Close the program that uses it, then build again. If no program uses it, move that folder out of build-win and keep it (it can still be the earlier build, but Go back does not use it there), then build again: the build keeps a copy of the programs in bin as its way back."
     }
     # After a rollback that failed, bin can be a mix and the copy is the last build that works.
     # Keep that copy: it stays the one to put back until a build completes.
@@ -8204,8 +8204,16 @@ if ($SelfTest) {
             $gErr2 = ''; try { Backup-Programs } catch { $gErr2 = $_.Exception.Message }
             $script:gHold.Dispose(); $script:gHold = $null
             $chkG.SideHeld = [bool]$gErr2 -and (& $gIsOld $gSide) -and -not $script:backupMade
-            # its text tells no one to remove or delete the copy: it can be whole (a move refused for another reason)
-            $chkG.KeepText = $gErr2 -notmatch '(?i)remove|delete' -and $gErr2.Contains('move that folder out of build-win')
+            # its text tells no one to remove or delete the copy: it can be whole (a move refused for another reason). The
+            # path is taken out first: a temp folder can have such a word in its name. And what it says holds: with the
+            # folder moved out, the next build keeps a copy of the programs in bin as its way back.
+            $gText = $gErr2.Replace($gSide, '')
+            $chkG.KeepText = $gText -notmatch '(?i)remove|delete' -and $gText.Contains('move that folder out of build-win') -and $gText.Contains('the build keeps a copy of the programs in bin as its way back')
+            $gOut = "$gRoot\moved-out"; [System.IO.Directory]::Move($gSide, $gOut)
+            $gErr5 = ''; try { Backup-Programs } catch { $gErr5 = $_.Exception.Message }
+            $chkG.MovedOut = -not $gErr5 -and $script:backupMade -and (& $gIsNew $gOld) -and (& $gClean) -and (& $gIsOld $gOut)
+            $script:backupMade = $false; Remove-Item -LiteralPath $gOld -Recurse -Force; [System.IO.Directory]::Move($gOut, $gSide)
+            Copy-Item -LiteralPath $gBin -Destination "$gOld.new" -Recurse; Write-CopyManifest "$gOld.new"
             Repair-ProgramsCopy; $chkG.ThenBack = (& $gIsOld $gOld) -and (Test-PreviousBuild)
             # the same with programs in bin that do not run (an early return of Backup-Programs): the build stops too
             & $mkBuild; Set-Content -LiteralPath (Join-Path $gOld 'a-first.dll') -Value 'old' -Encoding ascii; Write-CopyManifest $gOld
