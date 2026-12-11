@@ -7692,15 +7692,17 @@ if ($SelfTest) {
     # such digits is one model with its own name. The names are made from character codes: this file stays ASCII.
     $fwDigits = { param([string]$ascii) -join @($ascii.ToCharArray() | ForEach-Object { [char](0xFF10 + [int][string]$_) }) }
     $fwRoot = Join-Path ([System.IO.Path]::GetTempPath()) ('forge-models-test-' + [guid]::NewGuid().ToString('N'))
-    $fwSeen = ''; $fwWant = ''; $fwErr = ''
+    $fwSeen = ''; $fwWant = ''; $fwErr = ''; $fwFacts = ''
     try {
         [void][System.IO.Directory]::CreateDirectory($fwRoot)
         $fwNames = @(('Wide-00001-of-' + (& $fwDigits '00002')), ('Wide2-' + (& $fwDigits '00002') + '-of-00002'))
         foreach ($n in $fwNames) { [System.IO.File]::WriteAllBytes((Join-Path $fwRoot ($n + '.gguf')), [byte[]](1, 2, 3)) }
         $fwSeen = (@(Get-Models $fwRoot | ForEach-Object { $n = $_.Label -replace '^.*, (\d+) parts?\).*$', '$1'; $_.Name + ' (' + $n + ')' } | Sort-Object) -join ' | ')
         $fwWant = (@($fwNames | ForEach-Object { "$_ (1)" } | Sort-Object) -join ' | ')
+        # the C# half (LaunchCheck.Split): the checks before a start throw nothing for such a file, and it stands alone
+        $fwFacts = (@(foreach ($n in $fwNames) { try { $lf = Get-LaunchFacts 'Start' (Join-Path $fwRoot ($n + '.gguf')); "$($lf.ModelThere) $(@($lf.MissingParts).Count)" } catch { 'threw' } }) -join ' | ')
     } catch { $fwErr = "$_" } finally { if ([System.IO.Directory]::Exists($fwRoot)) { [System.IO.Directory]::Delete($fwRoot, $true) } }
-    Assert-Check (-not $fwErr -and $fwSeen -ceq $fwWant) "a file name with digits that are not ASCII in its part numbers is one model with its own name (finding 9; error: [$fwErr] | seen: [$($fwSeen.Length) chars, $(@($fwSeen -split ' \| ').Count) models], want [$($fwWant.Length) chars, 2 models] | equal: $($fwSeen -ceq $fwWant))"
+    Assert-Check (-not $fwErr -and $fwSeen -ceq $fwWant -and $fwFacts -ceq 'True 0 | True 0') "a file name with digits that are not ASCII in its part numbers is one model with its own name, and the checks before a start throw nothing for it (finding 9; error: [$fwErr] | start checks: [$fwFacts], want [True 0 | True 0] | seen: [$($fwSeen.Length) chars, $(@($fwSeen -split ' \| ').Count) models], want [$($fwWant.Length) chars, 2 models] | equal: $($fwSeen -ceq $fwWant))"
     # Find the fastest settings (plan claim 1, LC-1.1 to 1.5), offline: the arguments of each set, the speed, the
     # memory, Use. The sets come from SpeedPlan (src\SpeedPlan.cs, unit tests in SpeedPlanTests.cs).
     $keepSpeed = @{ Ctx = $ui.CtxBox.Text; Ngl = $ui.NglBox.Text; Moe = $ui.MoeBox.Text; Ub = $ui['T_UBatch'].Text; Fa = $ui.FaChk.IsChecked; K = $ui['T_CacheTypeK'].SelectedIndex; V = $ui['T_CacheTypeV'].SelectedIndex; Fit = $ui['T_FitTarget'].Text }
