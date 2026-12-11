@@ -133,6 +133,19 @@ namespace Forge.Native.Tests {
             Assert.Empty(LaunchCheck.ModelParts(null));
         }
 
+        [Fact]
+        public void ModelParts_FullWidthCount_ReturnsOnlyTheSelectedFile() {
+            const string path = "C:\\M\\Big-Q4-00001-of-\uFF10\uFF10\uFF10\uFF10\uFF12.gguf";
+            Assert.Equal(new[] { path }, LaunchCheck.ModelParts(path));
+        }
+
+        [Theory]
+        [InlineData("C:\\M\\Big-Q4-\uFF10\uFF10\uFF10\uFF10\uFF11-of-00002.gguf")]
+        [InlineData("C:\\M\\Big-Q4-0000\uFF11-of-00010.gguf")]
+        public void ModelParts_FullWidthDigitsInPartNumber_ReturnsOnlyTheSelectedFile(string path) {
+            Assert.Equal(new[] { path }, LaunchCheck.ModelParts(path));
+        }
+
         [Theory]
         [InlineData(@"C:\M\Big-Q4-00001-of-00129.gguf")]
         [InlineData(@"C:\M\Big-Q4-00001-of-99999.gguf")]

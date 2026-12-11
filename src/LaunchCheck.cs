@@ -136,7 +136,7 @@ public static class LaunchCheck {
 
     // Forge checks each path on the UI thread. Let llama.cpp check larger sets when it loads the model.
     const int MaxPartsToCheck = 128;
-    static readonly Regex Split = new Regex(@"^(.*)-(\d{5})-of-(\d{5})\.gguf$");
+    static readonly Regex Split = new Regex(@"^(.*)-([0-9]{5})-of-([0-9]{5})\.gguf$");
 
     // List the parts of a split model when the count is in range. Otherwise keep the selected file.
     public static string[] ModelParts(string modelPath) {
