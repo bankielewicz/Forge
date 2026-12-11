@@ -24,7 +24,7 @@ What changed in Forge, newest first. The short version, with pictures: [New in F
 ### Fixed
 
 - The API key card said that the speed does not show with a key. That was out of date.
-- A models folder with `[` or `]` in its name showed no models. A split model with `[` in its name showed a wrong part count and size.
+- A models folder with `[` or `]` in its name showed no models. A split model with `[` in its name showed a wrong part count and size. With `[` or `]` in the path of the llama.cpp folder, Start ran the program of another folder, or did not start.
 
 ### For developers
 

@@ -1434,7 +1434,8 @@ function Format-CommandLine([switch]$MaskSecrets, [string[]]$Arguments = $null) 
     } else { Get-ServerArgs -NoExtra:$dropExtra })
     if ($dropExtra) { $list += '[extra options not shown: they hold a key or token]' }
     $quoted = $list | ForEach-Object { if ($_ -match '\s') { '"' + $_ + '"' } else { $_ } }
-    $exe = if ($ServerExe -and (Test-Path $ServerExe)) { (Resolve-Path $ServerExe).Path } else { 'llama-server.exe' }
+    # the path is read as it is: "[" and "]" in a -Path are a pattern
+    $exe = if ($ServerExe -and (Test-Path -LiteralPath $ServerExe)) { (Resolve-Path -LiteralPath $ServerExe).Path } else { 'llama-server.exe' }
     return ('"{0}" {1}' -f $exe, ($quoted -join ' '))
 }
 
@@ -2339,7 +2340,9 @@ function Start-Server {
     $script:statsSleepOld = [bool]((Get-SleepIdleSeconds $a) -and (Test-MetricsKeepAwake $(if ($script:built) { $script:built } else { Get-BuiltVersion })))
     $script:startFacts = Get-MemoryFacts
     $script:loadLog.Reset()
-    $runner.Start((Resolve-Path $ServerExe).Path, [string[]]$a, (Split-Path (Resolve-Path $ServerExe).Path), $script:startKey)
+    # the path is read as it is, as the Setup test and the speed test read it: "[" and "]" in a -Path are a pattern
+    $exe = (Resolve-Path -LiteralPath $ServerExe).Path
+    $runner.Start($exe, [string[]]$a, (Split-Path $exe), $script:startKey)
     if ($runner.JobError) { Add-Log "Note: this server does not end by itself if Forge is ended by force ($($runner.JobError))." }
     New-LaunchRecord 'Start' (Format-CommandLine -MaskSecrets -Arguments $a) $script:startFacts
     $script:startSnapshot = Get-StartSnapshot
@@ -8720,7 +8723,7 @@ if ($SelfTest) {
     "server echo in log: $($ui.LogBox.Text.Trim())"
     $ui.ExtraBox.Text = ''
     if ($script:selfHasServer) {
-        $exe = (Resolve-Path $ServerExe).Path
+        $exe = (Resolve-Path -LiteralPath $ServerExe).Path
         $runner.Start($exe, [string[]]@('--version'), (Split-Path $exe), '')
         $runner.P.WaitForExit(20000) | Out-Null
         Start-Sleep -Milliseconds 300
@@ -9384,6 +9387,29 @@ if ($SelfTest) {
             $dSeen["Start, knows $dKnows"] = "passed: $(@($script:gArgs) -contains '--fit-target') | starts $($script:gStarts) | $(@($script:logLines | Select-Object -Skip $dLog | Where-Object { $_ -match 'does not know --fit-target' }) -join ' / ')"
             if ($script:state -ne 'Stopped') { Set-State 'Stopped' 'Stopped' }
         }
+        # Part C of the review fixes: the path of the server program is read as it is. PowerShell reads "[" and "]" in a
+        # -Path as a pattern: "llama [x]" matches "llama x", and "solo [q]" matches no folder. Start gives the runner the
+        # program and its folder, and the command line shows the program. The files are 3 bytes, made with .NET; the
+        # runner is a stand-in, so nothing starts.
+        $scSeen = [ordered]@{}; $keepScExe = ${function:Set-ServerExe}; ${function:Set-ServerExe} = { }
+        try {
+            foreach ($d in 'llama [x]', 'llama x', 'solo [q]') { [void][System.IO.Directory]::CreateDirectory((Join-Path $gDir $d)); [System.IO.File]::WriteAllBytes((Join-Path $gDir "$d\llama-server.exe"), [byte[]](1, 2, 3)) }
+            foreach ($d in 'llama [x]', 'solo [q]') {
+                $script:ServerExe = Join-Path $gDir "$d\llama-server.exe"
+                $scRun = & $mkG; $scRun | Add-Member -MemberType NoteProperty -Name Got -Value 'no start'
+                $scRun | Add-Member -MemberType ScriptMethod -Name Start -Value { param($exe, $arguments, $cwd, $key) $this.Got = "$exe | $cwd"; $this.Running = $true } -Force
+                $script:runner = $scRun
+                $scStart = try { Start-Server; $scRun.Got.Replace($gDir + '\', '') } catch { "threw: $($_.Exception.Message.Split([char]10)[0])" }
+                $scLine = Format-CommandLine
+                $scShown = if ($scLine -match '^"([^"]*)"') { $Matches[1].Replace($gDir + '\', '') } else { $scLine }
+                $scSeen[$d] = "start: $scStart | shown: $scShown"
+                if ($script:state -ne 'Stopped') { Set-State 'Stopped' 'Stopped' }
+            }
+        } finally { ${function:Set-ServerExe} = $keepScExe; & $keepScExe }
+        $scWant = [ordered]@{ 'llama [x]' = 'start: llama [x]\llama-server.exe | llama [x] | shown: llama [x]\llama-server.exe'
+            'solo [q]' = 'start: solo [q]\llama-server.exe | solo [q] | shown: solo [q]\llama-server.exe' }
+        $scDiff = @($scWant.Keys | Where-Object { [string]$scSeen[$_] -cne [string]$scWant[$_] } | ForEach-Object { "$_ [$($scSeen[$_])], want [$($scWant[$_])]" })
+        Assert-Check ($scDiff.Count -eq 0) "Start and the command line read the path of the server program as it is, with brackets in a folder name (part C of the review fixes; differs: $($scDiff -join ' ; '))"
         ${function:Test-ServerOption} = { param([string]$exe, [string]$option) $false }
         $ui['T_FitTarget'].Text = ''; $script:modelSettings = @{}
         $dWant = [ordered]@{ Args = 'True'; Bad = 'GPU memory to keep free: use a whole number from 0 to 65536.'; Snapshot = '512'; Format = 'True'
