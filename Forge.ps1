@@ -5303,13 +5303,14 @@ function Backup-Programs {
     $old = Join-Path $script:RepoDir 'build-win\bin.before-update'
     Repair-ProgramsCopy
     # With no bin.before-update and a .new beside the side folder, the side folder is the earlier copy that the
-    # repair could not put back (a file of it is held open, or gone): the build stops before each early return, so no
-    # build runs while the earlier copy waits there, and nothing is removed. A side folder with no manifest file is no
-    # copy (Codex review F1: a copy counts only with its manifest), for example the bin.before-update of an older
-    # Forge: it goes as a leftover does.
+    # repair could not put back (a file of it is held open or gone, or a move was refused): the build stops before
+    # each early return, so no build runs while the earlier copy waits there, and nothing is removed. Its text tells
+    # no one to remove the copy, which can be whole. A side folder with no manifest file is no copy (Codex review F1:
+    # a copy counts only with its manifest), for example the bin.before-update of an older Forge: it goes as a
+    # leftover does.
     $side = "$old$($script:copySideSuffix)"
     if (-not (Test-Path -LiteralPath $old) -and (Test-Path -LiteralPath $side) -and (Test-Path -LiteralPath "$old.new") -and [System.IO.File]::Exists((Join-Path $side $script:copyManifestName))) {
-        throw "the earlier copy of the programs is in $side and could not be put back. Close the program that uses it, then build again. If no program uses it, a file of that copy is gone: remove the folder, then build again (this build then has no way back)."
+        throw "the earlier copy of the programs is in $side and could not be put back. Close the program that uses it, then build again. If no program uses it, move that folder out of build-win and keep it (it can still be the earlier build), then build again: this build then has no way back."
     }
     # After a rollback that failed, bin can be a mix and the copy is the last build that works.
     # Keep that copy: it stays the one to put back until a build completes.
@@ -7712,6 +7713,8 @@ if ($SelfTest) {
             $gErr2 = ''; try { Backup-Programs } catch { $gErr2 = $_.Exception.Message }
             $script:gHold.Dispose(); $script:gHold = $null
             $chkG.SideHeld = [bool]$gErr2 -and (& $gIsOld $gSide) -and -not $script:backupMade
+            # its text tells no one to remove or delete the copy: it can be whole (a move refused for another reason)
+            $chkG.KeepText = $gErr2 -notmatch '(?i)remove|delete' -and $gErr2.Contains('move that folder out of build-win')
             Repair-ProgramsCopy; $chkG.ThenBack = (& $gIsOld $gOld) -and (Test-PreviousBuild)
             # the same with programs in bin that do not run (an early return of Backup-Programs): the build stops too
             & $mkBuild; Set-Content -LiteralPath (Join-Path $gOld 'a-first.dll') -Value 'old' -Encoding ascii; Write-CopyManifest $gOld
