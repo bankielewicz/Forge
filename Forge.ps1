@@ -6826,8 +6826,9 @@ function Show-SampleReady {
     } finally { ${function:Get-MemoryFacts} = $keepFacts }
     # lines that llama-server prints at the default level, from the format strings of the build of 2026-12-11
     # (tools\server\server-common.h: the prefix "srv  " or "slot " and the first 12 letters of the function), in the order
-    # of a start; the last ones are those of the busy slot, with the speed of the sample
-    $sampleLines = @('srv  server_on_li: listening on http://127.0.0.1:8080', 'load_tensors: offloaded 42/42 layers to GPU', 'srv  server_run_i: model loaded',
+    # of a start of that build (server_run_instance: the load, "model loaded", then the listening line); the last ones
+    # are those of the busy slot, with the speed of the sample
+    $sampleLines = @('load_tensors: offloaded 42/42 layers to GPU', 'srv  server_run_i: model loaded', 'srv  server_on_li: listening on http://127.0.0.1:8080',
         'slot launch_slot_: id  0 | task 12 | processing task, is_child = 0',
         [string]::Format([Globalization.CultureInfo]::InvariantCulture, 'slot print_timing: id  0 | task 12 | n_gen = {0,6}, tg = {1,6:F2} t/s, tg_3s = {1,6:F2} t/s', 512, $l.Gen))
     foreach ($line in $sampleLines) { Add-Log $line }
@@ -10719,6 +10720,9 @@ if ($SelfTest) {
         # the log of the sample: lines that llama-server prints at the default level, none that says that all slots
         # are idle while the card shows a busy slot, and the last one a line of the busy slot with the speed of the sample
         $sdNew = @($script:logLines | Select-Object -Skip $sdK.LogLines.Count)
+        # the order of a start of this build (server_run_instance): the load, "model loaded", then the listening line
+        $sdIdx = { param($w) for ($i = 0; $i -lt $sdNew.Count; $i++) { if ($sdNew[$i].Contains($w)) { return $i } }; return -1 }
+        $sd.ReadyOrder = (& $sdIdx 'load_tensors:') -ge 0 -and (& $sdIdx 'load_tensors:') -lt (& $sdIdx 'model loaded') -and (& $sdIdx 'model loaded') -lt (& $sdIdx 'listening on')
         $sd.ReadyLog = $sdNew.Count -ge 2 -and -not ($sdNew -match 'all slots are idle') -and $sdNew[-1] -cmatch '^slot print_timing: id  0 \| task \d+ \| n_gen = +\d+, tg =  42\.70 t/s' -and $sdNew[-2] -cmatch '^slot launch_slot_: id  0 \| task \d+ \| processing task'
         $sd.Ready = $script:state -ceq 'Ready' -and $ui.LiveText.Text -match 'Generation \d' -and $ui.LiveText.Text -match 'GPU ' -and $ui.LiveText.Text -match 'RAM ' -and $ui.SlotsText.Text -match '^Slots: ' -and [string]$ui.GpuTookText.Visibility -eq 'Visible' -and $ui.GpuTookText.Text -match 'The server took'
         Reset-SampleReady $sdK; $sd.ReadyBack = (& $sdRead) -ceq $sdBefore
@@ -10738,7 +10742,7 @@ if ($SelfTest) {
         $sd.SpeedTest = [bool](@($sdRows | Where-Object { $_.StartsWith('> ') }).Count) -and [bool](@($sdRows | Where-Object { $_.EndsWith('did not load: ' + (Format-LoadFailure (Get-SampleLoadFailure)), [System.StringComparison]::Ordinal) }).Count) -and [bool](@($sdRows | Where-Object { $_ -match 'stopped: the same placement' }).Count) -and $sdRows.Count -ge 5 -and [string]$ui.SpeedTestBox.Visibility -eq 'Visible' -and [string]$ui.SpeedTestUseBtn.Visibility -eq 'Visible'
         Reset-SampleSpeedTest $sdK; $sd.SpeedTestBack = (& $sdRead) -ceq $sdBefore
     } catch { $sdErr = "$_" } finally { $ui.SpeedTestBox.Visibility = $sdBoxV }
-    Assert-Check (-not $sdErr -and @($sd.Values | Where-Object { -not $_ }).Count -eq 0 -and $sd.Count -eq 8) "the sample states of -Snapshot show Ready, Failed and a speed test, and each reset puts the controls back (D-4; $(@($sd.Keys | ForEach-Object { "$_ $($sd[$_])" }) -join ' | ')$(if ($sdErr) { " | error: $sdErr" }))"
+    Assert-Check (-not $sdErr -and @($sd.Values | Where-Object { -not $_ }).Count -eq 0 -and $sd.Count -eq 9) "the sample states of -Snapshot show Ready, Failed and a speed test, and each reset puts the controls back (D-4; $(@($sd.Keys | ForEach-Object { "$_ $($sd[$_])" }) -join ' | ')$(if ($sdErr) { " | error: $sdErr" }))"
     # each part that needs the server program is listed when it could not run (plan AC-5.2)
     $wantSkips = $(if ($script:selfHasServer) { 0 } else { 2 }) + $(if ($nmMode -eq 'skip') { 1 } else { 0 })
     "skipped parts: $($script:selfSkips.Count)$(if ($script:selfSkips.Count) { ': ' + ($script:selfSkips -join '; ') })"
