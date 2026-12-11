@@ -4265,7 +4265,7 @@ function Complete-SpeedTest([string]$text = 'The test is complete.', [switch]$St
     # failed) names its reason (nit 6 of the review of 25a830f). It never says that the sets loaded: some may not have.
     # A measured row whose answers gave the speed 0 has no reason: then the sentence says that.
     $noSpeed = @($t.Rows | Where-Object { $_.Loaded -and $_.Gen -le 0 })
-    $done = if ($Stopped) { $text } elseif ($script:speedBest) { "$text The marked set is the best one that loaded. Use these settings writes it on this page.$(if ($note) { ' ' + $note })" }
+    $done = if ($Stopped) { $text } elseif ($script:speedBest) { "$text The marked set (>) is the best one that loaded. Use these settings writes it on this page.$(if ($note) { ' ' + $note })" }
             elseif ($noSpeed.Count) { "$text No set gave a speed. $(if ($noSpeed[0].Why) { "The test question failed: $($noSpeed[0].Why.TrimEnd('.'))." } else { 'The answers of the test question gave a speed of 0.' })" }
             else { "$text No set loaded at this context size." }
     $script:speedDoneText = if ($t.Note) { "$done $($t.Note)" } else { $done }
@@ -4303,13 +4303,15 @@ function Show-SpeedTable([string]$status, $t = $script:speedTest) {
     $best = Get-SpeedBest $t.Rows
     $inv = [Globalization.CultureInfo]::InvariantCulture
     $lines = [System.Collections.Generic.List[string]]::new()
-    $lines.Add('set                                  generation (low to high)    prompt t/s   GPU       what llama.cpp did')
+    # the mark is the sign "> " at the start of its row, so a narrow window shows it too; the other rows and the
+    # header start with two spaces, and the column of the labels stays straight
+    $lines.Add('  set                                  generation (low to high)    prompt t/s   GPU       what llama.cpp did')
     foreach ($r in $t.Rows) {
-        $head = '{0,-36}' -f $r.Label
+        $head = $(if ($r -eq $best) { '> ' } else { '  ' }) + ('{0,-36}' -f $r.Label)
         $row = if ($r.R.SamePlacement) { "$head stopped: $($r.Why)" -replace 'stopped: stopped: ', 'stopped: ' }
                elseif (-not $r.Loaded) { "$head did not load: $($r.Why)" }
                elseif ($r.Gen -le 0) { "$head loaded, no speed: $($r.Why)" }
-               else { [string]::Format($inv, '{0} {1,5:N1} t/s ({2:N1} to {3:N1})   {4,9:N1}   {5}   {6}{7}', $head, $r.Gen, $r.R.GenLow, $r.R.GenHigh, $r.Prompt, $(if ($r.R.GpuMiB -lt 0) { 'GPU not read' } else { [string]::Format($inv, '{0,4:N1} GB', $r.GpuGB) }), $r.Placement, $(if ($r -eq $best) { '   <- marked' } else { '' })) }
+               else { [string]::Format($inv, '{0} {1,5:N1} t/s ({2:N1} to {3:N1})   {4,9:N1}   {5}   {6}', $head, $r.Gen, $r.R.GenLow, $r.R.GenHigh, $r.Prompt, $(if ($r.R.GpuMiB -lt 0) { 'GPU not read' } else { [string]::Format($inv, '{0,4:N1} GB', $r.GpuGB) }), $r.Placement) }
         $lines.Add($row)
     }
     $ui.SpeedTestBox.Text = $lines -join "`r`n"
@@ -7635,13 +7637,15 @@ if ($SelfTest) {
         Show-SpeedTable 'done' ([pscustomobject]@{ Rows = $rowsS })
         $tbl = @($ui.SpeedTestBox.Text -split "`r`n")
         $sSeen = [ordered]@{
-            Marked = @($tbl | Where-Object { $_ -match '<- marked' }).Count -eq 1 -and @($tbl | Where-Object { $_ -match '<- marked' })[0] -match '^auto, 1024 MiB free\s'
-            Fitted = [bool](@($tbl | Where-Object { $_ -match '^auto, 1024 MiB free\s+31\.0 t/s \(30\.5 to 31\.5\).*9\.7 GB.*41 layers on the GPU, the experts of 29 off the GPU' }).Count)
-            Same = [bool](@($tbl | Where-Object { $_ -match '^auto, 512 MiB free\s+stopped: the same placement as auto, 1024 MiB free' }).Count)
-            Cpu = [bool](@($tbl | Where-Object { $_ -match '^yours: -ngl 0, moe 95\s+9\.8 t/s.*the CPU only: no layer is on the GPU' }).Count)
-            Failed = [bool](@($tbl | Where-Object { $_ -match '^auto, 512 MiB free\s+did not load: Likely cause: out of memory\.' }).Count)
+            # the mark is the sign "> " at the start of its row (each other row and the header start with two spaces), so a
+            # narrow window shows it; no mark at the end of a row
+            Marked = @($tbl | Where-Object { $_.StartsWith('> ') }).Count -eq 1 -and @($tbl | Where-Object { $_.StartsWith('> ') })[0] -match '^> auto, 1024 MiB free\s' -and @($tbl | Where-Object { -not $_.StartsWith('> ') -and -not $_.StartsWith('  ') }).Count -eq 0 -and $tbl[0].StartsWith('  set ') -and -not ($tbl -match 'marked')
+            Fitted = [bool](@($tbl | Where-Object { $_ -match '^> auto, 1024 MiB free\s+31\.0 t/s \(30\.5 to 31\.5\).*9\.7 GB.*41 layers on the GPU, the experts of 29 off the GPU' }).Count)
+            Same = [bool](@($tbl | Where-Object { $_ -match '^  auto, 512 MiB free\s+stopped: the same placement as auto, 1024 MiB free' }).Count)
+            Cpu = [bool](@($tbl | Where-Object { $_ -match '^  yours: -ngl 0, moe 95\s+9\.8 t/s.*the CPU only: no layer is on the GPU' }).Count)
+            Failed = [bool](@($tbl | Where-Object { $_ -match '^  auto, 512 MiB free\s+did not load: Likely cause: out of memory\.' }).Count)
             # a load with no buffer line: its GPU memory was not read (-1), and the table says so
-            Unread = [bool](@($tbl | Where-Object { $_ -match '^yours: -ngl 0, moe 95\s+5\.0 t/s.*GPU not read' }).Count) -and (Get-SpeedGpuMiB @()) -eq -1 -and (Get-SpeedGpuMiB @('load_tensors:        CUDA0 model buffer size =  9000.00 MiB')) -eq 9000 }
+            Unread = [bool](@($tbl | Where-Object { $_ -match '^  yours: -ngl 0, moe 95\s+5\.0 t/s.*GPU not read' }).Count) -and (Get-SpeedGpuMiB @()) -eq -1 -and (Get-SpeedGpuMiB @('load_tensors:        CUDA0 model buffer size =  9000.00 MiB')) -eq 9000 }
         Assert-Check (@($sSeen.Values | Where-Object { -not $_ }).Count -eq 0) "the table names each set, its speed, its GPU memory and what llama.cpp did, and marks one set (LC-1.4; $(@($sSeen.Keys | ForEach-Object { "$_ $($sSeen[$_])" }) -join ' | ') | $($tbl -join ' / '))"
     } finally {
         $script:upd = $keepSt.Upd; $script:speedTest = $keepSt.St; $ui.SpeedTestText.Text = $keepSt.Text; $ui.CtxBox.Text = $keepSt.Ctx; $ui.SpeedTestBox.Text = $keepSt.Box; Update-SpeedTestBtn
@@ -7764,7 +7768,7 @@ if ($SelfTest) {
         $moeBefore = $ui.MoeBox.Text
         $ui.SpeedTestUseBtn.RaiseEvent([Windows.RoutedEventArgs]::new([Windows.Controls.Primitives.ButtonBase]::ClickEvent))
         $clickRefused = $ui.MoeBox.Text -ceq $moeBefore -and $ui.SpeedTestUseBtn.Visibility -eq 'Visible'
-        $ui.CtxBox.Text = '4096'; $useBack = $ui.SpeedTestUseBtn.IsEnabled; $textBack = $ui.SpeedTestText.Text -match 'The marked set is the best one that loaded'
+        $ui.CtxBox.Text = '4096'; $useBack = $ui.SpeedTestUseBtn.IsEnabled; $textBack = $ui.SpeedTestText.Text.Contains('The marked set (>) is the best one that loaded')
         $ui.VisionChk.IsChecked = $false; $ui.VisionChk.RaiseEvent([Windows.RoutedEventArgs]::new([Windows.Controls.Primitives.ButtonBase]::ClickEvent)); $useImages = $ui.SpeedTestUseBtn.IsEnabled
         $ui.VisionChk.IsChecked = $true; $ui.VisionChk.RaiseEvent([Windows.RoutedEventArgs]::new([Windows.Controls.Primitives.ButtonBase]::ClickEvent))
         [System.IO.File]::WriteAllBytes((Join-Path $spDir 'Other-Q4.gguf'), [byte[]](1, 2, 3)); Update-Models
@@ -10681,7 +10685,7 @@ if ($SelfTest) {
         Reset-SampleFailed $sdK; $sd.FailedBack = (& $sdRead) -ceq $sdBefore
         $sdK = Show-SampleSpeedTest
         $sdRows = @($ui.SpeedTestBox.Text -split "`r`n")
-        $sd.SpeedTest = [bool](@($sdRows | Where-Object { $_ -match '<- marked' }).Count) -and [bool](@($sdRows | Where-Object { $_.EndsWith('did not load: ' + (Format-LoadFailure (Get-SampleLoadFailure)), [System.StringComparison]::Ordinal) }).Count) -and [bool](@($sdRows | Where-Object { $_ -match 'stopped: the same placement' }).Count) -and $sdRows.Count -ge 5 -and [string]$ui.SpeedTestBox.Visibility -eq 'Visible' -and [string]$ui.SpeedTestUseBtn.Visibility -eq 'Visible'
+        $sd.SpeedTest = [bool](@($sdRows | Where-Object { $_.StartsWith('> ') }).Count) -and [bool](@($sdRows | Where-Object { $_.EndsWith('did not load: ' + (Format-LoadFailure (Get-SampleLoadFailure)), [System.StringComparison]::Ordinal) }).Count) -and [bool](@($sdRows | Where-Object { $_ -match 'stopped: the same placement' }).Count) -and $sdRows.Count -ge 5 -and [string]$ui.SpeedTestBox.Visibility -eq 'Visible' -and [string]$ui.SpeedTestUseBtn.Visibility -eq 'Visible'
         Reset-SampleSpeedTest $sdK; $sd.SpeedTestBack = (& $sdRead) -ceq $sdBefore
     } catch { $sdErr = "$_" } finally { $ui.SpeedTestBox.Visibility = $sdBoxV }
     Assert-Check (-not $sdErr -and @($sd.Values | Where-Object { -not $_ }).Count -eq 0 -and $sd.Count -eq 6) "the sample states of -Snapshot show Ready, Failed and a speed test, and each reset puts the controls back (D-4; $(@($sd.Keys | ForEach-Object { "$_ $($sd[$_])" }) -join ' | ')$(if ($sdErr) { " | error: $sdErr" }))"
