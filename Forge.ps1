@@ -3793,7 +3793,7 @@ function Get-TestEnv {
     return $e
 }
 
-# True when the answer of "<program> <option> --version" shows that the program knows the option:
+# True when the answer of "<program> <option> [<value>] --version" shows that the program knows the option:
 # llama-server stops with "error: invalid argument: <option>" at an option that it does not know.
 function Test-OptionAccepted([string]$output) {
     return [bool]($output -match '(?m)^version:' -and $output -notmatch 'invalid argument')
@@ -3803,16 +3803,19 @@ function Test-OptionAccepted([string]$output) {
 # and the log says so. The program is asked only when the list has the option (Test-ServerOption runs it one time).
 function Remove-UnknownFitTarget([string[]]$arguments, [string]$exe, [string]$who) {
     $i = [array]::IndexOf([string[]]$arguments, '--fit-target')
-    if ($i -lt 0 -or (Test-ServerOption $exe '--fit-target')) { return [string[]]$arguments }
+    if ($i -lt 0 -or (Test-ServerOption $exe '--fit-target' '1024')) { return [string[]]$arguments }
     Add-Log "Forge: this llama-server does not know --fit-target. $who leaves GPU memory to keep free out."
     $l = [System.Collections.Generic.List[string]]::new([string[]]$arguments); $l.RemoveRange($i, [Math]::Min(2, $l.Count - $i))
     return [string[]]$l
 }
 # --no-agent came to llama.cpp on 2026-06-19, and an older program stops at it. Asked once for each program.
+# An option that takes a value gets a sample value ($value): llama-server reads the next word as the value of the
+# option (common/arg.cpp), so "--fit-target --version" stops at "--version" as a number, and --version never runs.
 $script:optionCache = @{}
-function Test-ServerOption([string]$exe, [string]$option) {
-    $key = "$(Get-ProgramKey $exe)|$option"
-    if (-not $script:optionCache.ContainsKey($key)) { $script:optionCache[$key] = Test-OptionAccepted (Get-ToolOutput $exe @($option, '--version') 15000) }
+function Test-ServerOption([string]$exe, [string]$option, [string]$value = '') {
+    $key = "$(Get-ProgramKey $exe)|$option|$value"
+    $ask = if ($value) { [string[]]@($option, $value, '--version') } else { [string[]]@($option, '--version') }
+    if (-not $script:optionCache.ContainsKey($key)) { $script:optionCache[$key] = Test-OptionAccepted (Get-ToolOutput $exe $ask 15000) }
     return [bool]$script:optionCache[$key]
 }
 
@@ -4150,7 +4153,7 @@ function Start-SpeedTest {
     if ($ui.ExtraBox.Text -match '(^|\s)(--load[-_]mode|-lm)(\s|=|$)' -and $lm -ne 'default') { $base += @('--load-mode', $lm) }
     $mi = [array]::IndexOf($base, '--mmproj')
     $exe = (Resolve-Path -LiteralPath $script:ServerExe).Path
-    $script:speedTest = New-SpeedTestState $exe $model $ctx $base $(if ($mi -ge 0 -and $mi + 1 -lt $base.Count) { $base[$mi + 1] } else { '' }) (Test-ServerOption $exe '--no-agent') (Test-ServerOption $exe '--fit-target') $ui.NglBox.Text $ui.MoeBox.Text $script:launchProblems
+    $script:speedTest = New-SpeedTestState $exe $model $ctx $base $(if ($mi -ge 0 -and $mi + 1 -lt $base.Count) { $base[$mi + 1] } else { '' }) (Test-ServerOption $exe '--no-agent') (Test-ServerOption $exe '--fit-target' '1024') $ui.NglBox.Text $ui.MoeBox.Text $script:launchProblems
     $script:speedBest = $null
     $ui.SpeedTestUseBtn.Visibility = 'Collapsed'; $ui.SpeedTestCancelBtn.Visibility = 'Visible'; $ui.SpeedTestBox.Visibility = 'Visible'
     Start-NextSpeedLoad
@@ -7607,6 +7610,40 @@ if ($SelfTest) {
     Assert-Check (($toolsRows -join ' ') -ceq 'ok failed failed failed failed') "the Setup test goes on only when /tools answers 403 (403, 200, 404, 401, none -> $($toolsRows -join ', '))"
     $optRows = @((Test-OptionAccepted "version: 1.1.1-dev (build 13039, commit e07f2c6cb)`nbuilt with MSVC"), (Test-OptionAccepted 'error: invalid argument: --no-agent'), (Test-OptionAccepted ''))
     Assert-Check (($optRows -join ' ') -ceq 'True False False') "an option counts as known only when the program prints its version ($($optRows -join ', '))"
+    # Review of pull request #3, item 1: llama-server reads the word after an option that takes a value as that value
+    # (common/arg.cpp), so "--fit-target --version" stops with "invalid stoull argument". Test-ServerOption gives such
+    # an option a sample value. The real Test-ServerOption and Remove-UnknownFitTarget run; Get-ToolOutput is a stand-in
+    # that answers as llama-server does, and Get-ProgramKey gives a key with no file.
+    $keepTo = @{ Tool = ${function:Get-ToolOutput}; Key = ${function:Get-ProgramKey}; Cache = $script:optionCache }
+    $to = [ordered]@{}; $toErr = ''
+    try {
+        $script:optionCache = @{}; $script:toCalls = [System.Collections.Generic.List[string]]::new()
+        ${function:Get-ProgramKey} = { param([string]$exe) "key of $exe" }
+        ${function:Get-ToolOutput} = { param([string]$exe, [string[]]$arguments, [int]$ms = 8000) $script:toCalls.Add($arguments -join ' ')
+            if ($arguments.Count -ge 2 -and $arguments[0] -ceq '--fit-target' -and $arguments[1] -ceq '--version') { return "error while handling argument `"--fit-target`": invalid stoull argument" }
+            "version: 1.1.1-dev (build 13039, commit e07f2c6cb)`nbuilt with MSVC" }
+        $toExe = 'C:\forge-test\llama-server.exe'
+        $to.Kept = (Remove-UnknownFitTarget ([string[]]@('-m', 'x.gguf', '--fit-target', '512', '-c', '4096')) $toExe 'Start') -join ' '
+        $to.Again = (Remove-UnknownFitTarget ([string[]]@('--fit-target', '256')) $toExe 'The speed test') -join ' '
+        $to.NoValue = "$(Test-ServerOption $toExe '--no-agent') $(Test-ServerOption $toExe '--no-agent')"
+        # the answer with a value is not the answer with none: the key of the cache has the value
+        $to.Bare = "$(Test-ServerOption $toExe '--fit-target')"
+        $to.Calls = $script:toCalls -join ' | '
+    } catch { $toErr = "$_" } finally {
+        ${function:Get-ToolOutput} = $keepTo.Tool; ${function:Get-ProgramKey} = $keepTo.Key; $script:optionCache = $keepTo.Cache
+    }
+    $toWant = [ordered]@{ Kept = '-m x.gguf --fit-target 512 -c 4096'; Again = '--fit-target 256'; NoValue = 'True True'; Bare = 'False'; Calls = '--fit-target 1024 --version | --no-agent --version | --fit-target --version' }
+    $toDiff = @($toWant.Keys | Where-Object { [string]$to[$_] -cne [string]$toWant[$_] } | ForEach-Object { "$_ [$($to[$_])], want [$($toWant[$_])]" })
+    Assert-Check (-not $toErr -and $toDiff.Count -eq 0) "an option that takes a value is asked with a sample value, one time for each program (item 1 of the review; error: [$toErr] | differs: $($toDiff -join ' ; '))"
+    # The same on the real program, when there is one: the answer for --fit-target agrees with its --help text. An old
+    # build that does not know the option passes too. With no program, or no help text, nothing is compared.
+    $fitHelp = if ($script:ServerExe -and (Test-Path -LiteralPath $script:ServerExe)) { Get-ToolOutput $script:ServerExe @('--help') 15000 } else { $null }
+    if ($null -eq $fitHelp) { Assert-Check $true 'the answer for --fit-target agrees with --help (no llama-server here: not compared)' }
+    elseif ($fitHelp -notmatch '(?m)^\s*-h,\s+--help') { Assert-Check $true 'the answer for --fit-target agrees with --help (the program gave no help text: not compared)' }
+    else {
+        $fitInHelp = $fitHelp -match '--fit-target(?![\w-])'; $fitKnown = Test-ServerOption $script:ServerExe '--fit-target' '1024'
+        Assert-Check ($fitInHelp -eq $fitKnown) "the answer for --fit-target agrees with --help of this llama-server (in the help text: $fitInHelp | Test-ServerOption: $fitKnown)"
+    }
     # Find the fastest settings (plan claim 1, LC-1.1 to 1.5), offline: the arguments of each set, the speed, the
     # memory, Use. The sets come from SpeedPlan (src\SpeedPlan.cs, unit tests in SpeedPlanTests.cs).
     $keepSpeed = @{ Ctx = $ui.CtxBox.Text; Ngl = $ui.NglBox.Text; Moe = $ui.MoeBox.Text; Ub = $ui['T_UBatch'].Text; Fa = $ui.FaChk.IsChecked; K = $ui['T_CacheTypeK'].SelectedIndex; V = $ui['T_CacheTypeV'].SelectedIndex; Fit = $ui['T_FitTarget'].Text }
@@ -7708,7 +7745,8 @@ if ($SelfTest) {
         $script:testRunner = $fakeRun; $script:ServerExe = [System.IO.Path]::GetTempPath()
         ${function:Set-ServerExe} = { }
         ${function:Test-ProgramFile} = { param([string]$path) $true }
-        ${function:Test-ServerOption} = { param([string]$exe, [string]$option) $true }
+        $script:spAsked = [System.Collections.Generic.List[string]]::new()
+        ${function:Test-ServerOption} = { param([string]$exe, [string]$option, [string]$value) $script:spAsked.Add("$option $value".Trim()); $true }
         ${function:Get-LlamaHealth} = { param([string]$port) 'ready' }
         ${function:Get-PortOwner} = { param([string]$port) [pscustomobject]@{ Found = $true; Proc = [pscustomobject]@{ Id = 4242 } } }
         ${function:Get-Text} = { param([string]$url) if ($script:toolsAnswer -eq 0) { throw 'a stand-in: no answer' }; [pscustomobject]@{ Code = $script:toolsAnswer; Body = '' } }
@@ -7727,6 +7765,7 @@ if ($SelfTest) {
             slot = (& $argOf $a1 '-np') -ceq '1' -and @($a1 | Where-Object { $_ -ceq '-np' }).Count -eq 1
             set = (& $argOf $a1 '-ngl') -ceq 'auto' -and (& $argOf $a1 '--n-cpu-moe') -ceq '0' -and (& $argOf $a1 '--fit-target') -ceq '1024' -and (& $argOf $a1 '-ub') -ceq '512' -and (& $argOf $a1 '-fa') -ceq 'on' -and (& $argOf $a1 '-ctk') -ceq 'f16' -and (& $argOf $a1 '-ctv') -ceq 'f16'
             ctx = (& $argOf $a1 '-c') -ceq '4096'
+            asked = ($script:spAsked -join ' | ') -ceq '--no-agent | --fit-target 1024'
         }
         $argsBad = @($argsOk.Keys | Where-Object { -not $argsOk[$_] })
         Assert-Check ($a1.Count -gt 0 -and $argsBad.Count -eq 0) "a load of the speed test has the arguments of Start with the values of the set (not as wanted: [$($argsBad -join ', ')] | load 1: $($a1 -join ' '))"
