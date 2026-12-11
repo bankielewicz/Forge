@@ -58,11 +58,12 @@ public static class LoadDiagnosis {
     public const int DllNotFound = unchecked((int)0xC0000135);   // STATUS_DLL_NOT_FOUND
 
     // ggml/src/gguf.cpp:1017; the saved log missing-file
-    static readonly Regex FileGone = new Regex(@"failed to open GGUF file '([^']+)'");
+    // The last quote before the error text ends the path. The path can hold apostrophes.
+    static readonly Regex FileGone = new Regex(@"failed to open GGUF file '(.+)'(?: \(|$)");
     // ggml/src/ggml-cuda/ggml-cuda.cu:1294; the saved logs qwen-km-oom and inkling-cuda-oom-gpu-had-room
     static readonly Regex CudaAlloc = new Regex(@"allocating ([\d.]+) MiB on device (\d+): cudaMalloc failed");
     // src/llama-model.cpp:436, printed by src/llama.cpp:374; the two texts of Add-ServerLog of Forge.ps1
-    static readonly Regex Arch = new Regex(@"unknown model architecture: '([^']*)'");
+    static readonly Regex Arch = new Regex(@"unknown model architecture: '(.*)'");
 
     // the GB of Forge: 1 GB = 1024 MiB, one decimal
     public static string Gb(double mib) {

@@ -135,6 +135,25 @@ namespace Forge.Native.Tests {
             Assert.Equal("Press Rescan and select the model again. For a picture file, put it back or turn Images off.", r.Remedy);
         }
 
+        [Theory]
+        [InlineData(@"C:\Users\O'Neil\m.gguf")]
+        [InlineData(@"C:\Users\O'Neil\Sam's model.gguf")]
+        [InlineData(@"C:\Models\Dogs' (small)\m.gguf")]
+        public void MissingFile_ApostrophesInThePath_KeepTheWholePath(string path) {
+            var line = $"E gguf_init_from_file: failed to open GGUF file '{path}' (No such file or directory)";
+            var r = LoadDiagnosis.Classify(Collect(new[] { line }), 1, null);
+            Assert.Equal(LoadCause.FileMissing, r.Cause);
+            Assert.Equal("A file of the model is not on the disk: " + path, r.Text);
+            Assert.Equal(line, r.Line);
+        }
+
+        [Fact]
+        public void UnknownArchitecture_LeadingApostrophe_IsNotAnEmptyName() {
+            var line = "E llama_model_load: error loading model: unknown model architecture: ''qwen9'";
+            var r = LoadDiagnosis.Classify(Collect(new[] { line }), 1, null);
+            Assert.Equal(LoadCause.LlamaTooOld, r.Cause);
+        }
+
         // The two texts of Add-ServerLog of Forge.ps1, with the same words (src/llama.cpp:374 with
         // src/llama-model.cpp:436).
         [Fact]
