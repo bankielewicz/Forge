@@ -5679,10 +5679,11 @@ $script:removeFolder = { param([string]$dir) Remove-Item -LiteralPath $dir -Recu
 $script:copySideSuffix = '.earlier'
 
 # A swap of the copy that stopped between its two moves (Forge ended, or the move in and the move back both
-# failed) leaves no bin.before-update, the earlier copy in the side folder and the whole new copy in .new. This
-# puts the earlier copy back. Only that state has a whole .new beside the side folder: Backup-Programs removes a
-# side folder that is left before it copies. A side folder that is left after Go back or a rollback (no .new) is a
-# copy of two builds back, and it stays where it is (round 3 of the review of 25a830f).
+# failed) leaves no bin.before-update, the earlier copy in the side folder and the new copy in .new. This puts the
+# earlier copy back. Only that state has a .new beside the side folder: Backup-Programs removes a side folder that
+# is left before it copies. A side folder that is left after Go back or a rollback (no .new) is a copy of two builds
+# back, and it stays where it is (round 3 of the review of 25a830f). The repair asks that .new is there, not that
+# its manifest can be read: a scanner can hold that file open (the Codex review of 781886f).
 function Repair-ProgramsCopy([switch]$AtStart) {
     if (-not $script:RepoDir) { return }
     # a test run renames nothing in the llama.cpp folder of the user: the checks call this on a temp folder
@@ -5690,7 +5691,7 @@ function Repair-ProgramsCopy([switch]$AtStart) {
     $old = Join-Path $script:RepoDir 'build-win\bin.before-update'
     $side = "$old$($script:copySideSuffix)"
     if (Test-Path -LiteralPath $old) { return }
-    if (-not (Test-CopyManifest $side) -or -not (Test-CopyManifest "$old.new")) { return }
+    if (-not (Test-CopyManifest $side) -or -not (Test-Path -LiteralPath "$old.new")) { return }
     try {
         [System.IO.Directory]::Move($side, $old)
         Add-UpdLog "The last copy of the programs stopped before it was complete. Put the earlier copy back in $old"
@@ -5730,8 +5731,13 @@ function Backup-Programs {
     # moves in, and the earlier copy is removed last. A move in that fails puts the earlier copy back. So Forge
     # removes a complete copy only when the new complete copy is in place (round 3 of the review of 25a830f).
     $new = "$old.new"; $side = "$old$($script:copySideSuffix)"
-    # a side folder that is left (its remove failed) goes before the copy: so a whole .new never stands beside it
-    if (Test-Path -LiteralPath $side) { Remove-Item -LiteralPath $side -Recurse -Force }
+    # a side folder that is left (its remove failed) goes before the copy: so a .new never stands beside it. With
+    # no bin.before-update and a .new, the side folder is the earlier copy that the repair could not put back (a file
+    # of it is held open): it stays, and the build stops.
+    if (Test-Path -LiteralPath $side) {
+        if (-not (Test-Path -LiteralPath $old) -and (Test-Path -LiteralPath $new)) { throw "the earlier copy of the programs is in $side and could not be put back. Close the program that uses it, then build again." }
+        Remove-Item -LiteralPath $side -Recurse -Force
+    }
     if (Test-Path -LiteralPath $new) { Remove-Item -LiteralPath $new -Recurse -Force }
     & $script:copyFolder $bin $new
     Write-CopyManifest $new
@@ -8158,6 +8164,27 @@ if ($SelfTest) {
             $chkF.Next = (& $gIsNew $gOld) -and (& $gClean)
         } catch { $errF = "$_" } finally { $script:removeFolder = $keepRmG; $script:backupMade = $false }
         Assert-Check (-not $errF -and @($chkF.Values | Where-Object { -not $_ }).Count -eq 0) "a side copy left by a stopped remove is not put back after Go back, and both buttons keep working (F; $(& $gShow $chkF)$(if ($errF) { " | error: $errF" }))"
+        # G (a finding of the Codex review of 781886f): row 4 while a scanner holds a manifest open. The earlier copy in
+        # the side folder is never removed as a leftover: with the manifest of .new held, the repair still puts it back;
+        # with its own manifest held, the build stops and each of its files stays
+        $chkG = [ordered]@{}; $errG = ''
+        try {
+            & $mkBuild; ${function:Get-BuiltVersion} = $gRun
+            [System.IO.Directory]::Move($gOld, $gSide); Copy-Item -LiteralPath $gBin -Destination "$gOld.new" -Recurse; Write-CopyManifest "$gOld.new"
+            $script:gHold = [System.IO.File]::Open((Join-Path "$gOld.new" $script:copyManifestName), 'Open', 'Read', 'None')
+            $gErr1 = ''; try { Backup-Programs } catch { $gErr1 = $_.Exception.Message }
+            $script:gHold.Dispose(); $script:gHold = $null
+            $chkG.NewHeld = (& $gIsOld $gOld) -and (Test-PreviousBuild)
+            # a file whose name comes before the manifest: a remove meets it first
+            & $mkBuild; Set-Content -LiteralPath (Join-Path $gOld 'a-first.dll') -Value 'old' -Encoding ascii; Write-CopyManifest $gOld
+            [System.IO.Directory]::Move($gOld, $gSide); Copy-Item -LiteralPath $gBin -Destination "$gOld.new" -Recurse; Write-CopyManifest "$gOld.new"
+            $script:gHold = [System.IO.File]::Open((Join-Path $gSide $script:copyManifestName), 'Open', 'Read', 'None')
+            $gErr2 = ''; try { Backup-Programs } catch { $gErr2 = $_.Exception.Message }
+            $script:gHold.Dispose(); $script:gHold = $null
+            $chkG.SideHeld = [bool]$gErr2 -and (& $gIsOld $gSide) -and -not $script:backupMade
+            Repair-ProgramsCopy; $chkG.ThenBack = (& $gIsOld $gOld) -and (Test-PreviousBuild)
+        } catch { $errG = "$_" } finally { if ($script:gHold) { $script:gHold.Dispose(); $script:gHold = $null }; $script:backupMade = $false }
+        Assert-Check (-not $errG -and @($chkG.Values | Where-Object { -not $_ }).Count -eq 0) "a manifest held open never makes the earlier copy in the side folder go (G; $(& $gShow $chkG)$(if ($errG) { " | error: $errG" }))"
         # E (case e): the last remove of Restore-Folder fails, after the earlier build is back in bin: the programs
         # are back, no mark is set, and the log names the leftover
         $chkE = [ordered]@{}; $errE = ''
