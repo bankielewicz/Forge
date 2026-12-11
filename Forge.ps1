@@ -2065,11 +2065,14 @@ function Save-StartSnapshot {
 # LC-1.6: at Ready, the GPU memory that the server took (the free GPU memory before the start minus now), on the
 # State card and in the record of the start. Under 85 percent of the GPU memory of the set at the speed test
 # (TestGpuMiB of the record of the model) the text says that less of the model is on the GPU. No number: no text.
+# Get-MemoryFacts reads the free memory of the first NVIDIA card only, and TestGpuMiB is the sum of the buffers of all
+# the cards (FitReport). So with more than one card there is no number: no text, and nothing in the record.
 function Show-GpuTook {
     $before = if ($script:startFacts) { [long]$script:startFacts.GpuFreeMiB } else { [long]-1 }
-    $now = [long](Get-MemoryFacts).GpuFreeMiB
+    $nowFacts = Get-MemoryFacts
+    $now = [long]$nowFacts.GpuFreeMiB
     # a reading before that failed (-1) gives a number under 0, and so no text
-    $took = if ($now -ge 0) { $before - $now } else { [long]-1 }
+    $took = if ($now -ge 0 -and $nowFacts.GpuCount -eq 1) { $before - $now } else { [long]-1 }
     $test = [long]-1
     if ($script:loadModel -and $script:modelSettings.ContainsKey([string]$script:loadModel)) {
         $v = [string]$script:modelSettings[[string]$script:loadModel].TestGpuMiB
@@ -6824,7 +6827,7 @@ function Show-SampleReady {
     $before = [MemoryFacts]::new(); $before.GpuFreeMiB = 11035; $before.GpuTotalMiB = 12227; $script:startFacts = $before
     $keepFacts = ${function:Get-MemoryFacts}
     try {
-        ${function:Get-MemoryFacts} = { $n = [MemoryFacts]::new(); $n.GpuFreeMiB = 1106; $n.GpuTotalMiB = 12227; $n }
+        ${function:Get-MemoryFacts} = { $n = [MemoryFacts]::new(); $n.GpuFreeMiB = 1106; $n.GpuTotalMiB = 12227; $n.GpuCount = 1; $n }
         Show-GpuTook
     } finally { ${function:Get-MemoryFacts} = $keepFacts }
     # lines that llama-server prints at the default level, from the format strings of the build of 2026-12-11
@@ -10427,11 +10430,11 @@ if ($SelfTest) {
     $gt = [ordered]@{}; $gtErr = ''
     try {
         $gtModel = 'C:\m\Gt-Q4.gguf'; $script:loadModel = $gtModel
-        ${function:Get-MemoryFacts} = { $f = [MemoryFacts]::new(); $f.GpuFreeMiB = $script:gtAfter; $f.GpuTotalMiB = 12227; $f }
+        ${function:Get-MemoryFacts} = { $f = [MemoryFacts]::new(); $f.GpuFreeMiB = $script:gtAfter; $f.GpuTotalMiB = 12227; $f.GpuCount = $script:gtCount; $f }
         $gtBefore = { param($free) $f = [MemoryFacts]::new(); $f.GpuFreeMiB = $free; $f.GpuTotalMiB = 12227; $f }
         $gtRec = { param($test) $script:modelSettings = @{}; if ($null -ne $test) { $r = [pscustomobject]@{ Ctx = '4096'; TestGpuMiB = $test; CommitByMode = '' }; $script:modelSettings[$gtModel] = $r } }
-        $gtCase = { param($name, $before, $after, $test)
-            & $gtRec $test; $script:startFacts = & $gtBefore $before; $script:gtAfter = $after
+        $gtCase = { param($name, $before, $after, $test, $count = 1)
+            & $gtRec $test; $script:startFacts = & $gtBefore $before; $script:gtAfter = $after; $script:gtCount = $count
             New-LaunchRecord 'Start' 'llama-server.exe -m x' $script:startFacts
             Set-State 'Ready' 'Ready'; Show-GpuTook
             $gt[$name] = "$($ui.GpuTookText.Visibility) | $($ui.GpuTookText.Text) | record: $($script:lastLaunch.GpuTookMiB)" }
@@ -10442,6 +10445,9 @@ if ($SelfTest) {
         & $gtCase 'no number now' 11035 -1 '12000'
         & $gtCase 'no number before' -1 1106 '12000'
         & $gtCase 'not digits' 11035 1106 'abc'
+        # review of pull request #3, item 3: nvidia-smi gives the free memory of the first card only, and TestGpuMiB is
+        # the sum of the buffers of all the cards. With two cards the numbers do not compare: no text, no number.
+        & $gtCase 'two cards' 11035 1106 '12000' 2
         & $gtCase 'before the copy' 11035 1106 '12000'
         $gt.CopyLine = [string]((Format-LastLaunch) -split "`n" | Where-Object { $_ -match 'GPU memory' })
         Set-State 'Stopped' 'Stopped'; $gt.Stopped = [string]$ui.GpuTookText.Visibility
@@ -10452,7 +10458,7 @@ if ($SelfTest) {
     }
     $gtWarn = 'The server took 9.7 GB of GPU memory. Less of the model is on the GPU than at the speed test: 9.7 GB now, 11.7 GB then. Another program can hold GPU memory, or the settings changed.'
     $gtWant = [ordered]@{ 'no record' = 'Visible | The server took 9.7 GB of GPU memory. | record: 9929'; 'under 85' = "Visible | $gtWarn | record: 9929"
-        'over 85' = 'Visible | The server took 9.7 GB of GPU memory. | record: 9929'; 'no number' = 'Collapsed |  | record: '; 'no number now' = 'Collapsed |  | record: '; 'no number before' = 'Collapsed |  | record: '; 'not digits' = 'Visible | The server took 9.7 GB of GPU memory. | record: 9929'
+        'over 85' = 'Visible | The server took 9.7 GB of GPU memory. | record: 9929'; 'no number' = 'Collapsed |  | record: '; 'no number now' = 'Collapsed |  | record: '; 'no number before' = 'Collapsed |  | record: '; 'not digits' = 'Visible | The server took 9.7 GB of GPU memory. | record: 9929'; 'two cards' = 'Collapsed |  | record: '
         'before the copy' = "Visible | $gtWarn | record: 9929"; CopyLine = 'GPU memory at Ready: the server took 9.7 GB'; Stopped = 'Collapsed'; Called = 'True' }
     $gtDiff = @($gtWant.Keys | Where-Object { [string]$gt[$_] -cne [string]$gtWant[$_] } | ForEach-Object { "$_ [$($gt[$_])], want [$($gtWant[$_])]" })
     Assert-Check (-not $gtErr -and $gtDiff.Count -eq 0) "at Ready the State card gives the GPU memory that the server took, and warns under 85 percent of the speed test (LC-1.6; error: [$gtErr] | differs: $($gtDiff -join ' ; '))"
