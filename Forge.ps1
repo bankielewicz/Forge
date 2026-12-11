@@ -2674,7 +2674,10 @@ function Show-Prerequisites($list) {
 function Get-BuildFolderUsers {
     if (-not $script:RepoDir) { return @() }
     $bin = (Join-Path $script:RepoDir 'build-win\bin') + '\'
-    return @(Get-Process | Where-Object { $_.Path -and $_.Path.StartsWith($bin, [System.StringComparison]::OrdinalIgnoreCase) })
+    # the path of a live process is read one time: a process that ends between two reads gives null at the second,
+    # and a method call on it threw. Path is a property of the type data: a process that ended gives null there, it
+    # does not throw (PowerShell gives null for a getter that fails), and counts as no user.
+    return @(Get-Process | Where-Object { $path = $_.Path; $path -and $path.StartsWith($bin, [System.StringComparison]::OrdinalIgnoreCase) })
 }
 
 function Set-Upd([string]$state, [string]$text) {
@@ -7377,6 +7380,33 @@ if ($SelfTest) {
     $a2Want = [ordered]@{ Stopped = 'http://127.0.0.1:8124 | http://127.0.0.1:8124'; Own = 'http://127.0.0.1:8123 | http://127.0.0.1:8123'; Outside = 'http://127.0.0.1:8123' }
     $a2Diff = @($a2Want.Keys | Where-Object { [string]$a2[$_] -cne $a2Want[$_] } | ForEach-Object { "$_ [$($a2[$_])], want [$($a2Want[$_])]" })
     Assert-Check (-not $a2Err -and $a2Diff.Count -eq 0) "after a stop the address follows the port box, and a tracked server keeps its port (A2; differs: $($a2Diff -join ' ; ')$(if ($a2Err) { " | error: $a2Err" }))"
+    # A3 (found by the lead): the path of each process is read one time, so a process that ends while
+    # Get-BuildFolderUsers reads it makes nothing throw. A stand-in for Get-Process: "gone" gives a path in bin at the
+    # first read and null at the next (it ended after the one read, so it counts by that read); "ended" fails at its
+    # read, as a process that ended before it (PowerShell gives null for it: it counts as no user); "runs" runs from bin; "other" from elsewhere.
+    $keepA3 = $script:RepoDir; $a3 = [ordered]@{}; $a3Err = ''
+    try {
+        $script:RepoDir = Join-Path ([System.IO.Path]::GetTempPath()) 'forge-a3-test'
+        $a3Bin = Join-Path $script:RepoDir 'build-win\bin'
+        ${function:Get-Process} = {
+            $gone = [pscustomobject]@{ ProcessName = 'gone'; Reads = 0 }
+            $gone | Add-Member -MemberType ScriptProperty -Name Path -Value { $this.Reads++; if ($this.Reads -eq 1) { Join-Path $a3Bin 'llama-server.exe' } else { $null } }
+            $gone
+            $ended = [pscustomobject]@{ ProcessName = 'ended' }
+            $ended | Add-Member -MemberType ScriptProperty -Name Path -Value { throw 'a stand-in: the process has exited' }
+            $ended
+            [pscustomobject]@{ ProcessName = 'runs'; Path = (Join-Path $a3Bin 'llama-cli.exe') }
+            [pscustomobject]@{ ProcessName = 'other'; Path = 'C:\Windows\notepad.exe' }
+        }
+        $a3Users = $null; $a3Throw = ''
+        try { $a3Users = @(Get-BuildFolderUsers) } catch { $a3Throw = $_.Exception.Message }
+        $a3.NoThrow = -not $a3Throw
+        $a3.Users = (@($a3Users | ForEach-Object { $_.ProcessName }) -join ',') -ceq 'gone,runs'
+    } catch { $a3Err = "$_" } finally {
+        Remove-Item -LiteralPath function:Get-Process -ErrorAction Ignore
+        $script:RepoDir = $keepA3
+    }
+    Assert-Check (-not $a3Err -and $a3.NoThrow -and $a3.Users) "a process that ends while the users of the build folder are read makes nothing throw, and each path is read one time (A3; throws: [$a3Throw] | users: [$(@($a3Users | ForEach-Object { $_.ProcessName }) -join ',')], want [gone,runs]$(if ($a3Err) { " | error: $a3Err" }))"
     "fake install: $t1 | restart code says: $t2"
     # "Install all" with fake installs: three tools in a row; then a failure in the middle stops the rest
     $script:installQueue = $null
