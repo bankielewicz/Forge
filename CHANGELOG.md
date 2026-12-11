@@ -1,0 +1,77 @@
+# Changelog
+
+What changed in Forge, newest first. The short version, with pictures: [New in Forge](https://bankielewicz.github.io/Forge/whats-new.html).
+
+## Launch checks and placement ([#3](https://github.com/bankielewicz/Forge/pull/3))
+
+### Added
+
+- **The GPU layers, found for you.** Find the fastest settings lets llama.cpp fit the model to your card, and tries how much GPU memory to keep free.
+- **GPU memory to keep free.** A new box on the Performance page (`--fit-target`). It counts when Layers on the GPU is `auto`.
+- **The cause of a failed load.** The State card names the cause and a remedy: GPU memory, Windows commit memory, a missing file, a missing DLL, an old llama.cpp.
+- **Checks before a start.** A model file or a picture file that is gone stops the start, with the reason. Nothing loads first.
+- **A warning about memory.** Forge asks before a load when Windows has too little commit memory left for it.
+- **Copy the last start.** One button copies what happened at the last start, with no key. Use it for a bug report.
+- **GPU memory at Ready.** The State card shows how much GPU memory the server took.
+
+### Changed
+
+- **The model box follows the models folder.** A model that you add or remove shows when you come back to Forge.
+- **A clearer end of the speed test.** When no set gives a speed, the summary says why.
+- **A second start finds the right window.** It no longer brings a test run of Forge to the front.
+
+### For developers
+
+- A plain self test passes on a computer that cannot load `lib/Forge.Native.dll`, and lists the checks that it skipped. On GitHub those checks must pass.
+- `tools\Build-Native.ps1` checks a new DLL before it changes `lib\`. A folder with an apostrophe in its name no longer breaks it.
+- The self test checks each local link and picture of the README, this file and the website.
+
+## 2026-12-11: Enhancements ([#2](https://github.com/bankielewicz/Forge/pull/2))
+
+### Added
+
+- **Find the fastest settings.** One button on the Performance page loads your model with several sets of values, measures each one and marks the best.
+- **Connect a coding tool.** The Server page gives a ready block for Claude Code, opencode, Continue or any tool of the OpenAI API. The block never holds your key.
+- **Live numbers.** While the server runs, the State card shows the speed, the GPU memory, the RAM and the slots.
+- **A filter for the log.** Show lines with: only the lines that hold each word you type.
+- **Each model keeps its settings.** Select a model again, and Use them puts back the settings that it ran with.
+- **Go back and Go forward.** The Update page puts the programs of the previous build back, and undoes that.
+- **Tray.** An icon with the state and the speed, and a menu: Open Forge, Stop the server, Copy the address, Start with Windows, Quit.
+
+### Changed
+
+- **Close hides the window.** The server and each job keep running. Quit in the tray menu ends Forge.
+- **A second start shows the Forge that runs.** It does not start a second one.
+- **The server ends with Forge.** Also when Forge is ended by force.
+- **Forge's C# ships compiled.** `lib/Forge.Native.dll` loads at start, so Forge compiles nothing. A virus scanner can refuse code that is compiled in memory.
+
+### Fixed
+
+- The speed shows also when the server has an API key.
+
+### For developers
+
+- The self test runs on GitHub for each pull request.
+- Unit tests for `src/`, with a gate at 95 percent line coverage.
+
+## 2026-12-09: Setup and Models pages ([#1](https://github.com/bankielewicz/Forge/pull/1))
+
+### Added
+
+- **Setup page.** For a computer with nothing installed: the tools (found, missing or old, installed with winget), llama.cpp, a first model, and a test.
+- **llama.cpp, your way.** Build it for your GPU (CUDA, Vulkan or CPU), or download ready programs with a size and SHA-256 check.
+- **Models page.** Coding, trending and favorite models from Hugging Face, a search, the fit of each file for this computer, and downloads that continue after a stop.
+
+### Fixed
+
+- The launcher printed an error line at each start.
+- Helper files (imatrix, mtp) were listed as models.
+- Model files in subfolders were not read.
+
+## 2026-12-08: First version
+
+- **Start, stop, pick a model.** A real progress bar while it loads.
+- **Tune without flags.** GPU layers, context, threads, sampling, saved as profiles.
+- **Stay current.** Update and build llama.cpp, stable or development. A failed build puts the old one back.
+- **Chat and code inside.** The server's own chat page, in the same window.
+- **Keys kept safe.** One click makes an API key. It stays out of logs and saved settings.

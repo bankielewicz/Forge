@@ -6739,6 +6739,119 @@ $timer.Add_Tick({ try { Update-Status } catch { }; try { Update-TrayText } catch
 $taskTimer = [Windows.Threading.DispatcherTimer]::new()
 $taskTimer.Interval = [TimeSpan]::FromMilliseconds(300)
 $taskTimer.Add_Tick({ try { Update-Tasks } catch { Add-UpdLog "Task error: $_" }; try { Update-LoadBar } catch { }; try { Update-SetupProgress } catch { }; try { Update-SetupTest } catch { }; try { Update-HfJobs } catch { }; try { Clear-StaleBusy } catch { }; try { Update-SetupNext } catch { }; try { Update-DetailButtons } catch { }; try { Update-GoBackBtn -Timer } catch { }; try { Update-SpeedTest } catch { $ui.SpeedTestText.Text = "Failed: $_" }; try { Update-SpeedTestBtn } catch { }; try { [void](Receive-ShowSignal) } catch { } })
+# The docs (README.md, CHANGELOG.md, docs\): the local targets of the links and pictures of a Markdown or HTML text.
+# Markdown [text](target) and ![text](target), and HTML href="..." and src="...". A web link (http:, https:,
+# mailto:) and a link to a place on the page (#name) are not local.
+function Get-DocLinks([string]$text) {
+    $t = [System.Collections.Generic.List[string]]::new()
+    foreach ($m in [regex]::Matches($text, '!?\[[^\]]*\]\(\s*([^)\s]+)(?:\s+"[^"]*")?\s*\)')) { $t.Add($m.Groups[1].Value) }
+    foreach ($m in [regex]::Matches($text, '(?i)\b(?:href|src)\s*=\s*"([^"]*)"')) { $t.Add($m.Groups[1].Value) }
+    return @($t | Where-Object { $_ -and $_ -notmatch '^(?i)(https?|mailto):' -and -not $_.StartsWith('#') } | Select-Object -Unique)
+}
+# Each local target of a text whose file is not there, from the folder of that file. For file#name only the file
+# counts. Each part of the path must be equal by case to a name that the folder holds: GitHub Pages tells Perf.png
+# from perf.png, Windows does not.
+function Get-DocLinkProblems([string]$text, [string]$dir) {
+    $out = [System.Collections.Generic.List[string]]::new()
+    foreach ($link in @(Get-DocLinks $text)) {
+        $cur = $dir; $ok = $true
+        foreach ($part in (($link -split '#', 2)[0] -split '[\\/]')) {
+            if (-not $part -or $part -eq '.') { continue }
+            if ($part -eq '..') { $cur = Split-Path $cur -Parent; continue }
+            $names = @(Get-ChildItem -LiteralPath $cur -Force -ErrorAction SilentlyContinue | ForEach-Object { $_.Name })
+            if ($names -cnotcontains $part) { $ok = $false; break }
+            $cur = Join-Path $cur $part
+        }
+        if (-not $ok) { $out.Add($link) }
+    }
+    return @($out)
+}
+# The pictures that -Snapshot writes into docs\screenshots (Setup-VS only with -SetupTest 'vsnocpp=...'). The block of
+# -Snapshot writes no other name, and the self test checks that the docs show no other picture.
+$script:snapshotPictures = @('Loading-Server', 'Loading-Chat', 'Server', 'Ready-Server', 'Failed-Server', 'Perf', 'Perf-SpeedTest', 'Update', 'Chat', 'Models', 'Setup', 'Setup-VS', 'Setup-Source', 'Setup-Model', 'Perf-Generation')
+# The sample states of the pictures Ready-Server, Failed-Server and Perf-SpeedTest: each fills the window from sample
+# data through the functions of the window. No server starts, no request goes out, no file is written. Each
+# Show-Sample* returns what it changed, and its Reset-Sample* puts that back.
+function Get-SampleKeep {
+    return [pscustomobject]@{ State = $script:state; StateText = $ui.StateText.Text; Live = $script:live; Gpu = $script:gpuMem; External = $script:external
+        StartFacts = $script:startFacts; LoadModel = $script:loadModel; LastLaunch = $script:lastLaunch; Hidden = $script:hidden
+        LogText = $ui.LogBox.Text; LogLines = [string[]]$script:logLines.ToArray()
+        LivePanel = $ui.LivePanel.Visibility; LiveText = $ui.LiveText.Text; SlotsText = $ui.SlotsText.Text; SpeedText = $ui.SpeedText.Text
+        TookVis = $ui.GpuTookText.Visibility; TookText = $ui.GpuTookText.Text; FailPanel = $ui.FailPanel.Visibility; FailText = $ui.FailText.Text; FailRemedy = $ui.FailRemedy.Text
+        SpeedTest = $script:speedTest; SpeedBest = $script:speedBest; SpeedFor = $script:speedFor; SpeedDone = $script:speedDoneText
+        SpeedTestText = $ui.SpeedTestText.Text; SpeedTestBox = $ui.SpeedTestBox.Text; BoxVis = $ui.SpeedTestBox.Visibility; UseVis = $ui.SpeedTestUseBtn.Visibility; UseOn = $ui.SpeedTestUseBtn.IsEnabled; CancelVis = $ui.SpeedTestCancelBtn.Visibility }
+}
+function Restore-SampleKeep($k) {
+    $script:live = $k.Live; $script:gpuMem = $k.Gpu; $script:external = $k.External; $script:startFacts = $k.StartFacts; $script:loadModel = $k.LoadModel
+    $script:lastLaunch = $k.LastLaunch; $script:hidden = $k.Hidden
+    Set-State $k.State $k.StateText
+    $ui.LivePanel.Visibility = $k.LivePanel; $ui.LiveText.Text = $k.LiveText; $ui.SlotsText.Text = $k.SlotsText; $ui.SpeedText.Text = $k.SpeedText
+    $ui.GpuTookText.Visibility = $k.TookVis; $ui.GpuTookText.Text = $k.TookText; $ui.FailPanel.Visibility = $k.FailPanel; $ui.FailText.Text = $k.FailText; $ui.FailRemedy.Text = $k.FailRemedy
+    $script:speedTest = $k.SpeedTest; $script:speedBest = $k.SpeedBest; $script:speedFor = $k.SpeedFor; $script:speedDoneText = $k.SpeedDone
+    $ui.SpeedTestText.Text = $k.SpeedTestText; $ui.SpeedTestBox.Text = $k.SpeedTestBox; $ui.SpeedTestBox.Visibility = $k.BoxVis; $ui.SpeedTestUseBtn.Visibility = $k.UseVis; $ui.SpeedTestUseBtn.IsEnabled = $k.UseOn; $ui.SpeedTestCancelBtn.Visibility = $k.CancelVis
+    $script:logLines.Clear(); $script:logLines.AddRange($k.LogLines); $ui.LogBox.Text = $k.LogText
+}
+# Ready: the live numbers of a card with 12 GB, the slots, and the GPU memory that the server took (Show-GpuTook,
+# with a stand-in for the reading of the GPU only during that call)
+function Show-SampleReady {
+    $k = Get-SampleKeep
+    $script:external = $false; $script:hidden = 0; $script:lastLaunch = $null; $script:loadModel = ''
+    Set-State 'Ready' 'Ready'
+    $script:gpuMem = @(10394, 12227)
+    $l = New-LiveNumbers; $l.Gen = 42.7; $l.Prompt = 611.3; $l.RamUsed = 21; $l.RamTotal = 64
+    $l.Slots = [pscustomobject]@{ Busy = 1; Idle = 0; Used = 3412; Ctx = 32768 }
+    $script:live = $l
+    Show-Live
+    $before = [MemoryFacts]::new(); $before.GpuFreeMiB = 11035; $before.GpuTotalMiB = 12227; $script:startFacts = $before
+    $keepFacts = ${function:Get-MemoryFacts}
+    try {
+        ${function:Get-MemoryFacts} = { $n = [MemoryFacts]::new(); $n.GpuFreeMiB = 1106; $n.GpuTotalMiB = 12227; $n }
+        Show-GpuTook
+    } finally { ${function:Get-MemoryFacts} = $keepFacts }
+    foreach ($line in 'load_tensors: offloaded 42/42 layers to GPU', 'main: model loaded', 'main: server is listening on http://127.0.0.1:8080', 'srv  update_slots: all slots are idle') { Add-Log $line }
+    return $k
+}
+function Reset-SampleReady($k) { Restore-SampleKeep $k }
+# the lines of a load on a GPU with too little free memory, and the diagnosis of LoadDiagnosis for them (the samples of
+# the Failed state and of the set of the speed test that did not load)
+$script:sampleFailLines = @('0.00.700.000 I load_tensors: offloaded 42/42 layers to GPU', '0.00.968.863 E ggml_backend_cuda_buffer_type_alloc_buffer: allocating 8469.32 MiB on device 0: cudaMalloc failed: out of memory')
+function Get-SampleLoadFailure {
+    $log = [LoadLog]::new()
+    foreach ($line in $script:sampleFailLines) { $log.Add($line) }
+    $f = [MemoryFacts]::new(); $f.GpuFreeMiB = 5000; $f.GpuTotalMiB = 12227; $f.GpuCount = 1; $f.CommitFreeMiB = 30720; $f.CommitLimitMiB = 127386
+    return [LoadDiagnosis]::Classify($log, 1, $f)
+}
+# Failed: the cause and its remedy from LoadDiagnosis for the lines of a GPU with too little free memory
+function Show-SampleFailed {
+    $k = Get-SampleKeep
+    $fail = Get-SampleLoadFailure
+    Set-State 'Failed' 'Failed'
+    foreach ($line in $script:sampleFailLines) { Add-Log $line }
+    Show-LoadFailure $fail
+    return $k
+}
+function Reset-SampleFailed($k) { Restore-SampleKeep $k }
+# A speed test that is complete, for the model and the context of the boxes (so Use these settings is on): a marked
+# set, a set with the placement of an earlier one, a set that did not load, and two measured sets
+function Show-SampleSpeedTest {
+    $k = Get-SampleKeep
+    $model = if ($ui.ModelBox.SelectedItem) { [string]$ui.ModelBox.SelectedItem.Path } else { '' }
+    $mm = if ($ui.VisionChk.IsChecked -and $model) { [string](Get-ModelMmproj $model) } else { '' }
+    # the table shows, as Start-SpeedTest shows it (it is hidden until a test runs)
+    $ui.SpeedTestBox.Visibility = 'Visible'
+    $script:speedTest = New-SpeedTestState 'llama-server.exe' $model $ui.CtxBox.Text.Trim() @() $mm $false $true 'auto' '0'
+    $mk = { param($kind, $ngl, $moe, $ub, $kv, $target) $x = [SpeedSet]::new(); $x.Kind = $kind; $x.Ngl = $ngl; $x.Moe = $moe; $x.UBatch = $ub; $x.Kv = $kv; $x.FitTargetMiB = $target; $x }
+    $fit = [FitReport]::Parse([string[]]@('common_params_fit_impl:   - CUDA0 (NVIDIA GeForce RTX 4070): 41 layers (29 overflowing),  9929 MiB used,  1105 MiB free', 'load_tensors: offloaded 42/42 layers to GPU'))
+    Add-SpeedRow (& $mk 'fitted' 'auto' '0' '512' 'f16' 1024) $true '' 31.0 600.2 9929 $fit @(5.1, 30.5, 31.5)
+    Add-SpeedRow (& $mk 'fitted' 'auto' '0' '512' 'f16' 512) $false 'the same placement as auto, 1024 MiB free: stopped, no measurement' 0 0 0 $fit -Same
+    Add-SpeedRow (& $mk 'yours' '99' '0' '512' 'f16' -1) $false (Format-LoadFailure (Get-SampleLoadFailure))
+    Add-SpeedRow (& $mk 'ub' 'auto' '0' '2048' 'f16' 1024) $true '' 32.4 655.4 10240 $fit @(5.3, 32.1, 32.6)
+    Add-SpeedRow (& $mk 'kv' 'auto' '0' '512' 'q8_0' 1024) $true '' 30.2 590.8 9300 $fit @(5.0, 29.9, 30.6)
+    Complete-SpeedTest
+    return $k
+}
+function Reset-SampleSpeedTest($k) { Restore-SampleKeep $k }
+
 $win.Add_Closing({ param($sender, $e) Invoke-Closing $e })
 $win.Add_Activated($script:onActivated)
 
@@ -10501,6 +10614,77 @@ if ($SelfTest) {
         $n4.Now = Get-NativeSourceHash (Join-Path $PSScriptRoot 'src')
     } catch { $n4Err = "$_" }
     if ($nmMode -eq 'check') { Assert-Check (-not $n4Err -and $script:nativeFrom -eq 'lib' -and $n4.Built -match '^[0-9a-f]{64}$' -and $n4.Built -ceq $n4.Now) "the DLL that runs was built from src\ as it is now (the hash in the DLL: [$($n4.Built)] | of src\ now: [$($n4.Now)]$(if ($n4Err) { " | error: $n4Err" }))$(if ($n4.Now -and $n4.Built -cne $n4.Now) { ' | build it again: tools\Build-Native.ps1' })" }
+    # Part D (docs, a): Get-DocLinkProblems gives each local link or picture of a Markdown or HTML text whose file is
+    # not there. A web link and a link to a place on the page do not count; for file#name only the file counts; the
+    # name must be equal by case too (GitHub Pages tells Perf.png from perf.png, Windows does not). No network.
+    $dlDir = Join-Path ([System.IO.Path]::GetTempPath()) ('forge-doclinks-test-' + [guid]::NewGuid().ToString('N'))
+    $dl = [ordered]@{}; $dlErr = ''
+    try {
+        New-Item -ItemType Directory -Path (Join-Path $dlDir 'screenshots') | Out-Null
+        foreach ($dlF in 'screenshots\Perf.png', 'CHANGELOG.md', 'page.html') { [System.IO.File]::WriteAllText((Join-Path $dlDir $dlF), 'x') }
+        $dlT = { param($t) (@(Get-DocLinkProblems $t $dlDir) -join ',') }
+        $dl.Good = & $dlT '[All changes](CHANGELOG.md)'
+        $dl.MissingPic = & $dlT 'Text ![a picture](screenshots/Gone.png) text'
+        $dl.Web = & $dlT '[w](https://example.com/x.png) <a href="http://example.com/y">y</a> [m](mailto:a@example.com)'
+        $dl.Anchor = & $dlT '[up](#start) <a href="#features">f</a>'
+        $dl.FileAnchorThere = & $dlT '<a href="page.html#features">f</a>'
+        $dl.FileAnchorGone = & $dlT '<a href="gone.html#features">f</a>'
+        $dl.MdPicture = & $dlT '![Performance](screenshots/Perf.png)'
+        $dl.HtmlSrc = & $dlT '<img src="screenshots/Gone2.png" alt="x">'
+        $dl.HtmlHref = & $dlT '<a href="gone2.html">x</a>'
+        $dl.Case = & $dlT '![p](screenshots/perf.png)'
+    } catch { $dlErr = "$_" } finally { Remove-Item -LiteralPath $dlDir -Recurse -Force -ErrorAction Ignore }
+    $dlWant = [ordered]@{ Good = ''; MissingPic = 'screenshots/Gone.png'; Web = ''; Anchor = ''; FileAnchorThere = ''; FileAnchorGone = 'gone.html#features'
+        MdPicture = ''; HtmlSrc = 'screenshots/Gone2.png'; HtmlHref = 'gone2.html'; Case = 'screenshots/perf.png' }
+    $dlDiff = @($dlWant.Keys | Where-Object { [string]$dl[$_] -cne $dlWant[$_] } | ForEach-Object { "$_ [$($dl[$_])], want [$($dlWant[$_])]" })
+    Assert-Check (-not $dlErr -and $dlDiff.Count -eq 0) "the check of the links of the docs finds each local file that is not there, by case too (D-a; differs: $($dlDiff -join ' ; ')$(if ($dlErr) { " | error: $dlErr" }))"
+    # Part D (b): README.md, CHANGELOG.md and the two pages of docs\ are there, and each local link and picture works
+    $dbFiles = 'README.md', 'CHANGELOG.md', 'docs\index.html', 'docs\whats-new.html'
+    $dbGone = @(); $dbBad = @(); $dbErr = ''
+    try {
+        foreach ($dbF in $dbFiles) {
+            $dbP = Join-Path $PSScriptRoot $dbF
+            if (-not (Test-Path -LiteralPath $dbP -PathType Leaf)) { $dbGone += $dbF; continue }
+            foreach ($dbX in @(Get-DocLinkProblems ([System.IO.File]::ReadAllText($dbP)) (Split-Path $dbP))) { $dbBad += "$dbF -> $dbX" }
+        }
+    } catch { $dbErr = "$_" }
+    Assert-Check (-not $dbErr -and -not $dbGone -and -not $dbBad) "the README, the changelog and the pages of docs\ are there, and each local link and picture of them works (D-b; not there: [$($dbGone -join ', ')] | links to no file: [$($dbBad -join ' ; ')]$(if ($dbErr) { " | error: $dbErr" }))"
+    # Part D (c): each picture of docs\screenshots that these files show is one that -Snapshot writes, so each one can
+    # be made again. -Snapshot and this check both read the list $script:snapshotPictures.
+    $dcOff = @(); $dcErr = ''; $dcStand = ''
+    $dcOffOf = { param([string]$text) foreach ($dcL in @(Get-DocLinks $text)) {
+            $dcM = [regex]::Match(($dcL -split '#', 2)[0], '(?:^|/)screenshots/([^/]+)\.png$')
+            if ($dcM.Success -and $script:snapshotPictures -cnotcontains $dcM.Groups[1].Value) { "$($dcM.Groups[1].Value).png" } } }
+    try {
+        foreach ($dcF in $dbFiles) {
+            $dcP = Join-Path $PSScriptRoot $dcF
+            if (-not (Test-Path -LiteralPath $dcP -PathType Leaf)) { continue }
+            foreach ($dcX in @(& $dcOffOf ([System.IO.File]::ReadAllText($dcP)))) { $dcOff += "$dcF -> $dcX" }
+        }
+        # a stand-in text: a picture that -Snapshot does not write, and a name of the list in another case
+        $dcStand = @(& $dcOffOf '![a](docs/screenshots/Not-Made.png) <img src="screenshots/ready-server.png"> ![b](docs/screenshots/Perf.png)') -join ','
+    } catch { $dcErr = "$_" }
+    Assert-Check (-not $dcErr -and -not $dcOff -and $dcStand -ceq 'Not-Made.png,ready-server.png') "each picture that the docs show is one that -Snapshot writes (D-c; not written by -Snapshot: [$($dcOff -join ' ; ')] | a stand-in text: [$dcStand], want [Not-Made.png,ready-server.png]$(if ($dcErr) { " | error: $dcErr" }))"
+    # Part D (section 4): the three sample states of -Snapshot fill the State card and the speed test from sample data
+    # (no server, no request, no file), and each reset puts each control back as it was.
+    $sdRead = { "$($script:state) | $($ui.StateText.Text) | $($ui.LivePanel.Visibility) | $($ui.LiveText.Text) | $($ui.SlotsText.Text) | $($ui.SpeedText.Text) | $($ui.GpuTookText.Visibility) | $($ui.GpuTookText.Text) | $($ui.FailPanel.Visibility) | $($ui.FailText.Text) | $($ui.FailRemedy.Text) | $($ui.SpeedTestText.Text) | $($ui.SpeedTestBox.Text) | $($ui.SpeedTestBox.Visibility) | $($ui.SpeedTestUseBtn.Visibility) | $($ui.LogBox.Text.Length) | $($script:logLines.Count) | $([bool]$script:speedBest) | $([bool]$script:speedTest) | $([bool]$script:live)" }
+    $sd = [ordered]@{}; $sdErr = ''; $sdBoxV = $ui.SpeedTestBox.Visibility
+    try {
+        # as in a window that ran no speed test: the table is hidden (-Snapshot runs in such a window)
+        $ui.SpeedTestBox.Visibility = 'Collapsed'
+        $sdBefore = & $sdRead
+        $sdK = Show-SampleReady
+        $sd.Ready = $script:state -ceq 'Ready' -and $ui.LiveText.Text -match 'Generation \d' -and $ui.LiveText.Text -match 'GPU ' -and $ui.LiveText.Text -match 'RAM ' -and $ui.SlotsText.Text -match '^Slots: ' -and [string]$ui.GpuTookText.Visibility -eq 'Visible' -and $ui.GpuTookText.Text -match 'The server took'
+        Reset-SampleReady $sdK; $sd.ReadyBack = (& $sdRead) -ceq $sdBefore
+        $sdK = Show-SampleFailed
+        $sd.Failed = $script:state -ceq 'Failed' -and [string]$ui.FailPanel.Visibility -eq 'Visible' -and $ui.FailText.Text -match 'GPU had too little free memory' -and $ui.FailRemedy.Text -match '\S'
+        Reset-SampleFailed $sdK; $sd.FailedBack = (& $sdRead) -ceq $sdBefore
+        $sdK = Show-SampleSpeedTest
+        $sdRows = @($ui.SpeedTestBox.Text -split "`r`n")
+        $sd.SpeedTest = [bool](@($sdRows | Where-Object { $_ -match '<- marked' }).Count) -and [bool](@($sdRows | Where-Object { $_.EndsWith('did not load: ' + (Format-LoadFailure (Get-SampleLoadFailure)), [System.StringComparison]::Ordinal) }).Count) -and [bool](@($sdRows | Where-Object { $_ -match 'stopped: the same placement' }).Count) -and $sdRows.Count -ge 5 -and [string]$ui.SpeedTestBox.Visibility -eq 'Visible' -and [string]$ui.SpeedTestUseBtn.Visibility -eq 'Visible'
+        Reset-SampleSpeedTest $sdK; $sd.SpeedTestBack = (& $sdRead) -ceq $sdBefore
+    } catch { $sdErr = "$_" } finally { $ui.SpeedTestBox.Visibility = $sdBoxV }
+    Assert-Check (-not $sdErr -and @($sd.Values | Where-Object { -not $_ }).Count -eq 0 -and $sd.Count -eq 6) "the sample states of -Snapshot show Ready, Failed and a speed test, and each reset puts the controls back (D-4; $(@($sd.Keys | ForEach-Object { "$_ $($sd[$_])" }) -join ' | ')$(if ($sdErr) { " | error: $sdErr" }))"
     # each part that needs the server program is listed when it could not run (plan AC-5.2)
     $wantSkips = $(if ($script:selfHasServer) { 0 } else { 2 }) + $(if ($nmMode -eq 'skip') { 1 } else { 0 })
     "skipped parts: $($script:selfSkips.Count)$(if ($script:selfSkips.Count) { ': ' + ($script:selfSkips -join '; ') })"
@@ -10530,6 +10714,8 @@ if ($Snapshot) {
         $ui.AdvChk.IsChecked = $true; $ui.AdvPanel.Visibility = 'Visible'
         $shoot = {
             param($name)
+            # each name is one of the list (the self test checks that the docs show only those)
+            if ($script:snapshotPictures -cnotcontains $name) { throw "-Snapshot writes no picture named $name" }
             $win.Dispatcher.Invoke([Action]{}, [Windows.Threading.DispatcherPriority]::ApplicationIdle)
             $root = $win.Content
             $bmp = [Windows.Media.Imaging.RenderTargetBitmap]::new([int]$root.ActualWidth, [int]$root.ActualHeight, 96, 96, [Windows.Media.PixelFormats]::Pbgra32)
@@ -10547,16 +10733,16 @@ if ($Snapshot) {
         Show-Page 'Chat'; & $shoot 'Loading-Chat'
         $loadProg.Status = 0; $loadProg.StageCount = 0
         Set-State 'Stopped' 'Stopped'
-        foreach ($p in 'Server', 'Perf', 'Update', 'Chat') {
-            Show-Page $p
-            $win.Dispatcher.Invoke([Action]{}, [Windows.Threading.DispatcherPriority]::ApplicationIdle)
-            $root = $win.Content
-            $bmp = [Windows.Media.Imaging.RenderTargetBitmap]::new([int]$root.ActualWidth, [int]$root.ActualHeight, 96, 96, [Windows.Media.PixelFormats]::Pbgra32)
-            $bmp.Render($root)
-            $enc = [Windows.Media.Imaging.PngBitmapEncoder]::new()
-            $enc.Frames.Add([Windows.Media.Imaging.BitmapFrame]::Create($bmp))
-            $fs = [System.IO.File]::Create((Join-Path $dir "$p.png")); $enc.Save($fs); $fs.Close()
-        }
+        foreach ($p in 'Server', 'Perf', 'Update', 'Chat') { Show-Page $p; & $shoot $p }
+        # the three sample states (no server, no request, no file): the timer of the window waits meanwhile, so no
+        # check of /health or of the live numbers changes them
+        $timer.Stop()
+        Show-Page 'Server'
+        $k = Show-SampleReady; & $shoot 'Ready-Server'; Reset-SampleReady $k
+        $k = Show-SampleFailed; & $shoot 'Failed-Server'; Reset-SampleFailed $k
+        Show-Page 'Perf'
+        $k = Show-SampleSpeedTest; & $shoot 'Perf-SpeedTest'; Reset-SampleSpeedTest $k
+        $timer.Start()
         Show-Page 'Models'
         for ($i = 0; $i -lt 100 -and (-not $script:mItems.Count -or $script:hfJobs.Count -or $script:fitQueue.Count); $i++) { Start-Sleep -Milliseconds 150; Update-HfJobs }
         if ($script:mItems.Count) {
@@ -10579,9 +10765,14 @@ if ($Snapshot) {
         $script:setupSim = @{ models = 'none' }
         Update-Setup; & $shoot 'Setup-Model'
         $script:setupSim = $keepSim; $script:setupShown = $false
-        # the lower part of the Performance page
+        # the lower part of the Performance page: the card Generation defaults from its heading down, found by its
+        # place on the page (the card of the speed test above it made a fixed offset show another part)
         Show-Page 'Perf'
-        $scroll = $win.FindName('PagePerf'); $scroll.UpdateLayout(); $scroll.ScrollToVerticalOffset(520); $scroll.UpdateLayout()
+        $scroll = $win.FindName('PagePerf'); $scroll.UpdateLayout()
+        $find = { param($o) if ($o -is [Windows.Controls.TextBlock] -and $o.Text -ceq 'Generation defaults') { return $o }; foreach ($c in [Windows.LogicalTreeHelper]::GetChildren($o)) { if ($c -is [Windows.DependencyObject]) { $r = & $find $c; if ($r) { return $r } } } }
+        $head = & $find $scroll
+        if ($head) { $scroll.ScrollToVerticalOffset([Math]::Max(0, $head.TranslatePoint([Windows.Point]::new(0, 0), $scroll.Content).Y - 6)) }
+        $scroll.UpdateLayout()
         & $shoot 'Perf-Generation'
         $win.Close()
     })
