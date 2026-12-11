@@ -6808,7 +6808,8 @@ function Show-SampleReady {
     $l = New-LiveNumbers; $l.Gen = 42.7; $l.Prompt = 611.3; $l.RamUsed = 21; $l.RamTotal = 64
     # the context of the Context size box when it is a number, and the 4 slots that the server makes by default
     $ctx = 0; if (-not [int]::TryParse($ui.CtxBox.Text.Trim(), [ref]$ctx) -or $ctx -le 0) { $ctx = 32768 }
-    $l.Slots = [pscustomobject]@{ Busy = 1; Idle = 3; Used = 3412; Ctx = $ctx }
+    # the busy slot holds 3,412 tokens, or half of a smaller context: never more than it has
+    $l.Slots = [pscustomobject]@{ Busy = 1; Idle = 3; Used = [Math]::Min(3412, [int][Math]::Floor($ctx / 2)); Ctx = $ctx }
     $script:live = $l
     Show-Live
     $before = [MemoryFacts]::new(); $before.GpuFreeMiB = 11035; $before.GpuTotalMiB = 12227; $script:startFacts = $before
@@ -10691,6 +10692,14 @@ if ($SelfTest) {
         $sdK = Show-SampleReady
         $sd.Ready = $script:state -ceq 'Ready' -and $ui.LiveText.Text -match 'Generation \d' -and $ui.LiveText.Text -match 'GPU ' -and $ui.LiveText.Text -match 'RAM ' -and $ui.SlotsText.Text -match '^Slots: ' -and [string]$ui.GpuTookText.Visibility -eq 'Visible' -and $ui.GpuTookText.Text -match 'The server took'
         Reset-SampleReady $sdK; $sd.ReadyBack = (& $sdRead) -ceq $sdBefore
+        # a small Context size: the busy slot never holds more tokens than it has
+        $sdCtx = $ui.CtxBox.Text
+        try {
+            $ui.CtxBox.Text = '2048'; $sdK = Show-SampleReady
+            $sdM = [regex]::Match($ui.SlotsText.Text, 'holds ([\d,]+) of ([\d,]+) tokens')
+            $sd.SlotFits = $sdM.Success -and [long]($sdM.Groups[1].Value -replace ',', '') -le [long]($sdM.Groups[2].Value -replace ',', '') -and $sdM.Groups[2].Value -ceq '2,048'
+            Reset-SampleReady $sdK
+        } finally { $ui.CtxBox.Text = $sdCtx }
         $sdK = Show-SampleFailed
         $sd.Failed = $script:state -ceq 'Failed' -and [string]$ui.FailPanel.Visibility -eq 'Visible' -and $ui.FailText.Text -match 'GPU had too little free memory' -and $ui.FailRemedy.Text -match '\S'
         Reset-SampleFailed $sdK; $sd.FailedBack = (& $sdRead) -ceq $sdBefore
@@ -10699,7 +10708,7 @@ if ($SelfTest) {
         $sd.SpeedTest = [bool](@($sdRows | Where-Object { $_.StartsWith('> ') }).Count) -and [bool](@($sdRows | Where-Object { $_.EndsWith('did not load: ' + (Format-LoadFailure (Get-SampleLoadFailure)), [System.StringComparison]::Ordinal) }).Count) -and [bool](@($sdRows | Where-Object { $_ -match 'stopped: the same placement' }).Count) -and $sdRows.Count -ge 5 -and [string]$ui.SpeedTestBox.Visibility -eq 'Visible' -and [string]$ui.SpeedTestUseBtn.Visibility -eq 'Visible'
         Reset-SampleSpeedTest $sdK; $sd.SpeedTestBack = (& $sdRead) -ceq $sdBefore
     } catch { $sdErr = "$_" } finally { $ui.SpeedTestBox.Visibility = $sdBoxV }
-    Assert-Check (-not $sdErr -and @($sd.Values | Where-Object { -not $_ }).Count -eq 0 -and $sd.Count -eq 6) "the sample states of -Snapshot show Ready, Failed and a speed test, and each reset puts the controls back (D-4; $(@($sd.Keys | ForEach-Object { "$_ $($sd[$_])" }) -join ' | ')$(if ($sdErr) { " | error: $sdErr" }))"
+    Assert-Check (-not $sdErr -and @($sd.Values | Where-Object { -not $_ }).Count -eq 0 -and $sd.Count -eq 7) "the sample states of -Snapshot show Ready, Failed and a speed test, and each reset puts the controls back (D-4; $(@($sd.Keys | ForEach-Object { "$_ $($sd[$_])" }) -join ' | ')$(if ($sdErr) { " | error: $sdErr" }))"
     # each part that needs the server program is listed when it could not run (plan AC-5.2)
     $wantSkips = $(if ($script:selfHasServer) { 0 } else { 2 }) + $(if ($nmMode -eq 'skip') { 1 } else { 0 })
     "skipped parts: $($script:selfSkips.Count)$(if ($script:selfSkips.Count) { ': ' + ($script:selfSkips -join '; ') })"
