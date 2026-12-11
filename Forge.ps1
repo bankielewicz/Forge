@@ -5166,6 +5166,8 @@ function Get-FetchArgs {
 }
 
 function Start-Check {
+    # the speed test loads programs from bin: no work of the Update tab starts under it (nit 1 of the review)
+    if ($script:speedTest) { Add-UpdLog 'Another task runs now. Try again when it is complete.'; return }
     if ($script:setupBusy) { Add-UpdLog 'Setup installs a tool now. Try again when it is complete.'; return }
     if ($script:upd -in $script:updBusy -or -not $script:RepoDir) { return }
     if (-not $script:gitExe) { Add-UpdLog 'Git is not installed, so the remote check cannot run.'; return }
@@ -5507,6 +5509,8 @@ function Restore-Programs {
 }
 
 function Start-Build([switch]$Checked) {
+    # the speed test loads programs from bin: no work of the Update tab starts under it (nit 1 of the review)
+    if ($script:speedTest) { Add-UpdLog 'Another task runs now. Try again when it is complete.'; return }
     if ($script:setupBusy) { Add-UpdLog 'Setup installs a tool now. Try again when it is complete.'; return }
     if ($script:upd -in $script:updBusy -and -not $Checked) { return }
     if (-not $Checked -and -not (Test-BuildReady)) { Update-Versions; return }
@@ -5538,6 +5542,8 @@ function Start-Build([switch]$Checked) {
 # ---- update ----
 
 function Start-Update {
+    # the speed test loads programs from bin: no work of the Update tab starts under it (nit 1 of the review)
+    if ($script:speedTest) { Add-UpdLog 'Another task runs now. Try again when it is complete.'; return }
     if ($script:setupBusy) { Add-UpdLog 'Setup installs a tool now. Try again when it is complete.'; return }
     if ($script:upd -in $script:updBusy) { return }
     $s = Get-SourceVersion
@@ -5590,6 +5596,8 @@ function Start-Update {
 # ---- clone ----
 
 function Start-Clone {
+    # the speed test loads programs from bin: no work of the Update tab starts under it (nit 1 of the review)
+    if ($script:speedTest) { Add-UpdLog 'Another task runs now. Try again when it is complete.'; return }
     if ($script:setupBusy) { Add-UpdLog 'Setup installs a tool now. Try again when it is complete.'; return }
     if ($script:upd -in $script:updBusy) { return }
     $target = $ui.RepoBox.Text.Trim().TrimEnd('\')
@@ -7319,6 +7327,29 @@ if ($SelfTest) {
     Start-ToolInstall $fakeRow -Confirmed; & $waitTask
     $t2 = $ui.SetupText.Text
     $script:setupBusy = $true; $before = $ui.UpdLog.Text.Length; Start-Check; Start-Clone; $script:setupBusy = $false
+    # A1 (nit 1 of the review of 25a830f): while the speed test runs, each of the four starts of the Update tab writes
+    # one line and starts nothing. A temp folder that is no repository and no git: on the code before, each start
+    # ends at its own early tests, so nothing reaches the llama.cpp folder of the user.
+    $keepA1 = [pscustomobject]@{ Speed = $script:speedTest; Repo = $script:RepoDir; Git = $script:gitExe; Upd = $script:upd; Box = $ui.RepoBox.Text }
+    $a1Dir = Join-Path ([System.IO.Path]::GetTempPath()) ('forge-a1-test-' + [guid]::NewGuid().ToString('N'))
+    $a1 = [ordered]@{}; $a1Err = ''
+    try {
+        New-Item -ItemType Directory -Path $a1Dir | Out-Null
+        $script:RepoDir = $a1Dir; $script:gitExe = $null; $script:upd = 'current'; $ui.RepoBox.Text = Join-Path $a1Dir 'clone-here'
+        $script:speedTest = [pscustomobject]@{ Note = 'a stand-in for a speed test that runs' }
+        foreach ($a1s in 'Start-Check', 'Start-Build', 'Start-Update', 'Start-Clone') {
+            $a1lb = $ui.UpdLog.Text.Length
+            & $a1s
+            $a1[$a1s] = $ui.UpdLog.Text.Substring($a1lb) -ceq "Another task runs now. Try again when it is complete.`r`n" -and $script:upd -eq 'current' -and -not $script:step -and -not (Test-Path -LiteralPath (Join-Path $a1Dir 'clone-here'))
+        }
+        # with no speed test a start goes on: the clone reaches its own test of the folder
+        $script:speedTest = $null; $ui.RepoBox.Text = 'not-a-full-path'; $a1lb = $ui.UpdLog.Text.Length
+        Start-Clone; $a1.NoSpeedTest = $ui.UpdLog.Text.Substring($a1lb).Contains('Type a full folder path for the clone')
+    } catch { $a1Err = "$_" } finally {
+        $script:speedTest = $keepA1.Speed; $script:RepoDir = $keepA1.Repo; $script:gitExe = $keepA1.Git; $script:upd = $keepA1.Upd; $ui.RepoBox.Text = $keepA1.Box
+        Remove-Item -LiteralPath $a1Dir -Recurse -Force -ErrorAction Ignore
+    }
+    Assert-Check (-not $a1Err -and @($a1.Values | Where-Object { -not $_ }).Count -eq 0) "while the speed test runs, Check, Build, Update and Clone each write one line and start nothing (A1; $(@($a1.Keys | ForEach-Object { "$_ $($a1[$_])" }) -join ' | ')$(if ($a1Err) { " | error: $a1Err" }))"
     "fake install: $t1 | restart code says: $t2"
     # "Install all" with fake installs: three tools in a row; then a failure in the middle stops the rest
     $script:installQueue = $null
