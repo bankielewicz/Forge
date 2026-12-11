@@ -707,7 +707,7 @@ function Get-Models([string]$dir) {
 </StackPanel>
                 <DockPanel Margin="0,0,0,8"><Button x:Name="CopyKeyBtn" DockPanel.Dock="Right" Content="Copy key" Margin="0"/><Button x:Name="NewKeyBtn" DockPanel.Dock="Right" Content="New key"/>
                   <TextBlock x:Name="KeyPathText" Text="-" FontFamily="{StaticResource Mono}" FontSize="12" Foreground="{StaticResource Soft}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/></DockPanel>
-                <TextBlock Text="With a key, the status bar does not show the speed. Forge sends the key in one place only: one request for the loading progress, to the server it started." Style="{StaticResource Hint}"/>
+                <TextBlock Text="Forge sends the key only to the server that it started: for the loading progress, and for the speed and the slots while it runs." Style="{StaticResource Hint}"/>
               </StackPanel></Border>
             </StackPanel>
             <StackPanel Grid.Column="2">
@@ -10618,6 +10618,10 @@ if ($SelfTest) {
         $n4.Now = Get-NativeSourceHash (Join-Path $PSScriptRoot 'src')
     } catch { $n4Err = "$_" }
     if ($nmMode -eq 'check') { Assert-Check (-not $n4Err -and $script:nativeFrom -eq 'lib' -and $n4.Built -match '^[0-9a-f]{64}$' -and $n4.Built -ceq $n4.Now) "the DLL that runs was built from src\ as it is now (the hash in the DLL: [$($n4.Built)] | of src\ now: [$($n4.Now)]$(if ($n4Err) { " | error: $n4Err" }))$(if ($n4.Now -and $n4.Built -cne $n4.Now) { ' | build it again: tools\Build-Native.ps1' })" }
+    # The hint of the API key card says where the key goes (out of date since #2: the speed and the slots of the server
+    # that this window started are asked with the key, and the status bar shows the speed). Read from the XAML.
+    $kh = [regex]::Match((Get-Content -LiteralPath $PSCommandPath -Raw), 'Text="([^"]*Forge sends the key[^"]*)"').Groups[1].Value
+    Assert-Check ($kh -and $kh.Contains('only to the server that it started') -and $kh.Contains('the loading progress') -and $kh.Contains('the speed and the slots') -and $kh -notmatch 'does not show the speed') "the hint of the API key card names each request that sends the key, and does not say that the speed does not show ([$kh])"
     # Part D (docs, a): Get-DocLinkProblems gives each local link or picture of a Markdown or HTML text whose file is
     # not there. A web link and a link to a place on the page do not count; for file#name only the file counts; the
     # name must be equal by case too (GitHub Pages tells Perf.png from perf.png, Windows does not). No network.
