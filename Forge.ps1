@@ -163,14 +163,24 @@ function Send-ShowSignal([string]$name) {
 # The program that the user just started may bring a window to the front; a Forge that waits in the tray may
 # not. So this start waits until the window of the other Forge shows (3 s at most), then brings it to the front
 # as before item 4.
+# The other Forge in a list of pwsh.exe processes: its command line has Forge.ps1 and no test switch of the param
+# block (a self test, a smoke test, a build test, a snapshot, a setup test is never chosen: review of pull request
+# #2). Among the others, the first that has a window within 3 s ($hasWindow); with none, the first of them, as
+# before. $null when there is none.
+function Select-OtherForge($list, [scriptblock]$hasWindow) {
+    $cands = @($list | Where-Object { $_.ProcessId -ne $PID -and [string]$_.CommandLine -like '*Forge.ps1*' -and [string]$_.CommandLine -notmatch '(?i)\s-(SelfTest|SmokeTest|BuildTest|Snapshot|SetupTest)\b' })
+    if (-not $cands.Count) { return $null }
+    for ($i = 0; $i -lt 30; $i++) {
+        foreach ($c in $cands) { if (& $hasWindow $c.ProcessId) { return $c } }
+        Start-Sleep -Milliseconds 100
+    }
+    return $cands[0]
+}
 function Set-OtherForgeFront {
     try {
-        $other = Get-CimInstance Win32_Process -Filter "Name = 'pwsh.exe'" -ErrorAction Stop | Where-Object { $_.ProcessId -ne $PID -and [string]$_.CommandLine -like '*Forge.ps1*' } | Select-Object -First 1
+        $all = Get-CimInstance Win32_Process -Filter "Name = 'pwsh.exe'" -ErrorAction Stop
+        $other = Select-OtherForge $all { param($id) try { (Get-Process -Id $id -ErrorAction Stop).MainWindowHandle -ne [IntPtr]::Zero } catch { $false } }
         if (-not $other) { return }
-        for ($i = 0; $i -lt 30; $i++) {
-            if ((Get-Process -Id $other.ProcessId -ErrorAction Stop).MainWindowHandle -ne [IntPtr]::Zero) { break }
-            Start-Sleep -Milliseconds 100
-        }
         [void](New-Object -ComObject WScript.Shell).AppActivate([int]$other.ProcessId)
     } catch { }
 }
@@ -9715,6 +9725,24 @@ if ($SelfTest) {
         } catch { $ssErr = "$_" } finally { ${function:Send-ShowSignal} = $keepSS.Send; ${function:Set-OtherForgeFront} = $keepSS.Front; $script:Tray = $keepSS.Tray }
     }
     Assert-Check (-not $miss3b -and -not $ssErr -and ($ssOut -join ' | ') -ceq 'tray=False got=True [signal,front] | tray=False got=False [signal,front] note | tray=True got=True []') "a second start shows no box when the Forge that runs got the signal ($($ssOut -join ' | ')$(if ($miss3b) { " | missing: $($miss3b -join ', ')" })$(if ($ssErr) { " | error: $ssErr" }))"
+    # B5 (from before pull request #2, in its review): the Forge that a second start brings to the front is never a test
+    # run (a command line with a test switch of the param block, such as one of these self tests), and among the others
+    # the one that has a window after the signal wins. A list and a stand-in for "has a window"; no command line is
+    # printed.
+    $b5 = [ordered]@{}; $b5Err = ''
+    try {
+        $b5P = { param($id, $cmd) [pscustomobject]@{ ProcessId = $id; CommandLine = $cmd } }
+        $b5Normal = 'pwsh.exe -NoProfile -File C:\Forge\Forge.ps1'
+        $b5Win = { param($id) $id -in $script:b5Windows }
+        $script:b5Windows = @(101, 102)
+        $b5.TestFirst = [string](Select-OtherForge @((& $b5P 101 'pwsh.exe -STA -File C:\Forge\Forge.ps1 -SelfTest'), (& $b5P 102 $b5Normal)) $b5Win).ProcessId
+        $b5.OnlyTests = [string](Select-OtherForge @((& $b5P 101 'pwsh.exe -File C:\Forge\Forge.ps1 -SmokeTest'), (& $b5P 102 'pwsh.exe -File C:\Forge\Forge.ps1 -SetupTest "repo=none"')) $b5Win).ProcessId
+        $script:b5Windows = @(104)
+        $b5.Window = [string](Select-OtherForge @((& $b5P 103 $b5Normal), (& $b5P 104 "$b5Normal -Tray")) $b5Win).ProcessId
+    } catch { $b5Err = "$_" }
+    $b5Want = [ordered]@{ TestFirst = '102'; OnlyTests = ''; Window = '104' }
+    $b5Diff = @($b5Want.Keys | Where-Object { [string]$b5[$_] -cne $b5Want[$_] } | ForEach-Object { "$_ [$($b5[$_])], want [$($b5Want[$_])]" })
+    Assert-Check (-not $b5Err -and $b5Diff.Count -eq 0) "a second start brings no test run to the front, and among the others the one with a window (B5; differs: $($b5Diff -join ' ; ')$(if ($b5Err) { " | error: $b5Err" }))"
     # The wiring of the second start, read from this file as the check of the controls reads it (a timer swallows
     # its errors, and no check starts a real second Forge). The Forge that holds the lock makes the show event: a
     # test run makes none, so no check could see a missing line. The task timer asks for the signal each 300 ms.
