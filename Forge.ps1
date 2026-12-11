@@ -6756,14 +6756,20 @@ function Get-DocLinks([string]$text) {
 }
 # Each local target of a text whose file is not there, from the folder of that file. For file#name only the file
 # counts. Each part of the path must be equal by case to a name that the folder holds: GitHub Pages tells Perf.png
-# from perf.png, Windows does not.
-function Get-DocLinkProblems([string]$text, [string]$dir) {
+# from perf.png, Windows does not. $root is the root of the site of the file (GitHub Pages serves docs\ as its root):
+# a link that leaves it, or that starts with / (the root of the host), gives 404 there.
+function Get-DocLinkProblems([string]$text, [string]$dir, [string]$root = $dir) {
     $out = [System.Collections.Generic.List[string]]::new()
+    $top = [System.IO.Path]::GetFullPath($root).TrimEnd('\')
     foreach ($link in @(Get-DocLinks $text)) {
-        $cur = $dir; $ok = $true
+        $cur = $dir; $ok = -not $link.StartsWith('/')
         foreach ($part in (($link -split '#', 2)[0] -split '[\\/]')) {
+            if (-not $ok) { break }
             if (-not $part -or $part -eq '.') { continue }
-            if ($part -eq '..') { $cur = Split-Path $cur -Parent; continue }
+            if ($part -eq '..') {
+                if ([System.IO.Path]::GetFullPath($cur).TrimEnd('\') -ieq $top) { $ok = $false; break }
+                $cur = Split-Path $cur -Parent; continue
+            }
             $names = @(Get-ChildItem -LiteralPath $cur -Force -ErrorAction SilentlyContinue | ForEach-Object { $_.Name })
             if ($names -cnotcontains $part) { $ok = $false; break }
             $cur = Join-Path $cur $part
@@ -10649,9 +10655,17 @@ if ($SelfTest) {
         $dl.HtmlSrc = & $dlT '<img src="screenshots/Gone2.png" alt="x">'
         $dl.HtmlHref = & $dlT '<a href="gone2.html">x</a>'
         $dl.Case = & $dlT '![p](screenshots/perf.png)'
+        # the root of the site: GitHub Pages serves docs\ as its root, so a page there cannot reach a file above it, and
+        # a link that starts with / goes to the root of the host
+        New-Item -ItemType Directory -Path (Join-Path $dlDir 'docs') | Out-Null
+        $dlSub = Join-Path $dlDir 'docs'
+        $dl.ClimbsOut = @(Get-DocLinkProblems '[c](../CHANGELOG.md)' $dlSub $dlSub) -join ','
+        $dl.RootHigher = @(Get-DocLinkProblems '[c](../CHANGELOG.md)' $dlSub $dlDir) -join ','
+        $dl.HostRoot = & $dlT '![p](/screenshots/Perf.png)'
     } catch { $dlErr = "$_" } finally { Remove-Item -LiteralPath $dlDir -Recurse -Force -ErrorAction Ignore }
     $dlWant = [ordered]@{ Good = ''; MissingPic = 'screenshots/Gone.png'; Web = ''; Anchor = ''; FileAnchorThere = ''; FileAnchorGone = 'gone.html#features'
-        MdPicture = ''; HtmlSrc = 'screenshots/Gone2.png'; HtmlHref = 'gone2.html'; Case = 'screenshots/perf.png' }
+        MdPicture = ''; HtmlSrc = 'screenshots/Gone2.png'; HtmlHref = 'gone2.html'; Case = 'screenshots/perf.png'
+        ClimbsOut = '../CHANGELOG.md'; RootHigher = ''; HostRoot = '/screenshots/Perf.png' }
     $dlDiff = @($dlWant.Keys | Where-Object { [string]$dl[$_] -cne $dlWant[$_] } | ForEach-Object { "$_ [$($dl[$_])], want [$($dlWant[$_])]" })
     Assert-Check (-not $dlErr -and $dlDiff.Count -eq 0) "the check of the links of the docs finds each local file that is not there, by case too (D-a; differs: $($dlDiff -join ' ; ')$(if ($dlErr) { " | error: $dlErr" }))"
     # Part D (b): README.md, CHANGELOG.md and the two pages of docs\ are there, and each local link and picture works
@@ -10661,7 +10675,9 @@ if ($SelfTest) {
         foreach ($dbF in $dbFiles) {
             $dbP = Join-Path $PSScriptRoot $dbF
             if (-not (Test-Path -LiteralPath $dbP -PathType Leaf)) { $dbGone += $dbF; continue }
-            foreach ($dbX in @(Get-DocLinkProblems ([System.IO.File]::ReadAllText($dbP)) (Split-Path $dbP))) { $dbBad += "$dbF -> $dbX" }
+            # the root of each file: the folder of the repository for the two Markdown files, docs\ for the pages
+            $dbRoot = if ($dbF.StartsWith('docs\')) { Join-Path $PSScriptRoot 'docs' } else { $PSScriptRoot }
+            foreach ($dbX in @(Get-DocLinkProblems ([System.IO.File]::ReadAllText($dbP)) (Split-Path $dbP) $dbRoot)) { $dbBad += "$dbF -> $dbX" }
         }
     } catch { $dbErr = "$_" }
     Assert-Check (-not $dbErr -and -not $dbGone -and -not $dbBad) "the README, the changelog and the pages of docs\ are there, and each local link and picture of them works (D-b; not there: [$($dbGone -join ', ')] | links to no file: [$($dbBad -join ' ; ')]$(if ($dbErr) { " | error: $dbErr" }))"
