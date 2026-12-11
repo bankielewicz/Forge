@@ -7,6 +7,7 @@ param(
     [switch]$SmokeTest,  # show the window, start the embedded browser, close after a few seconds
     [switch]$BuildTest,  # no window: fetch, then configure and build, and print the log
     [switch]$Snapshot,   # show the window, save a picture of each page to docs\screenshots, close
+    [switch]$Tray,       # start with no window: Forge waits in the tray (Start with Windows starts it so)
     [string]$SetupTest = ''  # test only: show tools as missing or old, for example 'CMake=missing;Git=old;repo=none'
 )
 
@@ -18,232 +19,39 @@ Add-Type -Path (Join-Path $lib 'Microsoft.Web.WebView2.Core.dll')
 Add-Type -Path (Join-Path $lib 'Microsoft.Web.WebView2.Wpf.dll')
 [Microsoft.Web.WebView2.Core.CoreWebView2Environment]::SetLoaderDllFolderPath($lib)
 
-# output handlers run on .NET threads, so they only fill a queue; the UI timer drains it
-Add-Type -TypeDefinition @'
-using System;
-using System.Collections.Concurrent;
-using System.Diagnostics;
-using System.Text;
+# Forge's own C# is in src\ and ships compiled as lib\Forge.Native.dll (tools\Build-Native.ps1), so a normal start
+# compiles nothing. Bitdefender refused some of this code when PowerShell compiled it in memory, and a virus scanner
+# on another computer may do the same. When the DLL is missing, cannot load, or is made for a newer .NET than this
+# PowerShell runs on, Forge compiles the source as before, in the same parts (the job last and alone, in
+# Initialize-KillJob).
+$script:nativeDir = Join-Path $PSScriptRoot 'src'
+$script:nativeDll = Join-Path $lib 'Forge.Native.dll'
+$script:nativeError = ''      # why the DLL was not used, or ''
 
-// Reads the loading progress that llama-server sends on /models/sse while a model loads.
-// With no key given it asks again until the server answers. With a key it makes ONE request and
-// never a second one: the caller gives a key only for the server this window started, after it
-// checked that this server owns the port. This is the only place where Forge sends the key.
-public class LlamaLoadProgress {
-    public volatile int Status;        // 0 = no answer yet, 200 = events arrive, other = the HTTP code of a refusal
-    public volatile string Stage = "";
-    public volatile int StageIndex;
-    public volatile int StageCount;
-    double val;
-    public double Value { get { return System.Threading.Volatile.Read(ref val); } }
-    System.Threading.CancellationTokenSource cts;
-
-    // Each start and each stop makes a new run number. A reader of an older run can still be on
-    // its way out; what it reads is dropped, so the values here are always those of the current run.
-    // The run number changes, and every value is written, only while this lock is held. A reader
-    // gives its own run number with each write; the write happens only if that is still the
-    // current run. So a reader that was stopped cannot write over the values of the next load,
-    // not even when it was between its check and its write at the moment of the stop.
-    int run;
-    readonly object gate = new object();
-
-    void Reset() {
-        Status = 0; Stage = ""; StageIndex = 0; StageCount = 0;
-        System.Threading.Volatile.Write(ref val, 0.0);
-    }
-
-    bool SetStatus(int mine, int code) {
-        lock (gate) { if (mine != run) return false; Status = code; return true; }
-    }
-
-    public void Start(string url) { Start(url, null, null); }
-
-    // key and sock: see Run. Give them only for the server this window started.
-    public void Start(string url, string key, System.Net.Sockets.Socket sock) {
-        Stop();
-        cts = new System.Threading.CancellationTokenSource();
-        var tok = cts.Token;
-        int mine;
-        lock (gate) { mine = run; }
-        System.Threading.Tasks.Task.Run(() => Run(url, key, sock, mine, tok));
-    }
-
-    public void Stop() {
-        try { if (cts != null) cts.Cancel(); } catch { }
-        lock (gate) { run++; Reset(); }
-    }
-
-    bool Current(int mine) { lock (gate) { return mine == run; } }
-
-    // With a key, the caller gives a connection that is open already. The caller looked up which
-    // process holds its server side and gives the key only when that is the server this window
-    // started. The request goes out on that connection and on no other, so a program that takes
-    // the port later cannot receive the key.
-    async System.Threading.Tasks.Task Run(string url, string key, System.Net.Sockets.Socket sock, int mine, System.Threading.CancellationToken tok) {
-        var h = new System.Net.Http.SocketsHttpHandler { AllowAutoRedirect = false, UseProxy = false };
-        if (!string.IsNullOrEmpty(key)) {
-            int used = 0;
-            h.ConnectCallback = (ctx, ct) => {
-                // one use: a second connection is never made with the key
-                if (sock == null || System.Threading.Interlocked.Exchange(ref used, 1) != 0) throw new System.IO.IOException("no checked connection");
-                return new System.Threading.Tasks.ValueTask<System.IO.Stream>(new System.Net.Sockets.NetworkStream(sock, true));
-            };
-        }
-        using (var c = new System.Net.Http.HttpClient(h)) {
-            c.Timeout = System.Threading.Timeout.InfiniteTimeSpan;
-            bool withKey = !string.IsNullOrEmpty(key);
-            while (!tok.IsCancellationRequested) {
-                try {
-                    var req = new System.Net.Http.HttpRequestMessage(System.Net.Http.HttpMethod.Get, url);
-                    if (withKey) { req.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", key); key = null; }
-                    using (var r = await c.SendAsync(req, System.Net.Http.HttpCompletionOption.ResponseHeadersRead, tok)) {
-                        int code = (int)r.StatusCode;
-                        if (!SetStatus(mine, code)) return;
-                        if (code != 200) {
-                            if (code == 401 || code == 403 || code == 404) return;   // refused: do not ask again
-                        } else {
-                            using (var st = await r.Content.ReadAsStreamAsync(tok))
-                            using (var rd = new System.IO.StreamReader(st)) {
-                                string line;
-                                while ((line = await rd.ReadLineAsync(tok)) != null) { if (!Feed(line, mine)) return; }
-                            }
-                        }
-                    }
-                } catch (OperationCanceledException) { return; } catch { if (withKey) { lock (gate) { if (mine == run && Status == 0) Status = -1; } } }
-                if (withKey) return;          // one request with the key, whatever its result
-                try { await System.Threading.Tasks.Task.Delay(400, tok); } catch { return; }
-            }
-        }
-    }
-
-    // one line of the event stream: "data: {json}". For a test: it writes as the current run.
-    public void Feed(string line) { int mine; lock (gate) { mine = run; } Feed(line, mine); }
-
-    // false = this reader is not the current run any more, and nothing was written
-    bool Feed(string line, int mine) {
-        if (!Current(mine)) return false;
-        if (line == null || line.Length > 200000) return true;
-        int i = line.IndexOf('{');
-        if (i < 0) return true;
-        try {
-            using (var doc = System.Text.Json.JsonDocument.Parse(line.Substring(i))) {
-                System.Text.Json.JsonElement data, prog, e;
-                if (!doc.RootElement.TryGetProperty("data", out data) || data.ValueKind != System.Text.Json.JsonValueKind.Object) return true;
-                if (data.TryGetProperty("status", out e) && e.ValueKind == System.Text.Json.JsonValueKind.String && e.GetString() == "loaded") {
-                    lock (gate) {
-                        if (mine != run) return false;
-                        System.Threading.Volatile.Write(ref val, 1.0);
-                        if (StageCount > 0) StageIndex = StageCount - 1;
-                    }
-                    return true;
-                }
-                if (!data.TryGetProperty("progress", out prog) || prog.ValueKind != System.Text.Json.JsonValueKind.Object) return true;
-                string cur = "";
-                if (prog.TryGetProperty("current", out e) && e.ValueKind == System.Text.Json.JsonValueKind.String) cur = e.GetString() ?? "";
-                // a stage name is shown in the window: take only a short plain word
-                if (cur.Length > 40 || !System.Text.RegularExpressions.Regex.IsMatch(cur, "^[a-z_]*$")) cur = "";
-                int count = 0, index = 0;
-                if (prog.TryGetProperty("stages", out e) && e.ValueKind == System.Text.Json.JsonValueKind.Array) {
-                    foreach (var x in e.EnumerateArray()) {
-                        if (x.ValueKind == System.Text.Json.JsonValueKind.String && x.GetString() == cur) index = count;
-                        count++;
-                        if (count >= 16) break;
-                    }
-                }
-                double v = 0.0;
-                if (prog.TryGetProperty("value", out e) && e.ValueKind == System.Text.Json.JsonValueKind.Number) v = e.GetDouble();
-                if (double.IsNaN(v) || v < 0) v = 0; if (v > 1) v = 1;
-                lock (gate) {
-                    if (mine != run) return false;
-                    Stage = cur; StageCount = count; StageIndex = index;
-                    System.Threading.Volatile.Write(ref val, v);
-                }
-            }
-        } catch { }
-        return true;
-    }
+# The SHA-256 of the source of the DLL: the project file and each .cs file, in name order, each name and its text
+# with LF line ends. The build writes it beside the DLL (lib\Forge.Native.sha256); the self test compares.
+function Get-NativeSourceHash([string]$dir = $script:nativeDir) {
+    $names = [string[]]@(Get-ChildItem -LiteralPath $dir -File | Where-Object { $_.Extension -in '.cs', '.csproj' } | ForEach-Object { $_.Name })
+    [Array]::Sort($names, [StringComparer]::Ordinal)
+    $sb = [System.Text.StringBuilder]::new()
+    foreach ($n in $names) { [void]$sb.Append($n).Append("`n").Append([System.IO.File]::ReadAllText((Join-Path $dir $n)).Replace("`r`n", "`n")).Append("`n") }
+    $sha = [System.Security.Cryptography.SHA256]::Create()
+    try { $h = $sha.ComputeHash([System.Text.Encoding]::UTF8.GetBytes($sb.ToString())) } finally { $sha.Dispose() }
+    return ([BitConverter]::ToString($h) -replace '-', '').ToLowerInvariant()
 }
 
-public class LlamaProcRunner {
-    public Process P;
-    public ConcurrentQueue<string> Lines = new ConcurrentQueue<string>();
-
-    public void Start(string exe, string[] args, string cwd, string apiKey) {
-        Start(exe, args, cwd, apiKey, null);
+# Loads the classes: 'lib' when the DLL gave them, else 'source'. A check gives other values.
+function Import-ForgeNative([string]$dll = $script:nativeDll, [string]$dir = $script:nativeDir, [int]$major = [Environment]::Version.Major) {
+    if ($major -lt 8) { $script:nativeError = "the DLL is made for .NET 8, this PowerShell runs on .NET $major" }
+    elseif (-not (Test-Path -LiteralPath $dll -PathType Leaf)) { $script:nativeError = "$dll is missing" }
+    else {
+        try { Add-Type -Path $dll; return 'lib' } catch { $script:nativeError = "$dll did not load: $_" }
     }
-
-    // env, if given, changes the environment of the child (the Visual Studio variables, the Setup test).
-    // A null value removes the name, so the child does not get it from Forge's own environment.
-    public void Start(string exe, string[] args, string cwd, string apiKey, System.Collections.IDictionary env) {
-        var psi = new ProcessStartInfo(exe) {
-            RedirectStandardOutput = true,
-            RedirectStandardError = true,
-            UseShellExecute = false,
-            CreateNoWindow = true,
-            WorkingDirectory = cwd,
-            StandardOutputEncoding = Encoding.UTF8,
-            StandardErrorEncoding = Encoding.UTF8
-        };
-        foreach (var a in args) psi.ArgumentList.Add(a);
-        if (env != null) {
-            foreach (System.Collections.DictionaryEntry e in env) {
-                if (e.Value == null) psi.Environment.Remove((string)e.Key); else psi.Environment[(string)e.Key] = (string)e.Value;
-            }
-        }
-        // the key goes in the child's environment: it does not depend on a file read later
-        if (!string.IsNullOrEmpty(apiKey)) psi.Environment["LLAMA_API_KEY"] = apiKey;
-        P = new Process { StartInfo = psi };
-        P.Start();
-        var o = P.StandardOutput; var er = P.StandardError;
-        t1 = System.Threading.Tasks.Task.Run(() => Pump(o));
-        t2 = System.Threading.Tasks.Task.Run(() => Pump(er));
-    }
-
-    System.Threading.Tasks.Task t1, t2;
-
-    // True: a line also ends at a carriage return alone (git and cmake draw progress that way).
-    // False: a line ends only at a line feed. The server log needs this: one printed line then
-    // stays one line here, whatever characters a value in it holds.
-    public bool SplitOnCr = true;
-
-    void Pump(System.IO.StreamReader r) {
-        var sb = new StringBuilder();
-        try {
-            int c;
-            while ((c = r.Read()) >= 0) {
-                if (c == '\n' || (SplitOnCr && c == '\r')) {
-                    if (c == '\r' && r.Peek() == '\n') r.Read();
-                    Emit(sb);
-                } else sb.Append((char)c);
-            }
-        } catch { }
-        if (sb.Length > 0) Emit(sb);
-    }
-
-    void Emit(StringBuilder sb) {
-        string s = sb.ToString();
-        sb.Clear();
-        if (s.EndsWith("\r")) s = s.Substring(0, s.Length - 1);
-        Lines.Enqueue(s);
-    }
-
-    // waits until both output streams are read to their end, ms at most
-    public void WaitOutput(int ms) {
-        try { if (t1 != null && t2 != null) System.Threading.Tasks.Task.WaitAll(new[] { t1, t2 }, ms); } catch { }
-    }
-
-    public bool Running { get { return P != null && !P.HasExited; } }
-    public int ExitCode { get { return (P != null && P.HasExited) ? P.ExitCode : 0; } }
-
-    // set while a step runs that must not be killed (git writes the source folder)
-    public bool Protected;
-
-    public void Stop() {
-        if (Protected) return;
-        try { if (Running) P.Kill(true); } catch { }
-    }
+    if (-not ('LlamaProcRunner' -as [type])) { Add-Type -TypeDefinition ([System.IO.File]::ReadAllText((Join-Path $dir 'LlamaNative.cs'))) }
+    if (-not ('LlamaGui.FinalPath' -as [type])) { Add-Type -TypeDefinition ([System.IO.File]::ReadAllText((Join-Path $dir 'FinalPath.cs'))) }
+    return 'source'
 }
-'@
+$script:nativeFrom = Import-ForgeNative
 
 $dataDir = Join-Path $env:LOCALAPPDATA 'Forge'
 $settingsFile = Join-Path $dataDir 'settings.json'
@@ -262,6 +70,27 @@ function Get-DataFolderPrint([string]$root) {
 }
 $script:selfDataRoot = $dataDir
 $script:selfDataPrint = if ($SelfTest) { Get-DataFolderPrint $dataDir } else { '' }
+# Start with Windows (plan item 4) writes one value under this key. HKCU: no admin rights are needed.
+$script:runKeyPath = 'Software\Microsoft\Windows\CurrentVersion\Run'
+$script:runValueName = 'Forge'
+# The values under HKCU Run that belong to Forge, as text: its own name, and any value that starts a Forge.ps1.
+# Other programs change their own values at any time, so their values are not in the print. The self test
+# compares the print of its start with the print at its end (G-5: a test run writes nothing in the registry).
+# A key that is not there and a key with no value of Forge give the same print: on a new Windows profile,
+# another program makes the empty key at any time (seen on the runner of GitHub).
+function Get-RunKeyPrint {
+    $k = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey($script:runKeyPath, $false)
+    if (-not $k) { return '(no value of Forge)' }
+    try {
+        $own = foreach ($n in $k.GetValueNames()) {
+            $v = [string]$k.GetValue($n, '', [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
+            if ($n -eq $script:runValueName -or $v -like '*Forge.ps1*') { '{0}|{1}|{2}' -f $n, $k.GetValueKind($n), $v }
+        }
+        if (-not @($own).Count) { return '(no value of Forge)' }
+        return (@($own | Sort-Object) -join "`n")
+    } finally { $k.Dispose() }
+}
+$script:selfRunPrint = if ($SelfTest) { try { Get-RunKeyPrint } catch { "error: $_" } } else { '' }
 # A test run (-SelfTest, -SmokeTest, -BuildTest, -Snapshot, -SetupTest) reads the user's files, but writes
 # none of them: each writer in the data folder asks Test-UserFileBlocked first. The folder is kept here
 # once, so a test that points a file somewhere else cannot open the user's folder by mistake.
@@ -273,6 +102,9 @@ function Test-UserFileBlocked([string]$path) {
     $full = try { [System.IO.Path]::GetFullPath($path) } catch { return $true }
     return ($full.TrimEnd('\') + '\').StartsWith($script:userDataDir, [System.StringComparison]::OrdinalIgnoreCase)
 }
+# A test run writes nothing in the registry either (G-5). Set-Autostart asks this first. A check can stand it
+# in; the registry writer does not use it (it reads $script:testRun itself).
+function Test-RegistryBlocked { return [bool]$script:testRun }
 # One Forge for each user session (review finding 3): two windows would share the staging folders of a
 # programs download, the part files of a model download and the settings. A named semaphore with one place
 # is the lock: the first Forge holds it, and Windows frees it when that Forge ends, also after a crash.
@@ -293,19 +125,62 @@ function Test-ForgeRuns([string]$name = $script:oneForgeName) {
     return $false
 }
 
-# A second start: say so, then bring the window of the Forge that runs to the front, and end.
-function Show-OtherForge {
-    [void][Windows.MessageBox]::Show('Forge already runs. Its window comes to the front when you press OK.', 'Forge', 'OK', 'Information')
+# An OK box. A self test and a build test have no person to read it: the text goes to the Update log.
+function Show-Note([string]$text, [string]$title, $owner = $null) {
+    if ($SelfTest -or $BuildTest) { try { Add-UpdLog "note (not shown in a test): $text" } catch { }; return }
+    if ($owner) { [void][Windows.MessageBox]::Show($owner, $text, $title, 'OK', 'Information') }
+    else { [void][Windows.MessageBox]::Show($text, $title, 'OK', 'Information') }
+}
+
+# The Forge that holds the lock also waits for a named event: a second start sets it, and the first Forge shows
+# its window, also when the window waits in the tray. The name is the name of the lock with -show: one for each
+# data folder (a semaphore and an event cannot share a name). Auto reset: one signal shows the window one time.
+function Get-ShowSignalName([string]$lockName = $script:oneForgeName) { return $lockName + '-show' }
+function New-ShowSignal([string]$name) { return [System.Threading.EventWaitHandle]::new($false, [System.Threading.EventResetMode]::AutoReset, $name) }
+
+# The second start: True when a Forge of this data folder waits for the signal and got it. A Forge that runs as
+# administrator refuses a normal start (no access); then the old way is used.
+function Send-ShowSignal([string]$name) {
+    $h = $null
+    try {
+        if (-not [System.Threading.EventWaitHandle]::TryOpenExisting($name, [ref]$h)) { return $false }
+        return [bool]$h.Set()
+    } catch { return $false } finally { if ($h) { $h.Dispose() } }
+}
+
+# The program that the user just started may bring a window to the front; a Forge that waits in the tray may
+# not. So this start waits until the window of the other Forge shows (3 s at most), then brings it to the front
+# as before item 4.
+function Set-OtherForgeFront {
     try {
         $other = Get-CimInstance Win32_Process -Filter "Name = 'pwsh.exe'" -ErrorAction Stop | Where-Object { $_.ProcessId -ne $PID -and [string]$_.CommandLine -like '*Forge.ps1*' } | Select-Object -First 1
-        if ($other) { [void](New-Object -ComObject WScript.Shell).AppActivate([int]$other.ProcessId) }
+        if (-not $other) { return }
+        for ($i = 0; $i -lt 30; $i++) {
+            if ((Get-Process -Id $other.ProcessId -ErrorAction Stop).MainWindowHandle -ne [IntPtr]::Zero) { break }
+            Start-Sleep -Milliseconds 100
+        }
+        [void](New-Object -ComObject WScript.Shell).AppActivate([int]$other.ProcessId)
     } catch { }
 }
 
-# a test run takes no part: it writes nothing, and it can run beside the Forge of the user
+# A second start: the Forge that runs shows its window (also from the tray), and this start ends. A start at
+# login (-Tray) shows nothing: the Forge that runs stays as it is.
+function Show-OtherForge {
+    if ($Tray) { return }
+    if (Send-ShowSignal (Get-ShowSignalName)) { Set-OtherForgeFront; return }
+    # a Forge from before item 4 waits for no signal: the old way
+    Show-Note 'Forge already runs. Its window comes to the front when you press OK.' 'Forge'
+    Set-OtherForgeFront
+}
+
+# a test run takes no part: it writes nothing, and it can run beside the Forge of the user. It makes no show
+# event either, so it can never take the signal that a second start gives to the Forge of the user.
+$script:showSignal = $null
 if (-not $script:testRun) {
     $script:oneForge = Get-OneForgeLock $script:oneForgeName
     if (-not $script:oneForge) { Show-OtherForge; exit 0 }
+    # an event that cannot be made does not stop the start: a second start then shows the old box
+    try { $script:showSignal = New-ShowSignal (Get-ShowSignalName) } catch { $script:showSignal = $null }
 }
 
 # A test run does not make the data folder either: on a new computer it finds no files and leaves none.
@@ -331,30 +206,7 @@ function Test-IsRepo([string]$dir) {
     return [bool]($dir -and (Test-Path -LiteralPath (Join-Path $dir '.git')) -and (Test-Path -LiteralPath (Join-Path $dir 'CMakeLists.txt')) -and (Test-Path -LiteralPath (Join-Path $dir 'tools\server')))
 }
 
-# Windows gives the final path of an open folder: every link and junction in the path is
-# followed, also one in a parent folder, and short names and letter case are made the real ones.
-Add-Type -Namespace LlamaGui -Name FinalPath -MemberDefinition @'
-[DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
-static extern Microsoft.Win32.SafeHandles.SafeFileHandle CreateFileW(string name, uint access, uint share, IntPtr security, uint disposition, uint flags, IntPtr template);
-
-[DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
-static extern uint GetFinalPathNameByHandleW(Microsoft.Win32.SafeHandles.SafeFileHandle handle, System.Text.StringBuilder path, uint size, uint flags);
-
-public static string Get(string dir) {
-    // access 0 (attributes only), share all, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS (needed for a folder)
-    using (var h = CreateFileW(dir, 0, 7, IntPtr.Zero, 3, 0x02000000, IntPtr.Zero)) {
-        if (h.IsInvalid) return null;
-        var sb = new System.Text.StringBuilder(1024);
-        uint n = GetFinalPathNameByHandleW(h, sb, (uint)sb.Capacity, 0);
-        if (n == 0) return null;
-        if (n > sb.Capacity) { sb = new System.Text.StringBuilder((int)n + 1); if (GetFinalPathNameByHandleW(h, sb, (uint)sb.Capacity, 0) == 0) return null; }
-        string p = sb.ToString();
-        if (p.StartsWith(@"\\?\UNC\")) return @"\\" + p.Substring(8);
-        if (p.StartsWith(@"\\?\")) return p.Substring(4);
-        return p;
-    }
-}
-'@
+# LlamaGui.FinalPath (src\FinalPath.cs): the final path of an open folder, every link and junction followed.
 
 # One spelling for one folder. Checks that compare folders then cannot be passed with a second
 # path to the same place.
@@ -706,7 +558,7 @@ function Get-Models([string]$dir) {
     <Grid>
       <!-- Server -->
       <Grid x:Name="PageServer" Margin="26,22">
-        <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
+        <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
         <StackPanel Grid.Row="0" Margin="0,0,0,16"><TextBlock Text="Server" Style="{StaticResource H1}"/><TextBlock Text="Start the model, watch it load, and read what the server says." Foreground="{StaticResource Muted}" Margin="0,3,0,0"/></StackPanel>
         <Border Grid.Row="1" Style="{StaticResource Card}" Margin="0,0,0,14">
           <DockPanel>
@@ -714,10 +566,15 @@ function Get-Models([string]$dir) {
             <StackPanel DockPanel.Dock="Right" Margin="0,0,36,0" VerticalAlignment="Center"><TextBlock Text="ADDRESS" Style="{StaticResource Cap}"/><TextBlock x:Name="AddrText" Text="http://127.0.0.1:8080" FontFamily="{StaticResource Mono}" FontSize="14" Margin="0,4,0,0"/></StackPanel>
             <StackPanel><TextBlock Text="STATE" Style="{StaticResource Cap}"/>
               <StackPanel Orientation="Horizontal" Margin="0,7,0,0"><Border x:Name="ChipStopped" CornerRadius="13" Padding="12,4" Margin="0,0,8,0" BorderThickness="1" BorderBrush="{StaticResource Line}"><TextBlock x:Name="ChipTextStopped" Text="Stopped" Foreground="{StaticResource Muted}"/></Border><Border x:Name="ChipLoading" CornerRadius="13" Padding="12,4" Margin="0,0,8,0" BorderThickness="1" BorderBrush="{StaticResource Line}"><TextBlock x:Name="ChipTextLoading" Text="Loading" Foreground="{StaticResource Muted}"/></Border><Border x:Name="ChipReady" CornerRadius="13" Padding="12,4" Margin="0,0,8,0" BorderThickness="1" BorderBrush="{StaticResource Line}"><TextBlock x:Name="ChipTextReady" Text="Ready" Foreground="{StaticResource Muted}"/></Border><Border x:Name="ChipFailed" CornerRadius="13" Padding="12,4" Margin="0,0,8,0" BorderThickness="1" BorderBrush="{StaticResource Line}"><TextBlock x:Name="ChipTextFailed" Text="Failed" Foreground="{StaticResource Muted}"/></Border></StackPanel>
-              <StackPanel x:Name="LoadPanel" Visibility="Hidden" Margin="0,12,28,0">
+              <Grid Margin="0,12,28,0">
+              <StackPanel x:Name="LoadPanel" Visibility="Hidden">
                 <ProgressBar x:Name="LoadBar" Height="8" Minimum="0" Maximum="100" Value="0" Background="#2E333D" Foreground="#FF8A3D" BorderThickness="0"/>
                 <TextBlock x:Name="LoadText" Text=" " Style="{StaticResource Hint}" Margin="0,6,0,0"/>
-              </StackPanel></StackPanel>
+              </StackPanel>
+              <StackPanel x:Name="LivePanel" Visibility="Hidden">
+                <TextBlock x:Name="LiveText" Text=" " FontFamily="{StaticResource Mono}" FontSize="12.5" TextWrapping="Wrap"/>
+                <TextBlock x:Name="SlotsText" Text=" " Style="{StaticResource Hint}" TextWrapping="Wrap" Margin="0,5,0,0"/>
+              </StackPanel></Grid></StackPanel>
           </DockPanel>
         </Border>
         <Border Grid.Row="2" Style="{StaticResource Card}" Margin="0,0,0,14">
@@ -725,14 +582,28 @@ function Get-Models([string]$dir) {
             <Button x:Name="GoPerfBtn" DockPanel.Dock="Right" Content="Change settings" Margin="0" VerticalAlignment="Bottom"/>
             <Button x:Name="CopyBtn" DockPanel.Dock="Right" Content="Copy" Margin="12,0,8,0" VerticalAlignment="Bottom"/>
             <StackPanel><TextBlock Text="COMMAND LINE" Style="{StaticResource Cap}"/>
-              <TextBox x:Name="CmdBox" IsReadOnly="True" FontFamily="{StaticResource Mono}" FontSize="12" TextWrapping="Wrap" MaxHeight="74" VerticalScrollBarVisibility="Auto" Margin="0,6,0,0"/></StackPanel>
+              <TextBox x:Name="CmdBox" IsReadOnly="True" FontFamily="{StaticResource Mono}" FontSize="12" TextWrapping="Wrap" MaxHeight="74" VerticalScrollBarVisibility="Auto" Margin="0,6,0,0"/>
+              <DockPanel x:Name="ModelSetPanel" Visibility="Collapsed" Margin="0,8,0,0"><Button x:Name="ModelSetBtn" DockPanel.Dock="Right" Content="Use them" Margin="8,0,0,0"/><TextBlock x:Name="ModelSetText" Text=" " Style="{StaticResource Hint}" TextWrapping="Wrap" VerticalAlignment="Center"/></DockPanel></StackPanel>
           </DockPanel>
         </Border>
-        <Border Grid.Row="3" Style="{StaticResource Card}" Padding="0">
+        <Border Grid.Row="3" Style="{StaticResource Card}" Margin="0,0,0,14">
+          <DockPanel>
+            <StackPanel DockPanel.Dock="Right" Margin="12,0,0,0" VerticalAlignment="Top">
+              <ComboBox x:Name="ConnectToolBox" Width="160" SelectedIndex="0"><ComboBoxItem Content="Claude Code"/><ComboBoxItem Content="opencode"/><ComboBoxItem Content="Continue"/><ComboBoxItem Content="Other (OpenAI API)"/></ComboBox>
+              <Button x:Name="ConnectCopyBtn" Content="Copy" Margin="0,8,0,0"/>
+            </StackPanel>
+            <StackPanel><TextBlock Text="CONNECT A CODING TOOL" Style="{StaticResource Cap}"/>
+              <TextBlock x:Name="ConnectInfoText" Text=" " Style="{StaticResource Hint}" TextWrapping="Wrap" Margin="0,6,0,0"/>
+              <TextBox x:Name="ConnectBox" IsReadOnly="True" FontFamily="{StaticResource Mono}" FontSize="12" TextWrapping="NoWrap" MaxHeight="130" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Auto" Margin="0,6,0,0"/></StackPanel>
+          </DockPanel>
+        </Border>
+        <Border Grid.Row="4" Style="{StaticResource Card}" Padding="0">
           <DockPanel>
             <Border DockPanel.Dock="Top" BorderBrush="{StaticResource Line}" BorderThickness="0,0,0,1" Padding="18,10">
               <DockPanel><Button x:Name="ClearBtn" DockPanel.Dock="Right" Content="Clear" Margin="14,0,0,0"/>
                 <CheckBox x:Name="HideChk" DockPanel.Dock="Right" Content="Hide 'unused tensor' lines" IsChecked="True" VerticalAlignment="Center"/>
+                <TextBox x:Name="LogFilterBox" DockPanel.Dock="Right" Width="210" Padding="8,4" Margin="0,0,20,0" VerticalAlignment="Center" ToolTip="Show only the lines that hold each of these words. Empty: all lines."/>
+                <TextBlock DockPanel.Dock="Right" Text="Show lines with" Foreground="{StaticResource Muted}" VerticalAlignment="Center" Margin="0,0,8,0"/>
                 <TextBlock Text="Log" Style="{StaticResource H2}" Margin="0" VerticalAlignment="Center"/></DockPanel></Border>
             <TextBox x:Name="LogBox" IsReadOnly="True" FontFamily="{StaticResource Mono}" FontSize="12" Background="Transparent" BorderThickness="0" Padding="14,10" TextWrapping="NoWrap" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Auto"/>
           </DockPanel>
@@ -752,6 +623,18 @@ function Get-Models([string]$dir) {
             </StackPanel>
             <StackPanel><TextBlock Text="Performance settings" Style="{StaticResource H1}"/><TextBlock Text="Changes take effect at the next start of the server." Foreground="{StaticResource Muted}" Margin="0,3,0,0"/></StackPanel>
           </DockPanel>
+          <Border Style="{StaticResource Card}" Margin="0,0,0,16">
+            <DockPanel>
+              <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Top">
+                <Button x:Name="SpeedTestBtn" Content="Find the fastest settings" Style="{StaticResource Pri}"/>
+                <Button x:Name="SpeedTestCancelBtn" Content="Cancel" Visibility="Collapsed"/>
+                <Button x:Name="SpeedTestUseBtn" Content="Use these settings" Visibility="Collapsed" Margin="0"/>
+              </StackPanel>
+              <StackPanel><TextBlock Text="FIND THE FASTEST SETTINGS" Style="{StaticResource Cap}"/>
+                <TextBlock x:Name="SpeedTestText" Text="Loads the model one time for each set of values, at the context size of this page, and measures the speed. The context size does not change." Style="{StaticResource Hint}" TextWrapping="Wrap" Margin="0,6,0,0"/>
+                <TextBox x:Name="SpeedTestBox" IsReadOnly="True" FontFamily="{StaticResource Mono}" FontSize="12" TextWrapping="NoWrap" Visibility="Collapsed" MaxHeight="190" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Auto" Margin="0,8,0,0"/></StackPanel>
+            </DockPanel>
+          </Border>
           <Grid>
             <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="16"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
             <StackPanel Grid.Column="0">
@@ -957,7 +840,7 @@ function Get-Models([string]$dir) {
         </DockPanel>
         <Border Grid.Row="1" x:Name="UpdPill" Background="#2A2F38" BorderBrush="{StaticResource Line}" BorderThickness="1" CornerRadius="12" Padding="18,14" Margin="0,0,0,14">
           <DockPanel>
-            <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center"><Button x:Name="CheckBtn" Content="Check now"/><Button x:Name="UpdBtn" Content="Update and build" Style="{StaticResource Pri}"/><Button x:Name="CancelBtn" Content="Cancel" IsEnabled="False" Margin="0"/></StackPanel>
+            <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center"><Button x:Name="CheckBtn" Content="Check now"/><Button x:Name="UpdBtn" Content="Update and build" Style="{StaticResource Pri}"/><Button x:Name="GoBackBtn" Content="Go back" IsEnabled="False" ToolTip="Put the programs of the previous build back"/><Button x:Name="GoForwardBtn" Content="Go forward" IsEnabled="False" Visibility="Collapsed" ToolTip="Put back the build that Go back replaced"/><Button x:Name="CancelBtn" Content="Cancel" IsEnabled="False" Margin="0"/></StackPanel>
             <TextBlock x:Name="UpdText" Text="-" FontFamily="{StaticResource Head}" FontSize="17" FontWeight="SemiBold" VerticalAlignment="Center" TextWrapping="Wrap" Margin="0,0,16,0"/>
           </DockPanel>
         </Border>
@@ -1126,6 +1009,30 @@ foreach ($n in $xaml.SelectNodes('//*[@*[local-name()="Name"]]')) { $ui[$n.Name]
 
 $runner = [LlamaProcRunner]::new()
 $runner.SplitOnCr = $false
+
+# The server and the test server end with Forge, however Forge ends (Quit, the console of Start-Forge.cmd closed, a
+# kill): right after its start each joins a Windows job that kills it when the last handle of the job closes, and
+# Windows closes that handle when Forge ends (review of pull request #2). A server started outside Forge (adopted)
+# is never in it. The class is in src\KillJob.cs, in lib\Forge.Native.dll. Without the DLL it is compiled alone:
+# Bitdefender refused it in one block with the other classes, and then nothing of Forge loaded. If Windows refuses
+# it, Forge starts as before (Initialize-KillJob).
+$script:killJob = $null
+$script:killJobNote = ''
+# Loads the job and gives its hook to the server and the test server. $load gives the job; a check gives a stand-in
+# that fails. On any failure the runners get no hook, and one log line says what that means.
+function Initialize-KillJob([scriptblock]$load = { if (-not ('LlamaKillJob' -as [type])) { Add-Type -TypeDefinition ([System.IO.File]::ReadAllText((Join-Path $script:nativeDir 'KillJob.cs'))) }; [LlamaKillJob]::new() }) {
+    $script:killJob = $null; $script:killJobNote = ''
+    $runner.OnStart = $null; $script:testRunner.OnStart = $null
+    try {
+        $j = & $load
+        if (-not $j.KillOnClose) { throw $j.Error }
+        $script:killJob = $j
+        $runner.OnStart = $j.Hook; $script:testRunner.OnStart = $j.Hook
+    } catch {
+        $script:killJobNote = "Note: on this computer the server does not end by itself when the console of Forge is closed or Forge is ended by force (Windows refused the job: $_). Quit stops it as before."
+        Add-Log $script:killJobNote
+    }
+}
 $handler = [System.Net.Http.HttpClientHandler]::new()
 $handler.AllowAutoRedirect = $false
 $handler.UseProxy = $false
@@ -1143,7 +1050,14 @@ $script:loadModeSet = $false   # the load mode was set to none one time for exac
 $win.TaskbarItemInfo = [System.Windows.Shell.TaskbarItemInfo]::new()
 $script:loadStart = $null      # when the start of the model began
 $script:loadTimes = @{}        # model file -> seconds its last load took, for the estimate
-$script:speedBlocked = $false # the server refused the speed request (it has a key); ask no more
+$script:speedBlocked = $false # the server refused the request for its numbers (401, 403, 404, 501): ask no more until the next start
+$script:stats = $null         # LlamaStats: the client of the checked connection to the server of this window
+$script:statsRound = $null    # the request that runs: Kind (metrics or slots) and Task
+$script:statsNext = 0         # the tick of the next round of requests
+$script:live = $null          # the numbers that the Server page shows (Show-Live)
+$script:slotsOff = $false     # the server refused /slots (for example --no-slots): ask no more until the next start
+$script:gpuMem = $null        # used and total MiB of the NVIDIA card, from nvidia-smi
+$script:statsSleepOld = $false  # Unload when idle on a build that /metrics keeps awake (7492 to 10518): no request for the numbers
 $script:keyRequired = $false # the key box, as it was at the last start
 $script:startKey = ''       # key given to the server this window started
 $script:secretValues = @()  # masked in every log line while set
@@ -1156,7 +1070,8 @@ $script:updBusy = 'checking', 'updating', 'building', 'cloning'
 # Other work runs: Setup work, a step of the step runner (an update, a build, a clone, a download), or a busy
 # state of the Update tab. A click that starts work refuses then, and the buttons of that work are off (review:
 # Download, Continue and Check it were on during a build of llama.cpp, and each click failed).
-function Test-WorkRuns { return [bool]($script:setupBusy -or $script:step -or $script:upd -in $script:updBusy) }
+# (also the speed test of the Performance page, which loads the model in the test server)
+function Test-WorkRuns { return [bool]($script:setupBusy -or $script:step -or $script:upd -in $script:updBusy -or $script:speedTest) }
 
 # Setup's own work runs: a download or an install of Setup, a build that Setup follows, or the Setup test.
 # The Setup page is not drawn again then (Update-Setup), because that would redraw the buttons of that work.
@@ -1165,15 +1080,28 @@ $script:lastCheck = ''
 $script:web = $null
 $script:smokeResult = 'webview: not started'
 
-# No request made here carries an API key: the chat page asks for the key itself. The one place
-# that sends the key is the loading progress request (LlamaLoadProgress), to our own server only.
+# No request made here carries an API key: the chat page asks for the key itself. Only two kinds of request
+# send the key, both to the server that this window started and on a connection that Open-CheckedConnection
+# checked: the loading progress (LlamaLoadProgress) and the live numbers (LlamaStats, Update-Monitor).
 function Get-Text([string]$url) {
     $r = $http.GetAsync($url).GetAwaiter().GetResult()
     return [pscustomobject]@{ Code = [int]$r.StatusCode; Body = $r.Content.ReadAsStringAsync().GetAwaiter().GetResult() }
 }
 
+# The port as a whole number from 1 to 65535, or 0 when the text is not one (Codex review F3). Each reader
+# that builds an address or a command line uses this, never the text of the Port box: a text such as
+# 8080@host.example would put another host in an address.
+function Get-PortNumber([string]$text = $ui.PortBox.Text) {
+    $t = "$text".Trim()
+    if ($t -cnotmatch '^[0-9]{1,5}\z') { return 0 }
+    $n = [int]$t
+    if ($n -lt 1 -or $n -gt 65535) { return 0 }
+    return $n
+}
+
 # 'ready', 'loading', or 'none'. /health needs no API key, so this also works for protected servers.
 function Get-LlamaHealth([string]$port) {
+    if (-not (Get-PortNumber $port)) { return 'none' }      # a text that is not a port gets no request
     try {
         $r = Get-Text "http://127.0.0.1:$port/health"
         if ($r.Code -eq 200 -and $r.Body -match '"status"\s*:\s*"ok"') { return 'ready' }
@@ -1185,6 +1113,7 @@ function Get-LlamaHealth([string]$port) {
 # Many services answer /health. True only when the server on the port is known to be llama-server:
 # a Windows process named llama-server owns the port, or (no Windows owner, e.g. WSL) /props has build_info.
 function Test-IsLlamaServer([string]$port, $owner) {
+    if (-not (Get-PortNumber $port)) { return $false }
     if ($owner.Found) { return [bool]($owner.Proc -and $owner.Proc.ProcessName -eq 'llama-server') }
     try { return ((Get-Text "http://127.0.0.1:$port/props").Body -match '"build_info"') } catch { return $false }
 }
@@ -1409,7 +1338,8 @@ function Get-ServerArgs([switch]$NoExtra) {
     $a += '--jinja'
     if ($ui.FaChk.IsChecked) { $a += @('-fa', 'on') }
     $a += @(Get-CoreArgs)
-    $a += @('--host', '127.0.0.1', '--port', $ui.PortBox.Text.Trim(), '--metrics')
+    $pn = Get-PortNumber
+    $a += @('--host', '127.0.0.1', '--port', $(if ($pn) { [string]$pn } else { 'not-valid' }), '--metrics')
     # always passed when the box is ticked: Start makes sure the file holds a key
     if ($ui.KeyChk.IsChecked) { $a += @('--api-key-file', $keyFile) }
     if ($ui.ToolsChk.IsChecked) { $a += @('--tools', 'all') }
@@ -1468,7 +1398,102 @@ function Format-CommandLine([switch]$MaskSecrets, [string[]]$Arguments = $null) 
     return ('"{0}" {1}' -f $exe, ($quoted -join ' '))
 }
 
-function Update-CommandLine { $ui.CmdBox.Text = Format-CommandLine -MaskSecrets }
+function Update-CommandLine { $ui.CmdBox.Text = Format-CommandLine -MaskSecrets; try { Update-ConnectCard } catch { }; try { Update-ModelSettingsOffer } catch { }; try { Update-SpeedUseBtn } catch { } }
+
+# ---- Connect a coding tool (plan item 1) ----
+# A block for each tool, from the boxes of the Server page as Start uses them. A block never holds the key:
+# with the key box on, it reads the first key of the key file when it runs, by the rule of Get-ApiKey (Bryan,
+# 2026-12-09: no key on the clipboard; Codex review F8). The server takes the key from Authorization or from
+# X-Api-Key, and it names its model by the file name.
+# A block holds values of this computer (a model file name, the key file path) as literal text in the format
+# of its tool (Codex review F2, gate G-11). PowerShell: a single-quoted string. PowerShell also ends such a
+# string at a typographic single quote, so each one is doubled too.
+function ConvertTo-PsLiteral([string]$s) { return "'" + ($s -replace '[''\u2018\u2019\u201A\u201B]', '$0$0') + "'" }
+# JSON (opencode): \u escapes for the quote, the backslash, control characters, and { }. opencode fills in
+# {env:...} and {file:...} in its file (its documentation does not say before or after it reads the JSON);
+# the escape is a precaution, so a name with such a text is not filled in when it is done in the text.
+function ConvertTo-JsonText([string]$s) { return '"' + ($s -replace '["\\{}\x00-\x1f\x7f]', { '\u{0:x4}' -f [int][char]$_.Value }) + '"' }
+# YAML (Continue): a double-quoted string with escapes for the quote, the backslash, control characters, and
+# $ { }. Continue fills in ${{ ... }} in its file (its documentation shows secrets so); the escape is the
+# same precaution.
+function ConvertTo-YamlText([string]$s) { return '"' + ($s -replace '["\\${}\x00-\x1f\x7f-\x9f\u2028\u2029\ufeff]', { $n = [int][char]$_.Value; if ($n -lt 256) { '\x{0:x2}' -f $n } else { '\u{0:x4}' -f $n } }) + '"' }
+
+# Port 0: the port is not valid. Then there is no address, no block and no Copy (Codex review F3).
+function Get-ConnectFacts {
+    $port = Get-PortNumber
+    $model = if ($ui.ModelBox.SelectedItem) { [System.IO.Path]::GetFileName([string]$ui.ModelBox.SelectedItem.Path) } else { '' }
+    $ctx = $ui.CtxBox.Text.Trim(); $np = ([string]$ui['T_Parallel'].Text).Trim()
+    # Parallel empty: the server makes 4 slots that share the context, so one request can use all of it.
+    # A Parallel value N: each slot gets the context divided by N.
+    # 9 digits at most: a longer number is no [int], and the card must not stop on it
+    $one = if ($ctx -notmatch '^\d{1,9}$') { 0 } elseif ($np -match '^\d{1,9}$' -and [int]$np -gt 1) { [int][Math]::Floor([int]$ctx / [int]$np) } else { [int]$ctx }
+    $base = if ($port) { "http://127.0.0.1:$port" } else { '' }
+    return [pscustomobject]@{ Port = $port; OpenAI = $(if ($port) { "$base/v1" } else { '' }); Anthropic = $base; Model = $model; OneRequest = $one; Key = [bool]$ui.KeyChk.IsChecked }
+}
+
+function Get-ConnectBlock([string]$tool, $f) {
+    if (-not $f.Port) { return '# No block: the port on the Server page is not a whole number from 1 to 65535.' }
+    $m = if ($f.Model) { $f.Model } else { 'the-model' }
+    $readKey = '"$(Get-Content -LiteralPath ' + (ConvertTo-PsLiteral $keyFile) + ' | Where-Object { $_ -and -not $_.StartsWith(''#'') } | Select-Object -First 1)".Trim()'
+    $lines = switch ($tool) {
+        'Claude Code' {
+            '# Claude Code, in PowerShell 7: run these lines. Claude Code then uses the model of Forge.'
+            '$env:ANTHROPIC_BASE_URL = ' + (ConvertTo-PsLiteral $f.Anthropic)
+            if ($f.Key) { '$env:ANTHROPIC_AUTH_TOKEN = ' + $readKey } else { '$env:ANTHROPIC_AUTH_TOKEN = ''none''   # the server has no key; Claude Code wants some value' }
+            '$env:ANTHROPIC_MODEL = ' + (ConvertTo-PsLiteral $m)
+            '$env:ANTHROPIC_DEFAULT_HAIKU_MODEL = ' + (ConvertTo-PsLiteral $m)
+            '$env:CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC = ''1'''
+            'claude'
+        }
+        'opencode' {
+            '# opencode: put this in %USERPROFILE%\.config\opencode\opencode.json, or in opencode.json of the project.'
+            '{'
+            '  "$schema": "https://opencode.ai/config.json",'
+            '  "provider": {'
+            '    "forge": {'
+            '      "npm": "@ai-sdk/openai-compatible",'
+            '      "name": "Forge llama-server",'
+            ('      "options": { "baseURL": ' + (ConvertTo-JsonText $f.OpenAI) + $(if ($f.Key) { ', "apiKey": "{env:FORGE_API_KEY}"' }) + ' },')
+            ('      "models": { ' + (ConvertTo-JsonText $m) + ': { "name": ' + (ConvertTo-JsonText $m) + ' } }')
+            '    }'
+            '  }'
+            '}'
+            if ($f.Key) { '# then start opencode in PowerShell 7; the key is read from the key file:'; '$env:FORGE_API_KEY = ' + $readKey } else { '# then start opencode:' }
+            'opencode'
+        }
+        'Continue' {
+            '# Continue (VS Code): add this model to %USERPROFILE%\.continue\config.yaml'
+            'models:'
+            '  - name: Forge llama-server'
+            '    provider: openai'
+            ('    model: ' + (ConvertTo-YamlText $m))
+            ('    apiBase: ' + (ConvertTo-YamlText $f.OpenAI))
+            if ($f.Key) {
+                '    apiKey: ${{ secrets.FORGE_API_KEY }}'
+                '# Continue reads a key only from a .env file. Put the line FORGE_API_KEY=<the first line of the key file that is not empty or a comment>'
+                ('# in %USERPROFILE%\.continue\.env, then start VS Code again. The key file: ' + $keyFile)
+            }
+        }
+        default {
+            '# Any tool that speaks the OpenAI API'
+            ('Base URL:  ' + $f.OpenAI)
+            ('Model:     ' + $m)
+            if ($f.Key) { 'API key:   the first line of ' + $keyFile + ' that is not empty or a comment' } else { 'API key:   none: the server has no key (a tool that wants one can get any text)' }
+        }
+    }
+    return (@($lines) -join "`r`n")
+}
+
+function Update-ConnectCard {
+    $tool = [string]$ui.ConnectToolBox.SelectedItem.Content
+    if (-not $tool) { $tool = 'Claude Code' }
+    $f = Get-ConnectFacts
+    $ui.ConnectBox.Text = Get-ConnectBlock $tool $f
+    $ui.ConnectCopyBtn.IsEnabled = [bool]$f.Port
+    if (-not $f.Port) { $ui.ConnectInfoText.Text = 'The port on the Server page is not a whole number from 1 to 65535, so there is no address. Correct the port. Copy is off until then.'; return }
+    $one = if ($f.OneRequest) { $f.OneRequest.ToString('N0', [Globalization.CultureInfo]::InvariantCulture) + ' tokens for one request' } else { 'the context of the model, set by the server' }
+    $ui.ConnectInfoText.Text = "OpenAI address $($f.OpenAI)   |   Anthropic address $($f.Anthropic)   |   context: $one   |   only this computer can connect"
+}
 
 # The box and the log show the command line that Start launches: the same list of arguments, so a file that
 # changes in between (a picture file) cannot make them differ.
@@ -1489,13 +1514,17 @@ function Set-State([string]$s, [string]$text) {
         $ui["ChipText$n"].Foreground = $brush.ConvertFromString($(if ($n -eq $s) { '#FFFFFF' } else { '#A3A9B5' }))
     }
     if ($s -ne 'Loading') { $loadProg.Stop(); Set-LoadDisplay $false $null '' }
-    $ui.AddrText.Text = "http://127.0.0.1:$(if ($script:activePort) { $script:activePort } else { $ui.PortBox.Text.Trim() })"
+    $addr = Get-ServerAddress
+    $ui.AddrText.Text = if ($addr) { $addr } else { 'The port is not valid' }
     $busy = $s -in 'Loading', 'Ready'
     $ui.StartBtn.IsEnabled = -not $busy
     $ui.StopBtn.IsEnabled = $busy
     $ui.ModelBox.IsEnabled = -not $busy
     # stays editable for an outside server: a new port lets go of it
     $ui.PortBox.IsEnabled = (-not $busy) -or $script:external
+    # the live numbers: only while Ready; each other state ends the requests for them (plan AC-3.5)
+    if ($s -ne 'Ready') { Stop-Monitor }
+    Show-Live
 }
 
 # A line that the server printed. The reader ends a server line only at a line feed, so a value
@@ -1548,16 +1577,21 @@ function Get-KeyFileProblem([string]$path) {
 # a key or token with a line break or another control character cannot be masked in a log
 function Test-KeyHasControlChar([string]$value) { return [bool]($value -match '[\x00-\x1F\x7F]') }
 
-# A connection to the port whose server side is held by the process $serverPid, or $null.
-# The connection is opened first and looked up after, so the answer is about this very connection
-# and not about who listened a moment before. The caller sends the API key on it and nowhere else.
-function Open-CheckedConnection([int]$port, [int]$serverPid) {
+# A connection to the port whose server side is held by the process $serverPid that started at $serverStart,
+# or $null. The connection is opened first and looked up after, so the answer is about this very connection
+# and not about who listened a moment before. The start time makes sure that it is the same process, not a
+# new one with an old id (plan AC-3.1); a call without a start time gets no connection. The caller sends the
+# API key on it and nowhere else. The lookup takes about 0.4 s.
+function Open-CheckedConnection([int]$port, [int]$serverPid, [datetime]$serverStart) {
     $sock = [System.Net.Sockets.Socket]::new([System.Net.Sockets.AddressFamily]::InterNetwork, [System.Net.Sockets.SocketType]::Stream, [System.Net.Sockets.ProtocolType]::Tcp)
     try {
         $sock.Connect([System.Net.IPAddress]::Loopback, $port)
         $mine = $sock.LocalEndPoint.Port
         $rows = @(Get-NetTCPConnection -LocalPort $port -RemotePort $mine -ErrorAction SilentlyContinue | Where-Object { $_.LocalAddress -eq '127.0.0.1' })
-        if ($rows.Count -eq 1 -and $serverPid -gt 0 -and [int]$rows[0].OwningProcess -eq $serverPid) { return $sock }
+        if ($rows.Count -eq 1 -and $serverPid -gt 0 -and [int]$rows[0].OwningProcess -eq $serverPid) {
+            $p = Get-Process -Id $serverPid -ErrorAction SilentlyContinue
+            if ($p -and $p.StartTime -eq $serverStart) { return $sock }
+        }
     } catch { }
     $sock.Dispose()
     return $null
@@ -1619,6 +1653,9 @@ function Update-LoadBar {
     }
 }
 
+# the lines of the log, each one after the masks of Add-Log; the log filter reads only these
+$script:logLines = [System.Collections.Generic.List[string]]::new()
+
 function Add-Log([string]$line) {
     # the server can echo its arguments, for example in an error about one of them
     foreach ($v in $script:secretValues) { if ($v) { $line = $line.Replace($v, '***') } }
@@ -1635,8 +1672,33 @@ function Add-Log([string]$line) {
     # like a key (12 or more characters with a digit), so plain words and file names stay.
     $line = $line -replace '(?i)((?:api[-_ ]?key|hf[-_ ]?token)(?![-_]file)\w*["'']?\s*[:=]?\s*["'']?)(?=[^\s"'',;*=:]*\d)[^\s"'',;*=:\\/.]{12,}', '$1***'
     if ($ui.HideChk.IsChecked -and $line -match 'unused tensor') { $script:hidden++; return }
+    # The line goes in the list after the masks above, so the filtered view cannot show a key that the
+    # full view masks (plan AC-3.4).
+    $script:logLines.Add($line)
+    if ($script:logLines.Count -gt 20000) { $script:logLines.RemoveRange(0, 10000) }
+    if (-not (Test-LogLineShown $line)) { return }
     if ($ui.LogBox.Text.Length -gt 400000) { $ui.LogBox.Text = $ui.LogBox.Text.Substring(200000) }
     $ui.LogBox.AppendText($line + "`r`n")
+    $ui.LogBox.ScrollToEnd()
+}
+
+# The log filter (plan item 3): a line shows when it holds each word of the filter box, case ignored.
+# The words are plain text, not a pattern. An empty box shows every line.
+function Get-LogFilterWords { return @("$($ui.LogFilterBox.Text)".Trim() -split '\s+' | Where-Object { $_ }) }
+function Test-LogLineShown([string]$line, [string[]]$words = (Get-LogFilterWords)) {
+    foreach ($w in $words) { if ($line.IndexOf($w, [System.StringComparison]::OrdinalIgnoreCase) -lt 0) { return $false } }
+    return $true
+}
+
+# draws the log box again from the kept lines, after a change of the filter
+function Show-LogLines {
+    $words = Get-LogFilterWords
+    $sb = [System.Text.StringBuilder]::new()
+    foreach ($l in $script:logLines) { if (Test-LogLineShown $l $words) { [void]$sb.Append($l).Append("`r`n") } }
+    $t = $sb.ToString()
+    # the limit of Add-Log, cut at the start of a line
+    if ($t.Length -gt 400000) { $t = $t.Substring($t.IndexOf("`n", $t.Length - 200000) + 1) }
+    $ui.LogBox.Text = $t
     $ui.LogBox.ScrollToEnd()
 }
 
@@ -1732,15 +1794,95 @@ function Get-ExtraToSave {
     return $script:savedExtra
 }
 
+# ---- Settings for each model (plan item 2; decision of 2026-12-09: Forge shows them, Bryan presses Use) ----
+# A start that reached Ready keeps the values of the Performance page that the model ran with. When that
+# model is selected again and the boxes differ, the command line card offers them; only Use puts them in the
+# boxes. Never the extra options or the key: only these values, and only values that look like values when
+# they are read back.
+$script:modelSettings = @{}
+$script:modelSetFields = 'Ctx', 'Ngl', 'Moe', 'Threads', 'UBatch', 'Fa', 'CacheTypeK', 'CacheTypeV'
+function Get-ModelSettingsNow {
+    $k = $ui['T_CacheTypeK']; $v = $ui['T_CacheTypeV']
+    return [pscustomobject]@{ Ctx = $ui.CtxBox.Text.Trim(); Ngl = $ui.NglBox.Text.Trim(); Moe = $ui.MoeBox.Text.Trim(); Threads = $ui.ThreadsBox.Text.Trim()
+        UBatch = ([string]$ui['T_UBatch'].Text).Trim(); Fa = [string][bool]$ui.FaChk.IsChecked
+        CacheTypeK = $(if ($k.SelectedIndex -gt 0) { [string]$k.SelectedItem.Content } else { '' }); CacheTypeV = $(if ($v.SelectedIndex -gt 0) { [string]$v.SelectedItem.Content } else { '' })
+        Saved = (Get-Date).ToUniversalTime().ToString('o') }
+}
+# a whole number can have a minus sign (-1 in the layers or the threads box)
+function Test-ModelSetValue([string]$v) { return $v -match '^(-?\d{1,7}|auto|all|True|False|f16|q8_0|q4_0|)$' }
+# the saved settings of the models from settings.json: at most 50, each with only the known values
+function Read-ModelSettings($obj) {
+    $out = @{}
+    if (-not $obj) { return $out }
+    foreach ($pr in @($obj.PSObject.Properties | Select-Object -First 50)) {
+        $o = [ordered]@{}; $ok = $true
+        foreach ($f in $script:modelSetFields) { $v = [string]$pr.Value.$f; if (-not (Test-ModelSetValue $v)) { $ok = $false }; $o[$f] = $v }
+        # ConvertFrom-Json gives a time for such a text: write it back in the one form, so the oldest record is found
+        $sv = $pr.Value.Saved
+        $o['Saved'] = if ($sv -is [datetime]) { $sv.ToUniversalTime().ToString('o') } else { [string]$sv }
+        if ($ok) { $out[[string]$pr.Name] = [pscustomobject]$o }
+    }
+    return $out
+}
+function Format-ModelSettings($m) {
+    $parts = @()
+    foreach ($pair in @(@('Ctx', '-c'), @('Ngl', '-ngl'), @('Moe', '--n-cpu-moe'), @('Threads', '-t'), @('UBatch', '-ub'), @('CacheTypeK', '-ctk'), @('CacheTypeV', '-ctv'))) { if ([string]$m.($pair[0])) { $parts += "$($pair[1]) $($m.($pair[0]))" } }
+    if ([string]$m.Fa -eq 'True') { $parts += '-fa on' }
+    return ($parts -join ' ')
+}
+# Start keeps the values that it launches with, and writes nothing (Codex review F7): a start can still be
+# refused, or fail to load. The record changes only when the server of this window reaches Ready
+# (Save-StartSnapshot, from Update-Status); an adopted server writes none.
+$script:startSnapshot = $null
+function Get-StartSnapshot {
+    $path = [string]$ui.ModelBox.SelectedItem.Path
+    if (-not $path) { return $null }
+    return [pscustomobject]@{ Path = $path; Values = (Get-ModelSettingsNow) }
+}
+function Save-StartSnapshot {
+    $snap = $script:startSnapshot; $script:startSnapshot = $null
+    if (-not $snap) { return }
+    Save-ModelSettingsNow $snap
+    try { Save-Settings } catch { }
+}
+# the record of one model (at most 50 models, the oldest goes)
+function Save-ModelSettingsNow($snap) {
+    if (-not $snap -or -not $snap.Path) { return }
+    $script:modelSettings[[string]$snap.Path] = $snap.Values
+    while ($script:modelSettings.Count -gt 50) { $old = @($script:modelSettings.GetEnumerator() | Sort-Object { [string]$_.Value.Saved } | Select-Object -First 1)[0].Key; $script:modelSettings.Remove($old) }
+    Update-ModelSettingsOffer
+}
+function Update-ModelSettingsOffer {
+    $path = [string]$ui.ModelBox.SelectedItem.Path
+    $saved = if ($path -and $script:modelSettings.ContainsKey($path)) { $script:modelSettings[$path] } else { $null }
+    $differs = [bool]($saved -and ((Format-ModelSettings $saved) -cne (Format-ModelSettings (Get-ModelSettingsNow))))
+    $ui.ModelSetPanel.Visibility = if ($differs) { 'Visible' } else { 'Collapsed' }
+    if ($differs) { $ui.ModelSetText.Text = "This model ran with: $(Format-ModelSettings $saved). Use them, or keep the boxes as they are." }
+}
+function Use-ModelSettings {
+    $path = [string]$ui.ModelBox.SelectedItem.Path
+    if (-not $path -or -not $script:modelSettings.ContainsKey($path)) { return }
+    $m = $script:modelSettings[$path]
+    $ui.CtxBox.Text = [string]$m.Ctx; $ui.NglBox.Text = [string]$m.Ngl; $ui.MoeBox.Text = [string]$m.Moe; $ui.ThreadsBox.Text = [string]$m.Threads; $ui['T_UBatch'].Text = [string]$m.UBatch
+    $ui.FaChk.IsChecked = ([string]$m.Fa -eq 'True')
+    foreach ($pair in @(@('T_CacheTypeK', [string]$m.CacheTypeK), @('T_CacheTypeV', [string]$m.CacheTypeV))) { $c = $ui[$pair[0]]; $c.SelectedIndex = 0; for ($i = 1; $i -lt $c.Items.Count; $i++) { if ([string]$c.Items[$i].Content -eq $pair[1]) { $c.SelectedIndex = $i } } }
+    Update-CommandLine
+    Add-Log "The settings that this model ran with are in the boxes: $(Format-ModelSettings $m)."
+}
+
 function Save-Settings {
     if (Test-UserFileBlocked $settingsFile) { return }     # a test run does not write the file of the user
+    Get-SettingsJson | Set-Content -Path $settingsFile -Encoding utf8
+}
+# the text of settings.json (a check reads it back: a test run writes no file)
+function Get-SettingsJson {
     @{
         Model = $ui.ModelBox.SelectedItem.Path; Moe = $ui.MoeBox.Text; Ctx = $ui.CtxBox.Text; Ngl = $ui.NglBox.Text
         Threads = $ui.ThreadsBox.Text; Port = $ui.PortBox.Text; Extra = (Get-ExtraToSave)
         Vision = [bool]$ui.VisionChk.IsChecked; Fa = [bool]$ui.FaChk.IsChecked; Tools = [bool]$ui.ToolsChk.IsChecked; Mtp = [bool]$ui.MtpChk.IsChecked; Key = [bool]$ui.KeyChk.IsChecked
         RepoDir = $script:RepoDir; CheckAtStart = [bool]$ui.CheckStartChk.IsChecked; LastCheck = $script:lastCheck
-        Channel = (Get-Channel); LoadTimes = $script:loadTimes; LoadModeSet = $true; Tune = (Get-TuneValues); Profile = [string]$ui.ProfileBox.SelectedItem; Advanced = [bool]$ui.AdvChk.IsChecked
-    } | ConvertTo-Json | Set-Content -Path $settingsFile -Encoding utf8
+        Channel = (Get-Channel); LoadTimes = $script:loadTimes; PerModel = $script:modelSettings; LoadModeSet = $true; Tune = (Get-TuneValues); Profile = [string]$ui.ProfileBox.SelectedItem; Advanced = [bool]$ui.AdvChk.IsChecked
+    } | ConvertTo-Json
 }
 
 function Restore-Settings {
@@ -1759,11 +1901,14 @@ function Restore-Settings {
         # seconds only, and only for a few models: nothing else from the file is used
         if ($s.LoadTimes) { foreach ($pr in @($s.LoadTimes.PSObject.Properties | Select-Object -First 50)) { $v = 0.0; if ([double]::TryParse([string]$pr.Value, [ref]$v) -and $v -ge 1 -and $v -lt 86400) { $script:loadTimes[[string]$pr.Name] = $v } } }
         Set-TuneValues $s.Tune
+        $script:modelSettings = Read-ModelSettings $s.PerModel
         $script:loadModeSet = [bool]$s.LoadModeSet
         $ui.AdvChk.IsChecked = [bool]$s.Advanced
         $script:savedProfile = [string]$s.Profile
         $match = $ui.ModelBox.Items | Where-Object { $_.Path -eq $s.Model } | Select-Object -First 1
         if ($match) { $ui.ModelBox.SelectedItem = $match }
+        # the saved settings of the models came after the boxes and the model: draw the offer again
+        Update-ModelSettingsOffer
     } catch { }
 }
 
@@ -1779,12 +1924,17 @@ function Update-Models {
     if ($pick -ge 0) { $ui.ModelBox.SelectedIndex = $pick }
 }
 
+# bin is a mix of two builds (a build failed, and its rollback too): Start, the Setup test and the speed test refuse
+$script:restoreRefusal = 'Not started: the last build failed and the old programs could not be put back. Press Build again on the Update tab.'
 function Start-Server {
+    if ($script:speedTest) { Add-Log 'Not started: the speed test of the Performance page runs its own server now. Wait until it is complete, or cancel it.'; return }
     if ($script:test) { Add-Log 'Not started: the Setup test runs its own server now. Wait until the test is complete, or cancel it on the Setup page.'; return }
     if ($script:dl -and $script:dl.Backend -ne 'model') { Add-Log 'Not started: Setup replaces the server programs now. Wait until that download is complete.'; return }
     if ($script:upd -in $script:updBusy) { Add-Log 'Not started: an update or a build runs. See the Update tab.'; return }
-    if (Test-RestoreNeeded) { Add-Log 'Not started: the last build failed and the old programs could not be put back. Press Build again on the Update tab.'; return }
+    if (Test-RestoreNeeded) { Add-Log $script:restoreRefusal; return }
+    if (-not (Get-PortNumber)) { Add-Log 'Not started: the port must be a whole number from 1 to 65535.'; Set-State 'Failed' 'Not started: port not valid'; return }
     if (-not $ServerExe -or -not (Test-Path $ServerExe)) { Add-Log "llama-server.exe not found: $ServerExe. See the Update tab."; return }
+    if (-not (Test-ProgramFile $ServerExe)) { Add-Log "Not started: $ServerExe is not a whole program file. $script:damagedText"; Set-State 'Failed' 'Not started: program damaged'; return }
     # A key typed here would be on the command line, where the server and this log can repeat it.
     # So this window never starts a server with one: the key must come from a file.
     if (Test-HasSecret $ui.ExtraBox.Text) {
@@ -1831,7 +1981,7 @@ function Start-Server {
     if ($a.Count -eq 0) { Add-Log "No model found in $ModelsDir"; return }
     Save-Settings
     $script:stopAsked = $false
-    $port = $ui.PortBox.Text.Trim()
+    $port = [string](Get-PortNumber)
     if ((Get-LlamaHealth $port) -ne 'none') { Add-Log "A llama-server already runs on port $port."; return }
     $script:external = $false
     $script:activePort = $port
@@ -1851,7 +2001,11 @@ function Start-Server {
     if ($script:toolsWarned) { Set-ToolsBadge 'Coding tools are on' '#3D3013' }
     if ($script:toolsWarned) { Add-Log 'Coding tools are on: requests to this server can change files and run commands. Do not give it a public address (tunnel) in this state.' }
 
+    # Unload when idle on a llama.cpp build that /metrics keeps awake: the live numbers are not asked for this start
+    $script:statsSleepOld = [bool]((Get-SleepIdleSeconds $a) -and (Test-MetricsKeepAwake $(if ($script:built) { $script:built } else { Get-BuiltVersion })))
     $runner.Start((Resolve-Path $ServerExe).Path, [string[]]$a, (Split-Path (Resolve-Path $ServerExe).Path), $script:startKey)
+    if ($runner.JobError) { Add-Log "Note: this server does not end by itself if Forge is ended by force ($($runner.JobError))." }
+    $script:startSnapshot = Get-StartSnapshot
     $script:loadStart = Get-Date
     $script:loadModel = if ($ui.ModelBox.SelectedItem) { [string]$ui.ModelBox.SelectedItem.Path } else { '' }
     $script:loadMarks = 0
@@ -1888,14 +2042,287 @@ function Stop-Server {
     $ui.SpeedText.Text = 'Speed: -'
 }
 
+# ---- the live numbers of the server (plan item 3) ----
+# Forge asks /metrics and /slots only of the server that this window started: the same process (id and start
+# time) holds the server side of the connection (plan AC-3.1). The key goes with them when that server needs
+# one (Bryan, 2026-12-09: "Yes, only to the server that this window started"). The lookup of the owner of a
+# connection takes about 0.4 s, so the checked connection is kept for the next requests; the server ends it
+# after 100 requests or 5 s with no request, and a new checked connection is made then. Since build 10519
+# (947fd9bb2), /metrics neither wakes a sleeping server (--sleep-idle-seconds, Unload when idle) nor counts as
+# work for it, but /slots does both: so /slots is asked only while /metrics shows a request in work. Builds 7492
+# to 10518 woke the server for /metrics too: with Unload when idle on such a build, nothing is asked
+# (Test-MetricsKeepAwake). While the server is not Ready, nothing is asked (AC-3.5).
+function Test-MonitorOwn { return [bool]($script:state -eq 'Ready' -and -not $script:external -and $script:activePort -and $runner.Running) }
+function Get-MonitorKey { if ($script:keyRequired) { return $script:startKey } else { return '' } }
+# Old: a round had no answer, so the numbers shown are those of the answer before, until the next answer
+function New-LiveNumbers { return [pscustomobject]@{ Gen = $null; Prompt = $null; Slots = $null; Note = ''; SlotsNote = ''; RamUsed = $null; RamTotal = $null; Old = $false } }
+
+# The seconds of Unload when idle in a list of server arguments ("--sleep-idle-seconds N" or "=N"; the last one
+# counts, as for the server), else 0.
+function Get-SleepIdleSeconds([string[]]$arguments) {
+    $last = 0
+    for ($i = 0; $i -lt $arguments.Count; $i++) {
+        $t = [string]$arguments[$i]; $v = $null
+        if ($t -ceq '--sleep-idle-seconds' -and $i + 1 -lt $arguments.Count) { $v = [string]$arguments[$i + 1] }
+        elseif ($t.StartsWith('--sleep-idle-seconds=', [System.StringComparison]::Ordinal)) { $v = $t.Substring(21) }
+        $n = 0
+        if ($null -ne $v -and [int]::TryParse($v, [ref]$n)) { $last = $n }
+    }
+    return [Math]::Max(0, $last)
+}
+
+# llama.cpp builds 7492 to 10518 woke a sleeping server for /metrics and counted that as work (947fd9bb2, build
+# 10519, changed it): with Unload when idle, a request each 3 s would keep the model loaded.
+function Test-MetricsKeepAwake($ver) {
+    $b = 0
+    if (-not $ver -or -not [int]::TryParse([string]$ver.Build, [ref]$b)) { return $false }
+    return ($b -ge 7492 -and $b -lt 10519)
+}
+
+function Stop-Stats {
+    if ($script:stats) { try { $script:stats.Dispose() } catch { } }
+    $script:stats = $null
+    $script:statsRound = $null
+}
+
+# no client, no request, no numbers: the server is not Ready, or it starts again
+function Stop-Monitor {
+    Stop-Stats
+    $script:live = $null
+    $script:statsNext = 0
+    $script:slotsOff = $false
+}
+
+# One value of /metrics: lines "llamacpp:<name> <value>". $null when the line is not there.
+function Get-MetricValue([string]$text, [string]$name) {
+    if ($text -cmatch "(?m)^llamacpp:$([regex]::Escape($name))[ \t]+(\S+)[ \t]*\r?$") {
+        $v = 0.0
+        if ([double]::TryParse($Matches[1], [Globalization.NumberStyles]::Float, [Globalization.CultureInfo]::InvariantCulture, [ref]$v)) { return $v }
+    }
+    return $null
+}
+
+# The two speeds are gauges of the server over the time since the last request for /metrics, so they are 0
+# after a time with no work. requests_processing and requests_deferred tell if a request is in work.
+function Read-ServerMetrics([string]$text) {
+    $gen = Get-MetricValue $text 'predicted_tokens_seconds'
+    $pr = Get-MetricValue $text 'prompt_tokens_seconds'
+    if ($null -eq $gen -and $null -eq $pr) { return $null }
+    return [pscustomobject]@{ Gen = [double]$gen; Prompt = [double]$pr; Busy = [int](Get-MetricValue $text 'requests_processing'); Deferred = [int](Get-MetricValue $text 'requests_deferred') }
+}
+
+# /slots: one entry for each slot. A slot is busy while is_processing is true; n_prompt_tokens is what its
+# context holds now (the prompt and the tokens made so far), n_ctx the size of its context. Older builds lack
+# some fields: a missing number stays unknown ($null), not 0. The body can hold the text of the prompts
+# (LLAMA_SERVER_SLOTS_DEBUG), so it is never shown or logged.
+function Read-ServerSlots([string]$json) {
+    try {
+        $all = @($json | ConvertFrom-Json -ErrorAction Stop)
+        if (-not $all.Count -or @($all | Where-Object { $_ -isnot [pscustomobject] }).Count) { return $null }
+        $num = { param($o, [string]$n) $v = $o.$n; if ($v -is [long] -or $v -is [int] -or $v -is [double]) { [long]$v } else { $null } }
+        $busy = @($all | Where-Object { $_.is_processing -eq $true })
+        $pick = $null; $most = -1
+        foreach ($b in $busy) { $u = & $num $b 'n_prompt_tokens'; if ($null -ne $u -and $u -gt $most) { $most = $u; $pick = $b } }
+        return [pscustomobject]@{ Busy = $busy.Count; Idle = $all.Count - $busy.Count
+            Used = $(if ($pick) { & $num $pick 'n_prompt_tokens' } else { $null }); Ctx = $(if ($pick) { & $num $pick 'n_ctx' } else { $null }) }
+    } catch { return $null }
+}
+
+function Format-SlotsText($sl) {
+    if (-not $sl) { return 'Slots: -' }
+    $inv = [Globalization.CultureInfo]::InvariantCulture
+    $held = if ($null -ne $sl.Used -and $null -ne $sl.Ctx) { '{0} of {1} tokens' -f ([long]$sl.Used).ToString('N0', $inv), ([long]$sl.Ctx).ToString('N0', $inv) } else { '' }
+    if ($sl.Busy -gt 0) {
+        $t = "Slots: $($sl.Busy) busy, $($sl.Idle) idle."
+        if ($held) { $t += $(if ($sl.Busy -eq 1) { " The busy slot holds $held." } else { " The fullest busy slot holds $held." }) }
+        return $t
+    }
+    if ($held) { return "Slots: all idle. At the last look, a busy slot held $held." }
+    return 'Slots: all idle.'
+}
+
+# One answer to /metrics. True when /slots is to be asked next: only while a request is in work, because a
+# request for /slots wakes a sleeping server and counts as work for it.
+function Receive-Metrics([string[]]$res) {
+    $code = [int]$res[0]
+    $script:live.Old = $false
+    if ($code -in 401, 403, 404, 501) {
+        # refused (for example a key in the extra options that is not the key of this start): ask no more
+        # until the next start
+        $script:speedBlocked = $true
+        Stop-Stats
+        $script:live.Note = "Speed: not shown, the server refused the request (HTTP $code)."
+        return $false
+    }
+    if ($code -ne 200) { $script:live.Note = "Speed: not shown, the server answered HTTP $code."; return $false }
+    $m = Read-ServerMetrics $res[1]
+    if (-not $m) { $script:live.Note = 'Speed: not shown, the answer of the server holds no speed.'; return $false }
+    $script:live.Note = ''
+    # 0 means no work since the last request: the speed of the last work stays
+    if ($m.Gen -gt 0) { $script:live.Gen = $m.Gen }
+    if ($m.Prompt -gt 0) { $script:live.Prompt = $m.Prompt }
+    $busy = $m.Busy -gt 0 -or $m.Deferred -gt 0
+    if (-not $busy) {
+        # no work: /slots is not asked, so a note of a passing answer goes (the note of a refusal stays)
+        if (-not $script:slotsOff) { $script:live.SlotsNote = '' }
+        $old = $script:live.Slots
+        $script:live.Slots = [pscustomobject]@{ Busy = 0; Idle = $(if ($old) { $old.Busy + $old.Idle } else { 0 }); Used = $(if ($old) { $old.Used } else { $null }); Ctx = $(if ($old) { $old.Ctx } else { $null }) }
+    }
+    return ($busy -and -not $script:slotsOff)
+}
+
+# One answer to /slots. A refusal (for example --no-slots) stops the requests for /slots until the next start, as
+# for /metrics. Another code (a 503 of a busy moment) shows a note, and the next round asks again.
+function Receive-Slots([string[]]$res) {
+    $code = [int]$res[0]
+    $script:live.Old = $false
+    if ($code -in 401, 403, 404, 501) { $script:slotsOff = $true; $script:live.SlotsNote = "Slots: not shown, the server answered HTTP $code (for example, it was started with --no-slots)."; return }
+    if ($code -ne 200) { $script:live.SlotsNote = "Slots: not shown now, the server answered HTTP $code. Forge asks again."; return }
+    $script:live.SlotsNote = ''
+    $sl = Read-ServerSlots $res[1]
+    if (-not $sl) { return }
+    if ($sl.Busy -eq 0 -and $script:live.Slots) { $sl.Used = $script:live.Slots.Used; $sl.Ctx = $script:live.Slots.Ctx }
+    $script:live.Slots = $sl
+}
+
+function Update-RamNumbers {
+    if (Test-WindowHidden) { return }      # nobody sees the memory while the window is hidden
+    try {
+        $os = Get-CimInstance Win32_OperatingSystem -Property FreePhysicalMemory, TotalVisibleMemorySize -ErrorAction Stop
+        $script:live.RamTotal = [double]$os.TotalVisibleMemorySize / 1MB
+        $script:live.RamUsed = ([double]$os.TotalVisibleMemorySize - [double]$os.FreePhysicalMemory) / 1MB
+    } catch { }
+}
+
+# GPU memory in GB with one decimal: the same text in the card and in the bar, in each language of Windows (G-8)
+function Format-GpuGb([double]$mib) { return ($mib / 1024).ToString('N1', [Globalization.CultureInfo]::InvariantCulture) }
+
+# the memory of this computer: it needs no request to the server
+function Format-MemoryText($l) {
+    $inv = [Globalization.CultureInfo]::InvariantCulture
+    $parts = [System.Collections.Generic.List[string]]::new()
+    # the format and its values in their own parentheses: in a method call, a comma separates the arguments
+    if ($script:gpuMem) { $parts.Add(('GPU {0} / {1} GB' -f (Format-GpuGb $script:gpuMem[0]), (Format-GpuGb $script:gpuMem[1]))) }
+    if ($l.RamTotal) { $parts.Add(('RAM {0} / {1} GB' -f ([double]$l.RamUsed).ToString('N0', $inv), ([double]$l.RamTotal).ToString('N0', $inv))) }
+    return ($parts -join '   ')
+}
+
+function Format-LiveText($l) {
+    $inv = [Globalization.CultureInfo]::InvariantCulture
+    $parts = [System.Collections.Generic.List[string]]::new()
+    if ($l.Note) { $parts.Add($l.Note) } else {
+        $parts.Add('Generation ' + $(if ($l.Gen) { ([double]$l.Gen).ToString('N1', $inv) + ' t/s' } else { '-' }))
+        $parts.Add('Prompt ' + $(if ($l.Prompt) { ([double]$l.Prompt).ToString('N1', $inv) + ' t/s' } else { '-' }))
+    }
+    $mem = Format-MemoryText $l
+    if ($mem) { $parts.Add($mem) }
+    if ($l.Old) { $parts.Add('(old: the server did not answer. Forge asks again in 30 s.)') }
+    return ($parts -join '   ')
+}
+
+# The card of the Server page and the bar at the bottom show the same numbers.
+function Show-Live {
+    $hid = if ($script:hidden) { "   |   $($script:hidden) log lines hidden" } else { '' }
+    if ($script:state -ne 'Ready') {
+        if ([string]$ui.LivePanel.Visibility -ne 'Hidden') { $ui.LivePanel.Visibility = 'Hidden' }
+        $ui.SpeedText.Text = "Speed: -$hid"
+        return
+    }
+    $ui.LivePanel.Visibility = 'Visible'
+    if ($script:external) {
+        $mem = Format-MemoryText $(if ($script:live) { $script:live } else { New-LiveNumbers })
+        $ui.LiveText.Text = if ($mem) { $mem } else { ' ' }
+        $ui.SlotsText.Text = 'Forge shows the speed and the slots only for a server that it started.'
+        $ui.SpeedText.Text = "Speed: not shown for a server that Forge did not start$hid"
+        return
+    }
+    $l = if ($script:live) { $script:live } else { New-LiveNumbers }
+    $ui.LiveText.Text = Format-LiveText $l
+    $ui.SlotsText.Text = if ($l.SlotsNote) { $l.SlotsNote } else { Format-SlotsText $l.Slots }
+    $inv = [Globalization.CultureInfo]::InvariantCulture
+    $ui.SpeedText.Text = if ($l.Note) { $l.Note + $hid } elseif ($l.Gen -or $l.Prompt) {
+        'Speed: generation {0} t/s, prompt {1} t/s{2}{3}' -f $(if ($l.Gen) { ([double]$l.Gen).ToString('N1', $inv) } else { '-' }), $(if ($l.Prompt) { ([double]$l.Prompt).ToString('N1', $inv) } else { '-' }), $(if ($l.Old) { ' (old)' } else { '' }), $hid
+    } else { "Speed: -$hid" }
+}
+
+# Each second (Update-Status): reads a round that is complete, else starts the next round each 3 s. A round is
+# /metrics, then /slots only while a request is in work.
+function Update-Monitor {
+    try {
+        if (-not (Test-MonitorOwn)) {
+            if ($script:stats -or $script:statsRound) { Stop-Stats }
+            # a server started outside Forge gets no request, but the memory of this computer is shown
+            if ($script:state -eq 'Ready' -and $script:external -and $script:tick -ge $script:statsNext) {
+                $script:statsNext = $script:tick + 3
+                if (-not $script:live) { $script:live = New-LiveNumbers }
+                Update-RamNumbers
+            }
+            Show-Live
+            return
+        }
+        $r = $script:statsRound
+        if ($r) {
+            if (-not $r.Task.IsCompleted) { return }
+            $script:statsRound = $null
+            $res = $r.Task.Result
+            if ($res[0] -eq '0') {
+                # No answer. The end of the connection is normal (the server ends it after 100 requests): the next
+                # round makes a new checked one. Any other failure waits 30 s, so a server that does not answer
+                # costs no lookup each 3 s.
+                $spent = [bool]($script:stats -and $script:stats.Spent)
+                Stop-Stats
+                if (-not $spent) {
+                    $script:statsNext = $script:tick + 30
+                    # the numbers stay, and the card and the bar say that they are old until the next answer
+                    if ($script:live) { $script:live.Old = $true }
+                }
+            } elseif ($r.Kind -eq 'metrics') {
+                if ((Receive-Metrics $res) -and $script:stats -and -not $script:stats.Spent) {
+                    $script:statsRound = [pscustomobject]@{ Kind = 'slots'; Task = $script:stats.Get("http://127.0.0.1:$($script:activePort)/slots", (Get-MonitorKey)) }
+                }
+            } else { Receive-Slots $res }
+            # the server said that it ends this connection: the next round makes a new checked one
+            if ($script:stats -and $script:stats.Spent -and -not $script:statsRound) { Stop-Stats }
+            Show-Live
+            return
+        }
+        if ($script:tick -lt $script:statsNext) { return }
+        $script:statsNext = $script:tick + 3
+        if (-not $script:live) { $script:live = New-LiveNumbers }
+        Update-RamNumbers
+        if ($script:speedBlocked) { Show-Live; return }
+        if ($script:statsSleepOld) {
+            $script:live.Note = 'Speed: not asked. On this llama.cpp build (older than 10519) a request for the numbers keeps the model loaded, and Unload when idle is on. Update llama.cpp to see them.'
+            Show-Live
+            return
+        }
+        if (-not $script:stats) {
+            $sock = Open-CheckedConnection ([int]$script:activePort) ([int]$runner.P.Id) $runner.P.StartTime
+            if (-not $sock) {
+                $script:live.Note = 'Speed: not asked, the port is not held by the server that this window started. Forge tries again in 30 s.'
+                $script:statsNext = $script:tick + 30
+                Show-Live
+                return
+            }
+            $script:stats = [LlamaStats]::new($sock)
+        }
+        $script:statsRound = [pscustomobject]@{ Kind = 'metrics'; Task = $script:stats.Get("http://127.0.0.1:$($script:activePort)/metrics", (Get-MonitorKey)) }
+    } catch {
+        Stop-Stats; $script:statsNext = $script:tick + 30
+        if ($script:live) { $script:live.Old = $true }
+    }
+}
+
 function Update-Status {
     $line = $null
     while ($runner.Lines.TryDequeue([ref]$line)) { Add-ServerLog $line }
     $script:tick++
 
     if ($script:state -in 'Stopped', 'Failed') {
-        # adopt a llama-server that was started outside this window
-        $port = $ui.PortBox.Text.Trim()
+        # adopt a llama-server that was started outside this window; a port that is not valid gets no request
+        $pn = Get-PortNumber
+        if (-not $pn) { return }
+        $port = [string]$pn
         $h = Get-LlamaHealth $port
         if ($h -eq 'none') { return }
         $owner = Get-PortOwner $port
@@ -1936,7 +2363,7 @@ function Update-Status {
         if ($script:state -eq 'Loading' -and -not $script:external -and $script:keyRequired -and -not $script:feedStarted -and $script:startKey -and $port -match '^\d{1,5}$') {
             if (Test-PortIsOurs $port) {
                 $script:feedStarted = $true
-                $sock = Open-CheckedConnection ([int]$port) ([int]$runner.P.Id)
+                $sock = Open-CheckedConnection ([int]$port) ([int]$runner.P.Id) $runner.P.StartTime
                 if ($sock) { $loadProg.Start("http://127.0.0.1:$port/models/sse", $script:startKey, $sock) }
                 else { Add-Log 'The loading progress was not asked for: the connection was not to the server started here. The bar shows an estimate.' }
             }
@@ -1957,9 +2384,6 @@ function Update-Status {
                     Set-State 'Failed' 'Stopped: key not enforced'
                     return
                 }
-                # the speed needs /metrics, which a server with a key refuses: do not ask at all
-                $script:speedBlocked = $true
-                $ui.SpeedText.Text = 'Speed: not shown, the server has an API key'
                 Add-Log 'Checked: the server refuses a request without the key. The "Invalid API Key" line above is from this one check.'
             }
             if (-not $script:external -and $script:loadStart -and $script:loadModel) {
@@ -1967,6 +2391,8 @@ function Update-Status {
                 if ($took -ge 1 -and $took -lt 86400) { $script:loadTimes[(Get-LoadKey)] = [Math]::Round($took, 1); try { Save-Settings } catch { } }
                 Add-Log ("The model was ready after {0:N1} s." -f $took)
             }
+            if (-not $script:external) { Save-StartSnapshot }
+            if (-not $script:external) { Clear-WentBack }
             Set-State 'Ready' $(if ($script:external) { 'Ready (started outside)' } else { 'Ready' })
             Show-ToolsWarning $port
             Open-Chat "http://127.0.0.1:$port/"
@@ -1979,25 +2405,10 @@ function Update-Status {
             Add-Log "The outside server on port $port is gone."
             return
         }
-        if ($script:state -eq 'Ready' -and $script:tick % 3 -eq 0 -and -not $script:speedBlocked) {
-            try {
-                $m = Get-Text "http://127.0.0.1:$port/metrics"
-                if ($m.Code -eq 401) { $script:speedBlocked = $true; throw 'key' }
-                $t = $m.Body
-                $gen = if ($t -match '(?m)^llamacpp:predicted_tokens_seconds\s+([\d.eE+-]+)') { [double]$Matches[1] } else { 0 }
-                $pr = if ($t -match '(?m)^llamacpp:prompt_tokens_seconds\s+([\d.eE+-]+)') { [double]$Matches[1] } else { 0 }
-                $ui.SpeedText.Text = 'Speed: generation {0:N1} tok/s, prompt {1:N1} tok/s (average){2}' -f $gen, $pr, $(if ($script:hidden) { "   |   $($script:hidden) log lines hidden" })
-            } catch {
-                if ("$_" -match 'key') { $ui.SpeedText.Text = 'Speed: not shown, the server has an API key' }
-            }
-        }
+        # the live numbers of the Server page (plan item 3): only of the server that this window started
+        Update-Monitor
     }
-    if ($script:tick % 3 -eq 0 -and $script:nvidiaSmi) {
-        try {
-            $v = (& $script:nvidiaSmi '--query-gpu=memory.used,memory.total' '--format=csv,noheader,nounits' | Select-Object -First 1) -split ','
-            $ui.VramText.Text = 'GPU memory: {0:N1} / {1:N1} GB' -f ([int]$v[0].Trim() / 1024), ([int]$v[1].Trim() / 1024)
-        } catch { }
-    }
+    Update-GpuNumbers
 }
 
 $script:nvidiaSmi = (Get-Command nvidia-smi.exe -ErrorAction SilentlyContinue).Source
@@ -2071,15 +2482,49 @@ function Invoke-GitText {
     return @(& $script:gitExe @a 2>$null)
 }
 
+# A program file that Forge may start to read its version or its options: a Windows program whose MZ and PE
+# headers are there, and whose sections lie inside the file (Codex review F1, RC-1.4). A cut-off or damaged
+# file is not started. Not covered: a whole program that misses a DLL (Windows can show an error box then).
+function Test-ProgramFile([string]$path) {
+    try {
+        $fi = [System.IO.FileInfo]::new($path)
+        if (-not $fi.Exists -or $fi.Length -lt 512) { return $false }
+        $fs = [System.IO.File]::Open($path, 'Open', 'Read', 'ReadWrite')
+        try {
+            $br = [System.IO.BinaryReader]::new($fs)
+            if ($br.ReadUInt16() -ne 0x5A4D) { return $false }
+            $fs.Position = 0x3C; $pe = [long]$br.ReadInt32()
+            if ($pe -lt 64 -or $pe + 24 -gt $fi.Length) { return $false }
+            $fs.Position = $pe
+            if ($br.ReadUInt32() -ne 0x00004550) { return $false }
+            $fs.Position = $pe + 6; $nsec = [int]$br.ReadUInt16()
+            $fs.Position = $pe + 20; $opt = [long]$br.ReadUInt16()
+            $table = $pe + 24 + $opt
+            if ($nsec -lt 1 -or $nsec -gt 96 -or $table + 40 * $nsec -gt $fi.Length) { return $false }
+            $end = [long]0
+            for ($i = 0; $i -lt $nsec; $i++) {
+                $fs.Position = $table + 40 * $i + 16
+                $raw = [long]$br.ReadUInt32(); $ptr = [long]$br.ReadUInt32()
+                if ($raw -gt 0 -and $ptr + $raw -gt $end) { $end = $ptr + $raw }
+            }
+            return ($end -le $fi.Length)
+        } finally { $fs.Dispose() }
+    } catch { return $false }
+}
+# the start of a program for a version or option read (a check puts a stand-in here)
+$script:startProbe = { param($psi) [System.Diagnostics.Process]::Start($psi) }
+$script:damagedText = 'The llama-server.exe of this computer is damaged: its headers are cut off. Build again on the Update tab, or download the programs again on the Setup page.'
+
 # what the program says about itself: version, build number, commit
 function Get-BuiltVersion {
     if (-not $ServerExe -or -not (Test-Path -LiteralPath $ServerExe)) { return $null }
+    if (-not (Test-ProgramFile $ServerExe)) { return $null }
     try {
         $psi = [System.Diagnostics.ProcessStartInfo]::new($ServerExe)
         $psi.ArgumentList.Add('--version')
         $psi.RedirectStandardOutput = $true; $psi.RedirectStandardError = $true
         $psi.UseShellExecute = $false; $psi.CreateNoWindow = $true
-        $p = [System.Diagnostics.Process]::Start($psi)
+        $p = & $script:startProbe $psi
         $out = $p.StandardOutput.ReadToEndAsync(); $err = $p.StandardError.ReadToEndAsync()
         if (-not $p.WaitForExit(20000)) { $p.Kill($true); return $null }
         $text = $out.GetAwaiter().GetResult() + "`n" + $err.GetAwaiter().GetResult()
@@ -2229,7 +2674,10 @@ function Show-Prerequisites($list) {
 function Get-BuildFolderUsers {
     if (-not $script:RepoDir) { return @() }
     $bin = (Join-Path $script:RepoDir 'build-win\bin') + '\'
-    return @(Get-Process | Where-Object { $_.Path -and $_.Path.StartsWith($bin, [System.StringComparison]::OrdinalIgnoreCase) })
+    # the path of a live process is read one time: a process that ends between two reads gives null at the second,
+    # and a method call on it threw. Path is a property of the type data: a process that ended gives null there, it
+    # does not throw (PowerShell gives null for a getter that fails), and counts as no user.
+    return @(Get-Process | Where-Object { $path = $_.Path; $path -and $path.StartsWith($bin, [System.StringComparison]::OrdinalIgnoreCase) })
 }
 
 function Set-Upd([string]$state, [string]$text) {
@@ -2384,11 +2832,12 @@ function Get-ToolLine([string]$exe, [string]$argument) {
 
 # runs a program with its arguments and gives all it wrote; '' when it fails or takes too long
 function Get-ToolOutput([string]$exe, [string[]]$arguments, [int]$ms = 8000) {
+    if (-not (Test-ProgramFile $exe)) { return '' }       # the programs of llama.cpp only; a broken file is not started
     try {
         $psi = [System.Diagnostics.ProcessStartInfo]::new($exe)
         foreach ($x in $arguments) { $psi.ArgumentList.Add($x) }
         $psi.RedirectStandardOutput = $true; $psi.RedirectStandardError = $true; $psi.UseShellExecute = $false; $psi.CreateNoWindow = $true
-        $p = [System.Diagnostics.Process]::Start($psi)
+        $p = & $script:startProbe $psi
         $out = $p.StandardOutput.ReadToEndAsync(); $err = $p.StandardError.ReadToEndAsync()
         if (-not $p.WaitForExit($ms)) { try { $p.Kill() } catch { }; return '' }
         return ($out.Result + "`n" + $err.Result)
@@ -2817,6 +3266,7 @@ function Complete-ProgramsDownload {
     try {
         $exe = Join-Path $new 'llama-server.exe'
         if (-not (Test-Path -LiteralPath $exe)) { Stop-SetupWork 'The download holds no llama-server.exe. Nothing changed.'; return }
+        if (-not (Test-ProgramFile $exe)) { Stop-SetupWork 'The downloaded llama-server.exe is not a whole program file. Nothing changed.'; return }
         $line = Get-ToolLine $exe '--version'
         if (-not $line) {
             $why = if ($d.Backend -eq 'cuda') { ' The NVIDIA driver can be too old for it: update the driver, or build for this computer.' } else { '' }
@@ -3025,13 +3475,13 @@ function Get-TestToolsRow([int]$code) {
 
 # the question goes out in the background, on a client of its own: this computer only, no proxy
 $script:testClient = $null; $script:testCts = $null
-function Start-TestQuestion([int]$port) {
+function Start-TestQuestion([int]$port, [string]$text = 'Say hello in one short sentence.', [int]$max = 48) {
     if (-not $script:testClient) {
         $handler = [System.Net.Http.SocketsHttpHandler]::new(); $handler.UseProxy = $false
         $script:testClient = [System.Net.Http.HttpClient]::new($handler)
         $script:testClient.Timeout = [TimeSpan]::FromSeconds(200)
     }
-    $body = @{ messages = @(@{ role = 'user'; content = 'Say hello in one short sentence.' }); max_tokens = 48 } | ConvertTo-Json -Depth 5
+    $body = @{ messages = @(@{ role = 'user'; content = $text }); max_tokens = $max } | ConvertTo-Json -Depth 5
     $content = [System.Net.Http.StringContent]::new($body, [System.Text.Encoding]::UTF8, 'application/json')
     $script:testCts = [System.Threading.CancellationTokenSource]::new()
     return $script:testClient.PostAsync("http://127.0.0.1:$port/v1/chat/completions", $content, $script:testCts.Token)
@@ -3100,9 +3550,11 @@ function Stop-SetupTest([string]$text, [bool]$passed) {
 # $modelPath and $ngl are given only by a test run; normally the selected model and the GPU are used
 function Start-SetupTest([string]$modelPath = '', [int]$ngl = -1) {
     if (Test-WorkRuns) { $ui.SetupText.Text = 'Another task runs now. Try again when it is complete.'; return }
+    if (Test-RestoreNeeded) { $ui.SetupText.Text = $script:restoreRefusal; return }
     if (-not $modelPath -and $script:state -in 'Loading', 'Ready') { $ui.SetupText.Text = 'Stop the server first. The test loads the model a second time, and the memory is not sufficient for two.'; return }
     Set-ServerExe
     if (-not $script:ServerExe -or -not (Test-Path -LiteralPath $script:ServerExe)) { $ui.SetupText.Text = 'There is no llama-server.exe to test.'; return }
+    if (-not (Test-ProgramFile $script:ServerExe)) { $ui.SetupText.Text = $script:damagedText; return }
     if (-not $modelPath) { $modelPath = [string]$ui.ModelBox.SelectedItem.Path }
     if (-not $modelPath -or -not (Test-Path -LiteralPath $modelPath)) { $ui.SetupText.Text = 'Select a model in the box at the top first.'; return }
     $hw = Get-Hardware (Split-Path $modelPath)
@@ -3203,6 +3655,237 @@ function Receive-TestAnswer($t) {
 
 # only these three fields change; the context size, the API key, the tools and the extra options stay
 # as they are. The text names each change, so the user sees the values that were there before.
+# ---- Find the fastest settings (plan item 2): the speed test ----
+# One load of the test server for each set of values, with the arguments of Start at the context size of the
+# Context box, on a server with no tools (it asks /tools before its question): --fit and
+# llama-fit-params stop when -ngl or --n-cpu-moe is set, so only a load shows that a set fits. The context
+# size is never a value of the test (rule of 2026-12-08). A set that does not load is not offered.
+$script:speedPrompt = ('Forge measures how fast this model reads a long prompt and writes an answer on this computer. ' * 24).Trim()
+function Get-SpeedSets {
+    $ngl = Get-LayersArg $ui.NglBox.Text; if (-not $ngl) { $ngl = 'auto' }
+    $m = 0; [void][int]::TryParse($ui.MoeBox.Text.Trim(), [ref]$m)
+    # expert layers on the CPU: 4 fewer and 4 more than now, when the box has a value (a model of experts)
+    $moes = if ($m -gt 0) { @(@(($m - 4), $m, ($m + 4)) | Where-Object { $_ -ge 0 } | Select-Object -Unique) } else { @(0) }
+    $sets = [System.Collections.Generic.List[object]]::new()
+    foreach ($x in $moes) { foreach ($ub in '512', '2048') { $sets.Add([pscustomobject]@{ Ngl = $ngl; Moe = [string]$x; UBatch = $ub; Kv = 'f16' }) } }
+    $sets.Add([pscustomobject]@{ Ngl = $ngl; Moe = [string]$m; UBatch = '2048'; Kv = 'q8_0' })
+    return @($sets)
+}
+# Each load has the arguments of Start (Bryan, 2026-12-09: "From the list of Start, with the values of the
+# set"; Codex review F6): the picture file, the threads, the batch sizes and the other values of the
+# Performance page, as Start passes them, from a list that Start-SpeedTest takes one time. Not passed: the
+# key, the tools and the extra options. The test has its own port on 127.0.0.1, and one slot, so its one
+# request gets the whole context; -lv 4 gives the layer count.
+function Get-SpeedArgs([string[]]$base, [int]$port, $set, [bool]$noAgent = $false) {
+    $a = [System.Collections.Generic.List[string]]::new()
+    $drop = @{ '--api-key-file' = 1; '--tools' = 1; '--host' = 1; '--port' = 1 }
+    for ($i = 0; $i -lt @($base).Count; $i++) {
+        $x = [string]$base[$i]
+        if ($drop.ContainsKey($x)) { $i += $drop[$x]; continue }
+        $a.Add($x)
+    }
+    $vals = [ordered]@{ '-ngl' = [string]$set.Ngl; '--n-cpu-moe' = [string]$set.Moe; '-ub' = [string]$set.UBatch; '-fa' = 'on'; '-ctk' = [string]$set.Kv; '-ctv' = [string]$set.Kv; '-np' = '1' }
+    foreach ($k in $vals.Keys) {
+        $j = $a.IndexOf([string]$k)
+        if ($j -ge 0 -and $j + 1 -lt $a.Count) { $a[$j + 1] = $vals[$k] } else { $a.Add([string]$k); $a.Add($vals[$k]) }
+    }
+    $a.AddRange([string[]]@('--host', '127.0.0.1', '--port', [string]$port, '-lv', '4'))
+    if ($noAgent) { $a.Add('--no-agent') }
+    return [string[]]$a
+}
+# the speed of one answer, from the timings that llama-server adds to it
+function Read-SpeedTimings([string]$json) {
+    $r = try { $json | ConvertFrom-Json } catch { $null }
+    if (-not $r -or -not $r.timings) { return $null }
+    return [pscustomobject]@{ Prompt = [double]$r.timings.prompt_per_second; Gen = [double]$r.timings.predicted_per_second }
+}
+# the GPU memory of a load, from the buffer lines of llama.cpp ("CUDA0 model buffer size = 9876.54 MiB"). The
+# buffers of the CPU and of the host (CPU, CPU_Mapped, CUDA_Host) do not count.
+function Read-LoadMemory([string[]]$lines) {
+    $mib = 0.0
+    foreach ($l in $lines) { if ($l -match '\b(CUDA\d+|Vulkan\d+|ROCm\d+|SYCL\d+)\s+[A-Za-z0-9_ ]*?buffer size\s*=\s*([\d.]+)\s*MiB') { $mib += [double]$Matches[2] } }
+    return $mib
+}
+function Get-SpeedBest($rows) { return @($rows | Where-Object { $_.Loaded -and $_.Gen -gt 0 } | Sort-Object Gen -Descending | Select-Object -First 1)[0] }
+# Use: the layers, the expert layers, -ub, flash attention and the KV types of the set; the context size stays.
+# The other values of the Performance page stay too (Set-TuneValues would clear them).
+function Use-SpeedResult($row) {
+    if (-not $row) { return '' }
+    $changed = [System.Collections.Generic.List[string]]::new()
+    foreach ($f in @(@{ Box = 'NglBox'; Value = $row.Ngl; Name = 'layers on the GPU' }, @{ Box = 'MoeBox'; Value = $row.Moe; Name = 'expert layers on the CPU' }, @{ Box = 'T_UBatch'; Value = $row.UBatch; Name = 'physical batch size' })) {
+        $old = ([string]$ui[$f.Box].Text).Trim(); $new = [string]$f.Value
+        if ($old -cne $new) { $changed.Add("$($f.Name) from $(if ($old) { $old } else { 'empty' }) to $new") }
+        $ui[$f.Box].Text = $new
+    }
+    if (-not $ui.FaChk.IsChecked) { $ui.FaChk.IsChecked = $true; $changed.Add('flash attention on') }
+    foreach ($k in @(@{ Box = 'T_CacheTypeK'; Name = 'cache type K' }, @{ Box = 'T_CacheTypeV'; Name = 'cache type V' })) {
+        $c = $ui[$k.Box]; $old = if ($c.SelectedIndex -gt 0) { [string]$c.SelectedItem.Content } else { '' }
+        for ($i = 1; $i -lt $c.Items.Count; $i++) { if ([string]$c.Items[$i].Content -eq [string]$row.Kv) { $c.SelectedIndex = $i } }
+        if ($old -ne [string]$row.Kv) { $changed.Add("$($k.Name) to $($row.Kv)") }
+    }
+    Save-Settings
+    Update-CommandLine
+    $ctx = "The context size stays at $($ui.CtxBox.Text.Trim())."
+    if ($changed.Count) { return "Performance page: $($changed -join ', '). $ctx This applies at the next start of the server." }
+    return "The Performance page already has these settings. $ctx"
+}
+
+# The run: the test server loads the model one time for each set, and answers one long question. A load
+# that stops, or that does not complete in 15 minutes, is a set that does not fit.
+$script:speedTest = $null; $script:speedBest = $null
+function Start-SpeedTest {
+    if (Test-WorkRuns) { $ui.SpeedTestText.Text = 'Another task runs now. Try again when it is complete.'; return }
+    if (Test-RestoreNeeded) { $ui.SpeedTestText.Text = $script:restoreRefusal; return }
+    if ($script:state -in 'Loading', 'Ready') { $ui.SpeedTestText.Text = 'Stop the server first: the test loads the model, and the memory is not sufficient for two.'; return }
+    Set-ServerExe
+    if (-not $script:ServerExe -or -not (Test-Path -LiteralPath $script:ServerExe)) { $ui.SpeedTestText.Text = 'There is no llama-server.exe to test.'; return }
+    if (-not (Test-ProgramFile $script:ServerExe)) { $ui.SpeedTestText.Text = $script:damagedText; return }
+    $model = [string]$ui.ModelBox.SelectedItem.Path
+    if (-not $model -or -not (Test-Path -LiteralPath $model)) { $ui.SpeedTestText.Text = 'Select a model in the box at the top first.'; return }
+    $ctx = $ui.CtxBox.Text.Trim()
+    if ($ctx -notmatch '^\d+$') { $ui.SpeedTestText.Text = 'Set the context size on this page first: the test loads at that size.'; return }
+    $bad = @((Get-TuneArgs).Errors)
+    if ($bad) { $ui.SpeedTestText.Text = "Correct the Performance settings first, as for Start: $($bad[0])"; return }
+    # the arguments of Start, taken one time: a box that changes during the test does not change its loads
+    $base = [string[]]@(Get-ServerArgs -NoExtra)
+    $mi = [array]::IndexOf($base, '--mmproj')
+    $exe = (Resolve-Path -LiteralPath $script:ServerExe).Path
+    $script:speedTest = [pscustomobject]@{ Exe = $exe; Model = $model; Ctx = $ctx; Base = $base; Mmproj = $(if ($mi -ge 0 -and $mi + 1 -lt $base.Count) { $base[$mi + 1] } else { '' }); NoAgent = (Test-ServerOption $exe '--no-agent'); Sets = @(Get-SpeedSets); Index = -1
+        Rows = [System.Collections.Generic.List[object]]::new(); Port = 0; Started = $null; Ask = $null; Asked = $null
+        Buffers = [System.Collections.Generic.List[string]]::new(); Tail = [System.Collections.Generic.List[string]]::new() }
+    $script:speedBest = $null
+    $ui.SpeedTestUseBtn.Visibility = 'Collapsed'; $ui.SpeedTestCancelBtn.Visibility = 'Visible'; $ui.SpeedTestBox.Visibility = 'Visible'
+    Start-NextSpeedLoad
+}
+function Add-SpeedRow($set, [bool]$loaded, [string]$why, $tm = $null, [double]$mib = 0) {
+    $script:speedTest.Rows.Add([pscustomobject]@{ Ngl = $set.Ngl; Moe = $set.Moe; UBatch = $set.UBatch; Kv = $set.Kv; Loaded = $loaded; Why = $why
+        Prompt = $(if ($tm) { $tm.Prompt } else { 0 }); Gen = $(if ($tm) { $tm.Gen } else { 0 }); GpuGB = [Math]::Round($mib / 1024, 1) })
+}
+# Stops the test server and waits until its process ended (15 s at most), then drops its last lines. The next
+# load must not start before that: the old process can still hold GPU memory, and its lines would count for
+# the next load (review of pull request #2). A question that still runs is cancelled.
+function Stop-SpeedServer {
+    try { if ($script:testCts) { $script:testCts.Cancel() } } catch { }
+    try { $script:testRunner.Stop() } catch { }
+    try { if ($script:testRunner.P) { [void]$script:testRunner.P.WaitForExit(15000) } } catch { }
+    try { $script:testRunner.WaitOutput(3000) } catch { }
+    $gone = $null
+    try { while ($script:testRunner.Lines.TryDequeue([ref]$gone)) { } } catch { }
+}
+function Start-NextSpeedLoad {
+    $t = $script:speedTest
+    Stop-SpeedServer
+    $t.Index++
+    if ($t.Index -ge $t.Sets.Count) { Complete-SpeedTest; return }
+    $t.Port = Get-FreePort; $t.Started = Get-Date; $t.Ask = $null; $t.Buffers.Clear(); $t.Tail.Clear()
+    $set = $t.Sets[$t.Index]
+    try { $script:testRunner.Start($t.Exe, (Get-SpeedArgs $t.Base $t.Port $set $t.NoAgent), (Split-Path $t.Exe), '', (Get-TestEnv)) }
+    catch { Add-SpeedRow $set $false "the server did not start: $_"; Start-NextSpeedLoad; return }
+    Show-SpeedTable "Load $($t.Index + 1) of $($t.Sets.Count)..."
+}
+# runs on the 300 ms timer while the speed test runs
+function Update-SpeedTest {
+    $t = $script:speedTest
+    if (-not $t -or $t.Index -lt 0 -or $t.Index -ge $t.Sets.Count) { return }
+    $set = $t.Sets[$t.Index]
+    $line = $null
+    while ($script:testRunner.Lines.TryDequeue([ref]$line)) {
+        if ($line -match 'buffer size') { $t.Buffers.Add($line) }
+        $t.Tail.Add($line); if ($t.Tail.Count -gt 30) { $t.Tail.RemoveAt(0) }
+    }
+    if ($t.Ask) {
+        if (-not $t.Ask.IsCompleted) {
+            if (((Get-Date) - $t.Asked).TotalSeconds -gt 180) { Add-SpeedRow $set $true 'no answer in 3 minutes'; Start-NextSpeedLoad }
+            return
+        }
+        $tm = $null
+        try { if (-not $t.Ask.IsFaulted -and -not $t.Ask.IsCanceled -and $t.Ask.Result.IsSuccessStatusCode) { $tm = Read-SpeedTimings ($t.Ask.Result.Content.ReadAsStringAsync().GetAwaiter().GetResult()) } } catch { }
+        if ($tm) { Add-SpeedRow $set $true '' $tm (Read-LoadMemory @($t.Buffers)) }
+        elseif (-not $script:testRunner.Running) { Add-SpeedRow $set $false 'the server stopped during the question' }
+        else { Add-SpeedRow $set $true 'the answer had no timings' }
+        Start-NextSpeedLoad; return
+    }
+    $secs = [int]((Get-Date) - $t.Started).TotalSeconds
+    if (-not $script:testRunner.Running) {
+        $last = @($t.Tail | Where-Object { $_ -match 'error|failed|unable|not enough|out of memory' } | Select-Object -Last 1)
+        Add-SpeedRow $set $false $(if ($last.Count) { $last[0] } else { "the server stopped (exit code $($script:testRunner.ExitCode))" })
+        Start-NextSpeedLoad; return
+    }
+    if ($secs -gt 900) { Add-SpeedRow $set $false 'it did not load in 15 minutes'; Start-NextSpeedLoad; return }
+    if ((Get-LlamaHealth ([string]$t.Port)) -ne 'ready') { Show-SpeedTable "Load $($t.Index + 1) of $($t.Sets.Count): $secs s"; return }
+    # the answer must come from the server that this test started
+    $owner = Get-PortOwner ([string]$t.Port)
+    if (-not $owner.Found -or -not $owner.Proc -or $owner.Proc.Id -ne $script:testRunner.P.Id) { Add-SpeedRow $set $false 'another program answered on the test port'; Start-NextSpeedLoad; return }
+    # Tools off: only an answer of 403 at /tools says so, as for the Setup test. Any other answer stops the whole
+    # test before a question (Codex review F5): a config.ini with MCP servers can turn tools on.
+    $toolsRow = Get-TestToolsRow $(try { (Get-Text "http://127.0.0.1:$($t.Port)/tools").Code } catch { 0 })
+    if ($toolsRow.State -ne 'ok') {
+        Add-SpeedRow $set $true "stopped before the question: $($toolsRow.Name)"
+        Complete-SpeedTest "The test stopped: $($toolsRow.Name) ($($toolsRow.Detail)). No question was sent." -Stopped
+        return
+    }
+    $t.Ask = Start-TestQuestion $t.Port ($script:speedPrompt + ' Now write a story of five sentences about a lighthouse.') 128
+    $t.Asked = Get-Date
+    Show-SpeedTable "Load $($t.Index + 1) of $($t.Sets.Count): it loaded, and it answers..."
+}
+function Complete-SpeedTest([string]$text = 'The test is complete.', [switch]$Stopped) {
+    Stop-SpeedServer
+    $t = $script:speedTest; $script:speedTest = $null
+    if (-not $t) { return }
+    # a test that stopped offers no set
+    $script:speedBest = if ($Stopped) { $null } else { Get-SpeedBest $t.Rows }
+    $script:speedFor = [pscustomobject]@{ Model = [string]$t.Model; Ctx = [string]$t.Ctx; Mmproj = [string]$t.Mmproj }
+    $ui.SpeedTestCancelBtn.Visibility = 'Collapsed'
+    $ui.SpeedTestUseBtn.Visibility = if ($script:speedBest) { 'Visible' } else { 'Collapsed' }
+    $script:speedDoneText = if ($Stopped) { $text } elseif ($script:speedBest) { "$text The fastest set that fits is marked. Use these settings writes it on this page." } else { "$text No set loaded at this context size." }
+    Show-SpeedTable $script:speedDoneText $t
+    Update-SpeedUseBtn
+}
+# Use these settings fits only the model, the context size and the picture file of the test (Codex review F6):
+# for another one, the test measured nothing. The button and its click both ask this.
+$script:speedFor = $null; $script:speedDoneText = ''
+function Test-SpeedResultFits {
+    $f = $script:speedFor
+    if (-not $f -or -not $script:speedBest) { return $false }
+    $model = [string]$ui.ModelBox.SelectedItem.Path
+    $mm = if ($ui.VisionChk.IsChecked -and $model) { [string](Get-ModelMmproj $model) } else { '' }
+    return ($model -ceq $f.Model -and $ui.CtxBox.Text.Trim() -ceq $f.Ctx -and $mm -ceq $f.Mmproj)
+}
+$script:speedUseOff = 'Use these settings is off: the model, the context size or Images changed after the test. Put them back, or run the test again.'
+function Update-SpeedUseBtn {
+    if (-not $script:speedBest -or $ui.SpeedTestUseBtn.Visibility -ne 'Visible') { return }
+    $ok = Test-SpeedResultFits
+    if ($ui.SpeedTestUseBtn.IsEnabled -ne $ok) { $ui.SpeedTestUseBtn.IsEnabled = $ok }
+    # the page says why the button is off, and the text of the test comes back when it is on again
+    if (-not $ok -and $ui.SpeedTestText.Text -cne $script:speedUseOff) { $ui.SpeedTestText.Text = $script:speedUseOff }
+    elseif ($ok -and $ui.SpeedTestText.Text -ceq $script:speedUseOff) { $ui.SpeedTestText.Text = $script:speedDoneText }
+}
+function Stop-SpeedTest {
+    if (-not $script:speedTest) { return }
+    try { if ($script:testCts) { $script:testCts.Cancel() } } catch { }
+    Complete-SpeedTest 'The test was cancelled.' -Stopped
+}
+function Show-SpeedTable([string]$status, $t = $script:speedTest) {
+    if ($status) { $ui.SpeedTestText.Text = $status }
+    if (-not $t) { return }
+    $best = Get-SpeedBest $t.Rows
+    $lines = [System.Collections.Generic.List[string]]::new()
+    $lines.Add('-ngl   --n-cpu-moe   -ub    KV       prompt t/s   gen t/s   GPU')
+    foreach ($r in $t.Rows) {
+        $head = '{0,-6} {1,-13} {2,-6} {3,-7}' -f $r.Ngl, $r.Moe, $r.UBatch, $r.Kv
+        $row = if (-not $r.Loaded) { "$head  does not fit: $($r.Why)" }
+               elseif ($r.Gen -le 0) { "$head  loaded, no speed: $($r.Why)" }
+               else { [string]::Format([Globalization.CultureInfo]::InvariantCulture, '{0} {1,11:N1} {2,9:N1}   {3:N1} GB{4}', $head, $r.Prompt, $r.Gen, $r.GpuGB, $(if ($r -eq $best) { '   <- fastest' } else { '' })) }
+        $lines.Add($row)
+    }
+    $ui.SpeedTestBox.Text = $lines -join "`r`n"
+}
+# the button follows the test of its click (Test-WorkRuns), and a server that runs
+function Update-SpeedTestBtn {
+    $on = (-not (Test-WorkRuns)) -and $script:state -notin 'Loading', 'Ready'
+    if ($ui.SpeedTestBtn.IsEnabled -ne $on) { $ui.SpeedTestBtn.IsEnabled = $on }
+}
+
 function Set-StartSettings {
     if (-not $script:testSettings) { return }
     $changed = [System.Collections.Generic.List[string]]::new()
@@ -4486,6 +5169,8 @@ function Get-FetchArgs {
 }
 
 function Start-Check {
+    # the speed test loads programs from bin: no work of the Update tab starts under it (nit 1 of the review)
+    if ($script:speedTest) { Add-UpdLog 'Another task runs now. Try again when it is complete.'; return }
     if ($script:setupBusy) { Add-UpdLog 'Setup installs a tool now. Try again when it is complete.'; return }
     if ($script:upd -in $script:updBusy -or -not $script:RepoDir) { return }
     if (-not $script:gitExe) { Add-UpdLog 'Git is not installed, so the remote check cannot run.'; return }
@@ -4553,32 +5238,150 @@ function Test-BuildReady {
     return $true
 }
 
+# The copy of the programs (bin.before-update) counts only with its manifest (Codex review F1): the name and
+# the size of each file, written after the last file was copied. Go back and the rollback of a failed build
+# use a copy only when each file of its manifest is there with that size.
+$script:copyManifestName = 'forge-copy-manifest.txt'
+function Write-CopyManifest([string]$dir) {
+    $root = [System.IO.Path]::GetFullPath($dir).TrimEnd('\') + '\'
+    $lines = foreach ($f in @(Get-ChildItem -LiteralPath $dir -Recurse -File -Force)) {
+        $rel = $f.FullName.Substring($root.Length)
+        if ($rel -ieq $script:copyManifestName) { continue }
+        "$rel`t$($f.Length)"
+    }
+    [System.IO.File]::WriteAllLines((Join-Path $dir $script:copyManifestName), [string[]]@($lines), [System.Text.UTF8Encoding]::new($false))
+}
+function Test-CopyManifest([string]$dir) {
+    if (-not $dir) { return $false }
+    $m = [System.IO.Path]::Combine($dir, $script:copyManifestName)
+    if (-not [System.IO.File]::Exists($m)) { return $false }
+    $n = 0; $server = $false
+    try {
+        foreach ($line in [System.IO.File]::ReadAllLines($m)) {
+            if (-not $line) { continue }
+            $p = $line -split "`t"
+            if ($p.Count -ne 2 -or $p[1] -cnotmatch '^[0-9]{1,15}\z' -or -not $p[0] -or [System.IO.Path]::IsPathRooted($p[0]) -or $p[0] -match '(^|[\\/])\.\.([\\/]|$)') { return $false }
+            $fi = [System.IO.FileInfo]::new([System.IO.Path]::Combine($dir, $p[0]))
+            if (-not $fi.Exists -or $fi.Length -ne [long]$p[1]) { return $false }
+            if ($p[0] -ieq 'llama-server.exe') { $server = $true }
+            $n++
+        }
+    } catch { return $false }
+    return ($n -gt 0 -and $server)
+}
+# the copy of a folder, and the remove of a folder after a swap (a check puts a stand-in here)
+$script:copyFolder = { param([string]$from, [string]$to) Copy-Item -LiteralPath $from -Destination $to -Recurse }
+$script:removeFolder = { param([string]$dir) Remove-Item -LiteralPath $dir -Recurse -Force }
+# the name of the earlier copy while the new copy moves in: bin.before-update.earlier
+$script:copySideSuffix = '.earlier'
+
+# A swap of the copy that stopped between its two moves (Forge ended, or the move in and the move back both
+# failed) leaves no bin.before-update, the earlier copy in the side folder and the new copy in .new. This puts the
+# earlier copy back. Only that state has a .new beside the side folder: Backup-Programs removes a side folder that
+# is left before it copies. A side folder that is left after Go back or a rollback (no .new) is a copy of two builds
+# back, and it stays where it is (round 3 of the review of 25a830f). The repair asks that .new is there, not that
+# its manifest can be read: a scanner can hold that file open (the Codex review of 781886f).
+function Repair-ProgramsCopy([switch]$AtStart, [bool]$TestRun = $script:testRun) {
+    if (-not $script:RepoDir) { return }
+    # a test run renames nothing in the llama.cpp folder of the user at its start: the checks call this on a temp
+    # folder, and pass -TestRun $false for the start of a window that is no test run
+    if ($AtStart -and $TestRun) { return }
+    $old = Join-Path $script:RepoDir 'build-win\bin.before-update'
+    $side = "$old$($script:copySideSuffix)"
+    # a complete copy is in place: nothing to repair (the move would fail anyway, and say so in the log)
+    if (Test-Path -LiteralPath $old) { return }
+    if (-not (Test-CopyManifest $side) -or -not (Test-Path -LiteralPath "$old.new")) { return }
+    try {
+        [System.IO.Directory]::Move($side, $old)
+        Add-UpdLog "The last copy of the programs stopped before it was complete. Put the earlier copy back in $old"
+    } catch {
+        # never a throw: at the start it would stop Forge before its window shows, and in Backup-Programs the stop
+        # right after the call ends the build
+        Add-UpdLog "Could not put the earlier copy of the programs back from $side : $_"
+    }
+}
+
 # a build that stops in the middle leaves new DLLs beside an old program, so keep a copy
 function Backup-Programs {
-    $script:backupMade = $false
+    $script:backupMade = $false; $script:wentBackGoes = $false
     $bin = Join-Path $script:RepoDir 'build-win\bin'
     $old = Join-Path $script:RepoDir 'build-win\bin.before-update'
+    Repair-ProgramsCopy
+    # With no bin.before-update and a .new beside the side folder, the side folder is the earlier copy that the
+    # repair could not put back (a file of it is held open or gone, or a move was refused): the build stops before
+    # each early return, so no build runs while the earlier copy waits there, and nothing is removed. Its text tells
+    # no one to remove the copy, which can be whole. A side folder with no manifest file is no copy (Codex review F1:
+    # a copy counts only with its manifest), for example the bin.before-update of an older Forge: it goes as a
+    # leftover does.
+    $side = "$old$($script:copySideSuffix)"
+    if (-not (Test-Path -LiteralPath $old) -and (Test-Path -LiteralPath $side) -and (Test-Path -LiteralPath "$old.new") -and [System.IO.File]::Exists((Join-Path $side $script:copyManifestName))) {
+        throw "the earlier copy of the programs is in $side and could not be put back. Close the program that uses it, then build again. If no program uses it, move that folder out of build-win and keep it (it can still be the earlier build, but Go back does not use it there), then build again. The Update log of that build says whether it keeps a copy of the programs in bin as its way back."
+    }
     # After a rollback that failed, bin can be a mix and the copy is the last build that works.
     # Keep that copy: it stays the one to put back until a build completes.
     if (Test-RestoreNeeded) {
-        if (Test-Path -LiteralPath (Join-Path $old 'llama-server.exe')) {
+        if (Test-CopyManifest $old) {
             $script:backupMade = $true
             Add-UpdLog "Kept the earlier copy of the programs in $old"
         } else {
-            Add-UpdLog 'There is no copy that works to keep. This build has no way back.'
+            Add-UpdLog 'There is no complete copy to keep. This build has no way back.'
         }
+        if (Test-WentBack) { Add-UpdLog 'The build that Go back replaced stays in bin.went-back: this build made no new copy.' }
         return
     }
-    if (-not (Test-Path -LiteralPath (Join-Path $bin 'llama-server.exe'))) { return }
+    # no programs in bin (a first build of a new clone): the line says only what Forge knows here, not what a later
+    # step (Go back) will do. It sets no backupMade: a failed build that rolls back by itself here would be new (Bryan
+    # decides it).
+    if (-not (Test-Path -LiteralPath (Join-Path $bin 'llama-server.exe'))) {
+        if (Test-CopyManifest $old) { Add-UpdLog "There is no llama-server.exe in bin, so this build makes no copy of the programs. A complete earlier copy is in $old" }
+        else { Add-UpdLog 'There is no llama-server.exe in bin, so this build makes no copy of the programs.' }
+        return
+    }
     # replace the copy only with programs that run
     if (-not (Get-BuiltVersion)) {
-        if (Test-Path -LiteralPath (Join-Path $old 'llama-server.exe')) { $script:backupMade = $true; Add-UpdLog "The programs in bin do not run. Kept the earlier copy in $old" }
+        if (Test-CopyManifest $old) { $script:backupMade = $true; Add-UpdLog "The programs in bin do not run. Kept the earlier copy in $old" }
+        else { Add-UpdLog 'The programs in bin do not run, and there is no complete earlier copy. This build has no way back.' }
+        if (Test-WentBack) { Add-UpdLog 'The build that Go back replaced stays in bin.went-back: this build made no new copy.' }
         return
     }
-    if (Test-Path -LiteralPath $old) { Remove-Item -LiteralPath $old -Recurse -Force }
-    Copy-Item -LiteralPath $bin -Destination $old -Recurse
+    # The copy goes to a folder of its own, and the manifest comes last: a copy that stops before its manifest
+    # leaves the earlier copy as it was (Codex review F1). Then the swap: the earlier copy steps aside, the new copy
+    # moves in, and the earlier copy is removed last. A move in that fails puts the earlier copy back. So Forge
+    # removes a complete copy only when the new complete copy is in place (round 3 of the review of 25a830f).
+    $new = "$old.new"
+    # a side folder that is left (its remove failed) goes before the copy: so a .new never stands beside it (the
+    # earlier copy that the repair could not take stopped the build above)
+    if (Test-Path -LiteralPath $side) { Remove-Item -LiteralPath $side -Recurse -Force }
+    if (Test-Path -LiteralPath $new) { Remove-Item -LiteralPath $new -Recurse -Force }
+    & $script:copyFolder $bin $new
+    Write-CopyManifest $new
+    $aside = $false
+    if (Test-Path -LiteralPath $old) { [System.IO.Directory]::Move($old, $side); $aside = $true }   # fails as a whole if a file is in use
+    try { [System.IO.Directory]::Move($new, $old) }
+    catch {
+        $e = $_
+        # when this move fails too, Repair-ProgramsCopy puts the earlier copy back at the next build or start
+        if ($aside) { try { [System.IO.Directory]::Move($side, $old) } catch { } }
+        throw $e
+    }
     $script:backupMade = $true
     Add-UpdLog "Kept a copy of the programs in $old"
+    if ($aside) {
+        try { & $script:removeFolder $side }
+        catch { Add-UpdLog "Could not remove the earlier copy in $side ($($_.Exception.Message)). The next build removes it." }
+    }
+    # The new complete copy is the way back, so the build that Go back kept can go (RC-1.6): when this build
+    # completes (Complete-Build), not now. A build that fails keeps it, and Go forward still works.
+    $script:wentBackGoes = $true
+}
+$script:wentBackGoes = $false
+# the end of a build that completed
+function Complete-Build {
+    $script:backupMade = $false
+    Clear-RestoreMarks
+    if ($script:wentBackGoes) { $script:wentBackGoes = $false; Remove-WentBack }
+    Add-UpdLog 'Build complete.'
+    Update-Versions
 }
 
 # Put the copy back as the whole folder. A copy over the top would leave the files that only
@@ -4593,7 +5396,99 @@ function Restore-Folder([string]$bin, [string]$old) {
         if (Test-Path -LiteralPath $bad) { [System.IO.Directory]::Move($bad, $bin) }   # nothing lost: the failed build stays in place
         throw
     }
-    if (Test-Path -LiteralPath $bad) { Remove-Item -LiteralPath $bad -Recurse -Force }
+    # the earlier build is in bin now: a failed build that cannot be removed is a line in the log, not an error
+    if (Test-Path -LiteralPath $bad) {
+        try { & $script:removeFolder $bad }
+        catch { Add-UpdLog "Could not remove the failed build in $bad ($($_.Exception.Message)). The next rollback removes it first." }
+    }
+}
+
+# Go back: the complete copy of the programs from before the last build (bin.before-update) goes back in
+# place of bin, as a whole. A build that completes keeps that copy, and the next build replaces it
+# (Backup-Programs). The build that Go back replaces stays as bin.went-back (Bryan, 2026-12-09: "Forge keeps
+# it as bin.went-back until the old build reaches Ready"): Go forward puts it back.
+function Test-PreviousBuild {
+    if (-not $script:RepoDir) { return $false }
+    return (Test-CopyManifest (Join-Path $script:RepoDir 'build-win\bin.before-update'))
+}
+function Start-GoBack([switch]$Confirmed) {
+    if (Test-WorkRuns) { Add-UpdLog 'Another task runs now. Try again when it is complete.'; return }
+    if (-not (Test-PreviousBuild)) { Add-UpdLog 'There is no complete copy of a previous build to go back to.'; return }
+    $bin = Join-Path $script:RepoDir 'build-win\bin'; $old = Join-Path $script:RepoDir 'build-win\bin.before-update'; $went = Join-Path $script:RepoDir 'build-win\bin.went-back'
+    if (Test-Path -LiteralPath $went) { Add-UpdLog "$went holds the build of an earlier Go back. Press Go forward first, or move that folder."; return }
+    $users = @(Get-BuildFolderUsers)
+    if ($users.Count) { Add-UpdLog "Stop the programs of this build first: $(($users | ForEach-Object { $_.ProcessName }) -join ', ')."; return }
+    # After a build that failed and a rollback that failed, bin is a mix of two builds. Go back then does what
+    # the rollback could not: the copy goes back and the mix is removed. The mix is never kept as bin.went-back,
+    # where Go forward could put it back with no mark (review of pull request #2).
+    $mix = Test-RestoreNeeded
+    $ask = if ($mix) { "Put the copy of the last build that works back?`n`nThe programs in bin are a mix of two builds (a build failed). They are removed." }
+           else { "Go back to the previous build?`n`nThe programs of the current build stay in bin.went-back until the previous build reaches Ready. Go forward puts them back." }
+    if (-not $Confirmed -and -not (Confirm-User $ask 'Go back')) { return }
+    try {
+        if ($mix) {
+            Restore-Folder $bin $old
+            Clear-RestoreMarks
+            Add-UpdLog 'The copy of the last build that works is back. The programs of the failed build were a mix of two builds, and are removed.'
+        } else {
+            [System.IO.Directory]::Move($bin, $went)                # fails as a whole if a file is in use
+            try { [System.IO.Directory]::Move($old, $bin) } catch { [System.IO.Directory]::Move($went, $bin); throw }
+            Clear-RestoreMarks
+            Add-UpdLog 'The programs of the previous build are back. The Update tab shows them as older than the source. The programs that Go back replaced stay in bin.went-back until this build reaches Ready: Go forward puts them back.'
+        }
+    } catch { Add-UpdLog "Could not go back: $_" }
+    Set-ServerExe
+    try { Update-Versions } catch { }
+}
+# Go forward (RC-1.6): the build that Go back replaced goes back to bin, and the older build is the copy
+# again, so Go back works again.
+function Test-WentBack {
+    if (-not $script:RepoDir) { return $false }
+    return [System.IO.File]::Exists((Join-Path $script:RepoDir 'build-win\bin.went-back\llama-server.exe'))
+}
+function Start-GoForward([switch]$Confirmed) {
+    if (Test-WorkRuns) { Add-UpdLog 'Another task runs now. Try again when it is complete.'; return }
+    if (-not (Test-WentBack)) { Add-UpdLog 'There is no build that Go back replaced.'; return }
+    $bin = Join-Path $script:RepoDir 'build-win\bin'; $old = Join-Path $script:RepoDir 'build-win\bin.before-update'; $went = Join-Path $script:RepoDir 'build-win\bin.went-back'
+    if (Test-Path -LiteralPath $old) { Add-UpdLog "Go forward puts the build of now in $old, and that folder is there. Move it, then press Go forward again."; return }
+    $users = @(Get-BuildFolderUsers)
+    if ($users.Count) { Add-UpdLog "Stop the programs of this build first: $(($users | ForEach-Object { $_.ProcessName }) -join ', ')."; return }
+    if (-not $Confirmed -and -not (Confirm-User "Go forward to the build that Go back replaced?`n`nThe build of now becomes the copy again, so Go back works again." 'Go forward')) { return }
+    try {
+        [System.IO.Directory]::Move($bin, $old)
+        try { [System.IO.Directory]::Move($went, $bin) } catch { [System.IO.Directory]::Move($old, $bin); throw }
+        Add-UpdLog 'The build that Go back replaced is back. The previous build is the copy again.'
+    } catch { Add-UpdLog "Could not go forward: $_" }
+    Set-ServerExe
+    try { Update-Versions } catch { }
+}
+function Remove-WentBack {
+    if (-not $script:RepoDir) { return }
+    $went = Join-Path $script:RepoDir 'build-win\bin.went-back'
+    if (Test-Path -LiteralPath $went) {
+        try { Remove-Item -LiteralPath $went -Recurse -Force; Add-UpdLog 'Removed bin.went-back, the build that Go back replaced.' } catch { Add-UpdLog "Could not remove $went : $_" }
+    }
+}
+# the server of this window reached Ready with the programs of bin: the build that Go back put there works,
+# so the build that it replaced can go
+function Clear-WentBack {
+    if (-not $script:RepoDir -or -not $script:ServerExe) { return }
+    $binDir = (Join-Path $script:RepoDir 'build-win\bin').TrimEnd('\') + '\'
+    if ($script:ServerExe.StartsWith($binDir, [System.StringComparison]::OrdinalIgnoreCase)) { Remove-WentBack }
+}
+# the 300 ms timer: Go back works only with a complete copy, Go forward only with bin.went-back, and both only
+# when no work runs (the test of their click)
+function Update-GoBackBtn([switch]$Timer) {
+    # the timer reads the files of the copy only while the Update page shows; the clicks test for themselves
+    if ($Timer -and [string]$ui.PageUpdate.Visibility -ne 'Visible') { return }
+    $free = -not (Test-WorkRuns)
+    $on = $free -and (Test-PreviousBuild)
+    if ($ui.GoBackBtn.IsEnabled -ne $on) { $ui.GoBackBtn.IsEnabled = $on }
+    $fwd = Test-WentBack
+    $vis = if ($fwd) { 'Visible' } else { 'Collapsed' }
+    if ([string]$ui.GoForwardBtn.Visibility -ne $vis) { $ui.GoForwardBtn.Visibility = $vis }
+    $fon = $free -and $fwd
+    if ($ui.GoForwardBtn.IsEnabled -ne $fon) { $ui.GoForwardBtn.IsEnabled = $fon }
 }
 
 function Restore-Programs {
@@ -4602,6 +5497,7 @@ function Restore-Programs {
     $bin = Join-Path $script:RepoDir 'build-win\bin'
     $old = Join-Path $script:RepoDir 'build-win\bin.before-update'
     try {
+        if (-not (Test-CopyManifest $old)) { throw "the copy $old is not complete" }
         Restore-Folder $bin $old
         Clear-RestoreMarks
         Add-UpdLog 'The programs from before the build are back.'
@@ -4616,6 +5512,8 @@ function Restore-Programs {
 }
 
 function Start-Build([switch]$Checked) {
+    # the speed test loads programs from bin: no work of the Update tab starts under it (nit 1 of the review)
+    if ($script:speedTest) { Add-UpdLog 'Another task runs now. Try again when it is complete.'; return }
     if ($script:setupBusy) { Add-UpdLog 'Setup installs a tool now. Try again when it is complete.'; return }
     if ($script:upd -in $script:updBusy -and -not $Checked) { return }
     if (-not $Checked -and -not (Test-BuildReady)) { Update-Versions; return }
@@ -4632,10 +5530,7 @@ function Start-Build([switch]$Checked) {
         (New-Step ("cmake " + ($configure -join ' ')) $cmake $configure $dir $script:vcEnv $null),
         (New-Step ("cmake " + ($build -join ' ')) $cmake $build $dir $script:vcEnv $null)
     ) {
-        $script:backupMade = $false
-        Clear-RestoreMarks
-        Add-UpdLog 'Build complete.'
-        Update-Versions
+        Complete-Build
     } {
         Restore-Programs
         Update-Versions
@@ -4650,6 +5545,8 @@ function Start-Build([switch]$Checked) {
 # ---- update ----
 
 function Start-Update {
+    # the speed test loads programs from bin: no work of the Update tab starts under it (nit 1 of the review)
+    if ($script:speedTest) { Add-UpdLog 'Another task runs now. Try again when it is complete.'; return }
     if ($script:setupBusy) { Add-UpdLog 'Setup installs a tool now. Try again when it is complete.'; return }
     if ($script:upd -in $script:updBusy) { return }
     $s = Get-SourceVersion
@@ -4702,6 +5599,8 @@ function Start-Update {
 # ---- clone ----
 
 function Start-Clone {
+    # the speed test loads programs from bin: no work of the Update tab starts under it (nit 1 of the review)
+    if ($script:speedTest) { Add-UpdLog 'Another task runs now. Try again when it is complete.'; return }
     if ($script:setupBusy) { Add-UpdLog 'Setup installs a tool now. Try again when it is complete.'; return }
     if ($script:upd -in $script:updBusy) { return }
     $target = $ui.RepoBox.Text.Trim().TrimEnd('\')
@@ -4776,6 +5675,400 @@ function Select-RepoFolder {
     }
 }
 
+# ---- the tray and Start with Windows (plan item 4) ----
+
+# The window runs until it closes for real (Quit, or Close with no tray). ShowDialog cannot do this: WPF ends a
+# ShowDialog when its window hides (Window.Hide calls DoDialogHide), and Close with the tray hides the window.
+# So Forge shows the window and runs a frame of the dispatcher itself. Only Closed ends the frame.
+function Start-ForgeLoop($w = $win, [switch]$Hidden) {
+    $script:mainFrame = [Windows.Threading.DispatcherFrame]::new()
+    $w.Add_Closed({ $script:mainFrame.Continue = $false })
+    if (-not $Hidden) { $w.Show() }
+    [Windows.Threading.Dispatcher]::PushFrame($script:mainFrame)
+}
+
+# The two registry calls of Forge. Checks replace them with stand-ins, so no check reaches the registry. The
+# writer also refuses by itself in a test run: it reads $script:testRun, which no check changes, so a check that
+# stands in Test-RegistryBlocked still cannot reach the registry through it.
+$script:readRunValue = {
+    param([string]$name)
+    $k = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey($script:runKeyPath, $false)
+    if (-not $k) { return '' }
+    try { return [string]$k.GetValue($name, '', [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames) } finally { $k.Dispose() }
+}
+$script:writeRunValue = {
+    param([string]$name, [string]$value)    # an empty value removes the name
+    if ($script:testRun) { throw 'A test run writes nothing in the registry.' }
+    $k = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey($script:runKeyPath, $true)
+    try {
+        if ($value) { $k.SetValue($name, $value, [Microsoft.Win32.RegistryValueKind]::String) } else { $k.DeleteValue($name, $false) }
+    } finally { $k.Dispose() }
+}
+$script:forgeScript = [System.IO.Path]::GetFullPath($PSCommandPath)
+
+# The pwsh that Windows starts at login: this one. A pwsh from the Microsoft Store lives in a folder whose name
+# changes with each update; its alias in WindowsApps does not change.
+function Get-LoginPwsh([string]$exe = [Environment]::ProcessPath, [string]$alias = (Join-Path $env:LOCALAPPDATA 'Microsoft\WindowsApps\pwsh.exe')) {
+    if ($exe -like '*\WindowsApps\Microsoft.PowerShell*' -and (Test-Path -LiteralPath $alias)) { return $alias }
+    return $exe
+}
+
+# The command that Windows runs at login. Both paths are in double quotes (a Windows path cannot hold one, and
+# neither path ends with a backslash, so no quote is escaped). The options of pwsh come before -File: after it,
+# pwsh gives each word to the script, and -Tray is for the script. -ExecutionPolicy Bypass as in Start-Forge.cmd
+# (this computer has RemoteSigned). The form of the start is here only: a hand test at login decides it.
+function Get-AutostartCommand([string]$pwsh = (Get-LoginPwsh), [string]$ps1 = $script:forgeScript) {
+    return ('"{0}" -NoProfile -STA -WindowStyle Hidden -ExecutionPolicy Bypass -File "{1}" -Tray' -f $pwsh, $ps1)
+}
+
+# The Forge.ps1 that a value starts, or '' when the value does not have the form that Forge writes.
+function Get-AutostartScript([string]$value) {
+    if ($value -match '\s-File\s+"([^"]+)"\s+-Tray\s*$') { return $Matches[1] }
+    return ''
+}
+
+# 'none': no value. 'mine': the value starts this Forge.ps1 (Windows paths ignore case). 'other': anything else.
+function Get-AutostartState([string]$value, [string]$ps1 = $script:forgeScript) {
+    if (-not $value) { return 'none' }
+    $s = Get-AutostartScript $value
+    if (-not $s) { return 'other' }
+    try { $same = [string]::Equals([System.IO.Path]::GetFullPath($s), [System.IO.Path]::GetFullPath($ps1), [System.StringComparison]::OrdinalIgnoreCase) } catch { $same = $false }
+    if ($same) { return 'mine' } else { return 'other' }
+}
+
+# Start with Windows on or off (the tray menu). One value, and only its own (AC-4.2): off removes the value only
+# when it starts this Forge.ps1. On asks before it replaces the value of another program, or of another
+# Forge.ps1 that is still there. A test run writes nothing (AC-4.1, G-5). Returns what it did.
+function Set-Autostart([bool]$on) {
+    $now = [string](& $script:readRunValue $script:runValueName)
+    $state = Get-AutostartState $now
+    $want = ''
+    if (-not $on) {
+        if ($state -ne 'mine') { return 'kept' }
+    } else {
+        $want = Get-AutostartCommand
+        if ($now -ceq $want) { return 'kept' }
+        if ($want.Length -gt 260) {
+            Add-Log "Start with Windows stays off: its command has $($want.Length) characters, and Windows runs a command of 260 characters at most. Move Forge to a folder with a shorter path."
+            return 'refused'
+        }
+        if ($state -eq 'other') {
+            $other = Get-AutostartScript $now
+            $ask = if (-not $other) { "Windows starts another program with the name $($script:runValueName) when you log in:`n$now`n`nReplace it with this Forge?" }
+                   elseif (Test-Path -LiteralPath $other) { "Windows starts another Forge when you log in:`n$other`n`nStart this Forge instead?`n$($script:forgeScript)" }
+                   else { '' }
+            if ($ask -and -not (Confirm-User $ask 'Start with Windows')) { return 'no' }
+        }
+    }
+    if (Test-RegistryBlocked) { Add-Log 'A test run does not change Start with Windows.'; return 'test run' }
+    & $script:writeRunValue $script:runValueName $want
+    if ($on) { Add-Log 'Start with Windows is on. When you log in, Windows starts this Forge in the tray.'; return 'set' }
+    Add-Log 'Start with Windows is off.'
+    return 'removed'
+}
+
+# At start: a value that starts a Forge.ps1 that is not there any more (Forge was moved). Windows then starts
+# nothing at login. Forge only says so: the value is not its own, and a program that Windows starts from the Run
+# key must not write that key (Microsoft Learn).
+function Get-AutostartNote([string]$value = [string](& $script:readRunValue $script:runValueName)) {
+    $s = Get-AutostartScript $value
+    if ($s -and -not (Test-Path -LiteralPath $s)) { return "Start with Windows starts $s, which is not there any more. To start this Forge with Windows, turn on Start with Windows in the menu of the tray icon." }
+    return ''
+}
+
+# Show the window: also from the tray, also when it was never shown (a start with -Tray), and to the front.
+# Never from inside Closing: WPF refuses Show while a window closes.
+function Show-ForgeWindow($w = $win) {
+    $w.Show()
+    if ($w.WindowState -eq 'Minimized') { $w.WindowState = 'Normal' }
+    [void]$w.Activate()
+    # Windows lets a program that the user did not just use only flash its taskbar button. Topmost for a moment
+    # puts the window on top of the others all the same.
+    $w.Topmost = $true; $w.Topmost = $false
+}
+
+# A second start asked for the window: show it. True when there was a signal.
+function Receive-ShowSignal($signal = $script:showSignal, $w = $win) {
+    if (-not $signal -or -not $signal.WaitOne(0)) { return $false }
+    Show-ForgeWindow $w
+    return $true
+}
+
+# Close with the tray on: the window hides, and the server and every job keep running. Quit in the tray menu
+# (and Close when there is no tray) asks the questions that Close asked before item 4, then ends Forge.
+$script:trayOn = $false       # true while the icon is in the tray (Part 5)
+$script:quitting = $false     # set by Quit: this Close ends Forge
+function Test-CloseHides { return [bool]($script:trayOn -and -not $script:quitting) }
+
+# The questions of Close before item 4, in the same order and with the same answers. True: the window may close,
+# and each job that ran is stopped. False: the window stays.
+function Confirm-Quit {
+    if ($script:speedTest) {
+        if (-not (Confirm-User "The speed test of the Performance page runs now.`n`nStop it and close the window?" 'Close')) { return $false }
+        Stop-SpeedTest
+    }
+    if ($script:setupBusy -or $script:test) {
+        if ($script:step -and $script:step.NoCancel -and -not $script:setupFollow) {
+            # an installer must run to its end
+            Show-Note 'Setup installs a tool now. Wait until the install is complete, then close the window.' 'Close' $win
+            return $false
+        }
+        if ($script:step -or $script:test) {
+            $what = if ($script:test) { 'The Setup test runs now.' } elseif ($script:dl -and $script:dl.Backend -eq 'model') { 'A model download runs now. It continues at the same place the next time.' } else { 'A download runs now.' }
+            if (-not (Confirm-User "$what`n`nStop it and close the window?" 'Close')) { return $false }
+            if ($script:test) { try { $script:testRunner.Stop() } catch { }; $script:test = $null }
+            if ($script:step) { $script:taskCancel = $true; $task.Stop(); if ($task.P) { [void]$task.P.WaitForExit(5000) } }
+        }
+        # nothing runs now; a download of programs leaves no half files (a model keeps its part file)
+        $wasPrograms = [bool]($script:dl -and $script:dl.Backend -ne 'model')
+        $script:dl = $null; $script:setupBusy = $false
+        if ($wasPrograms) { Remove-SetupTemp }
+    }
+    if ($script:step -and $script:step.NoCancel) {
+        Show-Note 'Git writes the source files now. Wait a moment, then close the window.' 'Close' $win
+        return $false
+    }
+    if ($script:upd -in $script:updBusy) {
+        if (-not (Confirm-User "An update or a build runs.`n`nStop it and close the window?" 'Close')) { return $false }
+        if ($script:step -and $script:step.NoCancel) {
+            Show-Note 'Git writes the source files now. Wait a moment, then close the window.' 'Close' $win
+            return $false
+        }
+        $wasBuild = $script:upd -eq 'building'
+        $task.Stop()
+        if ($task.P) { [void]$task.P.WaitForExit(5000) }
+        if ($wasBuild) { Restore-Programs }
+    }
+    return $true
+}
+
+# What ends with Forge: the loading progress, the timers, the server and the server of the Setup test.
+function Stop-ForgeRun {
+    $loadProg.Stop()
+    $timer.Stop(); $taskTimer.Stop(); $runner.Stop(); try { $script:testRunner.Stop() } catch { }
+}
+
+# The Closing event of the window, as a function, so a check can give it event data of its own.
+function Invoke-Closing($e) {
+    if (Test-CloseHides) {
+        $e.Cancel = $true
+        # WPF refuses Show while a window closes, and a Hide inside this event changes its closing state: the
+        # window hides just after the event.
+        [void][Windows.Threading.Dispatcher]::CurrentDispatcher.BeginInvoke([Action]{ Hide-ForgeWindow })
+        return
+    }
+    if (-not (Confirm-Quit)) { $e.Cancel = $true; $script:quitting = $false; return }
+    Stop-ForgeRun
+}
+
+function Hide-ForgeWindow($w = $win) { $w.Hide(); Show-TrayTip }
+
+# Quit (the tray menu): ask as Close asks, then end. The questions need the window, and WPF refuses Show inside
+# Closing, so the window shows first when a job runs. With no job, a window in the tray closes as it is.
+function Invoke-Quit($w = $win) {
+    $script:quitting = $true
+    if ((Test-WorkRuns) -or $script:test) { Show-ForgeWindow $w }
+    $w.Close()
+}
+
+# ---- the tray icon (plan item 4, part 5) ----
+$script:trayIcon = $null              # the NotifyIcon, or $null
+$script:trayText = ''             # the tooltip that is set now
+$script:trayTipShown = $false     # the tip of the first hide was shown (one time for each run)
+
+# The icon is in every normal run and in no test run (Bryan, 2026-12-09). The flag is a parameter, so a check can
+# ask both answers without changing $script:testRun.
+function Test-TrayWanted([bool]$testRun = $script:testRun) { return -not $testRun }
+
+# The one function that makes the icon. A check replaces it with a stand-in, so no check puts an icon in the tray.
+# It also refuses by itself in a test run (as the registry writer does). The NotifyIcon of System.Windows.Forms
+# runs on the dispatcher of the window: the frame of Start-ForgeLoop pumps its messages, so it needs no loop.
+function New-TrayIcon {
+    if ($script:testRun) { throw 'A test run puts no icon in the tray.' }
+    Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+    $n = [System.Windows.Forms.NotifyIcon]::new()
+    $n.Icon = New-TrayIconImage
+    $n.Text = 'Forge'
+    return $n
+}
+
+# The picture, drawn in memory (no file): an orange disc (the Ember of the window) with the F of Forge in the dark
+# of the window, clear outside the disc.
+function New-TrayBitmap([int]$size = 32) {
+    Add-Type -AssemblyName System.Drawing
+    $bmp = [System.Drawing.Bitmap]::new($size, $size, [System.Drawing.Imaging.PixelFormat]::Format32bppArgb)
+    $g = [System.Drawing.Graphics]::FromImage($bmp)
+    $disc = [System.Drawing.SolidBrush]::new([System.Drawing.Color]::FromArgb(255, 255, 138, 61))
+    $ink = [System.Drawing.SolidBrush]::new([System.Drawing.Color]::FromArgb(255, 20, 22, 26))
+    $font = [System.Drawing.Font]::new('Segoe UI', [single]($size * 0.6), [System.Drawing.FontStyle]::Bold, [System.Drawing.GraphicsUnit]::Pixel)
+    $fmt = [System.Drawing.StringFormat]::new()
+    try {
+        $g.SmoothingMode = [System.Drawing.Drawing2D.SmoothingMode]::AntiAlias
+        $g.TextRenderingHint = [System.Drawing.Text.TextRenderingHint]::AntiAliasGridFit
+        $g.Clear([System.Drawing.Color]::Transparent)
+        $g.FillEllipse($disc, 1, 1, $size - 2, $size - 2)
+        $fmt.Alignment = [System.Drawing.StringAlignment]::Center
+        $fmt.LineAlignment = [System.Drawing.StringAlignment]::Center
+        $g.DrawString('F', $font, $ink, [System.Drawing.RectangleF]::new(0, 0, $size, $size), $fmt)
+    } finally { $fmt.Dispose(); $font.Dispose(); $ink.Dispose(); $disc.Dispose(); $g.Dispose() }
+    return $bmp
+}
+
+# The Icon of that picture. An Icon made from a handle does not own it, so one icon handle stays until Forge ends.
+function New-TrayIconImage {
+    $bmp = New-TrayBitmap
+    try { return [System.Drawing.Icon]::FromHandle($bmp.GetHicon()) } finally { $bmp.Dispose() }
+}
+
+# The address that the Server page shows (ADDRESS) and that the tray menu copies: one function for both (G-8).
+# the window tracks a server: its own (Loading or Ready), or an outside one, also one that still loads (the state
+# stays Stopped then). Only then is the address that of $script:activePort (nit 5 of the review of 25a830f).
+function Test-ServerTracked { return [bool]($script:external -or $script:state -in 'Loading', 'Ready') }
+function Get-ServerAddress {
+    $pa = if ($script:activePort -and (Test-ServerTracked)) { $script:activePort } else { Get-PortNumber }
+    if ($pa) { return "http://127.0.0.1:$pa" }
+    return ''
+}
+
+# The header line of the menu and the tooltip: "Forge", the state of the server, and the generation speed of the
+# last work for a server that this window started (the middle dot is [char]0x00B7: this file is ASCII).
+function Get-TrayHeader {
+    $dot = [string][char]0x00B7
+    $word = switch ($script:state) { 'Ready' { 'server runs' } 'Loading' { 'server loads' } 'Failed' { 'server failed' } default { 'server stopped' } }
+    $speed = ''
+    if ($script:state -eq 'Ready' -and -not $script:external -and $script:live -and $script:live.Gen -gt 0) {
+        $speed = " $dot " + ([Math]::Round([double]$script:live.Gen)).ToString('F0', [Globalization.CultureInfo]::InvariantCulture) + ' t/s'
+        if ($script:live.Old) { $speed += ' (old)' }
+    }
+    return "Forge $dot $word$speed"
+}
+
+# The items of the menu as data: id, text, on or off, check mark. The state and the registry are read here.
+function Get-TrayModel {
+    $auto = $false
+    try { $auto = (Get-AutostartState ([string](& $script:readRunValue $script:runValueName))) -eq 'mine' } catch { }
+    return @(
+        [pscustomobject]@{ Id = 'header';    Text = (Get-TrayHeader);   Enabled = $false;                                      Checked = $false }
+        [pscustomobject]@{ Id = 'open';      Text = 'Open Forge';       Enabled = $true;                                       Checked = $false }
+        [pscustomobject]@{ Id = 'stop';      Text = 'Stop the server';  Enabled = [bool]($script:state -in 'Loading', 'Ready'); Checked = $false }
+        [pscustomobject]@{ Id = 'copy';      Text = 'Copy the address'; Enabled = [bool](Get-ServerAddress);                   Checked = $false }
+        [pscustomobject]@{ Id = 'autostart'; Text = 'Start with Windows'; Enabled = $true;                                     Checked = $auto }
+        [pscustomobject]@{ Id = 'quit';      Text = 'Quit';             Enabled = $true;                                       Checked = $false }
+    )
+}
+
+# The menu of the icon. It is made from the model, and it reads the model again each time it opens. The id of an
+# item is in its Tag, and its Click reads it from the sender (a loop variable would hold the last id).
+function New-TrayMenu {
+    Add-Type -AssemblyName System.Windows.Forms
+    $menu = [System.Windows.Forms.ContextMenuStrip]::new()
+    foreach ($m in (Get-TrayModel)) {
+        $item = [System.Windows.Forms.ToolStripMenuItem]::new($m.Text)
+        $item.Tag = $m.Id
+        $item.Enabled = $m.Enabled
+        $item.Checked = $m.Checked
+        if ($m.Id -ne 'header') { $item.Add_Click({ param($sender, $e) Invoke-TrayAction ([string]$sender.Tag) }) }
+        [void]$menu.Items.Add($item)
+    }
+    $menu.Add_Opening({ param($sender, $e) try { Update-TrayMenu $sender } catch { } })
+    return $menu
+}
+
+function Update-TrayMenu($menu) {
+    foreach ($m in (Get-TrayModel)) {
+        foreach ($item in $menu.Items) {
+            if ([string]$item.Tag -ceq $m.Id) { $item.Text = $m.Text; $item.Enabled = $m.Enabled; $item.Checked = $m.Checked }
+        }
+    }
+}
+
+# Start with Windows from the menu: on when it is not this Forge's value, else off. The question of Set-Autostart
+# (another program has the value) needs the window.
+function Switch-Autostart {
+    $now = [string](& $script:readRunValue $script:runValueName)
+    $state = Get-AutostartState $now
+    $on = $state -ne 'mine'
+    if ($on -and $state -eq 'other') { Show-ForgeWindow }
+    return (Set-Autostart $on)
+}
+
+# What an item does. Stop for a server that Forge did not start asks in a box, so the window shows first.
+function Invoke-TrayAction([string]$id) {
+    try {
+        switch ($id) {
+            'open' { Show-ForgeWindow }
+            'stop' { if ($script:external) { Show-ForgeWindow }; Stop-Server }
+            'copy' { $a = Get-ServerAddress; if ($a) { & $script:setClipboard $a } }
+            'autostart' { [void](Switch-Autostart) }
+            'quit' { Invoke-Quit }
+        }
+    } catch { Add-Log "The tray menu failed: $_" }
+}
+
+# Makes the icon, in a normal run only. When anything fails it leaves $script:trayOn false: Close then ends Forge
+# as before, because a window that hides with no icon could never come back. A left click opens the window.
+function Initialize-Tray {
+    if ($script:trayIcon) { return $true }
+    if (-not (Test-TrayWanted)) { return $false }
+    $n = $null
+    try {
+        $n = New-TrayIcon
+        $n.ContextMenuStrip = New-TrayMenu
+        $n.Add_MouseClick({ param($sender, $e) if ([string]$e.Button -ceq 'Left') { try { Show-ForgeWindow } catch { } } })
+        $n.Text = Get-TrayHeader
+        $n.Visible = $true
+        $script:trayIcon = $n; $script:trayText = [string]$n.Text; $script:trayOn = $true
+        return $true
+    } catch {
+        Add-Log "The tray icon is not there ($_). Close ends Forge, as before."
+        try { if ($n) { $n.Visible = $false; $n.Dispose() } } catch { }
+        $script:trayIcon = $null; $script:trayOn = $false
+        return $false
+    }
+}
+
+# Hides and disposes the icon, so that no ghost icon stays in the tray after Forge ends (the end of the file calls
+# this in a finally).
+function Remove-TrayIcon {
+    $n = $script:trayIcon
+    $script:trayIcon = $null; $script:trayOn = $false
+    if (-not $n) { return }
+    try { $n.Visible = $false } catch { }
+    try { if ($n.ContextMenuStrip) { $n.ContextMenuStrip.Dispose() } } catch { }
+    try { $n.Dispose() } catch { }
+}
+
+# The tooltip follows the header, each second (the tick of $timer). It is set only when it changed.
+function Update-TrayText {
+    if (-not $script:trayIcon) { return }
+    $t = Get-TrayHeader
+    if ($t -cne $script:trayText) { $script:trayIcon.Text = $t; $script:trayText = $t }
+}
+
+# One tip at the first hide of a run: Forge is still there.
+function Show-TrayTip {
+    if (-not $script:trayIcon -or $script:trayTipShown) { return }
+    $script:trayTipShown = $true
+    try { $script:trayIcon.ShowBalloonTip(8000, 'Forge', 'Forge keeps running in the tray. A server that runs stays on. Click the icon to open the window. Quit ends Forge.', 'Info') } catch { }
+}
+
+# A start with -Tray shows no window, but only when the icon is there to bring it back.
+function Test-StartHidden { return [bool]($Tray -and $script:trayOn) }
+
+# True while the window is hidden in the tray. A self test never has the tray on, so it is never true there.
+function Test-WindowHidden { return [bool]($script:trayOn -and -not $win.IsVisible) }
+
+# The memory of the NVIDIA card, each 3 s. Nobody sees it while the window is hidden, so nothing is read then. The
+# health check and /metrics go on: the menu shows the speed, and a server that ends must show.
+function Update-GpuNumbers {
+    if ($script:tick % 3 -ne 0 -or -not $script:nvidiaSmi -or (Test-WindowHidden)) { return }
+    try {
+        $v = (& $script:nvidiaSmi '--query-gpu=memory.used,memory.total' '--format=csv,noheader,nounits' | Select-Object -First 1) -split ','
+        $script:gpuMem = @([int]$v[0].Trim(), [int]$v[1].Trim())
+        $ui.VramText.Text = 'GPU memory: {0} / {1} GB' -f (Format-GpuGb $script:gpuMem[0]), (Format-GpuGb $script:gpuMem[1])
+    } catch { }
+}
+
 if (-not $PSBoundParameters.ContainsKey('ModelsDir')) {
     $savedDir = [string](Get-ModelsData).modelsDir
     if ($savedDir -and (Test-Path -LiteralPath $savedDir -PathType Container)) { $ModelsDir = $savedDir }
@@ -4800,19 +6093,28 @@ if (-not $script:loadModeSet) {
 }
 Update-CommandLine
 Set-State 'Stopped' 'Stopped'
+if ($script:nativeFrom -ne 'lib') { Add-Log "Note: Forge compiled its C# at start, because lib\Forge.Native.dll was not used ($($script:nativeError))." }
+Initialize-KillJob
+try { $autoNote = Get-AutostartNote; if ($autoNote) { Add-Log $autoNote } } catch { }
 if ($script:loadModeNote) { Add-Log 'Load mode is now "none", for exact loading progress. To set it back: Performance, Advanced, Load mode.'; try { Save-Settings } catch { } }
+Repair-ProgramsCopy -AtStart
 Update-Versions
 # remember the folder, so the window still finds it after the GUI moves out of the repository
 if ($script:RepoDir -and $script:RepoDir -ne [string]$saved.RepoDir) { Save-Settings }
 
 foreach ($name in 'MoeBox', 'CtxBox', 'NglBox', 'ThreadsBox', 'PortBox', 'ExtraBox') { $ui[$name].Add_TextChanged({ Update-CommandLine }) }
 $ui.PortBox.Add_TextChanged({
-    if ($script:external -and $ui.PortBox.Text.Trim() -ne $script:activePort) {
+    if ($script:external -and [string](Get-PortNumber) -ne $script:activePort) {
         Add-Log "Let go of the outside server on port $($script:activePort)."
         $script:external = $false
         $script:adopted = $null
         Hide-Chat
         Set-State 'Stopped' 'Stopped'
+    }
+    # with no server tracked, the address of the Server page follows the port box (Set-State writes it otherwise)
+    if (-not (Test-ServerTracked)) {
+        $addr = Get-ServerAddress
+        $ui.AddrText.Text = if ($addr) { $addr } else { 'The port is not valid' }
     }
 })
 foreach ($name in 'VisionChk', 'FaChk', 'ToolsChk', 'MtpChk') { $ui[$name].Add_Click({ Update-CommandLine }) }
@@ -4845,7 +6147,14 @@ $ui.RescanBtn.Add_Click({ Update-Models; Update-CommandLine })
 # self test can take the text and leave the clipboard of the user alone.
 $script:setClipboard = { param([string]$text) [Windows.Clipboard]::SetText($text) }
 $ui.CopyBtn.Add_Click({ Update-CommandLine; & $script:setClipboard $ui.CmdBox.Text })
-$ui.ClearBtn.Add_Click({ $ui.LogBox.Clear() })
+$ui.ConnectToolBox.Add_SelectionChanged({ param($sender, $e) $e.Handled = $true; try { Update-ConnectCard } catch { } })
+$ui.ConnectCopyBtn.Add_Click({ Update-ConnectCard; if ((Get-ConnectFacts).Port) { & $script:setClipboard $ui.ConnectBox.Text } })
+$ui.SpeedTestBtn.Add_Click({ try { Start-SpeedTest } catch { $ui.SpeedTestText.Text = "Failed: $_" } })
+$ui.SpeedTestCancelBtn.Add_Click({ try { Stop-SpeedTest } catch { $ui.SpeedTestText.Text = "Failed: $_" } })
+$ui.ModelSetBtn.Add_Click({ try { Use-ModelSettings } catch { Add-Log "Failed: $_" } })
+$ui.SpeedTestUseBtn.Add_Click({ try { if (-not (Test-SpeedResultFits)) { $ui.SpeedTestText.Text = $script:speedUseOff; return }; $ui.SpeedTestText.Text = Use-SpeedResult $script:speedBest; $ui.SpeedTestUseBtn.Visibility = 'Collapsed' } catch { $ui.SpeedTestText.Text = "Failed: $_" } })
+$ui.ClearBtn.Add_Click({ $ui.LogBox.Clear(); $script:logLines.Clear() })
+$ui.LogFilterBox.Add_TextChanged({ try { Show-LogLines } catch { } })
 $ui.StartBtn.Add_Click({ try { Start-Server } catch { Add-Log "Start failed: $_"; Set-State 'Failed' 'Start failed' } })
 $ui.StopBtn.Add_Click({ Stop-Server })
 $ui.CheckBtn.Add_Click({ try { Start-Check } catch { Add-UpdLog "Check failed: $_"; Update-Versions } })
@@ -4860,6 +6169,8 @@ $ui.UpdBtn.Add_Click({
     } catch { Add-UpdLog "Failed: $_"; Update-Versions }
 })
 $ui.CancelBtn.Add_Click({ Stop-Task })
+$ui.GoBackBtn.Add_Click({ try { Start-GoBack } catch { Add-UpdLog "Failed: $_" } })
+$ui.GoForwardBtn.Add_Click({ try { Start-GoForward } catch { Add-UpdLog "Failed: $_" } })
 $ui.BrowseBtn.Add_Click({ try { Select-RepoFolder } catch { Add-UpdLog "Failed: $_" } })
 $ui.CheckStartChk.Add_Click({ Save-Settings })
 
@@ -4989,50 +6300,11 @@ $ui.CopyFixBtn.Add_Click({
 
 $timer = [Windows.Threading.DispatcherTimer]::new()
 $timer.Interval = [TimeSpan]::FromSeconds(1)
-$timer.Add_Tick({ try { Update-Status } catch { } })
+$timer.Add_Tick({ try { Update-Status } catch { }; try { Update-TrayText } catch { } })
 $taskTimer = [Windows.Threading.DispatcherTimer]::new()
 $taskTimer.Interval = [TimeSpan]::FromMilliseconds(300)
-$taskTimer.Add_Tick({ try { Update-Tasks } catch { Add-UpdLog "Task error: $_" }; try { Update-LoadBar } catch { }; try { Update-SetupProgress } catch { }; try { Update-SetupTest } catch { }; try { Update-HfJobs } catch { }; try { Clear-StaleBusy } catch { }; try { Update-SetupNext } catch { }; try { Update-DetailButtons } catch { } })
-$win.Add_Closing({
-    param($sender, $e)
-    $loadProg.Stop()
-    if ($script:setupBusy -or $script:test) {
-        if ($script:step -and $script:step.NoCancel -and -not $script:setupFollow) {
-            # an installer must run to its end
-            [void][Windows.MessageBox]::Show($win, 'Setup installs a tool now. Wait until the install is complete, then close the window.', 'Close', 'OK', 'Information')
-            $e.Cancel = $true
-            return
-        }
-        if ($script:step -or $script:test) {
-            $what = if ($script:test) { 'The Setup test runs now.' } elseif ($script:dl -and $script:dl.Backend -eq 'model') { 'A model download runs now. It continues at the same place the next time.' } else { 'A download runs now.' }
-            if (-not (Confirm-User "$what`n`nStop it and close the window?" 'Close')) { $e.Cancel = $true; return }
-            if ($script:test) { try { $script:testRunner.Stop() } catch { }; $script:test = $null }
-            if ($script:step) { $script:taskCancel = $true; $task.Stop(); if ($task.P) { [void]$task.P.WaitForExit(5000) } }
-        }
-        # nothing runs now; a download of programs leaves no half files (a model keeps its part file)
-        $wasPrograms = [bool]($script:dl -and $script:dl.Backend -ne 'model')
-        $script:dl = $null; $script:setupBusy = $false
-        if ($wasPrograms) { Remove-SetupTemp }
-    }
-    if ($script:step -and $script:step.NoCancel) {
-        [void][Windows.MessageBox]::Show($win, 'Git writes the source files now. Wait a moment, then close the window.', 'Close', 'OK', 'Information')
-        $e.Cancel = $true
-        return
-    }
-    if ($script:upd -in $script:updBusy) {
-        if (-not (Confirm-User "An update or a build runs.`n`nStop it and close the window?" 'Close')) { $e.Cancel = $true; return }
-        if ($script:step -and $script:step.NoCancel) {
-            [void][Windows.MessageBox]::Show($win, 'Git writes the source files now. Wait a moment, then close the window.', 'Close', 'OK', 'Information')
-            $e.Cancel = $true
-            return
-        }
-        $wasBuild = $script:upd -eq 'building'
-        $task.Stop()
-        if ($task.P) { [void]$task.P.WaitForExit(5000) }
-        if ($wasBuild) { Restore-Programs }
-    }
-    $timer.Stop(); $taskTimer.Stop(); $runner.Stop(); try { $script:testRunner.Stop() } catch { }
-})
+$taskTimer.Add_Tick({ try { Update-Tasks } catch { Add-UpdLog "Task error: $_" }; try { Update-LoadBar } catch { }; try { Update-SetupProgress } catch { }; try { Update-SetupTest } catch { }; try { Update-HfJobs } catch { }; try { Clear-StaleBusy } catch { }; try { Update-SetupNext } catch { }; try { Update-DetailButtons } catch { }; try { Update-GoBackBtn -Timer } catch { }; try { Update-SpeedTest } catch { $ui.SpeedTestText.Text = "Failed: $_" }; try { Update-SpeedTestBtn } catch { }; try { [void](Receive-ShowSignal) } catch { } })
+$win.Add_Closing({ param($sender, $e) Invoke-Closing $e })
 
 if ($SelfTest) {
     # A check that must hold. It prints "check ok" or "check FAILED"; one FAILED check makes the
@@ -5041,6 +6313,16 @@ if ($SelfTest) {
     function Assert-Check([bool]$ok, [string]$name) {
         if ($ok) { "check ok: $name" } else { $script:selfFailed.Add($name); "check FAILED: $name" }
     }
+    # A part that needs this computer (the server program of a llama.cpp folder) and cannot run here, as
+    # on a clean runner of GitHub: it prints "skipped:" with the reason, and the last lines list it. A skip
+    # is never a pass: it is not a check.
+    $script:selfSkips = [System.Collections.Generic.List[string]]::new()
+    function Skip-SelfPart([string]$what, [string]$why) { $script:selfSkips.Add("$what ($why)"); "skipped: $what ($why)" }
+    # Plan item 4: the new functions that a check needs. On a copy without them, the check fails at once and
+    # changes nothing: it swaps no function, queues no work and calls no old function in their place (an old
+    # function can show a box, or reach the Forge of the user).
+    function Get-MissingFunctions([string[]]$names) { return @($names | Where-Object { -not (Get-Command -Name $_ -CommandType Function -ErrorAction Ignore) }) }
+    $script:selfHasServer = [bool]($ServerExe -and (Test-Path -LiteralPath $ServerExe))
     $script:selfForgeRan = Test-ForgeRuns              # a Forge window of this data folder can write it
     "models: $($ui.ModelBox.Items.Count)"
     "command: $(Format-CommandLine)"
@@ -5057,11 +6339,11 @@ if ($SelfTest) {
     # a real listener in this process. Asked for with another process id: no connection is given, so no key can go out
     $listener = [System.Net.Sockets.TcpListener]::new([System.Net.IPAddress]::Loopback, 0); $listener.Start()
     $lport = $listener.LocalEndpoint.Port
-    $c1 = Open-CheckedConnection $lport 999999
+    $c1 = Open-CheckedConnection $lport 999999 (Get-Date)
     "connection to a listener of another process: given=$([bool]$c1)"
     if ($listener.Pending()) { $listener.AcceptTcpClient().Close() }
     # asked for with the right process id (this one): the connection is given and the request goes out on it
-    $c2 = Open-CheckedConnection $lport $PID
+    $c2 = Open-CheckedConnection $lport $PID (Get-Process -Id $PID).StartTime
     "connection to a listener of the expected process: given=$([bool]$c2)"
     $got = ''
     if ($c2) {
@@ -5738,6 +7020,237 @@ if ($SelfTest) {
     Assert-Check (($toolsRows -join ' ') -ceq 'ok failed failed failed failed') "the Setup test goes on only when /tools answers 403 (403, 200, 404, 401, none -> $($toolsRows -join ', '))"
     $optRows = @((Test-OptionAccepted "version: 1.1.1-dev (build 13039, commit e07f2c6cb)`nbuilt with MSVC"), (Test-OptionAccepted 'error: invalid argument: --no-agent'), (Test-OptionAccepted ''))
     Assert-Check (($optRows -join ' ') -ceq 'True False False') "an option counts as known only when the program prints its version ($($optRows -join ', '))"
+    # Find the fastest settings (plan AC-2.1, 2.2, 2.3, 2.5), offline: the sets, the speed, the memory, Use
+    $keepSpeed = @{ Ctx = $ui.CtxBox.Text; Ngl = $ui.NglBox.Text; Moe = $ui.MoeBox.Text; Ub = $ui['T_UBatch'].Text; Fa = $ui.FaChk.IsChecked; K = $ui['T_CacheTypeK'].SelectedIndex; V = $ui['T_CacheTypeV'].SelectedIndex }
+    try {
+        $ui.CtxBox.Text = '64768'; $ui.NglBox.Text = '99'; $ui.MoeBox.Text = '32'; $ui['T_UBatch'].Text = ''; $ui.FaChk.IsChecked = $false; $ui['T_CacheTypeK'].SelectedIndex = 0; $ui['T_CacheTypeV'].SelectedIndex = 0
+        $sets = @(Get-SpeedSets)
+        $baseT = @('-m', 'C:\m\Big.gguf', '--jinja', '-c', '64768', '-ngl', '99', '--n-cpu-moe', '32', '-t', '12', '--host', '127.0.0.1', '--port', '8080', '--metrics')
+        $argSets = @($sets | ForEach-Object { , @(Get-SpeedArgs $baseT 8123 $_ $true) })
+        $ctxOk = @($argSets | Where-Object { (' ' + ($_ -join ' ') + ' ') -match ' -c 64768 ' }).Count
+        $moeSeen = (@($argSets | ForEach-Object { if (($_ -join ' ') -match '--n-cpu-moe (\d+)') { $Matches[1] } }) | Select-Object -Unique) -join ','
+        $shapeBad = @($argSets | Where-Object { $j = ' ' + ($_ -join ' ') + ' '; $j -notmatch ' -ngl 99 ' -or $j -notmatch ' -ub (512|2048) ' -or $j -notmatch ' -fa on ' -or $j -notmatch ' -ctk (f16|q8_0) ' -or $j -notmatch ' -ctv (f16|q8_0) ' }).Count
+        Assert-Check ($sets.Count -eq 7 -and $ctxOk -eq 7 -and $moeSeen -eq '28,32,36' -and $shapeBad -eq 0) "the tune loads each set at the context of the Context box ($($sets.Count) sets | at 64768: $ctxOk | expert layers [$moeSeen] | other shape: $shapeBad)"
+        $tm = Read-SpeedTimings '{"choices":[{"message":{"content":"ok"}}],"timings":{"prompt_n":412,"prompt_per_second":655.25,"predicted_n":128,"predicted_per_second":36.5}}'
+        Assert-Check ($tm -and $tm.Prompt -eq 655.25 -and $tm.Gen -eq 36.5 -and $null -eq (Read-SpeedTimings 'not json')) "the tune reads the speed of each load (prompt $($tm.Prompt), generation $($tm.Gen))"
+        $memLines = @('load_tensors:        CUDA0 model buffer size =  9000.50 MiB', 'load_tensors:   CPU_Mapped model buffer size = 20000.00 MiB', 'llama_kv_cache:      CUDA0 KV buffer size =  1500.00 MiB', 'sched_reserve:      CUDA0 compute buffer size =   499.50 MiB', 'sched_reserve:  CUDA_Host compute buffer size =    80.00 MiB')
+        $memT = Read-LoadMemory $memLines
+        Assert-Check ($memT -eq 11000) "the tune counts the GPU memory of a load, not the memory of the CPU ($memT MiB)"
+        $rowsT = @([pscustomobject]@{ Moe = '28'; Loaded = $true; Gen = 30.0 }, [pscustomobject]@{ Moe = '24'; Loaded = $false; Gen = 99.0 }, [pscustomobject]@{ Moe = '32'; Loaded = $true; Gen = 36.0 })
+        $bestT = Get-SpeedBest $rowsT; $noneT = Get-SpeedBest @([pscustomobject]@{ Moe = '24'; Loaded = $false; Gen = 99.0 })
+        Assert-Check ($bestT.Moe -eq '32' -and $null -eq $noneT) "a set that does not load is not offered (best: $($bestT.Moe) | when no set loads: $(if ($noneT) { $noneT.Moe } else { 'none' }))"
+        $msgU = Use-SpeedResult ([pscustomobject]@{ Ngl = '99'; Moe = '28'; UBatch = '2048'; Kv = 'q8_0' })
+        Assert-Check ($ui.CtxBox.Text -ceq '64768' -and $ui.MoeBox.Text -ceq '28' -and $ui['T_UBatch'].Text -ceq '2048' -and [string]$ui['T_CacheTypeK'].SelectedItem.Content -eq 'q8_0' -and $ui.FaChk.IsChecked -and $msgU -match 'stays at 64768' -and $msgU -match 'expert layers on the CPU from 32 to 28') "the tune keeps the context size, and names each change ($msgU)"
+    } finally {
+        $ui.CtxBox.Text = $keepSpeed.Ctx; $ui.NglBox.Text = $keepSpeed.Ngl; $ui.MoeBox.Text = $keepSpeed.Moe; $ui['T_UBatch'].Text = $keepSpeed.Ub; $ui.FaChk.IsChecked = $keepSpeed.Fa; $ui['T_CacheTypeK'].SelectedIndex = $keepSpeed.K; $ui['T_CacheTypeV'].SelectedIndex = $keepSpeed.V
+    }
+    # the speed test (plan AC-2.4): it is work, it waits for other work, Start waits for it; the table. The
+    # context box is empty here, so no load can start, even in a copy without a guard.
+    $keepSt = @{ Upd = $script:upd; St = $script:speedTest; Text = $ui.SpeedTestText.Text; Ctx = $ui.CtxBox.Text; Box = $ui.SpeedTestBox.Text }
+    try {
+        $ui.CtxBox.Text = ''; $script:speedTest = $null; $script:upd = 'building'
+        Update-SpeedTestBtn; $btnB = $ui.SpeedTestBtn.IsEnabled
+        Start-SpeedTest; $refusedB = $ui.SpeedTestText.Text -clike 'Another task runs now*'; $startedB = [bool]$script:speedTest
+        $script:upd = 'current'; Update-SpeedTestBtn; $btnF = $ui.SpeedTestBtn.IsEnabled -or $script:state -in 'Loading', 'Ready'
+        Assert-Check (-not $btnB -and $refusedB -and -not $startedB -and $btnF) "the tune waits for other work (button during a build: $btnB | refused: $refusedB | started: $startedB | button after it: $btnF)"
+        $script:speedTest = [pscustomobject]@{ Index = 0; Sets = @(); Rows = [System.Collections.Generic.List[object]]::new() }
+        $isWork = Test-WorkRuns; Update-SpeedTestBtn; $btnRun = $ui.SpeedTestBtn.IsEnabled
+        $lbS = $ui.LogBox.Text.Length; Start-Server; $saidS = $ui.LogBox.Text.Substring($lbS) -match 'the speed test of the Performance page runs'
+        $script:speedTest = $null
+        Assert-Check ($isWork -and -not $btnRun -and $saidS) "the speed test counts as work, and Start waits for it (work: $isWork | its button: $btnRun | Start refused: $saidS)"
+        $rowsS = [System.Collections.Generic.List[object]]::new()
+        $rowsS.Add([pscustomobject]@{ Ngl = '99'; Moe = '28'; UBatch = '2048'; Kv = 'f16'; Loaded = $true; Why = ''; Prompt = 600.0; Gen = 30.0; GpuGB = 11.1 })
+        $rowsS.Add([pscustomobject]@{ Ngl = '99'; Moe = '24'; UBatch = '2048'; Kv = 'f16'; Loaded = $false; Why = 'out of memory'; Prompt = 0; Gen = 0; GpuGB = 0 })
+        $rowsS.Add([pscustomobject]@{ Ngl = '99'; Moe = '32'; UBatch = '2048'; Kv = 'f16'; Loaded = $true; Why = ''; Prompt = 650.0; Gen = 36.0; GpuGB = 10.4 })
+        Show-SpeedTable 'done' ([pscustomobject]@{ Rows = $rowsS })
+        $tbl = @($ui.SpeedTestBox.Text -split "`r`n")
+        $fast = @($tbl | Where-Object { $_ -match '<- fastest' })
+        $noFit = @($tbl | Where-Object { $_ -match '^99\s+24\s.*does not fit' }).Count
+        Assert-Check ($fast.Count -eq 1 -and $fast[0] -match '^99\s+32\s' -and $noFit -eq 1) "the table marks the fastest set that fits ($(if ($fast.Count) { ($fast -join ' / ').Trim() } else { 'no mark' }) | does not fit: $noFit)"
+    } finally {
+        $script:upd = $keepSt.Upd; $script:speedTest = $keepSt.St; $ui.SpeedTestText.Text = $keepSt.Text; $ui.CtxBox.Text = $keepSt.Ctx; $ui.SpeedTestBox.Text = $keepSt.Box; Update-SpeedTestBtn
+    }
+    # Codex review F5 and F6 (RC-4.1 to RC-4.4), offline: a stand-in runner keeps the arguments of each load and
+    # starts nothing; stand-ins answer /health, the port owner and /tools, and count the questions.
+    $spDir = Join-Path ([System.IO.Path]::GetTempPath()) ('forge-models-test-' + [guid]::NewGuid().ToString('N'))
+    $keepSp = @{ Runner = $script:testRunner; Exe = $script:ServerExe; SetExe = ${function:Set-ServerExe}; PeOk = ${function:Test-ProgramFile}; Opt = ${function:Test-ServerOption}; Health = ${function:Get-LlamaHealth}
+        Owner = ${function:Get-PortOwner}; Text = ${function:Get-Text}; Ask = ${function:Start-TestQuestion}; Models = $script:ModelsDir; Sel = [string]$ui.ModelBox.SelectedItem.Path
+        Vision = $ui.VisionChk.IsChecked; Thr = $ui.ThreadsBox.Text; Mtp = $ui.MtpChk.IsChecked; Key = $ui.KeyChk.IsChecked; Tools = $ui.ToolsChk.IsChecked; Extra = $ui.ExtraBox.Text
+        Np = $ui['T_Parallel'].Text; Ctx = $ui.CtxBox.Text; Ngl = $ui.NglBox.Text; Moe = $ui.MoeBox.Text; Port = $ui.PortBox.Text; Temp = $ui['T_Temp'].Text; Status = $ui.SpeedTestText.Text; Box = $ui.SpeedTestBox.Text
+        Best = $script:speedBest; For = $script:speedFor; UseVis = $ui.SpeedTestUseBtn.Visibility; UseOn = $ui.SpeedTestUseBtn.IsEnabled; Ub = $ui['T_UBatch'].Text; Fa = $ui.FaChk.IsChecked; K = $ui['T_CacheTypeK'].SelectedIndex; V = $ui['T_CacheTypeV'].SelectedIndex }
+    $fakeRun = [pscustomobject]@{ Running = $false; ExitCode = 0; P = [pscustomobject]@{ Id = 4242 }; Lines = [System.Collections.Concurrent.ConcurrentQueue[string]]::new(); Calls = [System.Collections.Generic.List[object]]::new(); Stops = 0 }
+    $fakeRun | Add-Member -MemberType ScriptMethod -Name Start -Value { param($exe, $arguments, $cwd, $key, $envs) $this.Calls.Add([string[]]$arguments); $this.Running = $true }
+    $fakeRun | Add-Member -MemberType ScriptMethod -Name Stop -Value { $this.Stops++; $this.Running = $false }
+    $argOf = { param($list, $flag) $l = @($list); $i = [array]::IndexOf($l, $flag); if ($i -ge 0 -and $i + 1 -lt $l.Count) { [string]$l[$i + 1] } else { $null } }
+    try {
+        New-Item -ItemType Directory -Force -Path $spDir | Out-Null
+        foreach ($n in 'Spd-Q4.gguf', 'mmproj-Spd-f16.gguf') { [System.IO.File]::WriteAllBytes((Join-Path $spDir $n), [byte[]](1, 2, 3)) }
+        $script:ModelsDir = $spDir; Update-Models
+        for ($i = 0; $i -lt $ui.ModelBox.Items.Count; $i++) { if ($ui.ModelBox.Items[$i].Path -eq (Join-Path $spDir 'Spd-Q4.gguf')) { $ui.ModelBox.SelectedIndex = $i } }
+        $ui.VisionChk.IsChecked = $true; $ui.ThreadsBox.Text = '7'; $ui.MtpChk.IsChecked = $true; $ui.KeyChk.IsChecked = $true; $ui.ToolsChk.IsChecked = $true
+        $ui.ExtraBox.Text = '--seed 5'; $ui['T_Parallel'].Text = '4'; $ui.CtxBox.Text = '4096'; $ui.NglBox.Text = '99'; $ui.MoeBox.Text = '0'; $ui.PortBox.Text = '8099'
+        $script:testRunner = $fakeRun; $script:ServerExe = [System.IO.Path]::GetTempPath()
+        ${function:Set-ServerExe} = { }
+        ${function:Test-ProgramFile} = { param([string]$path) $true }
+        ${function:Test-ServerOption} = { param([string]$exe, [string]$option) $true }
+        ${function:Get-LlamaHealth} = { param([string]$port) 'ready' }
+        ${function:Get-PortOwner} = { param([string]$port) [pscustomobject]@{ Found = $true; Proc = [pscustomobject]@{ Id = 4242 } } }
+        ${function:Get-Text} = { param([string]$url) if ($script:toolsAnswer -eq 0) { throw 'a stand-in: no answer' }; [pscustomobject]@{ Code = $script:toolsAnswer; Body = '' } }
+        ${function:Start-TestQuestion} = { param([int]$port, [string]$text, [int]$max) $script:questions++; $null }
+        # RC-4.3: a load has the arguments of Start with the values of the set
+        $script:toolsAnswer = 403; $script:questions = 0
+        Start-SpeedTest
+        $a1 = if ($fakeRun.Calls.Count) { @($fakeRun.Calls[0]) } else { @() }
+        Stop-SpeedTest
+        $mmWant = Join-Path $spDir 'mmproj-Spd-f16.gguf'
+        $argsOk = [ordered]@{
+            mmproj = (& $argOf $a1 '--mmproj') -eq $mmWant; threads = (& $argOf $a1 '-t') -ceq '7'; mtp = (& $argOf $a1 '--spec-type') -ceq 'draft-mtp'
+            noKey = $a1 -notcontains '--api-key-file'; noTools = $a1 -notcontains '--tools'; noExtra = $a1 -notcontains '--seed'
+            host = (& $argOf $a1 '--host') -ceq '127.0.0.1' -and @($a1 | Where-Object { $_ -ceq '--port' }).Count -eq 1 -and (& $argOf $a1 '--port') -cne '8099'
+            slot = (& $argOf $a1 '-np') -ceq '1' -and @($a1 | Where-Object { $_ -ceq '-np' }).Count -eq 1
+            set = (& $argOf $a1 '-ngl') -ceq '99' -and (& $argOf $a1 '--n-cpu-moe') -ceq '0' -and (& $argOf $a1 '-ub') -ceq '512' -and (& $argOf $a1 '-fa') -ceq 'on' -and (& $argOf $a1 '-ctk') -ceq 'f16' -and (& $argOf $a1 '-ctv') -ceq 'f16'
+            ctx = (& $argOf $a1 '-c') -ceq '4096'
+        }
+        $argsBad = @($argsOk.Keys | Where-Object { -not $argsOk[$_] })
+        Assert-Check ($a1.Count -gt 0 -and $argsBad.Count -eq 0) "a load of the speed test has the arguments of Start with the values of the set (not as wanted: [$($argsBad -join ', ')] | load 1: $($a1 -join ' '))"
+        # RC-4.1 and RC-4.2: the speed test asks /tools before its question; any answer but 403 stops the whole run
+        $toolsRes = [ordered]@{}
+        foreach ($code in 200, 404, 0, 403) {
+            $script:toolsAnswer = $code; $script:questions = 0
+            Start-SpeedTest
+            $stops0 = $fakeRun.Stops
+            Update-SpeedTest
+            $toolsRes["$code"] = [pscustomobject]@{ Asked = $script:questions; Runs = [bool]$script:speedTest; Stopped = $fakeRun.Stops -gt $stops0; Text = $ui.SpeedTestText.Text }
+            if ($script:speedTest) { Stop-SpeedTest }
+        }
+        $stoppedAll = @('200', '404', '0' | Where-Object { $toolsRes[$_].Asked -eq 0 -and -not $toolsRes[$_].Runs -and $toolsRes[$_].Stopped -and $toolsRes[$_].Text -match 'No question was sent' }).Count -eq 3
+        Assert-Check ($stoppedAll -and $toolsRes['403'].Asked -eq 1 -and $toolsRes['403'].Runs) "the speed test asks /tools before its question, and any answer but 403 stops it (200, 404, none: $(@('200', '404', '0' | ForEach-Object { "asked $($toolsRes[$_].Asked), runs $($toolsRes[$_].Runs)" }) -join ' / ') | 403: asked $($toolsRes['403'].Asked), runs $($toolsRes['403'].Runs))"
+        # a value of the Performance page that Start refuses also stops the speed test before a load
+        $calls0 = $fakeRun.Calls.Count; $ui['T_Temp'].Text = 'not-a-number'
+        Start-SpeedTest
+        $tuneRefused = $ui.SpeedTestText.Text -clike 'Correct the Performance settings first*' -and $fakeRun.Calls.Count -eq $calls0 -and -not $script:speedTest
+        $ui['T_Temp'].Text = $keepSp.Temp
+        if ($script:speedTest) { Stop-SpeedTest }
+        Assert-Check $tuneRefused "the speed test refuses a value that Start refuses (refused before a load: $tuneRefused | page says: $($ui.SpeedTestText.Text))"
+        # RC-4.4: Use these settings fits only the model, the context size and the picture file of the test
+        $script:toolsAnswer = 403
+        Start-SpeedTest
+        $tU = $script:speedTest
+        $tU.Rows.Add([pscustomobject]@{ Ngl = '99'; Moe = '4'; UBatch = '2048'; Kv = 'f16'; Loaded = $true; Why = ''; Prompt = 600.0; Gen = 30.0; GpuGB = 5.0 })
+        Complete-SpeedTest
+        $useOn1 = $ui.SpeedTestUseBtn.Visibility -eq 'Visible' -and $ui.SpeedTestUseBtn.IsEnabled
+        $ui.CtxBox.Text = '8192'; $useCtx = $ui.SpeedTestUseBtn.IsEnabled; $textOff = $ui.SpeedTestText.Text -match 'is off'
+        $moeBefore = $ui.MoeBox.Text
+        $ui.SpeedTestUseBtn.RaiseEvent([Windows.RoutedEventArgs]::new([Windows.Controls.Primitives.ButtonBase]::ClickEvent))
+        $clickRefused = $ui.MoeBox.Text -ceq $moeBefore -and $ui.SpeedTestUseBtn.Visibility -eq 'Visible'
+        $ui.CtxBox.Text = '4096'; $useBack = $ui.SpeedTestUseBtn.IsEnabled; $textBack = $ui.SpeedTestText.Text -match 'The fastest set that fits is marked'
+        $ui.VisionChk.IsChecked = $false; $ui.VisionChk.RaiseEvent([Windows.RoutedEventArgs]::new([Windows.Controls.Primitives.ButtonBase]::ClickEvent)); $useImages = $ui.SpeedTestUseBtn.IsEnabled
+        $ui.VisionChk.IsChecked = $true; $ui.VisionChk.RaiseEvent([Windows.RoutedEventArgs]::new([Windows.Controls.Primitives.ButtonBase]::ClickEvent))
+        [System.IO.File]::WriteAllBytes((Join-Path $spDir 'Other-Q4.gguf'), [byte[]](1, 2, 3)); Update-Models
+        for ($i = 0; $i -lt $ui.ModelBox.Items.Count; $i++) { if ($ui.ModelBox.Items[$i].Path -eq (Join-Path $spDir 'Other-Q4.gguf')) { $ui.ModelBox.SelectedIndex = $i } }
+        $useModel = $ui.SpeedTestUseBtn.IsEnabled
+        Assert-Check ($useOn1 -and -not $useCtx -and $textOff -and $clickRefused -and $useBack -and $textBack -and -not $useImages -and -not $useModel) "Use these settings is off when the model, the context size or Images changed after the test (after the test: $useOn1 | other context: $useCtx, the page says why: $textOff, its click refused: $clickRefused | context back: $useBack, the text of the test is back: $textBack | Images off: $useImages | another model: $useModel)"
+    } finally {
+        if ($script:speedTest) { try { Stop-SpeedTest } catch { $script:speedTest = $null } }
+        $script:testRunner = $keepSp.Runner; $script:ServerExe = $keepSp.Exe
+        ${function:Set-ServerExe} = $keepSp.SetExe; ${function:Test-ProgramFile} = $keepSp.PeOk; ${function:Test-ServerOption} = $keepSp.Opt; ${function:Get-LlamaHealth} = $keepSp.Health
+        ${function:Get-PortOwner} = $keepSp.Owner; ${function:Get-Text} = $keepSp.Text; ${function:Start-TestQuestion} = $keepSp.Ask
+        $ui.VisionChk.IsChecked = $keepSp.Vision; $ui.ThreadsBox.Text = $keepSp.Thr; $ui.MtpChk.IsChecked = $keepSp.Mtp; $ui.KeyChk.IsChecked = $keepSp.Key; $ui.ToolsChk.IsChecked = $keepSp.Tools
+        $ui.ExtraBox.Text = $keepSp.Extra; $ui['T_Parallel'].Text = $keepSp.Np; $ui.CtxBox.Text = $keepSp.Ctx; $ui.NglBox.Text = $keepSp.Ngl; $ui.MoeBox.Text = $keepSp.Moe; $ui.PortBox.Text = $keepSp.Port; $ui['T_Temp'].Text = $keepSp.Temp
+        $ui['T_UBatch'].Text = $keepSp.Ub; $ui.FaChk.IsChecked = $keepSp.Fa; $ui['T_CacheTypeK'].SelectedIndex = $keepSp.K; $ui['T_CacheTypeV'].SelectedIndex = $keepSp.V
+        $script:speedBest = $keepSp.Best; $script:speedFor = $keepSp.For; $ui.SpeedTestUseBtn.Visibility = $keepSp.UseVis; $ui.SpeedTestUseBtn.IsEnabled = $keepSp.UseOn
+        $script:ModelsDir = $keepSp.Models; Update-Models
+        for ($i = 0; $i -lt $ui.ModelBox.Items.Count; $i++) { if ($ui.ModelBox.Items[$i].Path -eq $keepSp.Sel) { $ui.ModelBox.SelectedIndex = $i; break } }
+        $ui.SpeedTestText.Text = $keepSp.Status; $ui.SpeedTestBox.Text = $keepSp.Box
+        Remove-Item -LiteralPath $spDir -Recurse -Force -ErrorAction Ignore
+    }
+    # settings for each model (plan AC-2.6): a model shows the settings that it ran with, and only Use puts
+    # them in the boxes; Start keeps them; only plain values come back from settings.json
+    $keepMs = @{ Ms = $script:modelSettings; Models = $script:ModelsDir; Sel = [string]$ui.ModelBox.SelectedItem.Path; Ctx = $ui.CtxBox.Text; Ngl = $ui.NglBox.Text; Moe = $ui.MoeBox.Text; Thr = $ui.ThreadsBox.Text; Ub = $ui['T_UBatch'].Text; Fa = $ui.FaChk.IsChecked; K = $ui['T_CacheTypeK'].SelectedIndex; V = $ui['T_CacheTypeV'].SelectedIndex }
+    $msModels = Join-Path ([System.IO.Path]::GetTempPath()) ('forge-models-test-' + [guid]::NewGuid().ToString('N'))
+    try {
+        New-Item -ItemType Directory -Force -Path $msModels | Out-Null
+        foreach ($n in 'Alpha-Q4.gguf', 'Beta-Q4.gguf') { [System.IO.File]::WriteAllBytes((Join-Path $msModels $n), [byte[]](1, 2, 3)) }
+        $script:ModelsDir = $msModels; Update-Models
+        $alpha = (Join-Path $msModels 'Alpha-Q4.gguf')
+        $script:modelSettings = @{ $alpha = [pscustomobject]@{ Ctx = '32768'; Ngl = '40'; Moe = '8'; Threads = '10'; UBatch = '1024'; Fa = 'True'; CacheTypeK = 'q8_0'; CacheTypeV = 'q8_0'; Saved = '2026-12-09T00:00:00Z' } }
+        $ui.CtxBox.Text = '64768'; $ui.NglBox.Text = '99'; $ui.MoeBox.Text = '32'; $ui.ThreadsBox.Text = '12'; $ui['T_UBatch'].Text = ''; $ui.FaChk.IsChecked = $false; $ui['T_CacheTypeK'].SelectedIndex = 0; $ui['T_CacheTypeV'].SelectedIndex = 0
+        # select another model, then this one, as a user does
+        for ($i = 0; $i -lt $ui.ModelBox.Items.Count; $i++) { if ($ui.ModelBox.Items[$i].Path -ne $alpha) { $ui.ModelBox.SelectedIndex = $i; break } }
+        for ($i = 0; $i -lt $ui.ModelBox.Items.Count; $i++) { if ($ui.ModelBox.Items[$i].Path -eq $alpha) { $ui.ModelBox.SelectedIndex = $i } }
+        $offered = $ui.ModelSetPanel.Visibility -eq 'Visible' -and $ui.ModelSetText.Text -match '-c 32768' -and $ui.ModelSetText.Text -match '--n-cpu-moe 8'
+        $kept = $ui.CtxBox.Text -ceq '64768' -and $ui.MoeBox.Text -ceq '32'
+        Use-ModelSettings
+        $used = $ui.CtxBox.Text -ceq '32768' -and $ui.MoeBox.Text -ceq '8' -and $ui['T_UBatch'].Text -ceq '1024' -and $ui.FaChk.IsChecked -and [string]$ui['T_CacheTypeK'].SelectedItem.Content -eq 'q8_0' -and $ui.ModelSetPanel.Visibility -ne 'Visible'
+        Assert-Check ($offered -and $kept -and $used) "a model shows its settings and changes nothing until Use (offered: $offered | boxes kept: $kept | after Use: $used)"
+        # Codex review F7 (RC-5.1): a refused start keeps the record of the model. A stand-in answers /health, so
+        # Start refuses at the port. The program path is a folder, which cannot run, so no server can start.
+        $ui.ModelBox.SelectedIndex = @(0..($ui.ModelBox.Items.Count - 1) | Where-Object { $ui.ModelBox.Items[$_].Path -ne $alpha })[0]
+        $betaPath = [string]$ui.ModelBox.SelectedItem.Path
+        $recF = { [pscustomobject]@{ Ctx = '8192'; Ngl = '10'; Moe = '4'; Threads = '6'; UBatch = ''; Fa = 'False'; CacheTypeK = ''; CacheTypeV = ''; Saved = '2026-12-09T00:00:00Z' } }
+        $script:modelSettings[$betaPath] = & $recF
+        $ui.MoeBox.Text = '20'
+        $keepF = @{ Health = ${function:Get-LlamaHealth}; PeOk = ${function:Test-ProgramFile}; Exe = $script:ServerExe; Key = $ui.KeyChk.IsChecked; State = $script:state }
+        $logF = $ui.LogBox.Text.Length; $script:startSnapshot = $null
+        try {
+            ${function:Get-LlamaHealth} = { param([string]$port) 'ready' }
+            ${function:Test-ProgramFile} = { param([string]$path) $true }
+            $script:ServerExe = [System.IO.Path]::GetTempPath(); $ui.KeyChk.IsChecked = $false
+            Start-Server
+        } finally { ${function:Get-LlamaHealth} = $keepF.Health; ${function:Test-ProgramFile} = $keepF.PeOk; $script:ServerExe = $keepF.Exe; $ui.KeyChk.IsChecked = $keepF.Key; if ($script:state -ne $keepF.State) { Set-State $keepF.State $keepF.State } }
+        $refusedF = $ui.LogBox.Text.Substring($logF) -match 'already runs on port'
+        Assert-Check ($refusedF -and [string]$script:modelSettings[$betaPath].Moe -ceq '4' -and -not $script:startSnapshot) "a refused start keeps the record of the model (Start refused at the port: $refusedF | expert layers in the record: [$([string]$script:modelSettings[$betaPath].Moe)], want 4 | a snapshot kept: $([bool]$script:startSnapshot))"
+        # RC-5.2: Ready of the server of this window writes the values of its start: a snapshot at the start, then a
+        # change of a box, then Ready. Update-Status needs a running server for that state change, so the check
+        # calls what Update-Status calls, and reads where Update-Status and Start call it.
+        $ui.MoeBox.Text = '20'; $script:startSnapshot = Get-StartSnapshot
+        $ui.MoeBox.Text = '30'
+        Save-StartSnapshot
+        $statusBody = ${function:Update-Status}.ToString(); $startBody = ${function:Start-Server}.ToString()
+        $readyCalls = $statusBody -match 'if \(-not \$script:external\) \{ Save-StartSnapshot \}'
+        $startOrder = $startBody -notmatch 'Save-ModelSettingsNow' -and $startBody.IndexOf('$script:startSnapshot = Get-StartSnapshot') -gt $startBody.IndexOf('$runner.Start(')
+        Assert-Check ([string]$script:modelSettings[$betaPath].Moe -ceq '20' -and -not $script:startSnapshot -and $readyCalls -and $startOrder) "Ready writes the values of the start to the record of the model (expert layers: [$([string]$script:modelSettings[$betaPath].Moe)], want 20 | Update-Status calls it for the server of this window only: $readyCalls | Start keeps a snapshot after the launch: $startOrder)"
+        # RC-5.3: an adopted server (started outside Forge) writes no record, also when it was loading and then
+        # becomes Ready. Stand-ins answer /health, the port owner and the llama-server test; no request leaves.
+        $script:modelSettings[$betaPath] = & $recF
+        $ui.MoeBox.Text = '20'; $script:startSnapshot = Get-StartSnapshot      # as a start that was refused before
+        $keepA = @{ Health = ${function:Get-LlamaHealth}; Owner = ${function:Get-PortOwner}; IsLlama = ${function:Test-IsLlamaServer}; Tools = ${function:Show-ToolsWarning}; Chat = ${function:Open-Chat}; Text = ${function:Get-Text}
+            State = $script:state; Port = $ui.PortBox.Text; External = $script:external; Adopted = $script:adopted; Active = $script:activePort; KeyReq = $script:keyRequired; ToolsW = $script:toolsWarned; SpeedB = $script:speedBlocked; StopA = $script:stopAsked }
+        $script:healthAnswer = 'loading'; $adoptedF = $false; $readyF = $false
+        try {
+            ${function:Get-LlamaHealth} = { param([string]$port) $script:healthAnswer }
+            ${function:Get-PortOwner} = { param([string]$port) [pscustomobject]@{ Found = $false; Proc = $null } }
+            ${function:Test-IsLlamaServer} = { param([string]$port, $owner) $true }
+            ${function:Show-ToolsWarning} = { param([string]$port) }
+            ${function:Open-Chat} = { param([string]$url) }
+            ${function:Get-Text} = { param([string]$url) throw 'a stand-in: no request' }
+            $ui.PortBox.Text = '8099'; Set-State 'Stopped' 'Stopped'
+            Update-Status
+            $adoptedF = $script:external -and $script:state -eq 'Loading'
+            $script:healthAnswer = 'ready'
+            Update-Status
+            $readyF = $script:state -eq 'Ready'
+        } finally {
+            ${function:Get-LlamaHealth} = $keepA.Health; ${function:Get-PortOwner} = $keepA.Owner; ${function:Test-IsLlamaServer} = $keepA.IsLlama
+            ${function:Show-ToolsWarning} = $keepA.Tools; ${function:Open-Chat} = $keepA.Chat; ${function:Get-Text} = $keepA.Text
+            $script:external = $keepA.External; $script:adopted = $keepA.Adopted; $script:activePort = $keepA.Active; $script:keyRequired = $keepA.KeyReq
+            $script:toolsWarned = $keepA.ToolsW; $script:speedBlocked = $keepA.SpeedB; $script:stopAsked = $keepA.StopA
+            Set-State $keepA.State $keepA.State; $ui.PortBox.Text = $keepA.Port
+        }
+        Assert-Check ($adoptedF -and $readyF -and [string]$script:modelSettings[$betaPath].Moe -ceq '4' -and $script:startSnapshot) "an adopted server writes no record of the model (adopted while loading: $adoptedF | then Ready: $readyF | expert layers: [$([string]$script:modelSettings[$betaPath].Moe)], want 4 | the snapshot of the refused start stays unused: $([bool]$script:startSnapshot))"
+        $script:startSnapshot = $null
+        $ui.MoeBox.Text = '20'; Save-ModelSettingsNow (Get-StartSnapshot)
+        $readBack = Read-ModelSettings ([pscustomobject]@{ 'C:\m\ok.gguf' = [pscustomobject]@{ Ctx = '8192'; Ngl = 'auto'; Moe = '0'; Threads = ''; UBatch = ''; Fa = 'False'; CacheTypeK = ''; CacheTypeV = '' }; 'C:\m\bad.gguf' = [pscustomobject]@{ Ctx = '8192 --api-key x'; Ngl = '99'; Moe = '0'; Threads = ''; UBatch = ''; Fa = 'False'; CacheTypeK = ''; CacheTypeV = '' } })
+        Assert-Check ($readBack.ContainsKey('C:\m\ok.gguf') -and -not $readBack.ContainsKey('C:\m\bad.gguf')) "the saved settings of a model hold only plain values (read back: [$(@($readBack.Keys) -join ', ')])"
+        $jsonMs = (Get-SettingsJson | ConvertFrom-Json).PerModel
+        $jsonMoe = if ($jsonMs) { [string]$jsonMs.$betaPath.Moe } else { '' }
+        Assert-Check ($jsonMoe -ceq '20') "the settings file keeps the settings of each model (expert layers read back: [$jsonMoe])"
+    } finally {
+        $script:modelSettings = $keepMs.Ms; $script:ModelsDir = $keepMs.Models; Update-Models
+        for ($i = 0; $i -lt $ui.ModelBox.Items.Count; $i++) { if ($ui.ModelBox.Items[$i].Path -eq $keepMs.Sel) { $ui.ModelBox.SelectedIndex = $i; break } }
+        $ui.CtxBox.Text = $keepMs.Ctx; $ui.NglBox.Text = $keepMs.Ngl; $ui.MoeBox.Text = $keepMs.Moe; $ui.ThreadsBox.Text = $keepMs.Thr; $ui['T_UBatch'].Text = $keepMs.Ub; $ui.FaChk.IsChecked = $keepMs.Fa; $ui['T_CacheTypeK'].SelectedIndex = $keepMs.K; $ui['T_CacheTypeV'].SelectedIndex = $keepMs.V
+        Remove-Item -LiteralPath $msModels -Recurse -Force -ErrorAction Ignore
+    }
     if ($script:ServerExe -and (Test-Path -LiteralPath $script:ServerExe)) { "this llama-server knows --no-agent: $(Test-ServerOption $script:ServerExe '--no-agent') | a made-up option: $(Test-ServerOption $script:ServerExe '--no-such-forge-option')" }
     $ss1 = Get-StartSettings
     "start settings: ngl $($ss1.Ngl) moe $($ss1.Moe) threads $($ss1.Threads) | has a context size: $($null -ne $ss1.PSObject.Properties['Ctx'])"
@@ -5825,6 +7338,75 @@ if ($SelfTest) {
     Start-ToolInstall $fakeRow -Confirmed; & $waitTask
     $t2 = $ui.SetupText.Text
     $script:setupBusy = $true; $before = $ui.UpdLog.Text.Length; Start-Check; Start-Clone; $script:setupBusy = $false
+    # A1 (nit 1 of the review of 25a830f): while the speed test runs, each of the four starts of the Update tab writes
+    # one line and starts nothing. A temp folder that is no repository and no git: on the code before, each start
+    # ends at its own early tests, so nothing reaches the llama.cpp folder of the user.
+    $keepA1 = [pscustomobject]@{ Speed = $script:speedTest; Repo = $script:RepoDir; Git = $script:gitExe; Upd = $script:upd; Box = $ui.RepoBox.Text }
+    $a1Dir = Join-Path ([System.IO.Path]::GetTempPath()) ('forge-a1-test-' + [guid]::NewGuid().ToString('N'))
+    $a1 = [ordered]@{}; $a1Err = ''
+    try {
+        New-Item -ItemType Directory -Path $a1Dir | Out-Null
+        $script:RepoDir = $a1Dir; $script:gitExe = $null; $script:upd = 'current'; $ui.RepoBox.Text = Join-Path $a1Dir 'clone-here'
+        $script:speedTest = [pscustomobject]@{ Note = 'a stand-in for a speed test that runs' }
+        foreach ($a1s in 'Start-Check', 'Start-Build', 'Start-Update', 'Start-Clone') {
+            $a1lb = $ui.UpdLog.Text.Length
+            & $a1s
+            $a1[$a1s] = $ui.UpdLog.Text.Substring($a1lb) -ceq "Another task runs now. Try again when it is complete.`r`n" -and $script:upd -eq 'current' -and -not $script:step -and -not (Test-Path -LiteralPath (Join-Path $a1Dir 'clone-here'))
+        }
+        # with no speed test a start goes on: the clone reaches its own test of the folder
+        $script:speedTest = $null; $ui.RepoBox.Text = 'not-a-full-path'; $a1lb = $ui.UpdLog.Text.Length
+        Start-Clone; $a1.NoSpeedTest = $ui.UpdLog.Text.Substring($a1lb).Contains('Type a full folder path for the clone')
+    } catch { $a1Err = "$_" } finally {
+        $script:speedTest = $keepA1.Speed; $script:RepoDir = $keepA1.Repo; $script:gitExe = $keepA1.Git; $script:upd = $keepA1.Upd; $ui.RepoBox.Text = $keepA1.Box
+        Remove-Item -LiteralPath $a1Dir -Recurse -Force -ErrorAction Ignore
+    }
+    Assert-Check (-not $a1Err -and @($a1.Values | Where-Object { -not $_ }).Count -eq 0) "while the speed test runs, Check, Build, Update and Clone each write one line and start nothing (A1; $(@($a1.Keys | ForEach-Object { "$_ $($a1[$_])" }) -join ' | ')$(if ($a1Err) { " | error: $a1Err" }))"
+    # A2 (nit 5 of the review of 25a830f): after the server stops, the address of the Server page and of "Copy the
+    # address" follow the port box; while the window tracks a server (its own, or an outside one, also one that still
+    # loads in the state Stopped) they keep the port of that server
+    $keepA2 = [pscustomobject]@{ State = $script:state; StateText = $ui.StateText.Text; Ext = $script:external; Port = $script:activePort; Box = $ui.PortBox.Text }
+    $a2 = [ordered]@{}; $a2Err = ''
+    try {
+        $script:external = $false; Set-State 'Stopped' 'Stopped'; $script:activePort = '8123'; $ui.PortBox.Text = '8124'
+        $a2.Stopped = "$(Get-ServerAddress) | $($ui.AddrText.Text)"
+        $ui.PortBox.Text = '8125'; $script:activePort = '8123'; Set-State 'Ready' 'Ready'; $ui.PortBox.Text = '8126'
+        $a2.Own = "$(Get-ServerAddress) | $($ui.AddrText.Text)"
+        Set-State 'Stopped' 'Stopped'; $ui.PortBox.Text = '8127'; $script:external = $true; $script:activePort = '8123'
+        $a2.Outside = "$(Get-ServerAddress)"
+    } catch { $a2Err = "$_" } finally {
+        $script:external = $false; $script:activePort = $keepA2.Port; $ui.PortBox.Text = $keepA2.Box; $script:external = $keepA2.Ext
+        Set-State $keepA2.State $keepA2.StateText
+    }
+    $a2Want = [ordered]@{ Stopped = 'http://127.0.0.1:8124 | http://127.0.0.1:8124'; Own = 'http://127.0.0.1:8123 | http://127.0.0.1:8123'; Outside = 'http://127.0.0.1:8123' }
+    $a2Diff = @($a2Want.Keys | Where-Object { [string]$a2[$_] -cne $a2Want[$_] } | ForEach-Object { "$_ [$($a2[$_])], want [$($a2Want[$_])]" })
+    Assert-Check (-not $a2Err -and $a2Diff.Count -eq 0) "after a stop the address follows the port box, and a tracked server keeps its port (A2; differs: $($a2Diff -join ' ; ')$(if ($a2Err) { " | error: $a2Err" }))"
+    # A3 (found by the lead): the path of each process is read one time, so a process that ends while
+    # Get-BuildFolderUsers reads it makes nothing throw. A stand-in for Get-Process: "gone" gives a path in bin at the
+    # first read and null at the next (it ended after the one read, so it counts by that read); "ended" fails at its
+    # read, as a process that ended before it (PowerShell gives null for it: it counts as no user); "runs" runs from bin; "other" from elsewhere.
+    $keepA3 = $script:RepoDir; $a3 = [ordered]@{}; $a3Err = ''
+    try {
+        $script:RepoDir = Join-Path ([System.IO.Path]::GetTempPath()) 'forge-a3-test'
+        $a3Bin = Join-Path $script:RepoDir 'build-win\bin'
+        ${function:Get-Process} = {
+            $gone = [pscustomobject]@{ ProcessName = 'gone'; Reads = 0 }
+            $gone | Add-Member -MemberType ScriptProperty -Name Path -Value { $this.Reads++; if ($this.Reads -eq 1) { Join-Path $a3Bin 'llama-server.exe' } else { $null } }
+            $gone
+            $ended = [pscustomobject]@{ ProcessName = 'ended' }
+            $ended | Add-Member -MemberType ScriptProperty -Name Path -Value { throw 'a stand-in: the process has exited' }
+            $ended
+            [pscustomobject]@{ ProcessName = 'runs'; Path = (Join-Path $a3Bin 'llama-cli.exe') }
+            [pscustomobject]@{ ProcessName = 'other'; Path = 'C:\Windows\notepad.exe' }
+        }
+        $a3Users = $null; $a3Throw = ''
+        try { $a3Users = @(Get-BuildFolderUsers) } catch { $a3Throw = $_.Exception.Message }
+        $a3.NoThrow = -not $a3Throw
+        $a3.Users = (@($a3Users | ForEach-Object { $_.ProcessName }) -join ',') -ceq 'gone,runs'
+    } catch { $a3Err = "$_" } finally {
+        Remove-Item -LiteralPath function:Get-Process -ErrorAction Ignore
+        $script:RepoDir = $keepA3
+    }
+    Assert-Check (-not $a3Err -and $a3.NoThrow -and $a3.Users) "a process that ends while the users of the build folder are read makes nothing throw, and each path is read one time (A3; throws: [$a3Throw] | users: [$(@($a3Users | ForEach-Object { $_.ProcessName }) -join ',')], want [gone,runs]$(if ($a3Err) { " | error: $a3Err" }))"
     "fake install: $t1 | restart code says: $t2"
     # "Install all" with fake installs: three tools in a row; then a failure in the middle stops the rest
     $script:installQueue = $null
@@ -5910,8 +7492,10 @@ if ($SelfTest) {
     Set-TuneValues @{ Temp = '0.7'; TopK = '40'; Reasoning = 'off'; Prio = 'high'; CacheTypeK = 'q8_0'; Predict = '-1'; Parallel = '2'; LoadMode = 'none' }
     "set fields give: $((Get-TuneArgs).Args -join ' ') | errors: $((Get-TuneArgs).Errors.Count)"
     $flagArgs = [string[]](@((Get-TuneArgs).Args) + '--version')
-    $fp = Start-Process -FilePath $ServerExe -ArgumentList $flagArgs -NoNewWindow -PassThru -Wait -RedirectStandardOutput ([System.IO.Path]::GetTempFileName()) -RedirectStandardError ([System.IO.Path]::GetTempFileName())
-    "the server accepts these flags: exit code $($fp.ExitCode)"
+    if ($script:selfHasServer) {
+        $fp = Start-Process -FilePath $ServerExe -ArgumentList $flagArgs -NoNewWindow -PassThru -Wait -RedirectStandardOutput ([System.IO.Path]::GetTempFileName()) -RedirectStandardError ([System.IO.Path]::GetTempFileName())
+        "the server accepts these flags: exit code $($fp.ExitCode)"
+    } else { Skip-SelfPart 'the server accepts the flags of the Performance page' 'no server program' }
     Set-TuneValues @{ Temp = '0,7'; TopP = '1.5'; TopK = 'abc' }
     "bad values: args=[$((Get-TuneArgs).Args -join ' ')] errors=$((Get-TuneArgs).Errors.Count): $((Get-TuneArgs).Errors -join ' / ')"
     $keepFile = $script:profilesFile
@@ -5981,6 +7565,319 @@ if ($SelfTest) {
     [void]$script:failedDirs.Add($script:RepoDir); $one = Test-RestoreNeeded
     $keepDir = $script:RepoDir; $script:RepoDir = 'C:\other-repo'; $other = Test-RestoreNeeded; $script:RepoDir = $keepDir
     [void]$script:failedDirs.Remove($script:RepoDir)
+    # Codex review F1 (RC-1.4): Forge starts no program file to read its version or its options before the file
+    # passes a check of its headers. A stand-in for the start counts the starts; nothing starts here.
+    $peDir = Join-Path ([System.IO.Path]::GetTempPath()) ('forge-pe-test-' + [guid]::NewGuid().ToString('N'))
+    $keepPe = @{ Exe = $script:ServerExe; Start = $script:startProbe; Cache = $script:optionCache; Runner = $script:runner; TestRunner = $script:testRunner; SetExe = ${function:Set-ServerExe}
+        State = $script:state; Active = $script:activePort; SetupText = $ui.SetupText.Text; SpeedText = $ui.SpeedTestText.Text }
+    try {
+        $peBytes = [System.IO.File]::ReadAllBytes((Join-Path $env:SystemRoot 'System32\where.exe'))
+        $peFiles = [ordered]@{ text = [System.Text.Encoding]::ASCII.GetBytes('not a program'); cut = [byte[]]$peBytes[0..([int]($peBytes.Length / 2))]; mz = [byte[]](@(77, 90) + @(0) * 1022); whole = $peBytes }
+        foreach ($k in @($peFiles.Keys)) { $d = Join-Path $peDir $k; New-Item -ItemType Directory -Force -Path $d | Out-Null; [System.IO.File]::WriteAllBytes((Join-Path $d 'llama-server.exe'), [byte[]]$peFiles[$k]) }
+        $verdicts = @(@($peFiles.Keys) | ForEach-Object { Test-ProgramFile (Join-Path $peDir "$_\llama-server.exe") })
+        $script:probeStarts = 0
+        $script:startProbe = { param($psi) $script:probeStarts++; throw 'a stand-in: nothing starts' }
+        $script:optionCache = @{}
+        foreach ($k in 'text', 'cut', 'mz') { $bad = Join-Path $peDir "$k\llama-server.exe"; $script:ServerExe = $bad; [void](Get-BuiltVersion); [void](Get-ToolOutput $bad @('--version') 1000) }
+        $badStarts = $script:probeStarts
+        $script:ServerExe = Join-Path $peDir 'whole\llama-server.exe'; [void](Get-BuiltVersion)
+        $goodStarts = $script:probeStarts - $badStarts
+        Assert-Check ((($verdicts -join ' ') -ceq 'False False False True') -and $badStarts -eq 0 -and $goodStarts -eq 1) "a broken program file is not started to read its version (headers of a text file, a cut-off program, MZ only, a whole program: $($verdicts -join ', ') | starts for the broken ones: $badStarts | for the whole one: $goodStarts)"
+        # G-12: Start, the Setup test and the speed test start no such file either. Stand-ins for the two runners
+        # count the starts; nothing starts here.
+        $fakeG = [pscustomobject]@{ Running = $false; ExitCode = 0; P = [pscustomobject]@{ Id = 4243 }; Lines = [System.Collections.Concurrent.ConcurrentQueue[string]]::new(); Calls = 0 }
+        $fakeG | Add-Member -MemberType ScriptMethod -Name Start -Value { param($exe, $arguments, $cwd, $key, $envs) $this.Calls++; $this.Running = $true }
+        $fakeG | Add-Member -MemberType ScriptMethod -Name Stop -Value { $this.Running = $false }
+        $script:runner = $fakeG; $script:testRunner = $fakeG; ${function:Set-ServerExe} = { }
+        $script:ServerExe = Join-Path $peDir 'text\llama-server.exe'
+        $logG = $ui.LogBox.Text.Length
+        Start-Server; $saidStart = $ui.LogBox.Text.Substring($logG) -match 'is not a whole program file'
+        Start-SetupTest; $saidSetup = $ui.SetupText.Text -match 'is damaged'
+        Start-SpeedTest; $saidSpeed = $ui.SpeedTestText.Text -match 'is damaged'
+        Assert-Check ($fakeG.Calls -eq 0 -and $saidStart -and $saidSetup -and $saidSpeed) "Start, the Setup test and the speed test start no program file that fails the check of its headers (starts: $($fakeG.Calls) | Start refused: $saidStart | Setup test: $saidSetup | speed test: $saidSpeed)"
+    } finally {
+        $script:ServerExe = $keepPe.Exe; $script:startProbe = $keepPe.Start; $script:optionCache = $keepPe.Cache
+        $script:runner = $keepPe.Runner; $script:testRunner = $keepPe.TestRunner; ${function:Set-ServerExe} = $keepPe.SetExe
+        $script:test = $null; $script:speedTest = $null; $script:setupBusy = $false; $script:activePort = $keepPe.Active
+        if ($script:state -ne $keepPe.State) { Set-State $keepPe.State $keepPe.State }
+        $ui.SetupText.Text = $keepPe.SetupText; $ui.SpeedTestText.Text = $keepPe.SpeedText
+        if ($null -ne $logG -and $ui.LogBox.Text.Length -ge $logG) { $ui.LogBox.Text = $ui.LogBox.Text.Substring(0, $logG) }
+        Remove-Item -LiteralPath $peDir -Recurse -Force -ErrorAction Ignore
+    }
+    # Go back (plan AC-5.5, remediation claim 1), in a temp llama.cpp folder: nothing in the folder of the user changes
+    $keepRepoG = $script:RepoDir; $keepUpdG = $script:upd; $keepGbv = ${function:Get-BuiltVersion}; $keepCopyG = $script:copyFolder; $keepExeG = $script:ServerExe
+    $keepRmG = $script:removeFolder; $script:gHold = $null
+    $gRoot = Join-Path ([System.IO.Path]::GetTempPath()) ('forge-goback-test-' + [guid]::NewGuid().ToString('N'))
+    $gBin = Join-Path $gRoot 'build-win\bin'; $gOld = Join-Path $gRoot 'build-win\bin.before-update'; $gWent = Join-Path $gRoot 'build-win\bin.went-back'
+    $mkBuild = {
+        foreach ($d in $gBin, $gOld, $gWent, "$gOld.new", "$gOld.earlier", "$gBin.failed-build") { Remove-Item -LiteralPath $d -Recurse -Force -ErrorAction Ignore }
+        foreach ($d in $gBin, $gOld) { New-Item -ItemType Directory -Force -Path $d | Out-Null }
+        Set-Content -LiteralPath (Join-Path $gBin 'llama-server.exe') -Value 'new' -Encoding ascii
+        Set-Content -LiteralPath (Join-Path $gBin 'only-in-new.dll') -Value 'new' -Encoding ascii
+        Set-Content -LiteralPath (Join-Path $gOld 'llama-server.exe') -Value 'old' -Encoding ascii
+        Set-Content -LiteralPath (Join-Path $gOld 'ggml-old.dll') -Value 'old dll' -Encoding ascii
+        Write-CopyManifest $gOld
+    }
+    $readBin = { $f = Join-Path $gBin 'llama-server.exe'; if (Test-Path -LiteralPath $f) { (Get-Content -LiteralPath $f -Raw).Trim() } else { '(no program)' } }
+    try {
+        $script:RepoDir = $gRoot
+        # the files here are text, not programs: Forge must not start one to read its version
+        ${function:Get-BuiltVersion} = { $null }
+        # 1. a build runs: Go back refuses, and its button is off
+        & $mkBuild; $script:upd = 'building'; Update-GoBackBtn; $btnBusy = $ui.GoBackBtn.IsEnabled
+        Start-GoBack -Confirmed; $busyKept = (& $readBin) -eq 'new'
+        $script:upd = 'current'; Update-GoBackBtn; $btnFree = $ui.GoBackBtn.IsEnabled
+        Assert-Check (-not $btnBusy -and $busyKept -and $btnFree) "go back waits for other work (button during a build: $btnBusy | the new build stays: $busyKept | button after it: $btnFree)"
+        # 2. Go back puts the copy back as a whole (no file of the new build stays in bin, and the copy is used
+        #    up), and keeps the build that it replaced as bin.went-back, with Go forward (RC-1.3)
+        Start-GoBack -Confirmed
+        $back = (& $readBin) -eq 'old'; $noNew = -not (Test-Path -LiteralPath (Join-Path $gBin 'only-in-new.dll')); $usedUp = -not (Test-Path -LiteralPath $gOld)
+        $wentKept = (Test-Path -LiteralPath (Join-Path $gWent 'only-in-new.dll')) -and (Get-Content -LiteralPath (Join-Path $gWent 'llama-server.exe') -Raw).Trim() -eq 'new'
+        Update-GoBackBtn; $btnAfter = $ui.GoBackBtn.IsEnabled; $fwdOn = $ui.GoForwardBtn.IsEnabled -and $ui.GoForwardBtn.Visibility -eq 'Visible'
+        Assert-Check ($back -and $noNew -and $usedUp -and -not $btnAfter -and $wentKept -and $fwdOn) "go back puts the previous build back as a whole, and keeps the build that it replaced (old program back: $back | no file of the new build in bin: $noNew | copy used up: $usedUp | button after: $btnAfter | bin.went-back holds the new build: $wentKept | Go forward on: $fwdOn)"
+        # 3. RC-1.1: Go back and the rollback of a failed build use a copy only when its manifest lists each file
+        #    with its size: a copy with no manifest, or with a file of another size, is no build to go back to
+        & $mkBuild; Remove-Item -LiteralPath (Join-Path $gOld $script:copyManifestName) -Force
+        Update-GoBackBtn; $btnNoList = $ui.GoBackBtn.IsEnabled
+        Start-GoBack -Confirmed; $noListKept = (& $readBin) -eq 'new'
+        & $mkBuild; Set-Content -LiteralPath (Join-Path $gOld 'ggml-old.dll') -Value 'o' -Encoding ascii
+        Update-GoBackBtn; $btnCut = $ui.GoBackBtn.IsEnabled
+        Start-GoBack -Confirmed; $cutKept = (& $readBin) -eq 'new'
+        $script:backupMade = $true; Restore-Programs; $rollKept = (& $readBin) -eq 'new'
+        Clear-RestoreMarks
+        Assert-Check (-not $btnNoList -and $noListKept -and -not $btnCut -and $cutKept -and $rollKept) "go back refuses a copy without its manifest (no manifest: button $btnNoList, the current build stays $noListKept | a file of another size: button $btnCut, stays $cutKept | the rollback of a failed build refuses it too: $rollKept)"
+        # 4. RC-1.2: the copy goes to a folder of its own and the manifest comes last: a copy that stops after its
+        #    first file leaves the earlier copy as it was (a stand-in for the copy)
+        & $mkBuild
+        ${function:Get-BuiltVersion} = { [pscustomobject]@{ Version = 'x'; Build = '1'; Commit = 'abc' } }
+        $script:copyFolder = { param([string]$from, [string]$to) New-Item -ItemType Directory -Force -Path $to | Out-Null; Copy-Item -LiteralPath (Join-Path $from 'llama-server.exe') -Destination $to; throw 'a stand-in for a copy that stops' }
+        $stopErr = ''; try { Backup-Programs } catch { $stopErr = $_.Exception.Message }
+        $earlierKept = (Test-CopyManifest $gOld) -and (Get-Content -LiteralPath (Join-Path $gOld 'llama-server.exe') -Raw).Trim() -eq 'old' -and -not $script:backupMade
+        $script:copyFolder = $keepCopyG
+        try { Backup-Programs } catch { }
+        $newCopy = (Test-CopyManifest $gOld) -and (Test-Path -LiteralPath (Join-Path $gOld 'only-in-new.dll')) -and -not (Test-Path -LiteralPath "$gOld.new") -and $script:backupMade
+        $script:backupMade = $false
+        Assert-Check ($stopErr -and $earlierKept -and $newCopy) "a copy that stops before its manifest leaves the earlier copy as it was (the swap after it: checks A to F; stopped: $([bool]$stopErr) | the earlier copy is whole: $earlierKept | the next copy is whole, with no part folder left: $newCopy)"
+        # 5. RC-1.6: Go forward puts the replaced build back, and the old build is the copy again; a Ready of a
+        #    server from bin, or the next build, removes bin.went-back
+        & $mkBuild; ${function:Get-BuiltVersion} = { $null }
+        Start-GoBack -Confirmed; Start-GoForward -Confirmed
+        $fwdBack = (& $readBin) -eq 'new' -and (Test-Path -LiteralPath (Join-Path $gBin 'only-in-new.dll')) -and (Test-PreviousBuild) -and -not (Test-Path -LiteralPath $gWent)
+        Start-GoBack -Confirmed; $wentThere = Test-Path -LiteralPath $gWent
+        $script:ServerExe = Join-Path $gBin 'llama-server.exe'; Clear-WentBack
+        $readyGone = -not (Test-Path -LiteralPath $gWent)
+        $readyCallsW = ${function:Update-Status}.ToString() -match 'if \(-not \$script:external\) \{ Clear-WentBack \}'
+        & $mkBuild; Start-GoBack -Confirmed
+        ${function:Get-BuiltVersion} = { $null }
+        try { Backup-Programs } catch { }; $noRunKept = Test-Path -LiteralPath $gWent; $script:backupMade = $false
+        ${function:Get-BuiltVersion} = { [pscustomobject]@{ Version = 'x'; Build = '1'; Commit = 'abc' } }
+        try { Backup-Programs } catch { }; $buildKept = Test-Path -LiteralPath $gWent
+        if (Get-Command Complete-Build -ErrorAction Ignore) { try { Complete-Build } catch { } }
+        $buildGone = $buildKept -and -not (Test-Path -LiteralPath $gWent); $script:backupMade = $false
+        Update-GoBackBtn; $fwdOff = -not $ui.GoForwardBtn.IsEnabled -and $ui.GoForwardBtn.Visibility -ne 'Visible'
+        Assert-Check ($fwdBack -and $wentThere -and $readyGone -and $readyCallsW -and $noRunKept -and $buildGone -and $fwdOff) "go forward puts the replaced build back, and a Ready or the next complete copy removes bin.went-back (Go forward: $fwdBack | Ready of a server from bin removes it: $readyGone, Update-Status calls it for the server of this window: $readyCallsW | a build with no new copy keeps it: $noRunKept | the next complete copy removes it: $buildGone | Go forward off after: $fwdOff)"
+        # Round 3 of the review of 25a830f: the swap of the copy. The earlier copy steps aside (bin.before-update.earlier),
+        # the new copy moves in, and the side copy goes last. A stop at any line leaves a whole earlier copy, or Forge
+        # puts it back (Repair-ProgramsCopy). Files are held open with a real handle that does not share delete, as a
+        # virus scanner holds them; a remove that fails is a stand-in ($script:removeFolder).
+        $gSide = "$gOld.earlier"
+        $gRun = { [pscustomobject]@{ Version = 'x'; Build = '1'; Commit = 'abc' } }
+        $gShow = { param($c) @($c.Keys | ForEach-Object { "$_ $($c[$_])" }) -join ' | ' }
+        $gIsOld = { param($d) (Test-CopyManifest $d) -and (Get-Content -LiteralPath (Join-Path $d 'llama-server.exe') -Raw).Trim() -eq 'old' }
+        $gIsNew = { param($d) (Test-CopyManifest $d) -and (Test-Path -LiteralPath (Join-Path $d 'only-in-new.dll')) }
+        $gClean = { -not (Test-Path -LiteralPath "$gOld.new") -and -not (Test-Path -LiteralPath $gSide) }
+        $gFailOn = { param([string]$suffix) $script:gFailSuffix = $suffix; $script:removeFolder = { param([string]$dir) if ($dir.EndsWith($script:gFailSuffix)) { throw 'a stand-in for a remove that fails' }; Remove-Item -LiteralPath $dir -Recurse -Force } }
+        # A (row 3, the finding): the move in fails, because a file of the new copy is held open
+        $chkA = [ordered]@{}; $errA = ''
+        try {
+            & $mkBuild; ${function:Get-BuiltVersion} = $gRun
+            $script:copyFolder = { param([string]$from, [string]$to) Copy-Item -LiteralPath $from -Destination $to -Recurse; $script:gHold = [System.IO.File]::Open((Join-Path $to 'only-in-new.dll'), 'Open', 'Read', 'Read') }
+            $aErr = ''; try { Backup-Programs } catch { $aErr = $_.Exception.Message }
+            $chkA.Error = [bool]$aErr; $chkA.NotMade = -not $script:backupMade; $chkA.Earlier = & $gIsOld $gOld
+            $chkA.Prev = Test-PreviousBuild; Update-GoBackBtn; $chkA.Button = $ui.GoBackBtn.IsEnabled
+            $script:gHold.Dispose(); $script:gHold = $null; $script:copyFolder = $keepCopyG
+            $nErr = ''; try { Backup-Programs } catch { $nErr = $_.Exception.Message }
+            $chkA.Next = -not $nErr -and (& $gIsNew $gOld) -and (& $gClean)
+        } catch { $errA = "$_" } finally { if ($script:gHold) { $script:gHold.Dispose(); $script:gHold = $null }; $script:copyFolder = $keepCopyG; $script:backupMade = $false }
+        Assert-Check (-not $errA -and @($chkA.Values | Where-Object { -not $_ }).Count -eq 0) "a move of the new copy that fails leaves the earlier copy whole and in place, and Go back on (A; $(& $gShow $chkA)$(if ($errA) { " | error: $errA" }))"
+        # B (row 2): the earlier copy cannot step aside, because one of its files is held open
+        $chkB = [ordered]@{}; $errB = ''
+        try {
+            & $mkBuild; ${function:Get-BuiltVersion} = $gRun
+            $script:gHold = [System.IO.File]::Open((Join-Path $gOld 'ggml-old.dll'), 'Open', 'Read', 'Read')
+            $bErr = ''; try { Backup-Programs } catch { $bErr = $_.Exception.Message }
+            $chkB.Error = [bool]$bErr; $chkB.NotMade = -not $script:backupMade; $chkB.Earlier = & $gIsOld $gOld; $chkB.NoSide = -not (Test-Path -LiteralPath $gSide)
+        } catch { $errB = "$_" } finally { if ($script:gHold) { $script:gHold.Dispose(); $script:gHold = $null }; $script:backupMade = $false }
+        Assert-Check (-not $errB -and @($chkB.Values | Where-Object { -not $_ }).Count -eq 0) "an earlier copy with a file held open stays whole, and the copy ends with an error (B; $(& $gShow $chkB)$(if ($errB) { " | error: $errB" }))"
+        # C (row 4): Forge ended between the two moves. The repair puts the earlier copy back; in a test run the call
+        # at the start of the window changes nothing
+        $chkC = [ordered]@{}; $errC = ''
+        try {
+            & $mkBuild; ${function:Get-BuiltVersion} = $gRun
+            [System.IO.Directory]::Move($gOld, $gSide)
+            Copy-Item -LiteralPath $gBin -Destination "$gOld.new" -Recurse; Write-CopyManifest "$gOld.new"
+            Repair-ProgramsCopy -AtStart
+            $chkC.TestRunSkips = -not (Test-Path -LiteralPath $gOld) -and (Test-Path -LiteralPath $gSide)
+            $chkC.StartCalls = [bool]((Get-Content -LiteralPath $PSCommandPath -Raw) -match '(?m)^Repair-ProgramsCopy -AtStart\r?\nUpdate-Versions\r?$')
+            $lbC = $ui.UpdLog.Text.Length
+            Repair-ProgramsCopy
+            $chkC.Back = (& $gIsOld $gOld) -and -not (Test-Path -LiteralPath $gSide)
+            $chkC.Prev = Test-PreviousBuild; Update-GoBackBtn; $chkC.Button = $ui.GoBackBtn.IsEnabled
+            $chkC.Log = $ui.UpdLog.Text.Substring($lbC).Contains($gOld)
+            $cErr = ''; try { Backup-Programs } catch { $cErr = $_.Exception.Message }
+            $chkC.Next = -not $cErr -and (& $gIsNew $gOld) -and (& $gClean)
+            # the next build puts the earlier copy back first: a copy that then stops leaves it whole in place
+            $gRow4 = { & $mkBuild; [System.IO.Directory]::Move($gOld, $gSide); Copy-Item -LiteralPath $gBin -Destination "$gOld.new" -Recurse; Write-CopyManifest "$gOld.new" }
+            & $gRow4
+            $script:copyFolder = { param([string]$from, [string]$to) throw 'a stand-in for a copy that stops' }
+            try { Backup-Programs } catch { }
+            $script:copyFolder = $keepCopyG
+            $chkC.BuildFirst = & $gIsOld $gOld
+            # a repair that fails (a file of the side copy is held open) stops the build, and the side copy stays whole
+            & $gRow4
+            $script:gHold = [System.IO.File]::Open((Join-Path $gSide 'ggml-old.dll'), 'Open', 'Read', 'Read')
+            $rErr = ''; try { Backup-Programs } catch { $rErr = $_.Exception.Message }
+            $script:gHold.Dispose(); $script:gHold = $null
+            $chkC.RepairFails = [bool]$rErr -and (& $gIsOld $gSide) -and -not $script:backupMade
+            # the call at the start of a window that is no test run (-TestRun $false; $script:testRun stays): it repairs, and
+            # a repair that fails there (a file of the side copy is held) writes its line and does not throw
+            & $gRow4
+            Repair-ProgramsCopy -AtStart -TestRun $false
+            $chkC.StartRepairs = (& $gIsOld $gOld) -and -not (Test-Path -LiteralPath $gSide)
+            & $gRow4
+            $script:gHold = [System.IO.File]::Open((Join-Path $gSide 'ggml-old.dll'), 'Open', 'Read', 'Read')
+            $lbS = $ui.UpdLog.Text.Length; $sErr = ''
+            try { Repair-ProgramsCopy -AtStart -TestRun $false } catch { $sErr = $_.Exception.Message }
+            $script:gHold.Dispose(); $script:gHold = $null
+            $chkC.StartHeldLogs = -not $sErr -and $ui.UpdLog.Text.Substring($lbS).Contains($gSide) -and (& $gIsOld $gSide)
+        } catch { $errC = "$_" } finally { if ($script:gHold) { $script:gHold.Dispose(); $script:gHold = $null }; $script:copyFolder = $keepCopyG; $script:backupMade = $false }
+        Assert-Check (-not $errC -and @($chkC.Values | Where-Object { -not $_ }).Count -eq 0) "a swap that stopped between its two moves: Forge puts the earlier copy back, and not in a test run (C; $(& $gShow $chkC)$(if ($errC) { " | error: $errC" }))"
+        # D (row 5): the remove of the side copy fails after the move in: no error, and the next copy removes it.
+        # Rule 1: a whole side copy beside a whole bin.before-update never goes over it.
+        $chkD = [ordered]@{}; $errD = ''
+        try {
+            & $mkBuild; ${function:Get-BuiltVersion} = $gRun; & $gFailOn '.earlier'
+            $lbD = $ui.UpdLog.Text.Length
+            $dErr = ''; try { Backup-Programs } catch { $dErr = $_.Exception.Message }
+            $chkD.NoError = -not $dErr; $chkD.Made = $script:backupMade; $chkD.NewCopy = & $gIsNew $gOld
+            $chkD.Log = $ui.UpdLog.Text.Substring($lbD).Contains($gSide)
+            $script:removeFolder = $keepRmG; $script:backupMade = $false
+            try { Backup-Programs } catch { }
+            $chkD.LeftoverGone = (& $gIsNew $gOld) -and (& $gClean)
+            & $mkBuild; Copy-Item -LiteralPath $gOld -Destination $gSide -Recurse
+            Set-Content -LiteralPath (Join-Path $gSide 'llama-server.exe') -Value 'older' -Encoding ascii; Write-CopyManifest $gSide
+            Copy-Item -LiteralPath $gBin -Destination "$gOld.new" -Recurse; Write-CopyManifest "$gOld.new"
+            $lbD1 = $ui.UpdLog.Text.Length
+            Repair-ProgramsCopy
+            # and it tries nothing: no line that it could not put a copy back
+            $chkD.Rule1 = (& $gIsOld $gOld) -and (Test-Path -LiteralPath $gSide) -and -not $ui.UpdLog.Text.Substring($lbD1).Contains('Could not put the earlier copy')
+        } catch { $errD = "$_" } finally { $script:removeFolder = $keepRmG; $script:backupMade = $false }
+        Assert-Check (-not $errD -and @($chkD.Values | Where-Object { -not $_ }).Count -eq 0) "a side copy that cannot be removed is a line in the log, and never goes over a whole copy (D; $(& $gShow $chkD)$(if ($errD) { " | error: $errD" }))"
+        # F (row 6): row 5 with a side copy that is still whole, then Go back: the repair takes no copy of two builds
+        # back, Go forward works, and Go back is on again after it
+        $chkF = [ordered]@{}; $errF = ''
+        try {
+            & $mkBuild; ${function:Get-BuiltVersion} = $gRun; & $gFailOn '.earlier'
+            try { Backup-Programs } catch { }; $script:backupMade = $false
+            $chkF.Row5 = (& $gIsNew $gOld) -and (& $gIsOld $gSide)
+            Start-GoBack -Confirmed
+            Repair-ProgramsCopy
+            $chkF.NoCopy = -not (Test-Path -LiteralPath $gOld) -and -not (Test-PreviousBuild)
+            Start-GoForward -Confirmed
+            $chkF.Forward = (& $readBin) -eq 'new' -and -not (Test-Path -LiteralPath $gWent)
+            Update-GoBackBtn; $chkF.BackOn = $ui.GoBackBtn.IsEnabled
+            $script:removeFolder = $keepRmG
+            try { Backup-Programs } catch { }
+            $chkF.Next = (& $gIsNew $gOld) -and (& $gClean)
+        } catch { $errF = "$_" } finally { $script:removeFolder = $keepRmG; $script:backupMade = $false }
+        Assert-Check (-not $errF -and @($chkF.Values | Where-Object { -not $_ }).Count -eq 0) "a side copy left by a stopped remove is not put back after Go back, and both buttons keep working (F; $(& $gShow $chkF)$(if ($errF) { " | error: $errF" }))"
+        # G (a finding of the Codex review of 781886f): row 4 while a scanner holds a manifest open. The earlier copy in
+        # the side folder is never removed as a leftover: with the manifest of .new held, the repair still puts it back;
+        # with its own manifest held, the build stops and each of its files stays
+        $chkG = [ordered]@{}; $errG = ''
+        try {
+            & $mkBuild; ${function:Get-BuiltVersion} = $gRun
+            [System.IO.Directory]::Move($gOld, $gSide); Copy-Item -LiteralPath $gBin -Destination "$gOld.new" -Recurse; Write-CopyManifest "$gOld.new"
+            $script:gHold = [System.IO.File]::Open((Join-Path "$gOld.new" $script:copyManifestName), 'Open', 'Read', 'None')
+            $gErr1 = ''; try { Backup-Programs } catch { $gErr1 = $_.Exception.Message }
+            $script:gHold.Dispose(); $script:gHold = $null
+            $chkG.NewHeld = (& $gIsOld $gOld) -and (Test-PreviousBuild)
+            # a file whose name comes before the manifest: a remove meets it first
+            & $mkBuild; Set-Content -LiteralPath (Join-Path $gOld 'a-first.dll') -Value 'old' -Encoding ascii; Write-CopyManifest $gOld
+            [System.IO.Directory]::Move($gOld, $gSide); Copy-Item -LiteralPath $gBin -Destination "$gOld.new" -Recurse; Write-CopyManifest "$gOld.new"
+            $script:gHold = [System.IO.File]::Open((Join-Path $gSide $script:copyManifestName), 'Open', 'Read', 'None')
+            $gErr2 = ''; try { Backup-Programs } catch { $gErr2 = $_.Exception.Message }
+            $script:gHold.Dispose(); $script:gHold = $null
+            $chkG.SideHeld = [bool]$gErr2 -and (& $gIsOld $gSide) -and -not $script:backupMade
+            # its text tells no one to remove or delete the copy: it can be whole (a move refused for another reason). The
+            # path is taken out first: a temp folder can have such a word in its name. And what it says holds: with the
+            # folder moved out, the next build keeps a copy of the programs in bin as its way back.
+            $gText = $gErr2.Replace($gSide, '')
+            $chkG.KeepText = $gText -notmatch '(?i)remove|delete' -and $gText.Contains('move that folder out of build-win') -and $gText.Contains('The Update log of that build says whether it keeps a copy of the programs in bin as its way back')
+            $gOut = "$gRoot\moved-out"; [System.IO.Directory]::Move($gSide, $gOut)
+            $gErr5 = ''; try { Backup-Programs } catch { $gErr5 = $_.Exception.Message }
+            $chkG.MovedOut = -not $gErr5 -and $script:backupMade -and (& $gIsNew $gOld) -and (& $gClean) -and (& $gIsOld $gOut)
+            # and with programs in bin that do not run, the log of the build says that it has no way back
+            $script:backupMade = $false; Remove-Item -LiteralPath $gOld -Recurse -Force
+            ${function:Get-BuiltVersion} = { $null }; $lbG = $ui.UpdLog.Text.Length
+            $gErr6 = ''; try { Backup-Programs } catch { $gErr6 = $_.Exception.Message }
+            ${function:Get-BuiltVersion} = $gRun
+            $chkG.NoRunSaid = -not $gErr6 -and -not $script:backupMade -and $ui.UpdLog.Text.Substring($lbG).Contains('This build has no way back.')
+            # with no llama-server.exe in bin (a first build of a new clone) the line says only what Forge knows: this
+            # build makes no copy, and a complete earlier copy is there or is not. It sets no backupMade, and it never
+            # says "no way back", "Kept" or what Go back will do (the lead, 2026-12-11)
+            # (bin holds another program, as after a build that stopped before llama-server.exe was linked)
+            $gExe = Join-Path $gBin 'llama-server.exe'; $gExeKeep = Get-Content -LiteralPath $gExe -Raw; Remove-Item -LiteralPath $gExe -Force
+            $gCli = Join-Path $gBin 'llama-cli.exe'; Set-Content -LiteralPath $gCli -Value 'cli' -Encoding ascii
+            $lbG2 = $ui.UpdLog.Text.Length; $gErr7 = ''; try { Backup-Programs } catch { $gErr7 = $_.Exception.Message }
+            $gLog7 = $ui.UpdLog.Text.Substring($lbG2)
+            $chkG.NoExeNone = -not $gErr7 -and -not $script:backupMade -and $gLog7.Contains('There is no llama-server.exe in bin, so this build makes no copy of the programs.') -and -not $gLog7.Contains('no programs') -and -not $gLog7.Contains('way back') -and -not $gLog7.Contains('Kept') -and -not $gLog7.Contains('Go back')
+            Copy-Item -LiteralPath $gOut -Destination $gOld -Recurse
+            $lbG3 = $ui.UpdLog.Text.Length; $gErr8 = ''; try { Backup-Programs } catch { $gErr8 = $_.Exception.Message }
+            $gLog8 = $ui.UpdLog.Text.Substring($lbG3).Replace($gOld, '<copy>')
+            $chkG.NoExeKept = -not $gErr8 -and -not $script:backupMade -and (Test-PreviousBuild) -and $gLog8.Contains('so this build makes no copy of the programs. A complete earlier copy is in <copy>') -and -not $gLog8.Contains('Go back') -and -not $gLog8.Contains('Kept') -and -not $gLog8.Contains('way back')
+            $script:backupMade = $false; Remove-Item -LiteralPath $gOld -Recurse -Force
+            Set-Content -LiteralPath $gExe -Value $gExeKeep.Trim() -Encoding ascii; Remove-Item -LiteralPath $gCli -Force
+            Copy-Item -LiteralPath $gBin -Destination $gOld -Recurse; Write-CopyManifest $gOld
+            $script:backupMade = $false; Remove-Item -LiteralPath $gOld -Recurse -Force; [System.IO.Directory]::Move($gOut, $gSide)
+            Copy-Item -LiteralPath $gBin -Destination "$gOld.new" -Recurse; Write-CopyManifest "$gOld.new"
+            Repair-ProgramsCopy; $chkG.ThenBack = (& $gIsOld $gOld) -and (Test-PreviousBuild)
+            # the same with programs in bin that do not run (an early return of Backup-Programs): the build stops too
+            & $mkBuild; Set-Content -LiteralPath (Join-Path $gOld 'a-first.dll') -Value 'old' -Encoding ascii; Write-CopyManifest $gOld
+            [System.IO.Directory]::Move($gOld, $gSide); Copy-Item -LiteralPath $gBin -Destination "$gOld.new" -Recurse; Write-CopyManifest "$gOld.new"
+            ${function:Get-BuiltVersion} = { $null }
+            $script:gHold = [System.IO.File]::Open((Join-Path $gSide $script:copyManifestName), 'Open', 'Read', 'None')
+            $gErr3 = ''; try { Backup-Programs } catch { $gErr3 = $_.Exception.Message }
+            $script:gHold.Dispose(); $script:gHold = $null
+            $chkG.NoRunStops = [bool]$gErr3 -and (& $gIsOld $gSide)
+            # a side folder with no manifest file (the bin.before-update of an older Forge) is no earlier copy: it goes
+            # as a leftover, and the build makes its copy (before, each build stopped with no end)
+            ${function:Get-BuiltVersion} = $gRun
+            & $gRow4; Remove-Item -LiteralPath (Join-Path $gSide $script:copyManifestName) -Force
+            $gErr4 = ''; try { Backup-Programs } catch { $gErr4 = $_.Exception.Message }
+            $chkG.NoManifestGoes = -not $gErr4 -and (& $gIsNew $gOld) -and (& $gClean)
+        } catch { $errG = "$_" } finally { if ($script:gHold) { $script:gHold.Dispose(); $script:gHold = $null }; $script:backupMade = $false }
+        Assert-Check (-not $errG -and @($chkG.Values | Where-Object { -not $_ }).Count -eq 0) "a manifest held open never makes the earlier copy in the side folder go (G; $(& $gShow $chkG)$(if ($errG) { " | error: $errG" }))"
+        # E (case e): the last remove of Restore-Folder fails, after the earlier build is back in bin: the programs
+        # are back, no mark is set, and the log names the leftover
+        $chkE = [ordered]@{}; $errE = ''
+        try {
+            & $mkBuild; & $gFailOn '.failed-build'
+            $lbE = $ui.UpdLog.Text.Length
+            $script:backupMade = $true; Restore-Programs
+            $logE = $ui.UpdLog.Text.Substring($lbE)
+            $chkE.Back = (& $readBin) -eq 'old'; $chkE.NoMarks = -not (Test-RestoreNeeded) -and -not (Test-Path -LiteralPath (Get-RestoreMark))
+            $chkE.Said = $logE.Contains('The programs from before the build are back.'); $chkE.Leftover = $logE.Contains("$gBin.failed-build")
+        } catch { $errE = "$_" } finally { $script:removeFolder = $keepRmG; $script:backupMade = $false; Clear-RestoreMarks }
+        Assert-Check (-not $errE -and @($chkE.Values | Where-Object { -not $_ }).Count -eq 0) "a failed build that cannot be removed after the rollback is a line in the log, not a failed rollback (E; $(& $gShow $chkE)$(if ($errE) { " | error: $errE" }))"
+    } finally {
+        ${function:Get-BuiltVersion} = $keepGbv; $script:copyFolder = $keepCopyG; $script:removeFolder = $keepRmG
+        if ($script:gHold) { $script:gHold.Dispose(); $script:gHold = $null }
+        $script:RepoDir = $keepRepoG; $script:upd = $keepUpdG; $script:ServerExe = $keepExeG; Set-ServerExe
+        try { Update-Versions } catch { }
+        Update-GoBackBtn
+        Remove-Item -LiteralPath $gRoot -Recurse -Force -ErrorAction Ignore
+    }
     "one spelling: [$(Get-CanonicalDir 'C:\llama.cpp-git\')] [$(Get-CanonicalDir 'c:\LLAMA.CPP-GIT\gui-prototype\..')] [$(Get-CanonicalDir 'C:\LLAMA~1.CPP\.')] [$(Get-CanonicalDir '')]"
     "failed rollback is per folder: this folder=$one, another folder=$other, after clear=$(Test-RestoreNeeded)"
     "merge step is not cancellable: $((New-Step 'x' 'x' @('x') 'x' $null $null -noCancel).NoCancel) | other steps: $((New-Step 'x' 'x' @('x') 'x' $null $null).NoCancel)"
@@ -6041,13 +7938,15 @@ if ($SelfTest) {
     Add-Log 'loaded API key 3f9a1c0d7e2b4a6c8d0e ; api keys: 77aa88bb99cc00dd ; hf token hf_Abc123Def456Ghi ; API key in C:\Users\b\AppData\Local\Forge\api-key.txt'
     "server echo in log: $($ui.LogBox.Text.Trim())"
     $ui.ExtraBox.Text = ''
-    $exe = (Resolve-Path $ServerExe).Path
-    $runner.Start($exe, [string[]]@('--version'), (Split-Path $exe), '')
-    $runner.P.WaitForExit(20000) | Out-Null
-    Start-Sleep -Milliseconds 300
-    $line = $null; $n = 0
-    while ($runner.Lines.TryDequeue([ref]$line)) { if ($n++ -lt 2) { "server says: $line" } }
-    "exit code: $($runner.ExitCode)"
+    if ($script:selfHasServer) {
+        $exe = (Resolve-Path $ServerExe).Path
+        $runner.Start($exe, [string[]]@('--version'), (Split-Path $exe), '')
+        $runner.P.WaitForExit(20000) | Out-Null
+        Start-Sleep -Milliseconds 300
+        $line = $null; $n = 0
+        while ($runner.Lines.TryDequeue([ref]$line)) { if ($n++ -lt 2) { "server says: $line" } }
+        "exit code: $($runner.ExitCode)"
+    } else { Skip-SelfPart 'llama-server --version' 'no server program' }
     # the print of the start was taken before Forge did anything, so a change while it started counts too.
     # A Forge window of this data folder can write it during the test: such a change is not counted.
     $nowPrint = Get-DataFolderPrint $script:selfDataRoot
@@ -6057,9 +7956,1213 @@ if ($SelfTest) {
     } else {
         Assert-Check ($nowPrint -ceq $script:selfDataPrint) "the self test and its start wrote and deleted nothing in the data folder of the user$(if ($printDiff) { " (changed: $printDiff)" })"
     }
+    # Plan item 4, G-5: the values of Forge under HKCU Run are the same as before Forge started. A tripwire: no
+    # check writes there (the check of AC-4.1 is the proof), but a new start step could. A Forge window of this data
+    # folder can change its own value meanwhile (the tray menu): such a change is not counted.
+    $miss2d = Get-MissingFunctions 'Get-RunKeyPrint'
+    if ($miss2d) {
+        Assert-Check $false "the self test and its start wrote nothing under HKCU Run (missing: $($miss2d -join ', '))"
+    } else {
+        $nowRun = try { Get-RunKeyPrint } catch { "error: $_" }
+        $runShown = "before: $($script:selfRunPrint -replace "`n", '; ') | now: $($nowRun -replace "`n", '; ')"
+        if ($nowRun -cne $script:selfRunPrint -and ($script:selfForgeRan -or (Test-ForgeRuns))) {
+            "Run key check not counted: the value changed while a Forge window of this data folder ran ($runShown)"
+        } else {
+            Assert-Check ($nowRun -ceq $script:selfRunPrint) "the self test and its start wrote nothing under HKCU Run ($runShown)"
+        }
+    }
+    # Connect a coding tool (plan AC-1.1 to AC-1.7). The boxes are set here and put back after.
+    $keepConn = @{ Port = $ui.PortBox.Text; Ctx = $ui.CtxBox.Text; Np = $ui['T_Parallel'].Text; Key = $ui.KeyChk.IsChecked; Tool = $ui.ConnectToolBox.SelectedIndex; KeyFile = $keyFile; Clip = $script:setClipboard
+        Models = $script:ModelsDir; Sel = [string]$ui.ModelBox.SelectedItem.Path }
+    # a model of its own, so the checks do not depend on the models of this computer (a runner has none)
+    $connModels = Join-Path ([System.IO.Path]::GetTempPath()) ('forge-models-test-' + [guid]::NewGuid().ToString('N'))
+    $tempKey = Join-Path ([System.IO.Path]::GetTempPath()) ('forge-connect-test-' + [guid]::NewGuid().ToString('N') + '.txt')
+    $madeKey = 'forge-made-up-key-' + [guid]::NewGuid().ToString('N')
+    try {
+        [System.IO.File]::WriteAllText($tempKey, $madeKey); $script:keyFile = $tempKey
+        New-Item -ItemType Directory -Force -Path $connModels | Out-Null; [System.IO.File]::WriteAllBytes((Join-Path $connModels 'Connect-Q4.gguf'), [byte[]](1, 2, 3))
+        $script:ModelsDir = $connModels; Update-Models; $ui.ModelBox.SelectedIndex = 0
+        $ui.PortBox.Text = '8099'; $ui.CtxBox.Text = '64768'; $ui['T_Parallel'].Text = ''; $ui.KeyChk.IsChecked = $true
+        $connTools = @('Claude Code', 'opencode', 'Continue', 'Other (OpenAI API)')
+        $blocks = @{}; foreach ($t in $connTools) { $blocks[$t] = Get-ConnectBlock $t (Get-ConnectFacts) }
+        $ui.ConnectToolBox.SelectedIndex = 0; Update-ConnectCard
+        # AC-1.1: the port of the Port box, in both addresses and in each block
+        $noPort = @($connTools | Where-Object { $blocks[$_] -notmatch '127\.0\.0\.1:8099' })
+        Assert-Check ($ui.ConnectInfoText.Text -match 'http://127\.0\.0\.1:8099/v1 ' -and $ui.ConnectInfoText.Text -match 'http://127\.0\.0\.1:8099 ' -and $noPort.Count -eq 0) "the Connect card follows the port (blocks without port 8099: [$($noPort -join ', ')])"
+        # AC-1.2: Claude Code gets the Anthropic address with no /v1, and the key as a Bearer token
+        $cc = $blocks['Claude Code']
+        Assert-Check ($cc -match "ANTHROPIC_BASE_URL = 'http://127\.0\.0\.1:8099'" -and $cc -match 'ANTHROPIC_AUTH_TOKEN = ' -and $cc -notmatch 'ANTHROPIC_API_KEY' -and $cc -match "ANTHROPIC_MODEL = 'Connect-Q4\.gguf'") 'the Claude Code block sends the key in a header that the server reads, and names the model as the server does'
+        # AC-1.3: no block holds the key; each one reads the key file when it runs, and Copy gives the block
+        $script:copiedText = ''; $script:setClipboard = { param([string]$text) $script:copiedText = $text }
+        $ui.ConnectCopyBtn.RaiseEvent([Windows.RoutedEventArgs]::new([Windows.Controls.Primitives.ButtonBase]::ClickEvent))
+        $withKey = @(@($connTools | Where-Object { $blocks[$_].Contains($madeKey) }) + @(if ($script:copiedText.Contains($madeKey)) { 'Copy' }))
+        Assert-Check ($withKey.Count -eq 0 -and $script:copiedText -ceq $ui.ConnectBox.Text -and $cc.Contains($tempKey)) "a copied block holds no key (with the key: [$($withKey -join ', ')] | Copy gives the block: $($script:copiedText -ceq $ui.ConnectBox.Text))"
+        # AC-1.6: with the key box off, no block names the key file
+        $ui.KeyChk.IsChecked = $false
+        $named = @($connTools | Where-Object { $b = Get-ConnectBlock $_ (Get-ConnectFacts); $b.Contains('api-key.txt') -or $b.Contains($tempKey) })
+        Assert-Check ($named.Count -eq 0) "a server with no key gets blocks with no key (blocks that name the key file: [$($named -join ', ')])"
+        # AC-1.7: the context of one request: all of it with Parallel empty, a share with a Parallel value
+        $ui['T_Parallel'].Text = ''; Update-ConnectCard; $c1 = $ui.ConnectInfoText.Text
+        $ui['T_Parallel'].Text = '4'; Update-ConnectCard; $c4 = $ui.ConnectInfoText.Text
+        Assert-Check ($c1 -match '64,768 tokens for one request' -and $c4 -match '16,192 tokens for one request') 'the Connect card shows the context of one request (Parallel empty, and 4)'
+        # AC-1.4: only this computer can connect
+        Assert-Check ((@(Get-ServerArgs) -join ' ') -match '--host 127\.0\.0\.1 ' -and $c1 -match 'only this computer can connect') 'only this computer can connect (--host 127.0.0.1)'
+        # Codex review F2 and F8 (RC-2.1, RC-2.3, RC-2.4): a model name and a key file path with the signs of
+        # PowerShell, JSON and YAML come back from each block as the same literal text, and a block reads the
+        # first key of a key file with a comment, an empty line and two keys. The PowerShell lines of the blocks
+        # run here with $env: replaced by variables; the JSON is read by ConvertFrom-Json, the YAML strings by
+        # a reader of double-quoted YAML.
+        $hostile = 'ev il''"$(Write-Output INJECTED)`x#${{ secrets.A }}{env:B}' + [char]0x2019 + 'q.gguf'
+        $hostDir = Join-Path ([System.IO.Path]::GetTempPath()) ('forge-connect-test-' + [guid]::NewGuid().ToString('N') + '\it''s $(k) `#x')
+        $hostKey = Join-Path $hostDir 'api-key.txt'; $keyOne = 'key-one-' + [guid]::NewGuid().ToString('N')
+        New-Item -ItemType Directory -Force -Path $hostDir | Out-Null
+        [System.IO.File]::WriteAllText($hostKey, "# a comment`n`n$keyOne`nkey-two`n")
+        $script:keyFile = $hostKey; $ui.KeyChk.IsChecked = $true; $ui.PortBox.Text = '8099'
+        $fH = Get-ConnectFacts; $fH.Model = $hostile
+        $hb = @{}; foreach ($t in $connTools) { $hb[$t] = Get-ConnectBlock $t $fH }
+        $psOut = $null; $psErr = ''
+        try {
+            $psLines = @(@(($hb['Claude Code'] + "`r`n" + $hb['opencode']) -split "`r`n") | Where-Object { $_ -clike '$env:*' }) -creplace '^\$env:', '$$blk_'
+            $psOut = & ([scriptblock]::Create(($psLines -join "`n") + "`n" + '[pscustomobject]@{ Model = $blk_ANTHROPIC_MODEL; Haiku = $blk_ANTHROPIC_DEFAULT_HAIKU_MODEL; Url = $blk_ANTHROPIC_BASE_URL; Token = $blk_ANTHROPIC_AUTH_TOKEN; OcKey = $blk_FORGE_API_KEY }'))
+        } catch { $psErr = $_.Exception.Message }
+        $ocLines = @($hb['opencode'] -split "`r`n"); $j0 = [array]::IndexOf($ocLines, '{'); $j1 = [array]::LastIndexOf($ocLines, '}')
+        $ocRaw = if ($j0 -ge 0 -and $j1 -gt $j0) { $ocLines[$j0..$j1] -join "`n" } else { '' }
+        $oc = try { $ocRaw | ConvertFrom-Json -AsHashtable } catch { $null }
+        $ocNames = @(if ($oc) { $oc.provider.forge.models.Keys })
+        $jsonOk = $ocNames.Count -eq 1 -and $ocNames[0] -ceq $hostile -and [string]$oc.provider.forge.models[$hostile].name -ceq $hostile -and [string]$oc.provider.forge.options.baseURL -ceq 'http://127.0.0.1:8099/v1' -and ([regex]::Matches($ocRaw, '\{env:')).Count -eq 1
+        $yv = @{}
+        foreach ($l in @($hb['Continue'] -split "`r`n")) {
+            if ($l -cmatch '^    (model|apiBase): "((?:[^"\\]|\\.)*)"$') {
+                $yk = $Matches[1]; $yt = $Matches[2]
+                $yv[$yk] = $yt -replace '\\(x[0-9a-fA-F]{2}|u[0-9a-fA-F]{4}|["\\/])', { $g = $_.Groups[1].Value; if ($g.Length -gt 1) { [string][char][Convert]::ToInt32($g.Substring(1), 16) } else { $g } }
+            }
+        }
+        $yamlOk = [string]$yv['model'] -ceq $hostile -and [string]$yv['apiBase'] -ceq 'http://127.0.0.1:8099/v1' -and ([regex]::Matches($hb['Continue'], '\$\{\{')).Count -eq 1
+        $otherOk = @($hb['Other (OpenAI API)'] -split "`r`n") -ccontains ('Model:     ' + $hostile)
+        Assert-Check ($psOut -and $psOut.Model -ceq $hostile -and $psOut.Haiku -ceq $hostile -and $psOut.Url -ceq 'http://127.0.0.1:8099' -and $jsonOk -and $yamlOk -and $otherOk) "a model name with the signs of PowerShell, JSON and YAML comes back as literal text from each block (PowerShell: $(if ($psOut) { "[$($psOut.Model)]" } else { "did not run: $psErr" }) | JSON: $jsonOk | YAML: $yamlOk | Other: $otherOk)"
+        $wordsOk = $hb['Continue'] -match 'the first line of the key file that is not empty or a comment' -and $hb['Other (OpenAI API)'] -match 'the first line of .+ that is not empty or a comment'
+        Assert-Check ($psOut -and $psOut.Token -ceq $keyOne -and $psOut.OcKey -ceq $keyOne -and $wordsOk) "a block reads the first key of a key file with a comment, an empty line and two keys (Claude Code gets the first key: $($psOut.Token -ceq $keyOne) | opencode: $($psOut.OcKey -ceq $keyOne) | the words of Continue and Other: $wordsOk)"
+        # Codex review F3 (RC-2.2): a port that is not a whole number from 1 to 65535 gives no address. The card
+        # says why and Copy is off, and the adopt check of Update-Status sends no request (a stand-in for Get-Text).
+        $keepGetText = ${function:Get-Text}; $keepStateP = $script:state; $script:textCalls = [System.Collections.Generic.List[string]]::new()
+        $cardBad = @(); $sentBad = @()
+        try {
+            ${function:Get-Text} = { param([string]$url) $script:textCalls.Add($url); throw 'a stand-in: no request' }
+            foreach ($bp in '8080@attacker.example', '0', '70000', '80 80', '-1', '0x50') {
+                $ui.PortBox.Text = $bp; Update-ConnectCard
+                $script:copiedText = ''
+                $ui.ConnectCopyBtn.RaiseEvent([Windows.RoutedEventArgs]::new([Windows.Controls.Primitives.ButtonBase]::ClickEvent))
+                if ($ui.ConnectCopyBtn.IsEnabled -or $script:copiedText -or $ui.ConnectInfoText.Text -notmatch 'port' -or ($ui.ConnectInfoText.Text + $ui.ConnectBox.Text) -match '127\.0\.0\.1|attacker') { $cardBad += $bp }
+                $script:state = 'Stopped'; $n0 = $script:textCalls.Count
+                Update-Status
+                if ($script:textCalls.Count -ne $n0) { $sentBad += $bp }
+            }
+        } finally { ${function:Get-Text} = $keepGetText; $script:state = $keepStateP; $ui.PortBox.Text = '8099' }
+        Assert-Check ($cardBad.Count -eq 0 -and $sentBad.Count -eq 0) "a port that is not a whole number from 1 to 65535 gives no address and no request (the card took: [$($cardBad -join ', ')] | the adopt check sent a request for: [$($sentBad -join ', ')])"
+        # Start refuses such a port before it reads the server program or sends a request (no server starts here:
+        # the program path is empty while Start runs, so a Start without this check stops at the program)
+        $keepExeP = $script:ServerExe; $logP = $ui.LogBox.Text.Length; $n0 = $script:textCalls.Count
+        try {
+            ${function:Get-Text} = { param([string]$url) $script:textCalls.Add($url); throw 'a stand-in: no request' }
+            $script:ServerExe = ''; $ui.PortBox.Text = '8080@attacker.example'
+            Start-Server
+        } finally { ${function:Get-Text} = $keepGetText; $script:ServerExe = $keepExeP; $ui.PortBox.Text = '8099'; if ($script:state -ne $keepStateP) { Set-State $keepStateP $keepStateP } }
+        $startLogP = $ui.LogBox.Text.Substring($logP)
+        Assert-Check ($startLogP -match 'Not started: the port must be a whole number from 1 to 65535' -and $script:textCalls.Count -eq $n0 -and $script:activePort -ne '8080@attacker.example') "Start refuses a port that is not a whole number from 1 to 65535 (log: [$($startLogP.Trim())] | requests: $($script:textCalls.Count - $n0))"
+    } finally {
+        $script:keyFile = $keepConn.KeyFile; $script:setClipboard = $keepConn.Clip
+        $ui.PortBox.Text = $keepConn.Port; $ui.CtxBox.Text = $keepConn.Ctx; $ui['T_Parallel'].Text = $keepConn.Np; $ui.KeyChk.IsChecked = $keepConn.Key; $ui.ConnectToolBox.SelectedIndex = $keepConn.Tool
+        $script:ModelsDir = $keepConn.Models; Update-Models
+        for ($i = 0; $i -lt $ui.ModelBox.Items.Count; $i++) { if ($ui.ModelBox.Items[$i].Path -eq $keepConn.Sel) { $ui.ModelBox.SelectedIndex = $i; break } }
+        Remove-Item -LiteralPath $tempKey -Force -ErrorAction Ignore
+        Remove-Item -LiteralPath $connModels -Recurse -Force -ErrorAction Ignore
+        if ($hostDir) { Remove-Item -LiteralPath (Split-Path $hostDir) -Recurse -Force -ErrorAction Ignore }
+    }
+    # Plan item 3, AC-3.4: the log filter shows only the lines that hold each typed word (case ignored), new
+    # lines too, and it reads the lines after Add-Log masked them, so a key stays masked in the filtered view.
+    # Clear also empties the kept lines.
+    $keepLF = [pscustomobject]@{ Sv = $script:secretValues; Log = $ui.LogBox.Text }
+    $fKey = 'sk-filter-test-' + [guid]::NewGuid().ToString('N').Substring(0, 12)
+    $fShown = ''; $fMore = ''; $fAll = ''; $fErr = ''
+    try {
+        $script:secretValues = @($fKey)
+        $ui.LogFilterBox.Text = ''
+        $ui.ClearBtn.RaiseEvent([Windows.RoutedEventArgs]::new([Windows.Controls.Primitives.ButtonBase]::ClickEvent))
+        Add-Log 'srv  load_model: loading the model'
+        Add-Log "srv  send_error: task 7: the request is larger than the context, key $fKey"
+        Add-Log 'srv  update_slots: all slots are idle'
+        $ui.LogFilterBox.Text = 'ERROR larger'
+        $fShown = $ui.LogBox.Text
+        Add-Log "srv  send_error: task 8: larger than the context again, key $fKey"
+        Add-Log 'srv  update_slots: an error of another kind'
+        $fMore = $ui.LogBox.Text
+        $ui.LogFilterBox.Text = ''
+        $fAll = $ui.LogBox.Text
+    } catch { $fErr = "$_" } finally {
+        try { $ui.LogFilterBox.Text = '' } catch { }
+        $script:secretValues = $keepLF.Sv
+        $ui.LogBox.Text = $keepLF.Log
+    }
+    $fl1 = @($fShown -split "`r`n" | Where-Object { $_ }); $fl2 = @($fMore -split "`r`n" | Where-Object { $_ }); $fl3 = @($fAll -split "`r`n" | Where-Object { $_ })
+    $fKeyShown = ($fShown + $fMore + $fAll).Contains($fKey)
+    $fOk = -not $fErr -and $fl1.Count -eq 1 -and $fl1[0] -match 'task 7' -and $fl1[0] -match '\*\*\*' -and $fl2.Count -eq 2 -and $fl2[1] -match 'task 8' -and $fl3.Count -eq 5 -and -not $fKeyShown
+    Assert-Check $fOk "the log filter shows only the lines with each typed word, and no key (filtered: $($fl1.Count), want 1 | with two new lines: $($fl2.Count), want 2 | all after Clear: $($fl3.Count), want 5 | key shown: $fKeyShown$(if ($fErr) { " | error: $fErr" }))"
+    # Plan item 3: saved answers of llama-server, in the form of tools/server/server-task.cpp (to_metrics) and
+    # tools/server/server-context.cpp (server_slot::to_json) of e07f2c6cb. The counters have other values than
+    # the two speeds, so a reader of the wrong line gets a wrong number.
+    $sampleMetricsBusy = (@('# HELP llamacpp:prompt_tokens_total Number of prompt tokens processed, excluding cached tokens', '# TYPE llamacpp:prompt_tokens_total counter', 'llamacpp:prompt_tokens_total 21904',
+        '# HELP llamacpp:prompt_seconds_total Total time spent processing prompts', '# TYPE llamacpp:prompt_seconds_total counter', 'llamacpp:prompt_seconds_total 33.4352',
+        '# HELP llamacpp:tokens_predicted_total Number of generation tokens processed', '# TYPE llamacpp:tokens_predicted_total counter', 'llamacpp:tokens_predicted_total 1203',
+        '# HELP llamacpp:tokens_predicted_seconds_total Total time spent generating tokens', '# TYPE llamacpp:tokens_predicted_seconds_total counter', 'llamacpp:tokens_predicted_seconds_total 33.2311',
+        '# HELP llamacpp:n_tokens_max Largest observed sequence length (prompt + generation)', '# TYPE llamacpp:n_tokens_max counter', 'llamacpp:n_tokens_max 23107',
+        '# HELP llamacpp:prompt_tokens_seconds Average prompt throughput in tokens/s', '# TYPE llamacpp:prompt_tokens_seconds gauge', 'llamacpp:prompt_tokens_seconds 655.123',
+        '# HELP llamacpp:predicted_tokens_seconds Average generation throughput in tokens/s', '# TYPE llamacpp:predicted_tokens_seconds gauge', 'llamacpp:predicted_tokens_seconds 36.2',
+        '# HELP llamacpp:requests_processing Number of requests processing', '# TYPE llamacpp:requests_processing gauge', 'llamacpp:requests_processing 1',
+        '# HELP llamacpp:requests_deferred Number of requests deferred', '# TYPE llamacpp:requests_deferred gauge', 'llamacpp:requests_deferred 0') -join "`n") + "`n"
+    $sampleMetricsIdle = (@('llamacpp:prompt_tokens_total 25000', 'llamacpp:prompt_seconds_total 38.1', 'llamacpp:tokens_predicted_total 1500', 'llamacpp:tokens_predicted_seconds_total 41.4',
+        'llamacpp:n_tokens_max 25300', 'llamacpp:prompt_tokens_seconds 0', 'llamacpp:predicted_tokens_seconds 0', 'llamacpp:requests_processing 0', 'llamacpp:requests_deferred 0') -join "`n") + "`n"
+    $sampleSlotsBusy = '[{"id":0,"n_ctx":64768,"speculative":false,"is_processing":true,"id_task":12,"n_prompt_tokens":21904,"n_prompt_tokens_processed":2048,"n_prompt_tokens_cache":19856,"params":{"n_predict":-1},"next_token":[{"has_next_token":true,"has_new_line":false,"n_remain":-1,"n_decoded":120}]},' +
+        '{"id":1,"n_ctx":64768,"speculative":false,"is_processing":false,"id_task":9,"n_prompt_tokens":30000,"n_prompt_tokens_processed":30000,"n_prompt_tokens_cache":0,"params":{"n_predict":-1},"next_token":[{"has_next_token":false,"has_new_line":false,"n_remain":-1,"n_decoded":800}]},' +
+        '{"id":2,"n_ctx":64768,"speculative":false,"is_processing":false},{"id":3,"n_ctx":64768,"speculative":false,"is_processing":false}]'
+    $sampleSlots2Busy = '[{"id":0,"n_ctx":64768,"is_processing":true,"id_task":12,"n_prompt_tokens":21904},{"id":1,"n_ctx":64768,"is_processing":false,"id_task":9,"n_prompt_tokens":50000},' +
+        '{"id":2,"n_ctx":64768,"is_processing":false},{"id":3,"n_ctx":64768,"is_processing":true,"id_task":14,"n_prompt_tokens":40000}]'
+    $sampleSlotsOld = '[{"id":0,"n_ctx":4096,"is_processing":true,"id_task":3},{"id":1,"n_ctx":4096,"is_processing":false}]'
+    # helpers for the checks on real connections; each wait has an end, so a check fails and never hangs
+    $waitPending = { param($l, [int]$ms) $end = [DateTime]::UtcNow.AddMilliseconds($ms); while (-not $l.Pending() -and [DateTime]::UtcNow -lt $end) { Start-Sleep -Milliseconds 20 }; $l.Pending() }
+    $readHead = { param($st) $buf = [byte[]]::new(8192); $sb = [System.Text.StringBuilder]::new(); try { while (-not $sb.ToString().Contains("`r`n`r`n")) { $n = $st.Read($buf, 0, $buf.Length); if ($n -le 0) { break }; [void]$sb.Append([System.Text.Encoding]::ASCII.GetString($buf, 0, $n)) } } catch { }; $sb.ToString() }
+    $answer = { param($st, [string]$body, [string]$type) $b = [System.Text.Encoding]::UTF8.GetBytes($body); $h = [System.Text.Encoding]::ASCII.GetBytes("HTTP/1.1 200 OK`r`nContent-Type: $type`r`nContent-Length: $($b.Length)`r`n`r`n"); $st.Write($h, 0, $h.Length); $st.Write($b, 0, $b.Length); $st.Flush() }
+    $waitRound = { param([int]$ms) $end = [DateTime]::UtcNow.AddMilliseconds($ms); while ($script:statsRound -and -not $script:statsRound.Task.IsCompleted -and [DateTime]::UtcNow -lt $end) { Start-Sleep -Milliseconds 20 } }
+    # true when the other side closed the connection with no byte sent (an end, or a reset), false on a byte or a timeout
+    $closedNoBytes = { param($st, [int]$ms) $st.ReadTimeout = $ms; try { return ($st.Read([byte[]]::new(64), 0, 64) -eq 0) } catch { $se = $_.Exception; while ($se -and $se -isnot [System.Net.Sockets.SocketException]) { $se = $se.InnerException }; return [bool]($se -and $se.SocketErrorCode -eq 'ConnectionReset') } }
+    # Plan item 3, AC-3.1 and AC-3.5, on real connections in this process (127.0.0.1 only). A stand-in for the
+    # runner names this process as the server, and a listener plays the server. The live numbers go out only on a
+    # connection that Open-CheckedConnection checked, with the key: /metrics, then /slots (a request is in work),
+    # on that one connection. The port of the Port box gets nothing. When the server ends, the connection closes
+    # and no new one comes. A connection that the server closed is not made again without a check. A process
+    # with another id, or with this id and another start time, gets no byte.
+    $keepM = [pscustomobject]@{ Runner = $script:runner; Health = ${function:Get-LlamaHealth}; Text = ${function:Get-Text}; State = $script:state; Port = $ui.PortBox.Text
+        Active = $script:activePort; External = $script:external; KeyReq = $script:keyRequired; Key = $script:startKey; Tick = $script:tick; Stop = $script:stopAsked; Blocked = $script:speedBlocked }
+    $mKey = 'sk-live-test-' + [guid]::NewGuid().ToString('N').Substring(0, 12)
+    $meStart = (Get-Process -Id $PID).StartTime
+    $mL1 = $null; $mL2 = $null; $mErr = ''
+    $mR = @{ Req1 = ''; Req2 = ''; Shown = ''; Slots = ''; Bar = ''; L1More = $null; L2Got = $null; Closed = $null; AfterStop = $null; Reconnect = $null; OtherPid = 'not run'; OtherStart = 'not run'; SlotsIdle = $null }
+    try {
+        ${function:Get-LlamaHealth} = { param([string]$port) if ($script:state -eq 'Ready') { 'ready' } else { 'none' } }
+        ${function:Get-Text} = { param([string]$url) throw 'a stand-in: no request' }
+        $mL1 = [System.Net.Sockets.TcpListener]::new([System.Net.IPAddress]::Loopback, 0); $mL1.Start(); $mP1 = $mL1.LocalEndpoint.Port
+        $mL2 = [System.Net.Sockets.TcpListener]::new([System.Net.IPAddress]::Loopback, 0); $mL2.Start(); $mP2 = $mL2.LocalEndpoint.Port
+        $fakeM = [pscustomobject]@{ Running = $true; ExitCode = 0; P = [pscustomobject]@{ Id = $PID; StartTime = $meStart }; Lines = [System.Collections.Concurrent.ConcurrentQueue[string]]::new() }
+        $fakeM | Add-Member -MemberType ScriptMethod -Name Start -Value { param($exe, $arguments, $cwd, $key, $envs) }
+        $fakeM | Add-Member -MemberType ScriptMethod -Name Stop -Value { $this.Running = $false }
+        $script:runner = $fakeM
+        $script:external = $false; $script:activePort = [string]$mP1; $ui.PortBox.Text = [string]$mP2
+        $script:keyRequired = $true; $script:startKey = $mKey; $script:stopAsked = $false; $script:speedBlocked = $false
+        Set-State 'Stopped' 'Stopped'; Set-State 'Ready' 'Ready'
+        $script:tick = 0
+        Update-Status                                   # the first round: /metrics
+        if (& $waitPending $mL1 5000) {
+            $mC1 = $mL1.AcceptTcpClient(); $st1 = $mC1.GetStream(); $st1.ReadTimeout = 5000
+            $mR.Req1 = & $readHead $st1
+            & $answer $st1 $sampleMetricsBusy 'text/plain; version=0.0.4'
+            & $waitRound 5000
+            Update-Status                               # reads /metrics: a request is in work, so /slots comes next
+            $mR.Req2 = & $readHead $st1
+            & $answer $st1 $sampleSlotsBusy 'application/json; charset=utf-8'
+            & $waitRound 5000
+            Update-Status                               # reads /slots
+            $mR.Shown = $ui.LiveText.Text; $mR.Slots = $ui.SlotsText.Text; $mR.Bar = $ui.SpeedText.Text
+            $mR.L1More = $mL1.Pending(); $mR.L2Got = $mL2.Pending()
+            # the server ends: Update-Status sets Failed, and the connection of the numbers closes
+            $fakeM.Running = $false
+            Update-Status
+            $mR.Closed = & $closedNoBytes $st1 3000
+            foreach ($i in 1..4) { Update-Status }
+            $mR.AfterStop = $mL1.Pending() -or $mL2.Pending()
+            $mC1.Close()
+        }
+        # a connection that the server closed: the client makes no new one by itself
+        $fakeM.Running = $true; $script:stopAsked = $false
+        Set-State 'Stopped' 'Stopped'; Set-State 'Ready' 'Ready'
+        Update-Status
+        if (& $waitPending $mL1 5000) {
+            $mC3 = $mL1.AcceptTcpClient(); $st3 = $mC3.GetStream(); $st3.ReadTimeout = 5000
+            [void](& $readHead $st3); & $answer $st3 $sampleMetricsIdle 'text/plain; version=0.0.4'
+            & $waitRound 5000
+            Update-Status                               # reads /metrics: nothing in work, so no /slots
+            $mR.SlotsIdle = [bool]$script:statsRound
+            $mC3.Close()                                # the server ends this connection
+            $script:statsNext = 0
+            Update-Status                               # the next round: its request finds the connection closed
+            & $waitRound 5000
+            Update-Status                               # reads the failure
+            Start-Sleep -Milliseconds 300
+            $mR.Reconnect = $mL1.Pending()
+        }
+        # another process holds the server side: first a process with another id, then a process with this id
+        # and another start time (a new process with an old id)
+        foreach ($case in @(@{ Name = 'OtherPid'; Id = 4; Start = $meStart }, @{ Name = 'OtherStart'; Id = $PID; Start = $meStart.AddMinutes(-5) })) {
+            if ($mL1.Pending()) { $mL1.AcceptTcpClient().Close() }
+            $fakeM.P = [pscustomobject]@{ Id = $case.Id; StartTime = $case.Start }
+            Set-State 'Stopped' 'Stopped'; Set-State 'Ready' 'Ready'
+            Update-Status
+            $got = 'no connection'
+            if (& $waitPending $mL1 5000) { $cs = $mL1.AcceptTcpClient(); $got = if (& $closedNoBytes $cs.GetStream() 3000) { 'closed with no byte' } else { 'bytes or open' }; $cs.Close() }
+            $mR[$case.Name] = "$got | said not asked: $($ui.LiveText.Text -match 'not asked')"
+        }
+    } catch { $mErr = "$_" } finally {
+        try { if (Get-Command Stop-Monitor -ErrorAction Ignore) { Stop-Monitor } } catch { }
+        foreach ($l in $mL1, $mL2) { if ($l) { try { $l.Stop() } catch { } } }
+        $script:runner = $keepM.Runner; ${function:Get-LlamaHealth} = $keepM.Health; ${function:Get-Text} = $keepM.Text
+        $script:activePort = $keepM.Active; $script:external = $keepM.External; $script:keyRequired = $keepM.KeyReq; $script:startKey = $keepM.Key
+        $script:tick = $keepM.Tick; $script:stopAsked = $keepM.Stop; $script:speedBlocked = $keepM.Blocked
+        Set-State $keepM.State $keepM.State; $ui.PortBox.Text = $keepM.Port
+    }
+    $mBearer = "(?m)^Authorization: Bearer $([regex]::Escape($mKey))\r?$"
+    $okReq = $mR.Req1 -match '^GET /metrics HTTP/1\.1' -and $mR.Req1 -match $mBearer -and $mR.Req2 -match '^GET /slots HTTP/1\.1' -and $mR.Req2 -match $mBearer
+    $okShown = $mR.Shown -match 'Generation 36\.2 t/s   Prompt 655\.1 t/s' -and $mR.Slots -ceq 'Slots: 1 busy, 3 idle. The busy slot holds 21,904 of 64,768 tokens.' -and $mR.Bar -match '^Speed: generation 36\.2 t/s, prompt 655\.1 t/s' -and $mR.Shown -match 'RAM \d+ / \d+ GB'
+    $okConn = $mR.L1More -eq $false -and $mR.L2Got -eq $false -and $mR.Closed -eq $true -and $mR.AfterStop -eq $false -and $mR.Reconnect -eq $false -and $mR.SlotsIdle -eq $false
+    $okOther = $mR.OtherPid -ceq 'closed with no byte | said not asked: True' -and $mR.OtherStart -ceq 'closed with no byte | said not asked: True'
+    Assert-Check (-not $mErr -and $okReq -and $okShown -and $okConn -and $okOther) "the live numbers come only from the server of this window, with its key, on one checked connection, and stop with it (two requests with the key: $okReq | shown: [$($mR.Shown)] [$($mR.Slots)] [$($mR.Bar)] | a second connection: $($mR.L1More) | to the Port box port: $($mR.L2Got) | closed when the server ended: $($mR.Closed) | a connection after: $($mR.AfterStop) | a new connection without a check: $($mR.Reconnect) | /slots while idle: $($mR.SlotsIdle) | another id: $($mR.OtherPid) | another start time: $($mR.OtherStart)$(if ($mErr) { " | error: $mErr" }))"
+    # Plan item 3, AC-3.1 (which server): the monitor gives Open-CheckedConnection the port of the server that this
+    # window started, with the id and the start time of its process, never the port of the Port box. It asks
+    # nothing of a server started outside Forge, of a server that loads, of a stopped one, or after a refusal.
+    # After a failed check it waits 30 s. A stand-in records each call; nothing connects.
+    $keepR = [pscustomobject]@{ Occ = ${function:Open-CheckedConnection}; Runner = $script:runner; Health = ${function:Get-LlamaHealth}; Text = ${function:Get-Text}; State = $script:state; Port = $ui.PortBox.Text
+        Active = $script:activePort; External = $script:external; Tick = $script:tick; Stop = $script:stopAsked; Blocked = $script:speedBlocked; KeyReq = $script:keyRequired
+        Key = $script:startKey; Feed = $script:feedStarted; Ours = ${function:Test-PortIsOurs} }
+    $script:occCalls = [System.Collections.Generic.List[string]]::new(); $rErr = ''; $rSeen = @{}
+    try {
+        ${function:Open-CheckedConnection} = { param([int]$port, [int]$serverPid, [datetime]$serverStart) $script:occCalls.Add("$port|$serverPid|$($serverStart.ToString('s'))"); return $null }
+        ${function:Get-LlamaHealth} = { param([string]$port) $script:healthNow }
+        ${function:Get-Text} = { param([string]$url) $script:occCalls.Add("text $url"); throw 'a stand-in: no request' }
+        $fakeR = [pscustomobject]@{ Running = $true; ExitCode = 0; P = [pscustomobject]@{ Id = 4242; StartTime = [datetime]'2026-12-09T10:00:00' }; Lines = [System.Collections.Concurrent.ConcurrentQueue[string]]::new() }
+        $fakeR | Add-Member -MemberType ScriptMethod -Name Start -Value { param($exe, $arguments, $cwd, $key, $envs) }
+        $fakeR | Add-Member -MemberType ScriptMethod -Name Stop -Value { $this.Running = $false }
+        $script:runner = $fakeR; $script:activePort = '8123'; $ui.PortBox.Text = '8124'; $script:external = $false; $script:stopAsked = $false; $script:speedBlocked = $false; $script:keyRequired = $false
+        $script:healthNow = 'ready'; Set-State 'Stopped' 'Stopped'; Set-State 'Ready' 'Ready'; $script:tick = 100
+        Update-Status; $rSeen.First = ($script:occCalls -join ', ')
+        foreach ($i in 1..20) { Update-Status }
+        $rSeen.During = $script:occCalls.Count
+        $script:tick += 30; Update-Status; $rSeen.After = $script:occCalls.Count
+        $script:speedBlocked = $true; $script:tick += 60; Update-Status; $rSeen.Blocked = $script:occCalls.Count
+        $script:speedBlocked = $false; $script:occCalls.Clear()
+        # an outside server is adopted from Stopped, as Update-Status does: the numbers of the server before are gone
+        Set-State 'Stopped' 'Stopped'; $script:external = $true; Set-State 'Ready' 'Ready (started outside)'; foreach ($i in 1..6) { $script:tick += 3; Update-Status }
+        $rSeen.Outside = $script:occCalls.Count; $rSeen.OutsideText = $ui.SlotsText.Text; $rSeen.OutsideMem = $ui.LiveText.Text
+        $script:external = $false; $script:healthNow = 'loading'; Set-State 'Loading' 'Loading model...'; foreach ($i in 1..6) { $script:tick += 3; Update-Status }
+        $rSeen.Loading = $script:occCalls.Count
+        $script:healthNow = 'none'; Set-State 'Stopped' 'Stopped'; foreach ($i in 1..6) { $script:tick += 3; Update-Status }
+        $rSeen.Stopped = $script:occCalls.Count
+        # the loading progress of a start with a key (the one other request with the key): the same port, id and start time
+        ${function:Test-PortIsOurs} = { param([string]$port) $true }
+        $script:healthNow = 'loading'; Set-State 'Loading' 'Loading model...'
+        $script:keyRequired = $true; $script:startKey = 'sk-progress-test'; $script:feedStarted = $false; $script:occCalls.Clear()
+        Update-Status; $rSeen.Progress = ($script:occCalls -join ', ')
+        # a round with no answer that did not end the connection (for example, the time ran out): no new lookup for 30 s
+        $script:failTask = [System.Threading.Tasks.Task]::FromResult([string[]]@('0', ''))
+        $fakeS = [pscustomobject]@{ Spent = $false }
+        $fakeS | Add-Member -MemberType ScriptMethod -Name Get -Value { param($url, $key) $script:failTask }
+        $fakeS | Add-Member -MemberType ScriptMethod -Name Dispose -Value { }
+        $script:keyRequired = $false; $script:healthNow = 'ready'; Set-State 'Stopped' 'Stopped'; Set-State 'Ready' 'Ready'; $script:occCalls.Clear()
+        $script:stats = $fakeS
+        Update-Status; Update-Status
+        foreach ($i in 1..10) { Update-Status }
+        $rSeen.FailWait = $script:occCalls.Count
+    } catch { $rErr = "$_" } finally {
+        try { Stop-Monitor } catch { }
+        ${function:Open-CheckedConnection} = $keepR.Occ; $script:runner = $keepR.Runner; ${function:Get-LlamaHealth} = $keepR.Health; ${function:Get-Text} = $keepR.Text
+        $script:activePort = $keepR.Active; $script:external = $keepR.External; $script:tick = $keepR.Tick; $script:stopAsked = $keepR.Stop; $script:speedBlocked = $keepR.Blocked; $script:keyRequired = $keepR.KeyReq
+        $script:startKey = $keepR.Key; $script:feedStarted = $keepR.Feed; ${function:Test-PortIsOurs} = $keepR.Ours
+        Set-State $keepR.State $keepR.State; $ui.PortBox.Text = $keepR.Port
+    }
+    $rOk = -not $rErr -and $rSeen.First -ceq '8123|4242|2026-12-09T10:00:00' -and $rSeen.During -eq 1 -and $rSeen.After -eq 2 -and $rSeen.Blocked -eq 2 -and $rSeen.Outside -eq 0 -and $rSeen.OutsideText -ceq 'Forge shows the speed and the slots only for a server that it started.' -and $rSeen.OutsideMem -match 'RAM \d+ / \d+ GB' -and $rSeen.FailWait -eq 0 -and $rSeen.Loading -eq 0 -and $rSeen.Stopped -eq 0 -and $rSeen.Progress -ceq '8123|4242|2026-12-09T10:00:00'
+    Assert-Check $rOk "the live numbers ask only the port, id and start time of the server of this window, never a server started outside, and wait after a failed check (first: [$($rSeen.First)] | in the next 20 s: $($rSeen.During), want 1 | after 30 s: $($rSeen.After), want 2 | after a refusal: $($rSeen.Blocked), want 2 | started outside: $($rSeen.Outside) [$($rSeen.OutsideText)] [$($rSeen.OutsideMem)] | after a round with no answer: $($rSeen.FailWait), want 0 | loading: $($rSeen.Loading) | stopped: $($rSeen.Stopped) | the loading progress with a key: [$($rSeen.Progress)]$(if ($rErr) { " | error: $rErr" }))"
+    # Plan item 3, AC-3.2: the speed comes from a saved /metrics sample (the two gauges, not the counters). A 0
+    # after a time with no work keeps the speed of the last work. /slots is asked only while a request is in work
+    # (a request for /slots wakes a sleeping server). A refusal stops the requests until the next start. The bar
+    # at the bottom shows the same numbers.
+    $keepS = [pscustomobject]@{ Live = $script:live; State = $script:state; External = $script:external; Blocked = $script:speedBlocked; SlotsOff = $script:slotsOff; Gpu = $script:gpuMem; Hidden = $script:hidden }
+    $sErr = ''; $sR = @{}
+    try {
+        $mb = Read-ServerMetrics $sampleMetricsBusy; $sR.Parse = "$($mb.Gen) $($mb.Prompt) $($mb.Busy)"
+        $sR.None = $null -eq (Read-ServerMetrics 'not metrics')
+        $keepCul = [System.Globalization.CultureInfo]::CurrentCulture
+        try { [System.Globalization.CultureInfo]::CurrentCulture = 'de-DE'; $sR.Gb = Format-GpuGb 11673; $sR.Here = '{0:N1}' -f 11.4 } finally { [System.Globalization.CultureInfo]::CurrentCulture = $keepCul }
+        $script:external = $false; $script:speedBlocked = $false; $script:slotsOff = $false; $script:gpuMem = @(11673, 12227); $script:hidden = 0
+        Set-State 'Ready' 'Ready'
+        $script:live = New-LiveNumbers; $script:live.RamUsed = 41.2; $script:live.RamTotal = 95.3
+        $sR.AskBusy = Receive-Metrics @('200', $sampleMetricsBusy)
+        $sR.AskIdle = Receive-Metrics @('200', $sampleMetricsIdle)
+        Show-Live; $sR.Text = $ui.LiveText.Text; $sR.Bar = $ui.SpeedText.Text
+        $sR.Ask401 = Receive-Metrics @('401', '{"error":{"code":401,"message":"Invalid API Key","type":"authentication_error"}}')
+        $sR.Blocked = $script:speedBlocked
+        Show-Live; $sR.Text401 = $ui.LiveText.Text
+    } catch { $sErr = "$_" } finally {
+        $script:live = $keepS.Live; $script:external = $keepS.External; $script:speedBlocked = $keepS.Blocked; $script:slotsOff = $keepS.SlotsOff; $script:gpuMem = $keepS.Gpu; $script:hidden = $keepS.Hidden
+        Set-State $keepS.State $keepS.State
+    }
+    $sWant = 'Generation 36.2 t/s   Prompt 655.1 t/s   GPU 11.4 / 11.9 GB   RAM 41 / 95 GB'
+    $sOk = -not $sErr -and $sR.Parse -ceq '36.2 655.123 1' -and $sR.None -and $sR.AskBusy -eq $true -and $sR.AskIdle -eq $false -and $sR.Text -ceq $sWant -and $sR.Bar -ceq 'Speed: generation 36.2 t/s, prompt 655.1 t/s' -and $sR.Ask401 -eq $false -and $sR.Blocked -eq $true -and $sR.Text401 -match '^Speed: not shown, the server refused the request \(HTTP 401\)\.' -and $sR.Gb -ceq '11.4' -and $sR.Here -ceq '11,4'
+    Assert-Check $sOk "the live numbers read the speed from /metrics, keep the speed of the last work, and ask /slots only while a request is in work (read: [$($sR.Parse)], want [36.2 655.123 1] | /slots asked: busy $($sR.AskBusy), idle $($sR.AskIdle) | shown: [$($sR.Text)] | bar: [$($sR.Bar)] | after HTTP 401: asked $($sR.Ask401), stopped $($sR.Blocked) [$($sR.Text401)] | GPU GB with German Windows: [$($sR.Gb)] (the language gives [$($sR.Here)])$(if ($sErr) { " | error: $sErr" }))"
+    # Plan item 3, AC-3.3: busy slots and the tokens that they hold come from a saved /slots sample. Idle slots do
+    # not count as busy; the fullest busy slot gives the tokens; an older build without those fields shows no
+    # number instead of 0; a body that is not /slots gives no slots; after the work, the last numbers stay; a
+    # refusal says why.
+    $keepT = [pscustomobject]@{ Live = $script:live; SlotsOff = $script:slotsOff }
+    $tErr = ''; $tR = @{}
+    try {
+        $tR.One = Format-SlotsText (Read-ServerSlots $sampleSlotsBusy)
+        $tR.Two = Format-SlotsText (Read-ServerSlots $sampleSlots2Busy)
+        $tR.Old = Format-SlotsText (Read-ServerSlots $sampleSlotsOld)
+        $tR.Bad = $null -eq (Read-ServerSlots 'not json {')
+        $script:slotsOff = $false; $script:live = New-LiveNumbers
+        Receive-Slots @('200', $sampleSlotsBusy); [void](Receive-Metrics @('200', $sampleMetricsIdle))
+        $tR.After = Format-SlotsText $script:live.Slots
+        Receive-Slots @('501', '{"error":{"code":501,"message":"This server does not support slots endpoint. Start it with `--slots`","type":"not_supported_error"}}')
+        $tR.Off = "$($script:slotsOff) $($script:live.SlotsNote)"
+    } catch { $tErr = "$_" } finally { $script:live = $keepT.Live; $script:slotsOff = $keepT.SlotsOff }
+    $tOk = -not $tErr -and $tR.One -ceq 'Slots: 1 busy, 3 idle. The busy slot holds 21,904 of 64,768 tokens.' -and $tR.Two -ceq 'Slots: 2 busy, 2 idle. The fullest busy slot holds 40,000 of 64,768 tokens.' -and $tR.Old -ceq 'Slots: 1 busy, 1 idle.' -and $tR.Bad -and $tR.After -ceq 'Slots: all idle. At the last look, a busy slot held 21,904 of 64,768 tokens.' -and $tR.Off -match '^True Slots: not shown, the server answered HTTP 501'
+    Assert-Check $tOk "the live numbers read busy slots and their tokens from /slots (one busy: [$($tR.One)] | two busy: [$($tR.Two)] | an older build: [$($tR.Old)] | not /slots: $($tR.Bad) | after the work: [$($tR.After)] | refused: [$($tR.Off)]$(if ($tErr) { " | error: $tErr" }))"
+    # Review of item 3 (llama.cpp 7492 to 10518 woke a sleeping server for /metrics, 947fd9bb2): with Unload when
+    # idle on such a build, the live numbers ask nothing. The seconds come from the arguments of Start (the last one
+    # counts), the build from the server program.
+    $keepW = [pscustomobject]@{ Occ = ${function:Open-CheckedConnection}; Runner = $script:runner; Health = ${function:Get-LlamaHealth}; State = $script:state; Active = $script:activePort
+        External = $script:external; Tick = $script:tick; Old = $script:statsSleepOld; Blocked = $script:speedBlocked }
+    $wErr = ''; $wR = @{}
+    try {
+        $wR.Secs = '{0} {1} {2} {3}' -f (Get-SleepIdleSeconds @('-m', 'x.gguf', '--sleep-idle-seconds', '600')), (Get-SleepIdleSeconds @('--sleep-idle-seconds=30')), (Get-SleepIdleSeconds @('--sleep-idle-seconds', '600', '--sleep-idle-seconds', '-1')), (Get-SleepIdleSeconds @('-c', '4096'))
+        $wR.Builds = (@(7491, 7492, 10518, 10519, 13039) | ForEach-Object { Test-MetricsKeepAwake ([pscustomobject]@{ Build = [string]$_ }) }) -join ' '
+        $wR.NoVer = Test-MetricsKeepAwake $null
+        $wR.Start = [bool](${function:Start-Server}.ToString() -match '\$script:statsSleepOld = \[bool\]\(\(Get-SleepIdleSeconds \$a\) -and \(Test-MetricsKeepAwake')
+        # the monitor with the mark: no lookup, no request, and the card says why
+        $script:wCalls = 0
+        ${function:Open-CheckedConnection} = { param([int]$port, [int]$serverPid, [datetime]$serverStart) $script:wCalls++; return $null }
+        ${function:Get-LlamaHealth} = { param([string]$port) 'ready' }
+        $fakeW = [pscustomobject]@{ Running = $true; ExitCode = 0; P = [pscustomobject]@{ Id = 4242; StartTime = [datetime]'2026-12-09T10:00:00' }; Lines = [System.Collections.Concurrent.ConcurrentQueue[string]]::new() }
+        $fakeW | Add-Member -MemberType ScriptMethod -Name Stop -Value { $this.Running = $false }
+        $script:runner = $fakeW; $script:activePort = '8123'; $script:external = $false; $script:speedBlocked = $false
+        Set-State 'Stopped' 'Stopped'; Set-State 'Ready' 'Ready'
+        $script:statsSleepOld = $true; $script:tick = 0
+        foreach ($i in 1..7) { Update-Status }
+        $wR.Calls = $script:wCalls; $wR.Text = $ui.LiveText.Text
+    } catch { $wErr = "$_" } finally {
+        try { Stop-Monitor } catch { }
+        ${function:Open-CheckedConnection} = $keepW.Occ; $script:runner = $keepW.Runner; ${function:Get-LlamaHealth} = $keepW.Health
+        $script:activePort = $keepW.Active; $script:external = $keepW.External; $script:tick = $keepW.Tick; $script:statsSleepOld = $keepW.Old; $script:speedBlocked = $keepW.Blocked
+        Set-State $keepW.State $keepW.State
+    }
+    $wOk = -not $wErr -and $wR.Secs -ceq '600 30 0 0' -and $wR.Builds -ceq 'False True True False False' -and $wR.NoVer -eq $false -and $wR.Start -and $wR.Calls -eq 0 -and $wR.Text -match '^Speed: not asked\. On this llama\.cpp build'
+    Assert-Check $wOk "the live numbers ask nothing when Unload when idle is on and the llama.cpp build wakes a sleeping server for /metrics (seconds: [$($wR.Secs)], want [600 30 0 0] | builds 7491 7492 10518 10519 13039: [$($wR.Builds)] | no version: $($wR.NoVer) | Start sets the mark: $($wR.Start) | lookups: $($wR.Calls), want 0 | card: [$($wR.Text)]$(if ($wErr) { " | error: $wErr" }))"
+    # Plan item 4: the run ends when the window closes, and not before (ShowDialog ended when its window hid).
+    # A stand-in window: Show counts, Add_Closed keeps the handler. Two operations run inside the frame; the
+    # second is the Closed event. A watchdog ends a frame that nothing ends, and the queue is emptied after each
+    # round, so a broken loop can neither hang the test nor leave work for a later check.
+    $miss1 = Get-MissingFunctions 'Start-ForgeLoop'
+    $loopOut = @(); $loopErr = ''
+    if (-not $miss1) {
+        foreach ($hid in $false, $true) {
+            $script:loopLog = [System.Collections.Generic.List[string]]::new()
+            $script:loopWin = [pscustomobject]@{ Shows = 0; OnClosed = $null }
+            $script:loopWin | Add-Member ScriptMethod Show { $this.Shows++ }
+            $script:loopWin | Add-Member ScriptMethod Add_Closed { param($h) $this.OnClosed = $h }
+            $dog = [Windows.Threading.DispatcherTimer]::new()
+            $dog.Interval = [TimeSpan]::FromSeconds(5)
+            $dog.Add_Tick({ $script:loopLog.Add('watchdog'); if ($script:mainFrame) { $script:mainFrame.Continue = $false } })
+            $disp = [Windows.Threading.Dispatcher]::CurrentDispatcher
+            try {
+                [void]$disp.BeginInvoke([Action]{ $script:loopLog.Add('runs') })
+                [void]$disp.BeginInvoke([Action]{ $script:loopLog.Add('closed'); if ($script:loopWin.OnClosed) { & $script:loopWin.OnClosed $script:loopWin ([EventArgs]::Empty) } })
+                $dog.Start()
+                Start-ForgeLoop $script:loopWin -Hidden:$hid
+                $script:loopLog.Add('returned')
+            } catch { $loopErr = "$_" } finally {
+                $dog.Stop()
+                $disp.Invoke([Action]{}, [Windows.Threading.DispatcherPriority]::Background)     # nothing of this round stays queued
+            }
+            $loopOut += "hidden=$hid shows=$($script:loopWin.Shows) [$($script:loopLog -join ',')]"
+        }
+    }
+    Assert-Check (-not $miss1 -and -not $loopErr -and ($loopOut -join ' | ') -ceq 'hidden=False shows=1 [runs,closed,returned] | hidden=True shows=0 [runs,closed,returned]') "the window runs until Closed, and a start in the tray shows no window ($($loopOut -join ' | ')$(if ($miss1) { " | missing: $($miss1 -join ', ')" })$(if ($loopErr) { " | error: $loopErr" }))"
+    # Plan item 4, AC-4.1: a test run writes no value under HKCU Run. Set-Autostart runs with the real guard of a
+    # test run and with recording stand-ins for the two registry calls: on, and off with the value of this Forge.
+    # The log is put back after.
+    $miss2a = Get-MissingFunctions 'Set-Autostart', 'Get-AutostartCommand', 'Get-AutostartState', 'Get-AutostartScript', 'Test-RegistryBlocked', 'Get-LoginPwsh'
+    $script:regCalls = [System.Collections.Generic.List[string]]::new(); $regErr = ''; $rOn = ''; $rOff = ''
+    if (-not $miss2a) {
+        $keepReg = [pscustomobject]@{ R = $script:readRunValue; W = $script:writeRunValue; Box = $ui.LogBox.Text; Lines = @($script:logLines) }
+        try {
+            $script:writeRunValue = { param([string]$name, [string]$value) $script:regCalls.Add("write $name") }
+            $script:readRunValue = { param([string]$name) '' }
+            $rOn = Set-Autostart $true
+            $script:readRunValue = { param([string]$name) Get-AutostartCommand }
+            $rOff = Set-Autostart $false
+        } catch { $regErr = "$_" } finally {
+            $script:readRunValue = $keepReg.R; $script:writeRunValue = $keepReg.W
+            $ui.LogBox.Text = $keepReg.Box; $script:logLines.Clear(); $script:logLines.AddRange([string[]]$keepReg.Lines)
+        }
+    }
+    Assert-Check (-not $miss2a -and -not $regErr -and $script:regCalls.Count -eq 0 -and $rOn -eq 'test run' -and $rOff -eq 'test run') "a test run writes no value under HKCU Run (on: $rOn | off: $rOff | writes: $($script:regCalls.Count)$(if ($miss2a) { " | missing: $($miss2a -join ', ')" })$(if ($regErr) { " | error: $regErr" }))"
+    # Plan item 4, AC-4.2: off removes only the value that starts this Forge, and on writes only that one name. A
+    # Run key in memory holds OneDrive and a value named Forge: this Forge, the same in lower case, a Forge.ps1 that
+    # was moved, a Forge.ps1.bak, another program, and another script that is there (pwsh.exe, a file that exists:
+    # the check writes no file). Both registry calls and the guard are stand-ins (the real writer refuses by itself
+    # in a test run). Questions are answered No. The log is put back after.
+    $miss2b = Get-MissingFunctions 'Set-Autostart', 'Get-AutostartCommand', 'Get-AutostartState', 'Get-AutostartScript', 'Test-RegistryBlocked', 'Get-LoginPwsh'
+    $bad2 = @(); $err2 = ''
+    if (-not $miss2b) {
+        $keepReg = [pscustomobject]@{ R = $script:readRunValue; W = $script:writeRunValue; B = ${function:Test-RegistryBlocked}; S = $script:forgeScript; Box = $ui.LogBox.Text; Lines = @($script:logLines) }
+        try {
+            $mine = Get-AutostartCommand
+            $rows = @(
+                @{ N = 'this Forge, off';                  V = $mine;                                     On = $false; Want = 'removed' }
+                @{ N = 'this Forge in lower case, off';    V = $mine.ToLowerInvariant();                  On = $false; Want = 'removed' }
+                @{ N = 'a moved Forge, off';               V = (Get-AutostartCommand -ps1 'C:\Gone\Forge.ps1'); On = $false; Want = 'kept' }
+                @{ N = 'Forge.ps1.bak, off';               V = (Get-AutostartCommand -ps1 ($script:forgeScript + '.bak')); On = $false; Want = 'kept' }
+                @{ N = 'another program, off';             V = '"C:\Program Files\Forge\forge.exe" --hidden'; On = $false; Want = 'kept' }
+                @{ N = 'no value, on';                     V = '';                                        On = $true;  Want = 'set' }
+                @{ N = 'a moved Forge, on';                V = (Get-AutostartCommand -ps1 'C:\Gone\Forge.ps1'); On = $true; Want = 'set' }
+                @{ N = 'another script that is there, on'; V = (Get-AutostartCommand -ps1 ([Environment]::ProcessPath)); On = $true; Want = 'no' }
+                @{ N = 'another program, on';              V = '"C:\Program Files\Forge\forge.exe" --hidden'; On = $true; Want = 'no' }
+                @{ N = 'this Forge, on';                   V = $mine;                                     On = $true;  Want = 'kept' }
+            )
+            ${function:Test-RegistryBlocked} = { $false }
+            $script:readRunValue = { param([string]$name) [string]$script:memRun[$name] }
+            $script:writeRunValue = { param([string]$name, [string]$value) $script:memRunNames.Add($name); if ($value) { $script:memRun[$name] = $value } else { $script:memRun.Remove($name) } }
+            foreach ($row in $rows) {
+                $script:memRun = @{ OneDrive = '"C:\OneDrive\OneDrive.exe" /background' }
+                if ($row.V) { $script:memRun['Forge'] = $row.V }
+                $script:memRunNames = [System.Collections.Generic.List[string]]::new()
+                $r = Set-Autostart $row.On
+                $after = [string]$script:memRun['Forge']
+                $ok = $r -eq $row.Want -and $script:memRun['OneDrive'] -ceq '"C:\OneDrive\OneDrive.exe" /background' -and @($script:memRunNames | Where-Object { $_ -cne 'Forge' }).Count -eq 0
+                $ok = $ok -and $(switch ($row.Want) { 'removed' { -not $script:memRun.ContainsKey('Forge') } 'set' { $after -ceq $mine } default { $after -ceq [string]$row.V } })
+                if (-not $ok) { $bad2 += "$($row.N): $r" }
+            }
+            # a command longer than 260 characters is refused, and nothing is written
+            $script:memRun = @{}; $script:memRunNames = [System.Collections.Generic.List[string]]::new()
+            $script:forgeScript = 'C:\' + ('d' * 220) + '\Forge.ps1'
+            $rLong = Set-Autostart $true
+            if ($rLong -ne 'refused' -or $script:memRunNames.Count) { $bad2 += "a long path, on: $rLong" }
+        } catch { $err2 = "$_" } finally {
+            $script:readRunValue = $keepReg.R; $script:writeRunValue = $keepReg.W; ${function:Test-RegistryBlocked} = $keepReg.B; $script:forgeScript = $keepReg.S
+            $ui.LogBox.Text = $keepReg.Box; $script:logLines.Clear(); $script:logLines.AddRange([string[]]$keepReg.Lines)
+        }
+    }
+    Assert-Check (-not $miss2b -and -not $err2 -and $bad2.Count -eq 0) "Start with Windows removes only the value of this Forge, writes only its own name, and asks before it replaces another (wrong: [$($bad2 -join '; ')]$(if ($miss2b) { " | missing: $($miss2b -join ', ')" })$(if ($err2) { " | error: $err2" }))"
+    # Plan item 4: the command of Start with Windows, with spaces in both paths, gives back its Forge.ps1. The pwsh
+    # of the Microsoft Store is started through its alias. A value whose Forge.ps1 is gone gives a note at start.
+    $miss2c = Get-MissingFunctions 'Get-AutostartCommand', 'Get-AutostartScript', 'Get-LoginPwsh', 'Get-AutostartNote'
+    $cmdErr = ''; $cmd = ''; $back = ''; $pw1 = ''; $pw2 = ''; $n1 = ''; $n2 = ''
+    if (-not $miss2c) {
+        try {
+            $cmd = Get-AutostartCommand 'C:\Program Files\PowerShell\7\pwsh.exe' 'C:\My Tools\Forge\Forge.ps1'
+            $back = Get-AutostartScript $cmd
+            $pw1 = Get-LoginPwsh 'C:\Program Files\WindowsApps\Microsoft.PowerShell_7.6.11.0_x64__8wekyb3d8bbwe\pwsh.exe' $script:forgeScript
+            $pw2 = Get-LoginPwsh 'C:\Program Files\PowerShell\7\pwsh.exe' $script:forgeScript
+            $n1 = Get-AutostartNote (Get-AutostartCommand -ps1 'C:\Gone\Forge.ps1')
+            $n2 = Get-AutostartNote (Get-AutostartCommand)
+        } catch { $cmdErr = "$_" }
+    }
+    $wantCmd = '"C:\Program Files\PowerShell\7\pwsh.exe" -NoProfile -STA -WindowStyle Hidden -ExecutionPolicy Bypass -File "C:\My Tools\Forge\Forge.ps1" -Tray'
+    Assert-Check (-not $miss2c -and -not $cmdErr -and $cmd -ceq $wantCmd -and $back -ceq 'C:\My Tools\Forge\Forge.ps1' -and $pw1 -ceq $script:forgeScript -and $pw2 -ceq 'C:\Program Files\PowerShell\7\pwsh.exe' -and $n1 -match 'C:\\Gone\\Forge\.ps1' -and -not $n2) "the command of Start with Windows quotes both paths and gives back its Forge.ps1 ([$cmd] | Store pwsh: $($pw1 -ceq $script:forgeScript) | note for a moved Forge: $([bool]$n1), for this one: $([bool]$n2)$(if ($miss2c) { " | missing: $($miss2c -join ', ')" })$(if ($cmdErr) { " | error: $cmdErr" }))"
+    # Plan item 4, AC-4.3: a second start shows the Forge that waits in the tray, and ends. A second pwsh runs the
+    # functions of the second start as this file has them (their text), with a lock name of this test only: the
+    # event of the user's data folder is never used, so the test cannot show the Forge of the user. This Forge then
+    # shows a stand-in window (hidden and minimized), one time for one signal.
+    $miss3a = Get-MissingFunctions 'New-ShowSignal', 'Get-ShowSignalName', 'Send-ShowSignal', 'Receive-ShowSignal', 'Show-ForgeWindow'
+    $sig = $null; $childCode = 'not run'; $childErr = ''; $sigErr = ''; $before = $null; $first = $null; $second = $null; $namesOk = $false
+    $script:fakeShown = [pscustomobject]@{ Visibility = 'Hidden'; WindowState = 'Minimized'; Topmost = $false; Shows = 0; Activations = 0 }
+    $script:fakeShown | Add-Member ScriptMethod Show { $this.Shows++; $this.Visibility = 'Visible' }
+    $script:fakeShown | Add-Member ScriptMethod Activate { $this.Activations++; $true }
+    if (-not $miss3a) {
+        $sigLock = 'Local\Forge-selftest-' + [guid]::NewGuid().ToString('N').Substring(0, 12)
+        try {
+            $namesOk = (Get-ShowSignalName 'Local\Forge-a') -cne (Get-ShowSignalName 'Local\Forge-b') -and (Get-ShowSignalName $sigLock) -cne $sigLock
+            $sig = New-ShowSignal (Get-ShowSignalName $sigLock)
+            $before = Receive-ShowSignal $sig $script:fakeShown          # no signal yet: nothing shows
+            $code = "`$ErrorActionPreference = 'Stop'`n" +
+                "function Get-ShowSignalName {`n$(${function:Get-ShowSignalName})`n}`n" +
+                "function Send-ShowSignal {`n$(${function:Send-ShowSignal})`n}`n" +
+                "if (Send-ShowSignal (Get-ShowSignalName $(ConvertTo-PsLiteral $sigLock))) { exit 0 }`nexit 3"
+            $psi = [System.Diagnostics.ProcessStartInfo]::new([Environment]::ProcessPath)
+            foreach ($a in '-NoProfile', '-NonInteractive', '-EncodedCommand', [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($code))) { $psi.ArgumentList.Add($a) }
+            $psi.UseShellExecute = $false; $psi.CreateNoWindow = $true; $psi.RedirectStandardOutput = $true; $psi.RedirectStandardError = $true
+            $p = [System.Diagnostics.Process]::Start($psi)
+            if ($p.WaitForExit(30000)) { $childCode = [string]$p.ExitCode; $childErr = $p.StandardError.ReadToEnd().Trim() } else { $p.Kill($true); $childCode = 'did not end' }
+            $first = Receive-ShowSignal $sig $script:fakeShown
+            $second = Receive-ShowSignal $sig $script:fakeShown
+        } catch { $sigErr = "$_" } finally { if ($sig) { $sig.Dispose() } }
+    }
+    $fs = $script:fakeShown
+    Assert-Check (-not $miss3a -and -not $sigErr -and $before -eq $false -and $childCode -eq '0' -and $first -eq $true -and $second -eq $false -and $fs.Shows -eq 1 -and $fs.Visibility -eq 'Visible' -and $fs.WindowState -eq 'Normal' -and $fs.Activations -eq 1 -and -not $fs.Topmost -and $namesOk) "a second start shows the Forge that waits in the tray, and ends (second start: exit $childCode$(if ($childErr) { " ($childErr)" }) | shown: $($fs.Shows) time(s), $($fs.Visibility), $($fs.WindowState) | a second show needs a second signal: $($second -eq $false) | one name for each data folder: $namesOk$(if ($miss3a) { " | missing: $($miss3a -join ', ')" })$(if ($sigErr) { " | error: $sigErr" }))"
+    # The second start: no box when the Forge that runs got the signal, the old box (in a self test only a line in
+    # the Update log) when no Forge waits for one, and nothing at all for a start at login (-Tray). Stand-ins for
+    # the signal and for the front, so the Forge of the user is never touched. On a copy without the new functions
+    # the check stops before it calls Show-OtherForge: the old one shows a box and brings the Forge of the user to
+    # the front.
+    $miss3b = Get-MissingFunctions 'Show-Note', 'Send-ShowSignal', 'Set-OtherForgeFront', 'Get-ShowSignalName'
+    $script:ssLog = [System.Collections.Generic.List[string]]::new(); $ssOut = @(); $ssErr = ''
+    if (-not $miss3b) {
+        $keepSS = [pscustomobject]@{ Send = ${function:Send-ShowSignal}; Front = ${function:Set-OtherForgeFront}; Tray = $Tray }
+        try {
+            ${function:Set-OtherForgeFront} = { $script:ssLog.Add('front') }
+            ${function:Send-ShowSignal} = { param([string]$name) $script:ssLog.Add($(if ($name -ceq (Get-ShowSignalName)) { 'signal' } else { "signal to $name" })); $script:ssGot }
+            foreach ($c in @(@{ T = $false; Got = $true }, @{ T = $false; Got = $false }, @{ T = $true; Got = $true })) {
+                $script:ssLog.Clear(); $script:ssGot = $c.Got; $script:Tray = $c.T
+                $n0 = $ui.UpdLog.Text.Length
+                Show-OtherForge
+                $note = $ui.UpdLog.Text.Substring($n0) -match 'note \(not shown in a test\): Forge already runs'
+                $ssOut += "tray=$($c.T) got=$($c.Got) [$($script:ssLog -join ',')]$(if ($note) { ' note' })"
+            }
+        } catch { $ssErr = "$_" } finally { ${function:Send-ShowSignal} = $keepSS.Send; ${function:Set-OtherForgeFront} = $keepSS.Front; $script:Tray = $keepSS.Tray }
+    }
+    Assert-Check (-not $miss3b -and -not $ssErr -and ($ssOut -join ' | ') -ceq 'tray=False got=True [signal,front] | tray=False got=False [signal,front] note | tray=True got=True []') "a second start shows no box when the Forge that runs got the signal ($($ssOut -join ' | ')$(if ($miss3b) { " | missing: $($miss3b -join ', ')" })$(if ($ssErr) { " | error: $ssErr" }))"
+    # The wiring of the second start, read from this file as the check of the controls reads it (a timer swallows
+    # its errors, and no check starts a real second Forge). The Forge that holds the lock makes the show event: a
+    # test run makes none, so no check could see a missing line. The task timer asks for the signal each 300 ms.
+    # Without the first, no second start can show the window. Without the second, nothing shows it.
+    $wireText = Get-Content -LiteralPath $PSCommandPath -Raw
+    $tickLine = [regex]::Match($wireText, '(?m)^\$taskTimer\.Add_Tick\(.*$').Value
+    $lockBlock = [regex]::Match($wireText, '(?s)if \(-not \$script:testRun\) \{\r?\n    \$script:oneForge = Get-OneForgeLock.*?\r?\n\}\r?\n').Value
+    $wireTick = $tickLine -match 'Receive-ShowSignal'; $wireEvent = $lockBlock -match 'New-ShowSignal \(Get-ShowSignalName\)'; $wireSecond = $lockBlock -match 'Show-OtherForge; exit 0'
+    Assert-Check ($wireTick -and $wireEvent -and $wireSecond) "the Forge that holds the lock makes the show event, and the task timer asks for the signal (timer: $wireTick | event: $wireEvent | second start: $wireSecond)"
+    # Plan item 4, AC-4.4: with the tray on, Close hides the window, asks nothing and stops nothing. Quit asks the
+    # questions of Close (a self test answers No) and stops nothing on No; with no job, Quit ends at once.
+    # Stand-ins: the hide, the end of the run, the speed test, the server runner, the loading progress, Show and a
+    # window whose Close raises Invoke-Closing. No box can show: Confirm-User and Show-Note only write the Update
+    # log in a self test. The flags of the other jobs are cleared here and put back after.
+    $miss4 = Get-MissingFunctions 'Invoke-Closing', 'Invoke-Quit', 'Confirm-Quit', 'Stop-ForgeRun', 'Hide-ForgeWindow', 'Test-CloseHides', 'Show-ForgeWindow'
+    $script:calls4 = [System.Collections.Generic.List[string]]::new(); $out4 = @(); $err4 = ''
+    if (-not $miss4) {
+        $keep4 = [pscustomobject]@{ Tray = $script:trayOn; Quit = $script:quitting; Speed = $script:speedTest; Runner = $runner; Load = $loadProg
+            SetupBusy = $script:setupBusy; Step = $script:step; Test = $script:test; Upd = $script:upd
+            Hide = ${function:Hide-ForgeWindow}; End = ${function:Stop-ForgeRun}; StopSpeed = ${function:Stop-SpeedTest}; Show = ${function:Show-ForgeWindow} }
+        try {
+            $script:setupBusy = $false; $script:step = $null; $script:test = $null; $script:upd = ''     # no other job runs here
+            $script:in4 = $false      # true while the Closing event runs: WPF refuses a Hide inside it
+            ${function:Hide-ForgeWindow} = { param($w) $script:calls4.Add($(if ($script:in4) { 'hide inside the event' } else { 'hide' })) }
+            ${function:Stop-ForgeRun} = { $script:calls4.Add('end') }
+            ${function:Stop-SpeedTest} = { $script:calls4.Add('stop speed test') }
+            ${function:Show-ForgeWindow} = { param($w) $script:calls4.Add('show') }
+            $fakeRunner = [pscustomobject]@{}; $fakeRunner | Add-Member ScriptMethod Stop { $script:calls4.Add('server stop') }
+            $fakeLoad = [pscustomobject]@{}; $fakeLoad | Add-Member ScriptMethod Stop { $script:calls4.Add('progress stop') }
+            $script:runner = $fakeRunner; $script:loadProg = $fakeLoad
+            $fakeWin4 = [pscustomobject]@{}
+            $fakeWin4 | Add-Member ScriptMethod Close { $ev = [System.ComponentModel.CancelEventArgs]::new(); Invoke-Closing $ev; $script:calls4.Add("closed=$(-not $ev.Cancel)") }
+            $script:speedTest = [pscustomobject]@{ StandIn = $true }       # a speed test runs
+            $script:trayOn = $true
+            foreach ($case4 in 'close', 'quit', 'quit idle') {
+                $script:calls4.Clear(); $n0 = $ui.UpdLog.Text.Length
+                if ($case4 -eq 'close') {
+                    $script:quitting = $false
+                    $e4 = [System.ComponentModel.CancelEventArgs]::new()
+                    $script:in4 = $true; try { Invoke-Closing $e4 } finally { $script:in4 = $false }
+                    [Windows.Threading.Dispatcher]::CurrentDispatcher.Invoke([Action]{}, [Windows.Threading.DispatcherPriority]::Background)   # the hide after the event
+                    $script:calls4.Add("closed=$(-not $e4.Cancel)")
+                } else {
+                    if ($case4 -eq 'quit idle') { $script:speedTest = $null }
+                    Invoke-Quit $fakeWin4
+                }
+                $asked = $ui.UpdLog.Text.Substring($n0) -match 'question \(answered No in a test\): The speed test'
+                $out4 += "${case4}: [$($script:calls4 -join ',')]$(if ($asked) { ' asked' }) quitting=$($script:quitting)"
+            }
+        } catch { $err4 = "$_" } finally {
+            $script:trayOn = $keep4.Tray; $script:quitting = $keep4.Quit; $script:speedTest = $keep4.Speed; $script:runner = $keep4.Runner; $script:loadProg = $keep4.Load
+            $script:setupBusy = $keep4.SetupBusy; $script:step = $keep4.Step; $script:test = $keep4.Test; $script:upd = $keep4.Upd
+            ${function:Hide-ForgeWindow} = $keep4.Hide; ${function:Stop-ForgeRun} = $keep4.End; ${function:Stop-SpeedTest} = $keep4.StopSpeed; ${function:Show-ForgeWindow} = $keep4.Show
+        }
+    }
+    $want4 = 'close: [hide,closed=False] quitting=False | quit: [show,closed=False] asked quitting=False | quit idle: [end,closed=True] quitting=True'
+    Assert-Check (-not $miss4 -and -not $err4 -and ($out4 -join ' | ') -ceq $want4) "with the tray on, Close hides and keeps the server, and Quit asks before it stops work ($($out4 -join ' | ')$(if ($miss4) { " | missing: $($miss4 -join ', ')" })$(if ($err4) { " | error: $err4" }))"
+    # Plan item 4, AC-4.4: Quit asks the questions that Close asked before item 4, with the same words and in the same
+    # order. Confirm-Quit is the code that moved out of the Closing handler. A self test answers No, so a case ends at
+    # its first question and stops nothing. The flags of the jobs are cleared before each case; they and the logs
+    # are put back after. Every call that stops a job is a stand-in that only records (the runner of git and cmake,
+    # the runner of the Setup test, Restore-Programs, Remove-SetupTemp and Stop-SpeedTest): a copy that lost a
+    # question fails here and reaches no real runner and no folder of the user.
+    $miss4b = Get-MissingFunctions 'Confirm-Quit'
+    $bad4b = @(); $err4b = ''
+    if (-not $miss4b) {
+        $keep4b = [pscustomobject]@{ Speed = $script:speedTest; SetupBusy = $script:setupBusy; Step = $script:step; Test = $script:test; Upd = $script:upd; Dl = $script:dl; Follow = $script:setupFollow; UpdLog = $ui.UpdLog.Text; SetupLog = $ui.SetupLog.Text
+            Task = $task; TestRunner = $script:testRunner; Restore = ${function:Restore-Programs}; Temp = ${function:Remove-SetupTemp}; StopSpeed = ${function:Stop-SpeedTest} }
+        try {
+            $script:stops4b = [System.Collections.Generic.List[string]]::new()
+            $fakeTask4b = [pscustomobject]@{ P = $null }; $fakeTask4b | Add-Member ScriptMethod Stop { $script:stops4b.Add('task') }
+            $fakeTest4b = [pscustomobject]@{}; $fakeTest4b | Add-Member ScriptMethod Stop { $script:stops4b.Add('test server') }
+            $script:task = $fakeTask4b; $script:testRunner = $fakeTest4b
+            ${function:Restore-Programs} = { $script:stops4b.Add('restore programs') }
+            ${function:Remove-SetupTemp} = { $script:stops4b.Add('remove setup temp') }
+            ${function:Stop-SpeedTest} = { $script:stops4b.Add('speed test') }
+            $cases4b = @(
+                @{ N = 'nothing runs';       Kind = '';         Text = '';                                                                                  Set = { } }
+                @{ N = 'speed test';         Kind = 'question'; Text = 'The speed test of the Performance page runs now.';                                  Set = { $script:speedTest = [pscustomobject]@{} } }
+                @{ N = 'Setup test';         Kind = 'question'; Text = 'The Setup test runs now.';                                                          Set = { $script:setupBusy = $true; $script:test = [pscustomobject]@{} } }
+                @{ N = 'model download';     Kind = 'question'; Text = 'A model download runs now. It continues at the same place the next time.';        Set = { $script:setupBusy = $true; $script:step = [pscustomobject]@{ NoCancel = $false }; $script:dl = [pscustomobject]@{ Backend = 'model' } } }
+                @{ N = 'programs download';  Kind = 'question'; Text = 'A download runs now.';                                                              Set = { $script:setupBusy = $true; $script:step = [pscustomobject]@{ NoCancel = $false }; $script:dl = [pscustomobject]@{ Backend = 'cpu' } } }
+                @{ N = 'an installer';       Kind = 'note';     Text = 'Setup installs a tool now. Wait until the install is complete, then close the window.'; Set = { $script:setupBusy = $true; $script:step = [pscustomobject]@{ NoCancel = $true } } }
+                @{ N = 'git writes files';   Kind = 'note';     Text = 'Git writes the source files now. Wait a moment, then close the window.';           Set = { $script:step = [pscustomobject]@{ NoCancel = $true } } }
+                @{ N = 'update or build';    Kind = 'question'; Text = 'An update or a build runs.';                                                        Set = { $script:upd = 'building' } }
+                @{ N = 'speed test, update'; Kind = 'question'; Text = 'The speed test of the Performance page runs now.';                                  Set = { $script:speedTest = [pscustomobject]@{}; $script:upd = 'building' } }
+                @{ N = 'download, update';   Kind = 'question'; Text = 'A download runs now.';                                                              Set = { $script:setupBusy = $true; $script:step = [pscustomobject]@{ NoCancel = $false }; $script:dl = [pscustomobject]@{ Backend = 'cpu' }; $script:upd = 'building' } }
+            )
+            foreach ($c4 in $cases4b) {
+                $script:speedTest = $null; $script:setupBusy = $false; $script:step = $null; $script:test = $null; $script:upd = ''; $script:dl = $null; $script:setupFollow = $false
+                & $c4.Set
+                $script:stops4b.Clear()
+                $n0 = $ui.UpdLog.Text.Length
+                $r4 = Confirm-Quit
+                $asked4 = @([regex]::Matches($ui.UpdLog.Text.Substring($n0), '(?m)^(question|note) \((?:answered No|not shown) in a test\): ([^\r\n]*)') | ForEach-Object { "$($_.Groups[1].Value): $($_.Groups[2].Value)" })
+                $want4b = if ($c4.Kind) { "$($c4.Kind): $($c4.Text)" } else { '' }
+                if ([bool]$r4 -ne (-not $c4.Kind) -or ($asked4 -join '|') -cne $want4b -or $script:stops4b.Count) { $bad4b += "$($c4.N): $r4 [$($asked4 -join ' / ')]$(if ($script:stops4b.Count) { " stopped: $($script:stops4b -join ',')" })" }
+            }
+        } catch { $err4b = "$_" } finally {
+            $script:speedTest = $keep4b.Speed; $script:setupBusy = $keep4b.SetupBusy; $script:step = $keep4b.Step; $script:test = $keep4b.Test; $script:upd = $keep4b.Upd; $script:dl = $keep4b.Dl; $script:setupFollow = $keep4b.Follow
+            $ui.UpdLog.Text = $keep4b.UpdLog; $ui.SetupLog.Text = $keep4b.SetupLog
+            $script:task = $keep4b.Task; $script:testRunner = $keep4b.TestRunner
+            ${function:Restore-Programs} = $keep4b.Restore; ${function:Remove-SetupTemp} = $keep4b.Temp; ${function:Stop-SpeedTest} = $keep4b.StopSpeed
+        }
+    }
+    Assert-Check (-not $miss4b -and -not $err4b -and $bad4b.Count -eq 0) "Quit asks the questions that Close asked, with the same words and in the same order (wrong: [$($bad4b -join '; ')]$(if ($miss4b) { " | missing: $($miss4b -join ', ')" })$(if ($err4b) { " | error: $err4b" }))"
+    # Plan item 4: the real Stop-ForgeRun and Hide-ForgeWindow on stand-ins, and the Closing handler as this file has it.
+    # What ends with Forge: the loading progress, the server and the server of the Setup test (the timers do not run in
+    # a self test, so their Stop changes nothing). The hide is the Hide of the window that it is given. A check cannot
+    # close the real window, so it reads the line of the handler, as the check of the controls reads this file.
+    $miss4c = Get-MissingFunctions 'Stop-ForgeRun', 'Hide-ForgeWindow'
+    $script:calls4c = [System.Collections.Generic.List[string]]::new(); $err4c = ''
+    if (-not $miss4c) {
+        $keep4c = [pscustomobject]@{ Runner = $runner; Load = $loadProg; TestRunner = $script:testRunner }
+        try {
+            $f1 = [pscustomobject]@{}; $f1 | Add-Member ScriptMethod Stop { $script:calls4c.Add('server') }
+            $f2 = [pscustomobject]@{}; $f2 | Add-Member ScriptMethod Stop { $script:calls4c.Add('progress') }
+            $f3 = [pscustomobject]@{}; $f3 | Add-Member ScriptMethod Stop { $script:calls4c.Add('test server') }
+            $f4 = [pscustomobject]@{}; $f4 | Add-Member ScriptMethod Hide { $script:calls4c.Add('window hidden') }
+            $script:runner = $f1; $script:loadProg = $f2; $script:testRunner = $f3
+            Stop-ForgeRun
+            Hide-ForgeWindow $f4
+        } catch { $err4c = "$_" } finally { $script:runner = $keep4c.Runner; $script:loadProg = $keep4c.Load; $script:testRunner = $keep4c.TestRunner }
+    }
+    $closeLine = [regex]::Match((Get-Content -LiteralPath $PSCommandPath -Raw), '(?m)^\$win\.Add_Closing\(.*$').Value.TrimEnd()
+    Assert-Check (-not $miss4c -and -not $err4c -and (($script:calls4c | Sort-Object) -join ',') -ceq 'progress,server,test server,window hidden' -and $closeLine -ceq '$win.Add_Closing({ param($sender, $e) Invoke-Closing $e })') "what ends with Forge ends the progress, the server and the server of the Setup test, the hide hides its window, and the Closing event calls Invoke-Closing ([$(($script:calls4c | Sort-Object) -join ',')] | handler: $closeLine$(if ($miss4c) { " | missing: $($miss4c -join ', ')" })$(if ($err4c) { " | error: $err4c" }))"
+    # ---- Plan item 4, part 5: the tray icon and its menu ----
+    # No check here puts an icon in the tray, shows a window or a box, writes the registry or reaches the clipboard. The
+    # hook that makes the icon is a stand-in before the first call of Initialize-Tray (the real one also refuses in a
+    # test run), and Show-ForgeWindow, Stop-Server, Invoke-Quit, Set-Autostart, the clipboard hook, both registry hooks
+    # and the window of Hide-ForgeWindow are stand-ins wherever a check can reach them. On a copy that lacks the new
+    # functions each check stops at once and calls none of the old functions.
+    $trayNew = 'New-TrayIcon', 'New-TrayBitmap', 'New-TrayIconImage', 'Get-TrayHeader', 'Get-ServerAddress', 'Get-TrayModel', 'New-TrayMenu', 'Update-TrayMenu', 'Switch-Autostart', 'Invoke-TrayAction', 'Test-TrayWanted', 'Initialize-Tray', 'Remove-TrayIcon', 'Update-TrayText', 'Show-TrayTip', 'Test-StartHidden', 'Test-WindowHidden', 'Update-GpuNumbers'
+    $missTray = Get-MissingFunctions $trayNew
+    $missTrayText = if ($missTray) { " | missing: $($missTray -join ', ')" } else { '' }
+    $keepLog5 = [pscustomobject]@{ Box = $ui.LogBox.Text; Lines = @($script:logLines) }
+    # the icon: made in a normal run only, one time, left click opens, removed with no ghost
+    $outA = @(); $errA = ''
+    $script:madeIcons = [System.Collections.Generic.List[object]]::new(); $script:trayCalls = [System.Collections.Generic.List[string]]::new()
+    if (-not $missTray) {
+        $keepA = [pscustomobject]@{ Hook = ${function:New-TrayIcon}; Wanted = ${function:Test-TrayWanted}; Menu = ${function:New-TrayMenu}; Show = ${function:Show-ForgeWindow}; Tray = $script:trayIcon; On = $script:trayOn; Text = $script:trayText }
+        try {
+            $makerA = {
+                $f = [pscustomobject]@{ Visible = $false; Text = ''; ContextMenuStrip = $null; Disposed = 0; Tips = 0; OnClick = $null }
+                $f | Add-Member ScriptMethod Dispose { $this.Disposed++ }
+                $f | Add-Member ScriptMethod ShowBalloonTip { param($ms, $title, $text, $icon) $this.Tips++ }
+                $f | Add-Member ScriptMethod Add_MouseClick { param($h) $this.OnClick = $h }
+                $script:madeIcons.Add($f)
+                $f
+            }
+            ${function:New-TrayIcon} = $makerA
+            ${function:Show-ForgeWindow} = { param($w) $script:trayCalls.Add('show') }
+            $script:trayIcon = $null; $script:trayOn = $false
+            $r = Initialize-Tray
+            $outA += "test run: $r made=$($script:madeIcons.Count) on=$($script:trayOn)"
+            $outA += "wanted: $(& $keepA.Wanted $true) $(& $keepA.Wanted $false) $(& $keepA.Wanted)"
+            ${function:Test-TrayWanted} = { $true }
+            $r = Initialize-Tray
+            $f = if ($script:madeIcons.Count) { $script:madeIcons[0] } else { $null }
+            $ids = if ($f -and $f.ContextMenuStrip) { @($f.ContextMenuStrip.Items | ForEach-Object { [string]$_.Tag }) -join ',' } else { '' }
+            $outA += "normal run: $r made=$($script:madeIcons.Count) visible=$($f.Visible) on=$($script:trayOn) menu=$ids named=$([bool]($f.Text -like 'Forge*'))"
+            if ($f -and $f.OnClick) {
+                $script:trayCalls.Clear()
+                & $f.OnClick $f ([pscustomobject]@{ Button = 'Right' }); & $f.OnClick $f ([pscustomobject]@{ Button = 'Left' })
+                $outA += "clicks: [$($script:trayCalls -join ',')]"
+            } else { $outA += 'clicks: no handler' }
+            $r = Initialize-Tray
+            $outA += "again: $r made=$($script:madeIcons.Count)"
+            Remove-TrayIcon
+            $outA += "removed: visible=$($f.Visible) disposed=$($f.Disposed) on=$($script:trayOn) tray=$(if ($script:trayIcon) { 'set' } else { 'null' })"
+            ${function:New-TrayIcon} = { throw 'no taskbar' }
+            $r = Initialize-Tray
+            $outA += "no icon: $r on=$($script:trayOn) tray=$(if ($script:trayIcon) { 'set' } else { 'null' })"
+            ${function:New-TrayIcon} = $makerA; ${function:New-TrayMenu} = { throw 'no menu' }
+            $n0 = $script:madeIcons.Count
+            $r = Initialize-Tray
+            $g = if ($script:madeIcons.Count -gt $n0) { $script:madeIcons[$n0] } else { $null }
+            $outA += "no menu: $r disposed=$($g.Disposed) on=$($script:trayOn) tray=$(if ($script:trayIcon) { 'set' } else { 'null' })"
+        } catch { $errA = "$_" } finally {
+            if ($script:trayIcon) { try { Remove-TrayIcon } catch { } }
+            ${function:New-TrayIcon} = $keepA.Hook; ${function:Test-TrayWanted} = $keepA.Wanted; ${function:New-TrayMenu} = $keepA.Menu; ${function:Show-ForgeWindow} = $keepA.Show
+            $script:trayIcon = $keepA.Tray; $script:trayOn = $keepA.On; $script:trayText = $keepA.Text
+            $ui.LogBox.Text = $keepLog5.Box; $script:logLines.Clear(); $script:logLines.AddRange([string[]]$keepLog5.Lines)
+        }
+    }
+    $wantA = 'test run: False made=0 on=False | wanted: False True False | normal run: True made=1 visible=True on=True menu=header,open,stop,copy,autostart,quit named=True | clicks: [show] | again: True made=1 | removed: visible=False disposed=1 on=False tray=null | no icon: False on=False tray=null | no menu: False disposed=1 on=False tray=null'
+    Assert-Check (-not $missTray -and -not $errA -and ($outA -join ' | ') -ceq $wantA) "the tray icon is made in a normal run only, one time, opens the window on a left click, and goes away with no ghost ($($outA -join ' | ')$missTrayText$(if ($errA) { " | error: $errA" }))"
+    # the header and the items of the menu, and the menu that follows them when it opens
+    $badB = @(); $errB = ''
+    if (-not $missTray) {
+        $keepB = [pscustomobject]@{ State = $script:state; Live = $script:live; External = $script:external; Port = $script:activePort; PortText = $ui.PortBox.Text; Read = $script:readRunValue }
+        $menuB = $null
+        try {
+            $dot = [string][char]0x00B7
+            $script:external = $false; $script:activePort = $null; $ui.PortBox.Text = '8080'
+            $script:readRunValue = { param([string]$name) '' }
+            $rowsB = @(
+                @{ N = 'stopped';         S = 'Stopped'; Gen = 36.4;  Ext = $false; H = "Forge $dot server stopped";         Stop = $false }
+                @{ N = 'loading';         S = 'Loading'; Gen = 36.4;  Ext = $false; H = "Forge $dot server loads";           Stop = $true }
+                @{ N = 'ready, speed';    S = 'Ready';   Gen = 36.4;  Ext = $false; H = "Forge $dot server runs $dot 36 t/s"; Stop = $true }
+                @{ N = 'ready, no speed'; S = 'Ready';   Gen = $null; Ext = $false; H = "Forge $dot server runs";             Stop = $true }
+                @{ N = 'outside server';  S = 'Ready';   Gen = 36.4;  Ext = $true;  H = "Forge $dot server runs";             Stop = $true }
+                @{ N = 'failed';          S = 'Failed';  Gen = 36.4;  Ext = $false; H = "Forge $dot server failed";           Stop = $false }
+            )
+            foreach ($row in $rowsB) {
+                $script:state = $row.S; $script:external = $row.Ext; $script:live = New-LiveNumbers; $script:live.Gen = $row.Gen
+                $m = @(Get-TrayModel)
+                $stopOn = [bool]($m | Where-Object { $_.Id -ceq 'stop' }).Enabled
+                if ((Get-TrayHeader) -cne $row.H -or $m[0].Text -cne $row.H -or $stopOn -ne $row.Stop) { $badB += "$($row.N): [$(Get-TrayHeader)] stop=$stopOn" }
+            }
+            $script:state = 'Ready'; $script:external = $false; $script:live = New-LiveNumbers; $script:live.Gen = 36.4
+            $m = @(Get-TrayModel)
+            $order = ($m | ForEach-Object { $_.Id }) -join ','
+            $texts = ($m | Select-Object -Skip 1 | ForEach-Object { $_.Text }) -join ' / '
+            if ($order -cne 'header,open,stop,copy,autostart,quit' -or $texts -cne 'Open Forge / Stop the server / Copy the address / Start with Windows / Quit') { $badB += "items: $order | $texts" }
+            if ($m[0].Enabled -or -not $m[1].Enabled -or -not $m[5].Enabled) { $badB += 'the header is on, or Open Forge or Quit is off' }
+            $copyOn = [bool]($m | Where-Object { $_.Id -ceq 'copy' }).Enabled
+            $a1 = Get-ServerAddress; $script:activePort = '9090'; $a2 = Get-ServerAddress; $script:activePort = $null
+            $ui.PortBox.Text = 'abc'; $a3 = Get-ServerAddress; $copyOff = [bool](@(Get-TrayModel) | Where-Object { $_.Id -ceq 'copy' }).Enabled
+            if (-not $copyOn -or $copyOff -or $a1 -cne 'http://127.0.0.1:8080' -or $a2 -cne 'http://127.0.0.1:9090' -or $a3 -cne '') { $badB += "address: [$a1] [$a2] [$a3] copy on=$copyOn off=$copyOff" }
+            $ui.PortBox.Text = '8080'
+            $mine = Get-AutostartCommand
+            foreach ($v in @(@{ N = 'no'; V = ''; Want = $false }, @{ N = 'this Forge'; V = $mine; Want = $true }, @{ N = 'another program'; V = '"C:\Program Files\Forge\forge.exe" --hidden'; Want = $false })) {
+                $script:memV = $v.V; $script:readRunValue = { param([string]$name) $script:memV }
+                $chk = [bool](@(Get-TrayModel) | Where-Object { $_.Id -ceq 'autostart' }).Checked
+                if ($chk -ne $v.Want) { $badB += "Start with Windows with $($v.N) value: checked=$chk" }
+            }
+            # the real menu: it follows the state when it opens (the event is raised by hand, the menu is never shown)
+            $script:memV = ''; $script:state = 'Stopped'; $script:live = $null
+            $menuB = New-TrayMenu
+            $off0 = [bool]$menuB.Items[2].Enabled
+            $script:state = 'Ready'; $script:live = New-LiveNumbers; $script:live.Gen = 36.4; $script:memV = $mine
+            [void][System.Windows.Forms.ToolStripDropDown].GetMethod('OnOpening', [System.Reflection.BindingFlags]'Instance,NonPublic').Invoke($menuB, @([System.ComponentModel.CancelEventArgs]::new()))
+            if ($off0 -or -not $menuB.Items[2].Enabled -or $menuB.Items[0].Text -cne "Forge $dot server runs $dot 36 t/s" -or -not $menuB.Items[4].Checked) { $badB += "the menu after it opens: stop off before=$off0 now=$($menuB.Items[2].Enabled) header=[$($menuB.Items[0].Text)] checked=$($menuB.Items[4].Checked)" }
+            # G-8: the Server page and the menu share one address
+            if (${function:Set-State}.ToString() -notmatch 'Get-ServerAddress') { $badB += 'Set-State makes its own address' }
+        } catch { $errB = "$_" } finally {
+            if ($menuB) { $menuB.Dispose() }
+            $script:state = $keepB.State; $script:live = $keepB.Live; $script:external = $keepB.External; $script:activePort = $keepB.Port; $ui.PortBox.Text = $keepB.PortText; $script:readRunValue = $keepB.Read
+            $ui.LogBox.Text = $keepLog5.Box; $script:logLines.Clear(); $script:logLines.AddRange([string[]]$keepLog5.Lines)
+        }
+    }
+    Assert-Check (-not $missTray -and -not $errB -and $badB.Count -eq 0) "the menu of the tray icon has the header with the state and the speed, the five items, and follows the server when it opens (wrong: [$($badB -join '; ')]$missTrayText$(if ($errB) { " | error: $errB" }))"
+    # what each id does, and that each item calls its action with its own id
+    $badC = @(); $errC = ''
+    if (-not $missTray) {
+        $keepC = [pscustomobject]@{ Show = ${function:Show-ForgeWindow}; Stop = ${function:Stop-Server}; Quit = ${function:Invoke-Quit}; Auto = ${function:Set-Autostart}; Act = ${function:Invoke-TrayAction}; Clip = $script:setClipboard; Read = $script:readRunValue
+            External = $script:external; Port = $script:activePort; PortText = $ui.PortBox.Text; State = $script:state; Live = $script:live }
+        $menuC = $null
+        try {
+            $script:actCalls = [System.Collections.Generic.List[string]]::new()
+            ${function:Show-ForgeWindow} = { param($w) $script:actCalls.Add('show') }
+            ${function:Stop-Server} = { $script:actCalls.Add('stop') }
+            ${function:Invoke-Quit} = { param($w) $script:actCalls.Add('quit') }
+            ${function:Set-Autostart} = { param([bool]$on) $script:actCalls.Add("autostart $(if ($on) { 'on' } else { 'off' })"); 'set' }
+            $script:setClipboard = { param([string]$text) $script:actCalls.Add("copy $text") }
+            $script:activePort = $null
+            $mine = Get-AutostartCommand; $other = '"C:\Program Files\Forge\forge.exe" --hidden'
+            $casesC = @(
+                @{ N = 'open';                 Id = 'open';      Ext = $false; P = '8080'; V = '';    Want = 'show' }
+                @{ N = 'stop';                 Id = 'stop';      Ext = $false; P = '8080'; V = '';    Want = 'stop' }
+                @{ N = 'stop, outside server'; Id = 'stop';      Ext = $true;  P = '8080'; V = '';    Want = 'show,stop' }
+                @{ N = 'copy';                 Id = 'copy';      Ext = $false; P = '8080'; V = '';    Want = 'copy http://127.0.0.1:8080' }
+                @{ N = 'copy, no port';        Id = 'copy';      Ext = $false; P = 'abc';  V = '';    Want = '' }
+                @{ N = 'autostart on';         Id = 'autostart'; Ext = $false; P = '8080'; V = '';    Want = 'autostart on' }
+                @{ N = 'autostart off';        Id = 'autostart'; Ext = $false; P = '8080'; V = $mine; Want = 'autostart off' }
+                @{ N = 'autostart, other';     Id = 'autostart'; Ext = $false; P = '8080'; V = $other; Want = 'show,autostart on' }
+                @{ N = 'quit';                 Id = 'quit';      Ext = $false; P = '8080'; V = '';    Want = 'quit' }
+                @{ N = 'an id of no item';     Id = 'nothing';   Ext = $false; P = '8080'; V = '';    Want = '' }
+            )
+            foreach ($c in $casesC) {
+                $script:actCalls.Clear(); $script:external = $c.Ext; $ui.PortBox.Text = $c.P; $script:memV = $c.V
+                $script:readRunValue = { param([string]$name) $script:memV }
+                Invoke-TrayAction $c.Id
+                if (($script:actCalls -join ',') -cne $c.Want) { $badC += "$($c.N): [$($script:actCalls -join ',')]" }
+            }
+            # each item calls Invoke-TrayAction with its own id (the id is read from the sender)
+            $script:clickIds = [System.Collections.Generic.List[string]]::new()
+            ${function:Invoke-TrayAction} = { param([string]$id) $script:clickIds.Add($id) }
+            $script:external = $false; $ui.PortBox.Text = '8080'; $script:state = 'Ready'; $script:memV = ''
+            $menuC = New-TrayMenu
+            foreach ($item in $menuC.Items) { $item.PerformClick() }
+            if (($script:clickIds -join ',') -cne 'open,stop,copy,autostart,quit') { $badC += "the items called: [$($script:clickIds -join ',')]" }
+        } catch { $errC = "$_" } finally {
+            if ($menuC) { $menuC.Dispose() }
+            ${function:Show-ForgeWindow} = $keepC.Show; ${function:Stop-Server} = $keepC.Stop; ${function:Invoke-Quit} = $keepC.Quit; ${function:Set-Autostart} = $keepC.Auto; ${function:Invoke-TrayAction} = $keepC.Act
+            $script:setClipboard = $keepC.Clip; $script:readRunValue = $keepC.Read; $script:external = $keepC.External; $script:activePort = $keepC.Port; $ui.PortBox.Text = $keepC.PortText; $script:state = $keepC.State; $script:live = $keepC.Live
+            $ui.LogBox.Text = $keepLog5.Box; $script:logLines.Clear(); $script:logLines.AddRange([string[]]$keepLog5.Lines)
+        }
+    }
+    Assert-Check (-not $missTray -and -not $errC -and $badC.Count -eq 0) "each item of the tray menu does its own action: open, stop, copy the address, Start with Windows on or off, quit (wrong: [$($badC -join '; ')]$missTrayText$(if ($errC) { " | error: $errC" }))"
+    # the one tip at the first hide of a run
+    $outE = @(); $errE = ''
+    if (-not $missTray) {
+        $keepE = [pscustomobject]@{ Tray = $script:trayIcon; Shown = $script:trayTipShown }
+        try {
+            $fw = [pscustomobject]@{ Hides = 0 }; $fw | Add-Member ScriptMethod Hide { $this.Hides++ }
+            $ft = [pscustomobject]@{ Tips = 0 }; $ft | Add-Member ScriptMethod ShowBalloonTip { param($ms, $title, $text, $icon) $this.Tips++ }
+            $script:trayIcon = $ft; $script:trayTipShown = $false
+            Hide-ForgeWindow $fw; Hide-ForgeWindow $fw
+            $outE += "with the icon: hides=$($fw.Hides) tips=$($ft.Tips)"
+            $script:trayIcon = $null; $script:trayTipShown = $false
+            Hide-ForgeWindow $fw
+            $outE += "no icon: hides=$($fw.Hides) tips=$($ft.Tips) shown=$($script:trayTipShown)"
+        } catch { $errE = "$_" } finally { $script:trayIcon = $keepE.Tray; $script:trayTipShown = $keepE.Shown }
+    }
+    Assert-Check (-not $missTray -and -not $errE -and ($outE -join ' | ') -ceq 'with the icon: hides=2 tips=1 | no icon: hides=3 tips=1 shown=False') "the window hides each time, and the tip of the tray shows one time for each run, only with an icon ($($outE -join ' | ')$missTrayText$(if ($errE) { " | error: $errE" }))"
+    # a start with -Tray starts hidden only when the icon is there; while hidden, no nvidia-smi and no RAM read
+    $outF = @(); $outG = @(); $errG = ''
+    if (-not $missTray) {
+        $keepG = [pscustomobject]@{ Tray = $Tray; On = $script:trayOn; Smi = $script:nvidiaSmi; Tick = $script:tick; Gpu = $script:gpuMem; Vram = $ui.VramText.Text; Live = $script:live }
+        try {
+            foreach ($c in @(@{ T = $true; On = $true }, @{ T = $true; On = $false }, @{ T = $false; On = $true }, @{ T = $false; On = $false })) {
+                $script:Tray = $c.T; $script:trayOn = $c.On
+                $outF += "$($c.T)/$($c.On)=$(Test-StartHidden)"
+            }
+            $script:Tray = $keepG.Tray
+            $script:smiCalls = 0; $script:cimCalls = 0
+            $script:nvidiaSmi = { param($a, $b) $script:smiCalls++; '1000, 2000' }
+            ${function:Get-CimInstance} = { param($ClassName, $Property, $ErrorAction) $script:cimCalls++; [pscustomobject]@{ TotalVisibleMemorySize = 2097152; FreePhysicalMemory = 1048576 } }
+            $script:tick = 3
+            foreach ($on in $true, $false) {
+                $script:trayOn = $on; $script:smiCalls = 0; $script:cimCalls = 0; $script:live = New-LiveNumbers; $script:gpuMem = $null
+                Update-GpuNumbers; Update-RamNumbers
+                $outG += "tray=$on hidden=$(Test-WindowHidden) smi=$($script:smiCalls) ram reads=$($script:cimCalls) gpu=$($script:gpuMem -join '/') ram=$($script:live.RamUsed)"
+            }
+            # the health check and /metrics stay: neither Update-Status nor Update-Monitor asks if the window is hidden
+            $statusBody = ${function:Update-Status}.ToString(); $monitorBody = ${function:Update-Monitor}.ToString()
+            $outG += "Update-Status asks: $($statusBody -match 'Test-WindowHidden') and reads the GPU in a function: $($statusBody -match 'Update-GpuNumbers') | Update-Monitor asks: $($monitorBody -match 'Test-WindowHidden'), reads the RAM at $(([regex]::Matches($monitorBody, 'Update-RamNumbers')).Count) places"
+        } catch { $errG = "$_" } finally {
+            Remove-Item -LiteralPath Function:\Get-CimInstance -ErrorAction Ignore
+            $script:Tray = $keepG.Tray; $script:trayOn = $keepG.On; $script:nvidiaSmi = $keepG.Smi; $script:tick = $keepG.Tick; $script:gpuMem = $keepG.Gpu; $ui.VramText.Text = $keepG.Vram; $script:live = $keepG.Live
+        }
+    }
+    Assert-Check (-not $missTray -and ($outF -join ' ') -ceq 'True/True=True True/False=False False/True=False False/False=False') "a start with -Tray starts hidden only when the icon is there ($($outF -join ' ')$missTrayText)"
+    $wantG = 'tray=True hidden=True smi=0 ram reads=0 gpu= ram= | tray=False hidden=False smi=1 ram reads=1 gpu=1000/2000 ram=1 | Update-Status asks: False and reads the GPU in a function: True | Update-Monitor asks: False, reads the RAM at 2 places'
+    Assert-Check (-not $missTray -and -not $errG -and ($outG -join ' | ') -ceq $wantG) "while the window is hidden, Forge skips the nvidia-smi and the RAM reads and keeps the health check and /metrics ($($outG -join ' | ')$missTrayText$(if ($errG) { " | error: $errG" }))"
+    # the picture of the icon is drawn in memory: an orange disc with a letter F, clear outside the disc
+    $outH = ''; $errH = ''
+    if (-not $missTray) {
+        $bmpH = $null; $icoH = $null
+        try {
+            $bmpH = New-TrayBitmap
+            $clear = 0; $ink = 0; $orange = 0
+            foreach ($y in 0..($bmpH.Height - 1)) { foreach ($x in 0..($bmpH.Width - 1)) {
+                $p = $bmpH.GetPixel($x, $y)
+                if ($p.A -eq 0) { $clear++ } elseif ($p.A -gt 200 -and $p.R -lt 90 -and $p.G -lt 90 -and $p.B -lt 90) { $ink++ } elseif ($p.A -gt 250 -and $p.R -gt 230 -and $p.G -gt 110 -and $p.G -lt 160 -and $p.B -lt 90) { $orange++ }
+            } }
+            $icoH = New-TrayIconImage
+            $outH = "size=$($bmpH.Width)x$($bmpH.Height) corner alpha=$($bmpH.GetPixel(0, 0).A) clear>=100:$($clear -ge 100) orange>=300:$($orange -ge 300) letter>=15:$($ink -ge 15) icon=$($icoH.Width)x$($icoH.Height)"
+        } catch { $errH = "$_" } finally { if ($bmpH) { $bmpH.Dispose() }; if ($icoH) { $icoH.Dispose() } }
+    }
+    Assert-Check (-not $missTray -and -not $errH -and $outH -ceq 'size=32x32 corner alpha=0 clear>=100:True orange>=300:True letter>=15:True icon=32x32') "the picture of the tray icon is drawn in memory: an orange disc with an F, clear outside the disc ($outH$missTrayText$(if ($errH) { " | error: $errH" }))"
+    # the wiring, read from this file (a timer and the start swallow their errors, and no check starts a real Forge)
+    $wireText5 = Get-Content -LiteralPath $PSCommandPath -Raw
+    $tickLine5 = [regex]::Match($wireText5, '(?m)^\$timer\.Add_Tick\(.*$').Value
+    $wireTimer = $tickLine5 -match 'Update-TrayText'
+    $wireStart = $wireText5 -match '(?m)^\[void\]\(Initialize-Tray\)\r?\n\$timer\.Start\(\)\r?\n\$taskTimer\.Start\(\)\r?\ntry \{ Start-ForgeLoop -Hidden:\(Test-StartHidden\) \} finally \{ Remove-TrayIcon \}\r?$'
+    $wireRender = ($wireText5 -match '(?sm)^if \(-not \$SmokeTest -and -not \$Snapshot\) \{\r?\n    \$win\.Add_ContentRendered\(\{.*?Start-Check.*?Show-Page ''Setup''.*?\}\)\r?\n\}') -and -not ($wireText5 -match '(?m)^(?!\s).*CheckStartChk.*Start-Check')
+    Assert-Check ($wireTimer -and $wireStart -and $wireRender) "the tray is wired: the tooltip follows each second, the icon is made before the loop and removed in a finally, and the check for a new llama.cpp and the jump to Setup wait for the first render, which a start in the tray does not reach until the window shows (timer: $wireTimer | start: $wireStart | render: $wireRender)"
+    # Review of pull request #2, finding 1: after a build that failed and a rollback that failed, bin is a mix of
+    # two builds. Go back then puts the copy back as a rollback does: the mix is not kept, so Go forward cannot
+    # put it back.
+    $keepV1 = [pscustomobject]@{ Repo = $script:RepoDir; Gbv = ${function:Get-BuiltVersion}; Failed = @($script:failedDirs) }
+    $vRoot = Join-Path ([System.IO.Path]::GetTempPath()) ('forge-goback-test-' + [guid]::NewGuid().ToString('N'))
+    $v1 = @{}; $v1Err = ''
+    try {
+        foreach ($d in 'bin', 'bin.before-update') { New-Item -ItemType Directory -Force -Path (Join-Path $vRoot "build-win\$d") | Out-Null }
+        Set-Content -LiteralPath (Join-Path $vRoot 'build-win\bin\llama-server.exe') -Value 'mix' -Encoding ascii
+        Set-Content -LiteralPath (Join-Path $vRoot 'build-win\bin.before-update\llama-server.exe') -Value 'old' -Encoding ascii
+        Write-CopyManifest (Join-Path $vRoot 'build-win\bin.before-update')
+        $script:RepoDir = $vRoot; ${function:Get-BuiltVersion} = { $null }
+        Set-Content -LiteralPath (Get-RestoreMark) -Value 'mark' -Encoding ascii
+        $v1.Needed = Test-RestoreNeeded
+        Start-GoBack -Confirmed
+        $v1.Bin = (Get-Content -LiteralPath (Join-Path $vRoot 'build-win\bin\llama-server.exe') -Raw).Trim()
+        $v1.Went = Test-Path -LiteralPath (Join-Path $vRoot 'build-win\bin.went-back')
+        $v1.Mark = Test-RestoreNeeded
+        Start-GoForward -Confirmed
+        $v1.After = (Get-Content -LiteralPath (Join-Path $vRoot 'build-win\bin\llama-server.exe') -Raw).Trim()
+    } catch { $v1Err = "$_" } finally {
+        ${function:Get-BuiltVersion} = $keepV1.Gbv; [void]$script:failedDirs.Remove($vRoot); $script:RepoDir = $keepV1.Repo; Set-ServerExe
+        try { Update-Versions } catch { }
+        Remove-Item -LiteralPath $vRoot -Recurse -Force -ErrorAction Ignore
+    }
+    Assert-Check (-not $v1Err -and $v1.Needed -and $v1.Bin -ceq 'old' -and -not $v1.Went -and -not $v1.Mark -and $v1.After -ceq 'old') "go back from a mix of two builds does not keep the mix for Go forward (bin after Go back: [$($v1.Bin)] | the mix kept as bin.went-back: $($v1.Went) | mark left: $($v1.Mark) | bin after Go forward: [$($v1.After)]$(if ($v1Err) { " | error: $v1Err" }))"
+    # Findings 2 and the speed test nits: the next load starts only after the server of the load before ended and
+    # its last lines are gone; a server that ends during the question is a set that does not fit; the table has
+    # one number format; a cancelled test offers no set.
+    $keepV2 = [pscustomobject]@{ Runner = $script:testRunner; Test = $script:speedTest; Best = $script:speedBest; For = $script:speedFor; Done = $script:speedDoneText; Cts = $script:testCts
+        Text = $ui.SpeedTestText.Text; Box = $ui.SpeedTestBox.Text; BoxV = $ui.SpeedTestBox.Visibility; UseV = $ui.SpeedTestUseBtn.Visibility; CanV = $ui.SpeedTestCancelBtn.Visibility; Cul = [System.Globalization.CultureInfo]::CurrentCulture }
+    $v2 = @{}; $v2Err = ''
+    try {
+        $script:v2Log = [System.Collections.Generic.List[string]]::new(); $script:v2AtStart = -1
+        $fake2 = [pscustomobject]@{ Running = $true; ExitCode = 1; Lines = [System.Collections.Concurrent.ConcurrentQueue[string]]::new(); P = $null }
+        $fake2.P = [pscustomobject]@{ Id = 4244 } | Add-Member -MemberType ScriptMethod -Name WaitForExit -Value { param($ms) $script:v2Log.Add('wait'); $true } -PassThru
+        $fake2 | Add-Member -MemberType ScriptMethod -Name Stop -Value { $script:v2Log.Add('stop'); $this.Lines.Enqueue('old server: buffer size = 999.00 MiB') }
+        $fake2 | Add-Member -MemberType ScriptMethod -Name WaitOutput -Value { param($ms) $script:v2Log.Add('output') }
+        $fake2 | Add-Member -MemberType ScriptMethod -Name Start -Value { param($exe, $arguments, $cwd, $key, $envs) $script:v2Log.Add('start'); $script:v2AtStart = $this.Lines.Count }
+        $script:testRunner = $fake2
+        $sets2 = @(Get-SpeedSets | Select-Object -First 3)
+        $script:speedTest = [pscustomobject]@{ Exe = 'C:\x\llama-server.exe'; Model = 'C:\m\x.gguf'; Ctx = '4096'; Base = [string[]]@('-m', 'C:\m\x.gguf', '-c', '4096'); Mmproj = ''; NoAgent = $false; Sets = $sets2; Index = -1
+            Rows = [System.Collections.Generic.List[object]]::new(); Port = 0; Started = $null; Ask = $null; Asked = $null
+            Buffers = [System.Collections.Generic.List[string]]::new(); Tail = [System.Collections.Generic.List[string]]::new() }
+        $cts2 = [System.Threading.CancellationTokenSource]::new(); $script:testCts = $cts2
+        Start-NextSpeedLoad
+        $v2.Order = $script:v2Log -join ' '; $v2.AtStart = $script:v2AtStart; $v2.Cancelled = $cts2.IsCancellationRequested
+        # the server ends during the question
+        $script:speedTest.Ask = [System.Threading.Tasks.Task]::FromException[System.Net.Http.HttpResponseMessage]([System.Exception]::new('the connection ended')); $script:speedTest.Asked = Get-Date
+        $fake2.Running = $false
+        Update-SpeedTest
+        $r0 = $script:speedTest.Rows[0]; $v2.Died = "$($r0.Loaded) $($r0.Why)"
+        # a row with speeds, shown with the German number format of Windows
+        $script:speedTest.Rows.Add([pscustomobject]@{ Ngl = '99'; Moe = '32'; UBatch = '512'; Kv = 'f16'; Loaded = $true; Why = ''; Prompt = 655.4; Gen = 30.5; GpuGB = 11.4 })
+        [System.Globalization.CultureInfo]::CurrentCulture = 'de-DE'
+        Show-SpeedTable 'x'
+        [System.Globalization.CultureInfo]::CurrentCulture = $keepV2.Cul
+        $v2.Table = [bool]($ui.SpeedTestBox.Text -match '655\.4\s+30\.5\s+11\.4 GB') -and -not ($ui.SpeedTestBox.Text -match '30,5')
+        # Cancel offers no set
+        Stop-SpeedTest
+        $v2.Offer = [bool]$script:speedBest -or [string]$ui.SpeedTestUseBtn.Visibility -eq 'Visible'
+    } catch { $v2Err = "$_" } finally {
+        [System.Globalization.CultureInfo]::CurrentCulture = $keepV2.Cul
+        $script:testRunner = $keepV2.Runner; $script:speedTest = $keepV2.Test; $script:speedBest = $keepV2.Best; $script:speedFor = $keepV2.For; $script:speedDoneText = $keepV2.Done; $script:testCts = $keepV2.Cts
+        $ui.SpeedTestText.Text = $keepV2.Text; $ui.SpeedTestBox.Text = $keepV2.Box; $ui.SpeedTestBox.Visibility = $keepV2.BoxV; $ui.SpeedTestUseBtn.Visibility = $keepV2.UseV; $ui.SpeedTestCancelBtn.Visibility = $keepV2.CanV
+    }
+    Assert-Check (-not $v2Err -and $v2.Order -ceq 'stop wait output start' -and $v2.AtStart -eq 0 -and $v2.Cancelled) "the next load of the speed test starts after the server before ended and its lines are gone (order: [$($v2.Order)], want [stop wait output start] | old lines at the start: $($v2.AtStart) | question cancelled: $($v2.Cancelled)$(if ($v2Err) { " | error: $v2Err" }))"
+    Assert-Check (-not $v2Err -and $v2.Died -ceq 'False the server stopped during the question' -and $v2.Table -and $v2.Offer -eq $false) "the speed test: a server that ends during the question does not fit, the table has one number format, and Cancel offers no set (row: [$($v2.Died)] | table: $($v2.Table) | a set offered after Cancel: $($v2.Offer)$(if ($v2Err) { " | error: $v2Err" }))"
+    # The nits of the settings: a record with -1 comes back; Saved keeps its text; a context of 11 digits does not
+    # stop the Connect card; a downloaded program file is checked before it is started; the 300 ms timer reads
+    # the copy only while the Update page shows.
+    $keepV3 = [pscustomobject]@{ Ctx = $ui.CtxBox.Text; Tpb = ${function:Test-PreviousBuild}; Vis = $ui.PageUpdate.Visibility }
+    $v3 = @{}; $v3Err = ''
+    try {
+        $rec3 = '{"C:\\\\m\\\\a.gguf":{"Ctx":"4096","Ngl":"-1","Moe":"","Threads":"-1","UBatch":"","Fa":"True","CacheTypeK":"","CacheTypeV":"","Saved":"2026-12-09T10:00:00.0000000Z"}}' | ConvertFrom-Json
+        $got3 = Read-ModelSettings $rec3
+        $one3 = @($got3.Values)[0]
+        $v3.Neg = "$($got3.Count) $($one3.Ngl) $($one3.Threads)"; $v3.Saved = [string]$one3.Saved
+        $v3.Bad = "$(Test-ModelSetValue '--1') $(Test-ModelSetValue '-') $(Test-ModelSetValue '-x')"
+        $ui.CtxBox.Text = '99999999999'
+        $v3.Facts = try { [string](Get-ConnectFacts).OneRequest } catch { "threw: $_" }
+        $ui.CtxBox.Text = $keepV3.Ctx
+        $body3 = ${function:Complete-ProgramsDownload}.ToString(); $i1 = $body3.IndexOf('Test-ProgramFile $exe'); $i2 = $body3.IndexOf('Get-ToolLine $exe')
+        $v3.Pe = $i1 -ge 0 -and $i2 -gt $i1
+        $script:v3Calls = 0; ${function:Test-PreviousBuild} = { $script:v3Calls++; $false }
+        $ui.PageUpdate.Visibility = 'Collapsed'; Update-GoBackBtn -Timer; $v3.Hidden = $script:v3Calls
+        $ui.PageUpdate.Visibility = 'Visible'; Update-GoBackBtn -Timer; $v3.Shown = $script:v3Calls
+        $v3.Wired = [bool]((Get-Content -LiteralPath $PSCommandPath -Raw) -match 'try \{ Update-GoBackBtn -Timer \} catch')
+    } catch { $v3Err = "$_" } finally {
+        $ui.CtxBox.Text = $keepV3.Ctx; ${function:Test-PreviousBuild} = $keepV3.Tpb; $ui.PageUpdate.Visibility = $keepV3.Vis
+        try { Update-GoBackBtn } catch { }
+    }
+    Assert-Check (-not $v3Err -and $v3.Neg -ceq '1 -1 -1' -and $v3.Saved -ceq '2026-12-09T10:00:00.0000000Z' -and $v3.Bad -ceq 'False False False' -and $v3.Facts -ceq '0' -and $v3.Pe -and $v3.Hidden -eq 0 -and $v3.Shown -eq 1 -and $v3.Wired) "the review nits: a record with -1 comes back with the text of its time, a context of 11 digits gives no number, a downloaded program is checked before its start, and the timer reads the copy only on the Update page (record: [$($v3.Neg)] | Saved: [$($v3.Saved)] | not values: [$($v3.Bad)] | one request: [$($v3.Facts)] | checked first: $($v3.Pe) | reads hidden $($v3.Hidden), shown $($v3.Shown), wired $($v3.Wired)$(if ($v3Err) { " | error: $v3Err" }))"
+    # Review of pull request #2, round 2, finding 1: a hard end of Forge (the console of Start-Forge.cmd closed, a
+    # kill) left llama-server running. The server and the test server join a job that kills them when its last
+    # handle closes, so they end with Forge. The check uses a job of its own and a harmless child (a pwsh that
+    # sleeps) through the real Start of LlamaProcRunner: it never starts llama-server, and Forge's job stays open.
+    $j1 = @{}; $j1Err = ''; $j1Job = $null; $j1Run = $null
+    try {
+        $j1.Shared = [bool]($script:killJob -and $runner.OnStart -and $script:testRunner.OnStart -and [object]::ReferenceEquals($runner.OnStart.Target, $script:killJob) -and [object]::ReferenceEquals($script:testRunner.OnStart.Target, $script:killJob))
+        $j1.Task = $null -eq $task.OnStart
+        $j1.Flag = [bool]$script:killJob.KillOnClose
+        $j1Job = [LlamaKillJob]::new()
+        $j1Run = [LlamaProcRunner]::new(); $j1Run.OnStart = $j1Job.Hook
+        $j1Run.Start((Get-Process -Id $PID).Path, [string[]]@('-NoProfile', '-NonInteractive', '-Command', 'Start-Sleep -Seconds 30'), [System.IO.Path]::GetTempPath(), '')
+        $j1.In = $j1Job.Contains($j1Run.P); $j1.JobError = $j1Run.JobError
+        Start-Sleep -Milliseconds 300
+        $j1.Before = $j1Run.Running
+        $j1Job.Close()
+        $j1.Ended = $j1Run.P.WaitForExit(5000)
+    } catch { $j1Err = "$_" } finally {
+        try { if ($j1Run -and $j1Run.Running) { $j1Run.P.Kill($true) } } catch { }
+        try { if ($j1Job) { $j1Job.Close() } } catch { }
+    }
+    Assert-Check (-not $j1Err -and $j1.Shared -and $j1.Task -and $j1.Flag -and $j1.In -and -not $j1.JobError -and $j1.Before -and $j1.Ended) "the server and the test server end with Forge however it ends: they join a job that kills them when it closes, the step runner does not (the two server runners use Forge's job: $($j1.Shared) | the step runner has none: $($j1.Task) | kill on close: $($j1.Flag) | a child in the job: $($j1.In)$(if ($j1.JobError) { " [$($j1.JobError)]" }) | ran: $($j1.Before) | ended when the job closed: $($j1.Ended)$(if ($j1Err) { " | error: $j1Err" }))"
+    # The same finding: when Windows refuses the job (Bitdefender refused such a block once), Forge starts as before,
+    # the runners get no hook, and one log line says so. A stand-in takes the place of the load.
+    $j2 = @{}; $j2Err = ''
+    $keepJ2 = [pscustomobject]@{ Job = $script:killJob; Hook = $runner.OnStart; THook = $script:testRunner.OnStart; Note = $script:killJobNote }
+    try {
+        $logBeforeJ2 = $ui.LogBox.Text.Length
+        Initialize-KillJob { throw 'refused (a stand-in of the check)' }
+        $j2.Job = $null -eq $script:killJob
+        $j2.Hooks = $null -eq $runner.OnStart -and $null -eq $script:testRunner.OnStart -and $null -eq $task.OnStart
+        $j2.Log = $ui.LogBox.Text.Substring($logBeforeJ2).Trim()
+        # a start with no hook still works
+        $j2Run = [LlamaProcRunner]::new()
+        $j2Run.Start($env:ComSpec, [string[]]@('/d', '/c', 'exit 0'), [System.IO.Path]::GetTempPath(), '')
+        $j2.Ran = $j2Run.P.WaitForExit(5000) -and -not $j2Run.JobError
+    } catch { $j2Err = "$_" } finally {
+        $script:killJob = $keepJ2.Job; $script:killJobNote = $keepJ2.Note
+        try { $runner.OnStart = $keepJ2.Hook; $script:testRunner.OnStart = $keepJ2.THook } catch { }
+    }
+    Assert-Check (-not $j2Err -and $j2.Job -and $j2.Hooks -and $j2.Ran -and $j2.Log -match 'does not end by itself when the console of Forge is closed' -and $j2.Log -match 'refused \(a stand-in of the check\)') "when Windows refuses the job, Forge starts as before and says so in one log line (no job: $($j2.Job) | no hooks: $($j2.Hooks) | a start with no hook: $($j2.Ran) | log: [$($j2.Log)]$(if ($j2Err) { " | error: $j2Err" }))"
+    # Review of pull request #2, round 2, finding 2: after a build that failed and a rollback that failed, bin is a
+    # mix of two builds. The Setup test and the speed test refuse then, as Start does. Stand-ins: the mark, the
+    # program (a folder) and the test runner, so nothing can start.
+    $keepR2 = [pscustomobject]@{ Trn = ${function:Test-RestoreNeeded}; Twr = ${function:Test-WorkRuns}; Sse = ${function:Set-ServerExe}; Exe = $script:ServerExe; Runner = $script:testRunner
+        State = $script:state; SetupText = $ui.SetupText.Text; SpeedText = $ui.SpeedTestText.Text }
+    $r2 = @{}; $r2Err = ''
+    try {
+        $script:r2Starts = 0
+        $fakeR2 = [pscustomobject]@{ Running = $false; Lines = [System.Collections.Concurrent.ConcurrentQueue[string]]::new(); P = $null; OnStart = $null }
+        $fakeR2 | Add-Member -MemberType ScriptMethod -Name Start -Value { param($exe, $arguments, $cwd, $key, $envs) $script:r2Starts++ }
+        $fakeR2 | Add-Member -MemberType ScriptMethod -Name Stop -Value { }
+        $script:testRunner = $fakeR2
+        ${function:Test-RestoreNeeded} = { $true }; ${function:Test-WorkRuns} = { $false }; ${function:Set-ServerExe} = { }
+        $script:ServerExe = [System.IO.Path]::GetTempPath()
+        Set-State 'Stopped' 'Stopped'
+        Start-SetupTest 'C:\forge-no-such-model.gguf'
+        $r2.Setup = $ui.SetupText.Text; $r2.SetupRuns = $null -ne $script:test
+        Start-SpeedTest
+        $r2.Speed = $ui.SpeedTestText.Text; $r2.SpeedRuns = $null -ne $script:speedTest
+        $r2.Starts = $script:r2Starts
+    } catch { $r2Err = "$_" } finally {
+        if ($script:speedTest) { try { Stop-SpeedTest } catch { }; $script:speedTest = $null }
+        if ($script:test) { $script:test = $null; $script:setupBusy = $false }
+        ${function:Test-RestoreNeeded} = $keepR2.Trn; ${function:Test-WorkRuns} = $keepR2.Twr; ${function:Set-ServerExe} = $keepR2.Sse; $script:ServerExe = $keepR2.Exe; $script:testRunner = $keepR2.Runner
+        Set-State $keepR2.State $keepR2.State; $ui.SetupText.Text = $keepR2.SetupText; $ui.SpeedTestText.Text = $keepR2.SpeedText
+    }
+    $r2Want = 'Not started: the last build failed and the old programs could not be put back. Press Build again on the Update tab.'
+    Assert-Check (-not $r2Err -and $r2.Setup -ceq $r2Want -and $r2.Speed -ceq $r2Want -and -not $r2.SetupRuns -and -not $r2.SpeedRuns -and $r2.Starts -eq 0) "the Setup test and the speed test refuse a bin that is a mix of two builds, as Start does (Setup: [$($r2.Setup)] | speed test: [$($r2.Speed)] | a test runs: $($r2.SetupRuns) $($r2.SpeedRuns) | starts: $($r2.Starts)$(if ($r2Err) { " | error: $r2Err" }))"
+    # Review of pull request #2, round 2, finding 3: only a refusal of /slots (401, 403, 404, 501) stops the requests
+    # until the next start. Another code (a 503) shows a note, the next round asks again, and the next answer clears
+    # the note; a time with no work clears it too, but never the note of a refusal.
+    $keepQ3 = [pscustomobject]@{ Live = $script:live; SlotsOff = $script:slotsOff }
+    $q3 = @{}; $q3Err = ''
+    try {
+        $script:slotsOff = $false; $script:live = New-LiveNumbers
+        Receive-Slots @('503', '{"error":{"code":503,"message":"Loading model","type":"unavailable_error"}}')
+        $q3.Busy = "$($script:slotsOff) [$($script:live.SlotsNote)]"
+        Receive-Slots @('200', $sampleSlotsBusy)
+        $q3.Back = "[$($script:live.SlotsNote)] $(Format-SlotsText $script:live.Slots)"
+        Receive-Slots @('503', 'x'); [void](Receive-Metrics @('200', $sampleMetricsIdle))
+        $q3.Idle = "[$($script:live.SlotsNote)]"
+        Receive-Slots @('404', '{"error":{"code":404,"message":"Not found","type":"not_found_error"}}')
+        [void](Receive-Metrics @('200', $sampleMetricsIdle))
+        $q3.Off = "$($script:slotsOff) [$($script:live.SlotsNote)]"
+    } catch { $q3Err = "$_" } finally { $script:live = $keepQ3.Live; $script:slotsOff = $keepQ3.SlotsOff }
+    $q3Ok = -not $q3Err -and $q3.Busy -match '^False \[Slots: not shown now, the server answered HTTP 503\. Forge asks again\.\]$' -and $q3.Back -ceq '[] Slots: 1 busy, 3 idle. The busy slot holds 21,904 of 64,768 tokens.' -and $q3.Idle -ceq '[]' -and $q3.Off -match '^True \[Slots: not shown, the server answered HTTP 404'
+    Assert-Check $q3Ok "only a refusal of /slots stops its requests until the next start; another answer shows a note and the next round asks again (HTTP 503: [$($q3.Busy)] | the next answer: [$($q3.Back)] | no work: [$($q3.Idle)] | HTTP 404: [$($q3.Off)]$(if ($q3Err) { " | error: $q3Err" }))"
+    # Review of pull request #2, round 2, finding 4: a round with no answer waits 30 s, and the card and the bar say
+    # that the numbers are old until the next answer. The end of a connection that the server ended (Spent) is no
+    # failure: no wait, no note. Stand-ins: the server of this window and the connection; nothing is asked.
+    $keepQ4 = [pscustomobject]@{ Live = $script:live; State = $script:state; External = $script:external; Active = $script:activePort; Runner = $script:runner; Stats = $script:stats; Round = $script:statsRound
+        Tick = $script:tick; Next = $script:statsNext; Blocked = $script:speedBlocked; SlotsOff = $script:slotsOff; Gpu = $script:gpuMem; Hidden = $script:hidden }
+    $q4 = @{}; $q4Err = ''
+    try {
+        $script:runner = [pscustomobject]@{ Running = $true; P = $null; Lines = [System.Collections.Concurrent.ConcurrentQueue[string]]::new() }
+        Set-State 'Ready' 'Ready'; $script:external = $false; $script:activePort = '8123'; $script:speedBlocked = $false; $script:slotsOff = $false; $script:gpuMem = $null; $script:hidden = 0
+        $script:live = New-LiveNumbers; $script:live.Gen = 36.2; $script:live.Prompt = 655.1
+        $noAnswer = [System.Threading.Tasks.Task]::FromResult([string[]]@('0', ''))
+        $mkStats = { param($spent) [pscustomobject]@{ Spent = $spent } | Add-Member -MemberType ScriptMethod -Name Dispose -Value { } -PassThru }
+        $script:tick = 100; $script:stats = & $mkStats $false; $script:statsRound = [pscustomobject]@{ Kind = 'slots'; Task = $noAnswer }
+        Update-Monitor
+        $q4.Wait = $script:statsNext - $script:tick; $q4.Text = $ui.LiveText.Text; $q4.Bar = $ui.SpeedText.Text
+        [void](Receive-Metrics @('200', $sampleMetricsIdle)); Show-Live
+        $q4.After = $ui.LiveText.Text
+        $script:statsNext = 0; $script:stats = & $mkStats $true; $script:statsRound = [pscustomobject]@{ Kind = 'metrics'; Task = $noAnswer }
+        Update-Monitor
+        $q4.SpentWait = $script:statsNext; $q4.SpentText = $ui.LiveText.Text
+    } catch { $q4Err = "$_" } finally {
+        $script:live = $keepQ4.Live; $script:external = $keepQ4.External; $script:activePort = $keepQ4.Active; $script:runner = $keepQ4.Runner; $script:stats = $keepQ4.Stats; $script:statsRound = $keepQ4.Round
+        $script:tick = $keepQ4.Tick; $script:statsNext = $keepQ4.Next; $script:speedBlocked = $keepQ4.Blocked; $script:slotsOff = $keepQ4.SlotsOff; $script:gpuMem = $keepQ4.Gpu; $script:hidden = $keepQ4.Hidden
+        Set-State $keepQ4.State $keepQ4.State
+    }
+    $q4Old = 'Generation 36.2 t/s   Prompt 655.1 t/s   (old: the server did not answer. Forge asks again in 30 s.)'
+    $q4Ok = -not $q4Err -and $q4.Wait -eq 30 -and $q4.Text -ceq $q4Old -and $q4.Bar -ceq 'Speed: generation 36.2 t/s, prompt 655.1 t/s (old)' -and $q4.After -ceq 'Generation 36.2 t/s   Prompt 655.1 t/s' -and $q4.SpentWait -eq 0 -and $q4.SpentText -ceq 'Generation 36.2 t/s   Prompt 655.1 t/s'
+    Assert-Check $q4Ok "a round with no answer waits 30 s and says that the numbers are old until the next answer; the end of a connection does not (wait: $($q4.Wait), want 30 | card: [$($q4.Text)] | bar: [$($q4.Bar)] | after the next answer: [$($q4.After)] | a connection that ended: wait $($q4.SpentWait), [$($q4.SpentText)]$(if ($q4Err) { " | error: $q4Err" }))"
+    # Finding 4 of round 2, also in the tray and after a round that threw: the header of the tray menu marks old
+    # numbers, and a failure in Update-Monitor (it waits 30 s too) marks them old. Stand-ins: the server and the
+    # checked connection (it throws); nothing is asked.
+    $keepQ5 = [pscustomobject]@{ Live = $script:live; State = $script:state; External = $script:external; Active = $script:activePort; Runner = $script:runner; Stats = $script:stats; Round = $script:statsRound
+        Tick = $script:tick; Next = $script:statsNext; Blocked = $script:speedBlocked; Occ = ${function:Open-CheckedConnection}; SleepOld = $script:statsSleepOld }
+    $q5 = @{}; $q5Err = ''
+    try {
+        $script:runner = [pscustomobject]@{ Running = $true; P = $null; Lines = [System.Collections.Concurrent.ConcurrentQueue[string]]::new() }
+        Set-State 'Ready' 'Ready'; $script:external = $false; $script:activePort = '8123'; $script:speedBlocked = $false; $script:statsSleepOld = $false
+        $script:live = New-LiveNumbers; $script:live.Gen = 36.2
+        $q5.Fresh = Get-TrayHeader
+        $script:live.Old = $true; $q5.Old = Get-TrayHeader; $script:live.Old = $false
+        ${function:Open-CheckedConnection} = { throw 'a stand-in of the check' }
+        $script:stats = $null; $script:statsRound = $null; $script:tick = 100; $script:statsNext = 0
+        Update-Monitor
+        $q5.Wait = $script:statsNext - $script:tick; $q5.Thrown = $script:live.Old
+    } catch { $q5Err = "$_" } finally {
+        $script:live = $keepQ5.Live; $script:external = $keepQ5.External; $script:activePort = $keepQ5.Active; $script:runner = $keepQ5.Runner; $script:stats = $keepQ5.Stats; $script:statsRound = $keepQ5.Round
+        $script:tick = $keepQ5.Tick; $script:statsNext = $keepQ5.Next; $script:speedBlocked = $keepQ5.Blocked; ${function:Open-CheckedConnection} = $keepQ5.Occ; $script:statsSleepOld = $keepQ5.SleepOld
+        Set-State $keepQ5.State $keepQ5.State
+    }
+    $q5Dot = [string][char]0x00B7
+    $q5Ok = -not $q5Err -and $q5.Fresh -ceq "Forge $q5Dot server runs $q5Dot 36 t/s" -and $q5.Old -ceq "Forge $q5Dot server runs $q5Dot 36 t/s (old)" -and $q5.Wait -eq 30 -and $q5.Thrown -eq $true
+    Assert-Check $q5Ok "the tray marks old numbers, and a round that failed marks them old too (tray: [$($q5.Fresh)], old: [$($q5.Old)] | a round that threw: wait $($q5.Wait), old $($q5.Thrown)$(if ($q5Err) { " | error: $q5Err" }))"
+    # Round 3 (Bryan, 2026-12-10): Forge's C# comes from lib\Forge.Native.dll, a .NET SDK build of src\, so a normal
+    # start compiles nothing (a virus scanner refused some of it compiled in memory). Each class is from that file.
+    $n1Dll = Join-Path $lib 'Forge.Native.dll'
+    $n1Loc = foreach ($n1T in 'LlamaProcRunner', 'LlamaLoadProgress', 'LlamaStats', 'LlamaKillJob', 'LlamaGui.FinalPath') { $n1Ty = $n1T -as [type]; "$n1T=$(if ($n1Ty) { $n1Ty.Assembly.Location } else { 'none' })" }
+    $n1Bad = @($n1Loc | Where-Object { ($_ -split '=', 2)[1] -ne $n1Dll })
+    Assert-Check ($script:nativeFrom -eq 'lib' -and $n1Bad.Count -eq 0) "the C# of Forge comes from lib\Forge.Native.dll, so a normal start compiles nothing (from: [$($script:nativeFrom)] | .NET $([Environment]::Version) | not from the DLL: [$($n1Bad -join ' ')]$(if ($script:nativeError) { " | $($script:nativeError)" }))"
+    # The DLL matches the source: the hash that the build wrote beside it equals the hash of src\ now. Line ends do
+    # not count (a checkout can give CRLF); a change of a .cs file or of the project file counts.
+    $n2 = @{}; $n2Err = ''; $n2Dir = Join-Path ([System.IO.Path]::GetTempPath()) ('forge-native-test-' + [guid]::NewGuid().ToString('N'))
+    try {
+        # the record: "source <hash>" and "dll <hash>", one per line
+        $n2Rec = @{}; foreach ($n2L in [System.IO.File]::ReadAllLines((Join-Path $lib 'Forge.Native.sha256'))) { $n2P = $n2L.Trim() -split '\s+', 2; if ($n2P.Count -eq 2) { $n2Rec[$n2P[0]] = $n2P[1] } }
+        $n2.Recorded = [string]$n2Rec['source']; $n2.DllRec = [string]$n2Rec['dll']
+        $n2.DllNow = (Get-FileHash -LiteralPath (Join-Path $lib 'Forge.Native.dll') -Algorithm SHA256).Hash.ToLowerInvariant()
+        $n2.Now = Get-NativeSourceHash (Join-Path $PSScriptRoot 'src')
+        New-Item -ItemType Directory -Path $n2Dir | Out-Null
+        Copy-Item -Path (Join-Path $PSScriptRoot 'src\*') -Destination $n2Dir
+        $n2Cs = Join-Path $n2Dir 'LlamaNative.cs'; $n2Proj = Join-Path $n2Dir 'Forge.Native.csproj'
+        $n2Text = [System.IO.File]::ReadAllText($n2Cs)
+        [System.IO.File]::WriteAllText($n2Cs, $n2Text.Replace("`r`n", "`n").Replace("`n", "`r`n")); $n2.Crlf = Get-NativeSourceHash $n2Dir
+        [System.IO.File]::WriteAllText($n2Cs, $n2Text + "// a change`n"); $n2.Changed = Get-NativeSourceHash $n2Dir
+        [System.IO.File]::WriteAllText($n2Cs, $n2Text)
+        [System.IO.File]::WriteAllText($n2Proj, [System.IO.File]::ReadAllText($n2Proj) + "<!-- a change -->`n"); $n2.Proj = Get-NativeSourceHash $n2Dir
+    } catch { $n2Err = "$_" } finally { Remove-Item -LiteralPath $n2Dir -Recurse -Force -ErrorAction Ignore }
+    Assert-Check (-not $n2Err -and $n2.Recorded -match '^[0-9a-f]{64}$' -and $n2.Now -ceq $n2.Recorded -and $n2.DllRec -match '^[0-9a-f]{64}$' -and $n2.DllNow -ceq $n2.DllRec -and $n2.Crlf -ceq $n2.Now -and $n2.Changed -ne $n2.Now -and $n2.Proj -ne $n2.Now) "lib\Forge.Native.dll matches src\ (the hash of its build: [$($n2.Recorded)] | of src\ now: [$($n2.Now)] | the DLL is the one of that build: $($n2.DllRec -and $n2.DllNow -ceq $n2.DllRec) | with CRLF: same $($n2.Crlf -ceq $n2.Now) | a changed .cs: differs $($n2.Changed -ne $n2.Now) | a changed project: differs $($n2.Proj -ne $n2.Now)$(if ($n2Err) { " | error: $n2Err" }))$(if ($n2.Now -and $n2.Now -cne $n2.Recorded) { ' | build it again: tools\Build-Native.ps1' })"
+    # When the DLL is missing, cannot load, or is made for a newer .NET, Forge compiles the source as before. The
+    # classes are loaded already, so here no compile runs: the check shows the choice and the reason.
+    $n3 = @{}; $n3Err = ''; $keepN3 = $script:nativeError; $n3Bad = Join-Path ([System.IO.Path]::GetTempPath()) ('forge-native-test-' + [guid]::NewGuid().ToString('N') + '.dll')
+    try {
+        $n3.Missing = "$(Import-ForgeNative 'C:\forge-no-such-folder\Forge.Native.dll') [$($script:nativeError)]"
+        $n3.Old = "$(Import-ForgeNative -major 7) [$($script:nativeError)]"
+        [System.IO.File]::WriteAllText($n3Bad, 'not a program file')
+        $script:nativeError = ''; $n3.Bad = "$(Import-ForgeNative $n3Bad) [$(if ($script:nativeError) { 'an error' })]"
+        $n3.Types = [bool](('LlamaProcRunner' -as [type]) -and ('LlamaGui.FinalPath' -as [type]))
+    } catch { $n3Err = "$_" } finally { $script:nativeError = $keepN3; Remove-Item -LiteralPath $n3Bad -Force -ErrorAction Ignore }
+    Assert-Check (-not $n3Err -and $n3.Missing -match '^source \[.*is missing\]$' -and $n3.Old -match '^source \[the DLL is made for \.NET 8, this PowerShell runs on \.NET 7\]$' -and $n3.Bad -ceq 'source [an error]' -and $n3.Types) "without a DLL that loads, Forge compiles its C# as before (missing: [$($n3.Missing)] | an older .NET: [$($n3.Old)] | not a DLL: [$($n3.Bad)] | classes there: $($n3.Types)$(if ($n3Err) { " | error: $n3Err" }))"
+    # The DLL that runs was built from src\ as it is now: the build writes the hash of src\ into the DLL itself, so a
+    # record beside it that was changed by hand cannot hide an old DLL (a review at the end of a session).
+    $n4 = @{}; $n4Err = ''
+    try {
+        $n4A = @([LlamaProcRunner].Assembly.GetCustomAttributes([System.Reflection.AssemblyMetadataAttribute], $false) | Where-Object { $_.Key -eq 'ForgeSourceHash' })
+        $n4.Built = if ($n4A.Count -eq 1) { [string]$n4A[0].Value } else { "$($n4A.Count) values" }
+        $n4.Now = Get-NativeSourceHash (Join-Path $PSScriptRoot 'src')
+    } catch { $n4Err = "$_" }
+    Assert-Check (-not $n4Err -and $script:nativeFrom -eq 'lib' -and $n4.Built -match '^[0-9a-f]{64}$' -and $n4.Built -ceq $n4.Now) "the DLL that runs was built from src\ as it is now (the hash in the DLL: [$($n4.Built)] | of src\ now: [$($n4.Now)]$(if ($n4Err) { " | error: $n4Err" }))$(if ($n4.Now -and $n4.Built -cne $n4.Now) { ' | build it again: tools\Build-Native.ps1' })"
+    # each part that needs the server program is listed when it could not run (plan AC-5.2)
+    $wantSkips = if ($script:selfHasServer) { 0 } else { 2 }
+    "skipped parts: $($script:selfSkips.Count)$(if ($script:selfSkips.Count) { ': ' + ($script:selfSkips -join '; ') })"
+    Assert-Check ($script:selfSkips.Count -eq $wantSkips) "the self test lists each part that it skipped (server program: $($script:selfHasServer) | want $wantSkips, listed $($script:selfSkips.Count))"
     "checks failed: $($script:selfFailed.Count)$(if ($script:selfFailed.Count) { ': ' + ($script:selfFailed -join '; ') })"
     if ($script:selfFailed.Count) { exit 1 }
-    return
+    # an explicit code: the code of the last program that ran (git, in a folder that is no repository) must not decide it
+    exit 0
 }
 
 if ($BuildTest) {
@@ -6155,7 +9258,8 @@ if (-not $SmokeTest -and -not $Snapshot) {
         if ($SetupTest -or (Test-SetupWanted $script:RepoDir (Get-SetupState))) { Show-Page 'Setup' }
     })
 }
+[void](Initialize-Tray)
 $timer.Start()
 $taskTimer.Start()
-[void]$win.ShowDialog()
+try { Start-ForgeLoop -Hidden:(Test-StartHidden) } finally { Remove-TrayIcon }
 if ($SmokeTest) { $script:smokeResult }

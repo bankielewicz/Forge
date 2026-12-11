@@ -1,0 +1,37 @@
+# The self test of Forge on a clean Windows runner: no llama.cpp folder, no server program, no GPU.
+# The parts that need those print "skipped:" and are listed at the end; only the checks decide.
+name: selftest
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  selftest:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - name: Self test
+        shell: pwsh
+        run: |
+          pwsh -NoProfile -STA -ExecutionPolicy Bypass -File ./Forge.ps1 -SelfTest
+          exit $LASTEXITCODE
+  # The unit tests of src\ (Forge's own C#) and their line coverage: under 95 percent of the lines of src\ fails.
+  # The build runs in RUNNER_TEMP, outside the checkout.
+  unit-tests:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+      - name: Unit tests and coverage of src
+        shell: pwsh
+        run: |
+          dotnet --list-sdks
+          pwsh -NoProfile -ExecutionPolicy Bypass -File ./tools/Test-Native.ps1 -Threshold 95
+          exit $LASTEXITCODE
