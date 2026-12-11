@@ -165,12 +165,12 @@ function Send-ShowSignal([string]$name) {
 # as before item 4.
 # The other Forge in a list of pwsh.exe processes: its command line has Forge.ps1 and no test switch of the param
 # block (a self test, a smoke test, a build test, a snapshot, a setup test is never chosen: review of pull request
-# #2). Among the others, the first that has a window within 3 s ($hasWindow); with none, the first of them, as
-# before. $null when there is none.
-function Select-OtherForge($list, [scriptblock]$hasWindow) {
+# #2). Among the others, the first that has a window within $tries rounds of 100 ms ($hasWindow; 30: 3 s); with
+# none, the first of them, as before. $null when there is none.
+function Select-OtherForge($list, [scriptblock]$hasWindow, [int]$tries = 30) {
     $cands = @($list | Where-Object { $_.ProcessId -ne $PID -and [string]$_.CommandLine -like '*Forge.ps1*' -and [string]$_.CommandLine -notmatch '(?i)\s-(SelfTest|SmokeTest|BuildTest|Snapshot|SetupTest)\b' })
     if (-not $cands.Count) { return $null }
-    for ($i = 0; $i -lt 30; $i++) {
+    for ($i = 0; $i -lt $tries; $i++) {
         foreach ($c in $cands) { if (& $hasWindow $c.ProcessId) { return $c } }
         Start-Sleep -Milliseconds 100
     }
@@ -9740,8 +9740,11 @@ if ($SelfTest) {
         $b5.OnlyTests = [string](Select-OtherForge @((& $b5P 101 'pwsh.exe -File C:\Forge\Forge.ps1 -SmokeTest'), (& $b5P 102 'pwsh.exe -File C:\Forge\Forge.ps1 -SetupTest "repo=none"')) $b5Win).ProcessId
         $script:b5Windows = @(104)
         $b5.Window = [string](Select-OtherForge @((& $b5P 103 $b5Normal), (& $b5P 104 "$b5Normal -Tray")) $b5Win).ProcessId
+        # none has a window: the first of the others, as before (one try, so the check does not wait 3 s)
+        $script:b5Windows = @()
+        $b5.NoWindow = [string](Select-OtherForge @((& $b5P 105 'pwsh.exe -File C:\Forge\Forge.ps1 -BuildTest'), (& $b5P 106 $b5Normal), (& $b5P 107 $b5Normal)) $b5Win 1).ProcessId
     } catch { $b5Err = "$_" }
-    $b5Want = [ordered]@{ TestFirst = '102'; OnlyTests = ''; Window = '104' }
+    $b5Want = [ordered]@{ TestFirst = '102'; OnlyTests = ''; Window = '104'; NoWindow = '106' }
     $b5Diff = @($b5Want.Keys | Where-Object { [string]$b5[$_] -cne $b5Want[$_] } | ForEach-Object { "$_ [$($b5[$_])], want [$($b5Want[$_])]" })
     Assert-Check (-not $b5Err -and $b5Diff.Count -eq 0) "a second start brings no test run to the front, and among the others the one with a window (B5; differs: $($b5Diff -join ' ; ')$(if ($b5Err) { " | error: $b5Err" }))"
     # The wiring of the second start, read from this file as the check of the controls reads it (a timer swallows
