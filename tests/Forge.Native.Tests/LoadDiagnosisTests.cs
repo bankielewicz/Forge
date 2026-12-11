@@ -31,7 +31,7 @@ namespace Forge.Native.Tests {
             return f;
         }
 
-        const string CommitRemedy = "Stop a program that holds memory, make the page file larger, or set Load mode to mmap (it needs less commit memory, but reads a prompt at less than half the speed). Then press Start again.";
+        const string CommitRemedy = "Stop a program that holds memory, make the page file larger, or set Load mode to mmap (it needs less commit memory, but reads a prompt at less than half the speed).";
         const string InklingLine = "0.00.968.863 E ggml_backend_cuda_buffer_type_alloc_buffer: allocating 8469.32 MiB on device 0: cudaMalloc failed: out of memory";
 
         // LC-2.1: the GPU had room for the allocation, and the commit memory was under the floor: likely the commit.
@@ -60,7 +60,7 @@ namespace Forge.Native.Tests {
             var r = LoadDiagnosis.Classify(Collect(Log("inkling-cuda-oom-gpu-had-room.log")), 1, Facts(5000, 30720));
             Assert.Equal(LoadCause.GpuMemoryFull, r.Cause);
             Assert.Equal("The GPU had too little free memory. The load asked for 8.3 GB on the GPU, and the GPU had 4.9 GB free. Windows had 30.0 GB of commit memory free of 124.4 GB.", r.Text);
-            Assert.Equal("Put fewer layers on the GPU, make the context smaller, or stop a program that uses the GPU. Then press Start again.", r.Remedy);
+            Assert.Equal("Put fewer layers on the GPU, make the context smaller, or stop a program that uses the GPU.", r.Remedy);
         }
 
         // Room on the GPU and enough commit memory: the cause is not known, and the text gives the numbers.
