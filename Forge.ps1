@@ -56,6 +56,14 @@ function Import-ForgeNative([string]$dll = $script:nativeDll, [string]$dir = $sc
     return 'source'
 }
 $script:nativeFrom = Import-ForgeNative
+# The self test: 'check' runs the two checks that need the loaded DLL, 'skip' lists them as one skipped part. They
+# run where the DLL loaded, and where it is demanded (GitHub: a DLL that is not used must fail there); else a
+# computer that cannot use the DLL (an older PowerShell, a scanner) passes with the fallback (nit 3 of the review).
+function Get-NativeCheckMode([string]$from, [bool]$demanded) {
+    if ($from -eq 'lib') { return 'check' }
+    if ($demanded) { return 'check' }
+    return 'skip'
+}
 
 $dataDir = Join-Path $env:LOCALAPPDATA 'Forge'
 $settingsFile = Join-Path $dataDir 'settings.json'
@@ -10330,12 +10338,23 @@ if ($SelfTest) {
     $q5Dot = [string][char]0x00B7
     $q5Ok = -not $q5Err -and $q5.Fresh -ceq "Forge $q5Dot server runs $q5Dot 36 t/s" -and $q5.Old -ceq "Forge $q5Dot server runs $q5Dot 36 t/s (old)" -and $q5.Wait -eq 30 -and $q5.Thrown -eq $true
     Assert-Check $q5Ok "the tray marks old numbers, and a round that failed marks them old too (tray: [$($q5.Fresh)], old: [$($q5.Old)] | a round that threw: wait $($q5.Wait), old $($q5.Thrown)$(if ($q5Err) { " | error: $q5Err" }))"
+    # B1 (nit 3 of the review of 25a830f): the rule of the two checks that need the loaded DLL. On GitHub
+    # (GITHUB_ACTIONS is 'true') the DLL is demanded, so a DLL that is not used fails there; on a computer where it
+    # cannot be used (an older PowerShell, a scanner) the two checks are one skipped part with the reason. The cases of
+    # the rule run on every computer, so its mutants fail also where the DLL loads.
+    $nmCases = [ordered]@{}; $nmErr = ''
+    try { foreach ($nmC in @(@('lib', $false), @('lib', $true), @('source', $true), @('source', $false))) { $nmCases["$($nmC[0]) demanded=$($nmC[1])"] = Get-NativeCheckMode $nmC[0] $nmC[1] } } catch { $nmErr = "$_" }
+    $nmWant = [ordered]@{ 'lib demanded=False' = 'check'; 'lib demanded=True' = 'check'; 'source demanded=True' = 'check'; 'source demanded=False' = 'skip' }
+    $nmDiff = @($nmWant.Keys | Where-Object { [string]$nmCases[$_] -cne $nmWant[$_] } | ForEach-Object { "$_ [$($nmCases[$_])], want [$($nmWant[$_])]" })
+    Assert-Check (-not $nmErr -and $nmDiff.Count -eq 0) "the checks of the loaded DLL run where it loaded and on GitHub, and are one skipped part elsewhere (B1; differs: $($nmDiff -join ' ; ')$(if ($nmErr) { " | error: $nmErr" }))"
+    $nmMode = Get-NativeCheckMode $script:nativeFrom ($env:GITHUB_ACTIONS -eq 'true')
+    if ($nmMode -eq 'skip') { Skip-SelfPart 'the two checks of the loaded DLL' $script:nativeError }
     # Round 3 (Bryan, 2026-12-10): Forge's C# comes from lib\Forge.Native.dll, a .NET SDK build of src\, so a normal
     # start compiles nothing (a virus scanner refused some of it compiled in memory). Each class is from that file.
     $n1Dll = Join-Path $lib 'Forge.Native.dll'
     $n1Loc = foreach ($n1T in 'LlamaProcRunner', 'LlamaLoadProgress', 'LlamaStats', 'LlamaKillJob', 'LlamaGui.FinalPath', 'FitReport', 'FitDevice', 'LoadDiagnosis', 'LoadLog', 'MemoryFacts', 'LaunchLimits', 'LaunchCheck', 'LaunchFacts', 'LaunchProblem', 'Severity', 'SpeedPlan', 'SpeedSet', 'SpeedRow') { $n1Ty = $n1T -as [type]; "$n1T=$(if ($n1Ty) { $n1Ty.Assembly.Location } else { 'none' })" }
     $n1Bad = @($n1Loc | Where-Object { ($_ -split '=', 2)[1] -ne $n1Dll })
-    Assert-Check ($script:nativeFrom -eq 'lib' -and $n1Bad.Count -eq 0) "the C# of Forge comes from lib\Forge.Native.dll, so a normal start compiles nothing (from: [$($script:nativeFrom)] | .NET $([Environment]::Version) | not from the DLL: [$($n1Bad -join ' ')]$(if ($script:nativeError) { " | $($script:nativeError)" }))"
+    if ($nmMode -eq 'check') { Assert-Check ($script:nativeFrom -eq 'lib' -and $n1Bad.Count -eq 0) "the C# of Forge comes from lib\Forge.Native.dll, so a normal start compiles nothing (from: [$($script:nativeFrom)] | .NET $([Environment]::Version) | not from the DLL: [$($n1Bad -join ' ')]$(if ($script:nativeError) { " | $($script:nativeError)" }))" }
     # The DLL matches the source: the hash that the build wrote beside it equals the hash of src\ now. Line ends do
     # not count (a checkout can give CRLF); a change of a .cs file or of the project file counts.
     $n2 = @{}; $n2Err = ''; $n2Dir = Join-Path ([System.IO.Path]::GetTempPath()) ('forge-native-test-' + [guid]::NewGuid().ToString('N'))
@@ -10374,9 +10393,9 @@ if ($SelfTest) {
         $n4.Built = if ($n4A.Count -eq 1) { [string]$n4A[0].Value } else { "$($n4A.Count) values" }
         $n4.Now = Get-NativeSourceHash (Join-Path $PSScriptRoot 'src')
     } catch { $n4Err = "$_" }
-    Assert-Check (-not $n4Err -and $script:nativeFrom -eq 'lib' -and $n4.Built -match '^[0-9a-f]{64}$' -and $n4.Built -ceq $n4.Now) "the DLL that runs was built from src\ as it is now (the hash in the DLL: [$($n4.Built)] | of src\ now: [$($n4.Now)]$(if ($n4Err) { " | error: $n4Err" }))$(if ($n4.Now -and $n4.Built -cne $n4.Now) { ' | build it again: tools\Build-Native.ps1' })"
+    if ($nmMode -eq 'check') { Assert-Check (-not $n4Err -and $script:nativeFrom -eq 'lib' -and $n4.Built -match '^[0-9a-f]{64}$' -and $n4.Built -ceq $n4.Now) "the DLL that runs was built from src\ as it is now (the hash in the DLL: [$($n4.Built)] | of src\ now: [$($n4.Now)]$(if ($n4Err) { " | error: $n4Err" }))$(if ($n4.Now -and $n4.Built -cne $n4.Now) { ' | build it again: tools\Build-Native.ps1' })" }
     # each part that needs the server program is listed when it could not run (plan AC-5.2)
-    $wantSkips = if ($script:selfHasServer) { 0 } else { 2 }
+    $wantSkips = $(if ($script:selfHasServer) { 0 } else { 2 }) + $(if ($nmMode -eq 'skip') { 1 } else { 0 })
     "skipped parts: $($script:selfSkips.Count)$(if ($script:selfSkips.Count) { ': ' + ($script:selfSkips -join '; ') })"
     Assert-Check ($script:selfSkips.Count -eq $wantSkips) "the self test lists each part that it skipped (server program: $($script:selfHasServer) | want $wantSkips, listed $($script:selfSkips.Count))"
     "checks failed: $($script:selfFailed.Count)$(if ($script:selfFailed.Count) { ': ' + ($script:selfFailed -join '; ') })"
