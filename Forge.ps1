@@ -5299,6 +5299,13 @@ function Backup-Programs {
     $bin = Join-Path $script:RepoDir 'build-win\bin'
     $old = Join-Path $script:RepoDir 'build-win\bin.before-update'
     Repair-ProgramsCopy
+    # With no bin.before-update and a .new beside the side folder, the side folder is the earlier copy that the
+    # repair could not put back (a file of it is held open): the build stops before each early return, so no build
+    # runs while the earlier copy waits there, and nothing is removed.
+    $side = "$old$($script:copySideSuffix)"
+    if (-not (Test-Path -LiteralPath $old) -and (Test-Path -LiteralPath $side) -and (Test-Path -LiteralPath "$old.new")) {
+        throw "the earlier copy of the programs is in $side and could not be put back. Close the program that uses it, then build again."
+    }
     # After a rollback that failed, bin can be a mix and the copy is the last build that works.
     # Keep that copy: it stays the one to put back until a build completes.
     if (Test-RestoreNeeded) {
@@ -5322,14 +5329,10 @@ function Backup-Programs {
     # leaves the earlier copy as it was (Codex review F1). Then the swap: the earlier copy steps aside, the new copy
     # moves in, and the earlier copy is removed last. A move in that fails puts the earlier copy back. So Forge
     # removes a complete copy only when the new complete copy is in place (round 3 of the review of 25a830f).
-    $new = "$old.new"; $side = "$old$($script:copySideSuffix)"
-    # a side folder that is left (its remove failed) goes before the copy: so a .new never stands beside it. With
-    # no bin.before-update and a .new, the side folder is the earlier copy that the repair could not put back (a file
-    # of it is held open): it stays, and the build stops.
-    if (Test-Path -LiteralPath $side) {
-        if (-not (Test-Path -LiteralPath $old) -and (Test-Path -LiteralPath $new)) { throw "the earlier copy of the programs is in $side and could not be put back. Close the program that uses it, then build again." }
-        Remove-Item -LiteralPath $side -Recurse -Force
-    }
+    $new = "$old.new"
+    # a side folder that is left (its remove failed) goes before the copy: so a .new never stands beside it (the
+    # earlier copy that the repair could not take stopped the build above)
+    if (Test-Path -LiteralPath $side) { Remove-Item -LiteralPath $side -Recurse -Force }
     if (Test-Path -LiteralPath $new) { Remove-Item -LiteralPath $new -Recurse -Force }
     & $script:copyFolder $bin $new
     Write-CopyManifest $new
@@ -7692,6 +7695,14 @@ if ($SelfTest) {
             $script:gHold.Dispose(); $script:gHold = $null
             $chkG.SideHeld = [bool]$gErr2 -and (& $gIsOld $gSide) -and -not $script:backupMade
             Repair-ProgramsCopy; $chkG.ThenBack = (& $gIsOld $gOld) -and (Test-PreviousBuild)
+            # the same with programs in bin that do not run (an early return of Backup-Programs): the build stops too
+            & $mkBuild; Set-Content -LiteralPath (Join-Path $gOld 'a-first.dll') -Value 'old' -Encoding ascii; Write-CopyManifest $gOld
+            [System.IO.Directory]::Move($gOld, $gSide); Copy-Item -LiteralPath $gBin -Destination "$gOld.new" -Recurse; Write-CopyManifest "$gOld.new"
+            ${function:Get-BuiltVersion} = { $null }
+            $script:gHold = [System.IO.File]::Open((Join-Path $gSide $script:copyManifestName), 'Open', 'Read', 'None')
+            $gErr3 = ''; try { Backup-Programs } catch { $gErr3 = $_.Exception.Message }
+            $script:gHold.Dispose(); $script:gHold = $null
+            $chkG.NoRunStops = [bool]$gErr3 -and (& $gIsOld $gSide)
         } catch { $errG = "$_" } finally { if ($script:gHold) { $script:gHold.Dispose(); $script:gHold = $null }; $script:backupMade = $false }
         Assert-Check (-not $errG -and @($chkG.Values | Where-Object { -not $_ }).Count -eq 0) "a manifest held open never makes the earlier copy in the side folder go (G; $(& $gShow $chkG)$(if ($errG) { " | error: $errG" }))"
         # E (case e): the last remove of Restore-Folder fails, after the earlier build is back in bin: the programs
