@@ -243,6 +243,23 @@ namespace Forge.Native.Tests {
             Assert.Equal("Windows has 1.9 GB of commit memory free. No load of this model with this load mode is known; under 4.0 GB a load is likely to fail.", Warn(Commit(1946, "default=27853", "")).Lines[0]);
         }
 
+        // LC-1.6: at Ready the State card gives the GPU memory that the server took (the free memory of the GPU before the
+        // start minus at Ready). Under 85 percent of TestGpuMiB of the record (the set at the speed test), it says that
+        // less of the model is on the GPU, with the two numbers. With no number (no NVIDIA card): no text; no record: the
+        // number only.
+        [Fact]
+        public void GpuTook_TheNumberAndTheWarning() {
+            Assert.Null(LaunchCheck.GpuTook(-1, 9929));
+            Assert.Null(LaunchCheck.GpuTook(-1, -1));
+            Assert.Equal("The server took 9.7 GB of GPU memory.", LaunchCheck.GpuTook(9929, -1));
+            Assert.Equal("The server took 9.7 GB of GPU memory.", LaunchCheck.GpuTook(9929, 0));
+            Assert.Equal("The server took 6.8 GB of GPU memory. Less of the model is on the GPU than at the speed test: 6.8 GB now, 9.7 GB then. Another program can hold GPU memory, or the settings changed.", LaunchCheck.GpuTook(7000, 9929));
+            // the edge: exactly 85 percent is no warning; just under it is
+            Assert.Equal("The server took 8.3 GB of GPU memory.", LaunchCheck.GpuTook(8500, 10000));
+            Assert.Contains("Less of the model", LaunchCheck.GpuTook(8499, 10000));
+            Assert.Equal("The server took 0.0 GB of GPU memory.", LaunchCheck.GpuTook(0, -1));
+        }
+
         [Fact]
         public void AnUnknownStep_GivesNothing() {
             Assert.Empty(LaunchCheck.Evaluate(AllBad("Start"), "other"));

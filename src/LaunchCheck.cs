@@ -146,4 +146,16 @@ public static class LaunchCheck {
         for (int i = 0; i < n; i++) r[i] = m.Groups[1].Value + "-" + (i + 1).ToString("00000", CultureInfo.InvariantCulture) + "-of-" + m.Groups[3].Value + ".gguf";
         return r;
     }
+
+    // LC-1.6: the text of the State card at Ready. tookMiB: the free GPU memory before the start minus at Ready (under 0:
+    // not known, no text). testMiB: TestGpuMiB of the record of the model, the GPU memory of the set at the speed test
+    // (0 or less: none, and then no warning, since tookMiB is not under 0). Under 85 percent of it, less of the model
+    // is on the GPU than at the test.
+    public static string GpuTook(long tookMiB, long testMiB) {
+        if (tookMiB < 0) return null;
+        string t = "The server took " + LoadDiagnosis.Gb(tookMiB) + " of GPU memory.";
+        if (tookMiB * 100 < testMiB * 85)
+            t += " Less of the model is on the GPU than at the speed test: " + LoadDiagnosis.Gb(tookMiB) + " now, " + LoadDiagnosis.Gb(testMiB) + " then. Another program can hold GPU memory, or the settings changed.";
+        return t;
+    }
 }

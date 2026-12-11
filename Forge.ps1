@@ -578,6 +578,7 @@ function Get-Models([string]$dir) {
               <StackPanel x:Name="LivePanel" Visibility="Hidden">
                 <TextBlock x:Name="LiveText" Text=" " FontFamily="{StaticResource Mono}" FontSize="12.5" TextWrapping="Wrap"/>
                 <TextBlock x:Name="SlotsText" Text=" " Style="{StaticResource Hint}" TextWrapping="Wrap" Margin="0,5,0,0"/>
+                <TextBlock x:Name="GpuTookText" Text="" Style="{StaticResource Hint}" TextWrapping="Wrap" Margin="0,5,0,0" Visibility="Collapsed"/>
               </StackPanel>
               <StackPanel x:Name="FailPanel" Visibility="Collapsed">
                 <TextBlock x:Name="FailText" Text=" " Foreground="#FF8A7A" TextWrapping="Wrap"/>
@@ -1524,6 +1525,8 @@ function Show-StartCommand([string[]]$arguments) {
 function Set-State([string]$s, [string]$text) {
     $script:state = $s
     $ui.FailPanel.Visibility = 'Collapsed'
+    # the GPU memory of a load shows from its Ready (Show-GpuTook) until the next state
+    $ui.GpuTookText.Visibility = 'Collapsed'; $ui.GpuTookText.Text = ''
     # the lines of a load that reached Ready are no cause of an end later
     if ($s -eq 'Ready' -and $script:loadLog) { $script:loadLog.Reset() }
     $ui.StateText.Text = $text
@@ -1585,7 +1588,7 @@ function Get-LargestPrograms([int]$count = 2) {
 # The record of the last start (plan claim 5): one, in memory only, never in a file (LC-5.3). Each starter writes
 # it: the facts before, the arguments after the masks, the question about the memory and its answer, the result and
 # the cause. The question is asked one time for a start; the speed test gives it to the record of each of its loads.
-# GpuTookMiB stays empty: the speed test of Part D reads it.
+# GpuTookMiB: the GPU memory that the server of Start took at Ready (Show-GpuTook).
 $script:lastLaunch = $null
 $script:launchProblems = @()
 function New-LaunchRecord([string]$For, [string]$Arguments, $Facts, [string]$Which = '') {
@@ -1629,6 +1632,7 @@ function Format-LastLaunch {
         $lines.Add("cause: $($r.Failure.Text) $($r.Failure.Remedy)".TrimEnd())
         if ($r.Failure.Line -and $r.Failure.Line -cne $r.Failure.Text) { $lines.Add("first error: $($r.Failure.Line)") }
     }
+    if ($null -ne $r.GpuTookMiB) { $lines.Add("GPU memory at Ready: the server took $([LoadDiagnosis]::Gb($r.GpuTookMiB))") }
     if ($r.FitLines.Count) {
         $fit = [FitReport]::Parse($r.FitLines)
         foreach ($d in $fit.Devices) { $lines.Add("placement: $($d.Name): $($d.Layers) layers$(if ($d.Overflowing -ge 0) { " ($($d.Overflowing) overflowing)" }), $($d.UsedMiB) MiB used, $($d.FreeMiB) MiB free") }
@@ -2039,6 +2043,24 @@ function Save-StartSnapshot {
     if ($commit -gt 0) { $d = Get-CommitPairs $snap.Values.CommitByMode; $d[[string]$snap.Mode] = [string]$commit; $snap.Values.CommitByMode = Format-CommitPairs $d }
     Save-ModelSettingsNow $snap
     try { Save-Settings } catch { }
+}
+# LC-1.6: at Ready, the GPU memory that the server took (the free GPU memory before the start minus now), on the
+# State card and in the record of the start. Under 85 percent of the GPU memory of the set at the speed test
+# (TestGpuMiB of the record of the model) the text says that less of the model is on the GPU. No number: no text.
+function Show-GpuTook {
+    $before = if ($script:startFacts) { [long]$script:startFacts.GpuFreeMiB } else { [long]-1 }
+    $now = [long](Get-MemoryFacts).GpuFreeMiB
+    # a reading before that failed (-1) gives a number under 0, and so no text
+    $took = if ($now -ge 0) { $before - $now } else { [long]-1 }
+    $test = [long]-1
+    if ($script:loadModel -and $script:modelSettings.ContainsKey([string]$script:loadModel)) {
+        $v = [string]$script:modelSettings[[string]$script:loadModel].TestGpuMiB
+        if ($v -match '^\d{1,9}$') { $test = [long]$v }
+    }
+    $text = [LaunchCheck]::GpuTook($took, $test)
+    if ($script:lastLaunch -and $took -ge 0) { $script:lastLaunch.GpuTookMiB = $took }
+    if ($text) { $ui.GpuTookText.Text = $text; $ui.GpuTookText.Visibility = 'Visible' }
+    else { $ui.GpuTookText.Text = ''; $ui.GpuTookText.Visibility = 'Collapsed' }
 }
 # the private memory of the server of this window in MiB, or -1
 function Get-ServerCommitMiB {
@@ -2697,6 +2719,7 @@ function Update-Status {
             if (-not $script:external) { Set-LaunchResult 'Start' 'ready' }
             if (-not $script:external) { Clear-WentBack }
             Set-State 'Ready' $(if ($script:external) { 'Ready (started outside)' } else { 'Ready' })
+            if (-not $script:external) { Show-GpuTook }
             Show-ToolsWarning $port
             Open-Chat "http://127.0.0.1:$port/"
         }
@@ -4047,6 +4070,17 @@ function Use-SpeedResult($row) {
         $c = $ui[$k.Box]; $old = if ($c.SelectedIndex -gt 0) { [string]$c.SelectedItem.Content } else { '' }
         for ($i = 1; $i -lt $c.Items.Count; $i++) { if ([string]$c.Items[$i].Content -eq [string]$set.Kv) { $c.SelectedIndex = $i } }
         if ($old -ne [string]$set.Kv) { $changed.Add("$($k.Name) to $($set.Kv)") }
+    }
+    # LC-1.6: the GPU memory of the set goes into the record of the model, for the State card at Ready. A memory that
+    # was not read (-1) writes nothing. With no record, the record is made from the page as it is now.
+    $path = if ($ui.ModelBox.SelectedItem) { [string]$ui.ModelBox.SelectedItem.Path } else { '' }
+    if ($path -and $row.R.GpuMiB -ge 0) {
+        if (-not $script:modelSettings.ContainsKey($path)) {
+            $rec = Get-ModelSettingsNow
+            foreach ($f in $script:modelMemFields) { $rec | Add-Member -NotePropertyName $f -NotePropertyValue '' -Force }
+            $script:modelSettings[$path] = $rec
+        }
+        $script:modelSettings[$path] | Add-Member -NotePropertyName TestGpuMiB -NotePropertyValue ([string][long][Math]::Round($row.R.GpuMiB)) -Force
     }
     Save-Settings
     Update-CommandLine
@@ -7392,7 +7426,7 @@ if ($SelfTest) {
         Owner = ${function:Get-PortOwner}; Text = ${function:Get-Text}; Ask = ${function:Start-TestQuestion}; Models = $script:ModelsDir; Sel = [string]$ui.ModelBox.SelectedItem.Path
         Vision = $ui.VisionChk.IsChecked; Thr = $ui.ThreadsBox.Text; Mtp = $ui.MtpChk.IsChecked; Key = $ui.KeyChk.IsChecked; Tools = $ui.ToolsChk.IsChecked; Extra = $ui.ExtraBox.Text
         Np = $ui['T_Parallel'].Text; Ctx = $ui.CtxBox.Text; Ngl = $ui.NglBox.Text; Moe = $ui.MoeBox.Text; Port = $ui.PortBox.Text; Temp = $ui['T_Temp'].Text; Status = $ui.SpeedTestText.Text; Box = $ui.SpeedTestBox.Text
-        Best = $script:speedBest; For = $script:speedFor; UseVis = $ui.SpeedTestUseBtn.Visibility; UseOn = $ui.SpeedTestUseBtn.IsEnabled; Ub = $ui['T_UBatch'].Text; Fa = $ui.FaChk.IsChecked; K = $ui['T_CacheTypeK'].SelectedIndex; V = $ui['T_CacheTypeV'].SelectedIndex }
+        Ms = $script:modelSettings; Best = $script:speedBest; For = $script:speedFor; UseVis = $ui.SpeedTestUseBtn.Visibility; UseOn = $ui.SpeedTestUseBtn.IsEnabled; Ub = $ui['T_UBatch'].Text; Fa = $ui.FaChk.IsChecked; K = $ui['T_CacheTypeK'].SelectedIndex; V = $ui['T_CacheTypeV'].SelectedIndex }
     $fakeRun = [pscustomobject]@{ Running = $false; ExitCode = 0; P = [pscustomobject]@{ Id = 4242 }; Lines = [System.Collections.Concurrent.ConcurrentQueue[string]]::new(); Calls = [System.Collections.Generic.List[object]]::new(); Stops = 0 }
     $fakeRun | Add-Member -MemberType ScriptMethod -Name Start -Value { param($exe, $arguments, $cwd, $key, $envs) $this.Calls.Add([string[]]$arguments); $this.Running = $true }
     $fakeRun | Add-Member -MemberType ScriptMethod -Name Stop -Value { $this.Stops++; $this.Running = $false }
@@ -7510,6 +7544,15 @@ if ($SelfTest) {
         for ($i = 0; $i -lt $ui.ModelBox.Items.Count; $i++) { if ($ui.ModelBox.Items[$i].Path -eq (Join-Path $spDir 'Other-Q4.gguf')) { $ui.ModelBox.SelectedIndex = $i } }
         $useModel = $ui.SpeedTestUseBtn.IsEnabled
         Assert-Check ($useOn1 -and -not $useCtx -and $textOff -and $clickRefused -and $useBack -and $textBack -and -not $useImages -and -not $useModel) "Use these settings is off when the model, the context size or Images changed after the test (after the test: $useOn1 | other context: $useCtx, the page says why: $textOff, its click refused: $clickRefused | context back: $useBack, the text of the test is back: $textBack | Images off: $useImages | another model: $useModel)"
+        # Use writes TestGpuMiB, the GPU memory of the set at the test, into the record of the model (LC-1.6)
+        for ($i = 0; $i -lt $ui.ModelBox.Items.Count; $i++) { if ($ui.ModelBox.Items[$i].Path -eq (Join-Path $spDir 'Spd-Q4.gguf')) { $ui.ModelBox.SelectedIndex = $i } }
+        $script:modelSettings = @{}
+        [void](Use-SpeedResult $script:speedBest)
+        $useGpu = [string]$script:modelSettings[(Join-Path $spDir 'Spd-Q4.gguf')].TestGpuMiB
+        # a set whose GPU memory was not read (-1) writes no number: the one of before stays
+        [void](Use-SpeedResult (New-SpeedResultRow $script:speedBest.R.Set $true '' 30.0 600 -1))
+        $useGpu2 = [string]$script:modelSettings[(Join-Path $spDir 'Spd-Q4.gguf')].TestGpuMiB
+        Assert-Check ($useGpu -ceq '5120' -and $useGpu2 -ceq '5120') "Use these settings writes the GPU memory of the set into the record of the model, and nothing for a memory not read (TestGpuMiB: [$useGpu], want [5120] | after a set not read: [$useGpu2], want [5120])"
     } finally {
         if ($script:speedTest) { try { Stop-SpeedTest } catch { $script:speedTest = $null } }
         $script:testRunner = $keepSp.Runner; $script:ServerExe = $keepSp.Exe
@@ -7518,7 +7561,7 @@ if ($SelfTest) {
         $ui.VisionChk.IsChecked = $keepSp.Vision; $ui.ThreadsBox.Text = $keepSp.Thr; $ui.MtpChk.IsChecked = $keepSp.Mtp; $ui.KeyChk.IsChecked = $keepSp.Key; $ui.ToolsChk.IsChecked = $keepSp.Tools
         $ui.ExtraBox.Text = $keepSp.Extra; $ui['T_Parallel'].Text = $keepSp.Np; $ui.CtxBox.Text = $keepSp.Ctx; $ui.NglBox.Text = $keepSp.Ngl; $ui.MoeBox.Text = $keepSp.Moe; $ui.PortBox.Text = $keepSp.Port; $ui['T_Temp'].Text = $keepSp.Temp
         $ui['T_UBatch'].Text = $keepSp.Ub; $ui.FaChk.IsChecked = $keepSp.Fa; $ui['T_CacheTypeK'].SelectedIndex = $keepSp.K; $ui['T_CacheTypeV'].SelectedIndex = $keepSp.V
-        $script:speedBest = $keepSp.Best; $script:speedFor = $keepSp.For; $ui.SpeedTestUseBtn.Visibility = $keepSp.UseVis; $ui.SpeedTestUseBtn.IsEnabled = $keepSp.UseOn
+        $script:modelSettings = $keepSp.Ms; $script:speedBest = $keepSp.Best; $script:speedFor = $keepSp.For; $ui.SpeedTestUseBtn.Visibility = $keepSp.UseVis; $ui.SpeedTestUseBtn.IsEnabled = $keepSp.UseOn
         $script:ModelsDir = $keepSp.Models; Update-Models
         for ($i = 0; $i -lt $ui.ModelBox.Items.Count; $i++) { if ($ui.ModelBox.Items[$i].Path -eq $keepSp.Sel) { $ui.ModelBox.SelectedIndex = $i; break } }
         $ui.SpeedTestText.Text = $keepSp.Status; $ui.SpeedTestBox.Text = $keepSp.Box
@@ -9732,6 +9775,43 @@ if ($SelfTest) {
     }
     Assert-Check (-not $v2Err -and $v2.Order -ceq 'stop wait output start' -and $v2.AtStart -eq 0 -and $v2.Cancelled) "the next load of the speed test starts after the server before ended and its lines are gone (order: [$($v2.Order)], want [stop wait output start] | old lines at the start: $($v2.AtStart) | question cancelled: $($v2.Cancelled)$(if ($v2Err) { " | error: $v2Err" }))"
     Assert-Check (-not $v2Err -and $v2.Died -ceq 'False the server stopped during the question' -and $v2.Table -and $v2.Offer -eq $false) "the speed test: a server that ends during the question does not fit, the table has one number format, and Cancel offers no set (row: [$($v2.Died)] | table: $($v2.Table) | a set offered after Cancel: $($v2.Offer)$(if ($v2Err) { " | error: $v2Err" }))"
+    # Part D (LC-1.6): at Ready the State card gives the GPU memory that the server took (Show-GpuTook, called by
+    # Update-Status after Set-State Ready): the free GPU memory before the start minus at Ready. Under 85 percent of
+    # TestGpuMiB of the record of the model it says that less of the model is on the GPU. The record of the last start
+    # keeps the number (GpuTookMiB), and its copy shows it. Stand-ins for the two readings; no window shows.
+    $keepGt = [pscustomobject]@{ Facts = ${function:Get-MemoryFacts}; StartFacts = $script:startFacts; Ms = $script:modelSettings; Model = $script:loadModel; Last = $script:lastLaunch; State = $script:state; StateText = $ui.StateText.Text }
+    $gt = [ordered]@{}; $gtErr = ''
+    try {
+        $gtModel = 'C:\m\Gt-Q4.gguf'; $script:loadModel = $gtModel
+        ${function:Get-MemoryFacts} = { $f = [MemoryFacts]::new(); $f.GpuFreeMiB = $script:gtAfter; $f.GpuTotalMiB = 12227; $f }
+        $gtBefore = { param($free) $f = [MemoryFacts]::new(); $f.GpuFreeMiB = $free; $f.GpuTotalMiB = 12227; $f }
+        $gtRec = { param($test) $script:modelSettings = @{}; if ($null -ne $test) { $r = [pscustomobject]@{ Ctx = '4096'; TestGpuMiB = $test; CommitByMode = '' }; $script:modelSettings[$gtModel] = $r } }
+        $gtCase = { param($name, $before, $after, $test)
+            & $gtRec $test; $script:startFacts = & $gtBefore $before; $script:gtAfter = $after
+            New-LaunchRecord 'Start' 'llama-server.exe -m x' $script:startFacts
+            Set-State 'Ready' 'Ready'; Show-GpuTook
+            $gt[$name] = "$($ui.GpuTookText.Visibility) | $($ui.GpuTookText.Text) | record: $($script:lastLaunch.GpuTookMiB)" }
+        & $gtCase 'no record' 11035 1106 $null
+        & $gtCase 'under 85' 11035 1106 '12000'
+        & $gtCase 'over 85' 11035 1106 '11000'
+        & $gtCase 'no number' -1 -1 '12000'
+        & $gtCase 'no number now' 11035 -1 '12000'
+        & $gtCase 'no number before' -1 1106 '12000'
+        & $gtCase 'not digits' 11035 1106 'abc'
+        & $gtCase 'before the copy' 11035 1106 '12000'
+        $gt.CopyLine = [string]((Format-LastLaunch) -split "`n" | Where-Object { $_ -match 'GPU memory' })
+        Set-State 'Stopped' 'Stopped'; $gt.Stopped = [string]$ui.GpuTookText.Visibility
+        $gt.Called = [bool](${function:Update-Status}.ToString() -match "Set-State 'Ready'[^\n]*\n\s*if \(-not \`$script:external\) \{ Show-GpuTook \}")
+    } catch { $gtErr = "$_" } finally {
+        ${function:Get-MemoryFacts} = $keepGt.Facts; $script:startFacts = $keepGt.StartFacts; $script:modelSettings = $keepGt.Ms; $script:loadModel = $keepGt.Model; $script:lastLaunch = $keepGt.Last
+        Set-State $keepGt.State $keepGt.StateText
+    }
+    $gtWarn = 'The server took 9.7 GB of GPU memory. Less of the model is on the GPU than at the speed test: 9.7 GB now, 11.7 GB then. Another program can hold GPU memory, or the settings changed.'
+    $gtWant = [ordered]@{ 'no record' = 'Visible | The server took 9.7 GB of GPU memory. | record: 9929'; 'under 85' = "Visible | $gtWarn | record: 9929"
+        'over 85' = 'Visible | The server took 9.7 GB of GPU memory. | record: 9929'; 'no number' = 'Collapsed |  | record: '; 'no number now' = 'Collapsed |  | record: '; 'no number before' = 'Collapsed |  | record: '; 'not digits' = 'Visible | The server took 9.7 GB of GPU memory. | record: 9929'
+        'before the copy' = "Visible | $gtWarn | record: 9929"; CopyLine = 'GPU memory at Ready: the server took 9.7 GB'; Stopped = 'Collapsed'; Called = 'True' }
+    $gtDiff = @($gtWant.Keys | Where-Object { [string]$gt[$_] -cne [string]$gtWant[$_] } | ForEach-Object { "$_ [$($gt[$_])], want [$($gtWant[$_])]" })
+    Assert-Check (-not $gtErr -and $gtDiff.Count -eq 0) "at Ready the State card gives the GPU memory that the server took, and warns under 85 percent of the speed test (LC-1.6; error: [$gtErr] | differs: $($gtDiff -join ' ; '))"
     # The nits of the settings: a record with -1 comes back; Saved keeps its text; a context of 11 digits does not
     # stop the Connect card; a downloaded program file is checked before it is started; the 300 ms timer reads
     # the copy only while the Update page shows.
