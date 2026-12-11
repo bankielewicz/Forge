@@ -5672,14 +5672,40 @@ function Test-CopyManifest([string]$dir) {
     } catch { return $false }
     return ($n -gt 0 -and $server)
 }
-# the copy of a folder (a check puts a stand-in here)
+# the copy of a folder, and the remove of a folder after a swap (a check puts a stand-in here)
 $script:copyFolder = { param([string]$from, [string]$to) Copy-Item -LiteralPath $from -Destination $to -Recurse }
+$script:removeFolder = { param([string]$dir) Remove-Item -LiteralPath $dir -Recurse -Force }
+# the name of the earlier copy while the new copy moves in: bin.before-update.earlier
+$script:copySideSuffix = '.earlier'
+
+# A swap of the copy that stopped between its two moves (Forge ended, or the move in and the move back both
+# failed) leaves no bin.before-update, the earlier copy in the side folder and the whole new copy in .new. This
+# puts the earlier copy back. Only that state has a whole .new beside the side folder: Backup-Programs removes a
+# side folder that is left before it copies. A side folder that is left after Go back or a rollback (no .new) is a
+# copy of two builds back, and it stays where it is (round 3 of the review of 25a830f).
+function Repair-ProgramsCopy([switch]$AtStart) {
+    if (-not $script:RepoDir) { return }
+    # a test run renames nothing in the llama.cpp folder of the user: the checks call this on a temp folder
+    if ($AtStart -and $script:testRun) { return }
+    $old = Join-Path $script:RepoDir 'build-win\bin.before-update'
+    $side = "$old$($script:copySideSuffix)"
+    if (Test-Path -LiteralPath $old) { return }
+    if (-not (Test-CopyManifest $side) -or -not (Test-CopyManifest "$old.new")) { return }
+    try {
+        [System.IO.Directory]::Move($side, $old)
+        Add-UpdLog "The last copy of the programs stopped before it was complete. Put the earlier copy back in $old"
+    } catch {
+        if (-not $AtStart) { throw }
+        Add-UpdLog "Could not put the earlier copy of the programs back from $side : $_"
+    }
+}
 
 # a build that stops in the middle leaves new DLLs beside an old program, so keep a copy
 function Backup-Programs {
     $script:backupMade = $false; $script:wentBackGoes = $false
     $bin = Join-Path $script:RepoDir 'build-win\bin'
     $old = Join-Path $script:RepoDir 'build-win\bin.before-update'
+    Repair-ProgramsCopy
     # After a rollback that failed, bin can be a mix and the copy is the last build that works.
     # Keep that copy: it stays the one to put back until a build completes.
     if (Test-RestoreNeeded) {
@@ -5699,16 +5725,31 @@ function Backup-Programs {
         if (Test-WentBack) { Add-UpdLog 'The build that Go back replaced stays in bin.went-back: this build made no new copy.' }
         return
     }
-    # The copy goes to a folder of its own, and the manifest comes last: only a complete copy replaces the
-    # earlier one, so a copy that stops leaves the earlier copy as it was (Codex review F1).
-    $new = "$old.new"
+    # The copy goes to a folder of its own, and the manifest comes last: a copy that stops before its manifest
+    # leaves the earlier copy as it was (Codex review F1). Then the swap: the earlier copy steps aside, the new copy
+    # moves in, and the earlier copy is removed last. A move in that fails puts the earlier copy back. So Forge
+    # removes a complete copy only when the new complete copy is in place (round 3 of the review of 25a830f).
+    $new = "$old.new"; $side = "$old$($script:copySideSuffix)"
+    # a side folder that is left (its remove failed) goes before the copy: so a whole .new never stands beside it
+    if (Test-Path -LiteralPath $side) { Remove-Item -LiteralPath $side -Recurse -Force }
     if (Test-Path -LiteralPath $new) { Remove-Item -LiteralPath $new -Recurse -Force }
     & $script:copyFolder $bin $new
     Write-CopyManifest $new
-    if (Test-Path -LiteralPath $old) { Remove-Item -LiteralPath $old -Recurse -Force }
-    [System.IO.Directory]::Move($new, $old)
+    $aside = $false
+    if (Test-Path -LiteralPath $old) { [System.IO.Directory]::Move($old, $side); $aside = $true }   # fails as a whole if a file is in use
+    try { [System.IO.Directory]::Move($new, $old) }
+    catch {
+        $e = $_
+        # when this move fails too, Repair-ProgramsCopy puts the earlier copy back at the next build or start
+        if ($aside) { try { [System.IO.Directory]::Move($side, $old) } catch { } }
+        throw $e
+    }
     $script:backupMade = $true
     Add-UpdLog "Kept a copy of the programs in $old"
+    if ($aside) {
+        try { & $script:removeFolder $side }
+        catch { Add-UpdLog "Could not remove the earlier copy in $side ($($_.Exception.Message)). The next build removes it." }
+    }
     # The new complete copy is the way back, so the build that Go back kept can go (RC-1.6): when this build
     # completes (Complete-Build), not now. A build that fails keeps it, and Go forward still works.
     $script:wentBackGoes = $true
@@ -5735,7 +5776,11 @@ function Restore-Folder([string]$bin, [string]$old) {
         if (Test-Path -LiteralPath $bad) { [System.IO.Directory]::Move($bad, $bin) }   # nothing lost: the failed build stays in place
         throw
     }
-    if (Test-Path -LiteralPath $bad) { Remove-Item -LiteralPath $bad -Recurse -Force }
+    # the earlier build is in bin now: a failed build that cannot be removed is a line in the log, not an error
+    if (Test-Path -LiteralPath $bad) {
+        try { & $script:removeFolder $bad }
+        catch { Add-UpdLog "Could not remove the failed build in $bad ($($_.Exception.Message)). The next rollback removes it first." }
+    }
 }
 
 # Go back: the complete copy of the programs from before the last build (bin.before-update) goes back in
@@ -6423,6 +6468,7 @@ if ($script:nativeFrom -ne 'lib') { Add-Log "Note: Forge compiled its C# at star
 Initialize-KillJob
 try { $autoNote = Get-AutostartNote; if ($autoNote) { Add-Log $autoNote } } catch { }
 if ($script:loadModeNote) { Add-Log 'Load mode is now "none", for exact loading progress. To set it back: Performance, Advanced, Load mode.'; try { Save-Settings } catch { } }
+Repair-ProgramsCopy -AtStart
 Update-Versions
 # remember the folder, so the window still finds it after the GUI moves out of the repository
 if ($script:RepoDir -and $script:RepoDir -ne [string]$saved.RepoDir) { Save-Settings }
@@ -7940,10 +7986,11 @@ if ($SelfTest) {
     }
     # Go back (plan AC-5.5, remediation claim 1), in a temp llama.cpp folder: nothing in the folder of the user changes
     $keepRepoG = $script:RepoDir; $keepUpdG = $script:upd; $keepGbv = ${function:Get-BuiltVersion}; $keepCopyG = $script:copyFolder; $keepExeG = $script:ServerExe
+    $keepRmG = $script:removeFolder; $script:gHold = $null
     $gRoot = Join-Path ([System.IO.Path]::GetTempPath()) ('forge-goback-test-' + [guid]::NewGuid().ToString('N'))
     $gBin = Join-Path $gRoot 'build-win\bin'; $gOld = Join-Path $gRoot 'build-win\bin.before-update'; $gWent = Join-Path $gRoot 'build-win\bin.went-back'
     $mkBuild = {
-        foreach ($d in $gBin, $gOld, $gWent, "$gOld.new") { Remove-Item -LiteralPath $d -Recurse -Force -ErrorAction Ignore }
+        foreach ($d in $gBin, $gOld, $gWent, "$gOld.new", "$gOld.earlier", "$gBin.failed-build") { Remove-Item -LiteralPath $d -Recurse -Force -ErrorAction Ignore }
         foreach ($d in $gBin, $gOld) { New-Item -ItemType Directory -Force -Path $d | Out-Null }
         Set-Content -LiteralPath (Join-Path $gBin 'llama-server.exe') -Value 'new' -Encoding ascii
         Set-Content -LiteralPath (Join-Path $gBin 'only-in-new.dll') -Value 'new' -Encoding ascii
@@ -7990,7 +8037,7 @@ if ($SelfTest) {
         try { Backup-Programs } catch { }
         $newCopy = (Test-CopyManifest $gOld) -and (Test-Path -LiteralPath (Join-Path $gOld 'only-in-new.dll')) -and -not (Test-Path -LiteralPath "$gOld.new") -and $script:backupMade
         $script:backupMade = $false
-        Assert-Check ($stopErr -and $earlierKept -and $newCopy) "a copy that stops leaves the earlier copy as it was (stopped: $([bool]$stopErr) | the earlier copy is whole: $earlierKept | the next copy is whole, with no part folder left: $newCopy)"
+        Assert-Check ($stopErr -and $earlierKept -and $newCopy) "a copy that stops before its manifest leaves the earlier copy as it was (the swap after it: checks A to F; stopped: $([bool]$stopErr) | the earlier copy is whole: $earlierKept | the next copy is whole, with no part folder left: $newCopy)"
         # 5. RC-1.6: Go forward puts the replaced build back, and the old build is the copy again; a Ready of a
         #    server from bin, or the next build, removes bin.went-back
         & $mkBuild; ${function:Get-BuiltVersion} = { $null }
@@ -8009,8 +8056,123 @@ if ($SelfTest) {
         $buildGone = $buildKept -and -not (Test-Path -LiteralPath $gWent); $script:backupMade = $false
         Update-GoBackBtn; $fwdOff = -not $ui.GoForwardBtn.IsEnabled -and $ui.GoForwardBtn.Visibility -ne 'Visible'
         Assert-Check ($fwdBack -and $wentThere -and $readyGone -and $readyCallsW -and $noRunKept -and $buildGone -and $fwdOff) "go forward puts the replaced build back, and a Ready or the next complete copy removes bin.went-back (Go forward: $fwdBack | Ready of a server from bin removes it: $readyGone, Update-Status calls it for the server of this window: $readyCallsW | a build with no new copy keeps it: $noRunKept | the next complete copy removes it: $buildGone | Go forward off after: $fwdOff)"
+        # Round 3 of the review of 25a830f: the swap of the copy. The earlier copy steps aside (bin.before-update.earlier),
+        # the new copy moves in, and the side copy goes last. A stop at any line leaves a whole earlier copy, or Forge
+        # puts it back (Repair-ProgramsCopy). Files are held open with a real handle that does not share delete, as a
+        # virus scanner holds them; a remove that fails is a stand-in ($script:removeFolder).
+        $gSide = "$gOld.earlier"
+        $gRun = { [pscustomobject]@{ Version = 'x'; Build = '1'; Commit = 'abc' } }
+        $gShow = { param($c) @($c.Keys | ForEach-Object { "$_ $($c[$_])" }) -join ' | ' }
+        $gIsOld = { param($d) (Test-CopyManifest $d) -and (Get-Content -LiteralPath (Join-Path $d 'llama-server.exe') -Raw).Trim() -eq 'old' }
+        $gIsNew = { param($d) (Test-CopyManifest $d) -and (Test-Path -LiteralPath (Join-Path $d 'only-in-new.dll')) }
+        $gClean = { -not (Test-Path -LiteralPath "$gOld.new") -and -not (Test-Path -LiteralPath $gSide) }
+        $gFailOn = { param([string]$suffix) $script:gFailSuffix = $suffix; $script:removeFolder = { param([string]$dir) if ($dir.EndsWith($script:gFailSuffix)) { throw 'a stand-in for a remove that fails' }; Remove-Item -LiteralPath $dir -Recurse -Force } }
+        # A (row 3, the finding): the move in fails, because a file of the new copy is held open
+        $chkA = [ordered]@{}; $errA = ''
+        try {
+            & $mkBuild; ${function:Get-BuiltVersion} = $gRun
+            $script:copyFolder = { param([string]$from, [string]$to) Copy-Item -LiteralPath $from -Destination $to -Recurse; $script:gHold = [System.IO.File]::Open((Join-Path $to 'only-in-new.dll'), 'Open', 'Read', 'Read') }
+            $aErr = ''; try { Backup-Programs } catch { $aErr = $_.Exception.Message }
+            $chkA.Error = [bool]$aErr; $chkA.NotMade = -not $script:backupMade; $chkA.Earlier = & $gIsOld $gOld
+            $chkA.Prev = Test-PreviousBuild; Update-GoBackBtn; $chkA.Button = $ui.GoBackBtn.IsEnabled
+            $script:gHold.Dispose(); $script:gHold = $null; $script:copyFolder = $keepCopyG
+            $nErr = ''; try { Backup-Programs } catch { $nErr = $_.Exception.Message }
+            $chkA.Next = -not $nErr -and (& $gIsNew $gOld) -and (& $gClean)
+        } catch { $errA = "$_" } finally { if ($script:gHold) { $script:gHold.Dispose(); $script:gHold = $null }; $script:copyFolder = $keepCopyG; $script:backupMade = $false }
+        Assert-Check (-not $errA -and @($chkA.Values | Where-Object { -not $_ }).Count -eq 0) "a move of the new copy that fails leaves the earlier copy whole and in place, and Go back on (A; $(& $gShow $chkA)$(if ($errA) { " | error: $errA" }))"
+        # B (row 2): the earlier copy cannot step aside, because one of its files is held open
+        $chkB = [ordered]@{}; $errB = ''
+        try {
+            & $mkBuild; ${function:Get-BuiltVersion} = $gRun
+            $script:gHold = [System.IO.File]::Open((Join-Path $gOld 'ggml-old.dll'), 'Open', 'Read', 'Read')
+            $bErr = ''; try { Backup-Programs } catch { $bErr = $_.Exception.Message }
+            $chkB.Error = [bool]$bErr; $chkB.NotMade = -not $script:backupMade; $chkB.Earlier = & $gIsOld $gOld; $chkB.NoSide = -not (Test-Path -LiteralPath $gSide)
+        } catch { $errB = "$_" } finally { if ($script:gHold) { $script:gHold.Dispose(); $script:gHold = $null }; $script:backupMade = $false }
+        Assert-Check (-not $errB -and @($chkB.Values | Where-Object { -not $_ }).Count -eq 0) "an earlier copy with a file held open stays whole, and the copy ends with an error (B; $(& $gShow $chkB)$(if ($errB) { " | error: $errB" }))"
+        # C (row 4): Forge ended between the two moves. The repair puts the earlier copy back; in a test run the call
+        # at the start of the window changes nothing
+        $chkC = [ordered]@{}; $errC = ''
+        try {
+            & $mkBuild; ${function:Get-BuiltVersion} = $gRun
+            [System.IO.Directory]::Move($gOld, $gSide)
+            Copy-Item -LiteralPath $gBin -Destination "$gOld.new" -Recurse; Write-CopyManifest "$gOld.new"
+            Repair-ProgramsCopy -AtStart
+            $chkC.TestRunSkips = -not (Test-Path -LiteralPath $gOld) -and (Test-Path -LiteralPath $gSide)
+            $chkC.StartCalls = [bool]((Get-Content -LiteralPath $PSCommandPath -Raw) -match '(?m)^Repair-ProgramsCopy -AtStart\r?\nUpdate-Versions\r?$')
+            $lbC = $ui.UpdLog.Text.Length
+            Repair-ProgramsCopy
+            $chkC.Back = (& $gIsOld $gOld) -and -not (Test-Path -LiteralPath $gSide)
+            $chkC.Prev = Test-PreviousBuild; Update-GoBackBtn; $chkC.Button = $ui.GoBackBtn.IsEnabled
+            $chkC.Log = $ui.UpdLog.Text.Substring($lbC).Contains($gOld)
+            $cErr = ''; try { Backup-Programs } catch { $cErr = $_.Exception.Message }
+            $chkC.Next = -not $cErr -and (& $gIsNew $gOld) -and (& $gClean)
+            # the next build puts the earlier copy back first: a copy that then stops leaves it whole in place
+            $gRow4 = { & $mkBuild; [System.IO.Directory]::Move($gOld, $gSide); Copy-Item -LiteralPath $gBin -Destination "$gOld.new" -Recurse; Write-CopyManifest "$gOld.new" }
+            & $gRow4
+            $script:copyFolder = { param([string]$from, [string]$to) throw 'a stand-in for a copy that stops' }
+            try { Backup-Programs } catch { }
+            $script:copyFolder = $keepCopyG
+            $chkC.BuildFirst = & $gIsOld $gOld
+            # a repair that fails (a file of the side copy is held open) stops the build, and the side copy stays whole
+            & $gRow4
+            $script:gHold = [System.IO.File]::Open((Join-Path $gSide 'ggml-old.dll'), 'Open', 'Read', 'Read')
+            $rErr = ''; try { Backup-Programs } catch { $rErr = $_.Exception.Message }
+            $script:gHold.Dispose(); $script:gHold = $null
+            $chkC.RepairFails = [bool]$rErr -and (& $gIsOld $gSide) -and -not $script:backupMade
+        } catch { $errC = "$_" } finally { if ($script:gHold) { $script:gHold.Dispose(); $script:gHold = $null }; $script:copyFolder = $keepCopyG; $script:backupMade = $false }
+        Assert-Check (-not $errC -and @($chkC.Values | Where-Object { -not $_ }).Count -eq 0) "a swap that stopped between its two moves: Forge puts the earlier copy back, and not in a test run (C; $(& $gShow $chkC)$(if ($errC) { " | error: $errC" }))"
+        # D (row 5): the remove of the side copy fails after the move in: no error, and the next copy removes it.
+        # Rule 1: a whole side copy beside a whole bin.before-update never goes over it.
+        $chkD = [ordered]@{}; $errD = ''
+        try {
+            & $mkBuild; ${function:Get-BuiltVersion} = $gRun; & $gFailOn '.earlier'
+            $lbD = $ui.UpdLog.Text.Length
+            $dErr = ''; try { Backup-Programs } catch { $dErr = $_.Exception.Message }
+            $chkD.NoError = -not $dErr; $chkD.Made = $script:backupMade; $chkD.NewCopy = & $gIsNew $gOld
+            $chkD.Log = $ui.UpdLog.Text.Substring($lbD).Contains($gSide)
+            $script:removeFolder = $keepRmG; $script:backupMade = $false
+            try { Backup-Programs } catch { }
+            $chkD.LeftoverGone = (& $gIsNew $gOld) -and (& $gClean)
+            & $mkBuild; Copy-Item -LiteralPath $gOld -Destination $gSide -Recurse
+            Set-Content -LiteralPath (Join-Path $gSide 'llama-server.exe') -Value 'older' -Encoding ascii; Write-CopyManifest $gSide
+            Copy-Item -LiteralPath $gBin -Destination "$gOld.new" -Recurse; Write-CopyManifest "$gOld.new"
+            Repair-ProgramsCopy
+            $chkD.Rule1 = (& $gIsOld $gOld) -and (Test-Path -LiteralPath $gSide)
+        } catch { $errD = "$_" } finally { $script:removeFolder = $keepRmG; $script:backupMade = $false }
+        Assert-Check (-not $errD -and @($chkD.Values | Where-Object { -not $_ }).Count -eq 0) "a side copy that cannot be removed is a line in the log, and never goes over a whole copy (D; $(& $gShow $chkD)$(if ($errD) { " | error: $errD" }))"
+        # F (row 6): row 5 with a side copy that is still whole, then Go back: the repair takes no copy of two builds
+        # back, Go forward works, and Go back is on again after it
+        $chkF = [ordered]@{}; $errF = ''
+        try {
+            & $mkBuild; ${function:Get-BuiltVersion} = $gRun; & $gFailOn '.earlier'
+            try { Backup-Programs } catch { }; $script:backupMade = $false
+            $chkF.Row5 = (& $gIsNew $gOld) -and (& $gIsOld $gSide)
+            Start-GoBack -Confirmed
+            Repair-ProgramsCopy
+            $chkF.NoCopy = -not (Test-Path -LiteralPath $gOld) -and -not (Test-PreviousBuild)
+            Start-GoForward -Confirmed
+            $chkF.Forward = (& $readBin) -eq 'new' -and -not (Test-Path -LiteralPath $gWent)
+            Update-GoBackBtn; $chkF.BackOn = $ui.GoBackBtn.IsEnabled
+            $script:removeFolder = $keepRmG
+            try { Backup-Programs } catch { }
+            $chkF.Next = (& $gIsNew $gOld) -and (& $gClean)
+        } catch { $errF = "$_" } finally { $script:removeFolder = $keepRmG; $script:backupMade = $false }
+        Assert-Check (-not $errF -and @($chkF.Values | Where-Object { -not $_ }).Count -eq 0) "a side copy left by a stopped remove is not put back after Go back, and both buttons keep working (F; $(& $gShow $chkF)$(if ($errF) { " | error: $errF" }))"
+        # E (case e): the last remove of Restore-Folder fails, after the earlier build is back in bin: the programs
+        # are back, no mark is set, and the log names the leftover
+        $chkE = [ordered]@{}; $errE = ''
+        try {
+            & $mkBuild; & $gFailOn '.failed-build'
+            $lbE = $ui.UpdLog.Text.Length
+            $script:backupMade = $true; Restore-Programs
+            $logE = $ui.UpdLog.Text.Substring($lbE)
+            $chkE.Back = (& $readBin) -eq 'old'; $chkE.NoMarks = -not (Test-RestoreNeeded) -and -not (Test-Path -LiteralPath (Get-RestoreMark))
+            $chkE.Said = $logE.Contains('The programs from before the build are back.'); $chkE.Leftover = $logE.Contains("$gBin.failed-build")
+        } catch { $errE = "$_" } finally { $script:removeFolder = $keepRmG; $script:backupMade = $false; Clear-RestoreMarks }
+        Assert-Check (-not $errE -and @($chkE.Values | Where-Object { -not $_ }).Count -eq 0) "a failed build that cannot be removed after the rollback is a line in the log, not a failed rollback (E; $(& $gShow $chkE)$(if ($errE) { " | error: $errE" }))"
     } finally {
-        ${function:Get-BuiltVersion} = $keepGbv; $script:copyFolder = $keepCopyG
+        ${function:Get-BuiltVersion} = $keepGbv; $script:copyFolder = $keepCopyG; $script:removeFolder = $keepRmG
+        if ($script:gHold) { $script:gHold.Dispose(); $script:gHold = $null }
         $script:RepoDir = $keepRepoG; $script:upd = $keepUpdG; $script:ServerExe = $keepExeG; Set-ServerExe
         try { Update-Versions } catch { }
         Update-GoBackBtn
