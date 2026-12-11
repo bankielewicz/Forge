@@ -28,6 +28,7 @@ public class LlamaKillJob {
 
     // a plain IntPtr with no finalizer: the handle closes only when Forge ends, or by Close
     IntPtr h;
+    bool closed;
     public bool KillOnClose;
     public string Error = "";
 
@@ -44,8 +45,10 @@ public class LlamaKillJob {
     // the hook of LlamaProcRunner
     public Func<Process, string> Hook { get { return Add; } }
 
-    // "" when the process is in the job now, else why not. A process that ended already is no error.
+    // "" when the process is in the job now, else why not. A process that ended already is no error. After Close the
+    // job takes no process, and says so ("" would mean "added": nit 8 of the review of pull request #2).
     public string Add(Process p) {
+        if (closed) return "the job is closed";
         if (h == IntPtr.Zero || !KillOnClose) return Error;
         try {
             if (AssignProcessToJobObject(h, p.Handle)) return "";
@@ -65,5 +68,5 @@ public class LlamaKillJob {
         return r;
     }
 
-    public void Close() { if (h != IntPtr.Zero) { CloseHandle(h); h = IntPtr.Zero; } }
+    public void Close() { closed = true; if (h != IntPtr.Zero) { CloseHandle(h); h = IntPtr.Zero; } }
 }
