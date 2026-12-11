@@ -10203,8 +10203,10 @@ if ($SelfTest) {
             $script:tick = 3
             foreach ($on in $true, $false) {
                 $script:trayOn = $on; $script:smiCalls = 0; $script:cimCalls = 0; $script:live = New-LiveNumbers; $script:gpuMem = $null
+                # the text of the bar at the bottom follows a read (Show-GpuNumbers), and stays as it was without one
+                $ui.VramText.Text = 'GPU memory: before'
                 Update-GpuNumbers; Update-RamNumbers
-                $outG += "tray=$on hidden=$(Test-WindowHidden) smi=$($script:smiCalls) ram reads=$($script:cimCalls) gpu=$($script:gpuMem -join '/') ram=$($script:live.RamUsed)"
+                $outG += "tray=$on hidden=$(Test-WindowHidden) smi=$($script:smiCalls) ram reads=$($script:cimCalls) gpu=$($script:gpuMem -join '/') ram=$($script:live.RamUsed) bar=$($ui.VramText.Text)"
             }
             # the health check and /metrics stay: neither Update-Status nor Update-Monitor asks if the window is hidden
             $statusBody = ${function:Update-Status}.ToString(); $monitorBody = ${function:Update-Monitor}.ToString()
@@ -10215,7 +10217,7 @@ if ($SelfTest) {
         }
     }
     Assert-Check (-not $missTray -and ($outF -join ' ') -ceq 'True/True=True True/False=False False/True=False False/False=False') "a start with -Tray starts hidden only when the icon is there ($($outF -join ' ')$missTrayText)"
-    $wantG = 'tray=True hidden=True smi=0 ram reads=0 gpu= ram= | tray=False hidden=False smi=1 ram reads=1 gpu=1000/2000 ram=1 | Update-Status asks: False and reads the GPU in a function: True | Update-Monitor asks: False, reads the RAM at 2 places'
+    $wantG = 'tray=True hidden=True smi=0 ram reads=0 gpu= ram= bar=GPU memory: before | tray=False hidden=False smi=1 ram reads=1 gpu=1000/2000 ram=1 bar=GPU memory: 1.0 / 2.0 GB | Update-Status asks: False and reads the GPU in a function: True | Update-Monitor asks: False, reads the RAM at 2 places'
     Assert-Check (-not $missTray -and -not $errG -and ($outG -join ' | ') -ceq $wantG) "while the window is hidden, Forge skips the nvidia-smi and the RAM reads and keeps the health check and /metrics ($($outG -join ' | ')$missTrayText$(if ($errG) { " | error: $errG" }))"
     # the picture of the icon is drawn in memory: an orange disc with a letter F, clear outside the disc
     $outH = ''; $errH = ''
