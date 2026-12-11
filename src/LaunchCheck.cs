@@ -29,8 +29,7 @@ public class LaunchFacts {
     public bool PictureThere = true;         // PictureFile: the picture file when Images is on, else ""
     public string[] TuneErrors = new string[0], MissingParts = new string[0];
     public MemoryFacts Memory;               // step "memory" only
-    public long LastLoadCommitMiB = -1;      // CommitMiB of the record of the model, -1: none
-    public string LastLoadCommitMode = "";   // the load mode of that number ("default", "none", "mmap"...), "": not known
+    public string LastLoadCommits = "";      // the commit memory of the last load in each load mode: "none=26624;mmap=11878"
     public string LoadMode = "";             // the load mode of this start: "default", "none", "mmap"...; "": not known
 }
 
@@ -99,18 +98,27 @@ public static class LaunchCheck {
         long free = f.Memory.CommitFreeMiB;
         string first;
         // the number of a load holds only for its load mode (Bryan, 2026-12-10: 26.2 to 26.6 GB with none, 11.6 GB with
-        // mmap for one model). A number of another mode, or of no known mode, is not used: the floor decides.
-        // a record mode is a known word, so a start whose mode is not known ("") matches no number
-        bool sameMode = f.LastLoadCommitMiB > 0 && !string.IsNullOrEmpty(f.LastLoadCommitMode)
-            && string.Equals(f.LastLoadCommitMode, f.LoadMode, StringComparison.OrdinalIgnoreCase);
+        // mmap for one model), and the record keeps one number for each mode (Bryan, 2026-12-11). The gate uses the
+        // number of the mode of this start; with none, the floor decides. A pair with no mode, or with a number that is
+        // not digits over 0, is no number. A start whose mode is not known ("") matches no number.
+        long rec = -1; bool known = false;
+        foreach (string pair in (f.LastLoadCommits ?? "").Split(';')) {
+            int k = pair.IndexOf('=');
+            if (k <= 0) continue;
+            long v;
+            if (!long.TryParse(pair.Substring(k + 1), NumberStyles.None, CultureInfo.InvariantCulture, out v) || v <= 0) continue;
+            known = true;
+            if (!string.IsNullOrEmpty(f.LoadMode) && string.Equals(pair.Substring(0, k), f.LoadMode, StringComparison.OrdinalIgnoreCase)) rec = v;
+        }
+        bool sameMode = rec > 0;
         string mode = string.IsNullOrEmpty(f.LoadMode) ? "this load mode"
             : string.Equals(f.LoadMode, "default", StringComparison.OrdinalIgnoreCase) ? "the default load mode" : "load mode " + f.LoadMode;
         if (sameMode) {
-            if (free >= f.LastLoadCommitMiB) return null;
-            first = "Windows has " + LoadDiagnosis.Gb(free) + " of commit memory free. The last load of this model with " + mode + " took " + LoadDiagnosis.Gb(f.LastLoadCommitMiB) + ".";
+            if (free >= rec) return null;
+            first = "Windows has " + LoadDiagnosis.Gb(free) + " of commit memory free. The last load of this model with " + mode + " took " + LoadDiagnosis.Gb(rec) + ".";
         } else {
             if (free >= LaunchLimits.CommitFloorMiB) return null;
-            first = "Windows has " + LoadDiagnosis.Gb(free) + " of commit memory free. No load of this model" + (f.LastLoadCommitMiB > 0 ? " with " + mode : "") + " is known; under " + LoadDiagnosis.Gb(LaunchLimits.CommitFloorMiB) + " a load is likely to fail.";
+            first = "Windows has " + LoadDiagnosis.Gb(free) + " of commit memory free. No load of this model" + (known ? " with " + mode : "") + " is known; under " + LoadDiagnosis.Gb(LaunchLimits.CommitFloorMiB) + " a load is likely to fail.";
         }
         var lines = new List<string>();
         lines.Add(first);
