@@ -12,7 +12,7 @@ What changed in Forge, newest first. The short version, with pictures: [New in F
 - **Checks before a start.** A model file or a picture file that is gone stops the start, with the reason. Nothing loads first.
 - **A warning about memory.** Forge asks before a load when Windows has too little commit memory left for it.
 - **Copy the last start.** One button copies what happened at the last start, with no key. Use it for a bug report.
-- **GPU memory at Ready.** The State card shows how much GPU memory the server took.
+- **GPU memory at Ready.** The State card shows how much GPU memory the server took. It shows with one NVIDIA card only.
 
 ### Changed
 
