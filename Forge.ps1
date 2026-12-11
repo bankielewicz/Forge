@@ -5918,8 +5918,11 @@ function New-TrayIconImage {
 }
 
 # The address that the Server page shows (ADDRESS) and that the tray menu copies: one function for both (G-8).
+# the window tracks a server: its own (Loading or Ready), or an outside one, also one that still loads (the state
+# stays Stopped then). Only then is the address that of $script:activePort (nit 5 of the review of 25a830f).
+function Test-ServerTracked { return [bool]($script:external -or $script:state -in 'Loading', 'Ready') }
 function Get-ServerAddress {
-    $pa = if ($script:activePort) { $script:activePort } else { Get-PortNumber }
+    $pa = if ($script:activePort -and (Test-ServerTracked)) { $script:activePort } else { Get-PortNumber }
     if ($pa) { return "http://127.0.0.1:$pa" }
     return ''
 }
@@ -6104,6 +6107,11 @@ $ui.PortBox.Add_TextChanged({
         $script:adopted = $null
         Hide-Chat
         Set-State 'Stopped' 'Stopped'
+    }
+    # with no server tracked, the address of the Server page follows the port box (Set-State writes it otherwise)
+    if (-not (Test-ServerTracked)) {
+        $addr = Get-ServerAddress
+        $ui.AddrText.Text = if ($addr) { $addr } else { 'The port is not valid' }
     }
 })
 foreach ($name in 'VisionChk', 'FaChk', 'ToolsChk', 'MtpChk') { $ui[$name].Add_Click({ Update-CommandLine }) }
@@ -7350,6 +7358,25 @@ if ($SelfTest) {
         Remove-Item -LiteralPath $a1Dir -Recurse -Force -ErrorAction Ignore
     }
     Assert-Check (-not $a1Err -and @($a1.Values | Where-Object { -not $_ }).Count -eq 0) "while the speed test runs, Check, Build, Update and Clone each write one line and start nothing (A1; $(@($a1.Keys | ForEach-Object { "$_ $($a1[$_])" }) -join ' | ')$(if ($a1Err) { " | error: $a1Err" }))"
+    # A2 (nit 5 of the review of 25a830f): after the server stops, the address of the Server page and of "Copy the
+    # address" follow the port box; while the window tracks a server (its own, or an outside one, also one that still
+    # loads in the state Stopped) they keep the port of that server
+    $keepA2 = [pscustomobject]@{ State = $script:state; StateText = $ui.StateText.Text; Ext = $script:external; Port = $script:activePort; Box = $ui.PortBox.Text }
+    $a2 = [ordered]@{}; $a2Err = ''
+    try {
+        $script:external = $false; Set-State 'Stopped' 'Stopped'; $script:activePort = '8123'; $ui.PortBox.Text = '8124'
+        $a2.Stopped = "$(Get-ServerAddress) | $($ui.AddrText.Text)"
+        $ui.PortBox.Text = '8125'; $script:activePort = '8123'; Set-State 'Ready' 'Ready'; $ui.PortBox.Text = '8126'
+        $a2.Own = "$(Get-ServerAddress) | $($ui.AddrText.Text)"
+        Set-State 'Stopped' 'Stopped'; $ui.PortBox.Text = '8127'; $script:external = $true; $script:activePort = '8123'
+        $a2.Outside = "$(Get-ServerAddress)"
+    } catch { $a2Err = "$_" } finally {
+        $script:external = $false; $script:activePort = $keepA2.Port; $ui.PortBox.Text = $keepA2.Box; $script:external = $keepA2.Ext
+        Set-State $keepA2.State $keepA2.StateText
+    }
+    $a2Want = [ordered]@{ Stopped = 'http://127.0.0.1:8124 | http://127.0.0.1:8124'; Own = 'http://127.0.0.1:8123 | http://127.0.0.1:8123'; Outside = 'http://127.0.0.1:8123' }
+    $a2Diff = @($a2Want.Keys | Where-Object { [string]$a2[$_] -cne $a2Want[$_] } | ForEach-Object { "$_ [$($a2[$_])], want [$($a2Want[$_])]" })
+    Assert-Check (-not $a2Err -and $a2Diff.Count -eq 0) "after a stop the address follows the port box, and a tracked server keeps its port (A2; differs: $($a2Diff -join ' ; ')$(if ($a2Err) { " | error: $a2Err" }))"
     "fake install: $t1 | restart code says: $t2"
     # "Install all" with fake installs: three tools in a row; then a failure in the middle stops the rest
     $script:installQueue = $null
