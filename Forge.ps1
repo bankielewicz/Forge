@@ -325,7 +325,8 @@ function Get-Models([string]$dir) {
         if ($f.Name -like 'mmproj*' -or (Test-NotAModelName $f.Name)) { continue }
         $parts = @($f)
         $name = $f.BaseName
-        if ($f.Name -match '^(.*)-(\d{5})-of-(\d{5})\.gguf$') {
+        # llama.cpp writes the two numbers with %05d: ASCII digits only (\d also takes other digits)
+        if ($f.Name -match '^(.*)-([0-9]{5})-of-([0-9]{5})\.gguf$') {
             if ($Matches[2] -ne '00001') { continue }
             $name = $Matches[1]
             $stem = [System.Management.Automation.WildcardPattern]::Escape($name)
@@ -7686,6 +7687,20 @@ if ($SelfTest) {
         NewFolder = 'True | folders under the root: Alone [q], Models [fast], Models [fast]\owner, Models [fast]\owner\Fast-GGUF, Models f' }
     $bkDiff = @($bkWant.Keys | Where-Object { [string]$bk[$_] -cne [string]$bkWant[$_] } | ForEach-Object { "$_ [$($bk[$_])], want [$($bkWant[$_])]" })
     Assert-Check (-not $bkErr -and $bkDiff.Count -eq 0) "a models folder and a model with brackets in the name: the list, the part count, the signature, the box and a download folder (item 4 of the review; error: [$bkErr] | differs: $($bkDiff -join ' ; '))"
+    # Finding 9: llama.cpp writes the numbers of a split model with %05d, so only ASCII digits make a split name. Regex \d
+    # also takes other digits, such as the full-width digits (U+FF10 to U+FF19). A file whose count or part number has
+    # such digits is one model with its own name. The names are made from character codes: this file stays ASCII.
+    $fwDigits = { param([string]$ascii) -join @($ascii.ToCharArray() | ForEach-Object { [char](0xFF10 + [int][string]$_) }) }
+    $fwRoot = Join-Path ([System.IO.Path]::GetTempPath()) ('forge-models-test-' + [guid]::NewGuid().ToString('N'))
+    $fwSeen = ''; $fwWant = ''; $fwErr = ''
+    try {
+        [void][System.IO.Directory]::CreateDirectory($fwRoot)
+        $fwNames = @(('Wide-00001-of-' + (& $fwDigits '00002')), ('Wide2-' + (& $fwDigits '00002') + '-of-00002'))
+        foreach ($n in $fwNames) { [System.IO.File]::WriteAllBytes((Join-Path $fwRoot ($n + '.gguf')), [byte[]](1, 2, 3)) }
+        $fwSeen = (@(Get-Models $fwRoot | ForEach-Object { $n = $_.Label -replace '^.*, (\d+) parts?\).*$', '$1'; $_.Name + ' (' + $n + ')' } | Sort-Object) -join ' | ')
+        $fwWant = (@($fwNames | ForEach-Object { "$_ (1)" } | Sort-Object) -join ' | ')
+    } catch { $fwErr = "$_" } finally { if ([System.IO.Directory]::Exists($fwRoot)) { [System.IO.Directory]::Delete($fwRoot, $true) } }
+    Assert-Check (-not $fwErr -and $fwSeen -ceq $fwWant) "a file name with digits that are not ASCII in its part numbers is one model with its own name (finding 9; error: [$fwErr] | seen: [$($fwSeen.Length) chars, $(@($fwSeen -split ' \| ').Count) models], want [$($fwWant.Length) chars, 2 models] | equal: $($fwSeen -ceq $fwWant))"
     # Find the fastest settings (plan claim 1, LC-1.1 to 1.5), offline: the arguments of each set, the speed, the
     # memory, Use. The sets come from SpeedPlan (src\SpeedPlan.cs, unit tests in SpeedPlanTests.cs).
     $keepSpeed = @{ Ctx = $ui.CtxBox.Text; Ngl = $ui.NglBox.Text; Moe = $ui.MoeBox.Text; Ub = $ui['T_UBatch'].Text; Fa = $ui.FaChk.IsChecked; K = $ui['T_CacheTypeK'].SelectedIndex; V = $ui['T_CacheTypeV'].SelectedIndex; Fit = $ui['T_FitTarget'].Text }
