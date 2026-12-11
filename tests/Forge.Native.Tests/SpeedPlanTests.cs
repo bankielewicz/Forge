@@ -169,6 +169,27 @@ namespace Forge.Native.Tests
             Assert.Equal("yours", SpeedPlan.Next(Rows(r1, r2), "all", "", true).Kind);
         }
 
+        // review of pull request #3, item 2: llama.cpp reads "auto" and "all" only in lower case (common/arg.cpp).
+        // A box with "AUTO" or "All" is the same as "auto" or "all", and a set never has the word in upper case.
+        [Fact]
+        public void TheLayerWords_InAnyCase_AreTheLowerCaseWords() {
+            var a = SpeedPlan.Next(Rows(), "AUTO", "0", true);
+            var r1 = Row(a, 31.0, 9929, Placed(41, 29, 9929));
+            var r2 = Failed(SpeedPlan.Next(Rows(r1), "AUTO", "0", true));
+            // AUTO and 0: no row of the boxes, as with auto and 0
+            Assert.Equal("ub", SpeedPlan.Next(Rows(r1, r2), "AUTO", "0", true).Kind);
+            Assert.Equal("ub", SpeedPlan.Next(Rows(r1, r2), " Auto ", "", true).Kind);
+            // All: the row of the boxes has all
+            var y = SpeedPlan.Next(Rows(r1, r2), "All", "0", true);
+            Assert.Equal("yours", y.Kind);
+            Assert.Equal("all", y.Ngl);
+            // AUTO with expert layers on the CPU: the row has auto
+            var z = SpeedPlan.Next(Rows(r1, r2), "AUTO", "32", true);
+            Assert.Equal("yours", z.Kind);
+            Assert.Equal("auto", z.Ngl);
+            Assert.Equal("yours: -ngl auto, moe 32", SpeedPlan.Label(z));
+        }
+
         // ---- the tuning sets on the best placement, and 7 loads at most ----
         [Fact]
         public void Tuning_UBatchThenKv_OnTheBest() {

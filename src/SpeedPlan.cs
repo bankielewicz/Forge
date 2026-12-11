@@ -62,6 +62,14 @@ public static class SpeedPlan {
         return l;
     }
 
+    // The layer count of the box. llama.cpp reads the words "auto" and "all" only in lower case (common/arg.cpp), so
+    // a box with "AUTO" or "All" means "auto" or "all" (as Get-LayersArg in Forge.ps1).
+    static string LayersWord(string box) {
+        string t = (box ?? "").Trim();
+        string low = t.ToLowerInvariant();
+        return low == "auto" || low == "all" ? low : t;
+    }
+
     // the next set, or null when the test is complete. fitTarget: the program knows --fit-target.
     public static SpeedSet Next(IList<SpeedRow> rows, string boxNgl, string boxMoe, bool fitTarget) {
         if (rows == null) rows = new List<SpeedRow>();
@@ -76,7 +84,7 @@ public static class SpeedPlan {
             || (fitted.Count >= 2 && !Faster(last.Gen, fitted[fitted.Count - 2].Gen));
         if (!stop) return NewSet("fitted", "auto", "0", "512", "f16", Targets[fitted.Count]);
         // 2. the values of the boxes, one time, when they are not auto and 0
-        string ngl = (boxNgl ?? "").Trim(), moe = (boxMoe ?? "").Trim();
+        string ngl = LayersWord(boxNgl), moe = (boxMoe ?? "").Trim();
         bool autoAndZero = (ngl == "" || ngl == "auto") && (moe == "" || moe == "0");
         if (!autoAndZero && OfKind(rows, "yours").Count == 0) return NewSet("yours", ngl == "" ? "auto" : ngl, moe == "" ? "0" : moe, "512", "f16", -1);
         // 3. on the best placement: -ub 2048, then the KV types q8_0

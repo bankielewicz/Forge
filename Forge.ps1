@@ -4153,7 +4153,7 @@ function Start-SpeedTest {
     if ($ui.ExtraBox.Text -match '(^|\s)(--load[-_]mode|-lm)(\s|=|$)' -and $lm -ne 'default') { $base += @('--load-mode', $lm) }
     $mi = [array]::IndexOf($base, '--mmproj')
     $exe = (Resolve-Path -LiteralPath $script:ServerExe).Path
-    $script:speedTest = New-SpeedTestState $exe $model $ctx $base $(if ($mi -ge 0 -and $mi + 1 -lt $base.Count) { $base[$mi + 1] } else { '' }) (Test-ServerOption $exe '--no-agent') (Test-ServerOption $exe '--fit-target' '1024') $ui.NglBox.Text $ui.MoeBox.Text $script:launchProblems
+    $script:speedTest = New-SpeedTestState $exe $model $ctx $base $(if ($mi -ge 0 -and $mi + 1 -lt $base.Count) { $base[$mi + 1] } else { '' }) (Test-ServerOption $exe '--no-agent') (Test-ServerOption $exe '--fit-target' '1024') (Get-LayersArg $ui.NglBox.Text) $ui.MoeBox.Text $script:launchProblems
     $script:speedBest = $null
     $ui.SpeedTestUseBtn.Visibility = 'Collapsed'; $ui.SpeedTestCancelBtn.Visibility = 'Visible'; $ui.SpeedTestBox.Visibility = 'Visible'
     Start-NextSpeedLoad
@@ -7804,6 +7804,19 @@ if ($SelfTest) {
         $a4 = @($fakeRun.Calls[$fakeRun.Calls.Count - 1])
         $q3.NoOption = "$(& $argOf $a4 '-ngl') $(@($a4) -contains '--fit-target') | $($fakeRun.Calls.Count - $calls0) | $($script:speedTest.Note)"
         Stop-SpeedTest
+        # review of pull request #3, item 2: a layer word typed as "AUTO" or "All" goes to the loads of the test in lower
+        # case, as it goes to Start (Get-LayersArg): llama.cpp stops at "AUTO". One fitted set, then the next set.
+        $ngSeen = foreach ($typed in 'AUTO', 'All') {
+            $ui.NglBox.Text = $typed; $script:speedAnswers = [System.Collections.Generic.Queue[double]]::new([double[]]@(5.0, 28.0, 32.0))
+            $calls0 = $fakeRun.Calls.Count; Start-SpeedTest; $ngBox = $script:speedTest.BoxNgl
+            $fakeRun.Lines.Enqueue($fitLine); $fakeRun.Lines.Enqueue('load_tensors:        CUDA0 model buffer size =  9000.00 MiB')
+            for ($k = 0; $k -lt 4; $k++) { Update-SpeedTest }
+            $ngLast = @($fakeRun.Calls[$fakeRun.Calls.Count - 1])
+            "$typed -> box $ngBox, load $($fakeRun.Calls.Count - $calls0): -ngl $(& $argOf $ngLast '-ngl')"
+            Stop-SpeedTest
+        }
+        $ui.NglBox.Text = '99'
+        Assert-Check (($ngSeen -join ' ; ') -ceq 'AUTO -> box auto, load 2: -ngl auto ; All -> box all, load 2: -ngl all') "the speed test gives the layer word of the box in lower case (item 2 of the review; seen: $($ngSeen -join ' ; '))"
         ${function:Test-ServerOption} = { param([string]$exe, [string]$option) $true }
         ${function:Start-TestQuestion} = { param([int]$port, [string]$text, [int]$max) $script:questions++; $null }
         $q3Want = [ordered]@{ Row = 'True 30 28 32 8.8 9929'; Questions = '3 3'; Load2 = 'auto 0 512 | loads 2'
