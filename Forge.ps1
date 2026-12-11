@@ -6890,6 +6890,21 @@ if ($SelfTest) {
     # is never a pass: it is not a check.
     $script:selfSkips = [System.Collections.Generic.List[string]]::new()
     function Skip-SelfPart([string]$what, [string]$why) { $script:selfSkips.Add("$what ($why)"); "skipped: $what ($why)" }
+    # No check starts a file that is not a program, also when Test-ProgramFile is a stand-in. Windows can show a
+    # dialog for such a file ("Unsupported 16-Bit Application") and wait for a click, so the self test would wait
+    # until it is stopped. Each start for a version or an option read goes through $script:startProbe. Here the
+    # self test puts a guard on it: the real test of the headers, kept before any stand-in, runs first, and a file
+    # that fails it is not started. The guard keeps the file name and the callers; a check near the end lists them.
+    $script:selfPeTest = ${function:Test-ProgramFile}
+    $script:selfRealProbe = $script:startProbe
+    $script:selfBadStarts = [System.Collections.Generic.List[string]]::new()
+    $script:startProbe = { param($psi)
+        if (-not (& $script:selfPeTest $psi.FileName)) {
+            $from = @(Get-PSCallStack | Select-Object -Skip 1 -First 4 | ForEach-Object { $_.Command }) -join ' < '
+            $script:selfBadStarts.Add("$([System.IO.Path]::GetFileName(([string]$psi.FileName).TrimEnd('\'))) from $from")
+            throw 'the self test starts no file that is not a program'
+        }
+        & $script:selfRealProbe $psi }
     # Plan item 4: the new functions that a check needs. On a copy without them, the check fails at once and
     # changes nothing: it swaps no function, queues no work and calls no old function in their place (an old
     # function can show a box, or reach the Forge of the user).
@@ -9080,6 +9095,9 @@ if ($SelfTest) {
         ${function:Get-KeyFileProblem} = { param([string]$path) if ($script:gOn['key problem']) { 'The key file has a line that is not usable.' } else { '' } }
         ${function:Test-ServerOption} = { param([string]$exe, [string]$option) $false }
         ${function:Get-MemoryFacts} = { [MemoryFacts]::new() }
+        # the program file of this part is 3 bytes and Test-ProgramFile says True for it: a read of its devices or its
+        # version must not start it (Start-SetupTest asks Get-Hardware, which asks the devices of the program)
+        $keepProbeG = $script:startProbe; $script:startProbe = { param($psi) throw 'a stand-in: nothing starts in the checks of the starters' }
         $script:gDirNow = $gDir
         # puts the window in the state of the conditions that are on
         $applyG = {
@@ -9387,6 +9405,7 @@ if ($SelfTest) {
         $script:setupBusy = $keepG.Busy; $ui.PortBox.Text = $keepG.Port; $ui.ExtraBox.Text = $keepG.Extra; $ui['T_UBatch'].Text = $keepG.Ub; $ui.KeyChk.IsChecked = $keepG.Key; $ui.CtxBox.Text = $keepG.Ctx; $ui.VisionChk.IsChecked = $keepG.Vision
         $ui.SetupText.Text = $keepG.SetupText; $ui.SpeedTestText.Text = $keepG.SpeedText; $script:activePort = $keepG.Active; $script:external = $keepG.External; $script:testRows = $keepG.Rows; $script:testCts = $keepG.Cts; $script:speedBest = $keepG.SpBest; $script:speedFor = $keepG.SpFor
         $script:secretValues = $keepG.Secrets; $script:keyRequired = $keepG.KeyReq; $script:startKey = $keepG.StartKey
+        if ($keepProbeG) { $script:startProbe = $keepProbeG }
         $script:built = $keepG.Built; $script:lastLaunch = $keepG.Last; $script:setClipboard = $keepG.Clip; $script:loadLog = $keepG.Log; $script:startFacts = $keepG.StartFacts
         $script:modelSettings = $keepG.ModelSet; $script:startSnapshot = $keepG.Snap; $ui['T_LoadMode'].SelectedIndex = $keepG.LoadMode; Update-ModelSettingsOffer
         if ($script:state -ne $keepG.State) { Set-State $keepG.State $keepG.State }
@@ -10743,6 +10762,17 @@ if ($SelfTest) {
         Reset-SampleSpeedTest $sdK; $sd.SpeedTestBack = (& $sdRead) -ceq $sdBefore
     } catch { $sdErr = "$_" } finally { $ui.SpeedTestBox.Visibility = $sdBoxV }
     Assert-Check (-not $sdErr -and @($sd.Values | Where-Object { -not $_ }).Count -eq 0 -and $sd.Count -eq 9) "the sample states of -Snapshot show Ready, Failed and a speed test, and each reset puts the controls back (D-4; $(@($sd.Keys | ForEach-Object { "$_ $($sd[$_])" }) -join ' | ')$(if ($sdErr) { " | error: $sdErr" }))"
+    # The guard on the real start is in place, and it asks the real test of the headers: with a stand-in for
+    # Test-ProgramFile that says True, a path with no file is refused by the guard, so nothing starts (a path with no
+    # file cannot show the dialog, also when the guard is missing). Then: no check started such a file.
+    $guardWhy = ''; $keepPeGuard = ${function:Test-ProgramFile}
+    try {
+        ${function:Test-ProgramFile} = { param([string]$path) $true }
+        [void](& $script:startProbe ([System.Diagnostics.ProcessStartInfo]::new((Join-Path ([System.IO.Path]::GetTempPath()) ('forge-no-file-' + [guid]::NewGuid().ToString('N') + '\llama-server.exe')))))
+    } catch { $guardWhy = $_.Exception.Message } finally { ${function:Test-ProgramFile} = $keepPeGuard }
+    $guardSeen = $script:selfBadStarts.Count -ge 1 -and $script:selfBadStarts[$script:selfBadStarts.Count - 1] -clike 'llama-server.exe from *'
+    if ($guardSeen) { $script:selfBadStarts.RemoveAt($script:selfBadStarts.Count - 1) }
+    Assert-Check ($guardWhy -ceq 'the self test starts no file that is not a program' -and $guardSeen -and $script:selfBadStarts.Count -eq 0) "no check of the self test starts a file that is not a program, also with a stand-in for Test-ProgramFile (guard: [$guardWhy] | refused starts: $($script:selfBadStarts.Count)$(if ($script:selfBadStarts.Count) { ': ' + ($script:selfBadStarts -join '; ') }))"
     # each part that needs the server program is listed when it could not run (plan AC-5.2)
     $wantSkips = $(if ($script:selfHasServer) { 0 } else { 2 }) + $(if ($nmMode -eq 'skip') { 1 } else { 0 })
     "skipped parts: $($script:selfSkips.Count)$(if ($script:selfSkips.Count) { ': ' + ($script:selfSkips -join '; ') })"
