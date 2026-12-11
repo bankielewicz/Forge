@@ -3000,7 +3000,10 @@ function Show-Prerequisites($list) {
 function Get-BuildFolderUsers {
     if (-not $script:RepoDir) { return @() }
     $bin = (Join-Path $script:RepoDir 'build-win\bin') + '\'
-    return @(Get-Process | Where-Object { $_.Path -and $_.Path.StartsWith($bin, [System.StringComparison]::OrdinalIgnoreCase) })
+    # the path of a live process is read one time: a process that ends between two reads gives null at the second,
+    # and a method call on it threw. Path is a property of the type data: a process that ended gives null there, it
+    # does not throw (PowerShell gives null for a getter that fails), and counts as no user.
+    return @(Get-Process | Where-Object { $path = $_.Path; $path -and $path.StartsWith($bin, [System.StringComparison]::OrdinalIgnoreCase) })
 }
 
 function Set-Upd([string]$state, [string]$text) {
@@ -5574,6 +5577,8 @@ function Get-FetchArgs {
 }
 
 function Start-Check {
+    # the speed test loads programs from bin: no work of the Update tab starts under it (nit 1 of the review)
+    if ($script:speedTest) { Add-UpdLog 'Another task runs now. Try again when it is complete.'; return }
     if ($script:setupBusy) { Add-UpdLog 'Setup installs a tool now. Try again when it is complete.'; return }
     if ($script:upd -in $script:updBusy -or -not $script:RepoDir) { return }
     if (-not $script:gitExe) { Add-UpdLog 'Git is not installed, so the remote check cannot run.'; return }
@@ -5915,6 +5920,8 @@ function Restore-Programs {
 }
 
 function Start-Build([switch]$Checked) {
+    # the speed test loads programs from bin: no work of the Update tab starts under it (nit 1 of the review)
+    if ($script:speedTest) { Add-UpdLog 'Another task runs now. Try again when it is complete.'; return }
     if ($script:setupBusy) { Add-UpdLog 'Setup installs a tool now. Try again when it is complete.'; return }
     if ($script:upd -in $script:updBusy -and -not $Checked) { return }
     if (-not $Checked -and -not (Test-BuildReady)) { Update-Versions; return }
@@ -5946,6 +5953,8 @@ function Start-Build([switch]$Checked) {
 # ---- update ----
 
 function Start-Update {
+    # the speed test loads programs from bin: no work of the Update tab starts under it (nit 1 of the review)
+    if ($script:speedTest) { Add-UpdLog 'Another task runs now. Try again when it is complete.'; return }
     if ($script:setupBusy) { Add-UpdLog 'Setup installs a tool now. Try again when it is complete.'; return }
     if ($script:upd -in $script:updBusy) { return }
     $s = Get-SourceVersion
@@ -5998,6 +6007,8 @@ function Start-Update {
 # ---- clone ----
 
 function Start-Clone {
+    # the speed test loads programs from bin: no work of the Update tab starts under it (nit 1 of the review)
+    if ($script:speedTest) { Add-UpdLog 'Another task runs now. Try again when it is complete.'; return }
     if ($script:setupBusy) { Add-UpdLog 'Setup installs a tool now. Try again when it is complete.'; return }
     if ($script:upd -in $script:updBusy) { return }
     $target = $ui.RepoBox.Text.Trim().TrimEnd('\')
@@ -6318,8 +6329,11 @@ function New-TrayIconImage {
 }
 
 # The address that the Server page shows (ADDRESS) and that the tray menu copies: one function for both (G-8).
+# the window tracks a server: its own (Loading or Ready), or an outside one, also one that still loads (the state
+# stays Stopped then). Only then is the address that of $script:activePort (nit 5 of the review of 25a830f).
+function Test-ServerTracked { return [bool]($script:external -or $script:state -in 'Loading', 'Ready') }
 function Get-ServerAddress {
-    $pa = if ($script:activePort) { $script:activePort } else { Get-PortNumber }
+    $pa = if ($script:activePort -and (Test-ServerTracked)) { $script:activePort } else { Get-PortNumber }
     if ($pa) { return "http://127.0.0.1:$pa" }
     return ''
 }
@@ -6504,6 +6518,11 @@ $ui.PortBox.Add_TextChanged({
         $script:adopted = $null
         Hide-Chat
         Set-State 'Stopped' 'Stopped'
+    }
+    # with no server tracked, the address of the Server page follows the port box (Set-State writes it otherwise)
+    if (-not (Test-ServerTracked)) {
+        $addr = Get-ServerAddress
+        $ui.AddrText.Text = if ($addr) { $addr } else { 'The port is not valid' }
     }
 })
 foreach ($name in 'VisionChk', 'FaChk', 'ToolsChk', 'MtpChk') { $ui[$name].Add_Click({ Update-CommandLine }) }
@@ -7810,6 +7829,75 @@ if ($SelfTest) {
     Start-ToolInstall $fakeRow -Confirmed; & $waitTask
     $t2 = $ui.SetupText.Text
     $script:setupBusy = $true; $before = $ui.UpdLog.Text.Length; Start-Check; Start-Clone; $script:setupBusy = $false
+    # A1 (nit 1 of the review of 25a830f): while the speed test runs, each of the four starts of the Update tab writes
+    # one line and starts nothing. A temp folder that is no repository and no git: on the code before, each start
+    # ends at its own early tests, so nothing reaches the llama.cpp folder of the user.
+    $keepA1 = [pscustomobject]@{ Speed = $script:speedTest; Repo = $script:RepoDir; Git = $script:gitExe; Upd = $script:upd; Box = $ui.RepoBox.Text }
+    $a1Dir = Join-Path ([System.IO.Path]::GetTempPath()) ('forge-a1-test-' + [guid]::NewGuid().ToString('N'))
+    $a1 = [ordered]@{}; $a1Err = ''
+    try {
+        New-Item -ItemType Directory -Path $a1Dir | Out-Null
+        $script:RepoDir = $a1Dir; $script:gitExe = $null; $script:upd = 'current'; $ui.RepoBox.Text = Join-Path $a1Dir 'clone-here'
+        $script:speedTest = [pscustomobject]@{ Note = 'a stand-in for a speed test that runs' }
+        foreach ($a1s in 'Start-Check', 'Start-Build', 'Start-Update', 'Start-Clone') {
+            $a1lb = $ui.UpdLog.Text.Length
+            & $a1s
+            $a1[$a1s] = $ui.UpdLog.Text.Substring($a1lb) -ceq "Another task runs now. Try again when it is complete.`r`n" -and $script:upd -eq 'current' -and -not $script:step -and -not (Test-Path -LiteralPath (Join-Path $a1Dir 'clone-here'))
+        }
+        # with no speed test a start goes on: the clone reaches its own test of the folder
+        $script:speedTest = $null; $ui.RepoBox.Text = 'not-a-full-path'; $a1lb = $ui.UpdLog.Text.Length
+        Start-Clone; $a1.NoSpeedTest = $ui.UpdLog.Text.Substring($a1lb).Contains('Type a full folder path for the clone')
+    } catch { $a1Err = "$_" } finally {
+        $script:speedTest = $keepA1.Speed; $script:RepoDir = $keepA1.Repo; $script:gitExe = $keepA1.Git; $script:upd = $keepA1.Upd; $ui.RepoBox.Text = $keepA1.Box
+        Remove-Item -LiteralPath $a1Dir -Recurse -Force -ErrorAction Ignore
+    }
+    Assert-Check (-not $a1Err -and @($a1.Values | Where-Object { -not $_ }).Count -eq 0) "while the speed test runs, Check, Build, Update and Clone each write one line and start nothing (A1; $(@($a1.Keys | ForEach-Object { "$_ $($a1[$_])" }) -join ' | ')$(if ($a1Err) { " | error: $a1Err" }))"
+    # A2 (nit 5 of the review of 25a830f): after the server stops, the address of the Server page and of "Copy the
+    # address" follow the port box; while the window tracks a server (its own, or an outside one, also one that still
+    # loads in the state Stopped) they keep the port of that server
+    $keepA2 = [pscustomobject]@{ State = $script:state; StateText = $ui.StateText.Text; Ext = $script:external; Port = $script:activePort; Box = $ui.PortBox.Text }
+    $a2 = [ordered]@{}; $a2Err = ''
+    try {
+        $script:external = $false; Set-State 'Stopped' 'Stopped'; $script:activePort = '8123'; $ui.PortBox.Text = '8124'
+        $a2.Stopped = "$(Get-ServerAddress) | $($ui.AddrText.Text)"
+        $ui.PortBox.Text = '8125'; $script:activePort = '8123'; Set-State 'Ready' 'Ready'; $ui.PortBox.Text = '8126'
+        $a2.Own = "$(Get-ServerAddress) | $($ui.AddrText.Text)"
+        Set-State 'Stopped' 'Stopped'; $ui.PortBox.Text = '8127'; $script:external = $true; $script:activePort = '8123'
+        $a2.Outside = "$(Get-ServerAddress)"
+    } catch { $a2Err = "$_" } finally {
+        $script:external = $false; $script:activePort = $keepA2.Port; $ui.PortBox.Text = $keepA2.Box; $script:external = $keepA2.Ext
+        Set-State $keepA2.State $keepA2.StateText
+    }
+    $a2Want = [ordered]@{ Stopped = 'http://127.0.0.1:8124 | http://127.0.0.1:8124'; Own = 'http://127.0.0.1:8123 | http://127.0.0.1:8123'; Outside = 'http://127.0.0.1:8123' }
+    $a2Diff = @($a2Want.Keys | Where-Object { [string]$a2[$_] -cne $a2Want[$_] } | ForEach-Object { "$_ [$($a2[$_])], want [$($a2Want[$_])]" })
+    Assert-Check (-not $a2Err -and $a2Diff.Count -eq 0) "after a stop the address follows the port box, and a tracked server keeps its port (A2; differs: $($a2Diff -join ' ; ')$(if ($a2Err) { " | error: $a2Err" }))"
+    # A3 (found by the lead): the path of each process is read one time, so a process that ends while
+    # Get-BuildFolderUsers reads it makes nothing throw. A stand-in for Get-Process: "gone" gives a path in bin at the
+    # first read and null at the next (it ended after the one read, so it counts by that read); "ended" fails at its
+    # read, as a process that ended before it (PowerShell gives null for it: it counts as no user); "runs" runs from bin; "other" from elsewhere.
+    $keepA3 = $script:RepoDir; $a3 = [ordered]@{}; $a3Err = ''
+    try {
+        $script:RepoDir = Join-Path ([System.IO.Path]::GetTempPath()) 'forge-a3-test'
+        $a3Bin = Join-Path $script:RepoDir 'build-win\bin'
+        ${function:Get-Process} = {
+            $gone = [pscustomobject]@{ ProcessName = 'gone'; Reads = 0 }
+            $gone | Add-Member -MemberType ScriptProperty -Name Path -Value { $this.Reads++; if ($this.Reads -eq 1) { Join-Path $a3Bin 'llama-server.exe' } else { $null } }
+            $gone
+            $ended = [pscustomobject]@{ ProcessName = 'ended' }
+            $ended | Add-Member -MemberType ScriptProperty -Name Path -Value { throw 'a stand-in: the process has exited' }
+            $ended
+            [pscustomobject]@{ ProcessName = 'runs'; Path = (Join-Path $a3Bin 'llama-cli.exe') }
+            [pscustomobject]@{ ProcessName = 'other'; Path = 'C:\Windows\notepad.exe' }
+        }
+        $a3Users = $null; $a3Throw = ''
+        try { $a3Users = @(Get-BuildFolderUsers) } catch { $a3Throw = $_.Exception.Message }
+        $a3.NoThrow = -not $a3Throw
+        $a3.Users = (@($a3Users | ForEach-Object { $_.ProcessName }) -join ',') -ceq 'gone,runs'
+    } catch { $a3Err = "$_" } finally {
+        Remove-Item -LiteralPath function:Get-Process -ErrorAction Ignore
+        $script:RepoDir = $keepA3
+    }
+    Assert-Check (-not $a3Err -and $a3.NoThrow -and $a3.Users) "a process that ends while the users of the build folder are read makes nothing throw, and each path is read one time (A3; throws: [$a3Throw] | users: [$(@($a3Users | ForEach-Object { $_.ProcessName }) -join ',')], want [gone,runs]$(if ($a3Err) { " | error: $a3Err" }))"
     "fake install: $t1 | restart code says: $t2"
     # "Install all" with fake installs: three tools in a row; then a failure in the middle stops the rest
     $script:installQueue = $null
