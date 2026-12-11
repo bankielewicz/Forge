@@ -7639,10 +7639,11 @@ if ($SelfTest) {
     $toDiff = @($toWant.Keys | Where-Object { [string]$to[$_] -cne [string]$toWant[$_] } | ForEach-Object { "$_ [$($to[$_])], want [$($toWant[$_])]" })
     Assert-Check (-not $toErr -and $toDiff.Count -eq 0) "an option that takes a value is asked with a sample value, one time for each program (item 1 of the review; error: [$toErr] | differs: $($toDiff -join ' ; '))"
     # The same on the real program, when there is one: the answer for --fit-target agrees with its --help text. An old
-    # build that does not know the option passes too. With no program, or no help text, nothing is compared.
+    # build that does not know the option passes too. With no program nothing is compared. A program that is here
+    # but gives no help text fails: then nothing was compared, and the check must not pass.
     $fitHelp = if ($script:ServerExe -and (Test-Path -LiteralPath $script:ServerExe)) { Get-ToolOutput $script:ServerExe @('--help') 15000 } else { $null }
     if ($null -eq $fitHelp) { Assert-Check $true 'the answer for --fit-target agrees with --help (no llama-server here: not compared)' }
-    elseif ($fitHelp -notmatch '(?m)^\s*-h,\s+--help') { Assert-Check $true 'the answer for --fit-target agrees with --help (the program gave no help text: not compared)' }
+    elseif ($fitHelp -notmatch '(?m)^\s*-h,\s+--help') { Assert-Check $false 'the answer for --fit-target agrees with --help (this llama-server gave no help text, so nothing was compared)' }
     else {
         $fitInHelp = $fitHelp -match '--fit-target(?![\w-])'; $fitKnown = Test-ServerOption $script:ServerExe '--fit-target' '1024'
         Assert-Check ($fitInHelp -eq $fitKnown) "the answer for --fit-target agrees with --help of this llama-server (in the help text: $fitInHelp | Test-ServerOption: $fitKnown)"
