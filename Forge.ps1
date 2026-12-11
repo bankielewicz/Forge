@@ -5276,19 +5276,22 @@ $script:copySideSuffix = '.earlier'
 # is left before it copies. A side folder that is left after Go back or a rollback (no .new) is a copy of two builds
 # back, and it stays where it is (round 3 of the review of 25a830f). The repair asks that .new is there, not that
 # its manifest can be read: a scanner can hold that file open (the Codex review of 781886f).
-function Repair-ProgramsCopy([switch]$AtStart) {
+function Repair-ProgramsCopy([switch]$AtStart, [bool]$TestRun = $script:testRun) {
     if (-not $script:RepoDir) { return }
-    # a test run renames nothing in the llama.cpp folder of the user: the checks call this on a temp folder
-    if ($AtStart -and $script:testRun) { return }
+    # a test run renames nothing in the llama.cpp folder of the user at its start: the checks call this on a temp
+    # folder, and pass -TestRun $false for the start of a window that is no test run
+    if ($AtStart -and $TestRun) { return }
     $old = Join-Path $script:RepoDir 'build-win\bin.before-update'
     $side = "$old$($script:copySideSuffix)"
+    # a complete copy is in place: nothing to repair (the move would fail anyway, and say so in the log)
     if (Test-Path -LiteralPath $old) { return }
     if (-not (Test-CopyManifest $side) -or -not (Test-Path -LiteralPath "$old.new")) { return }
     try {
         [System.IO.Directory]::Move($side, $old)
         Add-UpdLog "The last copy of the programs stopped before it was complete. Put the earlier copy back in $old"
     } catch {
-        if (-not $AtStart) { throw }
+        # never a throw: at the start it would stop Forge before its window shows, and in Backup-Programs the stop
+        # right after the call ends the build
         Add-UpdLog "Could not put the earlier copy of the programs back from $side : $_"
     }
 }
@@ -5300,11 +5303,13 @@ function Backup-Programs {
     $old = Join-Path $script:RepoDir 'build-win\bin.before-update'
     Repair-ProgramsCopy
     # With no bin.before-update and a .new beside the side folder, the side folder is the earlier copy that the
-    # repair could not put back (a file of it is held open): the build stops before each early return, so no build
-    # runs while the earlier copy waits there, and nothing is removed.
+    # repair could not put back (a file of it is held open, or gone): the build stops before each early return, so no
+    # build runs while the earlier copy waits there, and nothing is removed. A side folder with no manifest file is no
+    # copy (Codex review F1: a copy counts only with its manifest), for example the bin.before-update of an older
+    # Forge: it goes as a leftover does.
     $side = "$old$($script:copySideSuffix)"
-    if (-not (Test-Path -LiteralPath $old) -and (Test-Path -LiteralPath $side) -and (Test-Path -LiteralPath "$old.new")) {
-        throw "the earlier copy of the programs is in $side and could not be put back. Close the program that uses it, then build again."
+    if (-not (Test-Path -LiteralPath $old) -and (Test-Path -LiteralPath $side) -and (Test-Path -LiteralPath "$old.new") -and [System.IO.File]::Exists((Join-Path $side $script:copyManifestName))) {
+        throw "the earlier copy of the programs is in $side and could not be put back. Close the program that uses it, then build again. If no program uses it, a file of that copy is gone: remove the folder, then build again (this build then has no way back)."
     }
     # After a rollback that failed, bin can be a mix and the copy is the last build that works.
     # Keep that copy: it stays the one to put back until a build completes.
@@ -7637,6 +7642,17 @@ if ($SelfTest) {
             $rErr = ''; try { Backup-Programs } catch { $rErr = $_.Exception.Message }
             $script:gHold.Dispose(); $script:gHold = $null
             $chkC.RepairFails = [bool]$rErr -and (& $gIsOld $gSide) -and -not $script:backupMade
+            # the call at the start of a window that is no test run (-TestRun $false; $script:testRun stays): it repairs, and
+            # a repair that fails there (a file of the side copy is held) writes its line and does not throw
+            & $gRow4
+            Repair-ProgramsCopy -AtStart -TestRun $false
+            $chkC.StartRepairs = (& $gIsOld $gOld) -and -not (Test-Path -LiteralPath $gSide)
+            & $gRow4
+            $script:gHold = [System.IO.File]::Open((Join-Path $gSide 'ggml-old.dll'), 'Open', 'Read', 'Read')
+            $lbS = $ui.UpdLog.Text.Length; $sErr = ''
+            try { Repair-ProgramsCopy -AtStart -TestRun $false } catch { $sErr = $_.Exception.Message }
+            $script:gHold.Dispose(); $script:gHold = $null
+            $chkC.StartHeldLogs = -not $sErr -and $ui.UpdLog.Text.Substring($lbS).Contains($gSide) -and (& $gIsOld $gSide)
         } catch { $errC = "$_" } finally { if ($script:gHold) { $script:gHold.Dispose(); $script:gHold = $null }; $script:copyFolder = $keepCopyG; $script:backupMade = $false }
         Assert-Check (-not $errC -and @($chkC.Values | Where-Object { -not $_ }).Count -eq 0) "a swap that stopped between its two moves: Forge puts the earlier copy back, and not in a test run (C; $(& $gShow $chkC)$(if ($errC) { " | error: $errC" }))"
         # D (row 5): the remove of the side copy fails after the move in: no error, and the next copy removes it.
@@ -7654,8 +7670,10 @@ if ($SelfTest) {
             & $mkBuild; Copy-Item -LiteralPath $gOld -Destination $gSide -Recurse
             Set-Content -LiteralPath (Join-Path $gSide 'llama-server.exe') -Value 'older' -Encoding ascii; Write-CopyManifest $gSide
             Copy-Item -LiteralPath $gBin -Destination "$gOld.new" -Recurse; Write-CopyManifest "$gOld.new"
+            $lbD1 = $ui.UpdLog.Text.Length
             Repair-ProgramsCopy
-            $chkD.Rule1 = (& $gIsOld $gOld) -and (Test-Path -LiteralPath $gSide)
+            # and it tries nothing: no line that it could not put a copy back
+            $chkD.Rule1 = (& $gIsOld $gOld) -and (Test-Path -LiteralPath $gSide) -and -not $ui.UpdLog.Text.Substring($lbD1).Contains('Could not put the earlier copy')
         } catch { $errD = "$_" } finally { $script:removeFolder = $keepRmG; $script:backupMade = $false }
         Assert-Check (-not $errD -and @($chkD.Values | Where-Object { -not $_ }).Count -eq 0) "a side copy that cannot be removed is a line in the log, and never goes over a whole copy (D; $(& $gShow $chkD)$(if ($errD) { " | error: $errD" }))"
         # F (row 6): row 5 with a side copy that is still whole, then Go back: the repair takes no copy of two builds
@@ -7703,6 +7721,12 @@ if ($SelfTest) {
             $gErr3 = ''; try { Backup-Programs } catch { $gErr3 = $_.Exception.Message }
             $script:gHold.Dispose(); $script:gHold = $null
             $chkG.NoRunStops = [bool]$gErr3 -and (& $gIsOld $gSide)
+            # a side folder with no manifest file (the bin.before-update of an older Forge) is no earlier copy: it goes
+            # as a leftover, and the build makes its copy (before, each build stopped with no end)
+            ${function:Get-BuiltVersion} = $gRun
+            & $gRow4; Remove-Item -LiteralPath (Join-Path $gSide $script:copyManifestName) -Force
+            $gErr4 = ''; try { Backup-Programs } catch { $gErr4 = $_.Exception.Message }
+            $chkG.NoManifestGoes = -not $gErr4 -and (& $gIsNew $gOld) -and (& $gClean)
         } catch { $errG = "$_" } finally { if ($script:gHold) { $script:gHold.Dispose(); $script:gHold = $null }; $script:backupMade = $false }
         Assert-Check (-not $errG -and @($chkG.Values | Where-Object { -not $_ }).Count -eq 0) "a manifest held open never makes the earlier copy in the side folder go (G; $(& $gShow $chkG)$(if ($errG) { " | error: $errG" }))"
         # E (case e): the last remove of Restore-Folder fails, after the earlier build is back in bin: the programs
