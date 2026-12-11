@@ -782,6 +782,11 @@ function Get-Models([string]$dir) {
   <TextBlock Text="larger uses more GPU memory" Style="{StaticResource Hint}"/>
 </StackPanel>
 <StackPanel Width="218" Margin="0,0,16,14">
+  <DockPanel><TextBlock DockPanel.Dock="Right" Text="--fit-target" Style="{StaticResource Flag}"/><TextBlock Text="GPU memory to keep free" FontWeight="Medium"/></DockPanel>
+  <TextBox x:Name="T_FitTarget" Margin="0,5,0,3" FontFamily="{StaticResource Mono}"/>
+  <TextBlock Text="MiB; counts only when Layers on the GPU is auto" Style="{StaticResource Hint}" TextWrapping="Wrap"/>
+</StackPanel>
+<StackPanel Width="218" Margin="0,0,16,14">
   <DockPanel><TextBlock DockPanel.Dock="Right" Text="-tb" Style="{StaticResource Flag}"/><TextBlock Text="Batch threads" FontWeight="Medium"/></DockPanel>
   <TextBox x:Name="T_ThreadsBatch" Margin="0,5,0,3" FontFamily="{StaticResource Mono}"/>
   <TextBlock Text="empty = same as Threads" Style="{StaticResource Hint}"/>
@@ -1201,6 +1206,8 @@ $script:tune = @(
     @{ Name = 'ReasoningBudget'; Label = 'Reasoning budget';     Flag = '--reasoning-budget';   Kind = 'int';   Min = -1;   Max = 10000000 }
     @{ Name = 'Batch';           Label = 'Batch size';           Flag = '-b';                   Kind = 'int';   Min = 1;    Max = 1000000 }
     @{ Name = 'UBatch';          Label = 'Physical batch size';  Flag = '-ub';                  Kind = 'int';   Min = 1;    Max = 1000000 }
+    # the MiB of GPU memory that llama.cpp keeps free when it fits the layers (-ngl auto); empty: 1024, its default
+    @{ Name = 'FitTarget';       Label = 'GPU memory to keep free'; Flag = '--fit-target';       Kind = 'int';   Min = 0;    Max = 65536 }
     @{ Name = 'ThreadsBatch';    Label = 'Batch threads';        Flag = '-tb';                  Kind = 'int';   Min = 1;    Max = 1024 }
     @{ Name = 'CacheRam';        Label = 'Prompt cache in RAM';  Flag = '--cache-ram';          Kind = 'int';   Min = -1;   Max = 4194304 }
     @{ Name = 'CacheReuse';      Label = 'Cache reuse';          Flag = '--cache-reuse';        Kind = 'int';   Min = 0;    Max = 10000000 }
@@ -1923,7 +1930,7 @@ function Get-ExtraToSave {
 # boxes. Never the extra options or the key: only these values, and only values that look like values when
 # they are read back.
 $script:modelSettings = @{}
-$script:modelSetFields = 'Ctx', 'Ngl', 'Moe', 'Threads', 'UBatch', 'Fa', 'CacheTypeK', 'CacheTypeV'
+$script:modelSetFields = 'Ctx', 'Ngl', 'Moe', 'Threads', 'UBatch', 'Fa', 'CacheTypeK', 'CacheTypeV', 'FitTarget'
 # what a load of the model took, in MiB: no box shows these, Use puts them in none, and they make no offer
 # CommitByMode: the commit memory of the last load in each load mode, as one text "none=26624;mmap=11878" (a text,
 # so the copy of Save-StartSnapshot and ConvertTo-Json keep it whole). settings.json of 2026-12-10 had CommitMiB with
@@ -1979,7 +1986,7 @@ function Get-LaunchLoadMode([switch]$SpeedTest) {
 function Get-ModelSettingsNow {
     $k = $ui['T_CacheTypeK']; $v = $ui['T_CacheTypeV']
     return [pscustomobject]@{ Ctx = $ui.CtxBox.Text.Trim(); Ngl = $ui.NglBox.Text.Trim(); Moe = $ui.MoeBox.Text.Trim(); Threads = $ui.ThreadsBox.Text.Trim()
-        UBatch = ([string]$ui['T_UBatch'].Text).Trim(); Fa = [string][bool]$ui.FaChk.IsChecked
+        UBatch = ([string]$ui['T_UBatch'].Text).Trim(); Fa = [string][bool]$ui.FaChk.IsChecked; FitTarget = ([string]$ui['T_FitTarget'].Text).Trim()
         CacheTypeK = $(if ($k.SelectedIndex -gt 0) { [string]$k.SelectedItem.Content } else { '' }); CacheTypeV = $(if ($v.SelectedIndex -gt 0) { [string]$v.SelectedItem.Content } else { '' })
         Saved = (Get-Date).ToUniversalTime().ToString('o') }
 }
@@ -2006,7 +2013,7 @@ function Read-ModelSettings($obj) {
 }
 function Format-ModelSettings($m) {
     $parts = @()
-    foreach ($pair in @(@('Ctx', '-c'), @('Ngl', '-ngl'), @('Moe', '--n-cpu-moe'), @('Threads', '-t'), @('UBatch', '-ub'), @('CacheTypeK', '-ctk'), @('CacheTypeV', '-ctv'))) { if ([string]$m.($pair[0])) { $parts += "$($pair[1]) $($m.($pair[0]))" } }
+    foreach ($pair in @(@('Ctx', '-c'), @('Ngl', '-ngl'), @('Moe', '--n-cpu-moe'), @('Threads', '-t'), @('UBatch', '-ub'), @('CacheTypeK', '-ctk'), @('CacheTypeV', '-ctv'), @('FitTarget', '--fit-target'))) { if ([string]$m.($pair[0])) { $parts += "$($pair[1]) $($m.($pair[0]))" } }
     if ([string]$m.Fa -eq 'True') { $parts += '-fa on' }
     return ($parts -join ' ')
 }
@@ -2077,7 +2084,7 @@ function Use-ModelSettings {
     $path = [string]$ui.ModelBox.SelectedItem.Path
     if (-not $path -or -not $script:modelSettings.ContainsKey($path)) { return }
     $m = $script:modelSettings[$path]
-    $ui.CtxBox.Text = [string]$m.Ctx; $ui.NglBox.Text = [string]$m.Ngl; $ui.MoeBox.Text = [string]$m.Moe; $ui.ThreadsBox.Text = [string]$m.Threads; $ui['T_UBatch'].Text = [string]$m.UBatch
+    $ui.CtxBox.Text = [string]$m.Ctx; $ui.NglBox.Text = [string]$m.Ngl; $ui.MoeBox.Text = [string]$m.Moe; $ui.ThreadsBox.Text = [string]$m.Threads; $ui['T_UBatch'].Text = [string]$m.UBatch; $ui['T_FitTarget'].Text = [string]$m.FitTarget
     $ui.FaChk.IsChecked = ([string]$m.Fa -eq 'True')
     foreach ($pair in @(@('T_CacheTypeK', [string]$m.CacheTypeK), @('T_CacheTypeV', [string]$m.CacheTypeV))) { $c = $ui[$pair[0]]; $c.SelectedIndex = 0; for ($i = 1; $i -lt $c.Items.Count; $i++) { if ([string]$c.Items[$i].Content -eq $pair[1]) { $c.SelectedIndex = $i } } }
     Update-CommandLine
@@ -2258,7 +2265,7 @@ function Start-Server {
         return
     }
     if (Test-LaunchRefused 'Start' 'model') { return }
-    $a = Get-ServerArgs
+    $a = Remove-UnknownFitTarget (Get-ServerArgs) $ServerExe 'Start'
     Save-Settings
     $script:stopAsked = $false
     $port = [string](Get-PortNumber)
@@ -3748,6 +3755,15 @@ function Test-OptionAccepted([string]$output) {
     return [bool]($output -match '(?m)^version:' -and $output -notmatch 'invalid argument')
 }
 
+# A llama-server that does not know --fit-target stops at it: the value of the Performance page is left out then,
+# and the log says so. The program is asked only when the list has the option (Test-ServerOption runs it one time).
+function Remove-UnknownFitTarget([string[]]$arguments, [string]$exe, [string]$who) {
+    $i = [array]::IndexOf([string[]]$arguments, '--fit-target')
+    if ($i -lt 0 -or (Test-ServerOption $exe '--fit-target')) { return [string[]]$arguments }
+    Add-Log "Forge: this llama-server does not know --fit-target. $who leaves GPU memory to keep free out."
+    $l = [System.Collections.Generic.List[string]]::new([string[]]$arguments); $l.RemoveRange($i, [Math]::Min(2, $l.Count - $i))
+    return [string[]]$l
+}
 # --no-agent came to llama.cpp on 2026-06-19, and an older program stops at it. Asked once for each program.
 $script:optionCache = @{}
 function Test-ServerOption([string]$exe, [string]$option) {
@@ -8544,6 +8560,34 @@ if ($SelfTest) {
             if ($script:state -ne 'Stopped') { Set-State 'Stopped' 'Stopped' }
         }
         $ui.ExtraBox.Text = ''; $ui['T_LoadMode'].SelectedIndex = 0; $env:LLAMA_ARG_LOAD_MODE = $null
+        # Part D (LC-1.5, G-8): FitTarget is a row of $script:tune (--fit-target, MiB, 0 to 65536). The command line, the
+        # snapshot of a start, the record of the model and its offer read it. A llama-server that does not know
+        # --fit-target does not get it, and the log says so (the stand-in Test-ServerOption of this block says no).
+        & $applyG; $script:modelSettings = @{}; $dSeen = [ordered]@{}
+        $ui['T_FitTarget'].Text = '512'
+        $dSeen.Args = [string](((Get-TuneArgs).Args -join ' ') -match '(^| )--fit-target 512( |$)')
+        $ui['T_FitTarget'].Text = '70000'; $dSeen.Bad = ((Get-TuneArgs).Errors -join ' '); $ui['T_FitTarget'].Text = '512'
+        $dSnap = Get-ModelSettingsNow; $dSeen.Snapshot = [string]$dSnap.FitTarget; $dSeen.Format = [string]((Format-ModelSettings $dSnap) -match '(^| )--fit-target 512( |$)')
+        $script:modelSettings[$gModel] = $dSnap
+        $dSeen.RoundTrip = [string](Read-ModelSettings ((Get-SettingsJson | ConvertFrom-Json).PerModel))[$gModel].FitTarget
+        $ui['T_FitTarget'].Text = ''; Update-ModelSettingsOffer; $dSeen.Offer = [string]$ui.ModelSetPanel.Visibility
+        Use-ModelSettings; $dSeen.Use = [string]$ui['T_FitTarget'].Text
+        foreach ($dKnows in $false, $true) {
+            ${function:Test-ServerOption} = if ($dKnows) { { param([string]$exe, [string]$option) $true } } else { { param([string]$exe, [string]$option) $false } }
+            $script:runner = & $mkG; $script:testRunner = & $mkG; $script:gStarts = 0; $script:gArgs = @(); $script:gYes = $true; $script:gFree = 30720; $script:gAsked.Clear()
+            $dLog = $script:logLines.Count
+            Start-Server
+            $dSeen["Start, knows $dKnows"] = "passed: $(@($script:gArgs) -contains '--fit-target') | starts $($script:gStarts) | $(@($script:logLines | Select-Object -Skip $dLog | Where-Object { $_ -match 'does not know --fit-target' }) -join ' / ')"
+            if ($script:state -ne 'Stopped') { Set-State 'Stopped' 'Stopped' }
+        }
+        ${function:Test-ServerOption} = { param([string]$exe, [string]$option) $false }
+        $ui['T_FitTarget'].Text = ''; $script:modelSettings = @{}
+        $dWant = [ordered]@{ Args = 'True'; Bad = 'GPU memory to keep free: use a whole number from 0 to 65536.'; Snapshot = '512'; Format = 'True'
+            RoundTrip = '512'; Offer = 'Visible'; Use = '512'
+            'Start, knows False' = 'passed: False | starts 1 | Forge: this llama-server does not know --fit-target. Start leaves GPU memory to keep free out.'
+            'Start, knows True' = 'passed: True | starts 1 | ' }
+        $dDiff = @($dWant.Keys | Where-Object { [string]$dSeen[$_] -cne [string]$dWant[$_] } | ForEach-Object { "$_ [$($dSeen[$_])], want [$($dWant[$_])]" })
+        Assert-Check ($dDiff.Count -eq 0) "FitTarget reaches the command line, the snapshot, the record and its offer, and only a program that knows it (differs: $($dDiff -join ' ; '))"
         # the record: CommitMiB is the private memory of the server at Ready (section 7 of the brief: within 0.4 GB of
         # the commit memory that the load took), kept beside the settings of the model and read back from settings.json
         & $applyG; $script:modelSettings = @{}
