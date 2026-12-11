@@ -56,7 +56,7 @@ function Import-ForgeNative([string]$dll = $script:nativeDll, [string]$dir = $sc
     return 'source'
 }
 $script:nativeFrom = Import-ForgeNative
-# The self test: 'check' runs the two checks that need the loaded DLL, 'skip' lists them as one skipped part. They
+# The self test: 'check' runs the three checks that need the loaded DLL, 'skip' lists them as one skipped part. They
 # run where the DLL loaded, and where it is demanded (GitHub: a DLL that is not used must fail there); else a
 # computer that cannot use the DLL (an older PowerShell, a scanner) passes with the fallback (nit 3 of the review).
 function Get-NativeCheckMode([string]$from, [bool]$demanded) {
@@ -10393,9 +10393,10 @@ if ($SelfTest) {
     $q5Dot = [string][char]0x00B7
     $q5Ok = -not $q5Err -and $q5.Fresh -ceq "Forge $q5Dot server runs $q5Dot 36 t/s" -and $q5.Old -ceq "Forge $q5Dot server runs $q5Dot 36 t/s (old)" -and $q5.Wait -eq 30 -and $q5.Thrown -eq $true
     Assert-Check $q5Ok "the tray marks old numbers, and a round that failed marks them old too (tray: [$($q5.Fresh)], old: [$($q5.Old)] | a round that threw: wait $($q5.Wait), old $($q5.Thrown)$(if ($q5Err) { " | error: $q5Err" }))"
-    # B1 (nit 3 of the review of 25a830f): the rule of the two checks that need the loaded DLL. On GitHub
+    # B1 (nit 3 of the review of 25a830f): the rule of the three checks that need the loaded DLL. On GitHub
     # (GITHUB_ACTIONS is 'true') the DLL is demanded, so a DLL that is not used fails there; on a computer where it
-    # cannot be used (an older PowerShell, a scanner) the two checks are one skipped part with the reason. The cases of
+    # cannot be used (an older PowerShell, a scanner) the three checks that need it loaded (the two below, and the
+    # load check of the build script, B2) are one skipped part with the reason. The cases of
     # the rule run on every computer, so its mutants fail also where the DLL loads.
     $nmCases = [ordered]@{}; $nmErr = ''
     try { foreach ($nmC in @(@('lib', $false), @('lib', $true), @('source', $true), @('source', $false))) { $nmCases["$($nmC[0]) demanded=$($nmC[1])"] = Get-NativeCheckMode $nmC[0] $nmC[1] } } catch { $nmErr = "$_" }
@@ -10403,7 +10404,7 @@ if ($SelfTest) {
     $nmDiff = @($nmWant.Keys | Where-Object { [string]$nmCases[$_] -cne $nmWant[$_] } | ForEach-Object { "$_ [$($nmCases[$_])], want [$($nmWant[$_])]" })
     Assert-Check (-not $nmErr -and $nmDiff.Count -eq 0) "the checks of the loaded DLL run where it loaded and on GitHub, and are one skipped part elsewhere (B1; differs: $($nmDiff -join ' ; ')$(if ($nmErr) { " | error: $nmErr" }))"
     $nmMode = Get-NativeCheckMode $script:nativeFrom ($env:GITHUB_ACTIONS -eq 'true')
-    if ($nmMode -eq 'skip') { Skip-SelfPart 'the two checks of the loaded DLL' $script:nativeError }
+    if ($nmMode -eq 'skip') { Skip-SelfPart 'the three checks that need a DLL that this PowerShell can load' $script:nativeError }
     # Round 3 (Bryan, 2026-12-10): Forge's C# comes from lib\Forge.Native.dll, a .NET SDK build of src\, so a normal
     # start compiles nothing (a virus scanner refused some of it compiled in memory). Each class is from that file.
     $n1Dll = Join-Path $lib 'Forge.Native.dll'
@@ -10433,32 +10434,36 @@ if ($SelfTest) {
     # so a folder such as O'Brien does not break it; and lib\ changes only after the new DLL passed it. The two
     # functions come from the script itself (its syntax tree), as the script takes Get-NativeSourceHash from here. The
     # folders are in TEMP: this check runs on GitHub too. No compile runs here, only a load in a new process.
-    $b2 = [ordered]@{}; $b2Err = ''; $b2Dir = Join-Path ([System.IO.Path]::GetTempPath()) ("forge-b2-test-O'Brien-" + [guid]::NewGuid().ToString('N'))
-    try {
-        $b2Ast = [System.Management.Automation.Language.Parser]::ParseFile((Join-Path $PSScriptRoot 'tools\Build-Native.ps1'), [ref]$null, [ref]$null)
-        foreach ($b2N in 'Test-NativeDllLoads', 'Publish-NativeDll') {
-            $b2F = $b2Ast.Find({ param($x) $x -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $x.Name -eq $b2N }, $true)
-            if (-not $b2F) { throw "$b2N is not in tools\Build-Native.ps1" }
-            . ([scriptblock]::Create($b2F.Extent.Text))
+    # it needs a DLL that this PowerShell can load in a new process: where the DLL cannot be used, it is a part of
+    # the one skipped part (round 2 of Part B; on GitHub it runs, as the other two)
+    if ($nmMode -eq 'check') {
+        $b2 = [ordered]@{}; $b2Err = ''; $b2Dir = Join-Path ([System.IO.Path]::GetTempPath()) ("forge-b2-test-O'Brien-" + [guid]::NewGuid().ToString('N'))
+        try {
+            $b2Ast = [System.Management.Automation.Language.Parser]::ParseFile((Join-Path $PSScriptRoot 'tools\Build-Native.ps1'), [ref]$null, [ref]$null)
+            foreach ($b2N in 'Test-NativeDllLoads', 'Publish-NativeDll') {
+                $b2F = $b2Ast.Find({ param($x) $x -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $x.Name -eq $b2N }, $true)
+                if (-not $b2F) { throw "$b2N is not in tools\Build-Native.ps1" }
+                . ([scriptblock]::Create($b2F.Extent.Text))
+            }
+            New-Item -ItemType Directory -Path (Join-Path $b2Dir 'out') | Out-Null; New-Item -ItemType Directory -Path (Join-Path $b2Dir 'lib') | Out-Null
+            $b2Good = Join-Path $b2Dir 'Forge.Native.dll'; Copy-Item -LiteralPath (Join-Path $lib 'Forge.Native.dll') -Destination $b2Good
+            $b2.Apostrophe = (Test-NativeDllLoads $b2Good) -eq $true
+            # a new DLL that does not load: lib\ stays as it was, and the publish ends with an error
+            $b2Lib = Join-Path $b2Dir 'lib'; $b2Old = Join-Path $b2Lib 'Forge.Native.dll'; $b2Rec = Join-Path $b2Lib 'Forge.Native.sha256'
+            [System.IO.File]::WriteAllText($b2Old, 'the DLL of before'); [System.IO.File]::WriteAllText($b2Rec, "the record of before`n")
+            $b2Bad = Join-Path $b2Dir 'out\Forge.Native.dll'; [System.IO.File]::WriteAllText($b2Bad, 'not a program file')
+            $b2E = ''; try { Publish-NativeDll $b2Bad $b2Lib ('0' * 64) } catch { $b2E = $_.Exception.Message }
+            $b2.BadKept = [bool]$b2E -and [System.IO.File]::ReadAllText($b2Old) -ceq 'the DLL of before' -and [System.IO.File]::ReadAllText($b2Rec) -ceq "the record of before`n"
+            # a good one goes in, with its record
+            Publish-NativeDll $b2Good $b2Lib ('a' * 64)
+            $b2H = (Get-FileHash -LiteralPath $b2Good -Algorithm SHA256).Hash.ToLowerInvariant()
+            $b2.GoodIn = (Get-FileHash -LiteralPath $b2Old -Algorithm SHA256).Hash.ToLowerInvariant() -ceq $b2H -and [System.IO.File]::ReadAllText($b2Rec) -ceq "source $('a' * 64)`ndll $b2H`n"
+        } catch { $b2Err = "$_" } finally {
+            Remove-Item -LiteralPath function:Test-NativeDllLoads, function:Publish-NativeDll -ErrorAction Ignore
+            Remove-Item -LiteralPath $b2Dir -Recurse -Force -ErrorAction Ignore
         }
-        New-Item -ItemType Directory -Path (Join-Path $b2Dir 'out') | Out-Null; New-Item -ItemType Directory -Path (Join-Path $b2Dir 'lib') | Out-Null
-        $b2Good = Join-Path $b2Dir 'Forge.Native.dll'; Copy-Item -LiteralPath (Join-Path $lib 'Forge.Native.dll') -Destination $b2Good
-        $b2.Apostrophe = (Test-NativeDllLoads $b2Good) -eq $true
-        # a new DLL that does not load: lib\ stays as it was, and the publish ends with an error
-        $b2Lib = Join-Path $b2Dir 'lib'; $b2Old = Join-Path $b2Lib 'Forge.Native.dll'; $b2Rec = Join-Path $b2Lib 'Forge.Native.sha256'
-        [System.IO.File]::WriteAllText($b2Old, 'the DLL of before'); [System.IO.File]::WriteAllText($b2Rec, "the record of before`n")
-        $b2Bad = Join-Path $b2Dir 'out\Forge.Native.dll'; [System.IO.File]::WriteAllText($b2Bad, 'not a program file')
-        $b2E = ''; try { Publish-NativeDll $b2Bad $b2Lib ('0' * 64) } catch { $b2E = $_.Exception.Message }
-        $b2.BadKept = [bool]$b2E -and [System.IO.File]::ReadAllText($b2Old) -ceq 'the DLL of before' -and [System.IO.File]::ReadAllText($b2Rec) -ceq "the record of before`n"
-        # a good one goes in, with its record
-        Publish-NativeDll $b2Good $b2Lib ('a' * 64)
-        $b2H = (Get-FileHash -LiteralPath $b2Good -Algorithm SHA256).Hash.ToLowerInvariant()
-        $b2.GoodIn = (Get-FileHash -LiteralPath $b2Old -Algorithm SHA256).Hash.ToLowerInvariant() -ceq $b2H -and [System.IO.File]::ReadAllText($b2Rec) -ceq "source $('a' * 64)`ndll $b2H`n"
-    } catch { $b2Err = "$_" } finally {
-        Remove-Item -LiteralPath function:Test-NativeDllLoads, function:Publish-NativeDll -ErrorAction Ignore
-        Remove-Item -LiteralPath $b2Dir -Recurse -Force -ErrorAction Ignore
+        Assert-Check (-not $b2Err -and @($b2.Values | Where-Object { -not $_ }).Count -eq 0 -and $b2.Count -eq 3) "the build script checks a new DLL in a folder with an apostrophe, and changes lib\ only after the check (B2; $(@($b2.Keys | ForEach-Object { "$_ $($b2[$_])" }) -join ' | ')$(if ($b2Err) { " | error: $b2Err" }))"
     }
-    Assert-Check (-not $b2Err -and @($b2.Values | Where-Object { -not $_ }).Count -eq 0 -and $b2.Count -eq 3) "the build script checks a new DLL in a folder with an apostrophe, and changes lib\ only after the check (B2; $(@($b2.Keys | ForEach-Object { "$_ $($b2[$_])" }) -join ' | ')$(if ($b2Err) { " | error: $b2Err" }))"
     # When the DLL is missing, cannot load, or is made for a newer .NET, Forge compiles the source as before. The
     # classes are loaded already, so here no compile runs: the check shows the choice and the reason.
     $n3 = @{}; $n3Err = ''; $keepN3 = $script:nativeError; $n3Bad = Join-Path ([System.IO.Path]::GetTempPath()) ('forge-native-test-' + [guid]::NewGuid().ToString('N') + '.dll')
