@@ -239,6 +239,24 @@ namespace Forge.Native.Tests
             Assert.Null(SpeedPlan.Mark(null));
         }
 
+        // a row whose GPU memory was not read (no buffer line) has GpuMiB -1: it does not count as the most free memory
+        [Fact]
+        public void Mark_AMemoryNotRead_DoesNotWin() {
+            var a = SpeedPlan.Next(Rows(), "auto", "0", true);
+            var known = Row(a, 31.0, 9929); var unread = Row(a, 35.9, -1);
+            Assert.Same(known, SpeedPlan.Mark(Rows(known, unread)));
+            Assert.Same(known, SpeedPlan.Mark(Rows(unread, known)));
+            // the note does not say that the marked set leaves more free memory: the other was not read
+            Assert.Equal("The marked set is not the one with the highest speed (35.9 tokens each second): the two are within 40 percent, which one load cannot tell apart, and the GPU memory of the faster set was not read.", SpeedPlan.MarkNote(Rows(known, unread)));
+            // none read: the faster one
+            var unread2 = Row(a, 30.0, -1);
+            Assert.Same(unread, SpeedPlan.Mark(Rows(unread2, unread)));
+            // a set more than 40 percent faster still wins, read or not
+            var fast = Row(a, 50.0, -1);
+            Assert.Same(fast, SpeedPlan.Mark(Rows(known, fast)));
+            Assert.Null(SpeedPlan.MarkNote(Rows(known, fast)));
+        }
+
         // the text of the result says why the mark is not on the set with the highest speed; the number is the named value
         [Fact]
         public void MarkNote_SaysWhy() {

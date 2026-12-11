@@ -105,6 +105,8 @@ public static class SpeedPlan {
 
     // F is the set with the highest speed. A set counts as just as fast when F is not faster than it; among those the
     // mark goes to the one with the most free GPU memory (the least used), and with the same, to the faster one.
+    // A GpuMiB under 0 means that the GPU memory was not read: such a set gets the mark only when no set within the
+    // margin has a reading, and then the faster one.
     public static SpeedRow Mark(IList<SpeedRow> rows) {
         if (rows == null) return null;
         SpeedRow top = null;
@@ -113,9 +115,16 @@ public static class SpeedPlan {
         SpeedRow mark = null;
         foreach (var r in rows) {
             if (!Measured(r) || Faster(top.Gen, r.Gen)) continue;
-            if (mark == null || r.GpuMiB < mark.GpuMiB || (r.GpuMiB == mark.GpuMiB && r.Gen > mark.Gen)) mark = r;
+            if (mark == null || Better(r, mark)) mark = r;
         }
         return mark;
+    }
+
+    static bool Better(SpeedRow r, SpeedRow mark) {
+        bool rRead = r.GpuMiB >= 0, mRead = mark.GpuMiB >= 0;
+        if (rRead != mRead) return rRead;
+        if (rRead && r.GpuMiB != mark.GpuMiB) return r.GpuMiB < mark.GpuMiB;
+        return r.Gen > mark.Gen;
     }
 
     // why the mark is not on the set with the highest speed, or null when it is; the number is the named value
@@ -126,7 +135,8 @@ public static class SpeedPlan {
         foreach (var r in rows) if (Measured(r) && (top == null || r.Gen > top.Gen)) top = r;
         if (top.Gen <= mark.Gen) return null;
         return "The marked set is not the one with the highest speed (" + top.Gen.ToString("0.0", CultureInfo.InvariantCulture)
-            + " tokens each second): the two are within " + MarginPercent + " percent, which one load cannot tell apart, and the marked set leaves more free GPU memory.";
+            + " tokens each second): the two are within " + MarginPercent + " percent, which one load cannot tell apart, and "
+            + (top.GpuMiB < 0 ? "the GPU memory of the faster set was not read." : "the marked set leaves more free GPU memory.");
     }
 
     // the name of a set in the table

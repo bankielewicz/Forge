@@ -1624,7 +1624,7 @@ function Format-LastLaunch {
     if ($f) { $lines.Add("before: GPU $(& $gb $f.GpuFreeMiB $f.GpuTotalMiB), commit $(& $gb $f.CommitFreeMiB $f.CommitLimitMiB), RAM $(& $gb $f.RamFreeMiB $f.RamTotalMiB)") }
     foreach ($q in $r.Problems) { $lines.Add("question: $q (answer: start anyway)") }
     $secs = if ($null -ne $r.Seconds) { " after $($r.Seconds.ToString([Globalization.CultureInfo]::InvariantCulture)) s" } else { '' }
-    $lines.Add('result: ' + $(switch ($r.Result) { 'exited' { "exited with code $($r.ExitCode)$secs" } 'ready' { "ready$secs" } 'stopped' { "stopped by the user$secs" } 'timeout' { 'did not load in 15 minutes' } default { 'still loading' } }))
+    $lines.Add('result: ' + $(switch ($r.Result) { 'exited' { "exited with code $($r.ExitCode)$secs" } 'ready' { "ready$secs" } 'stopped' { "stopped by the user$secs" } 'same' { "stopped by Forge: the placement of an earlier set$secs" } 'timeout' { 'did not load in 15 minutes' } default { 'still loading' } }))
     if ($r.Failure) {
         $lines.Add("cause: $($r.Failure.Text) $($r.Failure.Remedy)".TrimEnd())
         if ($r.Failure.Line -and $r.Failure.Line -cne $r.Failure.Text) { $lines.Add("first error: $($r.Failure.Line)") }
@@ -3971,20 +3971,12 @@ function Receive-TestAnswer($t) {
 # as they are. The text names each change, so the user sees the values that were there before.
 # ---- Find the fastest settings (plan item 2): the speed test ----
 # One load of the test server for each set of values, with the arguments of Start at the context size of the
-# Context box, on a server with no tools (it asks /tools before its question): --fit and
-# llama-fit-params stop when -ngl or --n-cpu-moe is set, so only a load shows that a set fits. The context
-# size is never a value of the test (rule of 2026-12-08). A set that does not load is not offered.
+# Context box, on a server with no tools (it asks /tools before its question). The sets come from SpeedPlan
+# (src\SpeedPlan.cs): first llama.cpp fits the layers (-ngl auto, --n-cpu-moe 0) with less and less GPU memory kept
+# free (--fit-target 1024, 512, 256), then the values of the boxes, then -ub 2048 and the KV types q8_0 on the best
+# placement. Only a load shows that a set fits. The context size is never a value of the test (rule of 2026-12-08).
+# A set that does not load is not offered.
 $script:speedPrompt = ('Forge measures how fast this model reads a long prompt and writes an answer on this computer. ' * 24).Trim()
-function Get-SpeedSets {
-    $ngl = Get-LayersArg $ui.NglBox.Text; if (-not $ngl) { $ngl = 'auto' }
-    $m = 0; [void][int]::TryParse($ui.MoeBox.Text.Trim(), [ref]$m)
-    # expert layers on the CPU: 4 fewer and 4 more than now, when the box has a value (a model of experts)
-    $moes = if ($m -gt 0) { @(@(($m - 4), $m, ($m + 4)) | Where-Object { $_ -ge 0 } | Select-Object -Unique) } else { @(0) }
-    $sets = [System.Collections.Generic.List[object]]::new()
-    foreach ($x in $moes) { foreach ($ub in '512', '2048') { $sets.Add([pscustomobject]@{ Ngl = $ngl; Moe = [string]$x; UBatch = $ub; Kv = 'f16' }) } }
-    $sets.Add([pscustomobject]@{ Ngl = $ngl; Moe = [string]$m; UBatch = '2048'; Kv = 'q8_0' })
-    return @($sets)
-}
 # Each load has the arguments of Start (Bryan, 2026-12-09: "From the list of Start, with the values of the
 # set"; Codex review F6): the picture file, the threads, the batch sizes and the other values of the
 # Performance page, as Start passes them, from a list that Start-SpeedTest takes one time. Not passed: the
@@ -3992,7 +3984,7 @@ function Get-SpeedSets {
 # request gets the whole context; -lv 4 gives the layer count.
 function Get-SpeedArgs([string[]]$base, [int]$port, $set, [bool]$noAgent = $false) {
     $a = [System.Collections.Generic.List[string]]::new()
-    $drop = @{ '--api-key-file' = 1; '--tools' = 1; '--host' = 1; '--port' = 1 }
+    $drop = @{ '--api-key-file' = 1; '--tools' = 1; '--host' = 1; '--port' = 1; '--fit-target' = 1 }
     for ($i = 0; $i -lt @($base).Count; $i++) {
         $x = [string]$base[$i]
         if ($drop.ContainsKey($x)) { $i += $drop[$x]; continue }
@@ -4003,6 +3995,8 @@ function Get-SpeedArgs([string[]]$base, [int]$port, $set, [bool]$noAgent = $fals
         $j = $a.IndexOf([string]$k)
         if ($j -ge 0 -and $j + 1 -lt $a.Count) { $a[$j + 1] = $vals[$k] } else { $a.Add([string]$k); $a.Add($vals[$k]) }
     }
+    # the free memory of a fitted set; the box of the Performance page does not count in the test
+    if ($set.FitTargetMiB -ge 0) { $a.AddRange([string[]]@('--fit-target', [string]$set.FitTargetMiB)) }
     $a.AddRange([string[]]@('--host', '127.0.0.1', '--port', [string]$port, '-lv', '4'))
     if ($noAgent) { $a.Add('--no-agent') }
     return [string[]]$a
@@ -4019,22 +4013,40 @@ function Read-SpeedTimings([string]$json) {
 function Read-LoadMemory([string[]]$lines) {
     return [FitReport]::Parse([string[]]@($lines)).GpuBufferMiB
 }
-function Get-SpeedBest($rows) { return @($rows | Where-Object { $_.Loaded -and $_.Gen -gt 0 } | Sort-Object Gen -Descending | Select-Object -First 1)[0] }
-# Use: the layers, the expert layers, -ub, flash attention and the KV types of the set; the context size stays.
-# The other values of the Performance page stay too (Set-TuneValues would clear them).
+# the GPU memory of a load of the speed test: -1 when no buffer line came (not read), so that it wins no mark
+function Get-SpeedGpuMiB($buffers) {
+    $b = @(@($buffers) | Where-Object { $_ })
+    if (-not $b.Count) { return [double]-1 }
+    return [double](Read-LoadMemory $b)
+}
+# the marked row of the table (SpeedPlan.Mark), or null
+function Get-SpeedBest($rows) {
+    $plan = [System.Collections.Generic.List[SpeedRow]]::new()
+    foreach ($r in @($rows)) { if ($r -and $r.R) { $plan.Add($r.R) } }
+    $m = [SpeedPlan]::Mark($plan)
+    if (-not $m) { return $null }
+    return @($rows | Where-Object { $_.R -eq $m })[0]
+}
+# Use: the layers, the expert layers, -ub, flash attention and the KV types of the set; the context size stays (G-9).
+# A set that llama.cpp fitted writes auto, 0 and its free memory (decision 1 of the plan): llama.cpp fits again at
+# each start. The other values of the Performance page stay too (Set-TuneValues would clear them).
 function Use-SpeedResult($row) {
-    if (-not $row) { return '' }
+    if (-not $row -or -not $row.R) { return '' }
+    $set = $row.R.Set
+    $fitted = $set.Ngl -ceq 'auto' -and $set.Moe -ceq '0'
     $changed = [System.Collections.Generic.List[string]]::new()
-    foreach ($f in @(@{ Box = 'NglBox'; Value = $row.Ngl; Name = 'layers on the GPU' }, @{ Box = 'MoeBox'; Value = $row.Moe; Name = 'expert layers on the CPU' }, @{ Box = 'T_UBatch'; Value = $row.UBatch; Name = 'physical batch size' })) {
+    $boxes = @(@{ Box = 'NglBox'; Value = $set.Ngl; Name = 'layers on the GPU' }, @{ Box = 'MoeBox'; Value = $set.Moe; Name = 'expert layers on the CPU' }, @{ Box = 'T_UBatch'; Value = $set.UBatch; Name = 'physical batch size' })
+    if ($fitted) { $boxes += @{ Box = 'T_FitTarget'; Value = $(if ($set.FitTargetMiB -ge 0) { [string]$set.FitTargetMiB } else { '' }); Name = 'GPU memory to keep free' } }
+    foreach ($f in $boxes) {
         $old = ([string]$ui[$f.Box].Text).Trim(); $new = [string]$f.Value
-        if ($old -cne $new) { $changed.Add("$($f.Name) from $(if ($old) { $old } else { 'empty' }) to $new") }
+        if ($old -cne $new) { $changed.Add("$($f.Name) from $(if ($old) { $old } else { 'empty' }) to $(if ($new) { $new } else { 'empty' })") }
         $ui[$f.Box].Text = $new
     }
     if (-not $ui.FaChk.IsChecked) { $ui.FaChk.IsChecked = $true; $changed.Add('flash attention on') }
     foreach ($k in @(@{ Box = 'T_CacheTypeK'; Name = 'cache type K' }, @{ Box = 'T_CacheTypeV'; Name = 'cache type V' })) {
         $c = $ui[$k.Box]; $old = if ($c.SelectedIndex -gt 0) { [string]$c.SelectedItem.Content } else { '' }
-        for ($i = 1; $i -lt $c.Items.Count; $i++) { if ([string]$c.Items[$i].Content -eq [string]$row.Kv) { $c.SelectedIndex = $i } }
-        if ($old -ne [string]$row.Kv) { $changed.Add("$($k.Name) to $($row.Kv)") }
+        for ($i = 1; $i -lt $c.Items.Count; $i++) { if ([string]$c.Items[$i].Content -eq [string]$set.Kv) { $c.SelectedIndex = $i } }
+        if ($old -ne [string]$set.Kv) { $changed.Add("$($k.Name) to $($set.Kv)") }
     }
     Save-Settings
     Update-CommandLine
@@ -4046,6 +4058,26 @@ function Use-SpeedResult($row) {
 # The run: the test server loads the model one time for each set, and answers one long question. A load
 # that stops, or that does not complete in 15 minutes, is a set that does not fit.
 $script:speedTest = $null; $script:speedBest = $null
+# the state of one run of the test. Plan: the rows for SpeedPlan; Rows: the rows of the table (each with its SpeedRow
+# in R); Set: the set that loads now; Load: the number of loads so far. The boxes of the layers are taken one time.
+function New-SpeedTestState([string]$exe, [string]$model, [string]$ctx, [string[]]$base, [string]$mmproj, [bool]$noAgent, [bool]$fitOpt, [string]$boxNgl, [string]$boxMoe, $problems = @()) {
+    return [pscustomobject]@{ Problems = @($problems); Exe = $exe; Model = $model; Ctx = $ctx; Base = $base; Mmproj = $mmproj; NoAgent = $noAgent
+        FitOpt = $fitOpt; BoxNgl = $boxNgl; BoxMoe = $boxMoe; Note = $(if ($fitOpt) { '' } else { 'This llama-server does not know --fit-target: llama.cpp fits the layers one time, with 1024 MiB free (its default).' })
+        Plan = [System.Collections.Generic.List[SpeedRow]]::new(); Rows = [System.Collections.Generic.List[object]]::new(); Set = $null; Load = 0
+        Port = 0; Started = $null; Ask = $null; Asked = $null; Readings = [System.Collections.Generic.List[double]]::new(); Prompts = [System.Collections.Generic.List[double]]::new()
+        Buffers = [System.Collections.Generic.List[string]]::new(); Lines = [System.Collections.Generic.List[string]]::new(); LoadLog = [LoadLog]::new(); Facts = $null }
+}
+# one row of the table. $readings: the speeds of the questions (the first is the warm-up), for the lowest and highest.
+function New-SpeedResultRow($set, [bool]$loaded, [string]$why, [double]$gen = 0, [double]$prompt = 0, [double]$mib = 0, $fit = $null, $readings = @(), [switch]$Same) {
+    $r = [SpeedRow]::new(); $r.Set = $set; $r.Loaded = $loaded; $r.Gen = $gen; $r.Prompt = $prompt; $r.GpuMiB = $mib; $r.Fit = $fit; $r.SamePlacement = [bool]$Same
+    $counted = @(@($readings) | Select-Object -Skip 1)
+    if ($counted.Count) { $r.GenLow = ($counted | Measure-Object -Minimum).Minimum; $r.GenHigh = ($counted | Measure-Object -Maximum).Maximum } else { $r.GenLow = $gen; $r.GenHigh = $gen }
+    return [pscustomobject]@{ R = $r; Label = [SpeedPlan]::Label($set); Loaded = $loaded; Why = $why; Gen = $gen; Prompt = $prompt; GpuGB = [Math]::Round($mib / 1024, 1); Placement = [SpeedPlan]::Placement($r) }
+}
+function Add-SpeedRow($set, [bool]$loaded, [string]$why, [double]$gen = 0, [double]$prompt = 0, [double]$mib = 0, $fit = $null, $readings = @(), [switch]$Same) {
+    $row = New-SpeedResultRow $set $loaded $why $gen $prompt $mib $fit $readings -Same:$Same
+    $script:speedTest.Plan.Add($row.R); $script:speedTest.Rows.Add($row)
+}
 function Start-SpeedTest {
     $script:launchProblems = @()
     if (Test-LaunchRefused 'SpeedTest' 'work') { return }
@@ -4061,16 +4093,10 @@ function Start-SpeedTest {
     if ($ui.ExtraBox.Text -match '(^|\s)(--load[-_]mode|-lm)(\s|=|$)' -and $lm -ne 'default') { $base += @('--load-mode', $lm) }
     $mi = [array]::IndexOf($base, '--mmproj')
     $exe = (Resolve-Path -LiteralPath $script:ServerExe).Path
-    $script:speedTest = [pscustomobject]@{ Problems = @($script:launchProblems); Exe = $exe; Model = $model; Ctx = $ctx; Base = $base; Mmproj = $(if ($mi -ge 0 -and $mi + 1 -lt $base.Count) { $base[$mi + 1] } else { '' }); NoAgent = (Test-ServerOption $exe '--no-agent'); Sets = @(Get-SpeedSets); Index = -1
-        Rows = [System.Collections.Generic.List[object]]::new(); Port = 0; Started = $null; Ask = $null; Asked = $null
-        Buffers = [System.Collections.Generic.List[string]]::new(); LoadLog = [LoadLog]::new(); Facts = $null }
+    $script:speedTest = New-SpeedTestState $exe $model $ctx $base $(if ($mi -ge 0 -and $mi + 1 -lt $base.Count) { $base[$mi + 1] } else { '' }) (Test-ServerOption $exe '--no-agent') (Test-ServerOption $exe '--fit-target') $ui.NglBox.Text $ui.MoeBox.Text $script:launchProblems
     $script:speedBest = $null
     $ui.SpeedTestUseBtn.Visibility = 'Collapsed'; $ui.SpeedTestCancelBtn.Visibility = 'Visible'; $ui.SpeedTestBox.Visibility = 'Visible'
     Start-NextSpeedLoad
-}
-function Add-SpeedRow($set, [bool]$loaded, [string]$why, $tm = $null, [double]$mib = 0) {
-    $script:speedTest.Rows.Add([pscustomobject]@{ Ngl = $set.Ngl; Moe = $set.Moe; UBatch = $set.UBatch; Kv = $set.Kv; Loaded = $loaded; Why = $why
-        Prompt = $(if ($tm) { $tm.Prompt } else { 0 }); Gen = $(if ($tm) { $tm.Gen } else { 0 }); GpuGB = [Math]::Round($mib / 1024, 1) })
 }
 # Stops the test server and waits until its process ended (15 s at most), then drops its last lines. The next
 # load must not start before that: the old process can still hold GPU memory, and its lines would count for
@@ -4086,26 +4112,38 @@ function Stop-SpeedServer {
 function Start-NextSpeedLoad {
     $t = $script:speedTest
     Stop-SpeedServer
-    $t.Index++
-    if ($t.Index -ge $t.Sets.Count) { Complete-SpeedTest; return }
-    $t.Port = Get-FreePort; $t.Started = Get-Date; $t.Ask = $null; $t.Buffers.Clear(); $t.LoadLog.Reset(); $t.Facts = Get-MemoryFacts
-    $set = $t.Sets[$t.Index]
+    $set = [SpeedPlan]::Next($t.Plan, $t.BoxNgl, $t.BoxMoe, $t.FitOpt)
+    if (-not $set) { $t.Set = $null; Complete-SpeedTest; return }
+    $t.Set = $set; $t.Load++
+    $t.Port = Get-FreePort; $t.Started = Get-Date; $t.Ask = $null; $t.Readings.Clear(); $t.Prompts.Clear(); $t.Buffers.Clear(); $t.Lines.Clear(); $t.LoadLog.Reset(); $t.Facts = Get-MemoryFacts
     $spArgs = Get-SpeedArgs $t.Base $t.Port $set $t.NoAgent
     $script:launchProblems = @($t.Problems)     # the one question of the test, in the record of each load
-    New-LaunchRecord 'SpeedTest' ("`"$($t.Exe)`" " + (($spArgs | ForEach-Object { if ($_ -match '\s') { '"' + $_ + '"' } else { $_ } }) -join ' ')) $t.Facts "load $($t.Index + 1) of $($t.Sets.Count)"
+    New-LaunchRecord 'SpeedTest' ("`"$($t.Exe)`" " + (($spArgs | ForEach-Object { if ($_ -match '\s') { '"' + $_ + '"' } else { $_ } }) -join ' ')) $t.Facts "load $($t.Load) of at most $([SpeedPlan]::MaxLoads)"
     try { $script:testRunner.Start($t.Exe, $spArgs, (Split-Path $t.Exe), '', (Get-TestEnv)) }
     catch { Add-SpeedRow $set $false "the server did not start: $_"; Start-NextSpeedLoad; return }
-    Show-SpeedTable "Load $($t.Index + 1) of $($t.Sets.Count)..."
+    Show-SpeedTable "Load $($t.Load) of at most $([SpeedPlan]::MaxLoads)..."
 }
 # runs on the 300 ms timer while the speed test runs
 function Update-SpeedTest {
     $t = $script:speedTest
-    if (-not $t -or $t.Index -lt 0 -or $t.Index -ge $t.Sets.Count) { return }
-    $set = $t.Sets[$t.Index]
-    $line = $null
+    if (-not $t -or -not $t.Set) { return }
+    $set = $t.Set
+    $n = "Load $($t.Load) of at most $([SpeedPlan]::MaxLoads)"
+    $line = $null; $placed = $false
     while ($script:testRunner.Lines.TryDequeue([ref]$line)) {
         if ($line -match 'buffer size') { $t.Buffers.Add($line) }
-        $t.LoadLog.Add($line); Add-LaunchLine $line
+        if ($line -match 'MiB used') { $placed = $true }
+        $t.Lines.Add($line); $t.LoadLog.Add($line); Add-LaunchLine $line
+    }
+    # a fitted set whose fit line has the MiB of an earlier set: the same placement, so it stops at once, no measurement
+    if ($placed -and $set.Kind -eq 'fitted' -and -not $t.Ask) {
+        $fit = [FitReport]::Parse($t.Lines)
+        $same = [SpeedPlan]::SamePlacement($t.Plan, $fit)
+        if ($same -ge 0) {
+            Set-LaunchResult 'SpeedTest' 'same'
+            Add-SpeedRow $set $false "the same placement as $([SpeedPlan]::Label($t.Plan[$same].Set)): stopped, no measurement" 0 0 0 $fit -Same
+            Start-NextSpeedLoad; return
+        }
     }
     if ($t.Ask) {
         if (-not $t.Ask.IsCompleted) {
@@ -4114,7 +4152,12 @@ function Update-SpeedTest {
         }
         $tm = $null
         try { if (-not $t.Ask.IsFaulted -and -not $t.Ask.IsCanceled -and $t.Ask.Result.IsSuccessStatusCode) { $tm = Read-SpeedTimings ($t.Ask.Result.Content.ReadAsStringAsync().GetAwaiter().GetResult()) } } catch { }
-        if ($tm) { Add-SpeedRow $set $true '' $tm (Read-LoadMemory @($t.Buffers)) }
+        if ($tm) {
+            $t.Readings.Add($tm.Gen); $t.Prompts.Add($tm.Prompt)
+            # three questions; the first is a warm-up and does not count (section 7 of the brief)
+            if ($t.Readings.Count -lt 3) { Send-SpeedQuestion $t; Show-SpeedTable "${n}: question $($t.Readings.Count + 1) of 3..."; return }
+            Add-SpeedRow $set $true '' ([SpeedPlan]::Speed($t.Readings)) ([SpeedPlan]::Speed($t.Prompts)) (Get-SpeedGpuMiB @($t.Buffers)) ([FitReport]::Parse($t.Lines)) @($t.Readings)
+        }
         elseif (-not $script:testRunner.Running) { Add-SpeedRow $set $false 'the server stopped during the question' }
         else { Add-SpeedRow $set $true 'the answer had no timings' }
         Start-NextSpeedLoad; return
@@ -4123,14 +4166,14 @@ function Update-SpeedTest {
     if (-not $script:testRunner.Running) {
         # the last lines can come after the process ended
         try { $script:testRunner.WaitOutput(2000) } catch { }
-        while ($script:testRunner.Lines.TryDequeue([ref]$line)) { if ($line -match 'buffer size') { $t.Buffers.Add($line) }; $t.LoadLog.Add($line); Add-LaunchLine $line }
+        while ($script:testRunner.Lines.TryDequeue([ref]$line)) { if ($line -match 'buffer size') { $t.Buffers.Add($line) }; $t.Lines.Add($line); $t.LoadLog.Add($line); Add-LaunchLine $line }
         $failNow = Get-LoadFailure $t.LoadLog $script:testRunner.ExitCode $t.Facts
         Set-LaunchResult 'SpeedTest' 'exited' $script:testRunner.ExitCode $failNow
         Add-SpeedRow $set $false (Format-LoadFailure $failNow)
         Start-NextSpeedLoad; return
     }
     if ($secs -gt 900) { Set-LaunchResult 'SpeedTest' 'timeout'; Add-SpeedRow $set $false 'it did not load in 15 minutes'; Start-NextSpeedLoad; return }
-    if ((Get-LlamaHealth ([string]$t.Port)) -ne 'ready') { Show-SpeedTable "Load $($t.Index + 1) of $($t.Sets.Count): $secs s"; return }
+    if ((Get-LlamaHealth ([string]$t.Port)) -ne 'ready') { Show-SpeedTable "${n}: $secs s"; return }
     Set-LaunchResult 'SpeedTest' 'ready'
     # the answer must come from the server that this test started
     $owner = Get-PortOwner ([string]$t.Port)
@@ -4143,9 +4186,13 @@ function Update-SpeedTest {
         Complete-SpeedTest "The test stopped: $($toolsRow.Name) ($($toolsRow.Detail)). No question was sent." -Stopped
         return
     }
-    $t.Ask = Start-TestQuestion $t.Port ($script:speedPrompt + ' Now write a story of five sentences about a lighthouse.') 128
+    Send-SpeedQuestion $t
+    Show-SpeedTable "${n}: it loaded, and it answers..."
+}
+# one question; each one starts with its number, so no question takes its prompt from the cache of the one before
+function Send-SpeedQuestion($t) {
+    $t.Ask = Start-TestQuestion $t.Port ("Question $($t.Readings.Count + 1). " + $script:speedPrompt + ' Now write a story of five sentences about a lighthouse.') 128
     $t.Asked = Get-Date
-    Show-SpeedTable "Load $($t.Index + 1) of $($t.Sets.Count): it loaded, and it answers..."
 }
 function Complete-SpeedTest([string]$text = 'The test is complete.', [switch]$Stopped) {
     Stop-SpeedServer
@@ -4153,10 +4200,12 @@ function Complete-SpeedTest([string]$text = 'The test is complete.', [switch]$St
     if (-not $t) { return }
     # a test that stopped offers no set
     $script:speedBest = if ($Stopped) { $null } else { Get-SpeedBest $t.Rows }
+    $note = [SpeedPlan]::MarkNote($t.Plan)
     $script:speedFor = [pscustomobject]@{ Model = [string]$t.Model; Ctx = [string]$t.Ctx; Mmproj = [string]$t.Mmproj }
     $ui.SpeedTestCancelBtn.Visibility = 'Collapsed'
     $ui.SpeedTestUseBtn.Visibility = if ($script:speedBest) { 'Visible' } else { 'Collapsed' }
-    $script:speedDoneText = if ($Stopped) { $text } elseif ($script:speedBest) { "$text The fastest set that fits is marked. Use these settings writes it on this page." } else { "$text No set loaded at this context size." }
+    $done = if ($Stopped) { $text } elseif ($script:speedBest) { "$text The marked set is the best one that loaded. Use these settings writes it on this page.$(if ($note) { ' ' + $note })" } else { "$text No set loaded at this context size." }
+    $script:speedDoneText = if ($t.Note) { "$done $($t.Note)" } else { $done }
     Show-SpeedTable $script:speedDoneText $t
     Update-SpeedUseBtn
 }
@@ -4189,13 +4238,15 @@ function Show-SpeedTable([string]$status, $t = $script:speedTest) {
     if ($status) { $ui.SpeedTestText.Text = $status }
     if (-not $t) { return }
     $best = Get-SpeedBest $t.Rows
+    $inv = [Globalization.CultureInfo]::InvariantCulture
     $lines = [System.Collections.Generic.List[string]]::new()
-    $lines.Add('-ngl   --n-cpu-moe   -ub    KV       prompt t/s   gen t/s   GPU')
+    $lines.Add('set                                  generation (low to high)    prompt t/s   GPU       what llama.cpp did')
     foreach ($r in $t.Rows) {
-        $head = '{0,-6} {1,-13} {2,-6} {3,-7}' -f $r.Ngl, $r.Moe, $r.UBatch, $r.Kv
-        $row = if (-not $r.Loaded) { "$head  does not fit: $($r.Why)" }
-               elseif ($r.Gen -le 0) { "$head  loaded, no speed: $($r.Why)" }
-               else { [string]::Format([Globalization.CultureInfo]::InvariantCulture, '{0} {1,11:N1} {2,9:N1}   {3:N1} GB{4}', $head, $r.Prompt, $r.Gen, $r.GpuGB, $(if ($r -eq $best) { '   <- fastest' } else { '' })) }
+        $head = '{0,-36}' -f $r.Label
+        $row = if ($r.R.SamePlacement) { "$head stopped: $($r.Why)" -replace 'stopped: stopped: ', 'stopped: ' }
+               elseif (-not $r.Loaded) { "$head did not load: $($r.Why)" }
+               elseif ($r.Gen -le 0) { "$head loaded, no speed: $($r.Why)" }
+               else { [string]::Format($inv, '{0} {1,5:N1} t/s ({2:N1} to {3:N1})   {4,9:N1}   {5}   {6}{7}', $head, $r.Gen, $r.R.GenLow, $r.R.GenHigh, $r.Prompt, $(if ($r.R.GpuMiB -lt 0) { 'GPU not read' } else { [string]::Format($inv, '{0,4:N1} GB', $r.GpuGB) }), $r.Placement, $(if ($r -eq $best) { '   <- marked' } else { '' })) }
         $lines.Add($row)
     }
     $ui.SpeedTestBox.Text = $lines -join "`r`n"
@@ -7257,17 +7308,20 @@ if ($SelfTest) {
     Assert-Check (($toolsRows -join ' ') -ceq 'ok failed failed failed failed') "the Setup test goes on only when /tools answers 403 (403, 200, 404, 401, none -> $($toolsRows -join ', '))"
     $optRows = @((Test-OptionAccepted "version: 1.1.1-dev (build 13039, commit e07f2c6cb)`nbuilt with MSVC"), (Test-OptionAccepted 'error: invalid argument: --no-agent'), (Test-OptionAccepted ''))
     Assert-Check (($optRows -join ' ') -ceq 'True False False') "an option counts as known only when the program prints its version ($($optRows -join ', '))"
-    # Find the fastest settings (plan AC-2.1, 2.2, 2.3, 2.5), offline: the sets, the speed, the memory, Use
-    $keepSpeed = @{ Ctx = $ui.CtxBox.Text; Ngl = $ui.NglBox.Text; Moe = $ui.MoeBox.Text; Ub = $ui['T_UBatch'].Text; Fa = $ui.FaChk.IsChecked; K = $ui['T_CacheTypeK'].SelectedIndex; V = $ui['T_CacheTypeV'].SelectedIndex }
+    # Find the fastest settings (plan claim 1, LC-1.1 to 1.5), offline: the arguments of each set, the speed, the
+    # memory, Use. The sets come from SpeedPlan (src\SpeedPlan.cs, unit tests in SpeedPlanTests.cs).
+    $keepSpeed = @{ Ctx = $ui.CtxBox.Text; Ngl = $ui.NglBox.Text; Moe = $ui.MoeBox.Text; Ub = $ui['T_UBatch'].Text; Fa = $ui.FaChk.IsChecked; K = $ui['T_CacheTypeK'].SelectedIndex; V = $ui['T_CacheTypeV'].SelectedIndex; Fit = $ui['T_FitTarget'].Text }
     try {
-        $ui.CtxBox.Text = '64768'; $ui.NglBox.Text = '99'; $ui.MoeBox.Text = '32'; $ui['T_UBatch'].Text = ''; $ui.FaChk.IsChecked = $false; $ui['T_CacheTypeK'].SelectedIndex = 0; $ui['T_CacheTypeV'].SelectedIndex = 0
-        $sets = @(Get-SpeedSets)
-        $baseT = @('-m', 'C:\m\Big.gguf', '--jinja', '-c', '64768', '-ngl', '99', '--n-cpu-moe', '32', '-t', '12', '--host', '127.0.0.1', '--port', '8080', '--metrics')
-        $argSets = @($sets | ForEach-Object { , @(Get-SpeedArgs $baseT 8123 $_ $true) })
-        $ctxOk = @($argSets | Where-Object { (' ' + ($_ -join ' ') + ' ') -match ' -c 64768 ' }).Count
-        $moeSeen = (@($argSets | ForEach-Object { if (($_ -join ' ') -match '--n-cpu-moe (\d+)') { $Matches[1] } }) | Select-Object -Unique) -join ','
-        $shapeBad = @($argSets | Where-Object { $j = ' ' + ($_ -join ' ') + ' '; $j -notmatch ' -ngl 99 ' -or $j -notmatch ' -ub (512|2048) ' -or $j -notmatch ' -fa on ' -or $j -notmatch ' -ctk (f16|q8_0) ' -or $j -notmatch ' -ctv (f16|q8_0) ' }).Count
-        Assert-Check ($sets.Count -eq 7 -and $ctxOk -eq 7 -and $moeSeen -eq '28,32,36' -and $shapeBad -eq 0) "the tune loads each set at the context of the Context box ($($sets.Count) sets | at 64768: $ctxOk | expert layers [$moeSeen] | other shape: $shapeBad)"
+        $ui.CtxBox.Text = '64768'; $ui.NglBox.Text = '99'; $ui.MoeBox.Text = '32'; $ui['T_UBatch'].Text = ''; $ui.FaChk.IsChecked = $false; $ui['T_CacheTypeK'].SelectedIndex = 0; $ui['T_CacheTypeV'].SelectedIndex = 0; $ui['T_FitTarget'].Text = '2048'
+        $baseT = @('-m', 'C:\m\Big.gguf', '--jinja', '-c', '64768', '-ngl', '99', '--n-cpu-moe', '32', '-t', '12', '--fit-target', '2048', '--host', '127.0.0.1', '--port', '8080', '--metrics')
+        $planT = [System.Collections.Generic.List[SpeedRow]]::new()
+        $setF = [SpeedPlan]::Next($planT, '99', '32', $true)
+        $aF = ' ' + ((Get-SpeedArgs $baseT 8123 $setF $true) -join ' ') + ' '
+        $failT = [SpeedRow]::new(); $failT.Set = $setF; $planT.Add($failT)
+        $setY = [SpeedPlan]::Next($planT, '99', '32', $true)
+        $aY = ' ' + ((Get-SpeedArgs $baseT 8123 $setY $true) -join ' ') + ' '
+        $fitOnce = @(($aF.Trim() -split ' ') | Where-Object { $_ -ceq '--fit-target' }).Count
+        Assert-Check ($aF -match ' -c 64768 ' -and $aF -match ' -ngl auto ' -and $aF -match ' --n-cpu-moe 0 ' -and $aF -match ' --fit-target 1024 ' -and $fitOnce -eq 1 -and $aY -match ' -c 64768 ' -and $aY -match ' -ngl 99 ' -and $aY -match ' --n-cpu-moe 32 ' -and $aY -notmatch '--fit-target') "the speed test lets llama.cpp fit the layers first, whatever the boxes hold, then loads the values of the boxes (LC-1.1, 1.4; fitted: $($aF.Trim()) | yours: $($aY.Trim()))"
         $tm = Read-SpeedTimings '{"choices":[{"message":{"content":"ok"}}],"timings":{"prompt_n":412,"prompt_per_second":655.25,"predicted_n":128,"predicted_per_second":36.5}}'
         Assert-Check ($tm -and $tm.Prompt -eq 655.25 -and $tm.Gen -eq 36.5 -and $null -eq (Read-SpeedTimings 'not json')) "the tune reads the speed of each load (prompt $($tm.Prompt), generation $($tm.Gen))"
         $memLines = @('load_tensors:        CUDA0 model buffer size =  9000.50 MiB', 'load_tensors:   CPU_Mapped model buffer size = 20000.00 MiB', 'llama_kv_cache:      CUDA0 KV buffer size =  1500.00 MiB', 'sched_reserve:      CUDA0 compute buffer size =   499.50 MiB', 'sched_reserve:  CUDA_Host compute buffer size =    80.00 MiB')
@@ -7279,13 +7333,20 @@ if ($SelfTest) {
         $memLines2 = @("load_tensors:      Vulkan0 model buffer size =  1234.25 MiB`r", 'llama_context:      cuda1 compute buffer size =    10.50 MiB', 'sched_reserve:      CUDA0 compute buffer size is   499.5000 MiB, matches expectation of 499.5000 MiB', 'sched_reserve:      CUDA0 compute buffer size of   499.5000 MiB, does not match expectation of 400.0000 MiB', 'load_tensors:          CPU model buffer size =   100.00 MiB', 'not a buffer line')
         $memT2 = Read-LoadMemory $memLines2; $memT3 = Read-LoadMemory @()
         Assert-Check ($memT2 -eq 1244.75 -and $memT3 -eq 0) "the tune counts each GPU buffer line of llama.cpp, and nothing else ($memT2 MiB, want 1244.75 | no lines: $memT3)"
-        $rowsT = @([pscustomobject]@{ Moe = '28'; Loaded = $true; Gen = 30.0 }, [pscustomobject]@{ Moe = '24'; Loaded = $false; Gen = 99.0 }, [pscustomobject]@{ Moe = '32'; Loaded = $true; Gen = 36.0 })
-        $bestT = Get-SpeedBest $rowsT; $noneT = Get-SpeedBest @([pscustomobject]@{ Moe = '24'; Loaded = $false; Gen = 99.0 })
-        Assert-Check ($bestT.Moe -eq '32' -and $null -eq $noneT) "a set that does not load is not offered (best: $($bestT.Moe) | when no set loads: $(if ($noneT) { $noneT.Moe } else { 'none' }))"
-        $msgU = Use-SpeedResult ([pscustomobject]@{ Ngl = '99'; Moe = '28'; UBatch = '2048'; Kv = 'q8_0' })
-        Assert-Check ($ui.CtxBox.Text -ceq '64768' -and $ui.MoeBox.Text -ceq '28' -and $ui['T_UBatch'].Text -ceq '2048' -and [string]$ui['T_CacheTypeK'].SelectedItem.Content -eq 'q8_0' -and $ui.FaChk.IsChecked -and $msgU -match 'stays at 64768' -and $msgU -match 'expert layers on the CPU from 32 to 28') "the tune keeps the context size, and names each change ($msgU)"
+        # the mark (LC-1.3): within 40 percent, the set that uses the least GPU memory; a set that does not load gets none
+        $rowsT = @((New-SpeedResultRow $setF $true '' 31.0 600 9929), (New-SpeedResultRow $setY $false 'out of memory' 99.0 0 0), (New-SpeedResultRow $setF $true '' 36.2 650 10685))
+        $bestT = Get-SpeedBest $rowsT; $noneT = Get-SpeedBest @((New-SpeedResultRow $setF $false 'out of memory' 99.0 0 0))
+        Assert-Check ($bestT -eq $rowsT[0] -and $null -eq $noneT) "the mark goes to the set within 40 percent that uses the least GPU memory, never to a set that does not load (marked: $(if ($bestT) { $bestT.Gen } else { 'none' }) | when no set loads: $(if ($noneT) { $noneT.Gen } else { 'none' }))"
+        # Use (LC-1.5): the row of the boxes as before; a fitted row writes auto, 0 and its free memory; -c stays (G-9)
+        $setU = [SpeedSet]::new(); $setU.Kind = 'yours'; $setU.Ngl = '99'; $setU.Moe = '28'; $setU.UBatch = '2048'; $setU.Kv = 'q8_0'; $setU.FitTargetMiB = -1
+        $msgU = Use-SpeedResult (New-SpeedResultRow $setU $true '' 30.0 600 9000)
+        $useY = $ui.CtxBox.Text -ceq '64768' -and $ui.NglBox.Text -ceq '99' -and $ui.MoeBox.Text -ceq '28' -and $ui['T_UBatch'].Text -ceq '2048' -and [string]$ui['T_CacheTypeK'].SelectedItem.Content -eq 'q8_0' -and $ui.FaChk.IsChecked -and $ui['T_FitTarget'].Text -ceq '2048' -and $msgU -match 'stays at 64768'
+        $setW = [SpeedSet]::new(); $setW.Kind = 'ub'; $setW.Ngl = 'auto'; $setW.Moe = '0'; $setW.UBatch = '2048'; $setW.Kv = 'f16'; $setW.FitTargetMiB = 512
+        $msgW = Use-SpeedResult (New-SpeedResultRow $setW $true '' 36.0 650 10393)
+        $useW = $ui.CtxBox.Text -ceq '64768' -and $ui.NglBox.Text -ceq 'auto' -and $ui.MoeBox.Text -ceq '0' -and $ui['T_FitTarget'].Text -ceq '512' -and [string]$ui['T_CacheTypeK'].SelectedItem.Content -eq 'f16' -and $msgW -match 'layers on the GPU from 99 to auto' -and $msgW -match 'expert layers on the CPU from 28 to 0' -and $msgW -match 'GPU memory to keep free from 2048 to 512' -and $msgW -match 'stays at 64768'
+        Assert-Check ($useY -and $useW) "Use these settings writes the set and keeps the context size; a fitted set writes auto, 0 and its free memory (the boxes: $useY | $msgU | fitted: $useW | $msgW)"
     } finally {
-        $ui.CtxBox.Text = $keepSpeed.Ctx; $ui.NglBox.Text = $keepSpeed.Ngl; $ui.MoeBox.Text = $keepSpeed.Moe; $ui['T_UBatch'].Text = $keepSpeed.Ub; $ui.FaChk.IsChecked = $keepSpeed.Fa; $ui['T_CacheTypeK'].SelectedIndex = $keepSpeed.K; $ui['T_CacheTypeV'].SelectedIndex = $keepSpeed.V
+        $ui.CtxBox.Text = $keepSpeed.Ctx; $ui.NglBox.Text = $keepSpeed.Ngl; $ui.MoeBox.Text = $keepSpeed.Moe; $ui['T_FitTarget'].Text = $keepSpeed.Fit; $ui['T_UBatch'].Text = $keepSpeed.Ub; $ui.FaChk.IsChecked = $keepSpeed.Fa; $ui['T_CacheTypeK'].SelectedIndex = $keepSpeed.K; $ui['T_CacheTypeV'].SelectedIndex = $keepSpeed.V
     }
     # the speed test (plan AC-2.4): it is work, it waits for other work, Start waits for it; the table. The
     # context box is empty here, so no load can start, even in a copy without a guard.
@@ -7301,15 +7362,26 @@ if ($SelfTest) {
         $lbS = $ui.LogBox.Text.Length; Start-Server; $saidS = $ui.LogBox.Text.Substring($lbS) -match 'the speed test of the Performance page runs'
         $script:speedTest = $null
         Assert-Check ($isWork -and -not $btnRun -and $saidS) "the speed test counts as work, and Start waits for it (work: $isWork | its button: $btnRun | Start refused: $saidS)"
-        $rowsS = [System.Collections.Generic.List[object]]::new()
-        $rowsS.Add([pscustomobject]@{ Ngl = '99'; Moe = '28'; UBatch = '2048'; Kv = 'f16'; Loaded = $true; Why = ''; Prompt = 600.0; Gen = 30.0; GpuGB = 11.1 })
-        $rowsS.Add([pscustomobject]@{ Ngl = '99'; Moe = '24'; UBatch = '2048'; Kv = 'f16'; Loaded = $false; Why = 'out of memory'; Prompt = 0; Gen = 0; GpuGB = 0 })
-        $rowsS.Add([pscustomobject]@{ Ngl = '99'; Moe = '32'; UBatch = '2048'; Kv = 'f16'; Loaded = $true; Why = ''; Prompt = 650.0; Gen = 36.0; GpuGB = 10.4 })
+        # the table (LC-1.4): the set, the speed with the lowest and highest reading, the GPU memory, what llama.cpp did
+        $tf = [SpeedSet]::new(); $tf.Kind = 'fitted'; $tf.Ngl = 'auto'; $tf.Moe = '0'; $tf.UBatch = '512'; $tf.Kv = 'f16'; $tf.FitTargetMiB = 1024
+        $tf2 = [SpeedSet]::new(); $tf2.Kind = 'fitted'; $tf2.Ngl = 'auto'; $tf2.Moe = '0'; $tf2.UBatch = '512'; $tf2.Kv = 'f16'; $tf2.FitTargetMiB = 512
+        $ty = [SpeedSet]::new(); $ty.Kind = 'yours'; $ty.Ngl = '0'; $ty.Moe = '95'; $ty.UBatch = '512'; $ty.Kv = 'f16'; $ty.FitTargetMiB = -1
+        $fitS = [FitReport]::Parse([string[]]@('common_params_fit_impl:   - CUDA0 (NVIDIA GeForce RTX 4070): 41 layers (29 overflowing),  9929 MiB used,  1105 MiB free', 'load_tensors: offloaded 42/42 layers to GPU'))
+        $cpuS = [FitReport]::Parse([string[]]@('load_tensors: offloaded 0/42 layers to GPU'))
+        $rowsS = @((New-SpeedResultRow $tf $true '' 31.0 600 9929 $fitS @(5.0, 30.5, 31.5)), (New-SpeedResultRow $tf2 $false 'the same placement as auto, 1024 MiB free: stopped, no measurement' 0 0 0 $fitS -Same),
+            (New-SpeedResultRow $ty $true '' 9.8 90 600 $cpuS @(9.0, 9.7, 9.9)), (New-SpeedResultRow $tf2 $false 'Likely cause: out of memory.' 0 0 0),
+            (New-SpeedResultRow $ty $true '' 5.0 50 -1))
         Show-SpeedTable 'done' ([pscustomobject]@{ Rows = $rowsS })
         $tbl = @($ui.SpeedTestBox.Text -split "`r`n")
-        $fast = @($tbl | Where-Object { $_ -match '<- fastest' })
-        $noFit = @($tbl | Where-Object { $_ -match '^99\s+24\s.*does not fit' }).Count
-        Assert-Check ($fast.Count -eq 1 -and $fast[0] -match '^99\s+32\s' -and $noFit -eq 1) "the table marks the fastest set that fits ($(if ($fast.Count) { ($fast -join ' / ').Trim() } else { 'no mark' }) | does not fit: $noFit)"
+        $sSeen = [ordered]@{
+            Marked = @($tbl | Where-Object { $_ -match '<- marked' }).Count -eq 1 -and @($tbl | Where-Object { $_ -match '<- marked' })[0] -match '^auto, 1024 MiB free\s'
+            Fitted = [bool](@($tbl | Where-Object { $_ -match '^auto, 1024 MiB free\s+31\.0 t/s \(30\.5 to 31\.5\).*9\.7 GB.*41 layers on the GPU, the experts of 29 off the GPU' }).Count)
+            Same = [bool](@($tbl | Where-Object { $_ -match '^auto, 512 MiB free\s+stopped: the same placement as auto, 1024 MiB free' }).Count)
+            Cpu = [bool](@($tbl | Where-Object { $_ -match '^yours: -ngl 0, moe 95\s+9\.8 t/s.*the CPU only: no layer is on the GPU' }).Count)
+            Failed = [bool](@($tbl | Where-Object { $_ -match '^auto, 512 MiB free\s+did not load: Likely cause: out of memory\.' }).Count)
+            # a load with no buffer line: its GPU memory was not read (-1), and the table says so
+            Unread = [bool](@($tbl | Where-Object { $_ -match '^yours: -ngl 0, moe 95\s+5\.0 t/s.*GPU not read' }).Count) -and (Get-SpeedGpuMiB @()) -eq -1 -and (Get-SpeedGpuMiB @('load_tensors:        CUDA0 model buffer size =  9000.00 MiB')) -eq 9000 }
+        Assert-Check (@($sSeen.Values | Where-Object { -not $_ }).Count -eq 0) "the table names each set, its speed, its GPU memory and what llama.cpp did, and marks one set (LC-1.4; $(@($sSeen.Keys | ForEach-Object { "$_ $($sSeen[$_])" }) -join ' | ') | $($tbl -join ' / '))"
     } finally {
         $script:upd = $keepSt.Upd; $script:speedTest = $keepSt.St; $ui.SpeedTestText.Text = $keepSt.Text; $ui.CtxBox.Text = $keepSt.Ctx; $ui.SpeedTestBox.Text = $keepSt.Box; Update-SpeedTestBtn
     }
@@ -7352,11 +7424,54 @@ if ($SelfTest) {
             noKey = $a1 -notcontains '--api-key-file'; noTools = $a1 -notcontains '--tools'; noExtra = $a1 -notcontains '--seed'
             host = (& $argOf $a1 '--host') -ceq '127.0.0.1' -and @($a1 | Where-Object { $_ -ceq '--port' }).Count -eq 1 -and (& $argOf $a1 '--port') -cne '8099'
             slot = (& $argOf $a1 '-np') -ceq '1' -and @($a1 | Where-Object { $_ -ceq '-np' }).Count -eq 1
-            set = (& $argOf $a1 '-ngl') -ceq '99' -and (& $argOf $a1 '--n-cpu-moe') -ceq '0' -and (& $argOf $a1 '-ub') -ceq '512' -and (& $argOf $a1 '-fa') -ceq 'on' -and (& $argOf $a1 '-ctk') -ceq 'f16' -and (& $argOf $a1 '-ctv') -ceq 'f16'
+            set = (& $argOf $a1 '-ngl') -ceq 'auto' -and (& $argOf $a1 '--n-cpu-moe') -ceq '0' -and (& $argOf $a1 '--fit-target') -ceq '1024' -and (& $argOf $a1 '-ub') -ceq '512' -and (& $argOf $a1 '-fa') -ceq 'on' -and (& $argOf $a1 '-ctk') -ceq 'f16' -and (& $argOf $a1 '-ctv') -ceq 'f16'
             ctx = (& $argOf $a1 '-c') -ceq '4096'
         }
         $argsBad = @($argsOk.Keys | Where-Object { -not $argsOk[$_] })
         Assert-Check ($a1.Count -gt 0 -and $argsBad.Count -eq 0) "a load of the speed test has the arguments of Start with the values of the set (not as wanted: [$($argsBad -join ', ')] | load 1: $($a1 -join ' '))"
+        # Part D (LC-1.3): each set asks 3 questions (each a new text, so no prompt comes from the cache); the first does
+        # not count, and the speed is the median of the others. The next fitted set keeps less memory free. A fitted set
+        # whose fit line has the MiB of an earlier set stops at once, with no measurement; then the boxes load.
+        $script:toolsAnswer = 403; $script:questions = 0; $script:qTexts = [System.Collections.Generic.List[string]]::new()
+        $script:speedAnswers = [System.Collections.Generic.Queue[double]]::new([double[]]@(5.0, 28.0, 32.0))
+        ${function:Start-TestQuestion} = { param([int]$port, [string]$text, [int]$max) $script:questions++; $script:qTexts.Add($text.Substring(0, 12))
+            $g = if ($script:speedAnswers.Count) { $script:speedAnswers.Dequeue() } else { 50.0 }; $resp = [System.Net.Http.HttpResponseMessage]::new([System.Net.HttpStatusCode]::OK)
+            $resp.Content = [System.Net.Http.StringContent]::new('{"choices":[{"message":{"content":"ok"}}],"timings":{"prompt_per_second":' + (600 + $g) + ',"predicted_per_second":' + $g + '}}')
+            [System.Threading.Tasks.Task]::FromResult($resp) }
+        $calls0 = $fakeRun.Calls.Count; $q3 = [ordered]@{}
+        Start-SpeedTest
+        $fitLine = 'common_params_fit_impl:   - CUDA0 (NVIDIA GeForce RTX 4070): 41 layers (29 overflowing),  9929 MiB used,  1105 MiB free'
+        $fakeRun.Lines.Enqueue($fitLine); $fakeRun.Lines.Enqueue('load_tensors:        CUDA0 model buffer size =  9000.00 MiB')
+        for ($k = 0; $k -lt 4; $k++) { Update-SpeedTest }
+        $r1 = $script:speedTest.Rows[0]
+        $q3.Row = "$($r1.Loaded) $($r1.Gen) $($r1.R.GenLow) $($r1.R.GenHigh) $($r1.GpuGB) $($r1.R.Fit.UsedMiB)"
+        $q3.Questions = "$($script:questions) $(@($script:qTexts | Select-Object -Unique).Count)"
+        $a2 = @($fakeRun.Calls[$fakeRun.Calls.Count - 1])
+        $q3.Load2 = "$(& $argOf $a2 '-ngl') $(& $argOf $a2 '--n-cpu-moe') $(& $argOf $a2 '--fit-target') | loads $($fakeRun.Calls.Count - $calls0)"
+        $rec2 = $script:lastLaunch; $fakeRun.Lines.Enqueue($fitLine); Update-SpeedTest
+        $r2 = $script:speedTest.Rows[1]
+        $a3 = @($fakeRun.Calls[$fakeRun.Calls.Count - 1])
+        $q3.Same = "$($r2.Loaded) $($r2.R.SamePlacement) $($r2.Gen) $($r2.R.Gen) | $($r2.Why) | $($rec2.Which): $($rec2.Result)"
+        $q3.Load3 = "$(& $argOf $a3 '-ngl') $(& $argOf $a3 '--n-cpu-moe') $(@($a3) -contains '--fit-target') | loads $($fakeRun.Calls.Count - $calls0) | $($ui.SpeedTestText.Text)"
+        # the load of the boxes gives no buffer line: its GPU memory was not read (-1), not 0 (question a of the lead)
+        for ($k = 0; $k -lt 4; $k++) { Update-SpeedTest }
+        $r3 = $script:speedTest.Rows[2]
+        $q3.Unread = "$($r3.Loaded) $($r3.Gen) $($r3.R.GpuMiB)"
+        Stop-SpeedTest
+        # a llama-server that does not know --fit-target: one fitted set with no --fit-target, and the test says so
+        ${function:Test-ServerOption} = { param([string]$exe, [string]$option) $option -ne '--fit-target' }
+        $calls0 = $fakeRun.Calls.Count; Start-SpeedTest
+        $a4 = @($fakeRun.Calls[$fakeRun.Calls.Count - 1])
+        $q3.NoOption = "$(& $argOf $a4 '-ngl') $(@($a4) -contains '--fit-target') | $($fakeRun.Calls.Count - $calls0) | $($script:speedTest.Note)"
+        Stop-SpeedTest
+        ${function:Test-ServerOption} = { param([string]$exe, [string]$option) $true }
+        ${function:Start-TestQuestion} = { param([int]$port, [string]$text, [int]$max) $script:questions++; $null }
+        $q3Want = [ordered]@{ Row = 'True 30 28 32 8.8 9929'; Questions = '3 3'; Load2 = 'auto 0 512 | loads 2'
+            Same = 'False True 0 0 | the same placement as auto, 1024 MiB free: stopped, no measurement | load 2 of at most 7: same'
+            Load3 = '99 0 False | loads 3 | Load 3 of at most 7...'; Unread = 'True 50 -1'
+            NoOption = 'auto False | 1 | This llama-server does not know --fit-target: llama.cpp fits the layers one time, with 1024 MiB free (its default).' }
+        $q3Diff = @($q3Want.Keys | Where-Object { [string]$q3[$_] -cne [string]$q3Want[$_] } | ForEach-Object { "$_ [$($q3[$_])], want [$($q3Want[$_])]" })
+        Assert-Check ($q3Diff.Count -eq 0) "the speed test asks three questions for each set, tries less free memory, and stops a set with the placement of an earlier one (differs: $($q3Diff -join ' ; '))"
         # RC-4.1 and RC-4.2: the speed test asks /tools before its question; any answer but 403 stops the whole run
         $toolsRes = [ordered]@{}
         foreach ($code in 200, 404, 0, 403) {
@@ -7380,14 +7495,15 @@ if ($SelfTest) {
         $script:toolsAnswer = 403
         Start-SpeedTest
         $tU = $script:speedTest
-        $tU.Rows.Add([pscustomobject]@{ Ngl = '99'; Moe = '4'; UBatch = '2048'; Kv = 'f16'; Loaded = $true; Why = ''; Prompt = 600.0; Gen = 30.0; GpuGB = 5.0 })
+        $setU4 = [SpeedSet]::new(); $setU4.Kind = 'yours'; $setU4.Ngl = '99'; $setU4.Moe = '4'; $setU4.UBatch = '2048'; $setU4.Kv = 'f16'; $setU4.FitTargetMiB = -1
+        Add-SpeedRow $setU4 $true '' 30.0 600.0 5120
         Complete-SpeedTest
         $useOn1 = $ui.SpeedTestUseBtn.Visibility -eq 'Visible' -and $ui.SpeedTestUseBtn.IsEnabled
         $ui.CtxBox.Text = '8192'; $useCtx = $ui.SpeedTestUseBtn.IsEnabled; $textOff = $ui.SpeedTestText.Text -match 'is off'
         $moeBefore = $ui.MoeBox.Text
         $ui.SpeedTestUseBtn.RaiseEvent([Windows.RoutedEventArgs]::new([Windows.Controls.Primitives.ButtonBase]::ClickEvent))
         $clickRefused = $ui.MoeBox.Text -ceq $moeBefore -and $ui.SpeedTestUseBtn.Visibility -eq 'Visible'
-        $ui.CtxBox.Text = '4096'; $useBack = $ui.SpeedTestUseBtn.IsEnabled; $textBack = $ui.SpeedTestText.Text -match 'The fastest set that fits is marked'
+        $ui.CtxBox.Text = '4096'; $useBack = $ui.SpeedTestUseBtn.IsEnabled; $textBack = $ui.SpeedTestText.Text -match 'The marked set is the best one that loaded'
         $ui.VisionChk.IsChecked = $false; $ui.VisionChk.RaiseEvent([Windows.RoutedEventArgs]::new([Windows.Controls.Primitives.ButtonBase]::ClickEvent)); $useImages = $ui.SpeedTestUseBtn.IsEnabled
         $ui.VisionChk.IsChecked = $true; $ui.VisionChk.RaiseEvent([Windows.RoutedEventArgs]::new([Windows.Controls.Primitives.ButtonBase]::ClickEvent))
         [System.IO.File]::WriteAllBytes((Join-Path $spDir 'Other-Q4.gguf'), [byte[]](1, 2, 3)); Update-Models
@@ -8316,9 +8432,8 @@ if ($SelfTest) {
             $dSeen["$($c.Name) setup"] = [string](@($script:testRows | Where-Object { $_.State -eq 'failed' } | Select-Object -Last 1).Detail)
             # the speed test
             $script:testRunner = & $mkFake $c.Lines
-            $script:speedTest = [pscustomobject]@{ Exe = 'C:\x\llama-server.exe'; Model = 'C:\m\x.gguf'; Ctx = '4096'; Base = [string[]]@('-m', 'C:\m\x.gguf', '-c', '4096'); Mmproj = ''; NoAgent = $false; Sets = @(Get-SpeedSets | Select-Object -First 1); Index = 0
-                Rows = [System.Collections.Generic.List[object]]::new(); Port = 8125; Started = Get-Date; Ask = $null; Asked = $null
-                Buffers = [System.Collections.Generic.List[string]]::new(); LoadLog = [LoadLog]::new(); Facts = (Get-MemoryFacts) }
+            $script:speedTest = New-SpeedTestState 'C:\x\llama-server.exe' 'C:\m\x.gguf' '4096' ([string[]]@('-m', 'C:\m\x.gguf', '-c', '4096')) '' $false $true '99' '0'
+            $script:speedTest.Set = [SpeedPlan]::Next($script:speedTest.Plan, '99', '0', $true); $script:speedTest.Load = 1; $script:speedTest.Port = 8125; $script:speedTest.Started = Get-Date; $script:speedTest.Facts = (Get-MemoryFacts)
             $script:testCts = [System.Threading.CancellationTokenSource]::new()
             $dSpeed = $script:speedTest
             Update-SpeedTest
@@ -8685,9 +8800,12 @@ if ($SelfTest) {
         $script:testRunner | Add-Member -Force -MemberType ScriptMethod -Name WaitOutput -Value $fLate
         Update-SetupTest
         $fSeen.SetupLateLines = & $fCopy
-        # the speed test: load 1 ends, load 2 is stopped by the user
+        # the speed test: load 1 ends, load 2 is stopped by the user. The boxes of the layers are not auto and 0, so a
+        # second load (the values of the boxes) comes after a fitted load that ends (SpeedPlan).
         $script:testRunner = & $mkG; & $applyG
+        $fKeepNgl = $ui.NglBox.Text; $fKeepMoe = $ui.MoeBox.Text; $ui.NglBox.Text = '99'; $ui.MoeBox.Text = '0'
         Start-SpeedTest
+        $ui.NglBox.Text = $fKeepNgl; $ui.MoeBox.Text = $fKeepMoe
         $fRec1 = $script:lastLaunch
         $script:testRunner.ExitCode = 3; $script:testRunner.Running = $false
         $script:testRunner | Add-Member -Force -MemberType ScriptMethod -Name WaitOutput -Value $fLate
@@ -8717,8 +8835,8 @@ if ($SelfTest) {
     }
     # the texts with no temp folder and no user folder in them (the repository is public)
     # the number of the sets of the speed test depends on the computer: the check is not about it
-    foreach ($k in @($gSeen.Keys)) { $gSeen[$k] = ([string]$gSeen[$k]).Replace($gDir, '<dir>').Replace($keyFile, '<key file>') -replace 'Load 1 of \d+\.\.\.', 'Load 1 of N...' }
-    foreach ($k in @($mSeen.Keys)) { $mSeen[$k] = [string]$mSeen[$k] -replace 'Load 1 of \d+\.\.\.', 'Load 1 of N...' }
+    foreach ($k in @($gSeen.Keys)) { $gSeen[$k] = ([string]$gSeen[$k]).Replace($gDir, '<dir>').Replace($keyFile, '<key file>') -replace 'Load 1 of (at most )?\d+\.\.\.', 'Load 1 of N...' }
+    foreach ($k in @($mSeen.Keys)) { $mSeen[$k] = [string]$mSeen[$k] -replace 'Load 1 of (at most )?\d+\.\.\.', 'Load 1 of N...' }
     $gRun = 'Not started: the last build failed and the old programs could not be put back. Press Build again on the Update tab.'
     $gDamaged = 'The llama-server.exe of this computer is damaged: its headers are cut off. Build again on the Update tab, or download the programs again on the Setup page.'
     $gGone = 'Not started: the model file is not on the disk:'; $gPart = 'Not started: a part of the model is not on the disk:'; $gAgain = 'Forge read the models folder again. Select a model.'
@@ -9588,10 +9706,7 @@ if ($SelfTest) {
         $fake2 | Add-Member -MemberType ScriptMethod -Name WaitOutput -Value { param($ms) $script:v2Log.Add('output') }
         $fake2 | Add-Member -MemberType ScriptMethod -Name Start -Value { param($exe, $arguments, $cwd, $key, $envs) $script:v2Log.Add('start'); $script:v2AtStart = $this.Lines.Count }
         $script:testRunner = $fake2
-        $sets2 = @(Get-SpeedSets | Select-Object -First 3)
-        $script:speedTest = [pscustomobject]@{ Exe = 'C:\x\llama-server.exe'; Model = 'C:\m\x.gguf'; Ctx = '4096'; Base = [string[]]@('-m', 'C:\m\x.gguf', '-c', '4096'); Mmproj = ''; NoAgent = $false; Sets = $sets2; Index = -1
-            Rows = [System.Collections.Generic.List[object]]::new(); Port = 0; Started = $null; Ask = $null; Asked = $null
-            Buffers = [System.Collections.Generic.List[string]]::new(); LoadLog = [LoadLog]::new(); Facts = $null }
+        $script:speedTest = New-SpeedTestState 'C:\x\llama-server.exe' 'C:\m\x.gguf' '4096' ([string[]]@('-m', 'C:\m\x.gguf', '-c', '4096')) '' $false $true '99' '0'
         $cts2 = [System.Threading.CancellationTokenSource]::new(); $script:testCts = $cts2
         Start-NextSpeedLoad
         $v2.Order = $script:v2Log -join ' '; $v2.AtStart = $script:v2AtStart; $v2.Cancelled = $cts2.IsCancellationRequested
@@ -9601,11 +9716,12 @@ if ($SelfTest) {
         Update-SpeedTest
         $r0 = $script:speedTest.Rows[0]; $v2.Died = "$($r0.Loaded) $($r0.Why)"
         # a row with speeds, shown with the German number format of Windows
-        $script:speedTest.Rows.Add([pscustomobject]@{ Ngl = '99'; Moe = '32'; UBatch = '512'; Kv = 'f16'; Loaded = $true; Why = ''; Prompt = 655.4; Gen = 30.5; GpuGB = 11.4 })
+        $setV2 = [SpeedSet]::new(); $setV2.Kind = 'yours'; $setV2.Ngl = '99'; $setV2.Moe = '32'; $setV2.UBatch = '512'; $setV2.Kv = 'f16'; $setV2.FitTargetMiB = -1
+        Add-SpeedRow $setV2 $true '' 30.5 655.4 11673.6
         [System.Globalization.CultureInfo]::CurrentCulture = 'de-DE'
         Show-SpeedTable 'x'
         [System.Globalization.CultureInfo]::CurrentCulture = $keepV2.Cul
-        $v2.Table = [bool]($ui.SpeedTestBox.Text -match '655\.4\s+30\.5\s+11\.4 GB') -and -not ($ui.SpeedTestBox.Text -match '30,5')
+        $v2.Table = [bool]($ui.SpeedTestBox.Text -match '30\.5 t/s.*655\.4.*11\.4 GB') -and -not ($ui.SpeedTestBox.Text -match '30,5')
         # Cancel offers no set
         Stop-SpeedTest
         $v2.Offer = [bool]$script:speedBest -or [string]$ui.SpeedTestUseBtn.Visibility -eq 'Visible'
