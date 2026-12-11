@@ -4259,11 +4259,12 @@ function Complete-SpeedTest([string]$text = 'The test is complete.', [switch]$St
     $script:speedFor = [pscustomobject]@{ Model = [string]$t.Model; Ctx = [string]$t.Ctx; Mmproj = [string]$t.Mmproj }
     $ui.SpeedTestCancelBtn.Visibility = 'Collapsed'
     $ui.SpeedTestUseBtn.Visibility = if ($script:speedBest) { 'Visible' } else { 'Collapsed' }
-    # with no marked set, the summary says whether the sets loaded: a set that loaded and gave no speed (a question that
-    # failed) names its reason (nit 6 of the review of 25a830f)
+    # with no marked set, the summary says whether a set loaded: a set that loaded and gave no speed (a question that
+    # failed) names its reason (nit 6 of the review of 25a830f). It never says that the sets loaded: some may not have.
+    # A measured row whose answers gave the speed 0 has no reason: then the sentence says that.
     $noSpeed = @($t.Rows | Where-Object { $_.Loaded -and $_.Gen -le 0 })
     $done = if ($Stopped) { $text } elseif ($script:speedBest) { "$text The marked set is the best one that loaded. Use these settings writes it on this page.$(if ($note) { ' ' + $note })" }
-            elseif ($noSpeed.Count) { "$text The sets loaded, but the test question failed: $($noSpeed[0].Why.TrimEnd('.'))." }
+            elseif ($noSpeed.Count) { "$text No set gave a speed. $(if ($noSpeed[0].Why) { "The test question failed: $($noSpeed[0].Why.TrimEnd('.'))." } else { 'The answers of the test question gave a speed of 0.' })" }
             else { "$text No set loaded at this context size." }
     $script:speedDoneText = if ($t.Note) { "$done $($t.Note)" } else { $done }
     Show-SpeedTable $script:speedDoneText $t
@@ -10170,7 +10171,8 @@ if ($SelfTest) {
     Assert-Check (-not $v2Err -and $v2.Order -ceq 'stop wait output start' -and $v2.AtStart -eq 0 -and $v2.Cancelled) "the next load of the speed test starts after the server before ended and its lines are gone (order: [$($v2.Order)], want [stop wait output start] | old lines at the start: $($v2.AtStart) | question cancelled: $($v2.Cancelled)$(if ($v2Err) { " | error: $v2Err" }))"
     Assert-Check (-not $v2Err -and $v2.Died -ceq 'False the server stopped during the question' -and $v2.Table -and $v2.Offer -eq $false) "the speed test: a server that ends during the question does not fit, the table has one number format, and Cancel offers no set (row: [$($v2.Died)] | table: $($v2.Table) | a set offered after Cancel: $($v2.Offer)$(if ($v2Err) { " | error: $v2Err" }))"
     # B3 (nit 6 of the review of 25a830f): the summary of a test with no marked set says what happened. No set loaded:
-    # the text of before. Sets loaded but no question gave a speed: it says so, with the reason of the first such row.
+    # the text of before. A set loaded but none gave a speed: it says so, with the reason of the first such row, and it
+    # never says that the sets loaded (some may not have: round 2 of Part B).
     $keepB3 = [pscustomobject]@{ Test = $script:speedTest; Best = $script:speedBest; For = $script:speedFor; Done = $script:speedDoneText; Text = $ui.SpeedTestText.Text; Box = $ui.SpeedTestBox.Text; Use = $ui.SpeedTestUseBtn.Visibility; Cancel = $ui.SpeedTestCancelBtn.Visibility }
     $b3 = [ordered]@{}; $b3Err = ''
     try {
@@ -10183,14 +10185,19 @@ if ($SelfTest) {
         Add-SpeedRow $b3Set $true 'the answer had no timings' 0 0 5120
         Add-SpeedRow $b3Set $true 'no answer in 3 minutes' 0 0 5120
         Complete-SpeedTest; $b3.LoadedNoSpeed = $script:speedDoneText
+        # a set that loaded and whose answers gave the speed 0: a measured row with the reason '' (round 2 of Part B)
+        $script:speedTest = New-SpeedTestState 'x.exe' 'C:\m\B3-Q4.gguf' '512' @() '' $false $true 'auto' '0'
+        Add-SpeedRow $b3Set $true '' 0 0 5120 $null @(0.0, 0.0, 0.0)
+        Complete-SpeedTest; $b3.SpeedZero = $script:speedDoneText
     } catch { $b3Err = "$_" } finally {
         $script:speedTest = $keepB3.Test; $script:speedBest = $keepB3.Best; $script:speedFor = $keepB3.For; $script:speedDoneText = $keepB3.Done
         $ui.SpeedTestText.Text = $keepB3.Text; $ui.SpeedTestBox.Text = $keepB3.Box; $ui.SpeedTestUseBtn.Visibility = $keepB3.Use; $ui.SpeedTestCancelBtn.Visibility = $keepB3.Cancel
     }
     $b3Want = [ordered]@{ NoneLoaded = 'The test is complete. No set loaded at this context size.'
-        LoadedNoSpeed = 'The test is complete. The sets loaded, but the test question failed: the answer had no timings.' }
+        LoadedNoSpeed = 'The test is complete. No set gave a speed. The test question failed: the answer had no timings.'
+        SpeedZero = 'The test is complete. No set gave a speed. The answers of the test question gave a speed of 0.' }
     $b3Diff = @($b3Want.Keys | Where-Object { [string]$b3[$_] -cne $b3Want[$_] } | ForEach-Object { "$_ [$($b3[$_])], want [$($b3Want[$_])]" })
-    Assert-Check (-not $b3Err -and $b3Diff.Count -eq 0) "the summary of a speed test with no marked set says whether the sets loaded, and why the question failed (B3; differs: $($b3Diff -join ' ; ')$(if ($b3Err) { " | error: $b3Err" }))"
+    Assert-Check (-not $b3Err -and $b3Diff.Count -eq 0) "the summary of a speed test with no marked set says whether a set loaded, and why no set gave a speed (B3; differs: $($b3Diff -join ' ; ')$(if ($b3Err) { " | error: $b3Err" }))"
     # Part D (LC-1.6): at Ready the State card gives the GPU memory that the server took (Show-GpuTook, called by
     # Update-Status after Set-State Ready): the free GPU memory before the start minus at Ready. Under 85 percent of
     # TestGpuMiB of the record of the model it says that less of the model is on the GPU. The record of the last start
