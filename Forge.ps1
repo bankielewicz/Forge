@@ -1957,24 +1957,23 @@ $script:serverLoadModes = 'auto', 'none', 'mmap', 'mlock', 'mmap+mlock', 'dio'
 # value of another option (an alias named "--load-mode") and sets nothing. With none on the command line, Start
 # gets the mode of LLAMA_ARG_LOAD_MODE, as Start passes the environment of Forge to the server; else the mode is
 # "default" (auto).
-# $NoExtra: the loads of the speed test, which get no extra options (Get-ServerArgs -NoExtra) and no LLAMA_ARG_*
-# names (Get-TestEnv).
-function Get-LaunchLoadMode([switch]$NoExtra) {
+# $SpeedTest: the loads of the speed test. They run in the mode that the controls of Forge give the next Start
+# (Start-SpeedTest puts it on their command line, as they get no extra options), and they get no LLAMA_ARG_* names
+# (Get-TestEnv).
+function Get-LaunchLoadMode([switch]$SpeedTest) {
     $extra = [string]$ui.ExtraBox.Text
     $mode = ''
     if ($extra -match '(^|\s)(--load[-_]mode|-lm)(\s|=|$)') {
-        if (-not $NoExtra) {
-            $l = @($extra.Trim() -split '\s+')
-            for ($i = 0; $i + 1 -lt $l.Count; $i++) {
-                if ($l[$i] -cmatch '^(--load[-_]mode|-lm)$' -and $l[$i + 1] -cin $script:serverLoadModes) { $mode = $l[$i + 1] }
-            }
+        $l = @($extra.Trim() -split '\s+')
+        for ($i = 0; $i + 1 -lt $l.Count; $i++) {
+            if ($l[$i] -cmatch '^(--load[-_]mode|-lm)$' -and $l[$i + 1] -cin $script:serverLoadModes) { $mode = $l[$i + 1] }
         }
     } else {
         $d = $script:tune | Where-Object { $_.Name -eq 'LoadMode' }
         $t = Get-TuneText $d
         if ($t -and $d.Map.ContainsKey($t)) { $mode = [string]$d.Map[$t] }
     }
-    if (-not $mode -and -not $NoExtra -and [string]$env:LLAMA_ARG_LOAD_MODE -cin $script:serverLoadModes) { $mode = [string]$env:LLAMA_ARG_LOAD_MODE }
+    if (-not $mode -and -not $SpeedTest -and [string]$env:LLAMA_ARG_LOAD_MODE -cin $script:serverLoadModes) { $mode = [string]$env:LLAMA_ARG_LOAD_MODE }
     return $(if (-not $mode -or $mode -ceq 'auto') { 'default' } else { $mode })
 }
 function Get-ModelSettingsNow {
@@ -2046,7 +2045,7 @@ function Confirm-LaunchMemory([string]$For) {
     $f.Memory = Get-MemoryFacts
     $path = [string]$ui.ModelBox.SelectedItem.Path
     $f.LastLoadCommits = if ($path -and $script:modelSettings.ContainsKey($path)) { [string]$script:modelSettings[$path].CommitByMode } else { '' }
-    $f.LoadMode = Get-LaunchLoadMode -NoExtra:($For -eq 'SpeedTest')
+    $f.LoadMode = Get-LaunchLoadMode -SpeedTest:($For -eq 'SpeedTest')
     if (-not @([LaunchCheck]::Evaluate($f, 'memory')).Count) { return $true }
     $f.Memory.LargestPrograms = Get-LargestPrograms
     $w = @([LaunchCheck]::Evaluate($f, 'memory'))[0]
@@ -4041,6 +4040,9 @@ function Start-SpeedTest {
     $ctx = $ui.CtxBox.Text.Trim()
     # the arguments of Start, taken one time: a box that changes during the test does not change its loads
     $base = [string[]]@(Get-ServerArgs -NoExtra)
+    # the load mode of the extra options: the box is not on the list then (Get-TuneArgs), and the extra options are not
+    $lm = Get-LaunchLoadMode -SpeedTest
+    if ($ui.ExtraBox.Text -match '(^|\s)(--load[-_]mode|-lm)(\s|=|$)' -and $lm -ne 'default') { $base += @('--load-mode', $lm) }
     $mi = [array]::IndexOf($base, '--mmproj')
     $exe = (Resolve-Path -LiteralPath $script:ServerExe).Path
     $script:speedTest = [pscustomobject]@{ Problems = @($script:launchProblems); Exe = $exe; Model = $model; Ctx = $ctx; Base = $base; Mmproj = $(if ($mi -ge 0 -and $mi + 1 -lt $base.Count) { $base[$mi + 1] } else { '' }); NoAgent = (Test-ServerOption $exe '--no-agent'); Sets = @(Get-SpeedSets); Index = -1
@@ -8372,7 +8374,7 @@ if ($SelfTest) {
         $script:ModelsDir = $gDir; Update-Models
         $script:gStarts = 0
         $mkG = { $f = [pscustomobject]@{ Running = $false; ExitCode = 0; JobError = ''; Lines = [System.Collections.Concurrent.ConcurrentQueue[string]]::new(); P = [pscustomobject]@{ Id = 4246; StartTime = [datetime]'2026-12-10T10:00:00' } }
-            $f | Add-Member -MemberType ScriptMethod -Name Start -Value { param($exe, $arguments, $cwd, $key, $envs) $script:gStarts++; $this.Running = $true }
+            $f | Add-Member -MemberType ScriptMethod -Name Start -Value { param($exe, $arguments, $cwd, $key, $envs) $script:gStarts++; $script:gArgs = @($arguments); $this.Running = $true }
             $f | Add-Member -MemberType ScriptMethod -Name Stop -Value { $this.Running = $false }
             $f | Add-Member -MemberType ScriptMethod -Name WaitOutput -Value { param($ms) }
             $f.P | Add-Member -MemberType ScriptMethod -Name WaitForExit -Value { param($ms) $true }; $f }
@@ -8493,7 +8495,12 @@ if ($SelfTest) {
         # start is the one of its command line: for Start the extra options win over the box; the loads of the speed
         # test get no extra options. The gate and the record of the start find it in one way.
         foreach ($mc in @(@{ Name = 'extra wins'; Who = 'Start'; Extra = '--load-mode mmap'; Box = 1; Free = 20480; Rec = 'mmap=27853' },
-                @{ Name = 'speed no extra'; Who = 'SpeedTest'; Extra = '--load-mode mmap'; Box = 1; Free = 20480; Rec = 'default=27853' },
+                # a note of the lead on 6c540e9: the loads of the speed test run in the load mode that the controls of Forge
+                # give the next Start: a valid --load-mode of the extra options wins over the box; LLAMA_ARG_* stay out
+                @{ Name = 'speed, extra wins'; Who = 'SpeedTest'; Extra = '--load-mode mmap'; Box = 1; Free = 20480; Rec = 'mmap=27853' },
+                @{ Name = 'speed, the last of the extra'; Who = 'SpeedTest'; Extra = '--load-mode none --threads 8 --load-mode mmap'; Box = 0; Free = 20480; Rec = 'mmap=27853' },
+                @{ Name = 'speed, the box'; Who = 'SpeedTest'; Extra = ''; Box = 1; Free = 20480; Rec = 'none=27853' },
+                @{ Name = 'speed, alias'; Who = 'SpeedTest'; Extra = '--alias --load-mode=mmap'; Box = 1; Free = 20480; Rec = 'default=27853' },
                 @{ Name = 'other mode'; Who = 'Start'; Extra = ''; Box = 2; Free = 20480; Rec = 'none=27853' },
                 @{ Name = 'other mode, short'; Who = 'Start'; Extra = ''; Box = 2; Free = 1946; Rec = 'none=27853' },
                 @{ Name = 'record of before'; Who = 'Start'; Extra = ''; Box = 0; Free = 20480; Rec = '' },
@@ -8528,9 +8535,11 @@ if ($SelfTest) {
             # the record: one number for each load mode (Bryan, 2026-12-11)
             $rec = Get-ModelSettingsNow; $rec | Add-Member -NotePropertyName TestGpuMiB -NotePropertyValue ''; $rec | Add-Member -NotePropertyName CommitByMode -NotePropertyValue $mc.Rec
             $script:modelSettings = @{}; $script:modelSettings[$gModel] = $rec
-            $script:gFree = $mc.Free; $script:gYes = $true; $script:gAsked.Clear(); $script:startSnapshot = $null
+            $script:gFree = $mc.Free; $script:gYes = $true; $script:gAsked.Clear(); $script:startSnapshot = $null; $script:gArgs = @()
             if ($mc.Who -eq 'Start') { Start-Server } else { $ui.SpeedTestText.Text = ''; Start-SpeedTest }
-            $mSeen["mode: $($mc.Name)"] = "asked $($script:gAsked.Count): $($script:gAsked -join ' ') | starts $($script:gStarts)$(if ($mc.Who -eq 'Start') { " | record mode: $($script:startSnapshot.Mode)" })"
+            # the load mode on the command line of the first load of the speed test ("-": none)
+            $gLm = [array]::IndexOf([string[]]$script:gArgs, '--load-mode'); $gLm = if ($gLm -ge 0) { $script:gArgs[$gLm + 1] } else { '-' }
+            $mSeen["mode: $($mc.Name)"] = "asked $($script:gAsked.Count): $($script:gAsked -join ' ') | starts $($script:gStarts)$(if ($mc.Who -eq 'Start') { " | record mode: $($script:startSnapshot.Mode)" } else { " | load mode: $gLm" })"
             $script:test = $null; $script:setupBusy = $false; $script:speedTest = $null
             if ($script:state -ne 'Stopped') { Set-State 'Stopped' 'Stopped' }
         }
@@ -8720,25 +8729,30 @@ if ($SelfTest) {
     $mAskM = 'Windows has 1.9 GB of commit memory free. The last load of this model with load mode mmap took 27.2 GB. The largest programs: vmmemWSL 62.0 GB, sqlservr 28.2 GB.'
     $mTop = 'The largest programs: vmmemWSL 62.0 GB, sqlservr 28.2 GB.'; $mFixM = 'Stop a program that holds memory, or make the page file larger.'
     $mFix = 'Stop a program that holds memory, make the page file larger, or set Load mode to mmap (it needs less commit memory, but reads a prompt at less than half the speed).'
-    $wD = "asked 1: Windows has 20.0 GB of commit memory free. The last load of this model with the default load mode took 27.2 GB. $mTop $mFix Start anyway? | starts 1 | record mode: default"
+    # in the default mode the remedy does not promise the gain of mmap (a note of the lead on 6c540e9)
+    $mFixD = 'Stop a program that holds memory, or make the page file larger. Load mode mmap needs less commit memory, but the default load mode is most often mmap already.'
+    $wD = "asked 1: Windows has 20.0 GB of commit memory free. The last load of this model with the default load mode took 27.2 GB. $mTop $mFixD Start anyway? | starts 1 | record mode: default"
     $wM = "asked 1: Windows has 20.0 GB of commit memory free. The last load of this model with load mode mmap took 27.2 GB. $mTop $mFixM Start anyway? | starts 1 | record mode: mmap"
     $mNo = 'Not started: the commit memory of Windows is low.'
     $mFloor = 'Windows has 1.9 GB of commit memory free. No load of this model is known; under 4.0 GB a load is likely to fail. The largest programs: vmmemWSL 62.0 GB, sqlservr 28.2 GB.'
     $mWant = [ordered]@{
-        'Start record, short, No' = "asked 1: $mAsk $mFix Start anyway? | starts 0 | $mNo"
-        'SpeedTest record, short, No' = "asked 1: $mAsk $mFix Start anyway? | starts 0 | $mNo"
-        'Start record, short, Yes' = "asked 1: $mAsk $mFix Start anyway? | starts 1 | Forge: $mAsk $mFix"
-        'SpeedTest record, short, Yes' = "asked 1: $mAsk $mFix Start anyway? | starts 1 | Load 1 of N..."
+        'Start record, short, No' = "asked 1: $mAsk $mFixD Start anyway? | starts 0 | $mNo"
+        'SpeedTest record, short, No' = "asked 1: $mAsk $mFixD Start anyway? | starts 0 | $mNo"
+        'Start record, short, Yes' = "asked 1: $mAsk $mFixD Start anyway? | starts 1 | Forge: $mAsk $mFixD"
+        'SpeedTest record, short, Yes' = "asked 1: $mAsk $mFixD Start anyway? | starts 1 | Load 1 of N..."
         'Start record, enough' = 'asked 0:  | starts 1 | '
         'SpeedTest record, enough' = 'asked 0:  | starts 1 | Load 1 of N...'
-        'Start no record, short' = "asked 1: $mFloor $mFix Start anyway? | starts 0 | $mNo"
-        'SpeedTest no record, short' = "asked 1: $mFloor $mFix Start anyway? | starts 0 | $mNo"
+        'Start no record, short' = "asked 1: $mFloor $mFixD Start anyway? | starts 0 | $mNo"
+        'SpeedTest no record, short' = "asked 1: $mFloor $mFixD Start anyway? | starts 0 | $mNo"
         'Start no record, enough' = 'asked 0:  | starts 1 | '
         'SpeedTest no record, enough' = 'asked 0:  | starts 1 | Load 1 of N...'
         'Start mmap, short' = "asked 1: $mAskM Stop a program that holds memory, or make the page file larger. Start anyway? | starts 0 | $mNo"
         'SpeedTest mmap, short' = "asked 1: $mAskM Stop a program that holds memory, or make the page file larger. Start anyway? | starts 0 | $mNo"
         'mode: extra wins' = "asked 1: Windows has 20.0 GB of commit memory free. The last load of this model with load mode mmap took 27.2 GB. $mTop $mFixM Start anyway? | starts 1 | record mode: mmap"
-        'mode: speed no extra' = "asked 1: Windows has 20.0 GB of commit memory free. The last load of this model with the default load mode took 27.2 GB. $mTop $mFix Start anyway? | starts 1"
+        'mode: speed, extra wins' = "asked 1: Windows has 20.0 GB of commit memory free. The last load of this model with load mode mmap took 27.2 GB. $mTop $mFixM Start anyway? | starts 1 | load mode: mmap"
+        'mode: speed, the last of the extra' = "asked 1: Windows has 20.0 GB of commit memory free. The last load of this model with load mode mmap took 27.2 GB. $mTop $mFixM Start anyway? | starts 1 | load mode: mmap"
+        'mode: speed, the box' = "asked 1: Windows has 20.0 GB of commit memory free. The last load of this model with load mode none took 27.2 GB. $mTop $mFix Start anyway? | starts 1 | load mode: none"
+        'mode: speed, alias' = "asked 1: Windows has 20.0 GB of commit memory free. The last load of this model with the default load mode took 27.2 GB. $mTop $mFixD Start anyway? | starts 1 | load mode: -"
         'mode: other mode' = 'asked 0:  | starts 1 | record mode: mmap'
         'mode: other mode, short' = "asked 1: Windows has 1.9 GB of commit memory free. No load of this model with load mode mmap is known; under 4.0 GB a load is likely to fail. $mTop $mFixM Start anyway? | starts 1 | record mode: mmap"
         'mode: record of before' = 'asked 0:  | starts 1 | record mode: default'
@@ -8760,7 +8774,7 @@ if ($SelfTest) {
         'mode: env auto' = $wD
         'mode: env, the box wins' = 'asked 0:  | starts 1 | record mode: none'
         'mode: env, the extra options win' = 'asked 0:  | starts 1 | record mode: none'
-        'mode: env, speed test' = "asked 1: Windows has 20.0 GB of commit memory free. The last load of this model with the default load mode took 27.2 GB. $mTop $mFix Start anyway? | starts 1"
+        'mode: env, speed test' = "asked 1: Windows has 20.0 GB of commit memory free. The last load of this model with the default load mode took 27.2 GB. $mTop $mFixD Start anyway? | starts 1 | load mode: -"
         Record = 'mmap=27853'; RoundTrip = 'mmap=27853 | 4096'; Kept = 'mmap=27853'; AliasSaved = 'default=30000;mmap=27853'
         EachMode = 'default=30000;none=26624;mmap=11878'; Shape = 'CommitByMode TestGpuMiB = default=30000;none=26624;mmap=11878'; EachRoundTrip = 'default=30000;none=26624;mmap=11878'
         Bad = '[] [] 4096 | old names: False False'; ModeWord = 'mmap+mlock=11878'; NoMode = '[]'; Pairs = 'none=26624;mmap=11878'; Offer = 'Collapsed'; Use = 'False'

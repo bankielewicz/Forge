@@ -123,8 +123,12 @@ public static class LaunchCheck {
         var lines = new List<string>();
         lines.Add(first);
         if (f.Memory.LargestPrograms != null && f.Memory.LargestPrograms.Length > 0) lines.Add("The largest programs: " + string.Join(", ", f.Memory.LargestPrograms) + ".");
+        // the default of llama-server is "mmap, unless a device does not support it" (common/arg.cpp of b13039): in the
+        // default mode the line does not promise the gain of mmap (a note of the lead on 6c540e9, LC-3.4)
         lines.Add(string.Equals(f.LoadMode, "mmap", StringComparison.OrdinalIgnoreCase)
             ? "Stop a program that holds memory, or make the page file larger."
+            : string.Equals(f.LoadMode, "default", StringComparison.OrdinalIgnoreCase)
+            ? "Stop a program that holds memory, or make the page file larger. Load mode mmap needs less commit memory, but the default load mode is most often mmap already."
             : "Stop a program that holds memory, make the page file larger, or set Load mode to mmap (it needs less commit memory, but reads a prompt at less than half the speed).");
         var p = new LaunchProblem(); p.Id = "commit"; p.Severity = Severity.Warn; p.Lines = lines.ToArray();
         return p;

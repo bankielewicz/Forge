@@ -148,7 +148,7 @@ namespace Forge.Native.Tests {
         public void Commit_WithARecord() {
             var w = Warn(Commit(1946, "default=27853"));
             Assert.NotNull(w);
-            Assert.Equal(new[] { "Windows has 1.9 GB of commit memory free. The last load of this model with the default load mode took 27.2 GB.", "Stop a program that holds memory, make the page file larger, or set Load mode to mmap (it needs less commit memory, but reads a prompt at less than half the speed)." }, w.Lines);
+            Assert.Equal(new[] { "Windows has 1.9 GB of commit memory free. The last load of this model with the default load mode took 27.2 GB.", "Stop a program that holds memory, or make the page file larger. Load mode mmap needs less commit memory, but the default load mode is most often mmap already." }, w.Lines);
             Assert.Null(Warn(Commit(30720, "default=27853")));
             Assert.DoesNotContain(LaunchCheck.Evaluate(Commit(1946, "default=27853"), "memory"), p => p.Severity == Severity.Refuse);
             // a record under the floor: the record decides, not the floor
@@ -211,6 +211,19 @@ namespace Forge.Native.Tests {
             // a mode with no number of its own: the floor, and the text names the mode
             Assert.Null(Warn(Commit(20480, both, "default")));
             Assert.Equal("Windows has 1.9 GB of commit memory free. No load of this model with the default load mode is known; under 4.0 GB a load is likely to fail.", Warn(Commit(1946, both, "default")).Lines[0]);
+        }
+
+        // A note of the lead on 6c540e9 (LC-3.4): the default of llama-server is "mmap, unless a device does not support it",
+        // so in the default mode the remedy does not promise the gain of mmap. Another mode that is not mmap keeps it.
+        [Fact]
+        public void Commit_TheRemedyOfEachMode() {
+            string fixOther = "Stop a program that holds memory, make the page file larger, or set Load mode to mmap (it needs less commit memory, but reads a prompt at less than half the speed).";
+            string fixDefault = "Stop a program that holds memory, or make the page file larger. Load mode mmap needs less commit memory, but the default load mode is most often mmap already.";
+            Assert.Equal(fixDefault, Warn(Commit(1946, "", "default")).Lines[1]);
+            Assert.Equal(fixDefault, Warn(Commit(1946, "", "DEFAULT")).Lines[1]);
+            Assert.Equal(fixOther, Warn(Commit(1946, "", "none")).Lines[1]);
+            Assert.Equal(fixOther, Warn(Commit(1946, "", "dio")).Lines[1]);
+            Assert.Equal("Stop a program that holds memory, or make the page file larger.", Warn(Commit(1946, "", "mmap")).Lines[1]);
         }
 
         // A pair with no mode, or with a number that is not digits over 0, is no number: it matches no start.
