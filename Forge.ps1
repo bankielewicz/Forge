@@ -9740,7 +9740,7 @@ if ($SelfTest) {
     # Round 3 (Bryan, 2026-12-10): Forge's C# comes from lib\Forge.Native.dll, a .NET SDK build of src\, so a normal
     # start compiles nothing (a virus scanner refused some of it compiled in memory). Each class is from that file.
     $n1Dll = Join-Path $lib 'Forge.Native.dll'
-    $n1Loc = foreach ($n1T in 'LlamaProcRunner', 'LlamaLoadProgress', 'LlamaStats', 'LlamaKillJob', 'LlamaGui.FinalPath', 'FitReport', 'FitDevice', 'LoadDiagnosis', 'LoadLog', 'MemoryFacts', 'LaunchLimits', 'LaunchCheck', 'LaunchFacts', 'LaunchProblem', 'Severity') { $n1Ty = $n1T -as [type]; "$n1T=$(if ($n1Ty) { $n1Ty.Assembly.Location } else { 'none' })" }
+    $n1Loc = foreach ($n1T in 'LlamaProcRunner', 'LlamaLoadProgress', 'LlamaStats', 'LlamaKillJob', 'LlamaGui.FinalPath', 'FitReport', 'FitDevice', 'LoadDiagnosis', 'LoadLog', 'MemoryFacts', 'LaunchLimits', 'LaunchCheck', 'LaunchFacts', 'LaunchProblem', 'Severity', 'SpeedPlan', 'SpeedSet', 'SpeedRow') { $n1Ty = $n1T -as [type]; "$n1T=$(if ($n1Ty) { $n1Ty.Assembly.Location } else { 'none' })" }
     $n1Bad = @($n1Loc | Where-Object { ($_ -split '=', 2)[1] -ne $n1Dll })
     Assert-Check ($script:nativeFrom -eq 'lib' -and $n1Bad.Count -eq 0) "the C# of Forge comes from lib\Forge.Native.dll, so a normal start compiles nothing (from: [$($script:nativeFrom)] | .NET $([Environment]::Version) | not from the DLL: [$($n1Bad -join ' ')]$(if ($script:nativeError) { " | $($script:nativeError)" }))"
     # The DLL matches the source: the hash that the build wrote beside it equals the hash of src\ now. Line ends do
