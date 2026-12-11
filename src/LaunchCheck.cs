@@ -134,14 +134,19 @@ public static class LaunchCheck {
         return p;
     }
 
+    // Forge checks each path on the UI thread. Let llama.cpp check larger sets when it loads the model.
+    const int MaxPartsToCheck = 128;
     static readonly Regex Split = new Regex(@"^(.*)-(\d{5})-of-(\d{5})\.gguf$");
 
-    // The files of a model: each part of a split model ("-00001-of-00003.gguf", the rule of Get-Models), else the file.
+    // List the parts of a split model when the count is in range. Otherwise keep the selected file.
     public static string[] ModelParts(string modelPath) {
         if (string.IsNullOrEmpty(modelPath)) return new string[0];
         Match m = Split.Match(modelPath);
         if (!m.Success) return new[] { modelPath };
         int n = int.Parse(m.Groups[3].Value, CultureInfo.InvariantCulture);
+        if (n == 0 || n > MaxPartsToCheck) return new[] { modelPath };
+        // Both numbers have five digits, so their text sorts in number order.
+        if (string.CompareOrdinal(m.Groups[2].Value, m.Groups[3].Value) > 0) return new[] { modelPath };
         var r = new string[n];
         for (int i = 0; i < n; i++) r[i] = m.Groups[1].Value + "-" + (i + 1).ToString("00000", CultureInfo.InvariantCulture) + "-of-" + m.Groups[3].Value + ".gguf";
         return r;

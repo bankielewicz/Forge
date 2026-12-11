@@ -133,6 +133,31 @@ namespace Forge.Native.Tests {
             Assert.Empty(LaunchCheck.ModelParts(null));
         }
 
+        [Theory]
+        [InlineData(@"C:\M\Big-Q4-00001-of-00129.gguf")]
+        [InlineData(@"C:\M\Big-Q4-00001-of-99999.gguf")]
+        public void ModelParts_OverTheLimit_ReturnsOnlyTheSelectedFile(string path) {
+            Assert.Equal(new[] { path }, LaunchCheck.ModelParts(path));
+        }
+
+        [Fact]
+        public void ModelParts_AtTheLimit_ReturnsAllPartsInOrder() {
+            var expected = Enumerable.Range(1, 128).Select(i => $@"C:\M\Big-Q4-{i:D5}-of-00128.gguf").ToArray();
+            Assert.Equal(expected, LaunchCheck.ModelParts(@"C:\M\Big-Q4-00001-of-00128.gguf"));
+        }
+
+        [Fact]
+        public void ModelParts_ZeroCount_ReturnsOnlyTheSelectedFile() {
+            const string path = @"C:\M\Big-Q4-00001-of-00000.gguf";
+            Assert.Equal(new[] { path }, LaunchCheck.ModelParts(path));
+        }
+
+        [Fact]
+        public void ModelParts_PartAboveTheCount_ReturnsOnlyTheSelectedFile() {
+            const string path = @"C:\M\Big-Q4-00003-of-00002.gguf";
+            Assert.Equal(new[] { path }, LaunchCheck.ModelParts(path));
+        }
+
         // the record of the model: the commit memory of the last load in each load mode ("none=26624;mmap=11878")
         static LaunchFacts Commit(long free, string commits, string mode = "default") {
             var f = new LaunchFacts(); f.Memory = new MemoryFacts(); f.Memory.CommitFreeMiB = free; f.Memory.CommitLimitMiB = 127386;
