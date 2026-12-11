@@ -5732,7 +5732,14 @@ function Backup-Programs {
         if (Test-WentBack) { Add-UpdLog 'The build that Go back replaced stays in bin.went-back: this build made no new copy.' }
         return
     }
-    if (-not (Test-Path -LiteralPath (Join-Path $bin 'llama-server.exe'))) { return }
+    # no programs in bin (a first build of a new clone): the line says only what Forge knows here, not what a later
+    # step (Go back) will do. It sets no backupMade: a failed build that rolls back by itself here would be new (Bryan
+    # decides it).
+    if (-not (Test-Path -LiteralPath (Join-Path $bin 'llama-server.exe'))) {
+        if (Test-CopyManifest $old) { Add-UpdLog "There is no llama-server.exe in bin, so this build makes no copy of the programs. A complete earlier copy is in $old" }
+        else { Add-UpdLog 'There is no llama-server.exe in bin, so this build makes no copy of the programs.' }
+        return
+    }
     # replace the copy only with programs that run
     if (-not (Get-BuiltVersion)) {
         if (Test-CopyManifest $old) { $script:backupMade = $true; Add-UpdLog "The programs in bin do not run. Kept the earlier copy in $old" }
@@ -8219,6 +8226,21 @@ if ($SelfTest) {
             $gErr6 = ''; try { Backup-Programs } catch { $gErr6 = $_.Exception.Message }
             ${function:Get-BuiltVersion} = $gRun
             $chkG.NoRunSaid = -not $gErr6 -and -not $script:backupMade -and $ui.UpdLog.Text.Substring($lbG).Contains('This build has no way back.')
+            # with no llama-server.exe in bin (a first build of a new clone) the line says only what Forge knows: this
+            # build makes no copy, and a complete earlier copy is there or is not. It sets no backupMade, and it never
+            # says "no way back", "Kept" or what Go back will do (the lead, 2026-12-11)
+            # (bin holds another program, as after a build that stopped before llama-server.exe was linked)
+            $gExe = Join-Path $gBin 'llama-server.exe'; $gExeKeep = Get-Content -LiteralPath $gExe -Raw; Remove-Item -LiteralPath $gExe -Force
+            $gCli = Join-Path $gBin 'llama-cli.exe'; Set-Content -LiteralPath $gCli -Value 'cli' -Encoding ascii
+            $lbG2 = $ui.UpdLog.Text.Length; $gErr7 = ''; try { Backup-Programs } catch { $gErr7 = $_.Exception.Message }
+            $gLog7 = $ui.UpdLog.Text.Substring($lbG2)
+            $chkG.NoExeNone = -not $gErr7 -and -not $script:backupMade -and $gLog7.Contains('There is no llama-server.exe in bin, so this build makes no copy of the programs.') -and -not $gLog7.Contains('no programs') -and -not $gLog7.Contains('way back') -and -not $gLog7.Contains('Kept') -and -not $gLog7.Contains('Go back')
+            Copy-Item -LiteralPath $gOut -Destination $gOld -Recurse
+            $lbG3 = $ui.UpdLog.Text.Length; $gErr8 = ''; try { Backup-Programs } catch { $gErr8 = $_.Exception.Message }
+            $gLog8 = $ui.UpdLog.Text.Substring($lbG3).Replace($gOld, '<copy>')
+            $chkG.NoExeKept = -not $gErr8 -and -not $script:backupMade -and (Test-PreviousBuild) -and $gLog8.Contains('so this build makes no copy of the programs. A complete earlier copy is in <copy>') -and -not $gLog8.Contains('Go back') -and -not $gLog8.Contains('Kept') -and -not $gLog8.Contains('way back')
+            $script:backupMade = $false; Remove-Item -LiteralPath $gOld -Recurse -Force
+            Set-Content -LiteralPath $gExe -Value $gExeKeep.Trim() -Encoding ascii; Remove-Item -LiteralPath $gCli -Force
             Copy-Item -LiteralPath $gBin -Destination $gOld -Recurse; Write-CopyManifest $gOld
             $script:backupMade = $false; Remove-Item -LiteralPath $gOld -Recurse -Force; [System.IO.Directory]::Move($gOut, $gSide)
             Copy-Item -LiteralPath $gBin -Destination "$gOld.new" -Recurse; Write-CopyManifest "$gOld.new"
