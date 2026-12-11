@@ -5324,7 +5324,7 @@ function Backup-Programs {
         if (Test-WentBack) { Add-UpdLog 'The build that Go back replaced stays in bin.went-back: this build made no new copy.' }
         return
     }
-    if (-not (Test-Path -LiteralPath (Join-Path $bin 'llama-server.exe'))) { return }
+    if (-not (Test-Path -LiteralPath (Join-Path $bin 'llama-server.exe'))) { Add-UpdLog 'There is no llama-server.exe in bin, so this build makes no copy of the programs. This build has no way back.'; return }
     # replace the copy only with programs that run
     if (-not (Get-BuiltVersion)) {
         if (Test-CopyManifest $old) { $script:backupMade = $true; Add-UpdLog "The programs in bin do not run. Kept the earlier copy in $old" }
@@ -7728,6 +7728,11 @@ if ($SelfTest) {
             $gErr6 = ''; try { Backup-Programs } catch { $gErr6 = $_.Exception.Message }
             ${function:Get-BuiltVersion} = $gRun
             $chkG.NoRunSaid = -not $gErr6 -and -not $script:backupMade -and $ui.UpdLog.Text.Substring($lbG).Contains('This build has no way back.')
+            # and with no llama-server.exe in bin, the log says it too
+            $gExe = Join-Path $gBin 'llama-server.exe'; $gExeKeep = Get-Content -LiteralPath $gExe -Raw; Remove-Item -LiteralPath $gExe -Force
+            $lbG2 = $ui.UpdLog.Text.Length; $gErr7 = ''; try { Backup-Programs } catch { $gErr7 = $_.Exception.Message }
+            Set-Content -LiteralPath $gExe -Value $gExeKeep.Trim() -Encoding ascii
+            $chkG.NoExeSaid = -not $gErr7 -and -not $script:backupMade -and $ui.UpdLog.Text.Substring($lbG2).Contains('This build has no way back.')
             Copy-Item -LiteralPath $gBin -Destination $gOld -Recurse; Write-CopyManifest $gOld
             $script:backupMade = $false; Remove-Item -LiteralPath $gOld -Recurse -Force; [System.IO.Directory]::Move($gOut, $gSide)
             Copy-Item -LiteralPath $gBin -Destination "$gOld.new" -Recurse; Write-CopyManifest "$gOld.new"
