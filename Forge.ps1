@@ -315,9 +315,10 @@ function Get-ModelMmproj([string]$modelPath, $recs = $null) {
     return $null
 }
 
+# The folder and the names are read literally: PowerShell reads "[" and "]" in a -Path or a -like pattern as a pattern.
 function Get-Models([string]$dir) {
-    if (-not (Test-Path $dir)) { return @() }
-    $all = Get-ChildItem -Path $dir -Recurse -Filter *.gguf -File
+    if (-not (Test-Path -LiteralPath $dir)) { return @() }
+    $all = Get-ChildItem -LiteralPath $dir -Recurse -Filter *.gguf -File
     # the records of checked files (Set-FileRecord) tell which picture file belongs to which model file
     $recs = (Get-ModelsData).files
     $list = foreach ($f in $all) {
@@ -327,7 +328,8 @@ function Get-Models([string]$dir) {
         if ($f.Name -match '^(.*)-(\d{5})-of-(\d{5})\.gguf$') {
             if ($Matches[2] -ne '00001') { continue }
             $name = $Matches[1]
-            $parts = @($all | Where-Object { $_.DirectoryName -eq $f.DirectoryName -and $_.Name -like "$name-*-of-$($Matches[3]).gguf" })
+            $stem = [System.Management.Automation.WildcardPattern]::Escape($name)
+            $parts = @($all | Where-Object { $_.DirectoryName -eq $f.DirectoryName -and $_.Name -like "$stem-*-of-$($Matches[3]).gguf" })
         }
         # the picture file by the rule of Get-ModelMmproj; Start asks the rule again
         $mmproj = Get-ModelMmproj $f.FullName $recs
@@ -7648,6 +7650,42 @@ if ($SelfTest) {
         $fitInHelp = $fitHelp -match '--fit-target(?![\w-])'; $fitKnown = Test-ServerOption $script:ServerExe '--fit-target' '1024'
         Assert-Check ($fitInHelp -eq $fitKnown) "the answer for --fit-target agrees with --help of this llama-server (in the help text: $fitInHelp | Test-ServerOption: $fitKnown)"
     }
+    # Review of pull request #3, item 4: brackets in the name of the models folder or of a model. PowerShell reads "[" and
+    # "]" in a -Path or a -like pattern as a pattern: "Models [fast]" matches "Models f", and not itself. Get-Models lists
+    # the models of the folder itself, the part count of a split model with "[" in its name is right, the signature of the
+    # folder has the same files, and Update-Models puts the models in the box. The folders are made with .NET, not with a
+    # -Path. Then the folder step of Start-ModelDownload (New-Item -Path) in such a folder, with no network.
+    $bkRoot = Join-Path ([System.IO.Path]::GetTempPath()) ('forge-models-test-' + [guid]::NewGuid().ToString('N'))
+    $bkDir = Join-Path $bkRoot 'Models [fast]'
+    $keepBk = @{ Dir = $script:ModelsDir; Sel = [string]$ui.ModelBox.SelectedItem.Path; Sig = $script:modelsSignature }
+    $bk = [ordered]@{}; $bkErr = ''
+    try {
+        foreach ($d in $bkDir, (Join-Path $bkRoot 'Models f')) { [void][System.IO.Directory]::CreateDirectory($d) }
+        foreach ($n in 'Fast-Q4.gguf', 'Big [x]-00001-of-00002.gguf', 'Big [x]-00002-of-00002.gguf') { [System.IO.File]::WriteAllBytes((Join-Path $bkDir $n), [byte[]](1, 2, 3)) }
+        [System.IO.File]::WriteAllBytes((Join-Path $bkRoot 'Models f\Other-Q4.gguf'), [byte[]](1, 2, 3))
+        # a folder whose pattern matches no other folder: Test-Path of the pattern says False for it
+        [void][System.IO.Directory]::CreateDirectory((Join-Path $bkRoot 'Alone [q]')); [System.IO.File]::WriteAllBytes((Join-Path $bkRoot 'Alone [q]\Solo-Q4.gguf'), [byte[]](1, 2, 3))
+        $bk.Alone = (@(Get-Models (Join-Path $bkRoot 'Alone [q]') | ForEach-Object { $_.Name }) -join ' | ')
+        $bkList = @(Get-Models $bkDir)
+        $bk.Names = (@($bkList | ForEach-Object { $_.Name } | Sort-Object) -join ' | ')
+        $bk.Parts = [string](@($bkList | Where-Object { $_.Name -ceq 'Big [x]' }) | ForEach-Object { $_.Label -replace '^.*, (\d+) parts?\).*$', '$1' })
+        $bkSig = @((Get-ModelsSignature $bkDir) -split "`n" | Where-Object { $_ } | ForEach-Object { ($_ -split '\|')[0] })
+        $bk.Signature = "$($bkSig.Count) files | the models are in it: $(@($bkList | Where-Object { $bkSig -contains $_.Path }).Count) of $($bkList.Count)"
+        $script:ModelsDir = $bkDir; Update-Models
+        $bk.Box = (@($ui.ModelBox.Items | ForEach-Object { $_.Name } | Sort-Object) -join ' | ')
+        # the folder step of Start-ModelDownload: the same call, in the folder of a model under "Models [fast]"
+        $bkNew = Join-Path $bkDir 'owner\Fast-GGUF'
+        New-Item -ItemType Directory -Force -Path $bkNew | Out-Null
+        $bk.NewFolder = "$([System.IO.Directory]::Exists($bkNew)) | folders under the root: $(@([System.IO.Directory]::GetDirectories($bkRoot, '*', 'AllDirectories') | ForEach-Object { $_.Substring($bkRoot.Length + 1) } | Sort-Object) -join ', ')"
+    } catch { $bkErr = "$_" } finally {
+        $script:ModelsDir = $keepBk.Dir; Update-Models
+        for ($i = 0; $i -lt $ui.ModelBox.Items.Count; $i++) { if ($ui.ModelBox.Items[$i].Path -eq $keepBk.Sel) { $ui.ModelBox.SelectedIndex = $i; break } }
+        if ([System.IO.Directory]::Exists($bkRoot)) { [System.IO.Directory]::Delete($bkRoot, $true) }
+    }
+    $bkWant = [ordered]@{ Alone = 'Solo-Q4'; Names = 'Big [x] | Fast-Q4'; Parts = '2'; Signature = '3 files | the models are in it: 2 of 2'; Box = 'Big [x] | Fast-Q4'
+        NewFolder = 'True | folders under the root: Alone [q], Models [fast], Models [fast]\owner, Models [fast]\owner\Fast-GGUF, Models f' }
+    $bkDiff = @($bkWant.Keys | Where-Object { [string]$bk[$_] -cne [string]$bkWant[$_] } | ForEach-Object { "$_ [$($bk[$_])], want [$($bkWant[$_])]" })
+    Assert-Check (-not $bkErr -and $bkDiff.Count -eq 0) "a models folder and a model with brackets in the name: the list, the part count, the signature, the box and a download folder (item 4 of the review; error: [$bkErr] | differs: $($bkDiff -join ' ; '))"
     # Find the fastest settings (plan claim 1, LC-1.1 to 1.5), offline: the arguments of each set, the speed, the
     # memory, Use. The sets come from SpeedPlan (src\SpeedPlan.cs, unit tests in SpeedPlanTests.cs).
     $keepSpeed = @{ Ctx = $ui.CtxBox.Text; Ngl = $ui.NglBox.Text; Moe = $ui.MoeBox.Text; Ub = $ui['T_UBatch'].Text; Fa = $ui.FaChk.IsChecked; K = $ui['T_CacheTypeK'].SelectedIndex; V = $ui['T_CacheTypeV'].SelectedIndex; Fit = $ui['T_FitTarget'].Text }
