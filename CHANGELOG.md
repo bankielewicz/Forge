@@ -19,6 +19,11 @@ What changed in Forge, newest first. The short version, with pictures: [New in F
 - **The model box follows the models folder.** A model that you add or remove shows when you come back to Forge.
 - **A clearer end of the speed test.** When no set gives a speed, the summary says why.
 - **A second start finds the right window.** It no longer brings a test run of Forge to the front.
+- **The speed table marks the best set at the start of its row.** You see the mark without a scroll.
+
+### Fixed
+
+- The API key card said that the speed does not show with a key. That was out of date.
 
 ### For developers
 

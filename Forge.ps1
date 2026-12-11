@@ -6496,12 +6496,16 @@ function Test-WindowHidden { return [bool]($script:trayOn -and -not $win.IsVisib
 
 # The memory of the NVIDIA card, each 3 s. Nobody sees it while the window is hidden, so nothing is read then. The
 # health check and /metrics go on: the menu shows the speed, and a server that ends must show.
+# the used and total MiB of the NVIDIA card: the number of the State card and the text of the bar at the bottom
+function Show-GpuNumbers([int]$used, [int]$total) {
+    $script:gpuMem = @($used, $total)
+    $ui.VramText.Text = 'GPU memory: {0} / {1} GB' -f (Format-GpuGb $used), (Format-GpuGb $total)
+}
 function Update-GpuNumbers {
     if ($script:tick % 3 -ne 0 -or -not $script:nvidiaSmi -or (Test-WindowHidden)) { return }
     try {
         $v = (& $script:nvidiaSmi '--query-gpu=memory.used,memory.total' '--format=csv,noheader,nounits' | Select-Object -First 1) -split ','
-        $script:gpuMem = @([int]$v[0].Trim(), [int]$v[1].Trim())
-        $ui.VramText.Text = 'GPU memory: {0} / {1} GB' -f (Format-GpuGb $script:gpuMem[0]), (Format-GpuGb $script:gpuMem[1])
+        Show-GpuNumbers ([int]$v[0].Trim()) ([int]$v[1].Trim())
     } catch { }
 }
 
@@ -6777,7 +6781,7 @@ $script:snapshotPictures = @('Loading-Server', 'Loading-Chat', 'Server', 'Ready-
 function Get-SampleKeep {
     return [pscustomobject]@{ State = $script:state; StateText = $ui.StateText.Text; Live = $script:live; Gpu = $script:gpuMem; External = $script:external
         StartFacts = $script:startFacts; LoadModel = $script:loadModel; LastLaunch = $script:lastLaunch; Hidden = $script:hidden
-        LogText = $ui.LogBox.Text; LogLines = [string[]]$script:logLines.ToArray()
+        LogText = $ui.LogBox.Text; LogLines = [string[]]$script:logLines.ToArray(); VramText = $ui.VramText.Text
         LivePanel = $ui.LivePanel.Visibility; LiveText = $ui.LiveText.Text; SlotsText = $ui.SlotsText.Text; SpeedText = $ui.SpeedText.Text
         TookVis = $ui.GpuTookText.Visibility; TookText = $ui.GpuTookText.Text; FailPanel = $ui.FailPanel.Visibility; FailText = $ui.FailText.Text; FailRemedy = $ui.FailRemedy.Text
         SpeedTest = $script:speedTest; SpeedBest = $script:speedBest; SpeedFor = $script:speedFor; SpeedDone = $script:speedDoneText
@@ -6787,6 +6791,7 @@ function Restore-SampleKeep($k) {
     $script:live = $k.Live; $script:gpuMem = $k.Gpu; $script:external = $k.External; $script:startFacts = $k.StartFacts; $script:loadModel = $k.LoadModel
     $script:lastLaunch = $k.LastLaunch; $script:hidden = $k.Hidden
     Set-State $k.State $k.StateText
+    $ui.VramText.Text = $k.VramText
     $ui.LivePanel.Visibility = $k.LivePanel; $ui.LiveText.Text = $k.LiveText; $ui.SlotsText.Text = $k.SlotsText; $ui.SpeedText.Text = $k.SpeedText
     $ui.GpuTookText.Visibility = $k.TookVis; $ui.GpuTookText.Text = $k.TookText; $ui.FailPanel.Visibility = $k.FailPanel; $ui.FailText.Text = $k.FailText; $ui.FailRemedy.Text = $k.FailRemedy
     $script:speedTest = $k.SpeedTest; $script:speedBest = $k.SpeedBest; $script:speedFor = $k.SpeedFor; $script:speedDoneText = $k.SpeedDone
@@ -6799,9 +6804,11 @@ function Show-SampleReady {
     $k = Get-SampleKeep
     $script:external = $false; $script:hidden = 0; $script:lastLaunch = $null; $script:loadModel = ''
     Set-State 'Ready' 'Ready'
-    $script:gpuMem = @(10394, 12227)
+    Show-GpuNumbers 10394 12227
     $l = New-LiveNumbers; $l.Gen = 42.7; $l.Prompt = 611.3; $l.RamUsed = 21; $l.RamTotal = 64
-    $l.Slots = [pscustomobject]@{ Busy = 1; Idle = 0; Used = 3412; Ctx = 32768 }
+    # the context of the Context size box when it is a number, and the 4 slots that the server makes by default
+    $ctx = 0; if (-not [int]::TryParse($ui.CtxBox.Text.Trim(), [ref]$ctx) -or $ctx -le 0) { $ctx = 32768 }
+    $l.Slots = [pscustomobject]@{ Busy = 1; Idle = 3; Used = 3412; Ctx = $ctx }
     $script:live = $l
     Show-Live
     $before = [MemoryFacts]::new(); $before.GpuFreeMiB = 11035; $before.GpuTotalMiB = 12227; $script:startFacts = $before
@@ -10675,7 +10682,7 @@ if ($SelfTest) {
     Assert-Check (-not $dcErr -and -not $dcOff -and $dcStand -ceq 'Not-Made.png,ready-server.png') "each picture that the docs show is one that -Snapshot writes (D-c; not written by -Snapshot: [$($dcOff -join ' ; ')] | a stand-in text: [$dcStand], want [Not-Made.png,ready-server.png]$(if ($dcErr) { " | error: $dcErr" }))"
     # Part D (section 4): the three sample states of -Snapshot fill the State card and the speed test from sample data
     # (no server, no request, no file), and each reset puts each control back as it was.
-    $sdRead = { "$($script:state) | $($ui.StateText.Text) | $($ui.LivePanel.Visibility) | $($ui.LiveText.Text) | $($ui.SlotsText.Text) | $($ui.SpeedText.Text) | $($ui.GpuTookText.Visibility) | $($ui.GpuTookText.Text) | $($ui.FailPanel.Visibility) | $($ui.FailText.Text) | $($ui.FailRemedy.Text) | $($ui.SpeedTestText.Text) | $($ui.SpeedTestBox.Text) | $($ui.SpeedTestBox.Visibility) | $($ui.SpeedTestUseBtn.Visibility) | $($ui.LogBox.Text.Length) | $($script:logLines.Count) | $([bool]$script:speedBest) | $([bool]$script:speedTest) | $([bool]$script:live)" }
+    $sdRead = { "$($script:state) | $($ui.StateText.Text) | $($ui.VramText.Text) | $($ui.LivePanel.Visibility) | $($ui.LiveText.Text) | $($ui.SlotsText.Text) | $($ui.SpeedText.Text) | $($ui.GpuTookText.Visibility) | $($ui.GpuTookText.Text) | $($ui.FailPanel.Visibility) | $($ui.FailText.Text) | $($ui.FailRemedy.Text) | $($ui.SpeedTestText.Text) | $($ui.SpeedTestBox.Text) | $($ui.SpeedTestBox.Visibility) | $($ui.SpeedTestUseBtn.Visibility) | $($ui.LogBox.Text.Length) | $($script:logLines.Count) | $([bool]$script:speedBest) | $([bool]$script:speedTest) | $([bool]$script:live)" }
     $sd = [ordered]@{}; $sdErr = ''; $sdBoxV = $ui.SpeedTestBox.Visibility
     try {
         # as in a window that ran no speed test: the table is hidden (-Snapshot runs in such a window)
