@@ -4049,6 +4049,8 @@ function Get-SpeedArgs([string[]]$base, [int]$port, $set, [bool]$noAgent = $fals
 function Read-SpeedTimings([string]$json) {
     $r = try { $json | ConvertFrom-Json } catch { $null }
     if (-not $r -or -not $r.timings) { return $null }
+    # timings with no generation speed gave no speed: no timings, not the speed 0
+    if ($null -eq $r.timings.predicted_per_second) { return $null }
     return [pscustomobject]@{ Prompt = [double]$r.timings.prompt_per_second; Gen = [double]$r.timings.predicted_per_second }
 }
 # the GPU memory of a load, from the buffer lines of llama.cpp ("CUDA0 model buffer size = 9876.54 MiB"). The
@@ -10192,13 +10194,18 @@ if ($SelfTest) {
         $script:speedTest = New-SpeedTestState 'x.exe' 'C:\m\B3-Q4.gguf' '512' @() '' $false $true 'auto' '0'
         Add-SpeedRow $b3Set $true '' 0 0 5120 $null @(0.0, 0.0, 0.0)
         Complete-SpeedTest; $b3.SpeedZero = $script:speedDoneText
+        # an answer whose timings have no generation speed gave no speed (not the speed 0): it is an answer with no
+        # timings (a finding of the stop-time review of d3b1401)
+        $b3.NoGenField = [string](Read-SpeedTimings '{"timings":{"prompt_per_second":600.5}}')
+        $b3.GenZero = [string](Read-SpeedTimings '{"timings":{"prompt_per_second":600.5,"predicted_per_second":0}}').Gen
     } catch { $b3Err = "$_" } finally {
         $script:speedTest = $keepB3.Test; $script:speedBest = $keepB3.Best; $script:speedFor = $keepB3.For; $script:speedDoneText = $keepB3.Done
         $ui.SpeedTestText.Text = $keepB3.Text; $ui.SpeedTestBox.Text = $keepB3.Box; $ui.SpeedTestUseBtn.Visibility = $keepB3.Use; $ui.SpeedTestCancelBtn.Visibility = $keepB3.Cancel
     }
     $b3Want = [ordered]@{ NoneLoaded = 'The test is complete. No set loaded at this context size.'
         LoadedNoSpeed = 'The test is complete. No set gave a speed. The test question failed: the answer had no timings.'
-        SpeedZero = 'The test is complete. No set gave a speed. The answers of the test question gave a speed of 0.' }
+        SpeedZero = 'The test is complete. No set gave a speed. The answers of the test question gave a speed of 0.'
+        NoGenField = ''; GenZero = '0' }
     $b3Diff = @($b3Want.Keys | Where-Object { [string]$b3[$_] -cne $b3Want[$_] } | ForEach-Object { "$_ [$($b3[$_])], want [$($b3Want[$_])]" })
     Assert-Check (-not $b3Err -and $b3Diff.Count -eq 0) "the summary of a speed test with no marked set says whether a set loaded, and why no set gave a speed (B3; differs: $($b3Diff -join ' ; ')$(if ($b3Err) { " | error: $b3Err" }))"
     # Part D (LC-1.6): at Ready the State card gives the GPU memory that the server took (Show-GpuTook, called by
