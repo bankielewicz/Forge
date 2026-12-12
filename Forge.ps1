@@ -4830,9 +4830,18 @@ function Get-DatasetListUri([string]$tab, [string]$query, [string]$cursor) {
     return $u
 }
 
+function Test-DatasetRepo($name) {
+    return ($name -is [string] -and (Test-HfName $name) -and $name -notmatch '\s')
+}
+
+# The trainer also treats the four separators from U+001C to U+001F as spaces.
+function Test-DatasetName($name) {
+    return ($name -is [string] -and $name -cmatch '[^\s\x1c-\x1f]')
+}
+
 function Select-DatasetList($entries, [switch]$IncludePrivate) {
     foreach ($entry in $entries) {
-        if ($entry.id -isnot [string] -or -not (Test-HfName $entry.id) -or $entry.id -match '\s') { continue }
+        if (-not (Test-DatasetRepo $entry.id)) { continue }
         if ($entry.private -and -not $IncludePrivate) { continue }
         $gated = ($entry.gated -is [bool] -and $entry.gated) -or ($entry.gated -is [string] -and $entry.gated -cin 'auto', 'manual')
         $hasText = $false; $other = ''; $license = ''
@@ -4916,10 +4925,96 @@ function Convert-DatasetInfo($answer) {
     $splits = @(foreach ($split in (Get-DatasetFields $config.Value.splits)) {
         [pscustomobject]@{ Name = $split.Name; Rows = $split.Value.num_examples }
     })
+    $preview = $null
+    foreach ($split in $splits) {
+        if (-not (Test-DatasetName $split.Name)) { continue }
+        if ($null -eq $preview) { $preview = $split.Name }
+        if ($split.Name.Equals('train')) { $preview = $split.Name; break }
+    }
     return [pscustomobject]@{
-        Config = $config.Name; Columns = $columns; Splits = $splits
+        Config = $config.Name; Columns = $columns; Splits = $splits; PreviewSplit = $preview
         Shape = [DatasetShape]::Read($columns, $true, $true, $false, $false)
     }
+}
+
+# Only the checked list name and the config and split from info can form an address.
+function Test-DatasetViewer($item, $info) {
+    if (-not (Test-DatasetRepo $item.Repo) -or $item.Private -or $item.Gated -or
+        $item.HasText -isnot [bool] -or -not $item.HasText) { return $false }
+    $listed = $script:dByName[$item.Repo]
+    if ($listed.Private -or $listed.Gated -or $script:dCache[$item.Repo].Shape.Mark -eq 'NeedsToken') { return $false }
+    return (-not $info.NoParquet -and $info.Shape.Mark -ne 'NeedsToken' -and
+        (Test-DatasetName $info.Config) -and (Test-DatasetName $info.PreviewSplit))
+}
+
+function Get-DatasetParquetUri($item, $info) {
+    if (-not (Test-DatasetViewer $item $info)) { return '' }
+    return "$($script:hfDataSite)/parquet?dataset=" + [uri]::EscapeDataString($item.Repo)
+}
+
+function Get-DatasetPreviewUri($item, $info) {
+    if (-not (Test-DatasetViewer $item $info)) { return '' }
+    return "$($script:hfDataSite)/first-rows?dataset=" + [uri]::EscapeDataString($item.Repo) +
+        '&config=' + [uri]::EscapeDataString($info.Config) + '&split=' + [uri]::EscapeDataString($info.PreviewSplit)
+}
+
+# Keep the exact names and JSON types. Add rejects a repeated key. Use the fields before closing the document.
+function Get-DatasetJsonFields($element) {
+    $fields = [System.Collections.Specialized.OrderedDictionary]::new([StringComparer]::Ordinal)
+    foreach ($field in $element.EnumerateObject()) { $fields.Add($field.Name, $field.Value) }
+    return $fields
+}
+
+# A failed answer gives null. Only a complete list can say that the config has no files.
+function Convert-DatasetParquet($a, $item, $info) {
+    if ($a.Ok -isnot [bool] -or -not $a.Ok -or $a.Code -ne 200 -or $a.Text -isnot [string] -or
+        -not (Test-DatasetViewer $item $info)) { return $null }
+    $doc = $null
+    try {
+        $doc = [System.Text.Json.JsonDocument]::Parse($a.Text)
+        $root = Get-DatasetJsonFields $doc.RootElement
+        if ($root['partial'].GetBoolean() -or $root['pending'].GetArrayLength() -or $root['failed'].GetArrayLength()) { return $null }
+        $bySplit = [System.Collections.Specialized.OrderedDictionary]::new([StringComparer]::Ordinal)
+        foreach ($s in $info.Splits) {
+            if (-not (Test-DatasetName $s.Name)) { continue }
+            $bySplit.Add($s.Name, [pscustomobject]@{
+                Name = $s.Name; Rows = $s.Rows; Bytes = 0L; Files = [System.Collections.Generic.List[object]]::new()
+            })
+        }
+        $seen = [System.Collections.Generic.Dictionary[object,long]]::new()
+        $hasFiles = $false
+        foreach ($entry in $root['parquet_files'].EnumerateArray()) {
+            $file = Get-DatasetJsonFields $entry
+            if (-not $item.Repo.Equals($file['dataset'].GetString())) { return $null }
+            $config = $file['config'].GetString(); $split = $file['split'].GetString()
+            $name = $file['filename'].GetString(); $size = $file['size'].GetInt64()
+            if (-not (Test-DatasetName $config) -or -not (Test-DatasetName $split) -or
+                -not (Test-DatasetName $name) -or $name -match '[/\\:\x00]' -or $name -in '.', '..' -or $size -le 0) { return $null }
+            $key = [Tuple]::Create($config, $split, $name)
+            if ($seen.ContainsKey($key)) {
+                if ($seen[$key] -ne $size) { return $null }
+                continue
+            }
+            $seen.Add($key, $size)
+            if (-not $config.Equals($info.Config)) { continue }
+            $part = $bySplit[$split]
+            if (-not $part -or $part.Bytes -gt ([long]::MaxValue - $size)) { return $null }
+            $part.Bytes += $size
+            $part.Files.Add([pscustomobject]@{ Name = $name; Bytes = $size })
+            $hasFiles = $true
+        }
+        # Keep the order of info. Do not report a size for a split missing from a nonempty config.
+        $splits = @($bySplit.psbase.Values)
+        foreach ($part in $splits) {
+            if ($hasFiles -and -not $part.Files.Count) { return $null }
+        }
+        return [pscustomobject]@{
+            Repo = $item.Repo; Config = $info.Config; Columns = $info.Columns
+            Splits = $splits; PreviewSplit = $info.PreviewSplit; NoParquet = -not $hasFiles
+            Shape = [DatasetShape]::Read($info.Columns, $item.HasText, $hasFiles, $item.Gated, $false)
+        }
+    } catch { return $null }
+    finally { if ($doc) { $doc.Dispose() } }
 }
 
 function Get-DatasetRow($item, $info) {
@@ -8132,6 +8227,130 @@ if ($SelfTest) {
             $ui.DatasetsSearchBox.Text = ''; $ui.DatasetsReadyChk.IsChecked = $false; $ui.DatasetsTitle.Text = ''
         }
         Show-Page 'Server'
+    }
+
+    # Keep both sites local. A reader must not start a job or change the list.
+    function Invoke-WithDatasetSample([string]$part, [scriptblock]$body) {
+        $site = $script:hfSite; $viewer = $script:hfDataSite
+        $start = ${function:Start-HfJob}; $jobs = $script:hfJobs; $calls = $script:dsCalls
+        $items = $script:dItems; $names = $script:dByName; $cache = $script:dCache
+        $queue = $script:dQueue; $pause = $script:dSlowUntil
+        try {
+            $script:hfSite = 'http://127.0.0.1:9'; $script:hfDataSite = 'http://127.0.0.1:9'
+            ${function:Start-HfJob} = $dsStartJob; $script:hfJobs = @{}; $script:dsCalls = @()
+            $script:dItems = @(); $script:dByName = @{}; $script:dCache = @{}
+            $script:dQueue = [System.Collections.Generic.Queue[object]]::new()
+            $script:dSlowUntil = [datetime]::MinValue
+            & $body
+            Assert-Check (-not $script:dsCalls.Count -and -not $script:hfJobs.Count -and -not $script:dQueue.Count) "the $part checks start no request (C2a-$part-local)"
+        } catch {
+            Assert-Check $false "the $part checks finish without an error (C2a-$part, line $($_.InvocationInfo.ScriptLineNumber), $($_.Exception.GetType().Name))"
+        } finally {
+            $script:hfSite = $site; $script:hfDataSite = $viewer
+            ${function:Start-HfJob} = $start; $script:hfJobs = $jobs; $script:dsCalls = $calls
+            $script:dItems = $items; $script:dByName = $names; $script:dCache = $cache
+            $script:dQueue = $queue; $script:dSlowUntil = $pause
+        }
+    }
+
+    Invoke-WithDatasetSample 'files' {
+        $item = Select-DatasetList @{ id = 'd/sample'; tags = @('modality:text') }
+        $readInfo = { param($json) Convert-DatasetInfo ($json | ConvertFrom-Json -AsHashtable -NoEnumerate) }
+        $info = & $readInfo @'
+{"dataset_info":{"main":{"features":{"question":{"_type":"Value","dtype":"string"},"answer":{"_type":"Value","dtype":"string"}},
+"splits":{"train":{"num_examples":7473,"num_bytes":3990538},"test":{"num_examples":1319,"num_bytes":719293}}},"socratic":{}}}
+'@
+        $other = & $readInfo '{"dataset_info":{"Default":{},"default":{"splits":{"test":{},"Train":{},"train":{}}}}}'
+        $first = & $readInfo '{"dataset_info":{"x #&\u00e9":{"splits":{"a &b#\u00e9":{},"Train":{}}},"y":{}}}'
+        Assert-Check ($info.Config -ceq 'main' -and $other.Config -ceq 'default' -and ($other.Splits.Name -join ',') -ceq 'test,Train,train') 'the viewer keeps the config and split order from info (C2a-order)'
+        Assert-Check ($other.PreviewSplit -ceq 'train' -and $first.PreviewSplit -ceq "a &b#$([char]233)") "a preview uses train or the first split (C2a-split, train [$($other.PreviewSplit)], first length [$($first.PreviewSplit.Length)])"
+
+        $missing = Get-MissingFunctions 'Get-DatasetParquetUri', 'Get-DatasetPreviewUri', 'Convert-DatasetParquet'
+        $fileUri = ''; $rowUri = ''; $badUri = -1
+        if (-not $missing) {
+            $fileUri = Get-DatasetParquetUri $item $first
+            $rowUri = Get-DatasetPreviewUri $item $first
+            $badUri = 0
+            foreach ($name in '', '../data', 'd/a?x', "d/a`n", 'd/name#', 'd/b&c', 'd/x/y', @('d/name')) {
+                $bad = @{ Repo = $name; HasText = $true }
+                if ((Get-DatasetParquetUri $bad $info) -or (Get-DatasetPreviewUri $bad $info)) { $badUri++ }
+            }
+            foreach ($key in 'Gated', 'Private', 'HasText') {
+                $bad = @{ Repo = $item.Repo; HasText = $true }; $bad[$key] = $key -ne 'HasText'
+                if ((Get-DatasetParquetUri $bad $info) -or (Get-DatasetPreviewUri $bad $info)) { $badUri++ }
+            }
+            foreach ($json in '{}', '{"":{"splits":{"train":{}}}}', '{"a":{"splits":{}}}', '{"b":{"splits":{" ":{},"":{}}}}') {
+                $bad = & $readInfo ('{"dataset_info":' + $json + '}')
+                if ((Get-DatasetParquetUri $item $bad) -or (Get-DatasetPreviewUri $item $bad)) { $badUri++ }
+            }
+        }
+        Assert-Check ($fileUri -ceq 'http://127.0.0.1:9/parquet?dataset=d%2Fsample' -and $rowUri -ceq 'http://127.0.0.1:9/first-rows?dataset=d%2Fsample&config=x%20%23%26%C3%A9&split=a%20%26b%23%C3%A9') "both viewer addresses escape each value (C2a-uris, missing [$missing])"
+        Assert-Check ($badUri -eq 0) "no address without access, a checked name, a config and a split (C2a-no-uri, bad [$badUri])"
+
+        $files = @'
+{"parquet_files":[
+{"dataset":"d/sample","config":"main","split":"test","filename":"0.parquet","size":419088},
+{"dataset":"d/sample","config":"main","split":"train","filename":"0.parquet","size":2306545,"url":"https://example.invalid/unused"},
+{"dataset":"d/sample","config":"socratic","split":"train","filename":"1.parquet","size":2677259},
+{"dataset":"d/sample","config":"socratic","split":"test","filename":"1.parquet","size":486995}],
+"pending":[],"failed":[],"partial":false}
+'@
+        $one = & $readInfo '{"dataset_info":{"main":{"splits":{"train":{"num_examples":4}}}}}'
+        $entry = '{"dataset":"d/sample","config":"main","split":"train","filename":"a.parquet","size":7}'
+        $wrap = { param($entries) '{"parquet_files":[' + $entries + '],"pending":[],"failed":[],"partial":false}' }
+        $parse = { param($json) if (-not $missing) { Convert-DatasetParquet (& $ans $true 200 $json) $item $one } }
+        $result = if (-not $missing) { Convert-DatasetParquet (& $ans $true 200 $files) $item $info }
+        $sizes = ($result.Splits | ForEach-Object { "$($_.Name)=$($_.Rows)/$($_.Bytes)" }) -join ','
+        Assert-Check ($sizes -ceq 'train=7473/2306545,test=1319/419088' -and $result.Shape.Kind -ceq 'pairs' -and $result.Config -ceq 'main' -and $result.PreviewSplit -ceq 'train' -and ($result | ConvertTo-Json -Depth 8) -notmatch 'unused|url') "each split counts only its own Parquet files (C2a-size, rows and bytes [$sizes])"
+        $second = $entry.Replace('a.parquet', 'A.parquet')
+        $third = $entry.Replace('a.parquet', 'a #&\u00e9.parquet').Replace(':7', ':9')
+        $parts = & $parse (& $wrap "$entry,$second,$entry,$third")
+        $partList = ($parts.Splits.Files | ForEach-Object { "$($_.Name)=$($_.Bytes)" }) -join ','
+        Assert-Check ($parts.Splits.Bytes -eq 23 -and $partList -ceq "a.parquet=7,A.parquet=7,a #&$([char]233).parquet=9") "equal lengths count by exact name and a duplicate counts once (C2a-parts, bytes [$($parts.Splits.Bytes)])"
+        $none = & $parse (& $wrap '')
+        $elsewhere = & $parse (& $wrap $entry.Replace('"main"', '"Main"'))
+        Assert-Check ($none.NoParquet -and $elsewhere.NoParquet -and $none.Shape.Why -ceq 'Hugging Face has no Parquet files for it.' -and $elsewhere.Shape.Mark -eq 'NotForTraining') 'only a complete answer can confirm no files for this config (C2a-none)'
+
+        $envelope = & $wrap $entry
+        $invalid = @('', '{', '{}', '[]', 'null', '{"parquet_files":[]}', $envelope.Replace('false','true'),
+            $envelope.Replace('false','"false"'), $envelope.Replace('false','null'), $envelope.Replace('false','false,"partial":true'),
+            $envelope.Replace('false','false,"partial":false'), $envelope.Replace(',"partial":false',''),
+            $envelope.Replace('"pending":[],',''), $envelope.Replace('"failed":[],',''),
+            $envelope.Replace('"pending":[]','"pending":[{}]'), $envelope.Replace('"failed":[]','"failed":[{}]'),
+            $envelope.Replace('[]','{}'), $envelope.Replace('[]','null'), $envelope.Replace("[$entry]",'{}'),
+            $envelope.Replace("[$entry]",'null'), $envelope.Replace($entry,'null'), $envelope.Replace($entry,'[]'))
+        $wrong = @($entry.Replace('d/sample','D/sample'), $entry.Replace('"dataset":"d/sample",',''),
+            $entry.Replace('"main"','["main"]'), $entry.Replace('"train"','"Train"'), $entry.Replace('"train"','""'),
+            $entry.Replace('"a.parquet"','["a.parquet"]'), $entry.Replace('"a.parquet"','" "'), $entry.Replace('a.parquet','dir/file'),
+            $entry.Replace('a.parquet','dir\\file'), $entry.Replace('a.parquet','..'), $entry.Replace('a.parquet','C:file'),
+            $entry.Replace(':7',':8'), $entry.Replace('d/sample','d/other').Replace('main','other'))
+        $numbers = '0','-1','1.0','1e2','"7"','[7]','true','null','9223372036854775808'
+        $accepted = @(-1,-1,-1); $failedRead = $false; $maxSize = $null
+        if (-not $missing) {
+            $accepted = @(0,0,0)
+            foreach ($json in $invalid) { if ($null -ne (& $parse $json)) { $accepted[0]++ } }
+            foreach ($bad in $wrong) { if ($null -ne (& $parse (& $wrap "$entry,$bad"))) { $accepted[1]++ } }
+            foreach ($value in $numbers) { if ($null -ne (& $parse (& $wrap $entry.Replace(':7',":$value")))) { $accepted[2]++ } }
+            $max = $second.Replace(':7', ':9223372036854775807')
+            $maxSize = (& $parse (& $wrap $max)).Splits.Bytes
+            if ($null -ne (& $parse (& $wrap "$entry,$max"))) { $accepted[2]++ }
+            $failedRead = $null -eq (Convert-DatasetParquet (& $ans $false 503 $envelope) $item $one)
+        }
+        Assert-Check ($failedRead -and $accepted[0] -eq 0) "failed, partial, pending and malformed replies give no size or mark (C2a-envelope, accepted $($accepted[0]))"
+        Assert-Check ($accepted[1] -eq 0) "each file must match and have a safe name and consistent size (C2a-metadata, accepted $($accepted[1]))"
+        Assert-Check ($accepted[2] -eq 0 -and $maxSize -eq [long]::MaxValue) "lengths and totals must be positive whole bytes in range (C2a-bytes, accepted $($accepted[2]))"
+
+        $marks = foreach ($repo in 'toy/chat','other/plain') {
+            $row = Select-DatasetList @{ id = $repo; tags = @('modality:text') }
+            $script:dCache[$repo] = $info
+            $shape = (Get-DatasetInfo $row).Shape
+            "$($shape.Mark)/$($shape.Kind)"
+            $row.Gated = $true
+            (Get-DatasetInfo $row).Shape.Mark
+            $row.Gated = $false; $row.HasText = $false
+            (Get-DatasetInfo $row).Shape.Mark
+        }
+        Assert-Check (($marks -join ',') -ceq 'Ready/pairs,NeedsToken,NotForTraining,Ready/pairs,NeedsToken,NotForTraining') "identical columns give the same mark under unrelated names and respect access (C2a-11a, marks [$($marks -join ',')])"
     }
 
     $script:mTab = 'Search'; $script:mSelected = 'a/coder-GGUF'
