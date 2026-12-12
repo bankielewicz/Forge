@@ -2,6 +2,7 @@
 using System;
 using System.Globalization;
 using System.IO;
+using System.Linq;
 using Xunit;
 
 namespace Forge.Native.Tests {
@@ -74,6 +75,19 @@ namespace Forge.Native.Tests {
         }
 
         [Fact]
+        public void Step_ReadsTheLargestGpuValueAndKeepsAStepWithoutOne() {
+            var largest = TrainProgress.Parse(Step + "2,\"gpuMiB\":9223372036854775807}");
+            Assert.Equal(long.MaxValue, largest.GpuMiB);
+            Assert.Null(TrainProgress.Parse(Step + "2,\"gpuMiB\":9223372036854775808}"));
+            var missing = TrainProgress.Parse(Step + "2}");
+            Assert.Equal("step", missing.Event);
+            Assert.Equal(1, missing.Step);
+            Assert.Equal(3, missing.Of);
+            Assert.Equal(2, missing.Loss);
+            Assert.Equal(-1, missing.GpuMiB);
+        }
+
+        [Fact]
         public void ExtraFields_IgnoreOnlySimpleValues() {
             string extra = ",\"flag\":true,\"off\":false,\"empty\":null,\"n\":2,\"note\":\"{[]}\"}";
             Assert.Equal(2, TrainProgress.Parse(Step + "2" + extra).Loss);
@@ -130,22 +144,79 @@ namespace Forge.Native.Tests {
         [InlineData(Error + "disk\"}")]
         [InlineData(Error + "disk\",\"text\":false}")]
         [InlineData(Error + "disk\",\"text\":\"\\ud800\"}")]
-        [InlineData(Error + "disk\",\"text\":\"a\\nb\"}")]
+        [InlineData(Error + "disk\",\"text\":\"a\nb\"}")]
+        [InlineData(Error + "disk\",\"text\":\"a\rb\"}")]
+        [InlineData(Error + "disk\",\"text\":\"a\r\nb\"}")]
         public void InvalidLine_IsLogText(string line) {
             Assert.Null(TrainProgress.Parse(line));
+        }
+
+        static void CheckDiskError(string encoded, string expected) {
+            var last = TrainProgress.Parse(Error + "disk\",\"text\":\"" + encoded + "\"}");
+            Assert.NotNull(last);
+            Assert.Equal("error", last.Event);
+            Assert.Equal("disk", last.Kind);
+            Assert.Equal(expected, last.Text);
+            var end = TrainProgress.End(1, last);
+            Assert.Equal("failed", end.State);
+            Assert.Equal("disk", end.Kind);
+            Assert.Equal("The disk is full.", end.Cause);
+            Assert.Equal("Free space on the disk and try again.", end.Remedy);
+        }
+
+        [Fact]
+        public void RawLoneSurrogate_InErrorTextLeavesTheNextEventReadable() {
+            string lone = new string((char)0xd800, 1);
+            Assert.Null(TrainProgress.Parse(Error + "disk\",\"text\":\"" + lone + "\"}"));
+            CheckDiskError("full", "full");
+        }
+
+        [Theory]
+        [InlineData("a\\nb", "a b")]
+        [InlineData("a\\rb", "a b")]
+        [InlineData("a\\r\\nb", "a b")]
+        [InlineData("a\\r\\n\\r\\n\\n\\rb", "a    b")]
+        [InlineData(" a\\tb ", " a\tb ")]
+        public void ErrorText_ReplacesEachEscapedLineEndWithOneSpace(string encoded, string expected) {
+            CheckDiskError(encoded, expected);
+        }
+
+        [Fact]
+        public void ErrorText_CleansLineEndsBeforeTheCut() {
+            string prefix = new string('a', 298);
+            CheckDiskError(prefix + "\\r\\nbc", prefix + " b");
+            CheckDiskError(prefix + "b\\r\\nc", prefix + "b ");
         }
 
         [Fact]
         public void ErrorText_CountsAUnicodePairAsOneCharacter() {
             string start = Error + "disk\",\"text\":\"" + new string('a', 299);
             Assert.Equal(301, TrainProgress.Parse(start + "\\ud83d\\ude80\"}").Text.Length);
-            Assert.Null(TrainProgress.Parse(start + "bc\"}"));
+            CheckDiskError(new string('a', 299) + "bc", new string('a', 299) + "b");
+        }
+
+        [Fact]
+        public void ErrorText_KeepsTheWholePairAtTheCut() {
+            string prefix = new string('a', 299);
+            CheckDiskError(prefix + "\\ud83d\\ude80more", prefix + "\ud83d\ude80");
+        }
+
+        [Fact]
+        public void ErrorText_KeepsThreeHundredPairs() {
+            string pairs = string.Concat(Enumerable.Repeat("\ud83d\ude80", 300));
+            CheckDiskError(pairs + "more", pairs);
+        }
+
+        [Fact]
+        public void ErrorText_DropsAPairBeyondTheCut() {
+            string prefix = new string('a', 300);
+            CheckDiskError(prefix + "\\ud83d\\ude80", prefix);
         }
 
         [Theory]
         [InlineData("gpu-memory", "The GPU memory was full.", "Close programs that use the GPU, or select a smaller model.")]
         [InlineData("no-gpu", "PyTorch finds no GPU.", "Check that PyTorch can use your NVIDIA GPU.")]
-        [InlineData("no-rows", "The data has no usable row.", "Check the columns or select another dataset.")]
+        [InlineData("no-rows", "The data has too few usable rows for one step.", "Check the columns or select another dataset.")]
         [InlineData("missing-file", "A file is missing.", "Download the missing model or data files again.")]
         [InlineData("disk", "The disk is full.", "Free space on the disk and try again.")]
         [InlineData("other", "The cause is not known.", "Check the last lines of the log.")]
@@ -154,6 +225,8 @@ namespace Forge.Native.Tests {
             var last = TrainProgress.Parse(Error + kind + "\",\"text\":\"<untrusted>\"}");
             Assert.Equal("<untrusted>", last.Text);
             Assert.Equal(kind == "new-kind" ? "other" : kind, last.Kind);
+            Assert.Equal(cause, last.Cause);
+            Assert.Equal(remedy, last.Remedy);
             var end = TrainProgress.End(1, last);
             Assert.Equal("failed", end.State);
             Assert.Equal(last.Kind, end.Kind);

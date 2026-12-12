@@ -91,7 +91,8 @@ public class TrainProgress {
         if (Event == "error") {
             string kind = ReadText(data, "kind");
             Text = ReadText(data, "text");
-            if (!InOrder(data, ErrorFields) || kind == null || Text == null || !OneLine(Text)) return false;
+            if (!InOrder(data, ErrorFields) || kind == null || Text == null) return false;
+            Text = CleanErrorText(Text);
             SetError(kind);
             return true;
         }
@@ -109,14 +110,14 @@ public class TrainProgress {
         return true;
     }
 
-    static bool OneLine(string text) {
+    static string CleanErrorText(string text) {
+        text = text.Replace("\r\n", " ").Replace('\r', ' ').Replace('\n', ' ');
         int count = 0;
-        foreach (char c in text) {
-            if (c == '\n' || c == '\r') return false;
-            // A pair of Unicode escapes counts as one character in the trainer.
-            if (!char.IsLowSurrogate(c) && ++count > MaxErrorChars) return false;
+        for (int i = 0; i < text.Length; i++) {
+            // The trainer counts a Unicode pair once. Keep both halves together.
+            if (!char.IsLowSurrogate(text[i]) && ++count > MaxErrorChars) return text.Substring(0, i);
         }
-        return true;
+        return text;
     }
 
     // Keep the text from the trainer separate from the cause and the remedy on the page (TR-3.8).
@@ -129,7 +130,7 @@ public class TrainProgress {
             Cause = "PyTorch finds no GPU.";
             Remedy = "Check that PyTorch can use your NVIDIA GPU.";
         } else if (kind == "no-rows") {
-            Cause = "The data has no usable row.";
+            Cause = "The data has too few usable rows for one step.";
             Remedy = "Check the columns or select another dataset.";
         } else if (kind == "missing-file") {
             Cause = "A file is missing.";
