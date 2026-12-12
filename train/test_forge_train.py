@@ -13,6 +13,7 @@ from contextlib import chdir, redirect_stderr, redirect_stdout
 from decimal import Decimal
 from pathlib import Path
 from types import ModuleType
+from types import SimpleNamespace
 from unittest.mock import Mock, call, patch
 
 import forge_train
@@ -2364,3 +2365,175 @@ class TrainerListTests(unittest.TestCase):
         data = b"My._-Name==1 " + field + b"\nmy-name==2 \\\r\n  " + field
         with self.assertRaisesRegex(ValueError, "Duplicate package my-name"):
             parse_trainer_list(data)
+
+
+SMOKE_TOOL = Path(__file__).resolve().parents[1] / "tools" / "Test-Trainer.ps1"
+
+
+def read_smoke():
+    if not SMOKE_TOOL.is_file():
+        raise AssertionError("Missing tools/Test-Trainer.ps1")
+    source = SMOKE_TOOL.read_text(encoding="ascii")
+    programs = re.findall(r"^\$program = @'\n(.*?)\n'@$", source, re.M | re.S)
+    if len(programs) != 1:
+        raise AssertionError("Expected one literal smoke program")
+
+    def standard_only(name, *args, **kwargs):
+        if name in {"subprocess", "importlib"}:
+            return ModuleType(name)
+        if name.split(".")[0] not in sys.stdlib_module_names:
+            raise AssertionError("Unexpected package import")
+        return builtins.__import__(name, *args, **kwargs)
+
+    module = ModuleType("smoke_checks")
+    module.__builtins__ = dict(vars(builtins), __import__=standard_only)
+    exec(compile(programs[0], "smoke", "exec", optimize=2), vars(module))
+    return module
+
+
+def smoke_events(adapter, cpu):
+    return [
+        dict(forge=1, event="phase", phase="load"),
+        dict(forge=1, event="phase", phase="train"),
+        *(dict(forge=1, event="step", step=i, of=3, loss=loss, gpuMiB=0 if cpu else 91,
+               seconds=0.2) for i, loss in enumerate([2, 1.2345, 3.5], 1)),
+        dict(forge=1, event="phase", phase="save"),
+        dict(forge=1, event="done", adapter=str(adapter), loss=2.2448),
+    ]
+
+
+def smoke_result(events, code=0, stderr=""):
+    return SimpleNamespace(returncode=code, stderr=stderr,
+                           stdout="".join(json.dumps(event) + "\n" for event in events))
+
+
+class SmokeEventTests(unittest.TestCase):
+    def setUp(self):
+        self.smoke = read_smoke()
+        folder = tempfile.TemporaryDirectory(prefix="smoke test ")
+        self.addCleanup(folder.cleanup)
+        root = Path(folder.name).resolve()
+        self.paths = (root / "train env" / "python.exe", root / "train" / "forge_train.py",
+                      root / "base model", root / "pairs.jsonl", root / "adapter")
+        self.adapter = self.paths[-1]
+        self.events = smoke_events(self.adapter, True)
+
+    def test_cpu_and_gpu_commands_match_the_actual_trainer_parser(self):
+        python, trainer, base, data, adapter = map(str, self.paths)
+        expected = [
+            python, "-u", trainer, "--model", base, "--data", data, "--out", adapter,
+            "--kind", "pairs", "--ask", "question", "--answer", "answer",
+            "--rows", "3", "--passes", "2", "--tokens", "32", "--accumulate", "2",
+            "--rank", "4", "--rate", "0.0002", "--steps", "3",
+        ]
+        for cpu in (True, False):
+            command = self.smoke.trainer_command(*self.paths, cpu)
+            self.assertEqual(command, expected + (["--cpu"] if cpu else []))
+            self.assertIs(forge_train.read_arguments(command[3:]).cpu, cpu)
+
+    def test_the_second_step_joins_the_two_passes_in_the_real_loop(self):
+        _, _, base, data, adapter = self.paths
+        base.mkdir()
+        (base / "config.json").write_bytes(b"{}")
+        (base / "model.safetensors").touch()
+        rows = [dict(question=q, answer=a) for q, a in
+                (("one", "two"), ("three", "four"), ("five", "six"))]
+        data.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
+        tokenizer = Mock(spec_set=["chat_template", "apply_chat_template", "encode"])
+        tokenizer.chat_template = "pairs"
+        tokenizer.apply_chat_template.side_effect = ["one", "three", "five"]
+        tokenizer.encode.side_effect = [[1, 2], [3, 4], [5, 6]]
+        parts = Mock(spec_set=["load", "read_parquet", "train_example", "step", "save"])
+        parts.read_parquet.side_effect = AssertionError("Expected JSON Lines")
+        parts.load.return_value = tokenizer, "model", "optimizer"
+        parts.train_example.side_effect = [2, 2, 1, 1, 3, 3]
+        out = Output()
+        args = self.smoke.trainer_command(*self.paths, True)[3:]
+        with patch.object(os, "environ", {}):
+            code = forge_train.main(args, parts, out, iter([0, 1, 2, 3]).__next__)
+        result = SimpleNamespace(returncode=code, stdout=out.getvalue(), stderr="")
+        self.assertEqual(self.smoke.check_training(result, adapter, True), [2, 1, 3])
+        calls = [call.load(base, 4, 0.0002, True)]
+        for left, right in ((1, 3), (5, 1), (3, 5)):
+            calls.extend([call.train_example("model", [i, i + 1], 2) for i in (left, right)])
+            calls.append(call.step("optimizer"))
+        self.assertEqual(parts.mock_calls, calls + [call.save("model", adapter)])
+        self.assertEqual(len(out.flushes), 7)
+
+    def test_seven_events_allow_logs_and_rising_loss_in_both_modes(self):
+        for cpu in (True, False):
+            result = smoke_result(smoke_events(self.adapter, cpu), stderr='{"forge": 1}')
+            result.stdout = 'loading\n{"progress": 1}\n' + result.stdout + "finished\n"
+            self.assertEqual(self.smoke.check_training(result, self.adapter, cpu),
+                             [2, 1.2345, 3.5])
+
+    def test_two_steps_and_a_consistent_done_are_still_too_few(self):
+        events = self.events[:4] + self.events[5:]
+        events[3]["loss"] = 1
+        events[-1]["loss"] = 1.5
+        with self.assertRaises(ValueError):
+            self.smoke.check_training(smoke_result(events), self.adapter, True)
+
+    def test_only_the_requested_absolute_adapter_is_valid(self):
+        for other in ("adapter", str(self.adapter.parent / "another"), ""):
+            self.events[-1]["adapter"] = other
+            with self.subTest(other=other), self.assertRaises(ValueError):
+                self.smoke.check_training(smoke_result(self.events), self.adapter, True)
+
+    def test_stderr_done_and_success_text_cannot_replace_exit_and_stdout(self):
+        for result in (smoke_result(self.events, code=1), smoke_result([]),
+                       smoke_result(self.events[:-1], stderr=json.dumps(self.events[-1]))):
+            with self.assertRaises(ValueError):
+                self.smoke.check_training(result, self.adapter, True)
+
+    def test_missing_extra_reordered_and_error_events_fail(self):
+        events = self.events
+        for i in range(7):
+            for bad in (events[:i] + events[i + 1:], events[:i] + [events[i]] + events[i:],
+                        events[:i] + [events[(i + 1) % 7]] + events[i + 1:]):
+                with self.subTest(index=i), self.assertRaises(ValueError):
+                    self.smoke.check_training(smoke_result(bad), self.adapter, True)
+        error = dict(forge=1, event="error", kind="other", text="failure")
+        for bad in (events + [error], [error] + events, events[:-1] + [error]):
+            with self.assertRaises(ValueError):
+                self.smoke.check_training(smoke_result(bad), self.adapter, True)
+
+    def test_malformed_or_duplicate_claims_cannot_hide_among_logs(self):
+        for line in ('{"forge":', '{"event": "step"}', '{"forge": 1}', '{"forge": 2}',
+                     '{"event": "done", "forge": 1}', '{"forge": 1, "event": "unknown"}',
+                     '{"forge": 1, "event": "phase", "phase": "load"} junk'):
+            result = smoke_result(self.events)
+            result.stdout = line + "\n" + result.stdout
+            with self.subTest(line=line), self.assertRaises(ValueError):
+                self.smoke.check_training(result, self.adapter, True)
+        for name in ("forge", "event", "loss"):
+            result = smoke_result(self.events)
+            key = json.dumps(name) + ": "
+            result.stdout = result.stdout.replace(key, key + "null, " + key, 1)
+            with self.subTest(key=name), self.assertRaises(ValueError):
+                self.smoke.check_training(result, self.adapter, True)
+
+    def test_required_keys_types_rounding_and_ranges_are_strict(self):
+        numbers = [False, True, "1", None, math.inf, -math.inf, math.nan]
+        for i, values in (
+            (0, {"phase": ["train", {"load": 1}]}),
+            (2, {"forge": [True, 1.0, 2, "1"], "event": [[], "error"],
+                 "step": [True, 1.0, "1", 2], "of": [3.0, True, "3", 2],
+                 "loss": numbers + [2.00001], "seconds": numbers + [-1, 1.22],
+                 "gpuMiB": [0.0, True, False, -1, 1]}),
+            (6, {"loss": numbers + [2.2449, 2.24483], "adapter": [False, []]}),
+        ):
+            for key, bad in values.items():
+                for value in bad + [Ellipsis]:
+                    events = smoke_events(self.adapter, True)
+                    if value is Ellipsis:
+                        del events[i][key]
+                    else:
+                        events[i][key] = value
+                    with self.subTest(key=key, value=value), self.assertRaises(ValueError):
+                        self.smoke.check_training(smoke_result(events), self.adapter, True)
+        for value in (0, -1, 1.0, True, 2**63):
+            events = smoke_events(self.adapter, False)
+            events[4]["gpuMiB"] = value
+            with self.subTest(memory=value), self.assertRaises(ValueError):
+                self.smoke.check_training(smoke_result(events), self.adapter, False)
