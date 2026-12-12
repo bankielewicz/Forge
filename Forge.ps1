@@ -4860,23 +4860,40 @@ function Select-DatasetList($entries, [switch]$IncludePrivate) {
     }
 }
 
+# Read only the names in a viewer map. An array has properties of its own, such as Length.
+function Get-DatasetFields($map) {
+    if ($map -is [System.Collections.IDictionary]) {
+        foreach ($entry in $map.GetEnumerator()) {
+            [pscustomobject]@{ Name = $entry.Key; Value = $entry.Value }
+        }
+    } elseif ($map -is [System.Management.Automation.PSCustomObject]) {
+        $map.PSObject.Properties
+    }
+}
+
 function Test-DatasetText($feature) {
-    return ($feature -is [System.Management.Automation.PSCustomObject] -and
-        $feature._type -ceq 'Value' -and $feature.dtype -cin 'string', 'large_string')
+    $type = $null; $dtype = $null
+    foreach ($part in (Get-DatasetFields $feature)) {
+        if ($part.Name.Equals('_type')) { $type = $part.Value }
+        if ($part.Name.Equals('dtype')) { $dtype = $part.Value }
+    }
+    return ($type -is [string] -and $type.Equals('Value') -and
+        $dtype -is [string] -and ($dtype.Equals('string') -or $dtype.Equals('large_string')))
 }
 
 # The viewer describes a chat list with one object. A Sequence has a different shape.
 function Convert-DatasetFeatures($features) {
-    foreach ($field in $features.PSObject.Properties) {
+    foreach ($field in (Get-DatasetFields $features)) {
         $value = $field.Value
         $column = [Column]::new()
         $column.Name = $field.Name
         $column.Type = 'other'
         if (Test-DatasetText $value) {
             $column.Type = 'string'
-        } elseif ($value -is [array] -and $value.Count -eq 1 -and $value[0] -is [System.Management.Automation.PSCustomObject]) {
+        } elseif ($value -is [array] -and $value.Count -eq 1 -and
+            ($value[0] -is [System.Collections.IDictionary] -or $value[0] -is [System.Management.Automation.PSCustomObject])) {
             $column.Type = 'list'
-            $column.ItemFields = @(foreach ($part in $value[0].PSObject.Properties) {
+            $column.ItemFields = @(foreach ($part in (Get-DatasetFields $value[0])) {
                 if (Test-DatasetText $part.Value) { $part.Name }
             })
         }
@@ -4887,16 +4904,16 @@ function Convert-DatasetFeatures($features) {
 # Keep the splits and columns of the same config. Use the first if there is no default.
 function Convert-DatasetInfo($answer) {
     $config = $null
-    foreach ($part in $answer.dataset_info.PSObject.Properties) {
+    foreach ($part in (Get-DatasetFields $answer.dataset_info)) {
         if (-not $config) { $config = $part }
-        if ($part.Name -ceq 'default') { $config = $part; break }
+        if ($part.Name.Equals('default')) { $config = $part; break }
     }
     if (-not $config) {
         if ($answer.pending.Count) { return $null }
         return @{ Shape = [DatasetShape]::Read($null, $true, $false, $false, $false) }
     }
     $columns = [Column[]]@(Convert-DatasetFeatures $config.Value.features)
-    $splits = @(foreach ($split in $config.Value.splits.PSObject.Properties) {
+    $splits = @(foreach ($split in (Get-DatasetFields $config.Value.splits)) {
         [pscustomobject]@{ Name = $split.Name; Rows = $split.Value.num_examples }
     })
     return [pscustomobject]@{
@@ -4920,7 +4937,7 @@ function Get-DatasetRow($item, $info) {
         }
         'NeedsMapping' {
             $state = 'needs mapping'
-            $count = @($info.Columns | Where-Object { $_.Type -eq 'string' }).Count
+            $count = @($info.Columns | Where-Object { $_.Name -and $_.Type -eq 'string' }).Count
             $words = 'zero', 'one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine', 'ten'
             if ($count -le 10) { $count = $words[$count] }
             $sub = "$count text columns"
@@ -4976,7 +4993,8 @@ function Receive-DatasetInfo($a, $item) {
 
     $info = $null
     if ($a.Ok) {
-        try { $info = Convert-DatasetInfo ($a.Text | ConvertFrom-Json) } catch { }
+        # Keep the order and case of names such as text and Text in the same answer.
+        try { $info = Convert-DatasetInfo ($a.Text | ConvertFrom-Json -AsHashtable -NoEnumerate) } catch { }
     } elseif ($a.Code -in 501, 404) {
         $info = @{ Shape = [DatasetShape]::Read($null, $true, $false, $false, $false) }
     } elseif ($a.Code -in 401, 403) {
@@ -7864,6 +7882,80 @@ if ($SelfTest) {
         & $dsFinish 'dinfo' (& $ans $true 200 $dsPlain)
         Update-HfJobs
         Assert-Check ($dsPrivateFirst -ceq '0/' -and -not @(& $dsReadRows).Count -and -not $script:dCache.Count -and -not $script:dQueue.Count -and (& $dsInfoCalls) -ceq 'd/x') "private names stay out in either order even with an open request (C1R-private-first, first rows/calls [$dsPrivateFirst], late rows $($script:dItems.Count), cache $($script:dCache.Count), queue $($script:dQueue.Count), calls [$(& $dsInfoCalls)])"
+
+        # Read the same feature through the helper and through a raw viewer reply.
+        $dsReviewInfo = {
+            param($json)
+            & $dsReviewList $dsPublic ''
+            Update-HfJobs; & $dsFinish 'dinfo' (& $ans $true 200 $json)
+            Update-HfJobs
+            $script:dCache['d/x']
+        }
+        $dsCheckFeature = {
+            param($feature, [switch]$Chat)
+            $fields = '"text":' + $feature
+            if ($Chat) { $fields = '"messages":[{"role":{"_type":"Value","dtype":"string"},"content":' + $feature + '}]' }
+            $json = '{"dataset_info":{"main":{"features":{' + $fields + '}}}}'
+            $direct = Convert-DatasetInfo ($json | ConvertFrom-Json)
+            $raw = & $dsReviewInfo $json
+            foreach ($info in $direct, $raw) {
+                "$($info.Columns.Type)/$($info.Columns.ItemFields -join '+')/$($info.Shape.Mark)/$($info.Shape.Kind)"
+            }
+        }
+        $dsBadType = @(); $dsBadChat = @()
+        foreach ($dsFeature in '{"_type":["Value"],"dtype":"string"}', '{"_type":["Other","Value"],"dtype":"string"}') {
+            $dsBadType += & $dsCheckFeature $dsFeature
+            $dsBadChat += & $dsCheckFeature $dsFeature -Chat
+        }
+        $dsNotText = 'other//NotForTraining/'
+        $dsNotChat = 'list/role/NotForTraining/'
+        Assert-Check (($dsBadType -join ',') -ceq ((@($dsNotText) * 4) -join ',')) "a list of type names cannot make text ready (C1R-list-type, helper and reply [$dsBadType])"
+        Assert-Check (($dsBadChat -join ',') -ceq ((@($dsNotChat) * 4) -join ',')) "a list of type names cannot supply chat content (C1R-list-item, helper and reply [$dsBadChat])"
+
+        $dsWrongType = @()
+        foreach ($dsFeature in '{"_type":1,"dtype":"string"}', '{"_type":"Value","dtype":1}', '{"_type":"Value","dtype":["string"]}', '{"_type":"Value","dtype":[0,"large_string"]}', '{"_type":"value","dtype":"string"}', '{"_type":"Value","dtype":"String"}') {
+            $dsResult = @(& $dsCheckFeature $dsFeature) + @(& $dsCheckFeature $dsFeature -Chat)
+            if (($dsResult -join ',') -cne "$dsNotText,$dsNotText,$dsNotChat,$dsNotChat") { $dsWrongType += "$dsFeature [$dsResult]" }
+        }
+        Assert-Check (-not $dsWrongType.Count) "type and dtype must be strings with the right case in text and chat (C1R-dtype, errors [$dsWrongType])"
+        $dsKeyCase = @(& $dsCheckFeature '{"_Type":"Value","dtype":"string"}') + @(& $dsCheckFeature '{"_type":"Value","Dtype":"string"}')
+        Assert-Check (($dsKeyCase -join ',') -ceq ((@($dsNotText) * 4) -join ',')) "the names of the two type fields are exact (C1R-key-case, helper and reply [$dsKeyCase])"
+        $dsGoodTypes = @(& $dsCheckFeature '{"_type":"Value","dtype":"string"}') + @(& $dsCheckFeature '{"_type":"Value","dtype":"large_string"}')
+        Assert-Check (($dsGoodTypes -join ',') -ceq ((@('string//Ready/text') * 4) -join ',')) "both scalar string types give ready text (C1R-good-types, helper and reply [$dsGoodTypes])"
+
+        $dsCase = & $dsReviewInfo '{"dataset_info":{"main":{"features":{"text":{"_type":"Value","dtype":"string"},"Text":{"_type":"Value","dtype":"int64"}}}}}'
+        $dsCaseNames = ($dsCase.Columns | ForEach-Object { "$($_.Name)=$($_.Type)" }) -join ','
+        $dsCaseRow = @(& $dsReadRows)
+        $dsCaseOk = $dsCaseNames -ceq 'text=string,Text=other' -and $dsCase.Shape.Mark -eq 'Ready' -and $dsCase.Shape.Kind -ceq 'text' -and $dsCaseRow[0].Mark.Text -ceq 'ready'
+        Assert-Check ($dsCaseOk -and (& $dsInfoCalls) -ceq 'd/x' -and -not $script:dItems[0].Failures -and -not $script:dQueue.Count) "one viewer reply keeps text and Text apart (C1R-json-names, columns [$dsCaseNames], row [$($dsCaseRow.Mark.Text)/$($dsCase.Shape.Kind)], calls [$(& $dsInfoCalls)], failures $($script:dItems[0].Failures), queue $($script:dQueue.Count))"
+        $dsReverse = & $dsReviewInfo '{"dataset_info":{"main":{"features":{"Text":{"_type":"Value","dtype":"string"},"text":{"_type":"Value","dtype":"int64"}}}}}'
+        Assert-Check (($dsReverse.Columns.Name -join ',') -ceq 'Text,text' -and $dsReverse.Shape.Mark -eq 'NotForTraining') "only the exact column name text qualifies (C1R-column-case, names [$($dsReverse.Columns.Name)], mark [$($dsReverse.Shape.Mark)])"
+
+        $dsNamesInfo = & $dsReviewInfo '{"dataset_info":{"Default":{"features":{}},"default":{"features":{"Count":{},"Keys":{},"":{},"messages":[{"role":{"_type":"Value","dtype":"string"},"Role":{"_type":"Value","dtype":"large_string"},"content":{"_type":"Value","dtype":"string"}}]},"splits":{"train":{"num_examples":4},"Train":{"num_examples":3},"Count":{"num_examples":2},"Keys":{"num_examples":1}}}}}'
+        $dsNameList = $dsNamesInfo.Columns.Name -join ','
+        $dsParts = ($dsNamesInfo.Columns | Where-Object { $_.Name -ceq 'messages' }).ItemFields -join ','
+        $dsSplitList = ($dsNamesInfo.Splits | ForEach-Object { "$($_.Name)=$($_.Rows)" }) -join ','
+        $dsNamesOk = $dsNamesInfo.Config -ceq 'default' -and $dsNamesInfo.Shape.Kind -ceq 'chat' -and $dsNameList -ceq 'Count,Keys,,messages' -and $dsParts -ceq 'role,Role,content'
+        Assert-Check ($dsNamesOk -and $dsSplitList -ceq 'train=4,Train=3,Count=2,Keys=1') "the exact default keeps column, item and split names in order (C1R-map-names, config [$($dsNamesInfo.Config)], kind [$($dsNamesInfo.Shape.Kind)], columns [$dsNameList], fields [$dsParts], splits [$dsSplitList])"
+        $dsFirstMap = & $dsReviewInfo '{"dataset_info":{"Keys":{"features":{"":{"_type":"Value","dtype":"string"},"left":{"_type":"Value","dtype":"string"},"right":{"_type":"Value","dtype":"string"}}},"keys":{},"Count":{}}}'
+        $dsFirstRow = @(& $dsReadRows)
+        Assert-Check ($dsFirstMap.Config -ceq 'Keys' -and ($dsFirstMap.Columns.Name -join ',') -ceq ',left,right' -and $dsFirstRow[0].Note.Text -ceq 'two text columns') "the first config wins and an empty name adds no usable column (C1R-first-map, config [$($dsFirstMap.Config)], names [$($dsFirstMap.Columns.Name -join ',')], note [$($dsFirstRow.Note.Text)])"
+
+        $dsPendingMaps = @()
+        foreach ($dsMap in '{}', '[]') {
+            $dsPendingInfo = & $dsReviewInfo ('{"dataset_info":' + $dsMap + ',"pending":[{"config":"main"}]}')
+            $dsPendingRow = @(& $dsReadRows)
+            $dsSeconds = ($script:dItems[0].RetryAt - (Get-Date)).TotalSeconds
+            $dsPendingMaps += "$dsMap/$($dsPendingInfo.Config)/$($dsPendingRow.Mark.Text)/$($script:dCache.Count)/$($script:dItems[0].Failures)/$($script:dQueue.Count)/$($dsSeconds -gt 115 -and $dsSeconds -le 120)/$(& $dsInfoCalls)"
+        }
+        Assert-Check (($dsPendingMaps -join ',') -ceq '{}//.../0/1/1/True/d/x,[]//.../0/1/1/True/d/x') "pending without a config waits two minutes with no final mark (C1R-pending, map/config/mark/cache/failures/queue/wait/calls [$dsPendingMaps])"
+        $dsEmptyInfo = & $dsReviewInfo '{"dataset_info":[],"pending":[]}'
+        Assert-Check (-not $dsEmptyInfo.Config -and $dsEmptyInfo.Shape.Why -ceq 'Hugging Face has no Parquet files for it.' -and -not $script:dQueue.Count) "an empty config list without pending means no files (C1R-empty-info, config [$($dsEmptyInfo.Config)], reason [$($dsEmptyInfo.Shape.Why)], queue $($script:dQueue.Count))"
+        $dsEmptyFields = & $dsReviewInfo '{"dataset_info":{"main":{"features":[],"splits":[]}}}'
+        Assert-Check ($dsEmptyFields.Config -ceq 'main' -and $dsEmptyFields.Shape.Mark -eq 'NotForTraining' -and -not $dsEmptyFields.Columns.Count -and -not $dsEmptyFields.Splits.Count) "empty arrays cannot supply field or split names (C1R-empty-fields, columns [$($dsEmptyFields.Columns.Name)], splits [$($dsEmptyFields.Splits.Name)], mark [$($dsEmptyFields.Shape.Mark)])"
+        $dsOneItem = & $dsReviewInfo $dsConversations
+        $dsSequence = & $dsReviewInfo $dsOther
+        Assert-Check ($dsOneItem.Shape.Kind -ceq 'chat' -and ($dsOneItem.Columns.ItemFields -join ',') -ceq 'from,value' -and ($dsSequence.Columns.Type -join ',') -ceq 'other,other,other,other,other') "a chat item needs one object and a Sequence stays other in a reply (C1R-chat, fields [$($dsOneItem.Columns.ItemFields)], others [$($dsSequence.Columns.Type)])"
     } finally {
         ${function:Start-HfJob} = $dsKeepJob; $script:hfJobs = $dsKeepJobs
         $script:dItems = $dsKeepItems; $script:dQueue = $dsKeepQueue; $script:dCache = $dsKeepCache; $script:dSlowUntil = $dsKeepSlow
