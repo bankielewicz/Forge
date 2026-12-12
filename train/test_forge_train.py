@@ -67,6 +67,22 @@ class ArgumentTests(unittest.TestCase):
                 self.assertIsNone(args.ask)
                 self.assertIsNone(args.answer)
 
+    def test_joined_question_name_can_start_with_a_dash(self):
+        argv = SAMPLE[:8] + ["--ask=-q", "--answer=reply"] + SAMPLE[12:]
+        args = forge_train.read_arguments(argv)
+        self.assertEqual((args.ask, args.answer), ("-q", "reply"))
+
+    def test_joined_column_named_cpu_leaves_the_cpu_switch_off(self):
+        argv = SAMPLE[:6] + ["--kind", "text", "--column=--cpu"] + SAMPLE[12:]
+        args = forge_train.read_arguments(argv)
+        self.assertEqual(args.column, "--cpu")
+        self.assertFalse(args.cpu)
+
+    def test_joined_names_keep_a_leading_equals_sign_and_spaces(self):
+        argv = SAMPLE[:8] + ["--ask==lead", "--answer=two words"] + SAMPLE[12:]
+        args = forge_train.read_arguments(argv)
+        self.assertEqual((args.ask, args.answer), ("=lead", "two words"))
+
     def test_each_required_name_must_be_present(self):
         for i in range(0, len(SAMPLE), 2):
             with self.subTest(name=SAMPLE[i]):
@@ -854,6 +870,16 @@ class RunTests(unittest.TestCase):
         self.assertEqual(events[-1]["loss"], 2.0)
         self.assertEqual(self.parts.train_example.call_count, 2)
 
+    def test_seven_usable_rows_out_of_eight_end_after_step_one_of_two(self):
+        self.write_rows("1", "", "3", "4", "5", "6", "7", "8")
+        events = self.invoke(self.argv(rows=8, accumulate=4, steps=2), 0)
+        self.assertEqual([e.get("phase", e["event"]) for e in events],
+                         ["load", "train", "step", "save", "done"])
+        self.assertEqual((events[2]["step"], events[2]["of"]), (1, 2))
+        self.assertEqual(self.parts.train_example.call_count, 4)
+        self.parts.step.assert_called_once_with(self.optimizer)
+        self.parts.save.assert_called_once_with(self.model, self.adapter)
+
     def test_parquet_uses_the_reader_after_load_with_the_requested_limit(self):
         self.data = self.root / "rows.parquet"
         self.data.touch()
@@ -968,6 +994,22 @@ class RunTests(unittest.TestCase):
         events = self.check_error(argv, "other")
         self.assertEqual(events[-1]["text"], "The model has no chat template.")
         self.parts.train_example.assert_not_called()
+
+    def test_valid_chat_without_a_template_gives_the_exact_error_line(self):
+        row = {"messages": [
+            {"role": "user", "content": "hi"},
+            {"role": "assistant", "content": "ok"},
+        ]}
+        self.data.write_text((json.dumps(row) + "\n") * 4, encoding="utf-8")
+        self.tokenizer.chat_template = None
+        argv = self.argv()
+        argv[argv.index("--kind") + 1] = "chat"
+        argv[argv.index("--column") + 1] = "messages"
+        events = self.check_error(argv, "other")
+        self.assertEqual(events, [
+            {"forge": 1, "event": "phase", "phase": "load"},
+            {"forge": 1, "event": "error", "kind": "other", "text": "The model has no chat template."},
+        ])
 
     def test_quick_try_trains_four_chats_with_parts_and_text_values(self):
         row = {"text": "hi", "messages": [
