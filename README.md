@@ -22,6 +22,7 @@
 
 ## New in Forge
 
+- **[Preview a dataset.](https://bankielewicz.github.io/Forge/whats-new.html#datasets)** In this draft build, read sample rows and pick the question and answer columns.
 - **Find the fastest settings.** One button measures your model and marks the best set. No more guessing GPU layers.
 - **Connect a coding tool.** A ready block for Claude Code, opencode or Continue.
 - **See it work.** Live speed, GPU memory, RAM and slots.

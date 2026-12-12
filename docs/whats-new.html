@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>New in Forge</title>
-<meta name="description" content="New in Forge: the fastest settings found for you, a ready block for your coding tool, live numbers, and the cause of a failed load.">
+<meta name="description" content="Preview a dataset in Forge, choose the question and answer columns and save a favorite.">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap">
 <style>
@@ -37,11 +37,43 @@ html{scroll-behavior:smooth}
     <div style="display: flex; flex-direction: column; gap: 16px; max-width: 780px">
       <div style="font-size: 13px; font-weight: 600; letter-spacing: 0.6px; text-transform: uppercase; color: #ffa868">December 2026</div>
       <h1 style="margin: 0; font-size: clamp(34px, 5.2vw, 54px); line-height: 1.08; font-weight: 700; letter-spacing: -1px">New in Forge</h1>
-      <p style="margin: 0; font-size: 19px; line-height: 1.5; color: #a9b1c0">Forge now finds the fastest settings for your model, connects your coding tool, and tells you why a load failed.</p>
+      <p style="margin: 0; font-size: 19px; line-height: 1.5; color: #a9b1c0">Preview a dataset, find the fastest settings for your model or connect a coding tool.</p>
     </div>
   </div>
 
   <div style="display: flex; flex-direction: column; gap: 56px">
+    <section id="datasets" aria-labelledby="datasets-title" style="display: flex; flex-wrap: wrap; align-items: center; gap: 40px; overflow-wrap: anywhere">
+      <div style="flex: 1 1 380px; min-width: 0; display: flex; flex-direction: column; gap: 10px">
+        <div style="font-size: 13px; font-weight: 600; letter-spacing: 0.6px; text-transform: uppercase; color: #ffa868">Datasets preview &middot; Draft build</div>
+        <h2 id="datasets-title" style="margin: 0; font-size: 26px; font-weight: 600; letter-spacing: -0.3px">Read the examples first</h2>
+        <p style="margin: 0; font-size: 17px; line-height: 1.55; color: #a9b1c0">Open <strong>Datasets</strong> under <strong>Models and data</strong>. Search public datasets on Hugging Face or try <strong>Questions</strong>. Select a dataset to see a few rows when a preview is available.</p>
+        <p style="margin: 0; font-size: 17px; line-height: 1.55; color: #a9b1c0">Turn off <strong>Ready only</strong> to see datasets marked <strong>needs mapping</strong>. Choose the question and answer columns. Forge remembers your choices.</p>
+        <p style="margin: 0; font-size: 17px; line-height: 1.55; color: #a9b1c0">Press <strong>Favorite</strong> to save the name, then open your local <strong>Favorites</strong> list without downloading the dataset.</p>
+        <p style="margin: 0; font-size: 17px; line-height: 1.55; color: #a9b1c0">The <strong>Train</strong> page cannot start a run yet.</p>
+      </div>
+      <figure aria-labelledby="datasets-example" style="flex: 1 1 380px; min-width: 0; margin: 0; background: #171a21; border: 1px solid #262b36; border-radius: 10px; padding: 22px">
+        <figcaption id="datasets-example" style="font-size: 18px; font-weight: 600">Example from a support desk</figcaption>
+        <dl style="margin: 18px 0 0; display: flex; flex-wrap: wrap; gap: 18px 24px; line-height: 1.5">
+          <div style="flex: 1 1 9em; min-width: 0">
+            <dt style="font-size: 14.5px; color: #a9b1c0">Question column</dt>
+            <dd style="margin: 4px 0 0"><code style="font-family: 'JetBrains Mono', Consolas, monospace; color: #ffa868">ticket</code></dd>
+          </div>
+          <div style="flex: 1 1 9em; min-width: 0">
+            <dt style="font-size: 14.5px; color: #a9b1c0">Answer column</dt>
+            <dd style="margin: 4px 0 0"><code style="font-family: 'JetBrains Mono', Consolas, monospace; color: #ffa868">reply</code></dd>
+          </div>
+          <div style="flex: 1 1 100%; min-width: 0; border-top: 1px solid #262b36; padding-top: 18px">
+            <dt style="font-size: 14.5px; font-weight: 600; color: #a9b1c0">User</dt>
+            <dd style="margin: 4px 0 0; font-size: 17px">How do I undo my last edit?</dd>
+          </div>
+          <div style="flex: 1 1 100%; min-width: 0">
+            <dt style="font-size: 14.5px; font-weight: 600; color: #a9b1c0">Assistant</dt>
+            <dd style="margin: 4px 0 0; font-size: 17px">Press Ctrl+Z.</dd>
+          </div>
+        </dl>
+      </figure>
+    </section>
+
     <div style="display: flex; flex-wrap: wrap; flex-direction: row; align-items: center; gap: 40px">
       <div style="flex: 2 1 480px; min-width: 0"><a href="screenshots/Perf-SpeedTest.png" title="Open the picture at full size" style="display: block; cursor: zoom-in"><img src="screenshots/Perf-SpeedTest.png" alt="Performance page after a speed test: a table of sets with their speed and GPU memory, one set marked (sample numbers)" style="width: 100%; border: 1px solid #262b36; border-radius: 10px"></a><div style="margin-top: 8px; font-size: 13px; color: #a9b1c0">Sample numbers.</div></div>
       <div style="flex: 1 1 280px; min-width: 0; display: flex; flex-direction: column; gap: 10px">
