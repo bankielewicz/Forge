@@ -13,7 +13,7 @@ import json
 import os
 import re
 import sys
-from contextlib import redirect_stderr, redirect_stdout
+from contextlib import contextmanager, nullcontext, redirect_stderr, redirect_stdout
 from pathlib import Path
 from statistics import mean
 
@@ -126,12 +126,25 @@ def sites():
         yield f"model.layers.{layer}.mlp.down_proj", 64, 32
 
 
-def check_base(base, torch, transformers, load_file):
-    raw = metadata(base / "config.json")
+@contextmanager
+def fixture_step(operation):
+    """Keep a failed check specific. Hide any exception from the package or file."""
+    try:
+        yield
+    except SmokeError:
+        raise
+    except Exception:
+        raise SmokeError(operation) from None
+
+
+def check_base(base, torch, transformers, load_file, step=nullcontext):
+    with step("read base config"):
+        raw = metadata(base / "config.json")
     require(raw.get("model_type") == "llama" and raw.get("architectures") == CONFIG["architectures"],
             "wrong architecture")
     # Saving a config can omit defaults. Check what a local load will use as well.
-    config = transformers.LlamaConfig.from_pretrained(base, **LOCAL)
+    with step("reopen base config"):
+        config = transformers.LlamaConfig.from_pretrained(base, **LOCAL)
     for key, value in CONFIG.items():
         loaded = getattr(config, key, None)
         saved = raw.get(key, loaded)
@@ -144,47 +157,59 @@ def check_base(base, torch, transformers, load_file):
         shapes[f"model.layers.{i}.post_attention_layernorm.weight"] = (32,)
     for site, width, height in sites():
         shapes[site + ".weight"] = (height, width)
-    weights = load_file(product(base / "model.safetensors"), device="cpu")
+    with step("read base weights"):
+        weights = load_file(product(base / "model.safetensors"), device="cpu")
     require(weights.keys() == shapes.keys(), "wrong base tensors")
     for key, weight in weights.items():
         require(weight.dtype == torch.float32 and tuple(weight.shape) == shapes[key],
                 "wrong base weights")
 
 
-def check_tokenizer(base, transformers):
-    product(base / "tokenizer.json")
-    tokenizer = transformers.AutoTokenizer.from_pretrained(base, **LOCAL)
-    require(tokenizer.get_vocab() == VOCAB and tokenizer.chat_template == TEMPLATE,
-            "wrong saved tokenizer")
+def check_tokenizer(base, transformers, step=nullcontext):
+    with step("reopen tokenizer"):
+        product(base / "tokenizer.json")
+        tokenizer = transformers.AutoTokenizer.from_pretrained(base, **LOCAL)
+    with step("read vocabulary"):
+        require(tokenizer.get_vocab() == VOCAB and tokenizer.chat_template == TEMPLATE,
+                "wrong saved tokenizer")
     for i, (question, answer) in enumerate(PAIRS):
         messages = [{"role": "user", "content": question}, {"role": "assistant", "content": answer}]
-        text = tokenizer.apply_chat_template(messages, tokenize=False, add_generation_prompt=False)
+        with step("render chat"):
+            text = tokenizer.apply_chat_template(messages, tokenize=False, add_generation_prompt=False)
         require(text == f"bos user {question} assistant {answer} eos", "wrong rendered pair")
-        ids = tokenizer.encode(text, add_special_tokens=False)
+        with step("encode chat"):
+            ids = tokenizer.encode(text, add_special_tokens=False)
         require(ids == [1, 4, 7 + 2 * i, 5, 8 + 2 * i, 2], "wrong pair IDs")
 
 
-def build_fixture(base, data, load):
+def build_fixture(base, data, load, step=nullcontext):
     fresh(base)
     fresh(data)
     base.mkdir()
-    torch, transformers = load("torch"), load("transformers")
-    tokens, safe = load("tokenizers"), load("safetensors.torch")
-    with torch.device("cpu"):
+    with step("load packages"):
+        torch, transformers = load("torch"), load("transformers")
+        tokens, safe = load("tokenizers"), load("safetensors.torch")
+    with step("prepare model"), torch.device("cpu"):
         torch.manual_seed(42)
-        config = transformers.LlamaConfig(**CONFIG, dtype="float32")
-        model = transformers.LlamaForCausalLM(config).float()
-        model.save_pretrained(base, safe_serialization=True)
-    words = tokens.Tokenizer(tokens.models.WordLevel(vocab=VOCAB, unk_token="unk"))
-    words.pre_tokenizer = tokens.pre_tokenizers.WhitespaceSplit()
-    tokenizer = transformers.PreTrainedTokenizerFast(
-        tokenizer_object=words, pad_token="pad", bos_token="bos", eos_token="eos",
-        unk_token="unk", chat_template=TEMPLATE,
-    )
-    tokenizer.save_pretrained(base)
-    check_base(base, torch, transformers, safe.load_file)
-    check_tokenizer(base, transformers)
-    with data.open("x", encoding="utf-8", newline="\n") as out:
+        with step("create model config"):
+            config = transformers.LlamaConfig(**CONFIG, dtype="float32")
+        with step("create model"):
+            model = transformers.LlamaForCausalLM(config).float()
+        with step("save model"):
+            model.save_pretrained(base, safe_serialization=True)
+    with step("build vocabulary"):
+        words = tokens.Tokenizer(tokens.models.WordLevel(vocab=VOCAB, unk_token="unk"))
+        words.pre_tokenizer = tokens.pre_tokenizers.WhitespaceSplit()
+    with step("create tokenizer"):
+        tokenizer = transformers.PreTrainedTokenizerFast(
+            tokenizer_object=words, pad_token="pad", bos_token="bos", eos_token="eos",
+            unk_token="unk", chat_template=TEMPLATE,
+        )
+    with step("save tokenizer"):
+        tokenizer.save_pretrained(base)
+    check_base(base, torch, transformers, safe.load_file, step)
+    check_tokenizer(base, transformers, step)
+    with step("write pairs"), data.open("x", encoding="utf-8", newline="\n") as out:
         for question, answer in PAIRS:
             print(json.dumps({"question": question, "answer": answer}), file=out)
 
@@ -406,7 +431,7 @@ def entry(argv, load, run, temporary, version, env):
             stage = "fixture"
             # Only this private interpreter sees the change. Its parent starts it offline.
             env.update(offline(root, stage, env, True))
-            build_fixture(base, data, load)
+            build_fixture(base, data, load, fixture_step)
             packages = versions(version)
 
             stage = "training"
