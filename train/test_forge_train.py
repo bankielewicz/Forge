@@ -3636,3 +3636,177 @@ class SmokeControllerTests(unittest.TestCase):
                                         ("conversion", True, True), ("inspection", True, True)])
                 self.assertEqual(len(job.commands), 3)
                 self.assertEqual(code, 0)
+
+
+class JsonBlocks(io.RawIOBase):
+    """Give one block per read. Refuse any read after the last one supplied."""
+
+    def __init__(self, blocks):
+        super().__init__()
+        self.blocks = iter(blocks)
+        self.requests = []
+
+    def readable(self):
+        return True
+
+    def read(self, size=-1):
+        self.requests.append(size)
+        block = next(self.blocks, None)
+        if self.closed or size <= 0 or block is None:
+            raise AssertionError("Unexpected read")
+        if isinstance(block, OSError):
+            raise block
+        if len(block) > size:
+            raise AssertionError("Requested fewer bytes than the supplied block")
+        return block
+
+
+class JsonFileCase(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.path = Path(folder.name) / "my rows.jsonl"
+        self.parquet = Mock(side_effect=AssertionError("Unexpected Parquet read"))
+        self.addCleanup(self.parquet.assert_not_called)
+
+    def read(self, count):
+        return forge_train.read_rows(str(self.path), count, self.parquet)
+
+    def accepted(self, data, count):
+        self.path.write_bytes(data)
+        try:
+            rows = self.read(count)
+        except (ValueError, RecursionError):
+            raise self.failureException("Rejected a valid prefix") from None
+        self.assertIs(type(rows), list)
+        return rows
+
+    def rejected(self, data, count, reason):
+        self.path.write_bytes(data)
+        with self.assertRaises(ValueError) as caught:
+            self.read(count)
+        error = caught.exception
+        self.assertTrue(type(error) is ValueError and str(error) == reason, "Expected " + reason)
+
+
+class JsonLineTests(JsonFileCase):
+    @contextmanager
+    def source(self, *blocks):
+        self.path.touch()
+        stream = JsonBlocks(blocks)
+
+        def open_input(path, mode="r", *, encoding=None):
+            self.assertTrue(path == self.path and not stream.closed)
+            if mode == "rb" and encoding is None:
+                return stream
+            self.assertTrue(mode == "r" and encoding == "utf-8-sig")
+            return io.TextIOWrapper(stream, encoding=encoding)
+
+        with patch.object(Path, "open", autospec=True, side_effect=open_input) as opened:
+            yield
+        self.assertEqual(opened.call_count, 1)
+        self.assertTrue(stream.closed)
+        self.assertEqual(len(stream.requests), len(blocks))
+
+    def test_invalid_utf8_in_the_same_block_only_matters_inside_the_limit(self):
+        for case, end in enumerate((b"\n", b"\r", b"\r\n"), 1):
+            data = b"{}" + end + b'{"unused":"\xff"}'
+            with self.subTest(case=case, count=1):
+                self.assertTrue(self.accepted(data, 1) == [{}])
+            with self.subTest(case=case, count=2):
+                self.rejected(data, 2, "Invalid UTF-8 on line 2.")
+
+    def test_encoding_errors_name_the_physical_line(self):
+        for case, tail in enumerate((b"\xfe", b'{"x":"\xc0\x80"}', b'{"x":"\xed\xa0\x80"}',
+                                     b'{"x":"\xf0\x9f\x98'), 1):
+            with self.subTest(case=case):
+                self.rejected(b'\r\n{}\r \n' + tail, 2, "Invalid UTF-8 on line 4.")
+        utf16 = b"\xff\xfe{\x00}\x00"
+        self.rejected(utf16, 1, "Invalid UTF-8 on line 1.")
+
+    def test_one_bom_only_at_byte_zero_and_no_trim_or_encoding_guess(self):
+        bom = b"\xef\xbb\xbf"
+        for case, data in enumerate((bom + bom + b"{}", b"{\x00}\x00", b"\x1c{}", b"{}\xc2\xa0"), 1):
+            with self.subTest(case=case):
+                self.rejected(data, 1, "Invalid JSON on line 1.")
+        self.rejected(bom + b"{}\r" + bom + b"{}", 2, "Invalid JSON on line 2.")
+        self.rejected(b"{}\n\n{", 2, "Invalid JSON on line 3.")
+
+    def test_python_blank_lines_and_unicode_inside_an_unterminated_object(self):
+        blanks = "\t\v\f\x1c\x1d\x1e\x1f \x85\xa0\u1680\u2000\u200a\u2028\u2029\u202f\u205f\u3000"
+        value = " \u00e9\ufeff\x85\u2028\u2029\U0001f600 "
+        data = '\ufeff\r' + blanks + '\r\n\n \t{"text":"' + value + '"} \t'
+        self.assertTrue(self.accepted(data.encode("utf-8"), 9) == [{"text": value}])
+        self.rejected(data.encode("utf-8") + b"\r[", 9, "Invalid JSON on line 5.")
+
+    def test_short_reads_split_bom_character_and_crlf(self):
+        head = '\ufeff{"text":"\U0001f600"}\r'.encode("utf-8")
+        with self.source(*(head[i:i + 1] for i in range(len(head))), b"\n\r", b"\n\n{}", b""):
+            self.assertTrue(self.read(3) == [{"text": "\U0001f600"}, {}])
+        with self.source(b"{}\r", b"\n\n\r", b"x\n"):
+            with self.assertRaises(ValueError) as caught:
+                self.read(2)
+            self.assertTrue(str(caught.exception) == "Invalid JSON on line 4.")
+
+    def test_stop_on_cr_without_reading_again_even_at_the_maximum(self):
+        with self.source(b"{}\r"):
+            self.assertTrue(self.read(1) == [{}])
+        with self.source(*([b"{}\n" * 1000] * 19), b"{}\n" * 999 + b"{}\r"):
+            self.assertEqual(len(self.read(30000)), 20000)
+
+    def test_input_error_before_the_limit_propagates_and_closes_the_stream(self):
+        fault = OSError("Read failed")
+        with self.source(b"{}\n{", fault):
+            with self.assertRaises(OSError) as caught:
+                self.read(2)
+            self.assertIs(caught.exception, fault)
+
+    def test_long_row_and_short_file_end(self):
+        value = "  " + "abcd\u00e9" * 50000 + "  "
+        data = ('{"text":"' + value + '"}\r{}').encode("utf-8")
+        self.assertTrue(self.accepted(data, 200) == [{"text": value}, {}])
+        self.assertTrue(self.accepted(b"\xef\xbb\xbf \n\r\n", 1) == [])
+
+    def test_recipes_count_unusable_objects_without_replacement(self):
+        for count in (1, 200, 2000, 20000):
+            data = b"{}\n" * (count - 1) + b"\n{}\n"
+            with self.subTest(count=count):
+                rows = self.accepted(data + b'{"text":"next"}\n', count)
+                self.assertEqual(len(rows), count)
+                tokenizer = Tokenizer({})
+                examples, skipped = forge_train.make_examples(rows, tokenizer, 2, "text", "text", None, None)
+                self.assertTrue(not examples and skipped == count and not tokenizer.calls)
+            with self.subTest(count=count, case=2):
+                self.assertEqual(len(self.accepted(data + b"\xff", count)), count)
+
+    def test_bad_object_on_line_20001_inside_and_outside_the_limit(self):
+        prefix = b"{}\n" * 19999 + b"\n"
+        bad = b'{"text":"ok",}'
+        self.rejected(prefix + bad, 20000, "Invalid JSON on line 20001.")
+        checked = prefix + b'{"text":"last"}\r'
+        for case, tail in enumerate((bad, b"\n" + bad, b"\xff", b"\n\xff"), 1):
+            with self.subTest(case=case):
+                rows = self.accepted(checked + tail, 20000)
+                self.assertTrue(len(rows) == 20000 and rows[-1] == {"text": "last"})
+
+    def test_oversized_request_caps_only_json_lines(self):
+        data = b"{}\n" * 20000
+        self.assertEqual(len(self.accepted(data + b"{}", 20001)), 20000)
+        self.assertEqual(len(self.accepted(data + b"{", 30000)), 20000)
+        path = self.path.with_suffix(".parquet")
+        path.touch()
+        reader = Mock(return_value=[{}])
+        self.assertTrue(forge_train.read_rows(path, 30000, reader) == [{}])
+        reader.assert_called_once_with(path, 30000)
+
+    def test_reopen_the_path_after_equal_size_and_date_edits(self):
+        original = b'{"text":"a"}\n'
+        self.assertTrue(self.accepted(original, 1) == [{"text": "a"}])
+        facts = self.path.stat()
+        for case, key in enumerate(("text", "next"), 1):
+            with self.subTest(case=case):
+                self.path.write_bytes(('{"' + key + '":"b"}\n').encode("ascii"))
+                os.utime(self.path, ns=(facts.st_atime_ns, facts.st_mtime_ns))
+                now = self.path.stat()
+                self.assertTrue((now.st_size, now.st_mtime_ns) == (facts.st_size, facts.st_mtime_ns))
+                self.assertTrue(self.read(1) == [{key: "b"}])
