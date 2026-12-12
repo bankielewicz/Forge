@@ -5861,6 +5861,17 @@ function Add-DatasetEntries($entries) {
     }
 }
 
+# ConvertFrom-Json can keep only the last value of a repeated name. Check every object first,
+# including objects inside lists. Get-DatasetJsonFields compares decoded names in ordinal order.
+function Assert-DatasetInfoNames($element) {
+    if ($element.ValueKind -eq 'Object') {
+        $fields = Get-DatasetJsonFields $element
+        foreach ($value in $fields.psbase.Values) { Assert-DatasetInfoNames $value }
+    } elseif ($element.ValueKind -eq 'Array') {
+        foreach ($value in $element.EnumerateArray()) { Assert-DatasetInfoNames $value }
+    }
+}
+
 function Receive-DatasetInfo($a, $item) {
     # A 429 pauses all viewer starts, even after a change of list or access.
     if ($a.Code -eq 429) { $script:dSlowUntil = (Get-Date).AddMinutes(1) }
@@ -5872,7 +5883,13 @@ function Receive-DatasetInfo($a, $item) {
     $info = $null
     if ($a.Ok) {
         # Keep the order and case of names such as text and Text in the same answer.
-        try { $info = Convert-DatasetInfo ($a.Text | ConvertFrom-Json -AsHashtable -NoEnumerate) } catch { }
+        $doc = $null
+        try {
+            $doc = [Text.Json.JsonDocument]::Parse($a.Text)
+            Assert-DatasetInfoNames $doc.RootElement
+            $info = Convert-DatasetInfo ($a.Text | ConvertFrom-Json -AsHashtable -NoEnumerate)
+        } catch { }
+        finally { if ($doc) { $doc.Dispose() } }
     } elseif ($a.Code -in 501, 404) {
         $info = @{ NoParquet = $true; Shape = [DatasetShape]::Read($null, $true, $false, $false, $false) }
     } elseif ($a.Code -in 401, 403) {
@@ -12256,6 +12273,82 @@ if ($SelfTest) {
         $restored = Get-CheckIndexSet $m
         Assert-Check ($restored.Installed -and $bytes.Equals((Get-CheckIndexDisk)) -and (Get-DatasetsData -Fresh).favorites[0] -ceq 'd/keep' -and
             $script:dsCalls.Count -eq $calls) "local checks leave the record and favorites intact and send no requests (C3a-index-restored, extra calls $($script:dsCalls.Count - $calls))"
+    }
+
+    # Review the raw reply before a map can hide a second value for a name.
+    Invoke-WithDatasetIndex {
+        Open-CheckDatasetList
+        $row = $script:dItems[0]; $first = $script:hfJobs['dinfo']
+        Select-CheckDataset $row
+        $bad = $dsCoreInfo.Replace('"num_examples":7473', '"num_examples":1,"num_examples":7473')
+        $tick = Get-Date
+        Complete-CheckDatasetJob 'dinfo' $bad
+        Update-HfJobs
+        $cached = $script:dCache['d/x']
+        $mark = @(& $dsReadRows)[0].Mark.Text
+        $calls = Get-CheckDatasetCalls
+        $received = [object]::ReferenceEquals($first.State, $row) -and $first.Task.IsCompleted -and -not $script:hfJobs.ContainsKey('dinfo')
+        $held = $received -and -not $script:dCache.ContainsKey('d/x') -and -not (Get-DatasetInfo $row) -and $mark -ceq '...' -and
+            -not $calls -and -not $script:dSelected.Schema -and -not $script:dSelected.dfiles.Result -and
+            (Test-CheckIndexRefusal (New-CheckIndexTree)) -and $row.Failures -eq 1 -and $script:dQueue.Count -eq 1 -and
+            $row.RetryAt -ge $tick.AddMinutes(2) -and $row.RetryAt -le (Get-Date).AddMinutes(2)
+        Assert-Check $held "two row counts in one reply leave the split unresolved (C3a-fix-info, received $received, cache $($script:dCache.Count), counts [$($cached.Splits.Rows -join ',')], mark [$mark], detail [$calls], queue $($script:dQueue.Count))"
+        $wait = $row.RetryAt
+        try {
+            $row.RetryAt = [datetime]::MinValue
+            Update-HfJobs; Update-HfJobs
+            $next = $script:hfJobs['dinfo']
+            $retry = $script:hfJobs.Count -eq 1 -and [object]::ReferenceEquals($next.State, $row) -and
+                -not [object]::ReferenceEquals($first, $next) -and (& $dsInfoCalls) -ceq 'd/x,d/x'
+            Complete-CheckDatasetJob 'dinfo' $dsCoreInfo
+            Complete-CheckDatasetJob 'dfiles' $dsCoreFiles
+            $good = $script:dCache['d/x']
+            $tree = New-CheckIndexTree
+            Assert-Check ($retry -and $next.Task.IsCompleted -and $good.Shape.Kind -ceq 'pairs' -and $good.Splits[0].Rows -eq 7473 -and
+                $tree.State -ceq 'Pending' -and (Get-CheckDatasetCalls) -ceq 'dfiles,drows' -and -not $script:dQueue.Count) "one new receipt restores the same row and its file list (C3a-fix-info-retry, retry $retry, calls [$(& $dsInfoCalls)], counts [$($good.Splits.Rows -join ',')], tree [$($tree.State)])"
+        } finally { $row.RetryAt = $wait }
+    }
+
+    & {
+        $raw = '{"dataset_info":{"main":{"features":' + $dsIndexChat + ',"splits":{"test":{"num_examples":0},"train":{},"more":{"num_examples":"8"}}}},"pending":[],"failed":[],"partial":false}'
+        $samples = [ordered]@{
+            feature = $raw.Replace('"Count":', '"Count":{},"Count":')
+            escaped = $raw.Replace('"count":', '"cou\u006et":{},"count":')
+            list = $raw.Replace('"role":', '"role":{},"role":')
+            deep = $raw.Replace('"pending":[]', '"extra":[[{"v":1,"\u0076":1}]],"pending":[]')
+            status = $raw.Replace('"partial":false', '"partial":true,"partial":false')
+        }
+        foreach ($sample in $samples.Keys) {
+            Invoke-WithDatasetIndex {
+                Open-CheckDatasetList
+                Select-CheckDataset
+                Complete-CheckDatasetJob 'dinfo' $samples[$sample]
+                $mark = @(& $dsReadRows)[0].Mark.Text
+                $calls = Get-CheckDatasetCalls
+                $item = $script:dItems[0]
+                Assert-Check (-not $script:dCache.Count -and $mark -ceq '...' -and -not $calls -and -not $script:dSelected.Schema -and
+                    $item.Failures -eq 1 -and $script:dQueue.Count -eq 1) "a repeated $sample name cannot supply a schema (C3a-fix-info-$sample, cache $($script:dCache.Count), mark [$mark], detail [$calls], failures $($item.Failures))"
+            }
+        }
+        Invoke-WithDatasetIndex {
+            Open-CheckDatasetList
+            Complete-CheckDatasetJob 'dinfo' $raw
+            $schema = $script:dCache['d/x']
+            $valid = $schema.Columns.Count -eq 4 -and ($schema.Columns.Name -join ',') -ceq 'Count,count,messages,cost' -and
+                ($schema.Columns[2].ItemFields -join ',') -ceq 'role,content' -and $schema.Shape.Kind -ceq 'chat' -and
+                ($schema.Splits.Name -join ',') -ceq 'test,train,more' -and $schema.PreviewSplit -ceq 'train' -and
+                $schema.Splits[0].Rows -is [long] -and $schema.Splits[0].Rows -eq 0 -and
+                $null -eq $schema.Splits[1].Rows -and $null -eq $schema.Splits[2].Rows
+            Assert-Check $valid "case, array fields, order, zero and unknown row counts survive a valid reply (C3a-fix-info-valid, columns $($schema.Columns.Count), counts [$($schema.Splits.Rows -join ',')], kind [$($schema.Shape.Kind)])"
+        }
+    }
+
+    Invoke-WithDatasetIndex {
+        Open-CheckDatasetList $dsCoreList.Replace('d/x', 'openai/gsm8k')
+        Complete-CheckDatasetJob 'dinfo' $dsCoreInfo
+        $schema = $script:dCache['openai/gsm8k']
+        Assert-Check ($schema.Config -ceq 'main' -and ($schema.Splits.Rows -join ',') -ceq '7473,1319' -and
+            $schema.Shape.Kind -ceq 'pairs' -and $script:dItems[0].Failures -eq 0 -and -not $script:dQueue.Count) "the measured schema still supplies both splits without a retry (C3a-fix-info-measured, counts [$($schema.Splits.Rows -join ',')], failures $($script:dItems[0].Failures))"
     }
 
     $script:mTab = 'Search'; $script:mSelected = 'a/coder-GGUF'
