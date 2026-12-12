@@ -5,6 +5,7 @@ import errno
 import json
 import math
 import os
+from numbers import Number
 from pathlib import Path
 from statistics import mean
 
@@ -37,37 +38,65 @@ def read_arguments(argv):
             parser.error("For pairs give --ask and --answer only as columns.")
     elif args.column is None or args.ask is not None or args.answer is not None:
         parser.error("For chat or text give only --column as a column.")
+    if args.steps > 2_147_483_647:
+        parser.error("--steps must be at most 2147483647.")
     if not math.isfinite(args.rate) or args.rate <= 0:
         parser.error("--rate must be a finite number over 0.")
     return args
 
 
-def event_line(event, **fields):
-    if event in ("step", "done") and not math.isfinite(fields["loss"]):
+def _rounded_loss(value):
+    loss = float(value)
+    if not math.isfinite(loss):
         raise LossError()
+    return round(loss, 4)
 
+
+def _whole_mib(value):
+    if not isinstance(value, Number) or isinstance(value, bool):
+        return None
+    try:
+        if value < 0 or (not isinstance(value, int) and not math.isfinite(value)):
+            return None
+        whole = int(value)
+        # Forge reads gpuMiB as a signed 64-bit integer.
+        return whole if whole <= 2**63 - 1 else None
+    except Exception:
+        # The reading can fail when it is converted to a number.
+        return None
+
+
+def event_line(event, **fields):
     line = {"forge": 1, "event": event}
     if event == "phase":
         line["phase"] = fields["phase"]
     elif event == "step":
         line["step"] = fields["step"]
         line["of"] = fields["of"]
-        line["loss"] = round(fields["loss"], 4)
-        if "gpuMiB" in fields:
-            line["gpuMiB"] = fields["gpuMiB"]
+        line["loss"] = _rounded_loss(fields["loss"])
+        memory = _whole_mib(fields.get("gpuMiB"))
+        if memory is not None:
+            line["gpuMiB"] = memory
         if "seconds" in fields:
-            line["seconds"] = round(fields["seconds"], 1)
+            line["seconds"] = round(float(fields["seconds"]), 1)
     elif event == "done":
         line["adapter"] = fields["adapter"]
-        line["loss"] = round(fields["loss"], 4)
+        line["loss"] = _rounded_loss(fields["loss"])
     elif event == "error":
         line["kind"] = fields["kind"]
-        text = fields["text"].replace("\r\n", " ").replace("\r", " ").replace("\n", " ")
-        line["text"] = text[:300]
+        line["text"] = fields["text"]
     else:
         raise ValueError(f"Unknown event {event}")
-    if any(isinstance(value, (list, tuple, dict)) for value in line.values()):
-        raise TypeError("An event cannot hold a list or an object.")
+
+    for key, value in line.items():
+        if isinstance(value, (list, tuple, dict)):
+            raise TypeError("An event cannot hold a list or an object.")
+        if isinstance(value, str) and not value.isascii():
+            # Keep pairs as one character and replace each lone surrogate.
+            line[key] = value.encode("utf-16-le", "surrogatepass").decode("utf-16-le", "replace")
+    if event == "error":
+        text = line["text"].replace("\r\n", " ").replace("\r", " ").replace("\n", " ")
+        line["text"] = text[:300]
     return json.dumps(line, allow_nan=False)
 
 
@@ -77,7 +106,7 @@ def say(out, event, **fields):
 
 
 def done_loss(losses):
-    return round(mean(losses[-10:]), 4)
+    return _rounded_loss(mean(losses[-10:]))
 
 
 class LossError(Exception):
@@ -197,13 +226,11 @@ def make_messages(row, kind, column, ask, answer):
     for item in chat:
         if not isinstance(item, dict):
             return None
-        if "role" in item and "content" in item:
-            role, content = item["role"], item["content"]
-        elif "from" in item and "value" in item:
-            role, content = item["from"], item["value"]
+        for role_key, text_key in (("role", "content"), ("from", "value")):
+            role, content = item.get(role_key), item.get(text_key)
+            if isinstance(role, str) and role in ROLES and has_text(content):
+                break
         else:
-            return None
-        if not isinstance(role, str) or role not in ROLES or not has_text(content):
             return None
         role = ROLES[role]
         seen.add(role)
@@ -280,13 +307,18 @@ def run(args, parts, out, clock):
             group.append(loss)
         parts.step(optimizer)
         now = clock()
-        losses.append(round(mean(group), 4))
+        losses.append(_rounded_loss(mean(group)))
+        try:
+            memory = 0 if args.cpu else parts.gpu_mib()
+        except Exception:
+            # A failed memory check leaves this step without a reading.
+            memory = None
         say(out, "step", step=step, of=args.steps, loss=losses[-1],
-            gpuMiB=0 if args.cpu else parts.gpu_mib(), seconds=now - start)
+            gpuMiB=memory, seconds=now - start)
         start = now
 
     say(out, "phase", phase="save")
-    adapter = Path(args.out).resolve()
+    adapter = Path(os.path.abspath(args.out))
     adapter.mkdir(parents=True, exist_ok=True)
     parts.save(model, adapter)
     say(out, "done", adapter=str(adapter), loss=done_loss(losses))
