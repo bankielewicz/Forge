@@ -4914,14 +4914,39 @@ function Convert-DatasetFeatures($features) {
 
 # Keep the splits and columns of the same config. Use the first if there is no default.
 function Convert-DatasetInfo($answer) {
+    # Older replies omit the status fields. A supplied status must have its JSON type.
+    $map = $null; $partial = $false; $issues = @()
+    foreach ($field in (Get-DatasetFields $answer)) {
+        if ($field.Name.Equals('dataset_info')) { $map = $field.Value }
+        if ($field.Name.Equals('partial')) {
+            if ($field.Value -isnot [bool]) { return $null }
+            $partial = $field.Value
+        }
+        if ($field.Name.Equals('pending') -or $field.Name.Equals('failed')) {
+            if ($field.Value -isnot [array]) { return $null }
+            $issues += $field.Value
+        }
+    }
+    if ($map -is [array]) {
+        if ($map.Length) { return $null }
+    } elseif ($map -isnot [System.Collections.IDictionary] -and $map -isnot [System.Management.Automation.PSCustomObject]) { return $null }
     $config = $null
-    foreach ($part in (Get-DatasetFields $answer.dataset_info)) {
+    foreach ($part in (Get-DatasetFields $map)) {
         if (-not $config) { $config = $part }
         if ($part.Name.Equals('default')) { $config = $part; break }
     }
     if (-not $config) {
-        if ($answer.pending.Count) { return $null }
+        if ($partial -or $issues.Count) { return $null }
         return @{ NoParquet = $true; Shape = [DatasetShape]::Read($null, $true, $false, $false, $false) }
+    }
+    # Use a partial answer only when the outstanding work belongs to other configs.
+    if ($partial -and -not $issues.Count) { return $null }
+    foreach ($issue in $issues) {
+        $name = $null
+        foreach ($field in (Get-DatasetFields $issue)) {
+            if ($field.Name.Equals('config')) { $name = $field.Value }
+        }
+        if (-not (Test-DatasetName $name) -or $config.Name.Equals($name)) { return $null }
     }
     # A supplied name must agree with its key before we can use this schema.
     $features = $null; $splitMap = $null
@@ -4930,6 +4955,7 @@ function Convert-DatasetInfo($answer) {
         if ($field.Name.Equals('features')) { $features = $field.Value }
         if ($field.Name.Equals('splits')) { $splitMap = $field.Value }
     }
+    if ($null -eq $features -and $null -eq $splitMap) { return $null }
     $columns = [Column[]]@(Convert-DatasetFeatures $features)
     $splits = [System.Collections.Generic.List[object]]::new()
     $preview = $null
@@ -8938,6 +8964,88 @@ if ($SelfTest) {
             foreach ($child in $oldChildren) { [void]$ui.DatasetsList.Children.Add($child) }
             if ($created -and -not (Test-UserFileBlocked $dir)) { Remove-Item -LiteralPath $dir -Recurse -Force -ErrorAction Stop }
         }
+    }
+
+    # Drive the usual list and viewer callbacks, with a separate queue and the recorded starts.
+    function Invoke-WithDatasetReviewList([scriptblock]$cases) {
+        $site = $script:hfSite; $viewer = $script:hfDataSite
+        $start = ${function:Start-HfJob}; $jobs = $script:hfJobs; $calls = $script:dsCalls; $fit = $script:fitQueue
+        $items = $script:dItems; $names = $script:dByName; $cache = $script:dCache
+        $queue = $script:dQueue; $pause = $script:dSlowUntil
+        $tab = $script:dTab; $query = $script:dQuery; $cursor = $script:dCursor; $status = $script:dStatus
+        $title = $ui.DatasetsTitle.Text; $label = $ui.DatasetsText.Text; $ready = $ui.DatasetsReadyChk.IsChecked
+        $rows = @($ui.DatasetsList.Children); $tabs = @($ui.DatasetsTabs.Children)
+        try {
+            $script:hfSite = 'http://127.0.0.1:9'; $script:hfDataSite = 'http://127.0.0.1:9'
+            ${function:Start-HfJob} = $dsStartJob; $script:hfJobs = @{}; $script:dsCalls = @()
+            $script:fitQueue = [System.Collections.Generic.Queue[string]]::new()
+            $script:dQueue = [System.Collections.Generic.Queue[object]]::new()
+            $script:dSlowUntil = [datetime]::MinValue
+            $script:dCache = $cache.Clone()
+            $ui.DatasetsReadyChk.IsChecked = $false
+            Invoke-WithDatasetReviewFolder $cases
+        } finally {
+            $script:hfSite = $site; $script:hfDataSite = $viewer
+            ${function:Start-HfJob} = $start; $script:hfJobs = $jobs; $script:dsCalls = $calls; $script:fitQueue = $fit
+            $script:dItems = $items; $script:dByName = $names; $script:dCache = $cache
+            $script:dQueue = $queue; $script:dSlowUntil = $pause
+            $script:dTab = $tab; $script:dQuery = $query; $script:dCursor = $cursor; $script:dStatus = $status
+            $ui.DatasetsTitle.Text = $title; $ui.DatasetsText.Text = $label; $ui.DatasetsReadyChk.IsChecked = $ready
+            $ui.DatasetsList.Children.Clear(); $ui.DatasetsTabs.Children.Clear()
+            foreach ($child in $rows) { [void]$ui.DatasetsList.Children.Add($child) }
+            foreach ($child in $tabs) { [void]$ui.DatasetsTabs.Children.Add($child) }
+        }
+    }
+
+    Invoke-WithDatasetReviewList {
+        $incomplete = [ordered]@{
+            failed = '{"dataset_info":{},"pending":[],"failed":[{"config":"main"}],"partial":false}'
+            partial = '{"dataset_info":{},"pending":[],"failed":[],"partial":true}'
+        }
+        foreach ($kind in $incomplete.Keys) {
+            & $dsReviewList $dsPublic ''
+            Update-HfJobs
+            $item = $script:dItems[0]
+            $tick = Get-Date
+            & $dsFinish 'dinfo' (& $ans $true 200 $incomplete[$kind])
+            Update-HfJobs
+            $waiting = @(& $dsReadRows)
+            $delay = $item.RetryAt -ge $tick.AddMinutes(2) -and $item.RetryAt -le (Get-Date).AddMinutes(2)
+            $state = "$($waiting[0].Mark.Text)/$($script:dCache.Count)/$($item.Failures)/$($script:dQueue.Count)/$($script:hfJobs.Count)/$delay"
+            $held = $state -ceq '.../0/1/1/0/True' -and (& $dsInfoCalls) -ceq 'd/x' -and $null -eq (Get-DatasetInfo $item)
+            # As in C1R, move the wait into the past instead of sleeping.
+            $item.RetryAt = [datetime]::MinValue
+            Update-HfJobs; Update-HfJobs
+            $one = $script:hfJobs.Count -eq 1 -and [object]::ReferenceEquals($script:hfJobs['dinfo'].State, $item) -and -not $script:dQueue.Count
+            & $dsFinish 'dinfo' (& $ans $true 200 $dsPairs)
+            Update-HfJobs
+            $after = @(& $dsReadRows)
+            $ok = $after[0].Mark.Text -ceq 'ready' -and $script:dCache['d/x'].Shape.Kind -ceq 'pairs' -and -not $script:hfJobs.Count -and -not $script:dQueue.Count
+            Assert-Check ($held -and $one -and $ok -and (& $dsInfoCalls) -ceq 'd/x,d/x') "an empty $kind reply waits once and recovers in place (C2aR-info-$kind, mark/cache/failures/queue/jobs/wait [$state], one $one, calls [$(& $dsInfoCalls)], final [$($after[0].Mark.Text)])"
+        }
+
+        $bad = @(
+            '{}', '{"dataset_info":null}', '{"dataset_info":42}', '{"dataset_info":[{}]}', '{"dataset_info":{"main":null}}',
+            '{"dataset_info":{},"pending":false}', '{"dataset_info":{},"failed":{}}', '{"dataset_info":[],"failed":null}',
+            '{"dataset_info":{},"partial":"false"}', '{"dataset_info":[],"partial":0}', '{"dataset_info":{},"partial":null}'
+        )
+        $unresolved = 0
+        foreach ($json in $bad) {
+            $answer = & $dsReviewInfo $json
+            if ($null -eq $answer -and -not $script:dCache.Count -and $script:dItems[0].Failures -eq 1 -and $script:dQueue.Count -eq 1) { $unresolved++ }
+        }
+        Assert-Check ($unresolved -eq 11) "a malformed info reply gives no final answer (C2aR-info-invalid, unresolved $unresolved)"
+        $other = $dsPairs.Replace('"pending":[]', '"pending":[],"failed":[{"config":"other"}],"partial":true')
+        $answer = & $dsReviewInfo $other
+        Assert-Check ($answer.Config -ceq 'main' -and $answer.Shape.Kind -ceq 'pairs' -and -not $answer.NoParquet) 'a failure for another config leaves the chosen schema intact (C2aR-info-other)'
+        $refused = 0
+        foreach ($json in $other.Replace('"other"','"main"'), $dsPairs.Replace('"pending":[]','"pending":[{"config":"main"}]'), $other.Replace('{"config":"other"}','{}')) {
+            if ($null -eq (& $dsReviewInfo $json) -and $script:dQueue.Count -eq 1) { $refused++ }
+        }
+        Assert-Check ($refused -eq 3) "a failed, pending or uncertain chosen config must wait (C2aR-info-chosen, unresolved $refused)"
+        $map = & $dsReviewInfo '{"dataset_info":{}}'
+        $array = & $dsReviewInfo '{"dataset_info":[],"failed":[],"pending":[],"partial":false}'
+        Assert-Check ($map.NoParquet -and $array.NoParquet -and -not $script:dQueue.Count) 'only a clean empty map or list confirms no files (C2aR-info-empty)'
     }
 
     $script:mTab = 'Search'; $script:mSelected = 'a/coder-GGUF'
