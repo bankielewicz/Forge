@@ -448,6 +448,11 @@ function Get-Models([string]$dir) {
         </ControlTemplate.Triggers>
       </ControlTemplate></Setter.Value></Setter>
     </Style>
+    <Style x:Key="NavGroup" TargetType="TextBlock">
+      <Setter Property="Foreground" Value="{StaticResource Muted}"/><Setter Property="FontSize" Value="11.5"/>
+      <Setter Property="FontWeight" Value="SemiBold"/><Setter Property="MinHeight" Value="16"/>
+      <Setter Property="Margin" Value="12,12,0,4"/>
+    </Style>
     <Style x:Key="Nav" TargetType="RadioButton">
       <Setter Property="Foreground" Value="{StaticResource Soft}"/><Setter Property="Margin" Value="0,0,0,4"/><Setter Property="Cursor" Value="Hand"/>
       <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="RadioButton">
@@ -571,12 +576,17 @@ function Get-Models([string]$dir) {
       </DockPanel>
     </Border>
     <Border DockPanel.Dock="Left" Width="212" BorderBrush="{StaticResource Line}" BorderThickness="0,0,1,0" Padding="12,16">
-      <StackPanel>
+      <StackPanel x:Name="NavList">
+        <TextBlock Text="RUN" Style="{StaticResource NavGroup}"/>
         <RadioButton x:Name="NavServer" GroupName="nav" Style="{StaticResource Nav}" Tag="M3 4h14v5H3zM3 11h14v5H3zM6 6.5h.1M6 13.5h.1" Content="Server" IsChecked="True"/>
         <RadioButton x:Name="NavPerf" GroupName="nav" Style="{StaticResource Nav}" Tag="M4 14a6 6 0 1 1 12 0M10 14l3-4" Content="Performance"/>
-        <RadioButton x:Name="NavModels" GroupName="nav" Style="{StaticResource Nav}" Tag="M4 6l6-3 6 3-6 3zM4 10l6 3 6-3M4 14l6 3 6-3" Content="Models"/>
-        <RadioButton x:Name="NavUpdate" GroupName="nav" Style="{StaticResource Nav}" Tag="M10 3v9M6.5 8.5 10 12l3.5-3.5M4 16h12" Content="Update"/>
         <RadioButton x:Name="NavChat" GroupName="nav" Style="{StaticResource Nav}" Tag="M3.5 4.5h13v9h-7l-3.5 3v-3h-2.5z" Content="Chat and Code"/>
+        <TextBlock Text="MODELS AND DATA" Style="{StaticResource NavGroup}"/>
+        <RadioButton x:Name="NavModels" GroupName="nav" Style="{StaticResource Nav}" Tag="M4 6l6-3 6 3-6 3zM4 10l6 3 6-3M4 14l6 3 6-3" Content="Models"/>
+        <RadioButton x:Name="NavDatasets" GroupName="nav" Style="{StaticResource Nav}" Tag="M4 5.5C4 4.1 6.7 3 10 3s6 1.1 6 2.5S13.3 8 10 8 4 6.9 4 5.5zM4 5.5v9C4 15.9 6.7 17 10 17s6-1.1 6-2.5v-9M4 10c0 1.4 2.7 2.5 6 2.5s6-1.1 6-2.5" Content="Datasets"/>
+        <RadioButton x:Name="NavTrain" GroupName="nav" Style="{StaticResource Nav}" Tag="M2.5 8 10 4.5 17.5 8 10 11.5zM6 9.8v3.4c0 1 1.8 1.8 4 1.8s4-.8 4-1.8V9.8" Content="Train"/>
+        <TextBlock Text="THIS COMPUTER" Style="{StaticResource NavGroup}"/>
+        <RadioButton x:Name="NavUpdate" GroupName="nav" Style="{StaticResource Nav}" Tag="M10 3v9M6.5 8.5 10 12l3.5-3.5M4 16h12" Content="Update"/>
         <RadioButton x:Name="NavSetup" GroupName="nav" Style="{StaticResource Nav}" Tag="M4 10.5l4 4 8-9" Content="Setup"/>
       </StackPanel>
     </Border>
@@ -952,6 +962,22 @@ function Get-Models([string]$dir) {
         </DockPanel>
       </Grid>
 
+      <!-- Datasets -->
+      <Grid x:Name="PageDatasets" Visibility="Collapsed" Margin="26,22">
+        <StackPanel VerticalAlignment="Top">
+          <TextBlock Text="Datasets" Style="{StaticResource H1}"/>
+          <TextBlock Text="Find data on Hugging Face that a training run can use, and download it." Foreground="{StaticResource Muted}" Margin="0,3,0,0"/>
+        </StackPanel>
+      </Grid>
+
+      <!-- Train -->
+      <Grid x:Name="PageTrain" Visibility="Collapsed" Margin="26,22">
+        <StackPanel VerticalAlignment="Top">
+          <TextBlock Text="Train" Style="{StaticResource H1}"/>
+          <TextBlock Text="Teach a model with your own examples. The result runs in Forge." Foreground="{StaticResource Muted}" Margin="0,3,0,0"/>
+        </StackPanel>
+      </Grid>
+
       <!-- Setup -->
       <Grid x:Name="PageSetup" Visibility="Collapsed" Margin="26,22">
         <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
@@ -1172,7 +1198,11 @@ function Get-PortOwner([string]$port) {
     return [pscustomobject]@{ Found = $true; Proc = (Get-Process -Id $pick.OwningProcess -ErrorAction SilentlyContinue) }
 }
 
-$script:pages = @{ Server = 'PageServer'; Perf = 'PagePerf'; Update = 'PageUpdate'; Chat = 'PageChat'; Setup = 'PageSetup'; Models = 'PageModels' }
+$script:pages = @{
+    Server = 'PageServer'; Perf = 'PagePerf'; Chat = 'PageChat'
+    Models = 'PageModels'; Datasets = 'PageDatasets'; Train = 'PageTrain'
+    Update = 'PageUpdate'; Setup = 'PageSetup'
+}
 $script:preShown = $false
 
 function Show-Page([string]$name) {
@@ -6923,6 +6953,9 @@ if ($SelfTest) {
     function Get-MissingFunctions([string[]]$names) { return @($names | Where-Object { -not (Get-Command -Name $_ -CommandType Function -ErrorAction Ignore) }) }
     $script:selfHasServer = [bool]($ServerExe -and (Test-Path -LiteralPath $ServerExe))
     $script:selfForgeRan = Test-ForgeRuns              # a Forge window of this data folder can write it
+    # Keep the start state before any check opens a page.
+    $navStart = $ui.NavServer.IsChecked -and $ui.PageServer.Visibility -eq 'Visible' -and
+        $ui.PageDatasets.Visibility -eq 'Collapsed' -and $ui.PageTrain.Visibility -eq 'Collapsed'
     "models: $($ui.ModelBox.Items.Count)"
     "command: $(Format-CommandLine)"
     "nvidia-smi: $($script:nvidiaSmi)"
@@ -7092,6 +7125,52 @@ if ($SelfTest) {
     $script:mSelected = 'a/coder-GGUF'; $script:mShown = 'a/coder-GGUF'; $script:mDetailSig = 'old'; $ui.ModelsDetail.Children.Clear()
     Show-Page 'Models'
     Assert-Check ($ui.ModelsDetail.Children.Count -gt 0 -and $script:mDetailSig -eq (Get-HwSignature $hwNew)) 'the selected model is drawn again with the new facts'
+
+    # The order comes from the menu. The table of pages has no order (TR-1.1).
+    $navButtons = @($ui.NavList.Children | Where-Object { $_ -is [Windows.Controls.RadioButton] })
+    $navOrder = $(foreach ($item in $ui.NavList.Children) {
+        if ($item -is [Windows.Controls.RadioButton]) { $item.Name }
+        elseif ($item -is [Windows.Controls.TextBlock]) { "[$($item.Text)]" }
+        else { '?' }
+    }) -join ' '
+    $navWant = '[RUN] NavServer NavPerf NavChat [MODELS AND DATA] NavModels NavDatasets NavTrain [THIS COMPUTER] NavUpdate NavSetup'
+    Assert-Check ($ui.NavList.Children.Count -eq 11 -and $navButtons.Count -eq 8 -and $navOrder -ceq $navWant) "the menu has three labels and eight entries in order (TR-1.1a, saw $navOrder)"
+    $navMissing = @(
+        foreach ($keyNav in $script:pages.Keys) {
+            if ("Nav$keyNav" -cnotin $navButtons.Name) { "Nav$keyNav" }
+            if ($script:pages[$keyNav] -cne "Page$keyNav" -or -not $ui[$script:pages[$keyNav]]) { "Page$keyNav" }
+        }
+        foreach ($button in $navButtons) {
+            if ($button.Name -cnotlike 'Nav?*' -or $button.Name.Substring(3) -cnotin $script:pages.Keys) { "key for $($button.Name)" }
+        }
+    )
+    Assert-Check ($navMissing.Count -eq 0) "each page has a menu entry and a root, and each entry has a page key (TR-1.1b, missing [$($navMissing -join ', ')])"
+
+    # Models has a tab with test data. Skip the first checks of Update and Setup while we visit every page.
+    $navKeepPre = $script:preShown; $navKeepSetup = $script:setupShown
+    $navErrors = @()
+    $navState = { param([string]$page)
+        $shown = @($script:pages.Values | Where-Object { $ui[$_].Visibility -eq 'Visible' })
+        $marked = @($navButtons | Where-Object { $_.IsChecked } | ForEach-Object { $_.Name })
+        if (($shown -join ',') -cne "Page$page" -or ($marked -join ',') -cne "Nav$page") {
+            "$page showed [$($shown -join ',')] and checked [$($marked -join ',')]"
+        }
+    }
+    try {
+        $script:preShown = $true; $script:setupShown = $true
+        foreach ($keyNav in $script:pages.Keys) {
+            Show-Page $keyNav
+            $navErrors += @(& $navState $keyNav)
+        }
+        Show-Page 'Server'
+        if ($ui.NavDatasets) { $ui.NavDatasets.IsChecked = $true }
+        $navErrors += @(& $navState 'Datasets')
+    } finally {
+        $script:preShown = $navKeepPre; $script:setupShown = $navKeepSetup
+        Show-Page 'Server'
+    }
+    Assert-Check ($navStart -and $navErrors.Count -eq 0) "Server starts checked, Show-Page shows and checks just one page, and checking Datasets opens it (TR-1.1c, start $navStart, errors [$($navErrors -join ' | ')])"
+
     # 6. Setup's download choice, with the stored facts empty (the worst case). The GPU maker is made up
     #    (setupSim gpu), so the check does not depend on this computer: a choice that ignores the GPU, or
     #    that always takes the CPU build, fails at least one of the two makers.
