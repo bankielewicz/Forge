@@ -4830,6 +4830,72 @@ function Select-DatasetList($entries) {
     }
 }
 
+function Test-DatasetText($feature) {
+    return ($feature -is [System.Management.Automation.PSCustomObject] -and
+        $feature._type -ceq 'Value' -and $feature.dtype -cin 'string', 'large_string')
+}
+
+# The viewer describes a chat list with one object. A Sequence has a different shape.
+function Convert-DatasetFeatures($features) {
+    foreach ($field in $features.PSObject.Properties) {
+        $value = $field.Value
+        $column = [Column]::new()
+        $column.Name = $field.Name
+        $column.Type = 'other'
+        if (Test-DatasetText $value) {
+            $column.Type = 'string'
+        } elseif ($value -is [array] -and $value.Count -eq 1 -and $value[0] -is [System.Management.Automation.PSCustomObject]) {
+            $column.Type = 'list'
+            $column.ItemFields = @(foreach ($part in $value[0].PSObject.Properties) {
+                if (Test-DatasetText $part.Value) { $part.Name }
+            })
+        }
+        $column
+    }
+}
+
+# Keep the splits and columns of the same config. Use the first if there is no default.
+function Convert-DatasetInfo($answer) {
+    $config = $null
+    foreach ($part in $answer.dataset_info.PSObject.Properties) {
+        if (-not $config) { $config = $part }
+        if ($part.Name -ceq 'default') { $config = $part; break }
+    }
+    if (-not $config) { return $null }
+    $columns = [Column[]]@(Convert-DatasetFeatures $config.Value.features)
+    $splits = @(foreach ($split in $config.Value.splits.PSObject.Properties) {
+        [pscustomobject]@{ Name = $split.Name; Rows = $split.Value.num_examples }
+    })
+    return [pscustomobject]@{
+        Config = $config.Name; Columns = $columns; Splits = $splits
+        Shape = [DatasetShape]::Read($columns, $true, $true, $false, $false)
+    }
+}
+
+function Get-DatasetRow($item, $info) {
+    $shape = $info.Shape
+    switch ($shape.Mark) {
+        'Ready' {
+            $state = 'ready'
+            $kind = switch ($shape.Kind) { 'chat' { 'chat' } 'pairs' { 'questions' } 'text' { 'plain text' } }
+            $downloads = (Format-Count $item.Downloads).Replace(' ', '')
+            $sub = "$kind $([char]0xB7) $downloads downloads"
+        }
+        'NeedsMapping' {
+            $state = 'needs mapping'
+            $count = @($info.Columns | Where-Object { $_.Type -eq 'string' }).Count
+            $words = 'zero', 'one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine', 'ten'
+            if ($count -le 10) { $count = $words[$count] }
+            $sub = "$count text columns"
+        }
+        'NotForTraining' {
+            $state = 'not for training'
+            $sub = if ($item.Other) { $item.Other } else { $shape.Why }
+        }
+    }
+    return [pscustomobject]@{ State = $state; Sub = $sub }
+}
+
 # ---- the background requests ----
 
 # One open request for each kind. A new request of a kind replaces the old one: its answer is never read.
@@ -7197,6 +7263,46 @@ if ($SelfTest) {
     Assert-Check ($dsNames -ceq 'a/one,b/two,c/three,d/four,e/five' -and $dsGates -ceq 'False,True,True,True,False' -and $dsRows[0].Downloads -eq 1800000 -and $dsRows[0].Likes -eq 7) "the dataset list keeps public names, counts and gates (C1-b, names [$dsNames], gated [$dsGates], counts [$($dsRows[0].Downloads), $($dsRows[0].Likes)])"
     $dsTags = ($dsRows | ForEach-Object { "$($_.HasText)/$($_.Other)/$($_.License)" }) -join ','
     Assert-Check ($dsTags -ceq 'True/audio/cc-by-4.0,False/images/,False/video/a_b+c,False/tables/,False//') "only exact dataset tags and short plain licences count (C1-b, tags [$dsTags])"
+
+    # Viewer answers with the two chat formats, other columns and more than one config.
+    $dsPairs = '{"dataset_info":{"main":{"features":{"question":{"_type":"Value","dtype":"string"},"answer":{"_type":"Value","dtype":"large_string"}},"splits":{"train":{"num_examples":7473},"test":{"num_examples":1319}}}},"pending":[]}'
+    $dsPlain = '{"dataset_info":{"first":{"features":{}},"default":{"features":{"text":{"_type":"Value","dtype":"string"}},"splits":{"train":{"num_examples":42}}}}}'
+    $dsMessages = '{"dataset_info":{"messages":{"features":{"messages":[{"role":{"_type":"Value","dtype":"string"},"content":{"_type":"Value","dtype":"large_string"}}]}},"table":{"features":{}}}}'
+    $dsConversations = '{"dataset_info":{"default":{"features":{"conversations":[{"from":{"_type":"Value","dtype":"string"},"value":{"_type":"Value","dtype":"string"},"weight":{"_type":"Value","dtype":"float64"}}]}}}}'
+    $dsMapping = '{"dataset_info":{"main":{"features":{"subject":{"_type":"Value","dtype":"string"},"body":{"_type":"Value","dtype":"string"},"reply":{"_type":"Value","dtype":"large_string"},"id":{"_type":"Value","dtype":"int64"}}}}}'
+    $dsOther = '{"dataset_info":{"main":{"features":{"messages":{"_type":"Sequence","feature":{"role":{"_type":"Value","dtype":"string"},"content":{"_type":"Value","dtype":"string"}}},"text":{"_type":"Value","dtype":"bool"},"a":[1],"b":[{},{}],"c":[]}}}}'
+    $dsAnswers = @(); $dsLines = @()
+    $dsMissing = Get-MissingFunctions 'Convert-DatasetFeatures', 'Convert-DatasetInfo', 'Get-DatasetRow'
+    if (-not $dsMissing) {
+        foreach ($dsJson in $dsPairs, $dsPlain, $dsMessages, $dsConversations, $dsMapping, $dsOther) {
+            $dsInfo = Convert-DatasetInfo ($dsJson | ConvertFrom-Json)
+            $dsAnswers += $dsInfo
+            $dsLines += Get-DatasetRow $dsRows[0] $dsInfo
+        }
+    }
+    $dsKinds = ($dsAnswers | ForEach-Object { "$($_.Shape.Mark)/$($_.Shape.Kind)" }) -join ','
+    Assert-Check ($dsKinds -ceq 'Ready/pairs,Ready/text,Ready/chat,Ready/chat,NeedsMapping/,NotForTraining/') "the dataset mark comes from its columns (C1-c, marks [$dsKinds], missing [$dsMissing])"
+    $dsConfigs = $dsAnswers.Config -join ','
+    $dsSplits = ($dsAnswers[0].Splits | ForEach-Object { "$($_.Name)=$($_.Rows)" }) -join ','
+    Assert-Check ($dsConfigs -ceq 'main,default,messages,default,main,main' -and $dsSplits -ceq 'train=7473,test=1319' -and $dsAnswers[1].Splits[0].Rows -eq 42) "the default config wins, else the first, and keeps its splits (C1-c, configs [$dsConfigs], rows [$dsSplits])"
+    $dsFieldsSeen = @($dsAnswers[2].Columns.ItemFields) + @($dsAnswers[3].Columns.ItemFields) -join ','
+    $dsTypes = $dsAnswers[5].Columns.Type -join ','
+    Assert-Check ($dsFieldsSeen -ceq 'role,content,from,value' -and $dsTypes -ceq 'other,other,other,other,other') "only text fields of one item count for chat, never a Sequence (C1-c, fields [$dsFieldsSeen], other types [$dsTypes])"
+    $dsWords = $dsLines.State -join ','
+    $dsNotes = $dsLines.Sub -join ','
+    $dsCount = ('{0:N1}M downloads' -f 1.8)
+    $dsDot = [char]0xB7
+    Assert-Check ($dsWords -ceq 'ready,ready,ready,ready,needs mapping,not for training' -and $dsNotes -ceq "questions $dsDot $dsCount,plain text $dsDot $dsCount,chat $dsDot $dsCount,chat $dsDot $dsCount,three text columns,audio") "dataset rows explain each mark and count only text columns (C1-c, marks [$dsWords], notes [$($dsNotes.Replace([string]$dsDot, '[dot]'))])"
+    $dsCounts = @()
+    if (-not $dsMissing) {
+        foreach ($dsN in 2, 10, 11) {
+            $dsCols = [ordered]@{}
+            foreach ($nCol in 1..$dsN) { $dsCols["col$nCol"] = @{ _type = 'Value'; dtype = 'string' } }
+            $dsWide = @{ dataset_info = @{ main = @{ features = $dsCols } } } | ConvertTo-Json -Depth 6 | ConvertFrom-Json
+            $dsCounts += (Get-DatasetRow $dsRows[0] (Convert-DatasetInfo $dsWide)).Sub
+        }
+    }
+    Assert-Check (($dsCounts -join ',') -ceq 'two text columns,ten text columns,11 text columns') "the mapping note uses words up to ten columns (C1-c, notes [$($dsCounts -join ', ')])"
 
     $script:mTab = 'Search'; $script:mSelected = 'a/coder-GGUF'
     [void]$script:hfCache.Remove('a/coder-GGUF'); [void]$script:hfReadme.Remove('a/coder-GGUF')
