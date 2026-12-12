@@ -1,0 +1,61 @@
+// The page and the trainer take the settings and the step count from the same recipe (TR-3.5).
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+
+public class Recipe {
+    public readonly string Name;
+    public readonly int Rows, Passes, Tokens, Accumulate, Rank;
+    public readonly double Rate;
+
+    internal Recipe(string name, int rows, int passes, int tokens, int accumulate, int rank, double rate) {
+        Name = name;
+        Rows = rows;
+        Passes = passes;
+        Tokens = tokens;
+        Accumulate = accumulate;
+        Rank = rank;
+        Rate = rate;
+    }
+
+    public int Steps(int rowsOfData) {
+        if (rowsOfData <= 0) return 0;
+        return Math.Min(Rows, rowsOfData) * Passes / Accumulate;
+    }
+}
+
+public static class TrainPlan {
+    // Each row gives the name, rows, passes, tokens, examples per step, rank and rate.
+    public static readonly Recipe QuickTry = new Recipe("Quick try",   200, 1,  512, 4,  8, 0.0002);
+    public static readonly Recipe Standard = new Recipe("Standard",   2000, 2, 1024, 8, 16, 0.0002);
+    public static readonly Recipe Thorough = new Recipe("Thorough",  20000, 3, 2048, 8, 16, 0.0001);
+
+    // One element per name or value. For pairs, column is the question. Null means no run.
+    public static string[] Arguments(string model, string data, string output, string kind,
+                                     string column, string answer, Recipe recipe, int rowsOfData) {
+        int steps = recipe.Steps(rowsOfData);
+        if (steps == 0 || string.IsNullOrEmpty(column)) return null;
+        var args = new List<string>();
+        args.AddRange(new string[] { "--model", model, "--data", data, "--out", output, "--kind", kind });
+        if (kind == "pairs") {
+            if (string.IsNullOrEmpty(answer)) return null;
+            args.AddRange(new string[] { "--ask", column, "--answer", answer });
+        } else if (kind == "chat" || kind == "text") {
+            args.AddRange(new string[] { "--column", column });
+        } else return null;
+
+        // Even a column name from the data must not give the switch of the smoke test.
+        if (args.Contains("--cpu")) return null;
+        var culture = CultureInfo.InvariantCulture;
+        args.AddRange(new string[] {
+            "--rows", recipe.Rows.ToString(culture),
+            "--passes", recipe.Passes.ToString(culture),
+            "--tokens", recipe.Tokens.ToString(culture),
+            "--accumulate", recipe.Accumulate.ToString(culture),
+            "--rank", recipe.Rank.ToString(culture),
+            "--rate", recipe.Rate.ToString(culture),
+            "--steps", steps.ToString(culture)
+        });
+        return args.ToArray();
+    }
+}

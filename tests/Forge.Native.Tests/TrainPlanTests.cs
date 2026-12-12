@@ -1,0 +1,121 @@
+// TR-3.5. The page and the trainer use one step count.
+using System;
+using System.Globalization;
+using Xunit;
+
+namespace Forge.Native.Tests {
+    public class TrainPlanTests {
+        const string Model = @"C:\Models\_train\sources\Qwen2.5-7B-Instruct";
+        const string Data = @"C:\Models\_train\datasets\gsm8k\train";
+        const string Output = @"C:\Models\_train\runs\gsm8k-tune\adapter";
+
+        [Fact]
+        public void QuickTry_OnGsm8kGivesTheWholeSampleCall() {
+            var recipe = TrainPlan.QuickTry;
+            Assert.Equal(50, recipe.Steps(7473));
+            var expected = new[] {
+                "--model", Model, "--data", Data, "--out", Output,
+                "--kind", "pairs", "--ask", "question", "--answer", "answer",
+                "--rows", "200", "--passes", "1", "--tokens", "512", "--accumulate", "4",
+                "--rank", "8", "--rate", "0.0002", "--steps", "50"
+            };
+            Assert.Equal(expected, TrainPlan.Arguments(Model, Data, Output, "pairs", "question", "answer", recipe, 7473));
+        }
+
+        static void CheckRecipe(Recipe recipe, string name, int rows, int passes, int tokens, int accumulate,
+                                int rank, double rate, int steps) {
+            Assert.Equal(name, recipe.Name);
+            Assert.Equal(rows, recipe.Rows);
+            Assert.Equal(passes, recipe.Passes);
+            Assert.Equal(tokens, recipe.Tokens);
+            Assert.Equal(accumulate, recipe.Accumulate);
+            Assert.Equal(rank, recipe.Rank);
+            Assert.Equal(rate, recipe.Rate);
+            Assert.Equal(steps, recipe.Steps(int.MaxValue));
+        }
+
+        [Fact]
+        public void Recipes_SetAllNumbersAndLimitTheRows() {
+            CheckRecipe(TrainPlan.QuickTry, "Quick try", 200, 1, 512, 4, 8, 0.0002, 50);
+            CheckRecipe(TrainPlan.Standard, "Standard", 2000, 2, 1024, 8, 16, 0.0002, 500);
+            CheckRecipe(TrainPlan.Thorough, "Thorough", 20000, 3, 2048, 8, 16, 0.0001, 7500);
+        }
+
+        [Fact]
+        public void ShortData_CountsWholeStepsAcrossPasses() {
+            Assert.Equal(2, TrainPlan.QuickTry.Steps(11));
+            Assert.Equal(1, TrainPlan.Standard.Steps(4));
+            Assert.Equal(4, TrainPlan.Thorough.Steps(11));
+            Assert.Equal(2802, TrainPlan.Thorough.Steps(7473));
+            var args = TrainPlan.Arguments(Model, Data, Output, "pairs", "ask me", "reply", TrainPlan.Thorough, 11);
+            Assert.Equal(new[] {
+                "--model", Model, "--data", Data, "--out", Output,
+                "--kind", "pairs", "--ask", "ask me", "--answer", "reply",
+                "--rows", "20000", "--passes", "3", "--tokens", "2048", "--accumulate", "8",
+                "--rank", "16", "--rate", "0.0001", "--steps", "4"
+            }, args);
+        }
+
+        [Theory]
+        [InlineData("chat", "conversations")]
+        [InlineData("text", "text")]
+        public void SingleColumn_KeepsEachPathAsOneValue(string kind, string column) {
+            const string model = @"C:\My Models\source";
+            const string data = @"C:\My Data\local set.jsonl";
+            const string output = @"C:\My Runs\new adapter";
+            var args = TrainPlan.Arguments(model, data, output, kind, column, null, TrainPlan.Standard, 32);
+            Assert.Equal(new[] {
+                "--model", model, "--data", data, "--out", output,
+                "--kind", kind, "--column", column,
+                "--rows", "2000", "--passes", "2", "--tokens", "1024", "--accumulate", "8",
+                "--rank", "16", "--rate", "0.0002", "--steps", "8"
+            }, args);
+        }
+
+        [Theory]
+        [InlineData("chat", "messages", null)]
+        [InlineData("pairs", "prompt", "completion")]
+        [InlineData("text", "text", null)]
+        public void EveryRecipe_UsesAPointAndLeavesOutTheCpuSwitch(string kind, string column, string answer) {
+            var before = CultureInfo.CurrentCulture;
+            try {
+                CultureInfo.CurrentCulture = new CultureInfo("fr-FR");
+                Assert.Equal(",", CultureInfo.CurrentCulture.NumberFormat.NumberDecimalSeparator);
+                foreach (var recipe in new[] { TrainPlan.QuickTry, TrainPlan.Standard, TrainPlan.Thorough }) {
+                    var args = TrainPlan.Arguments(Model, Data, Output, kind, column, answer, recipe, 7473);
+                    Assert.NotNull(args);
+                    Assert.DoesNotContain("--cpu", args);
+                    Assert.Equal(recipe == TrainPlan.Thorough ? "0.0001" : "0.0002", args[Array.IndexOf(args, "--rate") + 1]);
+                    Assert.Equal(recipe.Steps(7473).ToString(CultureInfo.InvariantCulture), args[Array.IndexOf(args, "--steps") + 1]);
+                    Assert.Equal(args, TrainPlan.Arguments(Model, Data, Output, kind, column, answer, recipe, 7473));
+                }
+            } finally {
+                CultureInfo.CurrentCulture = before;
+            }
+        }
+
+        [Fact]
+        public void LessThanOneStep_GivesNoCall() {
+            foreach (var recipe in new[] { TrainPlan.QuickTry, TrainPlan.Standard, TrainPlan.Thorough }) {
+                int first = (recipe.Accumulate + recipe.Passes - 1) / recipe.Passes;
+                Assert.Equal(0, recipe.Steps(first - 1));
+                Assert.Null(TrainPlan.Arguments(Model, Data, Output, "text", "text", null, recipe, first - 1));
+                Assert.Null(TrainPlan.Arguments(Model, Data, Output, "text", "text", null, recipe, 0));
+                Assert.Equal(1, recipe.Steps(first));
+                var args = TrainPlan.Arguments(Model, Data, Output, "text", "text", null, recipe, first);
+                Assert.Equal("1", args[args.Length - 1]);
+            }
+        }
+
+        [Theory]
+        [InlineData("image", "name", null)]
+        [InlineData("chat", null, null)]
+        [InlineData("pairs", "question", "")]
+        [InlineData("pairs", "--cpu", "answer")]
+        [InlineData("pairs", "question", "--cpu")]
+        [InlineData("text", "--cpu", null)]
+        public void InvalidColumnsOrKind_GiveNoCall(string kind, string column, string answer) {
+            Assert.Null(TrainPlan.Arguments(Model, Data, Output, kind, column, answer, TrainPlan.QuickTry, 200));
+        }
+    }
+}
