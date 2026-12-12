@@ -21,7 +21,7 @@ public static class TrainFit {
 
     public static TrainFitResult Check(long parameters, int bits, int tokens, long gpuTotalMiB, bool nvidia) {
         if (!nvidia) return new TrainFitResult("no NVIDIA GPU", 0);
-        if (parameters <= 0) return new TrainFitResult("not known", 0);
+        if (parameters <= 0 || gpuTotalMiB <= 0) return new TrainFitResult("not known", 0);
         double perParam = bits == 4 ? BytesPerParam4 : BytesPerParam16;
         long weights = (long)(parameters * perParam / BytesPerMiB);
         long need = weights + BaseMiB + (long)(tokens * MiBPerToken);

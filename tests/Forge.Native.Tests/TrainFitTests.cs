@@ -61,6 +61,30 @@ namespace Forge.Native.Tests {
         [Theory]
         [InlineData(0)]
         [InlineData(-1)]
+        [InlineData(long.MinValue)]
+        public void MissingGpuMemory_LeavesTheEstimateUnknown(long gpuTotalMiB) {
+            var result = TrainFit.Check(QwenParameters, 4, 512, gpuTotalMiB, true);
+            Assert.Equal("not known", result.State);
+            Assert.Equal(0, result.NeedMiB);
+        }
+
+        [Fact]
+        public void NoNvidiaGpu_TakesPrecedenceOverMissingMemory() {
+            var result = TrainFit.Check(QwenParameters, 4, 512, 0, false);
+            Assert.Equal("no NVIDIA GPU", result.State);
+            Assert.Equal(0, result.NeedMiB);
+        }
+
+        [Fact]
+        public void PositiveMemory_BelowTheDesktopReserveStillGivesAnEstimate() {
+            var result = TrainFit.Check(QwenParameters, 4, 512, 1, true);
+            Assert.Equal("too large to train", result.State);
+            Assert.Equal(7715, result.NeedMiB);
+        }
+
+        [Theory]
+        [InlineData(0)]
+        [InlineData(-1)]
         public void MissingParameterCount_LeavesTheEstimateUnknown(long parameters) {
             var result = TrainFit.Check(parameters, 4, 512, 12227, true);
             Assert.Equal("not known", result.State);
