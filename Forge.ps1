@@ -964,10 +964,33 @@ function Get-Models([string]$dir) {
 
       <!-- Datasets -->
       <Grid x:Name="PageDatasets" Visibility="Collapsed" Margin="26,22">
-        <StackPanel VerticalAlignment="Top">
-          <TextBlock Text="Datasets" Style="{StaticResource H1}"/>
-          <TextBlock x:Name="DatasetsText" Text="Find data on Hugging Face that a training run can use, and download it." Foreground="{StaticResource Muted}" Margin="0,3,0,0"/>
-        </StackPanel>
+        <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
+        <DockPanel Grid.Row="0" Margin="0,0,0,14">
+          <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Bottom" Margin="12,0,0,0">
+            <TextBox x:Name="DatasetsSearchBox" AutomationProperties.Name="Search for datasets" Width="280" FontSize="13" VerticalContentAlignment="Center"/>
+            <Button x:Name="DatasetsSearchBtn" Content="Search" Margin="8,0,0,0"/>
+          </StackPanel>
+          <StackPanel>
+            <TextBlock Text="Datasets" Style="{StaticResource H1}"/>
+            <TextBlock Text="Find data on Hugging Face that a training run can use, and download it." Foreground="{StaticResource Muted}" TextWrapping="Wrap" Margin="0,3,0,0"/>
+          </StackPanel>
+        </DockPanel>
+        <DockPanel Grid.Row="1" Margin="0,0,0,12">
+          <CheckBox x:Name="DatasetsReadyChk" DockPanel.Dock="Right" Content="Ready only" VerticalAlignment="Center"/>
+          <WrapPanel x:Name="DatasetsTabs"/>
+        </DockPanel>
+        <Border Grid.Row="2" Background="#2A2F38" BorderBrush="{StaticResource Line}" BorderThickness="1" CornerRadius="12" Padding="18,11" Margin="0,0,0,12">
+          <TextBlock x:Name="DatasetsText" FontWeight="SemiBold" FontSize="14.5" TextWrapping="Wrap"/>
+        </Border>
+        <Grid Grid.Row="3">
+          <Grid.ColumnDefinitions><ColumnDefinition Width="5*"/><ColumnDefinition Width="14"/><ColumnDefinition Width="7*"/></Grid.ColumnDefinitions>
+          <Border Grid.Column="0" Style="{StaticResource Card}" Padding="0">
+            <DockPanel>
+              <TextBlock x:Name="DatasetsTitle" DockPanel.Dock="Top" FontWeight="SemiBold" FontSize="16.5" Margin="16,12"/>
+              <ScrollViewer VerticalScrollBarVisibility="Auto"><StackPanel x:Name="DatasetsList"/></ScrollViewer>
+            </DockPanel>
+          </Border>
+        </Grid>
       </Grid>
 
       <!-- Train -->
@@ -1204,12 +1227,6 @@ $script:pages = @{
     Update = 'PageUpdate'; Setup = 'PageSetup'
 }
 $script:preShown = $false
-$script:dTab = ''
-
-function Open-DatasetsTab([string]$tab) {
-    # Claim 2 will send the first request to Hugging Face here.
-    $script:dTab = $tab
-}
 
 function Update-TrainPage {
     # Claim 3 will read the state of the page here.
@@ -4782,10 +4799,15 @@ function Get-HfModels([string]$repo) {
 
 # ---- the list of datasets ----
 
+$script:dTabs = 'Chat', 'Questions', 'Code', 'Most downloaded'
+$script:dTab = ''; $script:dQuery = ''; $script:dCursor = ''; $script:dStatus = ''
 $script:dItems = @()
 $script:dCache = @{}     # only final viewer answers, by owner/name
 $script:dQueue = [System.Collections.Generic.Queue[object]]::new()
 $script:dSlowUntil = [datetime]::MinValue
+
+# Apply the same limit to the Link header and to the address of the next page.
+function Test-DatasetCursor([string]$cursor) { return $cursor -cmatch '^[A-Za-z0-9%=_.~+/-]{1,2000}\z' }
 
 # Each tab asks a fixed question. Only Search uses the words in the box.
 function Get-DatasetListUri([string]$tab, [string]$query, [string]$cursor) {
@@ -4803,7 +4825,7 @@ function Get-DatasetListUri([string]$tab, [string]$query, [string]$cursor) {
     }
     $u = "$($script:hfSite)/api/datasets?filter=$filter&sort=downloads&direction=-1&limit=30" + '&expand[]=gated&expand[]=downloads&expand[]=likes&expand[]=tags&expand[]=private'
     if ($search) { $u += '&search=' + $search }
-    if ($cursor -cmatch '^[A-Za-z0-9%=_.~+/-]{1,2000}\z') { $u += '&cursor=' + $cursor }
+    if (Test-DatasetCursor $cursor) { $u += '&cursor=' + $cursor }
     return $u
 }
 
@@ -4883,15 +4905,15 @@ function Convert-DatasetInfo($answer) {
 
 function Get-DatasetRow($item, $info) {
     $shape = $info.Shape
+    $downloads = (Format-Count $item.Downloads).Replace(' ', '')
     if (-not $shape) {
         if ($item.Failures -ge 3) { return @{ State = ''; Sub = 'Hugging Face did not answer for this dataset.' } }
-        return @{ State = '...'; Sub = "$((Format-Count $item.Downloads).Replace(' ', '')) downloads" }
+        return @{ State = '...'; Sub = "$downloads downloads" }
     }
     switch ($shape.Mark) {
         'Ready' {
             $state = 'ready'
             $kind = switch ($shape.Kind) { 'chat' { 'chat' } 'pairs' { 'questions' } 'text' { 'plain text' } }
-            $downloads = (Format-Count $item.Downloads).Replace(' ', '')
             $sub = "$kind $([char]0xB7) $downloads downloads"
         }
         'NeedsMapping' {
@@ -4965,8 +4987,108 @@ function Start-NextDatasetInfo {
         Start-HfJob 'dinfo' "$($script:hfDataSite)/info?dataset=$($item.Repo)" {
             param($a, $row)
             Receive-DatasetInfo $a $row
+            if ($script:dTab -and $row.Repo -in $script:dItems.Repo) { Update-DatasetsView }
         } $item
         break
+    }
+}
+
+# Keep a list error or a wait message while a viewer answer changes a row.
+function Set-DatasetsStatus([string]$text) {
+    $script:dStatus = $text
+    $ui.DatasetsText.Text = $text
+}
+
+function Show-DatasetsTabs {
+    $brush = [Windows.Media.BrushConverter]::new()
+    $ui.DatasetsTabs.Children.Clear()
+    foreach ($tab in $script:dTabs) {
+        $b = [Windows.Controls.Button]::new()
+        $b.Content = $tab; $b.Tag = $tab; $b.Margin = [Windows.Thickness]::new(0, 0, 6, 0)
+        if ($tab -eq $script:dTab) { $b.Background = $brush.ConvertFromString('#3D3013'); $b.Foreground = $brush.ConvertFromString('#FFD9B8') }
+        $b.Add_Click({ param($sender, $e) try { Open-DatasetsTab ([string]$sender.Tag) } catch { Set-DatasetsStatus "Failed: $_" } })
+        [void]$ui.DatasetsTabs.Children.Add($b)
+    }
+    $ui.DatasetsTitle.Text = if ($script:dTab -eq 'Search') { "Search: $($script:dQuery)" } else { $script:dTab }
+}
+
+function Open-DatasetsTab([string]$tab, [string]$query = '') {
+    if ($tab -cnotin $script:dTabs -and $tab -cne 'Search') { return }
+    if ($tab -eq 'Search' -and -not (Test-HfQuery $query)) {
+        Set-DatasetsStatus 'Type search words with letters, digits and spaces.'
+        return
+    }
+    Reset-DatasetList
+    $script:dTab = $tab; $script:dQuery = $query; $script:dCursor = ''
+    Show-DatasetsTabs
+    Request-DatasetsPage
+}
+
+function Start-DatasetsSearch {
+    Open-DatasetsTab 'Search' $ui.DatasetsSearchBox.Text.Trim()
+}
+
+function Request-DatasetsPage {
+    $uri = Get-DatasetListUri $script:dTab $script:dQuery $script:dCursor
+    if (-not $uri -or $script:hfJobs.ContainsKey('dlist')) { return }
+    Set-DatasetsStatus 'Asking Hugging Face...'
+    Start-HfJob 'dlist' $uri { param($a, $address) Receive-DatasetsPage $a $address } $uri
+    Update-DatasetsView
+}
+
+function Receive-DatasetsPage($a, [string]$address) {
+    # An old tab, search or cursor cannot add rows to the new list.
+    if ($address -cne (Get-DatasetListUri $script:dTab $script:dQuery $script:dCursor)) { return }
+    if (-not $a.Ok) {
+        Set-DatasetsStatus (Get-HfProblem $a 'dataset')
+    } else {
+        try {
+            $entries = $a.Text | ConvertFrom-Json -NoEnumerate
+            if ($entries -isnot [array]) { throw 'Expected a list.' }
+            Add-DatasetEntries $entries
+            $next = Get-HfNextCursor $a.Link
+            $script:dCursor = if (Test-DatasetCursor $next) { $next } else { '' }
+            $script:dStatus = ''
+        } catch { Set-DatasetsStatus 'Hugging Face gave an answer that Forge cannot read.' }
+    }
+    Update-DatasetsView
+}
+
+function Update-DatasetsView {
+    $ui.DatasetsList.Children.Clear()
+    $shown = 0; $ready = 0
+    foreach ($item in $script:dItems) {
+        $info = Get-DatasetInfo $item
+        if ($info.Shape.Mark -eq 'Ready') { $ready++ }
+        elseif ($ui.DatasetsReadyChk.IsChecked) { continue }
+        $shown++
+        $row = Get-DatasetRow $item $info
+        $color = if ($row.State -in 'needs mapping', 'needs your token') { Get-FitColor 'partly' } else { Get-FitColor $row.State }
+        $top = [Windows.Controls.DockPanel]::new()
+        $mark = New-ModelsLine $row.State $color 12 'SemiBold'
+        $mark.Margin = [Windows.Thickness]::new(10, 0, 0, 0)
+        [Windows.Controls.DockPanel]::SetDock($mark, 'Right')
+        [void]$top.Children.Add($mark)
+        [void]$top.Children.Add((New-ModelsLine $item.Repo '' 13.5 'Medium'))
+        $lines = [Windows.Controls.StackPanel]::new()
+        [void]$lines.Children.Add($top)
+        $note = New-ModelsLine $row.Sub '#A3A9B5' 12 ''
+        $note.Margin = [Windows.Thickness]::new(0, 3, 0, 0)
+        [void]$lines.Children.Add($note)
+        $b = [Windows.Controls.Button]::new()
+        $b.Content = $lines; $b.Style = $win.FindResource('Row'); $b.Margin = [Windows.Thickness]::new(0)
+        $b.Focusable = $false; $b.IsHitTestVisible = $false
+        [void]$ui.DatasetsList.Children.Add($b)
+    }
+    if ($script:dCursor -and -not $script:hfJobs.ContainsKey('dlist')) {
+        $more = [Windows.Controls.Button]::new(); $more.Content = 'More'; $more.Margin = [Windows.Thickness]::new(14, 10, 14, 10)
+        $more.Add_Click({ try { Request-DatasetsPage } catch { Set-DatasetsStatus "Failed: $_" } })
+        [void]$ui.DatasetsList.Children.Add($more)
+    }
+    if (-not $script:dStatus) {
+        $noun = if ($shown -eq 1) { 'dataset' } else { 'datasets' }
+        $verb = if ($ready -eq 1) { 'is' } else { 'are' }
+        $ui.DatasetsText.Text = "$shown $noun in this list. $ready $verb ready for a training run."
     }
 }
 
@@ -4999,10 +5121,10 @@ function Read-HfAnswer($task) {
 }
 
 # one message for an answer that failed, in plain words
-function Get-HfProblem($a) {
+function Get-HfProblem($a, [string]$what = 'model') {
     if ($a.Code -eq 429) { return 'Hugging Face asks to slow down. Wait a minute, then try again.' }
-    if ($a.Code -in 401, 403) { return 'This model needs a Hugging Face account. Forge sends no account data, so it cannot read it.' }
-    if ($a.Code -eq 404) { return 'Hugging Face does not have this model.' }
+    if ($a.Code -in 401, 403) { return "This $what needs a Hugging Face account. Forge sends no account data, so it cannot read it." }
+    if ($a.Code -eq 404) { return "Hugging Face does not have this $what." }
     return "Forge cannot get data from Hugging Face. Check the network connection, a proxy or a firewall, then try again. ($($a.Error))"
 }
 
@@ -5012,7 +5134,10 @@ function Update-HfJobs {
         $j = $script:hfJobs[$kind]
         if (-not $j.Task.IsCompleted) { continue }
         $script:hfJobs.Remove($kind)
-        try { & $j.Done (Read-HfAnswer $j.Task) $j.State } catch { $ui.ModelsText.Text = "Failed: $_" }
+        try { & $j.Done (Read-HfAnswer $j.Task) $j.State } catch {
+            if ($kind -in 'dlist', 'dinfo') { Set-DatasetsStatus "Failed: $_" }
+            else { $ui.ModelsText.Text = "Failed: $_" }
+        }
     }
     # the file sizes of the models in the list, one request at a time; none for a minute after a 429
     if (-not $script:hfJobs.ContainsKey('fit') -and (Get-Date) -ge $script:hfSlowUntil) {
@@ -6874,6 +6999,11 @@ $ui.BrowseBtn.Add_Click({ try { Select-RepoFolder } catch { Add-UpdLog "Failed: 
 $ui.CheckStartChk.Add_Click({ Save-Settings })
 
 # pages
+if ($SelfTest) {
+    # Catch an early request even before the first page check installs its stand-in.
+    $dsBootJob = ${function:Start-HfJob}; $script:dsBootCalls = @()
+    ${function:Start-HfJob} = { param($kind, $uri) $script:dsBootCalls += "$kind $uri" }
+}
 foreach ($k in $script:pages.Keys) { $ui["Nav$k"].Add_Checked({ param($sender, $e) Show-Page ($sender.Name.Substring(3)) }) }
 $ui.OpenChatBtn.Add_Click({ Show-Page 'Chat' })
 $ui.GoPerfBtn.Add_Click({ Show-Page 'Perf' })
@@ -6979,6 +7109,9 @@ $ui.SetupModelsBtn.Add_Click({ Show-Page 'Models' })
 $ui.ModelsSearchBtn.Add_Click({ try { Start-ModelsSearch } catch { $ui.ModelsText.Text = "Failed: $_" } })
 $ui.ModelsSearchBox.Add_KeyDown({ param($sender, $e) if ($e.Key -eq 'Return') { $e.Handled = $true; try { Start-ModelsSearch } catch { $ui.ModelsText.Text = "Failed: $_" } } })
 $ui.ModelsFitsChk.Add_Click({ try { Update-ModelsView } catch { } })
+$ui.DatasetsSearchBtn.Add_Click({ try { Start-DatasetsSearch } catch { Set-DatasetsStatus "Failed: $_" } })
+$ui.DatasetsSearchBox.Add_KeyDown({ param($sender, $e) if ($e.Key -eq 'Return') { $e.Handled = $true; try { Start-DatasetsSearch } catch { Set-DatasetsStatus "Failed: $_" } } })
+$ui.DatasetsReadyChk.Add_Click({ try { Update-DatasetsView } catch { Set-DatasetsStatus "Failed: $_" } })
 $ui.ModelsCancelBtn.Add_Click({ Stop-Task })
 $ui.ModelsOpenBtn.Add_Click({ try { if (Test-Path -LiteralPath $ModelsDir) { Start-Process explorer.exe -ArgumentList ('"' + $ModelsDir + '"') } else { $ui.ModelsText.Text = "The folder $ModelsDir does not exist yet. A download makes it." } } catch { } })
 $ui.ModelsDirBtn.Add_Click({ try { Select-ModelsDir } catch { $ui.ModelsText.Text = "Failed: $_" } })
@@ -7137,6 +7270,7 @@ $win.Add_Closing({ param($sender, $e) Invoke-Closing $e })
 $win.Add_Activated($script:onActivated)
 
 if ($SelfTest) {
+    ${function:Start-HfJob} = $dsBootJob
     # A check that must hold. It prints "check ok" or "check FAILED"; one FAILED check makes the
     # self test end with exit code 1, so a regression cannot pass as a line that nobody reads.
     $script:selfFailed = [System.Collections.Generic.List[string]]::new()
@@ -7495,6 +7629,119 @@ if ($SelfTest) {
     } finally {
         ${function:Start-HfJob} = $dsKeepJob; $script:hfJobs = $dsKeepJobs
         $script:dItems = $dsKeepItems; $script:dQueue = $dsKeepQueue; $script:dCache = $dsKeepCache; $script:dSlowUntil = $dsKeepSlow
+    }
+
+    # Open the real page, but keep the list and viewer jobs on this computer.
+    $dsKeepTab = $script:dTab; $dsKeepQuery = $script:dQuery; $dsKeepCursor = $script:dCursor; $dsKeepStatus = $script:dStatus
+    $dsKeepText = $ui.DatasetsText.Text; $dsKeepModels = $ui.ModelsText.Text
+    $dsClick = { param($button) if ($button) { $button.RaiseEvent([Windows.RoutedEventArgs]::new([Windows.Controls.Primitives.ButtonBase]::ClickEvent)) } }
+    $dsReadRows = {
+        foreach ($b in $ui.DatasetsList.Children) {
+            if ($b.Content -is [Windows.Controls.StackPanel]) {
+                $top = $b.Content.Children[0].Children
+                [pscustomobject]@{ Title = $top[1]; Mark = $top[0]; Note = $b.Content.Children[1] }
+            }
+        }
+    }
+    $dsListText = @'
+[
+    {"id":"d/questions","tags":["modality:text","license:<Run>"],"downloads":1800000},
+    {"id":"d/text","tags":["modality:text"],"downloads":3800000},
+    {"id":"d/choose","tags":["modality:text"]},
+    {"id":"d/gated","tags":["modality:text"],"gated":"auto"},
+    {"id":"d/photo","tags":["modality:image","modality:text<Button>","license:<bad>"]},
+    {"id":"d/<Button>","tags":["modality:text"]},
+    {"id":"d/hidden","tags":["modality:text"],"private":true}
+]
+'@
+    $dsPage = & $ans $true 200 $dsListText
+    $dsPage.Link = '<https://example.invalid/a?cursor=abc%3D>; rel="next"'
+    $dsStartText = ''; $dsPending = ''; $dsFiltered = ''; $dsStatus = ''; $dsMoreUri = ''; $dsTabStatus = ''
+    $dsVisible = @(); $dsShown = @(); $dsUnsafe = @(); $dsAddresses = ''; $dsMoreNames = ''; $dsSearch = ''; $dsBadCalls = -1
+    try {
+        ${function:Start-HfJob} = $dsStartJob; $script:dsCalls = @(); $script:hfJobs = @{}
+        $script:dCache = @{}; $script:dQueue = [System.Collections.Generic.Queue[object]]::new()
+        $script:dSlowUntil = [datetime]::MinValue
+        $ui.ModelsText.Text = 'Keep the Models status'
+        Show-Page 'Server'
+        $dsBefore = @($script:dsBootCalls) + @($script:dsCalls)
+        Show-Page 'Datasets'
+        $dsFirstCall = $script:dsCalls -join ','
+        $dsStartText = $ui.DatasetsText.Text
+        Show-Page 'Server'; Show-Page 'Datasets'
+        Assert-Check ($dsBefore.Count -eq 0 -and $dsFirstCall -ceq "dlist $dsChatUri" -and $script:dsCalls.Count -eq 1) "only the first visit to Datasets asks for Chat (C1-g, before [$dsBefore], first [$dsFirstCall], calls $($script:dsCalls.Count))"
+        $dsTabs = $ui.DatasetsTabs.Children.Content -join ','
+        Assert-Check ($dsTabs -ceq 'Chat,Questions,Code,Most downloaded' -and $ui.DatasetsReadyChk.Content -ceq 'Ready only' -and $ui.DatasetsSearchBtn.Content -ceq 'Search' -and $dsStartText -ceq 'Asking Hugging Face...') "the Datasets page shows four tabs, search and the ready filter (C1-f, tabs [$dsTabs], status [$dsStartText])"
+
+        if ($ui.DatasetsList) {
+            & $dsFinish 'dlist' $dsPage
+            $ui.DatasetsReadyChk.IsChecked = $true; & $dsClick $ui.DatasetsReadyChk
+            $dsPending = "$(@(& $dsReadRows).Count) $($ui.DatasetsText.Text)"
+            foreach ($dsBody in $dsPairs, $dsPlain, $dsMapping) {
+                Update-HfJobs; & $dsFinish 'dinfo' (& $ans $true 200 $dsBody)
+            }
+            Update-HfJobs
+            $dsVisible = @(& $dsReadRows)
+            $dsFiltered = $ui.DatasetsText.Text
+            $ui.DatasetsReadyChk.IsChecked = $false; & $dsClick $ui.DatasetsReadyChk
+            $dsShown = @(& $dsReadRows)
+            $dsStatus = $ui.DatasetsText.Text
+            foreach ($dsRow in $dsShown) {
+                foreach ($dsPart in $dsRow.Title, $dsRow.Mark, $dsRow.Note) {
+                    if ($dsPart -isnot [Windows.Controls.TextBlock] -or $dsPart.Text -match '[<>]') { $dsUnsafe += 'row' }
+                }
+            }
+            $dsAddresses = $script:dsCalls -join ','
+            $dsMore = $ui.DatasetsList.Children | Where-Object { $_.Content -eq 'More' }
+            & $dsClick $dsMore
+            $dsMoreUri = $script:dsCalls[-1]
+            & $dsFinish 'dlist' (& $ans $true 200 '[{"id":"d/text"},{"id":"d/new"},{"id":"d/new"}]')
+            $dsMoreNames = $script:dItems.Repo -join ','
+        }
+        Assert-Check ($dsPending -ceq '0 0 datasets in this list. 0 are ready for a training run.' -and ($dsVisible.Title.Text -join ',') -ceq 'd/questions,d/text' -and $dsFiltered -ceq '2 datasets in this list. 2 are ready for a training run.') "Ready only hides waiting and other rows and counts the rows shown (C1-f, pending [$dsPending], visible [$($dsVisible.Title.Text -join ',')], status [$dsFiltered])"
+        $dsMarks = $dsShown.Mark.Text -join ','
+        Assert-Check ($dsMarks -ceq 'ready,ready,needs mapping,needs your token,not for training' -and $dsShown[0].Note.Text -ceq "questions $dsDot $dsCount" -and $dsShown[2].Note.Text -ceq 'three text columns' -and $dsStatus -ceq '5 datasets in this list. 2 are ready for a training run.') "the list draws the two lines and counts all five marks (C1-f, marks [$dsMarks], status [$dsStatus])"
+        Assert-Check (-not $dsUnsafe.Count -and $dsShown.Count -eq 5 -and -not $script:dItems[0].License -and $dsAddresses -ceq "dlist $dsChatUri,$($dsInfoUri)d/questions,$($dsInfoUri)d/text,$($dsInfoUri)d/choose") "names, tags and licences with markup stay out of the text and addresses (C1-h, unsafe [$dsUnsafe], calls [$dsAddresses])"
+        Assert-Check ($dsMoreUri -ceq "dlist $dsChatUri&cursor=abc%3D" -and $dsMoreNames -ceq 'd/questions,d/text,d/choose,d/gated,d/photo,d/new' -and -not $script:dCursor) "More follows only the cursor and appends each new name once (C1-f, request [$dsMoreUri], rows [$dsMoreNames])"
+
+        if ($ui.DatasetsList) {
+            & $dsClick $ui.DatasetsTabs.Children[1]
+            $dsTabStatus = "$($script:dTab)/$($script:dItems.Count)/$($ui.DatasetsList.Children.Count)/$($script:dsCalls[-1])"
+            $dsOldJob = $script:hfJobs['dlist']
+            $ui.DatasetsSearchBox.Text = ' two words '; & $dsClick $ui.DatasetsSearchBtn
+            $dsSearch = $script:dsCalls[-1]
+            if ($dsOldJob) { & $dsOldJob.Done $dsPage $dsOldJob.State }
+            $dsBeforeBad = $script:dsCalls.Count
+            $ui.DatasetsSearchBox.Text = 'bad&more'; & $dsClick $ui.DatasetsSearchBtn
+            Open-DatasetsTab 'wrong'
+            $dsBadCalls = $script:dsCalls.Count - $dsBeforeBad
+        }
+        Assert-Check ($dsTabStatus -ceq "Questions/0/0/dlist $($dsUris.Questions)" -and $dsSearch -ceq "dlist $($dsUris.Search)" -and $script:dTab -ceq 'Search' -and -not $script:dItems.Count -and $dsBadCalls -eq 0) "a new tab forgets old rows and late answers, and only a valid search asks (C1-f, tab [$dsTabStatus], search [$dsSearch], bad calls $dsBadCalls)"
+
+        & $dsFinish 'dlist' (& $ans $false 404 '')
+        $dsProblem = $ui.DatasetsText.Text
+        $dsAccount = 'This dataset needs a Hugging Face account. Forge sends no account data, so it cannot read it.'
+        $dsDenied = Get-HfProblem (& $ans $false 401 '') 'dataset'
+        $dsForbidden = Get-HfProblem (& $ans $false 403 '') 'dataset'
+        $dsOldWords = (Get-HfProblem (& $ans $false 401 '')) -ceq $dsAccount.Replace('dataset', 'model') -and (Get-HfProblem (& $ans $false 404 '')) -ceq 'Hugging Face does not have this model.'
+        Assert-Check ($dsProblem -ceq 'Hugging Face does not have this dataset.' -and $ui.ModelsText.Text -ceq 'Keep the Models status' -and $dsAccount -ceq $dsDenied -and $dsAccount -ceq $dsForbidden -and $dsOldWords) "a missing or gated dataset has its own message and Models keeps its words (C1-i, list [$dsProblem], 401 [$dsDenied], 403 [$dsForbidden], old words $dsOldWords)"
+        $dsErrors = @()
+        foreach ($dsJobKind in 'dlist', 'dinfo') {
+            $script:hfJobs[$dsJobKind] = @{ Task = @{ IsCompleted = $true; IsCanceled = $true }; Done = { param($a, $which) throw $which }; State = $dsJobKind }
+            Update-HfJobs
+            $dsErrors += $ui.DatasetsText.Text
+        }
+        Assert-Check (($dsErrors -join ',') -ceq 'Failed: dlist,Failed: dinfo' -and $ui.ModelsText.Text -ceq 'Keep the Models status') "a failed dataset job leaves the Models status alone (C1-i, dataset errors [$dsErrors], Models [$($ui.ModelsText.Text)])"
+    } finally {
+        ${function:Start-HfJob} = $dsKeepJob; $script:hfJobs = $dsKeepJobs
+        $script:dItems = $dsKeepItems; $script:dQueue = $dsKeepQueue; $script:dCache = $dsKeepCache; $script:dSlowUntil = $dsKeepSlow
+        $script:dTab = $dsKeepTab; $script:dQuery = $dsKeepQuery; $script:dCursor = $dsKeepCursor; $script:dStatus = $dsKeepStatus
+        $ui.DatasetsText.Text = $dsKeepText; $ui.ModelsText.Text = $dsKeepModels
+        if ($ui.DatasetsList) {
+            $ui.DatasetsList.Children.Clear(); $ui.DatasetsTabs.Children.Clear()
+            $ui.DatasetsSearchBox.Text = ''; $ui.DatasetsReadyChk.IsChecked = $false; $ui.DatasetsTitle.Text = ''
+        }
+        Show-Page 'Server'
     }
 
     $script:mTab = 'Search'; $script:mSelected = 'a/coder-GGUF'
