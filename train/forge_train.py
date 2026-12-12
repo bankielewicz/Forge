@@ -197,13 +197,11 @@ def make_messages(row, kind, column, ask, answer):
     for item in chat:
         if not isinstance(item, dict):
             return None
-        if "role" in item and "content" in item:
-            role, content = item["role"], item["content"]
-        elif "from" in item and "value" in item:
-            role, content = item["from"], item["value"]
+        for role_key, text_key in (("role", "content"), ("from", "value")):
+            role, content = item.get(role_key), item.get(text_key)
+            if isinstance(role, str) and role in ROLES and has_text(content):
+                break
         else:
-            return None
-        if not isinstance(role, str) or role not in ROLES or not has_text(content):
             return None
         role = ROLES[role]
         seen.add(role)

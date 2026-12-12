@@ -361,6 +361,53 @@ class MessageTests(unittest.TestCase):
         ])
         self.assertEqual(row["conversations"][1], {"from": "human", "value": "One?"})
 
+    def test_chat_prefers_usable_role_and_content(self):
+        row = {"messages": [
+            {"role": "user", "content": "One?", "from": "gpt", "value": "other"},
+            {"role": "assistant", "content": "1", "from": "human", "value": "two"},
+        ]}
+        self.assertEqual(forge_train.make_messages(row, "chat", "messages", None, None), [
+            {"role": "user", "content": "One?"},
+            {"role": "assistant", "content": "1"},
+        ])
+
+    def test_chat_uses_from_and_value_when_content_is_unusable(self):
+        for content in ([{"type": "text", "text": "part"}], None, " \t"):
+            with self.subTest(content=content):
+                row = {"messages": [
+                    {"role": "system", "content": content, "from": "human", "value": " hi "},
+                    {"role": "assistant", "content": "ok"},
+                ]}
+                self.assertEqual(forge_train.make_messages(row, "chat", "messages", None, None), [
+                    {"role": "user", "content": " hi "},
+                    {"role": "assistant", "content": "ok"},
+                ])
+
+    def test_chat_uses_from_and_value_when_role_is_unknown(self):
+        for role in ("tool", None, []):
+            with self.subTest(role=role):
+                row = {"messages": [
+                    {"role": "user", "content": "hi"},
+                    {"role": role, "content": "other", "from": "gpt", "value": "ok"},
+                ]}
+                self.assertEqual(forge_train.make_messages(row, "chat", "messages", None, None), [
+                    {"role": "user", "content": "hi"},
+                    {"role": "assistant", "content": "ok"},
+                ])
+
+    def test_chat_needs_one_whole_usable_pair_per_item(self):
+        for item in (
+            {"role": "user", "value": "hi"},
+            {"role": "user", "content": None, "from": "tool", "value": "hi"},
+            {"role": "tool", "content": "hi", "from": "human", "value": " "},
+        ):
+            with self.subTest(item=item):
+                row = {"messages": [
+                    {"role": "user", "content": "hi"}, item,
+                    {"role": "assistant", "content": "ok"},
+                ]}
+                self.assertIsNone(forge_train.make_messages(row, "chat", "messages", None, None))
+
     def test_chat_needs_a_list_with_both_user_and_assistant(self):
         user = {"role": "user", "content": "One?"}
         answer = {"role": "assistant", "content": "1"}
@@ -766,6 +813,24 @@ class RunTests(unittest.TestCase):
         events = self.check_error(argv, "other")
         self.assertEqual(events[-1]["text"], "The model has no chat template.")
         self.parts.train_example.assert_not_called()
+
+    def test_quick_try_trains_four_chats_with_parts_and_text_values(self):
+        row = {"text": "hi", "messages": [
+            {"role": "user", "content": [{"type": "text", "text": "hi"}],
+             "from": "human", "value": "hi"},
+            {"role": "assistant", "content": [{"type": "text", "text": "ok"}],
+             "from": "gpt", "value": "ok"},
+        ]}
+        self.data.write_text((json.dumps(row) + "\n") * 4, encoding="utf-8")
+        self.tokenizer.ids = {"rendered chat": [6]}
+        argv = with_column("chat", "messages")
+        argv[:6] = self.argv()[:6]
+        argv[-1] = "1"
+        events = self.invoke(argv, 0)
+        self.assertEqual(self.parts.train_example.call_args_list, [call(self.model, [6], 4)] * 4)
+        self.parts.step.assert_called_once_with(self.optimizer)
+        self.parts.save.assert_called_once_with(self.model, self.adapter)
+        self.assertEqual(events[-1]["event"], "done")
 
     def test_a_pair_reaches_training_through_the_template(self):
         self.data.write_text('{"ask":"One?", "reply":"1"}\n', encoding="utf-8")
