@@ -5206,6 +5206,174 @@ function Test-DatasetPair($config, $ask, $answer) {
         (Test-DatasetName $answer) -and -not $ask.Equals($answer))
 }
 
+# The converted tree is a proof for one split. Its names are both URI segments and Windows names.
+function Test-DatasetSegment($name) {
+    if (-not (Test-DatasetName $name) -or $name.Length -gt 255 -or $name -match '^\s|[\s.]\z|[<>:"/\\|?*%\x00-\x1f]') { return $false }
+    return ($name -notmatch '^(CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|(?:COM|LPT)[0-9\u00b9\u00b2\u00b3]) *(?:\.|\z)')
+}
+
+function Test-DatasetLeaf($name) {
+    return ((Test-DatasetSegment $name) -and $name.Length -gt 8 -and $name.Length -le 250 -and
+        $name.EndsWith('.parquet', [StringComparison]::Ordinal))
+}
+
+function Test-DatasetTarget($repo, $config, $split) {
+    if (-not (Test-DatasetRepo $repo)) { return $false }
+    $owner, $name = $repo.Split('/')
+    return ((Test-DatasetSegment $owner) -and (Test-DatasetSegment $name) -and
+        (Test-DatasetSegment $config) -and (Test-DatasetSegment $split))
+}
+
+# Accept a full local path. Do not resolve a parent or a device path from a record.
+function Get-DatasetRoot($path) {
+    if ($path -isnot [string] -or $path -cnotmatch '^[A-Za-z]:\\' -or $path -match '[/\x00-\x1f]') { return '' }
+    try {
+        $root = [IO.Path]::TrimEndingDirectorySeparator($path)
+        if (-not $root.Equals([IO.Path]::GetFullPath($root))) { return '' }
+        if ($root.Length -gt 3) {
+            foreach ($part in $root.Substring(3).Split('\')) {
+                if (-not (Test-DatasetSegment $part)) { return '' }
+            }
+        }
+        return $root
+    } catch { return '' }
+}
+
+# UTF-8 byte order follows Unicode code points, including names outside the first plane.
+function Get-DatasetSortKey([string]$name) {
+    return [Convert]::ToHexString([Text.UTF8Encoding]::new($false, $true).GetBytes($name))
+}
+
+# A card can fall back to the schema to show a choice. Only its current file reply can supply files.
+function Test-DatasetSource($view, $split) {
+    $item = $view.Item; $files = $view.dfiles.Result
+    if (-not $view -or -not $split -or -not [object]::ReferenceEquals($script:dSelected, $view) -or
+        $item.Offline -or $item.Unknown -or $item.Private -isnot [bool] -or $item.Gated -isnot [bool] -or
+        $script:dTab -eq 'Favorites' -or -not (Test-DatasetRowVisible $item) -or
+        $view.dfiles.Pending -ne $false -or $view.dfiles.Problem -or -not $item.Repo.Equals($view.Repo) -or
+        -not $item.Repo.Equals($files.Repo) -or $files.NoParquet -isnot [bool] -or $files.NoParquet -or
+        -not (Test-DatasetSchema $view.Schema $files) -or -not (Test-DatasetViewer $item $files) -or
+        -not (Test-DatasetTarget $files.Repo $files.Config $split.Name)) { return $false }
+    $found = $false
+    foreach ($s in $files.Splits) {
+        if (-not $split.Name.Equals($s.Name)) { continue }
+        if ($found -or -not [object]::ReferenceEquals($split, $s)) { return $false }
+        $found = $true
+    }
+    if (-not $found) { return $false }
+    foreach ($s in $view.Schema.Splits) {
+        if ($split.Name.Equals($s.Name)) { return [object]::Equals($split.Rows, $s.Rows) }
+    }
+    return $false
+}
+
+# Prepare a request only. The caller keeps the request object with the reply for this attempt.
+function New-DatasetTree($view, $split) {
+    $refusal = @{ State = 'Unavailable'; Reason = 'Select an available split with a current file list.' }
+    if (-not (Test-DatasetSource $view $split)) { return $refusal }
+    $root = Get-DatasetRoot $script:ModelsDir
+    if (-not $root -or -not [IO.Directory]::Exists($root)) {
+        return @{ State = 'Unavailable'; Reason = 'The models folder is unavailable.' }
+    }
+    $list = $view.dfiles.Result
+    $refusal.Reason = 'The file names or sizes of this split are incomplete or unsafe.'
+    $names = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+    $expected = [Collections.Generic.Dictionary[string,long]]::new([StringComparer]::Ordinal)
+    $bytes = 0L
+    foreach ($f in $split.Files) {
+        if (-not (Test-DatasetLeaf $f.Name) -or -not $names.Add($f.Name) -or $f.Bytes -isnot [long] -or
+            $f.Bytes -le 0 -or $bytes -gt [long]::MaxValue - $f.Bytes) { return $refusal }
+        $expected.Add($f.Name, $f.Bytes)
+        $bytes += $f.Bytes
+    }
+    if (-not $expected.Count -or $split.Bytes -isnot [long] -or $bytes -ne $split.Bytes) { return $refusal }
+    $suffix = 'refs%2Fconvert%2Fparquet/' + [uri]::EscapeDataString($list.Config) + '/' + [uri]::EscapeDataString($split.Name)
+    $address = "$script:hfSite/api/datasets/$($list.Repo)/tree/$suffix"
+    return @{
+        State = 'Pending'; Reason = ''; Request = @{ Address = $address }; Base = $address; Cursor = ''
+        View = $view; List = $list; Part = $split; Root = $root; Repo = $list.Repo; Config = $list.Config; Split = $split.Name
+        Bytes = $bytes; Expected = $expected; Seen = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+        Files = [Collections.Generic.SortedDictionary[string,object]]::new([StringComparer]::Ordinal)
+        Resolve = "$script:hfSite/datasets/$($list.Repo)/resolve/$suffix/"
+    }
+}
+
+# Match the complete link before taking the cursor. A link never becomes a command target.
+function Get-DatasetTreeCursor($tree, $link) {
+    if ($link -isnot [string]) { return $null }
+    if ($link.Length -eq 0) { return '' }
+    $prefix = '<' + $tree.Base + '?cursor='
+    if (-not $link.StartsWith($prefix, [StringComparison]::Ordinal) -or
+        $link.Substring($prefix.Length) -cnotmatch '^([^>]+)>[ \t]*;[ \t]*rel="next"[ \t]*\z') { return $null }
+    $cursor = $Matches[1]
+    if (-not (Test-DatasetCursor $cursor) -or $cursor -match '%(?![0-9a-f]{2})' -or -not $tree.Seen.Add($cursor)) { return $null }
+    return $cursor
+}
+
+# Accept each path once, with the size in both places and the SHA-256 of the LFS object.
+function Add-DatasetTreePage($tree, $request, $answer) {
+    if ($tree.State -cne 'Pending') { return }
+    $doc = $null
+    $reason = 'This reply no longer belongs to the selected split.'
+    try {
+        $address = $tree.Base
+        if ($tree.Cursor) { $address += '?cursor=' + $tree.Cursor }
+        if (-not [object]::ReferenceEquals($tree.Request, $request) -or -not $address.Equals($request.Address) -or
+            -not (Test-DatasetSource $tree.View $tree.Part) -or -not [object]::ReferenceEquals($tree.List, $tree.View.dfiles.Result) -or
+            -not $tree.Repo.Equals($tree.List.Repo) -or -not $tree.Config.Equals($tree.List.Config) -or
+            -not $tree.Split.Equals($tree.Part.Name) -or -not $tree.Root.Equals((Get-DatasetRoot $script:ModelsDir)) -or
+            -not [IO.Directory]::Exists($tree.Root)) { return }
+        $reason = 'Forge could not read the converted file list.'
+        if ($answer.Ok -isnot [bool] -or -not $answer.Ok -or $answer.Code -ne 200 -or $answer.Text -isnot [string]) { return }
+        $reason = 'The next page does not prove the same split.'
+        $cursor = Get-DatasetTreeCursor $tree $answer.Link
+        if ($null -eq $cursor) { return }
+        $reason = 'The converted paths, sizes or checksums do not match this split.'
+        $doc = [Text.Json.JsonDocument]::Parse($answer.Text)
+        $prefix = "$($tree.Config)/$($tree.Split)/"
+        $before = $tree.Expected.Count
+        foreach ($entry in $doc.RootElement.EnumerateArray()) {
+            $fields = Get-DatasetJsonFields $entry
+            $path = $fields['path'].GetString()
+            $name = $path.Split('/')[-1]
+            if (-not $path.Equals($prefix + $name)) { return }
+            if (-not $tree.Expected.ContainsKey($name) -or -not 'file'.Equals($fields['type'].GetString())) { return }
+            $size = $tree.Expected[$name]
+            $lfs = Get-DatasetJsonFields $fields['lfs']
+            $sha = $lfs['oid'].GetString()
+            if ($fields['size'].GetInt64() -ne $size -or $lfs['size'].GetInt64() -ne $size -or
+                $sha -cnotmatch '^[0-9a-fA-F]{64}\z') { return }
+            $tree.Files.Add((Get-DatasetSortKey $name), [pscustomobject]@{
+                Name = $name; Size = $size; Sha = $sha.ToLowerInvariant(); Address = $tree.Resolve + [uri]::EscapeDataString($name)
+            })
+            [void]$tree.Expected.Remove($name)
+        }
+        if ($cursor) {
+            if ($before -eq $tree.Expected.Count) { return }
+            $tree.Cursor = $cursor
+            $tree.Request = @{ Address = $tree.Base + '?cursor=' + $cursor }
+            $reason = ''
+            return
+        }
+        $reason = 'The converted file list is missing a file of this split.'
+        if ($tree.Expected.Count) { return }
+        $tree.Manifest = [pscustomobject]@{
+            Root = $tree.Root; Repo = $tree.Repo; Config = $tree.Config; Split = $tree.Split
+            Columns = $tree.List.Columns; License = $tree.View.Item.License; Rows = $tree.Part.Rows
+            Files = @($tree.Files.Values); Bytes = $tree.Bytes
+        }
+        $tree.Request = $null; $tree.State = 'Ready'; $reason = ''
+    } catch {
+        $reason = 'The converted file list has an invalid entry.'
+    } finally {
+        if ($doc) { $doc.Dispose() }
+        if ($reason) {
+            $tree.State = 'Unavailable'; $tree.Reason = $reason; $tree.Request = $null
+            $tree.Files.Clear()
+        }
+    }
+}
+
 # A favorite is just a name for the offline list. Only a choice has a config and columns.
 function ConvertFrom-DatasetsData([string]$json) {
     $doc = $null
@@ -11025,6 +11193,278 @@ if ($SelfTest) {
             Assert-Check ($explained -eq 11) "a missing, non-text or blank $dsFixSide has one note below the cells (C2b-fix-note-skips-$dsFixSide, explained $explained of 11)"
             Assert-Check ($clean -eq 4) "real text in the $dsFixSide needs no note even past the cut (C2b-fix-note-valid-$dsFixSide, clean $clean of 4)"
         }
+    }
+
+    # Split index checks. Use the held card directly. No routes, prompts or steps.
+    function Invoke-WithDatasetIndex([scriptblock]$casesForIndex) {
+        Invoke-WithDatasetDetail {
+            $oldRoot = $script:ModelsDir; $oldModels = $script:modelsFile; $oldSettings = $script:settingsFile
+            $stepsBefore = $script:steps; $stepBefore = $script:step; $busyBefore = $script:setupBusy; $dlBefore = $script:dl
+            $askBefore = ${function:Confirm-User}; $startBefore = ${function:Start-Steps}
+            $homeDir = [IO.Path]::GetDirectoryName($script:datasetsFile)
+            $testRoot = Join-Path $homeDir 'models'
+            try {
+                ${function:Confirm-User} = { throw 'An index check tried to ask a question.' }
+                ${function:Start-Steps} = { throw 'An index check tried to start work.' }
+                $script:steps = [Collections.Generic.List[object]]::new()
+                $script:step = $null; $script:dl = $null; $script:setupBusy = $false
+                $script:ModelsDir = $testRoot
+                $script:modelsFile = Join-Path $homeDir 'models.json'
+                $script:settingsFile = Join-Path $homeDir 'settings.json'
+                foreach ($path in $testRoot, $script:modelsFile, $script:settingsFile) {
+                    if (Test-UserFileBlocked $path) { throw 'The index test folder is blocked.' }
+                }
+                [void][IO.Directory]::CreateDirectory($testRoot)
+                [IO.File]::WriteAllText($script:modelsFile, '{"favorites":[{"repo":"d/x"}]}')
+                [IO.File]::WriteAllText($script:settingsFile, '{"keep":true}')
+                & $casesForIndex
+            } finally {
+                $script:ModelsDir = $oldRoot; $script:modelsFile = $oldModels; $script:settingsFile = $oldSettings
+                $script:steps = $stepsBefore; $script:step = $stepBefore; $script:setupBusy = $busyBefore; $script:dl = $dlBefore
+                ${function:Confirm-User} = $askBefore; ${function:Start-Steps} = $startBefore
+            }
+        }
+    }
+
+    # Only the main/train tree below was measured. All other trees, pages and tiny files are synthetic.
+    $dsIndexTree = '[{"type":"file","oid":"61b47c916c27533feaa3763484ae0ea58f92b056","size":2306545,"lfs":{"oid":"ea82612ea9582142387730c793eb67d3b12849002bc0b7fa6f8efafa7351419d","size":2306545,"pointerSize":132},"xetHash":"2a53b35a9aa11e1e9da03cd3f0c0b78df3a6f15b4648b563755a0c644e246ae4","path":"main/train/0000.parquet"}]'
+    $dsIndexX = '7d1a54127b222502f5b79b5fb0803061152a44f92b37e23c6527baf665d4da9a'
+    $dsIndexY = '8bb0cf6eb9b17d0f7d22b456f121257dc1254e1f01665370476383ea776df414'
+    $dsIndexFeatures = '{"Count":{"_type":"Value","dtype":"string"},"count":{"_type":"Value","dtype":"string"}}'
+    function Open-CheckIndexSplit($repo = 'd/x', $config = 'main', $split = 'train', $names = @('x.parquet', 'y.parquet'),
+        $sizes = @(7L, 7L), $features = $dsIndexFeatures, $rows = 8L) {
+        $script:dCache.Clear()
+        Open-CheckDatasetList $dsCoreList.Replace('d/x', $repo)
+        $splits = @{ $split = @{ num_examples = $rows } }
+        $meta = @{ dataset_info = @{ $config = @{ splits = $splits; features = ($features | ConvertFrom-Json -AsHashtable) } } }
+        Complete-CheckDatasetJob 'dinfo' (ConvertTo-Json -InputObject $meta -Depth 10 -Compress)
+        Select-CheckDataset
+        $parts = @(for ($i = 0; $i -lt $names.Count; $i++) {
+            @{ dataset = $repo; config = $config; split = $split; filename = $names[$i]; size = $sizes[$i]; url = 'https://example.invalid/file' }
+        })
+        $files = @{ parquet_files = $parts; partial = $false; pending = @(); failed = @() }
+        Complete-CheckDatasetJob 'dfiles' (ConvertTo-Json -InputObject $files -Depth 5 -Compress)
+        Complete-CheckDatasetJob 'drows' '' 503
+    }
+    function New-CheckIndexTree($view = $script:dSelected, $split = $null) {
+        if ($null -eq $split -and $view.dfiles.Result.Splits.Count) { $split = $view.dfiles.Result.Splits[0] }
+        if (-not (Get-MissingFunctions 'New-DatasetTree')) { return (New-DatasetTree $view $split) }
+    }
+    function Add-CheckIndexPage($tree, $text, $link = '', $request = $tree.Request, $code = 200) {
+        if (-not (Get-MissingFunctions 'Add-DatasetTreePage')) {
+            $reply = & $ans ($code -eq 200) $code $text
+            $reply.Link = $link
+            Add-DatasetTreePage $tree $request $reply
+        }
+    }
+    function Test-CheckIndexRefusal($tree) {
+        return ($tree.State -ceq 'Unavailable' -and $tree.Reason -is [string] -and $tree.Reason.Length -gt 0 -and
+            -not $tree.Request -and -not $tree.Manifest)
+    }
+    function Get-CheckIndexPage($files, $hashes = @($dsIndexX, $dsIndexY), $view = $script:dSelected) {
+        $split = $view.dfiles.Result.Splits[0]
+        $page = @(for ($i = 0; $i -lt $files.Count; $i++) {
+            $f = $files[$i]
+            @{ type = 'file'; size = $f.Bytes; lfs = @{ size = $f.Bytes; oid = $hashes[$i] }
+                path = "$($view.Schema.Config)/$($split.Name)/$($f.Name)"; url = 'https://example.invalid/file' }
+        })
+        return (ConvertTo-Json -InputObject $page -Depth 5 -Compress)
+    }
+
+    Invoke-WithDatasetIndex {
+        Open-CheckDatasetList $dsCoreList.Replace('d/x', 'openai/gsm8k')
+        Complete-CheckDatasetJob 'dinfo' $dsCoreInfo
+        Select-CheckDataset
+        Complete-CheckDatasetJob 'dfiles' $dsCoreFiles.Replace('d/x', 'openai/gsm8k')
+        Complete-CheckDatasetJob 'drows' '' 503
+        $v = $script:dSelected; $list = $v.dfiles.Result; $calls = $script:dsCalls.Count
+        $base = 'http://127.0.0.1:9/api/datasets/openai/gsm8k/tree/refs%2Fconvert%2Fparquet/main/train'
+        $resolve = 'http://127.0.0.1:9/datasets/openai/gsm8k/resolve/refs%2Fconvert%2Fparquet/main'
+        $digest = 'ea82612ea9582142387730c793eb67d3b12849002bc0b7fa6f8efafa7351419d'
+        $pin = $v.drows.Problem -and -not $v.dfiles.Problem -and $list.Splits.Count -eq 2 -and
+            $list.Splits[0].Bytes -eq 2306545 -and $list.Splits[1].Bytes -eq 419088
+        Assert-Check $pin "a failed preview keeps the measured file sizes (C3a-index-viewer, splits $($list.Splits.Count))"
+        $t = New-CheckIndexTree
+        Assert-Check ($t.State -ceq 'Pending' -and $base.Equals($t.Request.Address) -and -not $t.Manifest) "the exact converted tree waits for proof (C3a-index-address, state [$($t.State)])"
+        Add-CheckIndexPage $t $dsIndexTree
+        $m = $t.Manifest
+        $matched = $t.State -ceq 'Ready' -and -not $t.Request -and $m.Repo -ceq 'openai/gsm8k' -and $m.Config -ceq 'main' -and
+            $m.Split -ceq 'train' -and $m.Files.Count -eq 1 -and $m.Files[0].Name -ceq '0000.parquet' -and $m.Files[0].Size -eq 2306545 -and
+            $m.Files[0].Sha -ceq $digest -and $m.Files[0].Address -ceq "$resolve/train/0000.parquet" -and $m.Bytes -eq 2306545
+        Assert-Check $matched "the main train file gets its size, LFS digest and resolve address (C3a-index-measured, bytes [$($m.Bytes)])"
+        $metadata = $m.Root -ceq $testRoot -and $m.Rows -eq 7473 -and $m.License -ceq 'mit' -and
+            [object]::ReferenceEquals($m.Columns, $list.Columns) -and $list.Shape.Kind -ceq 'pairs' -and $list.Splits[0].Files[0].Bytes -eq 2306545
+        Assert-Check $metadata "the file list keeps its columns, count and licence through a preview error (C3a-index-metadata, rows [$($m.Rows)])"
+        $testTree = $dsIndexTree.Replace('main/train/', 'main/test/').Replace('2306545', '419088').Replace($digest, $dsIndexY)
+        $other = New-CheckIndexTree $v $list.Splits[1]
+        Add-CheckIndexPage $other $testTree
+        Assert-Check ($other.State -ceq 'Ready' -and $other.Manifest.Split -ceq 'test' -and $other.Manifest.Rows -eq 1319 -and
+            $other.Manifest.Files[0].Address -ceq "$resolve/test/0000.parquet" -and $other.Manifest.Bytes -eq 419088) "the same leaf in test has its own proof (C3a-index-split, bytes [$($other.Manifest.Bytes)])"
+
+        $wrong = New-CheckIndexTree
+        Add-CheckIndexPage $wrong $dsIndexTree.Replace('main/train/', 'socratic/train/')
+        Assert-Check (Test-CheckIndexRefusal $wrong) "an equal leaf and size in another config prove nothing (C3a-index-wrong-tree, state [$($wrong.State)])"
+        $badTrees = @(
+            '[]', '{}', '[{}]', $dsIndexTree.Replace('"file"', '"directory"'), $dsIndexTree.Replace('main/train/', 'main/test/'),
+            $dsIndexTree.Replace('0000.parquet', '0000.PARQUET'), $dsIndexTree.Replace('0000.parquet', 'a/0000.parquet'),
+            $dsIndexTree.Replace('"size":2306545,"lfs"', '"size":123,"lfs"'), $dsIndexTree.Replace('2306545,"pointerSize"', '456,"pointerSize"'),
+            $dsIndexTree.Replace('2306545', '2306545.0'), $dsIndexTree.Replace('2306545', '"2306545"'),
+            $dsIndexTree.Replace($digest, 'g' * 64), $dsIndexTree.Replace($digest, 'a' * 63), $dsIndexTree.Replace($digest, $digest + '\n'),
+            $dsIndexTree.Replace('"lfs"', '"missing"'), $dsIndexTree.Replace('"oid":"' + $digest + '",', ''),
+            $dsIndexTree.Replace('"type":', '"type":"file","type":'), ($dsIndexTree.TrimEnd(']') + ',' + $dsIndexTree.TrimStart('['))
+        )
+        $blocked = 0
+        foreach ($bad in $badTrees) {
+            $t = New-CheckIndexTree
+            Add-CheckIndexPage $t $bad
+            if (Test-CheckIndexRefusal $t) { $blocked++ }
+        }
+        Assert-Check ($blocked -eq $badTrees.Count) "only exact file entries with both sizes and a full LFS digest count (C3a-index-proof, refused $blocked of $($badTrees.Count))"
+        $badLinks = @(
+            $base.Replace('127.0.0.1', 'example.invalid'), $base.Replace('openai/', 'other/'), $base.Replace('gsm8k', 'other'),
+            $base.Replace('refs%2Fconvert%2Fparquet', 'main'), $base.Replace('/main/', '/socratic/'), $base.Replace('/train', '/test')
+        )
+        $links = @($badLinks | ForEach-Object { '<' + $_ + '?cursor=abc>; rel="next"' })
+        foreach ($tail in '', '%', '%ZZ', 'abc&ref=other', 'abc#other', ('a' * 2001)) { $links += '<' + $base + '?cursor=' + $tail + '>; rel="next"' }
+        $next = '<' + $base + '?cursor=abc%3D>; rel="next"'
+        $links += @(($next + ', ' + $next), 'incomplete')
+        $blocked = 0
+        foreach ($link in $links) {
+            $t = New-CheckIndexTree
+            Add-CheckIndexPage $t $dsIndexTree $link
+            if (Test-CheckIndexRefusal $t) { $blocked++ }
+        }
+        Assert-Check ($blocked -eq $links.Count) "a full first page still needs a proven next link (C3a-index-links, refused $blocked of $($links.Count))"
+        $t = New-CheckIndexTree; $another = New-CheckIndexTree
+        Add-CheckIndexPage $t $dsIndexTree '' $another.Request
+        $failed = New-CheckIndexTree
+        Add-CheckIndexPage $failed $dsIndexTree -code 403
+        Assert-Check ((Test-CheckIndexRefusal $t) -and (Test-CheckIndexRefusal $failed)) "another attempt and a refusal cannot supply a page (C3a-index-request, state [$($t.State)])"
+        $saved = $v.dfiles.Result
+        $v.dfiles.Result = $saved.PSObject.Copy()
+        $v.dfiles.Result.Columns = [Column[]]@($saved.Columns.Clone())
+        $stale = New-CheckIndexTree
+        $v.dfiles.Result = $saved
+        $t = New-CheckIndexTree
+        $v.dfiles.Result = $saved.PSObject.Copy()
+        Add-CheckIndexPage $t $dsIndexTree
+        $v.dfiles.Result = $saved
+        Assert-Check ((Test-CheckIndexRefusal $stale) -and (Test-CheckIndexRefusal $t)) "a stale schema or replaced file reply cannot borrow the card (C3a-index-stale, state [$($t.State)])"
+        $t = New-CheckIndexTree
+        $v.Item.Gated = $true
+        $gate = New-CheckIndexTree
+        Add-CheckIndexPage $t $dsIndexTree
+        $v.Item.Gated = $false
+        $v.Item.Private = $true
+        $private = New-CheckIndexTree
+        $v.Item.Private = $false
+        $itemsBefore = $script:dItems; $script:dItems = @()
+        try { $removed = New-CheckIndexTree } finally { $script:dItems = $itemsBefore }
+        Assert-Check ((Test-CheckIndexRefusal $t) -and (Test-CheckIndexRefusal $gate) -and (Test-CheckIndexRefusal $private) -and
+            (Test-CheckIndexRefusal $removed)) "a gate, a private row or a vanished row stops every request (C3a-index-access, gate [$($gate.State)])"
+        [void](Set-DatasetFavorite $v.Repo $true)
+        Show-DatasetDetail
+        Open-DatasetsTab 'Favorites'
+        Select-CheckDataset
+        $offline = New-CheckIndexTree
+        $old = New-CheckIndexTree $v $list.Splits[0]
+        Assert-Check ($script:dSelected.Item.Offline -and $script:dSelected.dfiles.Result -and (Test-CheckIndexRefusal $offline) -and (Test-CheckIndexRefusal $old) -and
+            $script:dsCalls.Count -eq $calls) "a favorite and an earlier card prepare no address or job (C3a-index-offline, extra calls $($script:dsCalls.Count - $calls))"
+    }
+
+    Invoke-WithDatasetIndex {
+        Open-CheckIndexSplit -names @('x.parquet', 'y.parquet', 'x.parquet') -sizes @(7L, 7L, 7L)
+        $v = $script:dSelected; $s = $v.dfiles.Result.Splits[0]; $files = $s.Files
+        $p1 = Get-CheckIndexPage @($files[1]) @($dsIndexY)
+        $p2 = Get-CheckIndexPage @($files[0]) @($dsIndexX)
+        $link = '<http://127.0.0.1:9/api/datasets/d/x/tree/refs%2Fconvert%2Fparquet/main/train?cursor=B%3D>; rel="next"'
+        $t = New-CheckIndexTree
+        $first = $t.Request
+        Add-CheckIndexPage $t $p1 $link
+        $pending = $t.State -ceq 'Pending' -and -not $t.Manifest -and -not [object]::ReferenceEquals($first, $t.Request) -and
+            $t.Request.Address -ceq 'http://127.0.0.1:9/api/datasets/d/x/tree/refs%2Fconvert%2Fparquet/main/train?cursor=B%3D'
+        Add-CheckIndexPage $t $p2
+        $m = $t.Manifest
+        Assert-Check ($s.Bytes -eq 14 -and $files.Count -eq 2 -and $files[0].Bytes -eq 7 -and $files[1].Bytes -eq 7) "the viewer coalesces only the identical repeat (C3a-index-repeat, bytes $($s.Bytes))"
+        Assert-Check ($pending -and $t.State -ceq 'Ready' -and $m.Bytes -is [long] -and $m.Bytes -eq 14 -and $m.Files.Count -eq 2 -and
+            $m.Files[0].Sha -ceq $dsIndexX -and $m.Files[1].Sha -ceq $dsIndexY) "two pages prove both seven byte files in trainer order (C3a-index-pages, pending $pending, bytes [$($m.Bytes)])"
+        $short = New-CheckIndexTree; Add-CheckIndexPage $short $p1
+        $extra = New-CheckIndexTree
+        $both = Get-CheckIndexPage $files
+        Add-CheckIndexPage $extra ($both.TrimEnd(']') + ',' + $p1.TrimStart('[').Replace('y.parquet', 'z.parquet'))
+        $dup = New-CheckIndexTree; Add-CheckIndexPage $dup $p1 $link; Add-CheckIndexPage $dup $p1
+        $loop = New-CheckIndexTree; Add-CheckIndexPage $loop $p1 $link; Add-CheckIndexPage $loop $p2 $link
+        $late = New-CheckIndexTree; $oldPage = $late.Request
+        Add-CheckIndexPage $late $p1 $link; Add-CheckIndexPage $late $p2 '' $oldPage
+        Assert-Check ((Test-CheckIndexRefusal $short) -and (Test-CheckIndexRefusal $extra) -and (Test-CheckIndexRefusal $dup) -and
+            (Test-CheckIndexRefusal $loop) -and (Test-CheckIndexRefusal $late)) "missing, extra, duplicate and replayed pages never complete a split (C3a-index-incomplete, duplicate [$($dup.State)])"
+        $notCurrent = New-CheckIndexTree $v $s.PSObject.Copy()
+        $v.dfiles.Pending = $true
+        $waiting = New-CheckIndexTree
+        $v.dfiles.Pending = $false
+        $v.dfiles.Problem = 'No list'
+        $unreadable = New-CheckIndexTree
+        $v.dfiles.Problem = ''
+        Assert-Check ((Test-CheckIndexRefusal $notCurrent) -and (Test-CheckIndexRefusal $waiting) -and (Test-CheckIndexRefusal $unreadable)) "only a split of the current completed list can start (C3a-index-current, waiting [$($waiting.State)])"
+        $badNames = @('X.parquet', 'x.PARQUET', 'x.parquet ', 'x.parquet.', 'a/b.parquet', '..\b.parquet', 'C:\x.parquet',
+            'aux.parquet', 'Con.txt.parquet', 'CONOUT$.parquet', 'LPT1.parquet', ('COM' + [char]0xb9 + '.parquet'), 'a:b.parquet',
+            '?.parquet', '%.parquet', ' .parquet', '.parquet', 'a*.parquet', ('a' * 243 + '.parquet'))
+        $blocked = 0
+        foreach ($name in $badNames) {
+            $files[1].Name = $name
+            if (Test-CheckIndexRefusal (New-CheckIndexTree)) { $blocked++ }
+        }
+        $files[1].Name = 'y.parquet'
+        Assert-Check ($blocked -eq $badNames.Count) "unsafe, reserved and colliding Windows targets have no tree request (C3a-index-leaves, refused $blocked of $($badNames.Count))"
+        $blocked = 0
+        foreach ($value in 0L, -1L, 1.5, '7', [long]::MaxValue, [decimal]'9223372036854775808') {
+            $files[1].Bytes = $value
+            if (Test-CheckIndexRefusal (New-CheckIndexTree)) { $blocked++ }
+        }
+        $files[1].Bytes = 7L
+        $s.Bytes = 7L
+        $wrongTotal = New-CheckIndexTree
+        $s.Bytes = 14L
+        Assert-Check ($blocked -eq 6 -and (Test-CheckIndexRefusal $wrongTotal)) "each size and the sum must agree as positive Int64 values (C3a-index-sizes, refused $blocked of 6)"
+        $blocked = 0
+        $row = '{"dataset":"d/x","config":"main","split":"train","filename":"x.parquet","size":7}'
+        foreach ($second in $row.Replace('7', '8'), $row.Replace('d/x', 'e/x'), $row.Replace('"dataset":"d/x",', ''), $row.Replace('7', '9223372036854775807').Replace('x.parquet','y.parquet')) {
+            $json = $dsCoreEmpty.Replace('"parquet_files":[]', ('"parquet_files":[' + $row + ',' + $second + ']'))
+            if ($null -eq (Convert-DatasetParquet (& $ans $true 200 $json) $v.Item $v.Schema)) { $blocked++ }
+        }
+        Assert-Check ($blocked -eq 4) "the viewer refuses a conflicting repeat, a wrong or missing dataset and overflow (C3a-index-source, refused $blocked of 4)"
+        $t = New-CheckIndexTree
+        $script:ModelsDir = [IO.Path]::Combine($testRoot, '..', 'models')
+        $badRoot = New-CheckIndexTree
+        $script:ModelsDir = $homeDir
+        Add-CheckIndexPage $t $both
+        $script:ModelsDir = $testRoot
+        Assert-Check ((Test-CheckIndexRefusal $badRoot) -and (Test-CheckIndexRefusal $t)) "a parent path or a changed root stops the lookup (C3a-index-root, state [$($t.State)])"
+    }
+
+    Invoke-WithDatasetIndex {
+        $blocked = 0
+        foreach ($name in '..', 'C:', 'a/b', 'CON', 'a%2Fb', 'tail.') {
+            Open-CheckIndexSplit -config $name
+            if (Test-CheckIndexRefusal (New-CheckIndexTree)) { $blocked++ }
+        }
+        Open-CheckIndexSplit -split 'NUL'
+        $badSplit = New-CheckIndexTree
+        Open-CheckIndexSplit -repo 'aux/x'
+        $badRepo = New-CheckIndexTree
+        Assert-Check ($blocked -eq 6 -and (Test-CheckIndexRefusal $badSplit) -and (Test-CheckIndexRefusal $badRepo)) "the repository, config and split must also be safe components (C3a-index-components, configs refused $blocked of 6)"
+        Open-CheckIndexSplit -repo 'other/x' -config 'second set' -split 'test A' -names @('a #1.parquet') -sizes @(7L)
+        $t = New-CheckIndexTree
+        $address = $t.Request.Address
+        Add-CheckIndexPage $t (Get-CheckIndexPage $script:dSelected.dfiles.Result.Splits[0].Files)
+        Assert-Check ($t.State -ceq 'Ready' -and $address -ceq 'http://127.0.0.1:9/api/datasets/other/x/tree/refs%2Fconvert%2Fparquet/second%20set/test%20A' -and
+            $t.Manifest.Files[0].Address -ceq 'http://127.0.0.1:9/datasets/other/x/resolve/refs%2Fconvert%2Fparquet/second%20set/test%20A/a%20%231.parquet') "each segment is encoded and supplied locations are ignored (C3a-index-encode, state [$($t.State)])"
+        $early = [string][char]0xe000 + '.parquet'; $late = [char]::ConvertFromUtf32(0x10000) + '.parquet'
+        Open-CheckIndexSplit -names @($late, 'a.parquet', 'Z.parquet', $early, '2.parquet', '10.parquet') -sizes @(7L, 7L, 7L, 7L, 7L, 7L)
+        $t = New-CheckIndexTree
+        Add-CheckIndexPage $t (Get-CheckIndexPage $script:dSelected.dfiles.Result.Splits[0].Files (@($dsIndexX) * 6))
+        $expected = @('10.parquet', '2.parquet', 'Z.parquet', 'a.parquet', $early, $late) -join '|'
+        Assert-Check ($t.State -ceq 'Ready' -and $expected.Equals(($t.Manifest.Files.Name -join '|'))) "trainer order uses code points even past the first Unicode plane (C3a-index-order, files $($t.Manifest.Files.Count))"
     }
 
     $script:mTab = 'Search'; $script:mSelected = 'a/coder-GGUF'
