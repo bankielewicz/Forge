@@ -4802,6 +4802,7 @@ function Get-HfModels([string]$repo) {
 $script:dTabs = 'Chat', 'Questions', 'Code', 'Most downloaded'
 $script:dTab = ''; $script:dQuery = ''; $script:dCursor = ''; $script:dStatus = ''
 $script:dItems = @()
+$script:dByName = @{}    # one row per name in this list, including names to keep private
 $script:dCache = @{}     # only final viewer answers, by owner/name
 $script:dQueue = [System.Collections.Generic.Queue[object]]::new()
 $script:dSlowUntil = [datetime]::MinValue
@@ -4829,9 +4830,10 @@ function Get-DatasetListUri([string]$tab, [string]$query, [string]$cursor) {
     return $u
 }
 
-function Select-DatasetList($entries) {
+function Select-DatasetList($entries, [switch]$IncludePrivate) {
     foreach ($entry in $entries) {
-        if ($entry.private -or $entry.id -isnot [string] -or -not (Test-HfName $entry.id) -or $entry.id -match '\s') { continue }
+        if ($entry.id -isnot [string] -or -not (Test-HfName $entry.id) -or $entry.id -match '\s') { continue }
+        if ($entry.private -and -not $IncludePrivate) { continue }
         $gated = ($entry.gated -is [bool] -and $entry.gated) -or ($entry.gated -is [string] -and $entry.gated -cin 'auto', 'manual')
         $hasText = $false; $other = ''; $license = ''
         foreach ($tag in $entry.tags) {
@@ -4851,7 +4853,7 @@ function Select-DatasetList($entries) {
         [void][long]::TryParse([string]$entry.downloads, [ref]$downloads)
         [void][long]::TryParse([string]$entry.likes, [ref]$likes)
         [pscustomobject]@{
-            Repo = $entry.id; Downloads = $downloads; Likes = $likes; Gated = $gated
+            Repo = $entry.id; Downloads = $downloads; Likes = $likes; Gated = $gated; Private = [bool]$entry.private
             HasText = $hasText; Other = $other; License = $license
             Failures = 0; RetryAt = [datetime]::MinValue
         }
@@ -4941,20 +4943,37 @@ function Get-DatasetInfo($item) {
 
 function Reset-DatasetList {
     $script:dItems = @()
+    $script:dByName = @{}
     $script:dQueue.Clear()
     # Let an open viewer request finish. A tab change must not start a second one.
     [void]$script:hfJobs.Remove('dlist')
 }
 
 function Add-DatasetEntries($entries) {
-    foreach ($item in (Select-DatasetList $entries)) {
-        if ($item.Repo -in $script:dItems.Repo) { continue }
+    foreach ($item in (Select-DatasetList $entries -IncludePrivate)) {
+        $existing = $script:dByName[$item.Repo]
+        if ($existing) {
+            # The queue and an open job hold this same row. A repeat can only restrict access.
+            if ($item.Gated) { $existing.Gated = $true }
+            if ($item.Private -and -not $existing.Private) {
+                $existing.Private = $true
+                $script:dItems = @($script:dItems | Where-Object { -not $_.Private })
+            }
+            continue
+        }
+        $script:dByName[$item.Repo] = $item
+        if ($item.Private) { continue }
         $script:dItems += $item
         if (-not (Get-DatasetInfo $item)) { $script:dQueue.Enqueue($item) }
     }
 }
 
 function Receive-DatasetInfo($a, $item) {
+    # A 429 pauses all viewer starts, even after a change of list or access.
+    if ($a.Code -eq 429) { $script:dSlowUntil = (Get-Date).AddMinutes(1) }
+    $listed = $script:dByName[$item.Repo]
+    if ($item.Gated -or $item.Private -or $listed.Gated -or $listed.Private) { return }
+
     $info = $null
     if ($a.Ok) {
         try { $info = Convert-DatasetInfo ($a.Text | ConvertFrom-Json) } catch { }
@@ -4965,10 +4984,7 @@ function Receive-DatasetInfo($a, $item) {
     }
     if ($info) { $script:dCache[$item.Repo] = $info; return }
 
-    # A 429 pauses the whole viewer queue. Other failures belong to this row of this list.
-    if ($a.Code -eq 429) {
-        $script:dSlowUntil = (Get-Date).AddMinutes(1)
-    } else {
+    if ($a.Code -ne 429) {
         $item.Failures++
         if ($item.Failures -ge 3) { return }
         $item.RetryAt = (Get-Date).AddMinutes(2)
@@ -4982,7 +4998,7 @@ function Start-NextDatasetInfo {
     $now = Get-Date
     for ($left = $script:dQueue.Count; $left -gt 0; $left--) {
         $item = $script:dQueue.Dequeue()
-        if ((Get-DatasetInfo $item) -or -not (Test-HfName $item.Repo)) { continue }
+        if ($item.Private -or (Get-DatasetInfo $item) -or -not (Test-HfName $item.Repo)) { continue }
         if ($now -lt $item.RetryAt) { $script:dQueue.Enqueue($item); continue }
         Start-HfJob 'dinfo' "$($script:hfDataSite)/info?dataset=$($item.Repo)" {
             param($a, $row)
@@ -7514,6 +7530,7 @@ if ($SelfTest) {
     Assert-Check (($dsCounts -join ',') -ceq 'two text columns,ten text columns,11 text columns') "the mapping note uses words up to ten columns (C1-c, notes [$($dsCounts -join ', ')])"
 
     # Keep each job open until the check supplies its answer. A second start is visible in the call list.
+    $dsKeepCalls = $script:dsCalls
     $dsStartJob = {
         param($kind, $uri, $done, $state)
         $script:dsCalls += "$kind $uri"
@@ -7527,6 +7544,7 @@ if ($SelfTest) {
     $dsEntry = { param($name) [pscustomobject]@{ id = $name; tags = @('modality:text') } }
     $dsKeepJob = ${function:Start-HfJob}; $dsKeepJobs = $script:hfJobs
     $dsKeepItems = $script:dItems; $dsKeepQueue = $script:dQueue; $dsKeepCache = $script:dCache; $dsKeepSlow = $script:dSlowUntil
+    $dsKeepNames = $script:dByName
     $dsMissing = Get-MissingFunctions 'Add-DatasetEntries', 'Get-DatasetInfo', 'Receive-DatasetInfo', 'Reset-DatasetList'
     $dsLocal = @(); $dsFirst = ''; $dsPause = $false; $dsAfter = ''; $dsFinal = @(); $dsRetries = @(); $dsNext = ''
     try {
@@ -7629,6 +7647,7 @@ if ($SelfTest) {
     } finally {
         ${function:Start-HfJob} = $dsKeepJob; $script:hfJobs = $dsKeepJobs
         $script:dItems = $dsKeepItems; $script:dQueue = $dsKeepQueue; $script:dCache = $dsKeepCache; $script:dSlowUntil = $dsKeepSlow
+        $script:dByName = $dsKeepNames
     }
 
     # Open the real page, but keep the list and viewer jobs on this computer.
@@ -7732,10 +7751,125 @@ if ($SelfTest) {
             $dsErrors += $ui.DatasetsText.Text
         }
         Assert-Check (($dsErrors -join ',') -ceq 'Failed: dlist,Failed: dinfo' -and $ui.ModelsText.Text -ceq 'Keep the Models status') "a failed dataset job leaves the Models status alone (C1-i, dataset errors [$dsErrors], Models [$($ui.ModelsText.Text)])"
+
+        # Use the page and its jobs for each new list. More keeps the cache, queue and open request.
+        $dsReviewList = {
+            param($json, $link = $dsPage.Link)
+            $script:hfJobs.Clear(); $script:dsCalls = @(); $script:dCache = @{}
+            $script:dSlowUntil = [datetime]::MinValue
+            $ui.DatasetsReadyChk.IsChecked = $false
+            Open-DatasetsTab 'Chat'
+            $reply = & $ans $true 200 $json
+            $reply.Link = $link
+            & $dsFinish 'dlist' $reply
+        }
+        $dsReviewMore = {
+            param($json, $link = '')
+            & $dsClick ($ui.DatasetsList.Children | Where-Object { $_.Content -eq 'More' })
+            $reply = & $ans $true 200 $json
+            $reply.Link = $link
+            & $dsFinish 'dlist' $reply
+        }
+        $dsInfoCalls = { ($script:dsCalls -clike 'dinfo *' -creplace '^dinfo .*/info\?dataset=', '') -join ',' }
+        $dsPublic = '[{"id":"d/x","tags":["modality:text"],"gated":false,"downloads":42}]'
+        $dsLocked = '[{"id":"d/x","gated":"manual"}]'
+        $dsPrivate = '[{"id":"d/x","private":true}]'
+        & $dsReviewList '[{"id":"d/first","tags":["modality:text"]},{"id":"d/x","tags":["modality:text"]},{"id":"d/photo","tags":["modality:image"]}]'
+        Update-HfJobs; & $dsFinish 'dinfo' (& $ans $true 200 $dsPairs)
+        Update-HfJobs; & $dsFinish 'dinfo' (& $ans $true 200 $dsPlain)
+        $dsBeforeMore = $ui.DatasetsText.Text
+        & $dsReviewMore '[{"id":"d/x","gated":"auto"},{"id":"d/x","gated":false}]'
+        Update-HfJobs
+        $dsAll = @(& $dsReadRows)
+        $dsAfterMore = $ui.DatasetsText.Text
+        $ui.DatasetsReadyChk.IsChecked = $true; & $dsClick $ui.DatasetsReadyChk
+        $dsOnly = @(& $dsReadRows)
+        $dsMoreOk = ($dsAll.Title.Text -join ',') -ceq 'd/first,d/x,d/photo' -and $dsAll[1].Mark.Text -ceq 'needs your token' -and $dsAll[1].Note.Text -ceq 'gated'
+        $dsMoreOk = $dsMoreOk -and $dsBeforeMore -ceq '3 datasets in this list. 2 are ready for a training run.' -and $dsAfterMore -ceq '3 datasets in this list. 1 is ready for a training run.'
+        $dsMoreOk = $dsMoreOk -and ($dsOnly.Title.Text -join ',') -ceq 'd/first' -and $ui.DatasetsText.Text -ceq '1 dataset in this list. 1 is ready for a training run.'
+        $dsMoreNote = ([string]$dsAll[1].Note.Text).Replace([string]$dsDot, '[dot]')
+        Assert-Check ($dsMoreOk -and $script:dCache['d/x'].Shape.Kind -ceq 'text' -and (& $dsInfoCalls) -ceq 'd/first,d/x') "a gate on More overrides saved columns in place (C1R-more, names [$($dsAll.Title.Text)], row [$($dsAll[1].Mark.Text)/$dsMoreNote], before [$dsBeforeMore], after [$dsAfterMore], filtered [$($dsOnly.Title.Text) $($ui.DatasetsText.Text)], calls [$(& $dsInfoCalls)])"
+
+        # A gate belongs to this list. The next one can use a saved answer again.
+        Open-DatasetsTab 'Questions'; & $dsFinish 'dlist' (& $ans $true 200 $dsPublic)
+        Update-HfJobs
+        $dsFresh = @(& $dsReadRows)
+        Assert-Check ($dsFresh.Count -eq 1 -and $dsFresh[0].Title.Text -ceq 'd/x' -and $dsFresh[0].Mark.Text -ceq 'ready' -and (& $dsInfoCalls) -ceq 'd/first,d/x') "a fresh public list can use the saved answer (C1R-fresh, row [$($dsFresh.Title.Text) $($dsFresh.Mark.Text)], calls [$(& $dsInfoCalls)])"
+
+        & $dsReviewList '[{"id":"d/x","tags":["modality:text"]},{"id":"d/x","gated":"manual"},{"id":"d/y","gated":true},{"id":"d/y","tags":["modality:text"],"gated":false}]'
+        Update-HfJobs
+        $dsSame = @(& $dsReadRows)
+        Assert-Check (($dsSame.Title.Text -join ',') -ceq 'd/x,d/y' -and ($dsSame.Mark.Text -join ',') -ceq 'needs your token,needs your token' -and -not (& $dsInfoCalls)) "a gate wins in either order in one answer (C1R-same, names [$($dsSame.Title.Text)], marks [$($dsSame.Mark.Text)], calls [$(& $dsInfoCalls)])"
+
+        & $dsReviewList $dsPublic
+        & $dsReviewMore '[{"id":"d/x","gated":true},{"id":"d/next","tags":["modality:text"]}]'
+        Update-HfJobs
+        $dsQueued = @(& $dsReadRows)
+        Assert-Check ($dsQueued[0].Mark.Text -ceq 'needs your token' -and (& $dsInfoCalls) -ceq 'd/next') "the viewer skips a queued name that became gated (C1R-queued, marks [$($dsQueued.Mark.Text)], calls [$(& $dsInfoCalls)])"
+
+        & $dsReviewList $dsPublic
+        Update-HfJobs; & $dsFinish 'dinfo' (& $ans $false 503 '')
+        & $dsReviewMore $dsLocked
+        $script:dItems[0].RetryAt = [datetime]::MinValue
+        Update-HfJobs
+        $dsWaiting = @(& $dsReadRows)
+        Assert-Check ($dsWaiting[0].Mark.Text -ceq 'needs your token' -and (& $dsInfoCalls) -ceq 'd/x' -and $script:dItems[0].Failures -eq 1 -and -not $script:dQueue.Count) "a gate stops a waiting retry (C1R-wait, mark [$($dsWaiting.Mark.Text)], calls [$(& $dsInfoCalls)], failures $($script:dItems[0].Failures), queued $($script:dQueue.Count))"
+
+        $dsLate = @()
+        foreach ($dsCode in 200, 503, 429) {
+            & $dsReviewList $dsPublic
+            Update-HfJobs; & $dsReviewMore $dsLocked
+            & $dsFinish 'dinfo' (& $ans ($dsCode -eq 200) $dsCode $dsPlain)
+            Update-HfJobs
+            $dsLateRow = @(& $dsReadRows)
+            $dsLate += "$dsCode/$($dsLateRow.Mark.Text)/$(& $dsInfoCalls)/$($script:dCache.Count)/$($script:dItems[0].Failures)/$($script:dQueue.Count)/$($script:dSlowUntil -gt (Get-Date))"
+        }
+        $dsLateEnd = 'needs your token/d/x/0/0/0'
+        Assert-Check (($dsLate -join ',') -ceq "200/$dsLateEnd/False,503/$dsLateEnd/False,429/$dsLateEnd/True") "a late reply cannot fill or retry a gated row and 429 still pauses other starts (C1R-late, code/mark/calls/cache/failures/queue/pause [$($dsLate -join ', ')])"
+
+        & $dsReviewList $dsPublic
+        & $dsReviewMore $dsPublic $dsPage.Link
+        $dsQueueSize = $script:dQueue.Count
+        Update-HfJobs; & $dsFinish 'dinfo' (& $ans $true 200 $dsPlain)
+        & $dsReviewMore '[{"id":"d/x"}]'
+        Update-HfJobs
+        $dsKept = @(& $dsReadRows)
+        Assert-Check ($dsQueueSize -eq 1 -and $dsKept.Count -eq 1 -and $dsKept[0].Mark.Text -ceq 'ready' -and $dsKept[0].Note.Text -ceq "plain text $dsDot 42 downloads" -and (& $dsInfoCalls) -ceq 'd/x') "a public repeat keeps one request and a bare name keeps the answer (C1R-public, queued $dsQueueSize, mark [$($dsKept.Mark.Text)], downloads $($script:dItems[0].Downloads), calls [$(& $dsInfoCalls)])"
+
+        & $dsReviewList $dsPublic
+        $dsWaitKept = @()
+        foreach ($dsTry in 1..3) {
+            Update-HfJobs; & $dsFinish 'dinfo' (& $ans $false 503 '')
+            $dsUntil = $script:dItems[0].RetryAt
+            & $dsReviewMore $dsPublic $dsPage.Link
+            Update-HfJobs
+            $dsWaitKept += "$($script:dItems[0].Failures)/$($script:dItems[0].RetryAt -eq $dsUntil)/$($script:dQueue.Count)"
+            $script:dItems[0].RetryAt = [datetime]::MinValue
+        }
+        Update-HfJobs
+        Assert-Check (($dsWaitKept -join ',') -ceq '1/True/1,2/True/1,3/True/0' -and (& $dsInfoCalls) -ceq 'd/x,d/x,d/x') "a public repeat keeps the wait and the three failure limit (C1R-limit, failures/same time/queue [$dsWaitKept], calls [$(& $dsInfoCalls)])"
+
+        & $dsReviewList $dsPublic
+        & $dsReviewMore $dsPrivate $dsPage.Link
+        & $dsReviewMore $dsPublic
+        Update-HfJobs
+        $dsHidden = @(& $dsReadRows)
+        Assert-Check (-not $dsHidden.Count -and -not $script:dItems.Count -and -not (& $dsInfoCalls)) "a private repeat hides the row for the rest of this list (C1R-private, names [$($dsHidden.Title.Text)], calls [$(& $dsInfoCalls)])"
+        & $dsReviewList $dsPrivate
+        & $dsReviewMore $dsPublic
+        Update-HfJobs
+        $dsPrivateFirst = "$($script:dItems.Count)/$(& $dsInfoCalls)"
+        & $dsReviewList $dsPublic
+        Update-HfJobs; & $dsReviewMore $dsPrivate
+        & $dsFinish 'dinfo' (& $ans $true 200 $dsPlain)
+        Update-HfJobs
+        Assert-Check ($dsPrivateFirst -ceq '0/' -and -not @(& $dsReadRows).Count -and -not $script:dCache.Count -and -not $script:dQueue.Count -and (& $dsInfoCalls) -ceq 'd/x') "private names stay out in either order even with an open request (C1R-private-first, first rows/calls [$dsPrivateFirst], late rows $($script:dItems.Count), cache $($script:dCache.Count), queue $($script:dQueue.Count), calls [$(& $dsInfoCalls)])"
     } finally {
         ${function:Start-HfJob} = $dsKeepJob; $script:hfJobs = $dsKeepJobs
         $script:dItems = $dsKeepItems; $script:dQueue = $dsKeepQueue; $script:dCache = $dsKeepCache; $script:dSlowUntil = $dsKeepSlow
         $script:dTab = $dsKeepTab; $script:dQuery = $dsKeepQuery; $script:dCursor = $dsKeepCursor; $script:dStatus = $dsKeepStatus
+        $script:dByName = $dsKeepNames
+        $script:dsCalls = $dsKeepCalls
         $ui.DatasetsText.Text = $dsKeepText; $ui.ModelsText.Text = $dsKeepModels
         if ($ui.DatasetsList) {
             $ui.DatasetsList.Children.Clear(); $ui.DatasetsTabs.Children.Clear()
