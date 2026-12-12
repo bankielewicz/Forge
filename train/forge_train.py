@@ -194,6 +194,75 @@ def _json_lines(stream):
         yield line
 
 
+def _check_json_depth(line, number):
+    # Check before the decoder can reach its own recursion limit.
+    depth = 0
+    quoted = escaped = False
+    for char in line:
+        if escaped:
+            escaped = False
+        elif quoted and char == "\\":
+            escaped = True
+        elif char == '"':
+            quoted = not quoted
+        elif not quoted:
+            if char in "[{":
+                depth += 1
+                if depth > 64:
+                    raise ValueError(f"Line {number} has more than 64 levels of objects and lists.")
+            elif char in "]}":
+                depth -= 1
+
+
+def _check_json_strings(value, number):
+    # The object hook has already checked each nested dictionary.
+    if isinstance(value, str):
+        if re.search(r"[\ud800-\udfff]", value):
+            raise ValueError(
+                f"Line {number} has an incomplete Unicode escape pair. Replace it with the full character."
+            )
+    elif isinstance(value, list):
+        for item in value:
+            _check_json_strings(item, number)
+
+
+def _json_object(line, number):
+    def integer(token):
+        digits = token.removeprefix("-")
+        if len(digits) > 4300:
+            raise ValueError(f"Line {number} has a whole number with more than 4,300 digits.")
+        # Keep each conversion below even the smallest Python digit limit.
+        if len(digits) <= 512:
+            return int(token)
+        value = 0
+        for start in range(0, len(digits), 512):
+            group = digits[start:start + 512]
+            value = value * 10 ** len(group) + int(group)
+        return -value if token.startswith("-") else value
+
+    def reject_constant(token):
+        raise ValueError(f"Invalid JSON on line {number}.")
+
+    def checked_object(pairs):
+        # Check all occurrences before the last value wins.
+        for key, value in pairs:
+            _check_json_strings(key, number)
+            _check_json_strings(value, number)
+        return dict(pairs)
+
+    _check_json_depth(line, number)
+    try:
+        row = json.loads(
+            line, parse_int=integer, parse_constant=reject_constant, object_pairs_hook=checked_object
+        )
+    except json.JSONDecodeError:
+        raise ValueError(f"Invalid JSON on line {number}.") from None
+    if not isinstance(row, dict):
+        _check_json_strings(row, number)
+        raise ValueError(f"Expected a JSON object on line {number}.")
+    return row
+
+
 def read_rows(path, count, read_parquet):
     path = Path(path)
     rows = []
@@ -216,13 +285,7 @@ def read_rows(path, count, read_parquet):
                     raise ValueError(f"Invalid UTF-8 on line {number}.") from None
                 if not line.strip():
                     continue
-                try:
-                    row = json.loads(line)
-                except json.JSONDecodeError:
-                    raise ValueError(f"Invalid JSON on line {number}.") from None
-                if not isinstance(row, dict):
-                    raise ValueError(f"Expected a JSON object on line {number}.")
-                rows.append(row)
+                rows.append(_json_object(line, number))
                 if len(rows) == limit:
                     break
         return rows
