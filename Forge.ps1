@@ -6270,7 +6270,8 @@ function Receive-DatasetDetail($a, $request) {
     if (-not $part.Result) {
         $part.Problem = if ($a.Code -eq 429) { Get-HfProblem $a 'dataset' } else { "Forge could not read the $what. Select the dataset to try again." }
     }
-    Show-DatasetDetail
+    # The saved pair may have become readable while this reply was pending.
+    Update-DatasetsView
 }
 
 function New-DatasetLine([string]$text, [string]$color = '#C9CFDB') {
@@ -13186,6 +13187,149 @@ if ($SelfTest) {
                 }
             }
         }
+    }
+
+    # Keep the original job open through the click. Only the timer can restore the choice.
+    & {
+        foreach ($replyName in 'C3a-reply-rows', 'C3a-reply-files', 'C3a-reply-unavailable') {
+            Invoke-WithDatasetIndex {
+                Write-CheckIndexBytes $script:datasetsFile $dsViewChoice
+                $bytes = Get-CheckIndexDisk
+                Open-CheckDatasetList
+                Complete-CheckDatasetJob 'dinfo' $dsCoreChoose
+                Select-CheckDataset
+                $filesLast = $replyName -eq 'C3a-reply-files'
+                $unavailable = $replyName -eq 'C3a-reply-unavailable'
+                $lastKind = if ($filesLast) { 'dfiles' } else { 'drows' }
+                $pending = $script:hfJobs[$lastKind]
+                if ($filesLast) { Complete-CheckDatasetJob 'drows' $dsCoreExample }
+                else { Complete-CheckDatasetJob 'dfiles' $dsCoreFiles }
+                $before = Get-CheckView
+                $files = $before.View.dfiles.Result; $reply = $before.View.drows.Reply
+                $started = -not $ui.DatasetsReadyChk.IsChecked -and (Test-CheckViewPublic $before) -and $before.Pair -ceq 'Ticket,-reply' -and
+                    $script:dsCalls.Count -eq 4 -and (Get-CheckDatasetCalls) -ceq 'dfiles,drows' -and -not $script:dQueue.Count
+                $first = if ($filesLast) { $reply -and (Test-CheckDatasetExample 'upper sample' 'reply sample') }
+                    else { $files -and $before.Ready -and $before.Lines -ccontains 'Waiting for the preview.' }
+
+                $locked = Invoke-CheckViewClick 'None'
+                $held = $pending -and -not $pending.Task.IsCompleted -and $script:hfJobs.Count -eq 1 -and
+                    [object]::ReferenceEquals($pending, $script:hfJobs[$lastKind]) -and [object]::ReferenceEquals($pending.State.View, $before.View)
+                $waiting = $null -eq $script:dRecords -and (Test-CheckViewKept $before $locked) -and $locked.Pair -ceq ',' -and
+                    $locked.Names -ceq 'd/x' -and $locked.Marks -ceq 'needs mapping' -and $locked.Notes -ceq 'three text columns' -and
+                    $locked.Status -ceq $dsCoreHint -and $locked.Warning -ceq $dsViewWarn -and $locked.Button -ceq 'Favorite' -and
+                    @($locked.Lines -ceq 'needs mapping').Count -eq 2 -and -not ($locked.Lines -cmatch '^One example|^User$|^Assistant$|sample|^Forge does not use')
+                $retained = if ($filesLast) { [object]::ReferenceEquals($reply, $locked.View.drows.Reply) }
+                    else { $locked.Waiting -and [object]::ReferenceEquals($files, $locked.View.dfiles.Result) }
+                Assert-Check ($started -and $first -and $held -and $waiting -and $retained) "the locked click keeps the first result and the pending job ($replyName-locked, start $started, first $first, held $held, kept $retained, row [$($locked.Marks)], pair [$($locked.Pair)], hint [$($locked.Status)], warning [$($locked.Warning)])"
+
+                # The guard reads the controls immediately after Update-HfJobs delivers this reply.
+                $now = Invoke-CheckViewGuard {
+                    if ($filesLast) { Complete-CheckDatasetJob 'dfiles' $dsCoreFiles }
+                    elseif ($unavailable) { Complete-CheckDatasetJob 'drows' '' 503 }
+                    else { Complete-CheckDatasetJob 'drows' $dsCoreExample }
+                }
+                $card = if ($unavailable) {
+                    $now.Ready -and $now.Pair -ceq 'Ticket,-reply' -and -not $now.View.drows.Result -and
+                        $now.Lines -ccontains 'Forge could not read the preview. Select the dataset to try again.' -and
+                        -not ($now.Lines -cmatch '^One example|^User$|^Assistant$|^The first rows|^Waiting|sample')
+                } else { Test-CheckViewTicket $now }
+                $samePart = if ($filesLast) { [object]::ReferenceEquals($reply, $now.View.drows.Reply) }
+                    else { [object]::ReferenceEquals($files, $now.View.dfiles.Result) }
+                $kept = (Test-CheckViewKept $before $now) -and $now.View.dfiles.Result -and $samePart
+                $quiet = $pending.Task.IsCompleted -and -not $now.Blocks -and $script:dsCalls.Count -eq 4 -and -not $script:hfJobs.Count -and
+                    $bytes.Equals((Get-CheckIndexDisk)) -and $ui.ModelsText.Text -ceq 'Keep the Models status'
+                Assert-Check ($card -and $kept -and $quiet -and $now.Warning -ceq $dsViewWarn -and (Test-CheckViewPublic $now)) "the last reply restores the saved choice on the row and card ($replyName, row [$($now.Marks)], status [$($now.Status)], pair [$($now.Pair)], card $card, kept $kept, warning [$($now.Warning)], calls $($script:dsCalls.Count), jobs $($script:hfJobs.Count), writes $($now.Blocks), quiet $quiet)"
+
+                $done = $now.View.dfiles.Result
+                $again = Invoke-CheckViewGuard { Update-HfJobs }
+                $stable = (Test-CheckViewPublic $again) -and (Test-CheckViewKept $now $again) -and $again.Pair -ceq 'Ticket,-reply' -and
+                    $again.Warning -ceq $dsViewWarn -and ($again.Lines -join '~') -ceq ($now.Lines -join '~') -and
+                    [object]::ReferenceEquals($done, $again.View.dfiles.Result) -and $bytes.Equals((Get-CheckIndexDisk))
+                Assert-Check ($stable -and -not $again.Blocks -and $script:dsCalls.Count -eq 4 -and -not $script:hfJobs.Count) "the next tick keeps the same choice without more work ($replyName-tick, stable $stable, row [$($again.Marks)], calls $($script:dsCalls.Count), jobs $($script:hfJobs.Count), writes $($again.Blocks))"
+                if ($unavailable) {
+                    Select-CheckDataset
+                    $retry = $script:hfJobs.Count -eq 1 -and $script:hfJobs.ContainsKey('drows') -and
+                        -not [object]::ReferenceEquals($pending, $script:hfJobs['drows'])
+                    $back = Invoke-CheckViewGuard { Complete-CheckDatasetJob 'drows' $dsCoreExample }
+                    $restored = (Test-CheckViewTicket $back) -and (Test-CheckViewPublic $back) -and $back.Warning -ceq $dsViewWarn -and
+                        [object]::ReferenceEquals($files, $back.View.dfiles.Result) -and $bytes.Equals((Get-CheckIndexDisk))
+                    Assert-Check ($retry -and $restored -and -not $back.Blocks -and $script:dsCalls.Count -eq 5 -and -not $script:hfJobs.Count) "only selecting the card again retries the preview (C3a-reply-retry, retry $retry, restored $restored, calls $($script:dsCalls.Count), jobs $($script:hfJobs.Count), writes $($back.Blocks))"
+                }
+            }
+        }
+
+        foreach ($lastBox in 'question', 'answer') {
+            Invoke-WithDatasetIndex {
+                Open-CheckViewCard
+                $before = Get-CheckView
+                $boxes = $before.Boxes
+                if ($lastBox -eq 'question') { $boxes[1].SelectedItem = '-reply'; $side = 0 }
+                else { $boxes[0].SelectedItem = 'Ticket'; $side = 1 }
+                $partial = Get-CheckView
+                Write-CheckIndexBytes $script:datasetsFile $dsViewOpposite
+                $lock = [IO.File]::Open($script:datasetsFile, 'Open', 'Read', 'Read')
+                try {
+                    $boxes[$side].SelectedItem = 'ticket'
+                    $now = Get-CheckView
+                    $shown = (Test-CheckViewPublic $now) -and (Test-CheckViewTicket $now -Reverse) -and (Test-CheckViewKept $before $now)
+                } finally { $lock.Dispose() }
+                $same = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($dsViewOpposite)).Equals((Get-CheckIndexDisk))
+                $first = $partial.Waiting -and $partial.Pair -ceq @(',-reply', 'Ticket,')[$side] -and $partial.Status -ceq $dsCoreHint
+                Assert-Check ($first -and $shown -and $same -and $now.Warning -ceq $dsViewMapWarn -and $script:dsCalls.Count -eq 4 -and
+                    -not $script:hfJobs.Count) "a locked replacement leaves the newer roles and count in place (C3a-reply-lock-$lastBox, first [$($partial.Pair)], pair [$($now.Pair)], shown $shown, status [$($now.Status)], warning [$($now.Warning)], same bytes $same, calls $($script:dsCalls.Count))"
+            }
+        }
+    }
+
+    Invoke-WithDatasetIndex {
+        Write-CheckIndexBytes $script:datasetsFile $dsViewChoice
+        $bytes = Get-CheckIndexDisk
+        Open-CheckDatasetList
+        Complete-CheckDatasetJob 'dinfo' $dsCoreChoose
+        Select-CheckDataset
+        Complete-CheckDatasetJob 'dfiles' $dsCoreFiles
+        $ui.DatasetsReadyChk.IsChecked = $true; & $dsClick $ui.DatasetsReadyChk
+        $before = Get-CheckView
+        $edit = Invoke-CheckViewGuard { $before.Boxes[1].SelectedItem = 'Ticket' }
+        $focus = [Windows.Input.Keyboard]::FocusedElement
+        Set-DatasetsStatus 'Keep this list message.'
+        $now = Invoke-CheckViewGuard { Complete-CheckDatasetJob 'drows' $dsCoreExample }
+        $kept = $edit.Pair -ceq 'Ticket,Ticket' -and $now.Pair -ceq $edit.Pair -and (Test-CheckViewKept $before $now) -and
+            [object]::ReferenceEquals($focus, [Windows.Input.Keyboard]::FocusedElement) -and $bytes.Equals((Get-CheckIndexDisk))
+        $shown = $now.Ready -and $now.Names -ceq 'd/x' -and $now.Marks -ceq 'ready' -and (Test-CheckDatasetExample 'upper sample' 'reply sample') -and
+            $now.Status -ceq 'Keep this list message.' -and $ui.ModelsText.Text -ceq 'Keep the Models status'
+        Assert-Check ($kept -and $shown -and -not $edit.Blocks -and -not $now.Blocks -and $script:dsCalls.Count -eq 4 -and
+            -not $script:hfJobs.Count) "a pending reply keeps the partial swap and the saved example under Ready only (C3a-reply-partial, kept $kept, pair [$($now.Pair)], shown $shown, status [$($now.Status)], writes $($edit.Blocks + $now.Blocks), calls $($script:dsCalls.Count))"
+    }
+
+    Invoke-WithDatasetIndex {
+        Write-CheckIndexBytes $script:datasetsFile $dsViewChoice
+        $bytes = Get-CheckIndexDisk
+        Open-CheckDatasetList $dsCoreList.Replace('}]', '},{"id":"d/y","gated":"manual"}]')
+        Complete-CheckDatasetJob 'dinfo' $dsCoreChoose
+        Select-CheckDataset
+        Complete-CheckDatasetJob 'dfiles' $dsCoreFiles
+        $old = $script:hfJobs['drows']
+        Select-CheckDataset $script:dByName['d/y']
+        $other = (Get-CheckView).Lines -ccontains 'needs your token'
+        Select-CheckDataset $script:dByName['d/x']
+        Complete-CheckDatasetJob 'dfiles' $dsCoreFiles
+        $before = Get-CheckView
+        $files = $before.View.dfiles.Result
+        $held = $other -and [object]::ReferenceEquals($old, $script:hfJobs['drows']) -and
+            -not [object]::ReferenceEquals($old.State.View, $before.View) -and $script:dsCalls.Count -eq 5
+        $late = Invoke-CheckViewGuard { Complete-CheckDatasetJob 'drows' $dsCoreExample.Replace('upper sample', 'old sample') }
+        $ignored = (Test-CheckViewKept $before $late) -and $late.Ready -and $late.Status -ceq $before.Status -and
+            $late.Marks -ceq 'ready,needs your token' -and $late.Lines -ccontains 'Waiting for the preview.' -and
+            -not ($late.Lines -cmatch 'sample|^One example') -and -not $late.View.drows.Result -and -not $late.View.drows.Reply
+        $next = $script:hfJobs['drows']
+        $own = $script:hfJobs.Count -eq 1 -and -not [object]::ReferenceEquals($old, $next) -and
+            [object]::ReferenceEquals($next.State.View, $before.View) -and $script:dsCalls.Count -eq 6
+        Assert-Check ($held -and $ignored -and $own -and -not $late.Blocks) "an earlier reply for the same name cannot fill a new card (C3a-reply-detached, held $held, ignored $ignored, own job $own, marks [$($late.Marks)], writes $($late.Blocks), calls $($script:dsCalls.Count))"
+        $now = Invoke-CheckViewGuard { Complete-CheckDatasetJob 'drows' $dsCoreExample }
+        $current = (Test-CheckViewTicket $now) -and (Test-CheckViewKept $before $now) -and [object]::ReferenceEquals($files, $now.View.dfiles.Result)
+        Assert-Check ($current -and -not $now.Blocks -and $bytes.Equals((Get-CheckIndexDisk)) -and -not $script:hfJobs.Count -and
+            $script:dsCalls.Count -eq 6) "the new card takes its own reply and keeps its files (C3a-reply-current, current $current, pair [$($now.Pair)], writes $($now.Blocks), jobs $($script:hfJobs.Count), calls $($script:dsCalls.Count))"
     }
 
     $script:mTab = 'Search'; $script:mSelected = 'a/coder-GGUF'
