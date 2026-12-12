@@ -164,6 +164,75 @@ namespace Forge.Native.Tests {
         }
 
         [Theory]
+        [InlineData(null)]
+        [InlineData("")]
+        [InlineData(" ")]
+        [InlineData("\t")]
+        [InlineData("\u001c")]
+        [InlineData("\u001d")]
+        [InlineData("\u001e")]
+        [InlineData("\u001f")]
+        [InlineData(" \t\u001c\u00a0\r\n")]
+        public void BlankName_LeavesOnlyOneUsableColumn(string blank) {
+            var columns = new[] { Text(blank), Text("reply") };
+            const string why = "Forge does not know its columns.";
+            NotReady(Read(columns), DataMark.NotForTraining, why);
+            NotReady(DatasetShape.Read(columns, true, true, false, false, blank, "reply"), DataMark.NotForTraining, why);
+            NotReady(DatasetShape.Read(columns, true, true, false, false, "reply", blank), DataMark.NotForTraining, why);
+        }
+
+        [Fact]
+        public void BlankSelection_LeavesTheOrdinaryMark() {
+            const string blank = " \u001f";
+            var unknown = new[] { Text("subject"), Text("reply"), Text(blank) };
+            NotReady(DatasetShape.Read(unknown, true, true, false, false, blank, "reply"),
+                DataMark.NeedsMapping, "Select one column for the question and one for the answer.");
+            var known = new[] { Text("question"), Text("answer"), Text(blank) };
+            Pair(DatasetShape.Read(known, true, true, false, false, "answer", blank), "question", "answer");
+            var plain = new[] { Text("text"), Text(blank) };
+            var shape = DatasetShape.Read(plain, true, true, false, false, blank, "text");
+            Assert.Equal(DataMark.Ready, shape.Mark);
+            Assert.Equal("text", shape.Kind);
+            Assert.Equal("text", shape.Column);
+        }
+
+        [Fact]
+        public void BlankSelection_LeavesAValidChatListReady() {
+            var columns = new[] { ListOf("messages", "role", "content"), Text("reply"), Text(" ") };
+            var shape = DatasetShape.Read(columns, true, true, false, false, "reply", " ");
+            Assert.Equal(DataMark.Ready, shape.Mark);
+            Assert.Equal("chat", shape.Kind);
+            Assert.Equal("messages", shape.Column);
+            Assert.Null(shape.Ask);
+            Assert.Null(shape.Answer);
+        }
+
+        [Fact]
+        public void SelectedPair_WinsOverAChatList() {
+            var columns = new[] { ListOf("messages", "role", "content"), Text("reply"), Text("subject line") };
+            Assert.Equal("chat", Read(columns).Kind);
+            Pair(DatasetShape.Read(columns, true, true, false, false, "subject line", "reply"), "subject line", "reply");
+        }
+
+        [Fact]
+        public void Selection_PreservesSpacesAroundAName() {
+            var columns = new[] { Text(" subject line "), Text("\u001creply\u001f") };
+            var shape = DatasetShape.Read(columns, true, true, false, false, " subject line ", "\u001creply\u001f");
+            Pair(shape, " subject line ", "\u001creply\u001f");
+        }
+
+        [Fact]
+        public void Selection_StillNeedsAccessParquetAndText() {
+            var columns = new[] { Text("subject"), Text("reply") };
+            NotReady(DatasetShape.Read(columns, false, false, true, false, "subject", "reply"), DataMark.NeedsToken,
+                "It needs your Hugging Face token. Enter it on the Setup page.");
+            NotReady(DatasetShape.Read(columns, false, false, false, false, "subject", "reply"), DataMark.NotForTraining,
+                "Hugging Face has no Parquet files for it.");
+            NotReady(DatasetShape.Read(columns, false, true, false, false, "subject", "reply"), DataMark.NotForTraining,
+                "It has no text.");
+        }
+
+        [Theory]
         [InlineData("subject", "subject")]
         [InlineData("missing", "reply")]
         [InlineData("subject", "count")]
