@@ -5041,8 +5041,7 @@ function Get-DatasetClip([string]$text, [int]$room) {
 }
 
 # One limit for the whole row. Give any space left by a short side to the other one.
-function Limit-DatasetCells([string[]]$cells) {
-    $room = 200
+function Limit-DatasetCells([string[]]$cells, [int]$room = 200) {
     if ($cells.Count -eq 1) { return ,([string[]]@((Get-DatasetClip $cells[0] $room).Text)) }
     $left = Get-DatasetClip $cells[0] ($room / 2)
     $right = Get-DatasetClip $cells[1] ($room - $left.Used)
@@ -5052,7 +5051,7 @@ function Limit-DatasetCells([string[]]$cells) {
 
 function Get-DatasetChatText($chat) {
     if ($chat.ValueKind -ne 'Array') { return '' }
-    $user = $false; $assistant = $false; $side = 0; $parts = @('', '')
+    $user = $false; $assistant = $false; $side = 0; $parts = @('', '', '')
     foreach ($message in $chat.EnumerateArray()) {
         if ($message.ValueKind -ne 'Object') { return '' }
         $fields = Get-DatasetJsonFields $message
@@ -5067,15 +5066,20 @@ function Get-DatasetChatText($chat) {
             if ($name.Equals('system')) { $role = 'system'; break }
         }
         if (-not $role) { return '' }
-        # Reserve space for the first reply even when the first message is long.
-        if ($user -and $assistant) { $side = 1 }
-        # Even 200 pairs of surrogates fit in 400 code units. Check later roles but keep no more text.
-        if ($parts[$side].Length -gt 400) { continue }
-        if ($parts[0]) { $parts[$side] += "`n" }
+        # Keep the leading system text apart. Each speaker starts a new part on the first turn.
+        if ($user -and $assistant) { $side = 2 }
+        elseif ($user -or $assistant) { $side = 1 }
+        # Validate every turn, but keep only a bounded prefix of each part.
+        if ($parts[$side].Length -ge 400) { continue }
+        if ($text.Length -gt 400) { $text = (Get-DatasetClip $text 200).Text }
+        if ($parts[$side] -or ($side -and $parts[$side - 1])) { $parts[$side] += "`n" }
         $parts[$side] += $role + ': ' + $text
     }
     if (-not $user -or -not $assistant) { return '' }
-    return ((Limit-DatasetCells $parts) -join '')
+    # Shorten the system line first. Ten characters fit its label, one character and the cut mark.
+    $spare = 200 - (Get-DatasetClip $parts[1] 200).Used - (Get-DatasetClip $parts[2] 200).Used
+    $prefix = Get-DatasetClip $parts[0] ([Math]::Max(10, $spare))
+    return $prefix.Text + ((Limit-DatasetCells @($parts[1], $parts[2]) (200 - $prefix.Used)) -join '')
 }
 
 # Display only. The caller may supply a pair to preview before saving the choice.
@@ -8466,6 +8470,24 @@ if ($SelfTest) {
         Show-Page 'Server'
     }
 
+    # Give the review cases their own empty record folder, even on a plain self test.
+    function Invoke-WithDatasetReviewFolder([scriptblock]$body) {
+        $savedFile = $script:datasetsFile; $savedData = $script:dRecords
+        $dir = Join-Path ([IO.Path]::GetTempPath()) ('forge-dataset-test-' + [guid]::NewGuid().ToString('N'))
+        $file = Join-Path $dir 'datasets.json'
+        $created = $false
+        try {
+            if ((Test-UserFileBlocked $dir) -or (Test-UserFileBlocked $file) -or (Test-Path -LiteralPath $dir)) { throw 'C2aR-folder is unavailable.' }
+            New-Item -ItemType Directory -Path $dir -ErrorAction Stop | Out-Null
+            $created = $true
+            $script:datasetsFile = $file; $script:dRecords = $null
+            & $body
+        } finally {
+            $script:datasetsFile = $savedFile; $script:dRecords = $savedData
+            if ($created -and -not (Test-UserFileBlocked $dir)) { Remove-Item -LiteralPath $dir -Recurse -Force -ErrorAction Stop }
+        }
+    }
+
     # Keep both sites local. A reader must not start a job or change the list.
     function Invoke-WithDatasetSample([string]$part, [scriptblock]$body) {
         $site = $script:hfSite; $viewer = $script:hfDataSite
@@ -8659,6 +8681,31 @@ if ($SelfTest) {
         $longChat = & $read $chat.Replace('"ask"',('"' + ('x' * 250) + '"')).Replace('"answer"','"ok"') $chatInfo.Shape
         $tail = "`nassistant: ok"
         Assert-Check ($longChat -and $longChat.Rows[1].Cells[0] -ceq ('user: ' + ('x' * (193 - $tail.Length)) + $mark + $tail)) 'a long user message leaves room for the assistant inside 200 characters (C2a-chat-limit)'
+
+        Invoke-WithDatasetReviewFolder {
+            $turns = "`nuser: <b>`nassistant: {ok}"
+            $expected = 'system: ' + ('s' * 165) + $mark + $turns
+            foreach ($length in 250, 501) {
+                $json = $chat.Replace('plain', ('s' * $length))
+                $view = & $read $json $chatInfo.Shape
+                $line = $view.Rows[0].Cells[0]
+                $lines = $line -split "`n"
+                Assert-Check ($line.Length -eq 200 -and $line -ceq $expected) "the first question and reply follow the clipped system text (C2aR-system-$length, total $($line.Length), system $($lines[0].Length), user $($line.Contains('user: <b>')), reply $($line.Contains('assistant: {ok}')))"
+            }
+            $edge = ('s' * 164) + $symbol
+            $view = & $read $chat.Replace('plain', ($edge + 'zz')) $chatInfo.Shape
+            $line = $view.Rows[0].Cells[0]
+            Assert-Check ($line.Length -eq 201 -and $line -ceq ('system: ' + $edge + $mark + $turns)) "a pair at the end of the system prefix counts once (C2aR-system-pair, units $($line.Length))"
+
+            $reverse = $json.Replace('"role":"user"', '"role":"assistant"').Replace('"from":"gpt","value":"{ok}"', '"from":"human","value":"{ok}"')
+            $view = & $read $reverse.Replace('<b>', ('a' * 210)).Replace('{ok}', ('q' * 210)) $chatInfo.Shape
+            $line = $view.Rows[0].Cells[0]
+            $back = 'system: s' + $mark + "`nassistant: " + ('a' * 82) + $mark + "`nuser: " + ('q' * 87) + $mark
+            Assert-Check ($line.Length -eq 200 -and $line -ceq $back) "two long turns keep their original order after the system prefix (C2aR-system-order, total $($line.Length))"
+            $bad = $json.Replace('"value":"{ok}"}', '"value":"{ok}"},{"role":"user","content":false}')
+            $view = & $read $bad $chatInfo.Shape
+            Assert-Check ($view -and $view.Rows[0].Cells[0] -ceq '') 'a bad turn past the visible limit invalidates the chat (C2aR-system-late)'
+        }
     }
 
     Invoke-WithDatasetSample 'options' {
