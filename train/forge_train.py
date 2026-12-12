@@ -56,9 +56,11 @@ def _whole_mib(value):
     if not isinstance(value, Number) or isinstance(value, bool):
         return None
     try:
-        if not math.isfinite(value) or value < 0:
+        if value < 0 or (not isinstance(value, int) and not math.isfinite(value)):
             return None
-        return int(value)
+        whole = int(value)
+        # Forge reads gpuMiB as a signed 64-bit integer.
+        return whole if whole <= 2**63 - 1 else None
     except Exception:
         # The reading can fail when it is converted to a number.
         return None

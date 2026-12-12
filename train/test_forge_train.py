@@ -195,6 +195,27 @@ class EventTests(unittest.TestCase):
                 self.assertIs(type(value), int)
                 self.assertEqual(value, expected)
 
+    def test_step_keeps_gpu_memory_through_the_signed_64_bit_limit(self):
+        maximum = 9_223_372_036_854_775_807
+        for reading, expected in (
+            (maximum, maximum),
+            (maximum + 1, None),
+            (Decimal("9223372036854775807.9"), maximum),
+            (1.9, 1),
+            (-0.1, None),
+            (math.inf, None),
+            (None, None),
+        ):
+            with self.subTest(reading=reading):
+                line = forge_train.event_line("step", step=1, of=2, loss=1.5, gpuMiB=reading)
+                step = json.loads(line)
+                if expected is None:
+                    self.assertNotIn("gpuMiB", step)
+                else:
+                    self.assertIn("gpuMiB", step)
+                    self.assertIs(type(step["gpuMiB"]), int)
+                    self.assertEqual(step["gpuMiB"], expected)
+
     def test_step_omits_a_bad_gpu_memory_reading(self):
         for reading in (-1, -0.1, math.nan, math.inf, -math.inf, None, "5", False, []):
             with self.subTest(reading=reading):
@@ -800,6 +821,19 @@ class RunTests(unittest.TestCase):
         self.assertEqual(steps[1]["gpuMiB"], 1)
         self.parts.save.assert_called_once_with(self.model, self.adapter)
         self.assertEqual(events[-1]["event"], "done")
+
+    def test_a_large_gpu_reading_keeps_both_steps_and_the_next_reading(self):
+        self.parts.gpu_mib.side_effect = [9_223_372_036_854_775_808, 950]
+        events = self.invoke(self.argv(), 0)
+        self.assertEqual([e.get("phase", e["event"]) for e in events],
+                         ["load", "train", "step", "step", "save", "done"])
+        steps = events[2:4]
+        self.assertEqual([(e["step"], e["of"], e["loss"]) for e in steps],
+                         [(1, 2, 1.5), (2, 2, 3.5)])
+        self.assertNotIn("gpuMiB", steps[0])
+        self.assertEqual(steps[1]["gpuMiB"], 950)
+        self.parts.save.assert_called_once_with(self.model, self.adapter)
+        self.assertEqual(events[-1]["loss"], 2.5)
 
     def test_a_failed_gpu_number_conversion_does_not_stop_the_run(self):
         class BadReading(float):
