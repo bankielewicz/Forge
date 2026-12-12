@@ -5709,7 +5709,7 @@ function ConvertFrom-DatasetsData([string]$json) {
 }
 
 # A missing file is empty. A broken or unreadable file must not be replaced.
-# Each writer works on a fresh copy and leaves the current choices alone until the move succeeds.
+# Cache the last committed choices even if the next save fails. Give the writer a separate copy.
 function Get-DatasetsData([switch]$Fresh) {
     if (Test-UserFileBlocked $script:datasetsFile) { $script:dRecords = $null; return $null }
     if (-not $Fresh -and $script:dRecords) { return $script:dRecords }
@@ -5719,9 +5719,12 @@ function Get-DatasetsData([switch]$Fresh) {
     } catch [IO.FileNotFoundException] {
         $script:dRecords = $null
         $record = @{ favorites = @(); mappings = @() }
+        if ($Fresh) { return $record }
     } catch { $record = $null }
     if (-not $record) { $script:dRecords = $null; return $null }
-    if (-not $Fresh) { $script:dRecords = $record }
+    # Read the same bytes twice in memory so even nested columns and files are independent.
+    if ($Fresh) { $script:dRecords = ConvertFrom-DatasetsData $json }
+    else { $script:dRecords = $record }
     return $record
 }
 
@@ -6359,6 +6362,8 @@ function Set-DatasetBoxValues($view, $info) {
         } else {
             $view.AskBox.SelectedIndex = -1; $view.AnswerBox.SelectedIndex = -1
         }
+        $view.SavedAsk = $view.AskBox.SelectedItem
+        $view.SavedAnswer = $view.AnswerBox.SelectedItem
     } finally { $view.Updating = $false }
 }
 
@@ -6431,6 +6436,10 @@ function Show-DatasetMapping($view, $info) {
                 try { Save-DatasetSelection $sender } catch { $ui.DatasetsText.Text = 'Forge could not save the column choice.' }
             })
         }
+    } elseif (($info.Mapped -and (-not $info.Shape.Ask.Equals($view.SavedAsk) -or -not $info.Shape.Answer.Equals($view.SavedAnswer))) -or
+        (-not $info.Mapped -and $view.SavedAsk)) {
+        # A fresh read found a different saved pair. Leave a partial edit alone on other redraws.
+        Set-DatasetBoxValues $view $info
     }
     $view.MapNote.Text = ''
     if (-not $info.Mapped) {
@@ -12403,6 +12412,89 @@ if ($SelfTest) {
             Assert-Check (-not $remote -and -not $roots.Count -and -not (Get-DatasetRoot ('\\?\' + $testRoot)) -and
                 -not (Get-DatasetRoot 'models\local')) "remote percent signs and unsafe local roots stay blocked (C3a-fix-local-limits, remote $remote, unsafe roots $($roots.Count))"
         } finally { $script:ModelsDir = $testRoot }
+    }
+
+    # Observe the ordinary read first. An installation lookup would read the file again.
+    function Get-CheckDatasetChoices {
+        $data = Get-DatasetsData
+        $pair = $data.mappings[0]
+        $view = $script:dSelected
+        Show-DatasetDetail
+        $info = Get-DatasetInfo $view.Item $view.dfiles.Result
+        $boxes = @(Get-CheckDatasetBoxes)
+        return @{
+            Favorites = $data.favorites -join ','; Pair = $pair.ask + ',' + $pair.answer
+            Effective = $info.Shape.Ask + ',' + $info.Shape.Answer; Boxes = $boxes.SelectedItem -join ','
+            Button = $view.Favorite.Content; On = $view.IsFavorite; Id = $data.installed[0].id
+        }
+    }
+
+    Invoke-WithDatasetIndex {
+        $file = $script:datasetsFile
+        Write-CheckIndexBytes $file $dsIndexOld
+        Open-CheckIndexSplit
+        $m = Get-CheckIndexManifest
+        $saved = Save-DatasetInstallation $m @(New-CheckIndexFiles $m)
+        $id = Get-DatasetIdentity $m
+        $old = Get-DatasetsData
+        $newer = ConvertFrom-DatasetsData ([IO.File]::ReadAllText($file))
+        $newer.favorites = @('d/x', 'd/new')
+        $newer.mappings[0].ask = 'count'; $newer.mappings[0].answer = 'Count'
+        Write-CheckIndexBytes $file (ConvertTo-Json -InputObject $newer -Depth 12 -Compress)
+        $bytes = Get-CheckIndexDisk
+        $stale = [object]::ReferenceEquals($old, (Get-DatasetsData)) -and ($old.favorites -join ',') -ceq 'd/keep' -and
+            $old.mappings[0].ask -ceq 'Count' -and $old.mappings[0].answer -ceq 'count'
+        $lock = [IO.File]::Open($file, 'Open', 'Read', 'Read')
+        try { $added = Set-DatasetFavorite 'd/unsaved' $true } finally { $lock.Dispose() }
+        $seen = Get-CheckDatasetChoices
+        $same = $bytes.Equals((Get-CheckIndexDisk))
+        $kept = $saved -and $stale -and $added -eq $false -and $same -and $seen.Id -ceq $id -and
+            $seen.Favorites -ceq 'd/x,d/new' -and $seen.Pair -ceq 'count,Count' -and $seen.Effective -ceq 'count,Count'
+        Assert-Check $kept "a failed favorite save shows the newer choices without the attempted addition (C3a-fix-choices, stale $stale, saved $added, same bytes $same, favorites [$($seen.Favorites)], pair [$($seen.Pair)], effective [$($seen.Effective)])"
+        Assert-Check ($seen.On -and $seen.Button -ceq '* Favorite: on' -and $seen.Boxes -ceq 'count,Count') "the held card shows the committed favorite and both columns (C3a-fix-choices-card, on $($seen.On), boxes [$($seen.Boxes)])"
+
+        $added = Set-DatasetFavorite 'd/saved' $true
+        $now = Get-CheckDatasetChoices
+        $current = $added -and $now.Favorites -ceq 'd/saved,d/x,d/new' -and $now.Pair -ceq 'count,Count' -and $id.Equals($now.Id)
+        Assert-Check $current "a successful save updates the ordinary choices (C3a-fix-choices-save, saved $added, favorites [$($now.Favorites)], pair [$($now.Pair)])"
+
+        $copy = Get-DatasetsData -Fresh
+        $stamp = $copy.installed[0].files[0].written
+        $copy.favorites[0] = 'd/pending'
+        $copy.mappings[0].ask = 'pending'
+        $copy.installed[0].files[0].written = 1L
+        $copy.installed[0].columns[0].Name = 'pending'
+        $stored = Get-DatasetsData
+        $apart = $stored.favorites[0] -ceq 'd/saved' -and $stored.mappings[0].ask -ceq 'count' -and
+            $stored.installed[0].files[0].written -eq $stamp -and $stored.installed[0].columns[0].Name -ceq 'Count'
+        Assert-Check $apart "edits to a fresh copy cannot change cached choices, columns or proof (C3a-fix-choices-copy, separate $apart, question [$($stored.mappings[0].ask)])"
+
+        $later = ConvertFrom-DatasetsData ([IO.File]::ReadAllText($file))
+        $later.favorites = @('d/later')
+        $later.mappings[0].ask = 'Count'; $later.mappings[0].answer = 'count'
+        Write-CheckIndexBytes $file (ConvertTo-Json -InputObject $later -Depth 12 -Compress)
+        $bytes = Get-CheckIndexDisk
+        $guardBefore = ${function:Test-UserFileBlocked}
+        $blocks = [Collections.Generic.List[string]]::new()
+        try {
+            ${function:Test-UserFileBlocked} = {
+                param($path)
+                if (& $guardBefore $path) { return $true }
+                if ($path.StartsWith($file + '.', [StringComparison]::Ordinal) -and $path.EndsWith('.tmp')) { $blocks.Add($path); return $true }
+                return $false
+            }
+            $mapped = Set-DatasetMapping $script:dSelected.Item 'main' 'count' 'Count'
+        } finally { ${function:Test-UserFileBlocked} = $guardBefore }
+        $last = Get-CheckDatasetChoices
+        $same = $bytes.Equals((Get-CheckIndexDisk))
+        $kept = $blocks.Count -eq 1 -and $mapped -eq $false -and $same -and $id.Equals($last.Id) -and
+            $last.Favorites -ceq 'd/later' -and $last.Pair -ceq 'Count,count' -and $last.Effective -ceq 'Count,count'
+        Assert-Check $kept "a blocked mapping save keeps the latest pair and list (C3a-fix-choices-guard, blocks $($blocks.Count), saved $mapped, same bytes $same, favorites [$($last.Favorites)], pair [$($last.Pair)], effective [$($last.Effective)])"
+        Assert-Check (-not $last.On -and $last.Button -ceq 'Favorite' -and $last.Boxes -ceq 'Count,count') "the same card reflects both later choices (C3a-fix-choices-later, on $($last.On), boxes [$($last.Boxes)])"
+        $set = Get-DatasetFileState $m
+        $intact = $set.Installed -and $set.Ready -and $id.Equals($set.Id) -and $set.Shape.Ask -ceq 'Count' -and
+            $set.Shape.Answer -ceq 'count' -and $script:dsCalls.Count -eq 4 -and [IO.Directory]::GetFiles($homeDir, '*.tmp').Count -eq 0
+        Assert-Check $intact "both failures leave the checked installation and no temporary file (C3a-fix-choices-set, intact $intact, installed $($set.Installed), calls $($script:dsCalls.Count))"
     }
 
     $script:mTab = 'Search'; $script:mSelected = 'a/coder-GGUF'
