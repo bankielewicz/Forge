@@ -5975,26 +5975,41 @@ function Open-DatasetsTab([string]$tab, [string]$query = '') {
     Request-DatasetsPage
 }
 
-# Each favorite gets a new row. No reply still in flight can belong to it.
+# Only opening the tab needs a new read. Actions already read the record before saving.
 function Show-DatasetFavorites {
     $script:dStatus = ''; $script:dRecords = $null
-    $data = Get-DatasetsData
-    if (-not $data) { Set-DatasetsStatus 'Forge could not read the saved datasets.' }
-    $script:dByName = [hashtable]::new([StringComparer]::Ordinal)
-    foreach ($repo in $data.favorites) {
+    if (-not (Get-DatasetsData)) { Set-DatasetsStatus 'Forge could not read the saved datasets.' }
+    Update-DatasetsView
+}
+
+# Keep an eligible local row by identity. Never adopt a public row or its pending jobs.
+function Sync-DatasetFavorites {
+    $byName = [hashtable]::new([StringComparer]::Ordinal)
+    $script:dItems = @(foreach ($repo in $script:dRecords.favorites) {
         $last = $script:dKnown[$repo].Item
         if ($last.Private) { continue }
         $gated = [bool]$last.Gated
         if (-not $repo.Equals($last.Repo)) { $last = $null }
-        $item = [pscustomobject]@{
-            Repo = $repo; Offline = $true; Unknown = -not $last
-            Private = $false; Gated = $gated; HasText = [bool]$last.HasText; Other = $last.Other
-            Downloads = $last.Downloads; DownloadsKnown = $last.DownloadsKnown; License = $last.License
+        $item = $script:dByName[$repo]
+        if (-not $item.Offline -or $item.Gated -ne $gated -or $item.Unknown -ne (-not $last)) {
+            $item = [pscustomobject]@{
+                Repo = $repo; Offline = $true; Unknown = -not $last
+                Private = $false; Gated = $gated; HasText = [bool]$last.HasText; Other = $last.Other
+                Downloads = $last.Downloads; DownloadsKnown = $last.DownloadsKnown; License = $last.License
+            }
         }
-        $script:dItems += $item
-        $script:dByName[$repo] = $item
+        $byName[$repo] = $item
+        $item
+    })
+    $script:dByName = $byName
+    # A confirmed removal retires the saved example. A read error alone proves no removal.
+    if ($script:dRecords) {
+        foreach ($known in @($script:dKnown.Values)) {
+            if ($known.Schema -and -not $byName.ContainsKey($known.Item.Repo)) {
+                $script:dKnown[$known.Item.Repo] = @{ Item = $known.Item }
+            }
+        }
     }
-    Update-DatasetsView
 }
 
 function Start-DatasetsSearch {
@@ -6036,6 +6051,7 @@ function Receive-DatasetsPage($a, [string]$address) {
 }
 
 function Update-DatasetsView {
+    if ($script:dTab -eq 'Favorites') { Sync-DatasetFavorites }
     $ui.DatasetsList.Children.Clear()
     $shown = 0; $ready = 0
     foreach ($item in $script:dItems) {
@@ -6097,6 +6113,7 @@ function Clear-DatasetDetail {
             $known.Reply = $view.drows.Reply
         }
     }
+    Clear-DatasetMapping $view
     $script:dSelected = $null
     $ui.DatasetsCard.Visibility = 'Collapsed'
     $ui.DatasetsDetail.Children.Clear()
@@ -12982,6 +12999,191 @@ if ($SelfTest) {
                 $waiting = $fresh.Waiting -and $fresh.Marks -ceq 'needs mapping' -and $fresh.Status -ceq $dsCoreHint -and $fresh.Pair -ceq ',' -and
                     -not ($fresh.Lines -cmatch '^One example|^User$|^Assistant$') -and -not $fresh.Warning
                 Assert-Check ($quiet -and $waiting -and $bytes.Equals((Get-CheckIndexDisk)) -and $script:dsCalls.Count -eq 7) "old controls do nothing after filtering and a new card waits for choices (C3a-view-list-filter-$lost-reopen, quiet $quiet, attempts $($late.Blocks), waiting $waiting, calls $($script:dsCalls.Count))"
+            }
+        }
+    }
+
+    $dsViewLocal = $dsViewChoice.Replace('d/keep', 'd/x')
+    $dsViewOther = $dsViewChoice.Replace('d/keep', 'd/y')
+    function Open-CheckViewFavorite($list = $dsCoreList) {
+        Write-CheckIndexBytes $script:datasetsFile $dsViewLocal
+        Open-CheckViewCard -list $list
+        Open-DatasetsTab 'Favorites'
+        Select-CheckDataset $script:dByName['d/x']
+    }
+    function Test-CheckViewLocal {
+        return ($script:dTab -ceq 'Favorites' -and $ui.DatasetsTabs.Children.Tag -cnotcontains 'Favorites' -and
+            $script:dsCalls.Count -eq 4 -and -not $script:hfJobs.Count -and -not $script:dQueue.Count -and
+            -not $script:steps.Count -and -not $script:step -and $ui.ModelsText.Text -ceq 'Keep the Models status')
+    }
+
+    Invoke-WithDatasetIndex {
+        $file = $script:datasetsFile
+        Open-CheckViewFavorite
+        $before = Get-CheckView
+        $initial = (Test-CheckViewTicket $before) -and $before.Button -ceq '* Favorite: on' -and $before.Names -ceq 'd/x'
+        $button = Get-CheckFavoriteButton; $boxes = $before.Boxes
+        Write-CheckIndexBytes $file $dsViewOther
+        $bytes = Get-CheckIndexDisk
+        Update-HfJobs
+        $untouched = (Get-CheckView).Names -ceq 'd/x'
+        $now = Invoke-CheckViewClick
+        $new = $now.Names -ceq 'd/y' -and $now.Marks -ceq 'unknown' -and $now.Notes -ceq 'No saved details.' -and
+            $now.Closed -and $now.Status.Contains($dsViewWarn) -and -not $now.Button -and -not $now.Lines.Count
+        $same = $bytes.Equals((Get-CheckIndexDisk))
+        Assert-Check ($initial -and $untouched -and $new -and $same -and (Test-CheckViewLocal)) "a refused removal shows only the newer favorite and a warning (C3a-view-favorites, initial $initial, before click $untouched, names [$($now.Names)], closed $($now.Closed), status [$($now.Status)], same bytes $same)"
+        Update-DatasetsView; Update-HfJobs
+        $again = Get-CheckView
+        $stable = $again.Names -ceq 'd/y' -and $again.Closed -and $again.Status -ceq $now.Status
+        Select-CheckDataset $script:dByName['d/y']
+        $late = Invoke-CheckViewGuard { & $dsClick $button; $boxes[1].SelectedItem = 'ticket' }
+        $cold = $late.View.Repo -ceq 'd/y' -and $late.Button -ceq '* Favorite: on' -and $late.Lines -ccontains 'No preview is available.' -and
+            -not ($late.Lines -cmatch 'sample|^ready$') -and -not $late.Boxes.Count -and -not $late.Warning
+        Assert-Check ($stable -and $cold -and -not $late.Blocks -and $bytes.Equals((Get-CheckIndexDisk)) -and
+            (Test-CheckViewLocal)) "the old controls cannot act on the replacement card (C3a-view-favorites-late, stable $stable, card [$($late.View.Repo)], cold $cold, attempts $($late.Blocks))"
+        Open-DatasetsTab 'Favorites'
+        Select-CheckDataset $script:dByName['d/y']
+        Update-HfJobs
+        $fresh = Get-CheckView
+        Assert-Check ($fresh.Names -ceq 'd/y' -and $fresh.View.Repo -ceq 'd/y' -and -not $fresh.Warning -and
+            $fresh.Status -ceq '1 dataset in this list. 0 are ready for a training run.' -and (Test-CheckViewLocal)) "reopening the saved list uses only the current name (C3a-view-favorites-reopen, names [$($fresh.Names)], status [$($fresh.Status)], calls $($script:dsCalls.Count))"
+        Write-CheckIndexBytes $file $dsViewLocal
+        $bytes = Get-CheckIndexDisk
+        $back = Invoke-CheckViewClick
+        Select-CheckDataset $script:dByName['d/x']
+        Update-HfJobs
+        $returned = Get-CheckView
+        $gone = $returned.View.Repo -ceq 'd/x' -and $returned.Lines -ccontains 'No preview is available.' -and
+            -not ($returned.Lines -cmatch 'sample|2.2 MB|0.4 MB')
+        Assert-Check ($back.Closed -and $back.Names -ceq 'd/x' -and $back.Status.Contains($dsViewWarn) -and $gone -and
+            $bytes.Equals((Get-CheckIndexDisk)) -and (Test-CheckViewLocal)) "a removed favorite cannot lend its old example to a later entry (C3a-view-favorites-return, names [$($back.Names)], old example gone $gone, calls $($script:dsCalls.Count))"
+    }
+
+    Invoke-WithDatasetIndex {
+        $list = $dsCoreList.Replace('}]', '},{"id":"d/private","private":true},{"id":"d/gate","gated":"manual"}]')
+        Open-CheckViewFavorite $list
+        $before = Get-CheckView
+        $focus = [Windows.Input.Keyboard]::FocusedElement
+        $changed = $dsViewOpposite.Replace('"d/keep"', '"d/z","d/Private","d/Gate","d/x","d/y"')
+        Write-CheckIndexBytes $script:datasetsFile $changed
+        $bytes = Get-CheckIndexDisk
+        $now = Invoke-CheckViewClick
+        $ordered = $now.Names -ceq 'd/z,d/Gate,d/x,d/y' -and $now.Marks -ceq 'unknown,needs your token,ready,unknown' -and
+            $now.Status -ceq '4 datasets in this list. 1 is ready for a training run.'
+        $kept = (Test-CheckViewKept $before $now) -and [object]::ReferenceEquals($focus, [Windows.Input.Keyboard]::FocusedElement) -and
+            (Test-CheckViewTicket $now -Reverse) -and $now.Warning -ceq $dsViewWarn -and $now.Button -ceq '* Favorite: on'
+        Assert-Check ($ordered -and $kept -and $bytes.Equals((Get-CheckIndexDisk)) -and (Test-CheckViewLocal)) "the selected favorite keeps its new roles in the saved order with access limits (C3a-view-favorites-keep, kept $kept, rows [$($now.Names)], marks [$($now.Marks)], pair [$($now.Pair)])"
+        $ui.DatasetsReadyChk.IsChecked = $true; & $dsClick $ui.DatasetsReadyChk
+        Update-HfJobs; Update-DatasetsView
+        $ready = Get-CheckView
+        $only = (Test-CheckViewPublic $ready) -and (Test-CheckViewTicket $ready -Reverse) -and (Test-CheckViewKept $now $ready) -and
+            $ready.Warning -ceq $dsViewWarn
+        $ui.DatasetsReadyChk.IsChecked = $false; & $dsClick $ui.DatasetsReadyChk
+        Select-CheckDataset $script:dByName['d/Gate']
+        Update-HfJobs
+        $gate = Get-CheckView
+        $blocked = $gate.View.Repo -ceq 'd/Gate' -and $gate.Lines -ccontains 'needs your token' -and -not $gate.Boxes.Count -and
+            -not ($gate.Lines -cmatch 'sample|^ready$|^main ') -and -not $script:dByName['d/Private']
+        Assert-Check ($only -and $blocked -and (Test-CheckViewLocal)) "Ready only keeps the selected row and a gate never shows its example (C3a-view-favorites-access, only $only, blocked $blocked, calls $($script:dsCalls.Count))"
+        Open-DatasetsTab 'Favorites'
+        Select-CheckDataset $script:dByName['d/x']
+        Update-HfJobs; Update-HfJobs
+        $fresh = Get-CheckView
+        Assert-Check ($fresh.Names -ceq 'd/z,d/Gate,d/x,d/y' -and (Test-CheckViewTicket $fresh -Reverse) -and -not $fresh.Warning -and
+            $bytes.Equals((Get-CheckIndexDisk)) -and (Test-CheckViewLocal)) "a reopened favorite uses the new mapping with the retained reply (C3a-view-favorites-order, names [$($fresh.Names)], pair [$($fresh.Pair)], calls $($script:dsCalls.Count))"
+    }
+
+    Invoke-WithDatasetIndex {
+        Open-CheckViewFavorite
+        $before = Get-CheckView
+        $bytes = Get-CheckIndexDisk
+        $before.Boxes[1].SelectedItem = 'Ticket'
+        $now = Invoke-CheckViewClick
+        $same = (Test-CheckViewPublic $now) -and (Test-CheckViewKept $before $now) -and $now.Pair -ceq 'Ticket,Ticket' -and
+            $now.Button -ceq '* Favorite: on' -and $now.Warning -ceq $dsViewWarn -and (Test-CheckDatasetExample 'upper sample' 'reply sample')
+        Update-DatasetsView; Update-HfJobs
+        $again = Get-CheckView
+        Assert-Check ($same -and $again.Pair -ceq 'Ticket,Ticket' -and $again.Warning -ceq $dsViewWarn -and (Test-CheckViewKept $now $again) -and
+            $bytes.Equals((Get-CheckIndexDisk)) -and (Test-CheckViewLocal)) "an unchanged list keeps the partial swap and the saved example (C3a-view-favorites-same, same $same, pair [$($again.Pair)], warning [$($again.Warning)])"
+        & $dsClick (Get-CheckFavoriteButton)
+        $removed = Get-CheckView
+        $data = [IO.File]::ReadAllText($script:datasetsFile) | ConvertFrom-Json -AsHashtable
+        Assert-Check ($removed.Closed -and -not $removed.Names -and $removed.Status -ceq '0 datasets in this list. 0 are ready for a training run.' -and
+            -not $data.favorites.Count -and $data.mappings.Count -eq 1 -and (Test-CheckViewLocal)) "a successful removal still closes the card and keeps the mapping (C3a-view-favorites-remove, closed $($removed.Closed), names [$($removed.Names)], mappings $($data.mappings.Count))"
+    }
+
+    Invoke-WithDatasetIndex {
+        Open-CheckViewFavorite
+        $before = Get-CheckView
+        Write-CheckIndexBytes $script:datasetsFile $dsViewOther
+        $bytes = Get-CheckIndexDisk
+        $now = Invoke-CheckViewGuard { $before.Boxes[1].SelectedItem = 'ticket' }
+        $new = $now.Names -ceq 'd/y' -and $now.Closed -and $now.Status.Contains($dsViewMapWarn) -and $now.Blocks -eq 1
+        Update-DatasetsView; Update-HfJobs
+        $again = Get-CheckView
+        Assert-Check ($new -and $again.Closed -and $again.Names -ceq 'd/y' -and $again.Status -ceq $now.Status -and
+            $bytes.Equals((Get-CheckIndexDisk)) -and (Test-CheckViewLocal)) "a refused mapping also learns that the favorite is gone (C3a-view-favorites-map, names [$($now.Names)], attempts $($now.Blocks), closed $($now.Closed), status [$($now.Status)])"
+    }
+
+    Invoke-WithDatasetIndex {
+        Open-CheckViewFavorite
+        $before = Get-CheckView
+        Write-CheckIndexBytes $script:datasetsFile $dsViewLocal.Replace('["d/x"]', '["d/y","d/x","d/z"]')
+        $before.Boxes[0].SelectedItem = 'ticket'
+        $now = Get-CheckView
+        $pair = $now.Ready -and $now.Pair -ceq 'ticket,-reply' -and (Test-CheckDatasetExample 'lower sample' 'reply sample')
+        $data = [IO.File]::ReadAllText($script:datasetsFile) | ConvertFrom-Json -AsHashtable
+        $saved = ($data.favorites -join ',') -ceq 'd/y,d/x,d/z' -and $data.mappings.Count -eq 1 -and $data.mappings[0].ask -ceq 'ticket'
+        Assert-Check ($pair -and $saved -and $now.Names -ceq 'd/y,d/x,d/z' -and $now.Marks -ceq 'unknown,ready,unknown' -and
+            (Test-CheckViewKept $before $now) -and -not $now.Warning -and (Test-CheckViewLocal)) "a successful mapping keeps the current favorite order and selected card (C3a-view-favorites-save, names [$($now.Names)], pair $pair, saved $saved)"
+        $ui.DatasetsReadyChk.IsChecked = $true; & $dsClick $ui.DatasetsReadyChk
+        Write-CheckIndexBytes $script:datasetsFile $dsViewEmpty.Replace('d/keep','d/x')
+        $bytes = Get-CheckIndexDisk
+        $lost = Invoke-CheckViewClick
+        $empty = -not $lost.Names -and $lost.Closed -and $lost.Status.Contains($dsViewWarn)
+        $ui.DatasetsReadyChk.IsChecked = $false; & $dsClick $ui.DatasetsReadyChk
+        Update-HfJobs
+        $again = Get-CheckView
+        Assert-Check ($empty -and $again.Closed -and $again.Names -ceq 'd/x' -and $again.Marks -ceq 'needs mapping' -and
+            $bytes.Equals((Get-CheckIndexDisk)) -and (Test-CheckViewLocal)) "a retained favorite without its mapping leaves Ready only (C3a-view-favorites-filter, empty $empty, after filter [$($again.Names)], mark [$($again.Marks)])"
+    }
+
+    & {
+        foreach ($problem in 'missing', 'locked', 'corrupt') {
+            Invoke-WithDatasetIndex {
+                Open-CheckViewFavorite
+                $file = $script:datasetsFile
+                $held = Join-Path $homeDir 'held.json'
+                $moved = $false
+                try {
+                    if ($problem -eq 'corrupt') { Write-CheckIndexBytes $file '{"favorites":[' }
+                    $bytes = Get-CheckIndexDisk
+                    if ($problem -eq 'missing') {
+                        if ((Test-UserFileBlocked $file) -or (Test-UserFileBlocked $held)) { throw 'The fixture is blocked.' }
+                        [IO.File]::Move($file, $held)
+                        $moved = $true
+                        $now = Invoke-CheckViewGuard { & $dsClick (Get-CheckFavoriteButton) }
+                        $same = $now.Blocks -eq 1 -and -not [IO.File]::Exists($file) -and $bytes.Equals([Convert]::ToBase64String([IO.File]::ReadAllBytes($held)))
+                    } else {
+                        $now = if ($problem -eq 'locked') { Invoke-CheckViewClick 'None' } else { Invoke-CheckViewClick }
+                        $same = $bytes.Equals((Get-CheckIndexDisk))
+                    }
+                    $empty = $now.Closed -and -not $now.Names -and $now.Status.Contains($dsViewWarn) -and -not $now.Lines.Count
+                    Assert-Check ($empty -and $same -and (Test-CheckViewLocal)) "a $problem record cannot supply an old favorite after the click (C3a-view-favorites-$problem, closed $($now.Closed), names [$($now.Names)], same $same, status [$($now.Status)])"
+                    Update-DatasetsView; Update-HfJobs
+                    $again = Get-CheckView
+                    Open-DatasetsTab 'Favorites'
+                    if ($problem -eq 'locked') { Select-CheckDataset $script:dByName['d/x'] }
+                    $fresh = Get-CheckView
+                    $expected = switch ($problem) {
+                        'locked' { (Test-CheckViewTicket $fresh) -and $fresh.Names -ceq 'd/x' -and -not $fresh.Warning }
+                        'missing' { $fresh.Closed -and -not $fresh.Names -and $fresh.Status -ceq '0 datasets in this list. 0 are ready for a training run.' }
+                        'corrupt' { $fresh.Closed -and -not $fresh.Names -and $fresh.Status -ceq 'Forge could not read the saved datasets.' }
+                    }
+                    Assert-Check ($again.Closed -and -not $again.Names -and $expected -and (Test-CheckViewLocal)) "a fresh open reflects the $problem record after release (C3a-view-favorites-$problem-reopen, redraw [$($again.Names)], reopened [$($fresh.Names)], expected $expected, calls $($script:dsCalls.Count))"
+                } finally {
+                    if ($moved) { [IO.File]::Move($held, $file) }
+                }
             }
         }
     }
