@@ -1,6 +1,19 @@
+#Requires -Version 7.4
+param(
+    [switch]$Cpu,
+    [Parameter(Mandatory)][string]$Source,
+    [string]$TrainPython = "$env:LOCALAPPDATA\Forge\train\env\Scripts\python.exe",
+    [string]$ConvertPython = "$env:LOCALAPPDATA\Forge\train\convert\Scripts\python.exe"
+)
+$ErrorActionPreference = 'Stop'
+
 $program = @'
+import hashlib
 import json
+import os
+import re
 import sys
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from statistics import mean
 
@@ -314,4 +327,206 @@ def read_gguf(source, output, load):
             reader.data._mmap.close()
     finally:
         sys.path[:] = previous
+
+
+# llama.cpp e07f2c6cb5a89f7a6439f39656fc24d2ad80455e. Allow LF and CRLF checkouts.
+PINS = {
+    "convert_lora_to_gguf.py": "9d278b02b1a7a848372f893015c078d150b5c0590859310c1a133440e772ff95",
+    "conversion/llama.py": "9bfa155bc5439619813202130757dc07623dd6f21928a59f129ff295e2355a3d",
+    "gguf-py/gguf/gguf_reader.py": "d665e1b9f909688a8cea7a78e1012df6ed253ceb9c068241ce498ba646806e34",
+}
+
+
+def inputs(argv):
+    tool, source, train, converter = map(Path, argv[:4])
+    require(argv[4:] in (["cpu"], ["gpu"]), "wrong mode")
+    require(train.is_absolute() and converter.is_absolute() and train.is_file()
+            and converter.is_file() and not train.samefile(converter), "need two interpreters")
+    trainer = product(tool.parent.parent / "train" / "forge_train.py")
+    source = source.resolve()
+    product(source / "conversion" / "__init__.py")
+    product(source / "gguf-py" / "gguf" / "__init__.py")
+    for name, digest in PINS.items():
+        raw = product(source / name).read_bytes().replace(b"\r\n", b"\n")
+        require(hashlib.sha256(raw).hexdigest() == digest, "source pin mismatch")
+    # Pass the very same literal to the isolated reader in the converter environment.
+    wrapper = tool.read_text(encoding="ascii")
+    _, begin, rest = wrapper.partition("\n$program = @'\n")
+    literal, end, _ = rest.partition("\n'@\n")
+    require(begin and literal and end, "missing program")
+    return train, trainer, source, converter, argv[4] == "cpu", literal
+
+
+def offline(root, stage, env, hide_gpu):
+    home = root / stage
+    cache = home / "hub"
+    home.mkdir()
+    cache.mkdir()
+    child = {key: env[key] for key in ("SYSTEMROOT", "WINDIR") if key in env}
+    child.update(
+        HF_HUB_OFFLINE="1", HF_HUB_DISABLE_IMPLICIT_TOKEN="1", HF_HUB_DISABLE_TELEMETRY="1",
+        DO_NOT_TRACK="1", PYTHONUTF8="1", PYTHONNOUSERSITE="1", PYTHONDONTWRITEBYTECODE="1",
+        HF_HOME=str(home), HF_HUB_CACHE=str(cache), HOME=str(home), USERPROFILE=str(home),
+        TMP=str(home), TEMP=str(home),
+    )
+    if hide_gpu:
+        child["CUDA_VISIBLE_DEVICES"] = "-1"
+    return child
+
+
+def versions(version):
+    parts = ["Python=" + sys.version.split()[0]]
+    for name in ("torch", "transformers", "peft", "tokenizers", "safetensors", "pyarrow"):
+        value = version(name)
+        require(re.fullmatch(r"\d{1,4}(?:\.\d{1,4}){1,3}(?:\+(?:cpu|cu\d{2,3}))?", value),
+                "bad package version")
+        parts.append(name + "=" + value)
+    return " ".join(parts)
+
+
+def entry(argv, load, run, temporary, version, env):
+    stage = "setup"
+    try:
+        if argv[:1] == ["inspect"]:
+            stage = "inspection"
+            matrices = read_gguf(Path(argv[1]), Path(argv[2]), load)
+            return 0, json.dumps(matrices, allow_nan=False)
+
+        train, trainer, source, converter, cpu, literal = inputs(argv)
+        with temporary(prefix="Forge smoke ") as folder:
+            root = Path(folder).resolve()
+            base, data = root / "base model", root / "pairs.jsonl"
+            adapter, output = root / "adapter", root / "adapter.gguf"
+
+            def invoke(command, *, timeout, input=""):
+                child = offline(root, stage, env, cpu or stage != "training")
+                return run(command, cwd=root, env=child, timeout=timeout, input=input,
+                           capture_output=True, encoding="utf-8", shell=False, check=False)
+
+            stage = "fixture"
+            # Only this private interpreter sees the change. Its parent starts it offline.
+            env.update(offline(root, stage, env, True))
+            build_fixture(base, data, load)
+            packages = versions(version)
+
+            stage = "training"
+            fresh(adapter)
+            command = trainer_command(train, trainer, base, data, adapter, cpu)
+            losses = check_training(invoke(command, timeout=600), adapter, cpu)
+
+            stage = "adapter"
+            factors = check_adapter(adapter, load("safetensors.torch").load_file)
+
+            stage = "conversion"
+            convert(converter, source, base, adapter, output, invoke)
+
+            stage = "inspection"
+            command = [str(converter), "-I", "-B", "-X", "utf8", "-", "inspect",
+                       str(source), str(output)]
+            result = invoke(command, timeout=120, input=literal)
+            if result.returncode != 0:
+                # A child can write anything. Keep only fixed reasons from our reader.
+                for reason in ("wrong GGUF magic", "wrong GGUF library", "wrong GGUF metadata",
+                               "unexpected invocation tokens", "wrong alignment", "wrong GGUF tensors",
+                               "wrong GGUF type or shape", "wrong GGUF payload", "nonfinite GGUF factor",
+                               "wrong GGUF totals", "system error", "import error"):
+                    if result.stdout.strip() == "inspection failed - " + reason:
+                        raise SmokeError(reason)
+                raise SmokeError("reader exit")
+            matrices = json.loads(result.stdout, object_pairs_hook=unique_fields)
+            # JSON false compares equal to zero in Python.
+            require(matches(matrices, factors) and all(
+                finite(x) for matrix in matrices.values() for row in matrix for x in row
+            ), "GGUF values differ")
+            stage = "cleanup"
+
+        mode = "CPU" if cpu else "GPU"
+        values = ",".join(map(str, losses))
+        return 0, (f"{mode} {packages} steps={len(losses)} losses={values} "
+                   f"adapter={len(factors)} nonzero B GGUF={len(matrices)} "
+                   "4352 F32 values matched 17408 bytes")
+    except SmokeError as error:
+        return 1, f"{stage} failed - {error}"
+    except Exception as error:
+        # Package and process exceptions can contain paths or input. Never echo them.
+        if isinstance(error, TimeoutError) or type(error).__name__ == "TimeoutExpired":
+            reason = "timeout"
+        elif isinstance(error, OSError):
+            reason = "system error"
+        elif isinstance(error, json.JSONDecodeError):
+            reason = "invalid JSON"
+        elif isinstance(error, ImportError):
+            reason = "import error"
+        else:
+            reason = "operation error"
+        return 1, f"{stage} failed - {reason}"
+
+
+if __name__ == "__main__":
+    import importlib
+    import subprocess
+    import tempfile
+    from importlib.metadata import version
+
+    with open(os.devnull, "w") as sink, redirect_stdout(sink), redirect_stderr(sink):
+        code, report = entry(sys.argv[1:], importlib.import_module, subprocess.run,
+                             tempfile.TemporaryDirectory, version, os.environ)
+    print(report)
+    raise SystemExit(code)
 '@
+
+$process = [Diagnostics.Process]::new()
+$started = $false
+try {
+    $mode = if ($Cpu) { 'cpu' } else { 'gpu' }
+    $Source = [IO.Path]::GetFullPath($Source, $PWD.ProviderPath)
+    $TrainPython = [IO.Path]::GetFullPath($TrainPython, $PWD.ProviderPath)
+    $ConvertPython = [IO.Path]::GetFullPath($ConvertPython, $PWD.ProviderPath)
+    if (-not [IO.File]::Exists($TrainPython)) { throw 'Missing interpreter' }
+    $info = [Diagnostics.ProcessStartInfo]::new()
+    $info.FileName = $TrainPython
+    $info.UseShellExecute = $false
+    $info.RedirectStandardInput = $true
+    $info.RedirectStandardOutput = $true
+    $info.RedirectStandardError = $true
+    $info.StandardInputEncoding = [Text.UTF8Encoding]::new($false)
+    $info.Environment.Clear()
+    foreach ($key in 'SYSTEMROOT', 'WINDIR', 'TMP', 'TEMP') {
+        $info.Environment[$key] = [Environment]::GetEnvironmentVariable($key)
+    }
+    foreach ($key in 'HF_HUB_OFFLINE', 'HF_HUB_DISABLE_IMPLICIT_TOKEN', 'HF_HUB_DISABLE_TELEMETRY',
+                     'DO_NOT_TRACK', 'PYTHONUTF8', 'PYTHONNOUSERSITE', 'PYTHONDONTWRITEBYTECODE') {
+        $info.Environment[$key] = '1'
+    }
+    $info.Environment['CUDA_VISIBLE_DEVICES'] = '-1'
+    foreach ($value in '-I', '-B', '-X', 'utf8', '-',
+                       $PSCommandPath, $Source, $TrainPython, $ConvertPython, $mode) {
+        $info.ArgumentList.Add($value)
+    }
+    $process.StartInfo = $info
+    if (-not $process.Start()) { throw 'Start failed' }
+    $started = $true
+    $stdout = $process.StandardOutput.ReadToEndAsync()
+    $stderr = $process.StandardError.ReadToEndAsync()
+    if (-not $process.StandardInput.WriteAsync($program).Wait(30000)) { throw 'Write timeout' }
+    $process.StandardInput.Close()
+    if (-not $process.WaitForExit(1500000)) { throw 'Timeout' }
+    $code = $process.ExitCode
+    $line = $stdout.GetAwaiter().GetResult().Trim()
+    $null = $stderr.GetAwaiter().GetResult()
+    if ($code -eq 0) {
+        if ($line -cnotmatch '\A(CPU|GPU) Python=[A-Za-z0-9=.,+ -]{1,400}\z') { throw 'No summary' }
+        Write-Output $line
+    } elseif ($line -cmatch '\A[a-z]+ failed - [A-Za-z0-9 ]{1,80}\z') {
+        [Console]::Error.WriteLine($line)
+    } else {
+        [Console]::Error.WriteLine('Controller failed')
+    }
+} catch {
+    $code = 1
+    if ($started -and -not $process.HasExited) { $process.Kill($true) }
+    [Console]::Error.WriteLine('Controller failed to start or finish')
+} finally {
+    $process.Dispose()
+}
+exit $code

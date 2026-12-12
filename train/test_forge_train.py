@@ -3139,3 +3139,347 @@ class SmokeGgufTests(unittest.TestCase):
                 if rows != self.matrices[name]:
                     with self.subTest(name=name), patch.dict(self.matrices, {name: rows}):
                         self.assertFalse(matches(self.matrices, self.factors))
+
+
+class SmokeWrapperTests(unittest.TestCase):
+    def test_one_ps7_process_receives_the_literal_and_separate_arguments(self):
+        source = SMOKE_TOOL.read_text(encoding="ascii")
+        before, body = source.split("$program = @'\n")
+        program, after = body.split("\n'@\n")
+        self.assertTrue(before.startswith("#Requires -Version 7.4\n"), "Missing PS 7 wrapper")
+        self.assertEqual(source.count("\n$program = @'\n"), 1)
+        self.assertEqual(source.count("\n'@\n"), 1)
+        self.assertIn("[switch]$Cpu", before)
+        self.assertIn("[Parameter(Mandatory)][string]$Source", before)
+        self.assertIn(r'[string]$TrainPython = "$env:LOCALAPPDATA\Forge\train\env\Scripts\python.exe"',
+                      before)
+        self.assertIn(r'[string]$ConvertPython = "$env:LOCALAPPDATA\Forge\train\convert\Scripts\python.exe"',
+                      before)
+        self.assertIn("$ErrorActionPreference = 'Stop'", before)
+        self.assertIn("$mode = if ($Cpu) { 'cpu' } else { 'gpu' }", after)
+        self.assertIn("$info.FileName = $TrainPython", after)
+        self.assertIn("$info.UseShellExecute = $false", after)
+        self.assertIn("$info.Environment.Clear()", after)
+        for key in ("HF_HUB_OFFLINE", "HF_HUB_DISABLE_IMPLICIT_TOKEN", "HF_HUB_DISABLE_TELEMETRY",
+                    "PYTHONUTF8", "PYTHONNOUSERSITE"):
+            self.assertIn("'" + key + "'", after)
+        self.assertIn("'-I', '-B', '-X', 'utf8', '-',", after)
+        self.assertIn("$PSCommandPath, $Source, $TrainPython, $ConvertPython, $mode", after)
+        self.assertIn("$info.ArgumentList.Add($value)", after)
+        self.assertIn("$process.StartInfo = $info", after)
+        self.assertEqual(after.count("$process.Start()"), 1)
+        self.assertIn("if (-not $process.Start())", after)
+        self.assertIn("$process.StandardInput.WriteAsync($program).Wait(30000)", after)
+        self.assertIn("$process.StandardInput.Close()", after)
+        self.assertIn("$process.StandardOutput.ReadToEndAsync()", after)
+        self.assertIn("$process.StandardError.ReadToEndAsync()", after)
+        self.assertIn("$process.WaitForExit(1500000)", after)
+        self.assertIn("$process.Kill($true)", after)
+        self.assertIn("$code = $process.ExitCode", after)
+        self.assertIn("catch {", after)
+        self.assertIn("$code = 1", after)
+        self.assertTrue(after.rstrip().endswith("exit $code"))
+        self.assertNotRegex(before + after, r"(?i)Start-Process|Invoke-Expression|"
+                            r"\.Arguments\s*=|\$env:\w+\s*=|Set-Content|Out-File|\.ps1\b")
+        self.assertIn('if __name__ == "__main__":', program)
+        self.assertIn("sys.argv[1:]", program)
+        self.assertIn("raise SystemExit(code)", program)
+        self.assertNotRegex(program, r"(?m)^\s*assert\b")
+
+
+class SmokeJob:
+    """Supply every external operation. Never follow a recorded command."""
+
+    def __init__(self, test, cpu=True, fault=""):
+        self.test = test
+        self.smoke = test.smoke
+        self.cpu, self.fault = cpu, fault
+        self.events, self.commands, self.caches = [], [], []
+        self.env = {"SYSTEMROOT": "system", "WINDIR": "windows"}
+        self.versions = dict(torch="2.11.0+cpu" if cpu else "2.11.0+cu128", peft="0.22.0",
+                             transformers="5.27.1", tokenizers="0.23.3", safetensors="0.8.0",
+                             pyarrow="26.0.1")
+        self.args = [str(SMOKE_TOOL), str(test.source), str(test.train), str(test.convert),
+                     "cpu" if cpu else "gpu"]
+
+    @contextmanager
+    def temporary(self, *, prefix):
+        self.events.append("create")
+        with tempfile.TemporaryDirectory(prefix=prefix, dir=self.test.root) as folder:
+            self.root = Path(folder)
+            self.test.assertIn(" ", self.root.name)
+            self.base = self.root / "base model"
+            self.data = self.root / "pairs.jsonl"
+            self.adapter = self.root / "adapter"
+            self.output = self.root / "adapter.gguf"
+            self.packages = SmokePackages(self.test, self.base, self.adapter)
+            try:
+                yield folder
+            finally:
+                self.events.append("cleanup")
+        if self.fault == "cleanup":
+            raise OSError("private detail")
+
+    def check_env(self, env, hide_gpu):
+        required = {"HF_HUB_OFFLINE", "HF_HUB_DISABLE_IMPLICIT_TOKEN", "HF_HUB_DISABLE_TELEMETRY",
+                    "DO_NOT_TRACK", "PYTHONUTF8", "PYTHONNOUSERSITE", "PYTHONDONTWRITEBYTECODE"}
+        self.test.assertTrue(all(env[key] == "1" for key in required))
+        keys = required | {"SYSTEMROOT", "WINDIR", "HF_HOME", "HF_HUB_CACHE",
+                           "TMP", "TEMP", "USERPROFILE", "HOME"}
+        if hide_gpu:
+            keys.add("CUDA_VISIBLE_DEVICES")
+            self.test.assertEqual(env["CUDA_VISIBLE_DEVICES"], "-1")
+        self.test.assertEqual(set(env), keys)
+        self.test.assertEqual((env["SYSTEMROOT"], env["WINDIR"]), ("system", "windows"))
+        for key in ("TMP", "TEMP", "USERPROFILE", "HOME", "HF_HOME", "HF_HUB_CACHE"):
+            self.test.assertIn(self.root, Path(env[key]).parents)
+        cache = Path(env["HF_HUB_CACHE"])
+        self.test.assertNotIn(cache, self.caches)
+        self.test.assertEqual(list(cache.iterdir()), [])
+        self.caches.append(cache)
+        (cache / "used").touch()
+
+    def load(self, name):
+        if not self.packages.loads:
+            self.check_env(self.env, True)
+            self.events.append("fixture")
+            if self.fault == "fixture":
+                raise RuntimeError("private detail")
+        return self.packages.load(name)
+
+    def version(self, name):
+        if self.fault == "version":
+            return "private detail"
+        return self.versions[name]
+
+    def run(self, command, *, cwd, env, timeout, input, capture_output, encoding, shell, check):
+        self.test.assertEqual(cwd, self.root)
+        self.test.assertIs(capture_output, True)
+        self.test.assertIs(shell, False)
+        self.test.assertIs(check, False)
+        self.test.assertEqual(encoding, "utf-8")
+        step = len(self.commands)
+        self.commands.append(command)
+        self.test.assertEqual(timeout, (600, 300, 120)[step])
+        self.check_env(env, step != 0 or self.cpu)
+        if step == 0:
+            self.events.append("training")
+            self.test.assertEqual(input, "")
+            trainer = SMOKE_TOOL.parents[1] / "train" / "forge_train.py"
+            self.test.assertEqual(command, self.smoke.trainer_command(
+                self.test.train, trainer, self.base, self.data, self.adapter, self.cpu))
+            self.test.assertTrue(self.data.is_file())
+            self.test.assertFalse(self.adapter.exists())
+            if self.fault == "start":
+                raise OSError("private detail")
+            if self.fault == "timeout":
+                raise TimeoutError("private detail")
+            if self.fault != "missing adapter":
+                write_smoke_adapter(self.adapter)
+            if self.fault == "bad adapter":
+                self.packages.factors.popitem()
+            events = smoke_events(self.adapter, self.cpu)
+            if self.fault == "events":
+                events.pop()
+            return smoke_result(events, code=int(self.fault == "trainer exit"),
+                                stderr="private detail")
+        if step == 1:
+            self.events.append("conversion")
+            self.test.assertEqual(input, "")
+            self.test.assertEqual(self.packages.actions[-1], "read adapter")
+            self.test.assertEqual(command, [
+                str(self.test.convert), str(self.test.source / "convert_lora_to_gguf.py"),
+                "--base", str(self.base), "--outfile", str(self.output), str(self.adapter),
+            ])
+            if self.fault != "missing result":
+                self.output.write_bytes(b"GGUF" + bytes(252 + 17408))
+            return smoke_result([], code=int(self.fault == "converter exit"))
+        self.events.append("inspection")
+        self.test.assertEqual(command, [str(self.test.convert), "-I", "-B", "-X", "utf8", "-",
+                                        "inspect", str(self.test.source), str(self.output)])
+        literal = SMOKE_TOOL.read_text(encoding="ascii").split("$program = @'\n")[1].split("\n'@\n")[0]
+        self.test.assertEqual(input, literal)
+        factors = {k: t.values for k, t in self.packages.factors.items()}
+        matrices = smoke_gguf_values(factors)
+        if self.fault == "changed":
+            matrices["blk.0.ffn_up.weight.lora_a"][0][0] = 9.0
+        reader = SmokeReader(self.test, self.test.source, self.output, matrices)
+        if self.fault == "bad metadata":
+            del reader.fields["adapter.type"]
+        denied = Mock(side_effect=AssertionError("Unexpected operation during inspection"))
+        code, text = self.smoke.entry(command[6:], reader.load, denied, denied, denied, env)
+        denied.assert_not_called()
+        reader.mapping.close.assert_called_once_with()
+        if self.fault == "inspection exit":
+            code = 1
+        if self.fault == "malformed":
+            text = "private detail"
+        return SimpleNamespace(stdout=text, stderr="private detail", returncode=code)
+
+    def execute(self):
+        out, err = io.StringIO(), io.StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            result = self.smoke.entry(self.args, self.load, self.run, self.temporary,
+                                      self.version, self.env)
+        self.test.assertEqual((out.getvalue(), err.getvalue()), ("", ""))
+        if self.events:
+            self.test.assertFalse(self.root.exists())
+        return result
+
+
+class SmokeControllerTests(unittest.TestCase):
+    def setUp(self):
+        self.smoke = read_smoke()
+        if not hasattr(self.smoke, "entry"):
+            self.fail("Missing in-memory smoke entry")
+        folder = tempfile.TemporaryDirectory(prefix="job test ")
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name).resolve()
+        self.train = self.root / "train python.exe"
+        self.convert = self.root / "convert python.exe"
+        self.train.touch()
+        self.convert.touch()
+        self.source = self.root / "sparse source"
+        self.pins = {}
+        self.paths = []
+        for name in ("convert_lora_to_gguf.py", "conversion/llama.py", "gguf-py/gguf/gguf_reader.py",
+                     "conversion/__init__.py", "gguf-py/gguf/__init__.py"):
+            path = self.source / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            # Non-script markers in place of the three source blobs and package files.
+            marker = b"\0" + name.encode("ascii")
+            path.write_bytes(marker + b"\r\n")
+            self.paths.append(path)
+            if path.name != "__init__.py":
+                self.pins[name] = hashlib.sha256(marker + b"\n").hexdigest()
+        self.sentinel = self.root / "caller file"
+        self.sentinel.write_bytes(b"keep")
+
+    def test_three_source_files_are_pinned_before_loading_any_package(self):
+        self.assertEqual(self.smoke.PINS, {
+            "convert_lora_to_gguf.py": "9d278b02b1a7a848372f893015c078d150b5c0590859310c1a133440e772ff95",
+            "conversion/llama.py": "9bfa155bc5439619813202130757dc07623dd6f21928a59f129ff295e2355a3d",
+            "gguf-py/gguf/gguf_reader.py": "d665e1b9f909688a8cea7a78e1012df6ed253ceb9c068241ce498ba646806e34",
+        })
+        job = SmokeJob(self)
+        self.assertEqual(job.execute(), (1, "setup failed - source pin mismatch"))
+        self.assertEqual(job.events, [])
+        for name in self.pins:
+            with self.subTest(file=name), patch.dict(self.smoke.PINS, self.pins):
+                self.smoke.PINS[name] = "0" * 64
+                job = SmokeJob(self)
+                self.assertEqual(job.execute(), (1, "setup failed - source pin mismatch"))
+                self.assertEqual(job.events, [])
+
+    def test_requires_the_fixed_trainer_distinct_files_and_local_source(self):
+        with patch.dict(self.smoke.PINS, self.pins):
+            for index, bad in ((0, self.root / "tools" / SMOKE_TOOL.name), (1, self.root),
+                               (2, self.root), (3, self.train), (3, self.root / "missing"),
+                               (4, "unknown")):
+                job = SmokeJob(self)
+                job.args[index] = str(bad)
+                with self.subTest(index=index, value=bad):
+                    code, text = job.execute()
+                    self.assertEqual(code, 1)
+                    self.assertTrue(text.startswith("setup failed - "))
+                    self.assertEqual(job.events, [])
+            for path in self.paths:
+                content = path.read_bytes()
+                path.unlink()
+                try:
+                    job = SmokeJob(self)
+                    with self.subTest(file=path.name):
+                        self.assertEqual(job.execute()[0], 1)
+                        self.assertEqual(job.events, [])
+                finally:
+                    path.write_bytes(content)
+
+    def test_runs_both_modes_with_isolated_caches_and_a_small_summary(self):
+        roots = []
+        for cpu in (True, False):
+            job = SmokeJob(self, cpu)
+            with patch.dict(self.smoke.PINS, self.pins):
+                code, text = job.execute()
+            self.assertEqual((code, job.events), (0, [
+                "create", "fixture", "training", "conversion", "inspection", "cleanup",
+            ]), text)
+            self.assertEqual(len(job.commands), 3)
+            self.assertEqual(len(job.caches), 4)
+            self.assertEqual(job.commands[0][-1] == "--cpu", cpu)
+            self.assertNotIn(job.root, roots)
+            roots.append(job.root)
+            for part in (["CPU" if cpu else "GPU", "Python", "steps=3", "losses=2,1.2345,3.5",
+                          "adapter=28", "nonzero B", "GGUF=28", "4352", "17408", "F32"]
+                         + list(job.versions.values())):
+                self.assertIn(part, text)
+            self.assertLess(len(text), 400)
+            self.assertNotRegex(text, r"private|question|[/\\\r\n]|SYSTEMROOT|HF_HOME")
+            self.assertEqual(self.sentinel.read_bytes(), b"keep")
+
+    def test_first_failure_aborts_later_stages_and_never_exposes_raw_output(self):
+        stages = ["create", "fixture", "training", "conversion", "inspection"]
+        for fault, stage, count in (
+            ("fixture", "fixture", 0), ("version", "fixture", 0),
+            ("start", "training", 1), ("timeout", "training", 1),
+            ("trainer exit", "training", 1), ("events", "training", 1),
+            ("missing adapter", "adapter", 1), ("bad adapter", "adapter", 1),
+            ("converter exit", "conversion", 2), ("missing result", "conversion", 2),
+            ("bad metadata", "inspection", 3), ("malformed", "inspection", 3),
+            ("changed", "inspection", 3), ("cleanup", "cleanup", 3),
+        ):
+            with self.subTest(fault=fault), patch.dict(self.smoke.PINS, self.pins):
+                job = SmokeJob(self, cpu=False, fault=fault)
+                code, text = job.execute()
+                self.assertEqual(code, 1)
+                self.assertTrue(text.startswith(stage + " failed - "), text)
+                self.assertNotRegex(text, r"private|question|steps=|[/\\\r\n]|SYSTEMROOT|HF_HOME")
+                self.assertLess(len(text), 100)
+                self.assertEqual(job.events, stages[:count + 2] + ["cleanup"])
+                self.assertEqual(len(job.commands), count)
+                self.assertEqual(self.sentinel.read_bytes(), b"keep")
+
+    def test_inspection_exit_overrides_a_complete_matching_result(self):
+        job = SmokeJob(self, fault="inspection exit")
+        with patch.dict(self.smoke.PINS, self.pins):
+            self.assertEqual(job.execute(), (1, "inspection failed - reader exit"))
+        self.assertEqual(job.events[-2:], ["inspection", "cleanup"])
+
+    def test_keeps_only_known_failure_reasons_and_hides_child_text(self):
+        for fault, expected in (
+            ("timeout", "training failed - timeout"),
+            ("start", "training failed - system error"),
+            ("malformed", "inspection failed - invalid JSON"),
+            ("bad metadata", "inspection failed - wrong GGUF metadata"),
+            ("inspection exit", "inspection failed - reader exit"),
+        ):
+            job = SmokeJob(self, fault=fault)
+            run = job.run
+
+            def invoke(*args, **kwargs):
+                result = run(*args, **kwargs)
+                if fault == "inspection exit" and len(job.commands) == 3:
+                    result.stdout = "inspection failed - private detail"
+                return result
+
+            job.run = invoke
+            with self.subTest(fault=fault), patch.dict(self.smoke.PINS, self.pins):
+                self.assertEqual(job.execute(), (1, expected))
+
+    def test_false_from_the_inspector_cannot_stand_for_a_zero_factor(self):
+        job = SmokeJob(self)
+        run = job.run
+
+        def invoke(*args, **kwargs):
+            result = run(*args, **kwargs)
+            if len(job.commands) == 1:
+                key = "base_model.model.model.layers.0.self_attn.q_proj.lora_A.weight"
+                job.packages.factors[key].values[0][0] = 0.0
+            if len(job.commands) == 3:
+                matrices = json.loads(result.stdout)
+                matrices["blk.0.attn_q.weight.lora_a"][0][0] = False
+                result.stdout = json.dumps(matrices)
+            return result
+
+        job.run = invoke
+        with patch.dict(self.smoke.PINS, self.pins):
+            self.assertEqual(job.execute(), (1, "inspection failed - GGUF values differ"))
