@@ -393,6 +393,7 @@ def offline(root, stage, env, hide_gpu):
         DO_NOT_TRACK="1", PYTHONUTF8="1", PYTHONNOUSERSITE="1", PYTHONDONTWRITEBYTECODE="1",
         HF_HOME=str(home), HF_HUB_CACHE=str(cache), HOME=str(home), USERPROFILE=str(home),
         TMP=str(home), TEMP=str(home),
+        USERNAME="smoke",
     )
     if hide_gpu:
         child["CUDA_VISIBLE_DEVICES"] = "-1"
