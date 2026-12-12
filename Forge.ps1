@@ -5701,9 +5701,12 @@ function Receive-DatasetDetail($a, $request) {
     if (-not $view -or -not [object]::ReferenceEquals($request.View, $view) -or
         -not $request.Repo.Equals($view.Item.Repo) -or -not (Test-DatasetRowVisible $view.Item)) { return }
     $info = Get-DatasetInfo $view.Item
-    if (-not (Test-DatasetSchema $info $view.Schema) -or -not (Test-DatasetViewer $view.Item $info) -or
+    $refused = $a.Code -in 401, 403
+    if ($request.NoFiles) {
+        if (-not $refused -or -not [object]::ReferenceEquals($request.NoFiles, $info)) { return }
+    } elseif (-not (Test-DatasetSchema $info $view.Schema) -or -not (Test-DatasetViewer $view.Item $info) -or
         -not $request.Config.Equals($info.Config) -or -not $request.Split.Equals($info.PreviewSplit)) { return }
-    if ($a.Code -in 401, 403) {
+    if ($refused) {
         $script:dCache[$view.Repo] = @{ Shape = [DatasetShape]::Read($null, $true, $true, $true, $false) }
         Update-DatasetsView
         return
@@ -5714,8 +5717,16 @@ function Receive-DatasetDetail($a, $request) {
         $what = 'file list'
         $part.Result = Convert-DatasetParquet $a $view.Item $info
         if ($part.Result.NoParquet) {
-            $script:dCache[$view.Repo] = @{ NoParquet = $true; Shape = [DatasetShape]::Read($null, $true, $false, $false, $false) }
+            $empty = @{ NoParquet = $true; Shape = [DatasetShape]::Read($null, $true, $false, $false, $false) }
+            $script:dCache[$view.Repo] = $empty
             Update-DatasetsView
+            # This redraw rebuilds the card. Only the matching preview can still report a refusal.
+            $rows = $script:hfJobs['drows'].State
+            if ([object]::ReferenceEquals($rows.View, $view) -and [object]::ReferenceEquals($script:dSelected.Item, $view.Item) -and
+                $rows.Config.Equals($info.Config) -and $rows.Split.Equals($info.PreviewSplit)) {
+                $rows.View = $script:dSelected
+                $rows.NoFiles = $empty
+            }
             return
         }
     } else {
@@ -10586,6 +10597,171 @@ if ($SelfTest) {
         $empty = -not @(& $dsReadRows).Count -and -not $script:dSelected -and $null -eq (Get-DatasetsData)
         $warning = $ui.DatasetsText.Text -ceq 'Forge could not read the saved datasets.'
         Assert-Check ($empty -and $warning -and $bad.Equals([IO.File]::ReadAllText($script:datasetsFile)) -and $script:dsCalls.Count -eq $before) "an invalid record gives an empty local list and a warning without replacement (C2b-core-favorite-invalid, empty $empty, warning $warning, extra $($script:dsCalls.Count - $before))"
+    }
+
+    # The two replies belong to one selection. A new list or selection ends it.
+    function Test-CheckDatasetBlocked([string]$mark) {
+        $rows = @(& $dsReadRows)
+        $lines = @(Get-CheckDatasetText)
+        $view = $script:dSelected
+        return ($rows.Count -eq 1 -and $rows[0].Mark.Text -ceq $mark -and $lines -ccontains $mark -and
+            $ui.DatasetsCard.Visibility -eq 'Visible' -and $lines -ccontains 'd/x' -and
+            $ui.DatasetsText.Text -ceq '1 dataset in this list. 0 are ready for a training run.' -and
+            -not ($lines -cmatch 'never echo|sample|^ready$|^main |^User$|^Assistant$|^Waiting|^One example|^The first rows') -and
+            -not @(Get-CheckDatasetBoxes).Count -and -not $view.dfiles.Result -and -not $view.drows.Result -and -not $view.drows.Reply)
+    }
+
+    foreach ($dsFixCode in 401, 403) {
+        foreach ($dsFixOrder in 'files-first', 'rows-first') {
+            Invoke-WithDatasetDetail {
+                Open-CheckDatasetList
+                Complete-CheckDatasetJob 'dinfo' $dsCoreInfo
+                $item = $script:dItems[0]
+                $saved = Set-DatasetMapping $item 'main' 'answer' 'question'
+                Select-CheckDataset
+                $started = -not $ui.DatasetsReadyChk.IsChecked -and @(Get-CheckDatasetBoxes).Count -eq 2 -and $script:hfJobs.Count -eq 2
+                if ($dsFixOrder -eq 'files-first') {
+                    Complete-CheckDatasetJob 'dfiles' $dsCoreEmpty
+                    $first = (Test-CheckDatasetBlocked 'not for training') -and $script:hfJobs.ContainsKey('drows')
+                    Complete-CheckDatasetJob 'drows' 'never echo' $dsFixCode
+                } else {
+                    Complete-CheckDatasetJob 'drows' 'never echo' $dsFixCode
+                    $first = (Test-CheckDatasetBlocked 'needs your token') -and $script:hfJobs.ContainsKey('dfiles')
+                    Complete-CheckDatasetJob 'dfiles' $dsCoreEmpty
+                }
+                $both = Test-CheckDatasetBlocked 'needs your token'
+                Update-DatasetsView
+                $draw = Test-CheckDatasetBlocked 'needs your token'
+                Select-CheckDataset $item
+                Update-HfJobs
+                $mark = $script:dCache['d/x'].Shape.Mark
+                $kept = (Test-CheckDatasetBlocked 'needs your token') -and $mark -eq 'NeedsToken' -and (Get-DatasetInfo $item).Shape.Mark -eq 'NeedsToken'
+                $pair = (Get-DatasetsData -Fresh).mappings
+                $names = $saved -and $pair.Count -eq 1 -and $pair[0].ask -ceq 'answer' -and $pair[0].answer -ceq 'question'
+                $quiet = $script:dsCalls.Count -eq 4 -and (Get-CheckDatasetCalls) -ceq 'dfiles,drows' -and -not $script:hfJobs.Count
+                Assert-Check ($started -and $first -and $both -and $draw -and $kept -and $names -and $quiet) "a $dsFixCode wins over an empty list in either order (C2b-fix-refusal-$dsFixOrder-$dsFixCode, start $started, first $first, both $both, redraw $draw, stored [$mark], kept $kept, names $names, calls $($script:dsCalls.Count))"
+            }
+        }
+    }
+
+    foreach ($dsFixCode in 200, 503, 429) {
+        Invoke-WithDatasetDetail {
+            Open-CheckDatasetList
+            Complete-CheckDatasetJob 'dinfo' $dsCoreInfo
+            Select-CheckDataset
+            Complete-CheckDatasetJob 'dfiles' $dsCoreEmpty
+            $empty = $script:dCache['d/x']
+            $tick = Get-Date
+            Complete-CheckDatasetJob 'drows' $dsCoreRows $dsFixCode
+            Update-DatasetsView; Select-CheckDataset; Update-HfJobs
+            $wait = $script:dSlowUntil -ge $tick.AddMinutes(1)
+            $same = $empty.NoParquet -and [object]::ReferenceEquals($empty, $script:dCache['d/x'])
+            $shown = (Test-CheckDatasetBlocked 'not for training') -and @(Get-CheckDatasetText) -ccontains 'Hugging Face has no Parquet files for it.'
+            Assert-Check ($same -and $shown -and $wait -eq ($dsFixCode -eq 429) -and $script:dsCalls.Count -eq 4 -and -not $script:hfJobs.Count) "a late $dsFixCode leaves the empty file mark and honors a wait (C2b-fix-empty-$dsFixCode, same $same, shown $shown, wait $wait, calls $($script:dsCalls.Count))"
+        }
+    }
+
+    foreach ($dsFixChange in 'search', 'tab', 'filter', 'gate', 'private') {
+        Invoke-WithDatasetDetail {
+            if ($dsFixChange -eq 'search') {
+                Open-DatasetsTab 'Search' 'same'
+                Complete-CheckDatasetJob 'dlist' $dsCoreList
+            } else { Open-CheckDatasetList $dsCoreList $dsPage.Link }
+            Complete-CheckDatasetJob 'dinfo' $dsCoreInfo
+            $item = $script:dItems[0]
+            Select-CheckDataset
+            Complete-CheckDatasetJob 'dfiles' $dsCoreEmpty
+            $empty = $script:dCache['d/x']
+            $changed = $false
+            switch ($dsFixChange) {
+                'search' {
+                    Open-DatasetsTab 'Search' 'same'
+                    Complete-CheckDatasetJob 'dlist' $dsCoreList
+                    Select-CheckDataset
+                    $changed = -not [object]::ReferenceEquals($item, $script:dSelected.Item) -and (Test-CheckDatasetBlocked 'not for training')
+                }
+                'tab' {
+                    Open-DatasetsTab 'Code'
+                    Complete-CheckDatasetJob 'dlist' $dsCoreList
+                    $changed = $script:dTab -ceq 'Code' -and -not $script:dSelected
+                }
+                'filter' {
+                    $ui.DatasetsReadyChk.IsChecked = $true; & $dsClick $ui.DatasetsReadyChk
+                    $changed = -not @(& $dsReadRows).Count -and -not $script:dSelected -and $ui.DatasetsCard.Visibility -eq 'Collapsed'
+                    $ui.DatasetsReadyChk.IsChecked = $false; & $dsClick $ui.DatasetsReadyChk
+                    Select-CheckDataset $item
+                }
+                'gate' {
+                    & $dsReviewMore $dsLocked
+                    $changed = $item.Gated -and (Test-CheckDatasetBlocked 'needs your token')
+                }
+                'private' {
+                    & $dsReviewMore $dsPrivate
+                    $changed = $item.Private -and -not $script:dItems.Count -and -not $script:dSelected
+                }
+            }
+            $held = $script:hfJobs.ContainsKey('drows')
+            Complete-CheckDatasetJob 'drows' 'never echo' 403
+            Update-DatasetsView; Update-HfJobs
+            $same = $empty.NoParquet -and [object]::ReferenceEquals($empty, $script:dCache['d/x'])
+            $clear = if ($dsFixChange -in 'private', 'tab') {
+                -not $script:dSelected -and -not @(Get-CheckDatasetText).Count -and $ui.DatasetsCard.Visibility -eq 'Collapsed'
+            } elseif ($dsFixChange -eq 'gate') { Test-CheckDatasetBlocked 'needs your token' }
+            else { Test-CheckDatasetBlocked 'not for training' }
+            if ($dsFixChange -in 'gate', 'private') {
+                Open-CheckDatasetList
+                Select-CheckDataset
+                $clear = $clear -and (Test-CheckDatasetBlocked 'not for training')
+            }
+            $calls = Get-CheckDatasetCalls
+            Assert-Check ($changed -and $held -and $same -and $clear -and $calls -ceq 'dfiles,drows' -and -not $script:hfJobs.Count) "a late refusal cannot follow a name after the list changes (C2b-fix-stale-$dsFixChange, changed $changed, held $held, same $same, clear $clear, calls [$calls])"
+        }
+    }
+
+    foreach ($dsFixChange in 'aba-empty', 'aba-ready', 'new-schema') {
+        Invoke-WithDatasetDetail {
+            Open-CheckDatasetList $dsCoreTwo
+            Complete-CheckDatasetJob 'dinfo' $dsCoreInfo
+            Complete-CheckDatasetJob 'dinfo' $dsMapping
+            $item = $script:dItems[0]
+            Select-CheckDataset $item
+            Complete-CheckDatasetJob 'dfiles' $dsCoreEmpty
+            $first = $script:dSelected
+            if ($dsFixChange -ne 'new-schema') { Select-CheckDataset $script:dItems[1] }
+            if ($dsFixChange -ne 'aba-empty') { Receive-DatasetInfo (& $ans $true 200 $dsCoreInfo) $item }
+            Select-CheckDataset $item
+            $again = [object]::ReferenceEquals($item, $script:dSelected.Item) -and
+                ($dsFixChange -eq 'new-schema' -or -not [object]::ReferenceEquals($first, $script:dSelected))
+            $current = $script:dCache['d/x']
+            $held = $script:hfJobs.ContainsKey('drows')
+            Complete-CheckDatasetJob 'drows' 'never echo' 401
+            $kept = [object]::ReferenceEquals($current, $script:dCache['d/x'])
+            if ($dsFixChange -eq 'aba-empty') {
+                $ok = $current.NoParquet -and @(Get-CheckDatasetText) -ccontains 'not for training' -and (Get-CheckDatasetCalls) -ceq 'dfiles,drows'
+            } else {
+                Complete-CheckDatasetJob 'dfiles' $dsCoreFiles
+                Complete-CheckDatasetJob 'drows' $dsCoreRows
+                $lines = @(Get-CheckDatasetText)
+                $ok = $lines -ccontains 'first sample' -and $lines -ccontains '7,473 rows   2.2 MB' -and
+                    @(& $dsReadRows)[0].Mark.Text -ceq 'ready' -and (Get-CheckDatasetCalls) -ceq 'dfiles,drows,dfiles,drows'
+            }
+            Assert-Check ($again -and $held -and $kept -and $ok -and -not $script:hfJobs.Count) "a prior refusal cannot replace the current view of the same row (C2b-fix-identity-$dsFixChange, selected $again, held $held, kept $kept, current $ok, calls [$(Get-CheckDatasetCalls)])"
+        }
+    }
+
+    Invoke-WithDatasetDetail {
+        Open-CheckDatasetList
+        Complete-CheckDatasetJob 'dinfo' $dsCoreInfo
+        $ui.DatasetsReadyChk.IsChecked = $true; & $dsClick $ui.DatasetsReadyChk
+        Select-CheckDataset
+        $shown = $ui.DatasetsCard.Visibility -eq 'Visible'
+        Complete-CheckDatasetJob 'dfiles' $dsCoreEmpty
+        $hidden = -not $script:dSelected -and $ui.DatasetsCard.Visibility -eq 'Collapsed' -and -not @(& $dsReadRows).Count
+        Complete-CheckDatasetJob 'drows' 'never echo' 403
+        Update-HfJobs; Update-DatasetsView
+        $gone = -not $script:dSelected -and -not @(Get-CheckDatasetText).Count -and $script:dCache['d/x'].NoParquet -and
+            $ui.DatasetsText.Text -ceq '0 datasets in this list. 0 are ready for a training run.'
+        Assert-Check ($shown -and $hidden -and $gone -and $script:dsCalls.Count -eq 4 -and -not $script:hfJobs.Count) "Ready only removes the card as soon as the files are absent (C2b-fix-filter, shown $shown, hidden $hidden, gone $gone, calls $($script:dsCalls.Count))"
     }
 
     $script:mTab = 'Search'; $script:mSelected = 'a/coder-GGUF'
