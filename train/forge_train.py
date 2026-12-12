@@ -290,15 +290,58 @@ class TorchParts:
     # Causal loss needs a token and its successor.
     minimum_tokens = 2
 
-    def __init__(self, torch, open_parquet):
+    def __init__(self, torch, open_parquet, *, transformers=None, peft=None):
         self.torch = torch
         self.open_parquet = open_parquet
+        self.transformers = transformers
+        self.peft = peft
 
     def has_gpu(self):
         return self.torch.cuda.is_available()
 
     def read_parquet(self, file, limit):
         return read_parquet_rows(file, limit, self.open_parquet)
+
+    def load(self, folder, rank, rate, cpu):
+        local = dict(local_files_only=True, trust_remote_code=False, token=False)
+        tokenizer = self.transformers.AutoTokenizer.from_pretrained(folder, **local)
+        dtype = self.torch.float32
+        gpu_options = {}
+        if not cpu:
+            if self.torch.cuda.is_bf16_supported(including_emulation=False):
+                dtype = self.torch.bfloat16
+            gpu_options["device_map"] = {"": 0}
+            gpu_options["quantization_config"] = self.transformers.BitsAndBytesConfig(
+                load_in_4bit=True, bnb_4bit_quant_type="nf4", bnb_4bit_compute_dtype=dtype
+            )
+        model = self.transformers.AutoModelForCausalLM.from_pretrained(
+            folder, dtype=dtype, use_safetensors=True, **local, **gpu_options
+        )
+
+        device = model.get_input_embeddings().weight.device
+        four_bit = getattr(model, "is_loaded_in_4bit", False)
+        if cpu:
+            if device.type != "cpu" or four_bit:
+                raise RuntimeError("The CPU run needs a CPU model without 4-bit weights.")
+        elif four_bit is not True:
+            raise RuntimeError("The model did not load in 4 bits.")
+        elif device.type != "cuda" or device.index != 0:
+            raise RuntimeError("The model must be on CUDA device 0.")
+
+        model.config.use_cache = False
+        if not cpu:
+            model = self.peft.prepare_model_for_kbit_training(model)
+        config = self.peft.LoraConfig(
+            r=rank, lora_alpha=2 * rank, target_modules="all-linear", task_type="CAUSAL_LM",
+            bias="none", lora_dropout=0.0,
+        )
+        wrapped = self.peft.get_peft_model(model, config)
+        wrapped.train()
+        trainable = [param for param in wrapped.parameters() if param.requires_grad]
+        if not trainable:
+            raise RuntimeError("The adapter has no trainable parameters.")
+        optimizer = self.torch.optim.AdamW(trainable, lr=rate)
+        return tokenizer, wrapped, optimizer
 
     def train_example(self, model, ids, accumulate):
         device = model.get_input_embeddings().weight.device

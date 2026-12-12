@@ -1607,6 +1607,248 @@ class TorchPartsTests(unittest.TestCase):
         self.assertEqual(self.tokenizer.calls, [("encode", "a", True), ("encode", "b", True)])
 
 
+class AdapterTests(unittest.TestCase):
+    def setUp(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        source = root / "caf\u00e9 model"
+        source.mkdir()
+        # Resolving the path would change the spelling given to the loaders.
+        self.folder = source / ".." / source.name
+        (source / "config.json").touch()
+        (source / "weights.safetensors").touch()
+        self.data = root / "rows.jsonl"
+        self.data.write_text('{"text":"first row"}\n', encoding="utf-8")
+        self.adapter = root / "my adapter"
+        self.tokenizer = Tokenizer({"first row": [11, 12, 13]})
+        self.device = Mock(spec_set=["type", "index"], type="cuda", index=0)
+        self.base = Mock(name="base", spec_set=[
+            "config", "is_loaded_in_4bit", "get_input_embeddings", "parameters", "save_pretrained",
+        ])
+        self.base.config = Mock(spec_set=["use_cache"], use_cache=True)
+        self.base.is_loaded_in_4bit = True
+        self.base.get_input_embeddings.return_value.weight.device = self.device
+        self.prepared = Mock(name="prepared", spec_set=["config", "parameters", "save_pretrained"])
+        self.wrapped = Mock(name="wrapped", spec_set=[
+            "config", "train", "parameters", "get_input_embeddings", "save_pretrained", "base_model",
+        ])
+        self.prepared.config = self.wrapped.config = self.base.config
+        self.wrapped.base_model = self.base
+        self.wrapped.get_input_embeddings.return_value.weight.device = self.device
+        self.wrapped.train.return_value = self.wrapped
+        self.loss = Mock(spec_set=["detach", "divide", "backward"])
+        self.wrapped.return_value = Mock(spec_set=["loss"], loss=RecordedLoss(2.5, self.loss))
+        self.frozen = Mock(name="frozen", spec_set=["requires_grad"], requires_grad=False)
+        self.first = Mock(name="first", spec_set=["requires_grad"], requires_grad=True)
+        self.last = Mock(name="last", spec_set=["requires_grad"], requires_grad=True)
+        self.base.parameters.return_value = [self.frozen]
+        self.prepared.parameters.return_value = [self.frozen]
+        self.wrapped.parameters.return_value = iter([self.first, self.frozen, self.last])
+
+        self.torch = Mock(spec_set=["long", "float32", "bfloat16", "tensor", "cuda", "optim"])
+        self.torch.cuda = Mock(spec_set=["is_available", "is_bf16_supported", "max_memory_reserved"])
+        self.torch.cuda.is_available.return_value = True
+        self.torch.cuda.is_bf16_supported.return_value = True
+        self.torch.cuda.max_memory_reserved.return_value = 3 * 1024**2
+        self.torch.optim = Mock(spec_set=["AdamW"])
+        self.optimizer = Mock(name="optimizer", spec_set=["step", "zero_grad"])
+        self.torch.optim.AdamW.return_value = self.optimizer
+        self.transformers = Mock(spec_set=["AutoTokenizer", "AutoModelForCausalLM", "BitsAndBytesConfig"])
+        self.transformers.AutoTokenizer = Mock(spec_set=["from_pretrained"])
+        self.transformers.AutoModelForCausalLM = Mock(spec_set=["from_pretrained"])
+        self.load_tokenizer = self.transformers.AutoTokenizer.from_pretrained
+        self.load_model = self.transformers.AutoModelForCausalLM.from_pretrained
+        self.load_tokenizer.return_value = self.tokenizer
+        self.load_model.return_value = self.base
+        self.peft = Mock(spec_set=["prepare_model_for_kbit_training", "LoraConfig", "get_peft_model"])
+        self.peft.prepare_model_for_kbit_training.side_effect = self.prepare
+        self.peft.get_peft_model.return_value = self.wrapped
+        no_parquet = Mock(side_effect=AssertionError("Unexpected Parquet file."))
+        self.parts = forge_train.TorchParts(
+            self.torch, no_parquet, transformers=self.transformers, peft=self.peft
+        )
+
+    def prepare(self, model):
+        self.assertIs(model, self.base)
+        self.assertIs(model.config.use_cache, False)
+        return self.prepared
+
+    def cpu_base(self):
+        self.device.type, self.device.index = "cpu", None
+        del self.base.is_loaded_in_4bit
+
+    def invoke(self, code, *, cpu=False):
+        argv = [
+            "--model", str(self.folder), "--data", str(self.data), "--out", str(self.adapter),
+            "--kind", "text", "--column", "text", "--rows", "1", "--passes", "1",
+            "--tokens", "2", "--accumulate", "1", "--rank", "8", "--rate", "2E-04", "--steps", "1",
+        ]
+        if cpu:
+            argv.append("--cpu")
+        self.out = Output()
+        with patch.dict(os.environ, {"HF_HUB_OFFLINE": "0"}):
+            result = forge_train.main(argv, self.parts, self.out, Mock(side_effect=[5, 6]))
+        lines = self.out.getvalue().splitlines()
+        self.assertEqual(result, code, lines)
+        self.assertEqual(len(self.out.flushes), len(lines))
+        return [json.loads(line) for line in lines]
+
+    def check_load(self, rank, rate, dtype, *, cpu=False):
+        local = dict(local_files_only=True, trust_remote_code=False, token=False)
+        self.load_tokenizer.assert_called_once_with(self.folder, **local)
+        options = dict(**local, use_safetensors=True, dtype=dtype)
+        quantize = self.transformers.BitsAndBytesConfig
+        if cpu:
+            self.assertEqual(self.torch.cuda.mock_calls, [])
+            quantize.assert_not_called()
+            self.peft.prepare_model_for_kbit_training.assert_not_called()
+        else:
+            self.torch.cuda.is_bf16_supported.assert_called_once_with(including_emulation=False)
+            quantize.assert_called_once_with(
+                load_in_4bit=True, bnb_4bit_quant_type="nf4", bnb_4bit_compute_dtype=dtype
+            )
+            options.update(device_map={"": 0}, quantization_config=quantize.return_value)
+            self.peft.prepare_model_for_kbit_training.assert_called_once_with(self.base)
+        self.load_model.assert_called_once_with(self.folder, **options)
+        self.base.get_input_embeddings.assert_called_once_with()
+        self.assertIs(self.base.config.use_cache, False)
+        self.peft.LoraConfig.assert_called_once_with(
+            r=rank, lora_alpha=2 * rank, target_modules="all-linear", task_type="CAUSAL_LM",
+            bias="none", lora_dropout=0.0,
+        )
+        self.peft.get_peft_model.assert_called_once_with(
+            self.base if cpu else self.prepared, self.peft.LoraConfig.return_value
+        )
+        self.wrapped.train.assert_called_once_with()
+        self.base.parameters.assert_not_called()
+        self.prepared.parameters.assert_not_called()
+        self.wrapped.parameters.assert_called_once_with()
+        self.torch.optim.AdamW.assert_called_once_with([self.first, self.last], lr=rate)
+
+    def check_return(self, result):
+        tokenizer, model, optimizer = result
+        self.assertIs(tokenizer, self.tokenizer)
+        self.assertIs(model, self.wrapped)
+        self.assertIs(optimizer, self.optimizer)
+
+    def test_cpu_loads_float32_without_quantization_or_cuda(self):
+        self.cpu_base()
+        result = self.parts.load(self.folder, 4, 0.0003, True)
+        self.check_load(4, 0.0003, self.torch.float32, cpu=True)
+        self.check_return(result)
+
+    def test_gpu_without_native_bf16_keeps_nf4_and_computes_in_float32(self):
+        self.torch.cuda.is_bf16_supported.return_value = False
+        result = self.parts.load(self.folder, 16, 0.0001, False)
+        self.check_load(16, 0.0001, self.torch.float32)
+        self.check_return(result)
+
+    def test_main_trains_the_prepared_adapter_with_native_bf16(self):
+        def tokenizer(folder, **options):
+            self.assertEqual(os.environ["HF_HUB_OFFLINE"], "1")
+            self.assertEqual(len(self.out.flushes), 1)
+            return self.tokenizer
+
+        self.load_tokenizer.side_effect = tokenizer
+        self.parts.save = Mock()
+        events = self.invoke(0)
+        self.check_load(8, 0.0002, self.torch.bfloat16)
+        self.assertEqual(self.tokenizer.calls, [("encode", "first row", True)])
+        self.torch.tensor.assert_called_once_with([[11, 12]], dtype=self.torch.long, device=self.device)
+        tokens = self.torch.tensor.return_value
+        self.wrapped.assert_called_once_with(input_ids=tokens, labels=tokens)
+        self.loss.backward.assert_called_once_with(2.5)
+        self.assertEqual(self.optimizer.mock_calls, [call.step(), call.zero_grad(set_to_none=True)])
+        self.parts.save.assert_called_once_with(self.wrapped, self.adapter)
+        self.assertEqual([e.get("phase", e["event"]) for e in events],
+                         ["load", "train", "step", "save", "done"])
+        self.assertEqual(events[2], {
+            "forge": 1, "event": "step", "step": 1, "of": 1, "loss": 2.5,
+            "gpuMiB": 3, "seconds": 1.0,
+        })
+
+    def check_load_error(self, text, kind="other", *, cpu=False, before_wrap=True):
+        self.parts.save = Mock()
+        expected = [{"forge": 1, "event": "error", "kind": kind, "text": text}]
+        if kind != "no-gpu":
+            expected.insert(0, {"forge": 1, "event": "phase", "phase": "load"})
+        self.assertEqual(self.invoke(1, cpu=cpu), expected)
+        self.assertLessEqual(self.load_tokenizer.call_count, 1)
+        self.assertLessEqual(self.load_model.call_count, 1)
+        if cpu:
+            self.assertEqual(self.torch.cuda.mock_calls, [])
+        if before_wrap:
+            self.assertEqual(self.peft.mock_calls, [])
+        self.torch.optim.AdamW.assert_not_called()
+        self.assertEqual(self.tokenizer.calls, [])
+        self.wrapped.assert_not_called()
+        self.parts.save.assert_not_called()
+        self.assertFalse(self.adapter.exists())
+
+    def test_no_gpu_stops_before_either_loader(self):
+        self.torch.cuda.is_available.return_value = False
+        self.check_load_error("No CUDA GPU was found.", "no-gpu")
+        self.assertEqual(self.torch.cuda.mock_calls, [call.is_available()])
+        self.assertEqual(self.transformers.mock_calls, [])
+
+    def test_gpu_rejects_a_base_on_cpu(self):
+        self.device.type, self.device.index = "cpu", None
+        self.check_load_error("RuntimeError: The model must be on CUDA device 0.")
+
+    def test_gpu_rejects_a_different_cuda_index(self):
+        self.device.index = 1
+        self.check_load_error("RuntimeError: The model must be on CUDA device 0.")
+
+    def test_gpu_requires_the_four_bit_flag(self):
+        del self.base.is_loaded_in_4bit
+        self.check_load_error("RuntimeError: The model did not load in 4 bits.")
+
+    def test_gpu_rejects_a_false_four_bit_flag(self):
+        self.base.is_loaded_in_4bit = False
+        self.check_load_error("RuntimeError: The model did not load in 4 bits.")
+
+    def test_cpu_rejects_a_base_on_cuda(self):
+        self.base.is_loaded_in_4bit = False
+        self.check_load_error("RuntimeError: The CPU run needs a CPU model without 4-bit weights.",
+                              cpu=True)
+
+    def test_cpu_rejects_four_bit_weights(self):
+        self.device.type, self.device.index = "cpu", None
+        self.check_load_error("RuntimeError: The CPU run needs a CPU model without 4-bit weights.",
+                              cpu=True)
+
+    def test_missing_tokenizer_stops_before_the_model(self):
+        self.load_tokenizer.side_effect = FileNotFoundError("Missing tokenizer.")
+        self.check_load_error("Missing tokenizer.", "missing-file")
+        self.load_tokenizer.assert_called_once_with(
+            self.folder, local_files_only=True, trust_remote_code=False, token=False
+        )
+        self.load_model.assert_not_called()
+
+    def test_missing_weight_shard_has_no_retry(self):
+        self.load_model.side_effect = FileNotFoundError("Missing shard.")
+        self.check_load_error("Missing shard.", "missing-file")
+        self.load_model.assert_called_once()
+        self.assertIs(self.load_model.call_args.kwargs["local_files_only"], True)
+        self.assertIs(self.load_model.call_args.kwargs["use_safetensors"], True)
+
+    def test_load_out_of_memory_has_no_precision_retry(self):
+        self.load_model.side_effect = OutOfMemoryError("No space for weights.")
+        self.check_load_error("No space for weights.", "gpu-memory")
+        self.load_model.assert_called_once()
+        self.assertIs(self.load_model.call_args.kwargs["dtype"], self.torch.bfloat16)
+
+    def test_untrainable_adapter_stops_before_adamw(self):
+        self.wrapped.parameters.return_value = iter([self.frozen])
+        self.check_load_error("RuntimeError: The adapter has no trainable parameters.",
+                              before_wrap=False)
+        self.wrapped.parameters.assert_called_once_with()
+
+    def test_unexpected_wrap_error_keeps_the_cause(self):
+        self.peft.get_peft_model.side_effect = ValueError("Unsupported layer.")
+        self.check_load_error("ValueError: Unsupported layer.", before_wrap=False)
+        self.peft.get_peft_model.assert_called_once_with(self.prepared, self.peft.LoraConfig.return_value)
+
+
 TRAINER_VERSIONS = {
     "accelerate": "1.16.0",
     "annotated-doc": "0.0.7",
