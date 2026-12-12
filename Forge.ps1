@@ -966,7 +966,7 @@ function Get-Models([string]$dir) {
       <Grid x:Name="PageDatasets" Visibility="Collapsed" Margin="26,22">
         <StackPanel VerticalAlignment="Top">
           <TextBlock Text="Datasets" Style="{StaticResource H1}"/>
-          <TextBlock Text="Find data on Hugging Face that a training run can use, and download it." Foreground="{StaticResource Muted}" Margin="0,3,0,0"/>
+          <TextBlock x:Name="DatasetsText" Text="Find data on Hugging Face that a training run can use, and download it." Foreground="{StaticResource Muted}" Margin="0,3,0,0"/>
         </StackPanel>
       </Grid>
 
@@ -974,7 +974,7 @@ function Get-Models([string]$dir) {
       <Grid x:Name="PageTrain" Visibility="Collapsed" Margin="26,22">
         <StackPanel VerticalAlignment="Top">
           <TextBlock Text="Train" Style="{StaticResource H1}"/>
-          <TextBlock Text="Teach a model with your own examples. The result runs in Forge." Foreground="{StaticResource Muted}" Margin="0,3,0,0"/>
+          <TextBlock x:Name="TrainText" Text="Teach a model with your own examples. The result runs in Forge." Foreground="{StaticResource Muted}" Margin="0,3,0,0"/>
         </StackPanel>
       </Grid>
 
@@ -1204,10 +1204,24 @@ $script:pages = @{
     Update = 'PageUpdate'; Setup = 'PageSetup'
 }
 $script:preShown = $false
+$script:dTab = ''
+
+function Open-DatasetsTab([string]$tab) {
+    # Claim 2 will send the first request to Hugging Face here.
+    $script:dTab = $tab
+}
+
+function Update-TrainPage {
+    # Claim 3 will read the state of the page here.
+}
 
 function Show-Page([string]$name) {
+    # Checking the entry calls Show-Page again. Let that call open the page once.
+    if (-not $ui["Nav$name"].IsChecked) {
+        $ui["Nav$name"].IsChecked = $true
+        return
+    }
     foreach ($k in $script:pages.Keys) { $ui[$script:pages[$k]].Visibility = if ($k -eq $name) { 'Visible' } else { 'Collapsed' } }
-    $ui["Nav$name"].IsChecked = $true
     # the tools list fills when the Update page opens for the first time (it takes a few seconds)
     if ($name -eq 'Update' -and -not $script:preShown) {
         $script:preShown = $true
@@ -1230,6 +1244,14 @@ function Show-Page([string]$name) {
         } catch { }
         $ui.ModelsDirText.Text = "Models folder: $ModelsDir"
         if (-not $script:mTab) { try { Open-ModelsTab 'Coding' } catch { $ui.ModelsText.Text = "Failed: $_" } }
+    }
+    # Open the first tab only when the Datasets page opens for the first time.
+    if ($name -eq 'Datasets' -and -not $script:dTab) {
+        try { Open-DatasetsTab 'Chat' } catch { $ui.DatasetsText.Text = "Failed: $_" }
+    }
+    # Read the state each time the Train page opens.
+    if ($name -eq 'Train') {
+        try { Update-TrainPage } catch { $ui.TrainText.Text = "Failed: $_" }
     }
     # the Setup checks run when the page opens for the first time (they take a few seconds)
     if ($name -eq 'Setup' -and -not $script:setupShown) {
@@ -6954,6 +6976,7 @@ if ($SelfTest) {
     $script:selfHasServer = [bool]($ServerExe -and (Test-Path -LiteralPath $ServerExe))
     $script:selfForgeRan = Test-ForgeRuns              # a Forge window of this data folder can write it
     # Keep the start state before any check opens a page.
+    Assert-Check ($script:dTab -ceq '') "Datasets has no tab before a page opens (TR-1.2e, tab [$script:dTab])"
     $navStart = $ui.NavServer.IsChecked -and $ui.PageServer.Visibility -eq 'Visible' -and
         $ui.PageDatasets.Visibility -eq 'Collapsed' -and $ui.PageTrain.Visibility -eq 'Collapsed'
     "models: $($ui.ModelBox.Items.Count)"
@@ -7148,6 +7171,8 @@ if ($SelfTest) {
 
     # Models has a tab with test data. Skip the first checks of Update and Setup while we visit every page.
     $navKeepPre = $script:preShown; $navKeepSetup = $script:setupShown
+    $navKeepTab = $script:dTab
+    $navKeepOpen = ${function:Open-DatasetsTab}; $navKeepUpdate = ${function:Update-TrainPage}
     $navErrors = @()
     $navState = { param([string]$page)
         $shown = @($script:pages.Values | Where-Object { $ui[$_].Visibility -eq 'Visible' })
@@ -7158,6 +7183,25 @@ if ($SelfTest) {
     }
     try {
         $script:preShown = $true; $script:setupShown = $true
+        # Count the calls without asking Hugging Face or starting work on the Train page.
+        $script:dTab = ''; $script:navTabs = @(); $script:navTrainCalls = 0
+        ${function:Open-DatasetsTab} = { param([string]$tab) $script:navTabs += $tab; $script:dTab = $tab }
+        ${function:Update-TrainPage} = { $script:navTrainCalls++ }
+        foreach ($keyNav in $script:pages.Keys) { if ($keyNav -ne 'Datasets') { Show-Page $keyNav } }
+        $navBefore = $script:navTabs.Count
+        Show-Page 'Datasets'
+        $navFirst = $script:navTabs.Count
+        Show-Page 'Server'; Show-Page 'Datasets'
+        Assert-Check ($navKeepOpen -and $navBefore -eq 0 -and $navFirst -eq 1 -and $script:navTabs.Count -eq 1 -and $script:navTabs[0] -ceq 'Chat') "only the first visit to Datasets opens the Chat tab (TR-1.2f, calls before $navBefore, first $navFirst, tabs [$($script:navTabs -join ', ')])"
+
+        $script:navTrainCalls = 0
+        foreach ($keyNav in $script:pages.Keys) { if ($keyNav -ne 'Train') { Show-Page $keyNav } }
+        $navBefore = $script:navTrainCalls
+        Show-Page 'Train'
+        $navFirst = $script:navTrainCalls
+        Show-Page 'Server'; Show-Page 'Train'
+        Assert-Check ($navKeepUpdate -and $navBefore -eq 0 -and $navFirst -eq 1 -and $script:navTrainCalls -eq 2) "Train updates once each time it opens and never on another page (TR-1.2g, calls before $navBefore, first $navFirst, second $script:navTrainCalls)"
+
         foreach ($keyNav in $script:pages.Keys) {
             Show-Page $keyNav
             $navErrors += @(& $navState $keyNav)
@@ -7166,6 +7210,9 @@ if ($SelfTest) {
         if ($ui.NavDatasets) { $ui.NavDatasets.IsChecked = $true }
         $navErrors += @(& $navState 'Datasets')
     } finally {
+        if ($navKeepOpen) { ${function:Open-DatasetsTab} = $navKeepOpen } else { Remove-Item -LiteralPath function:Open-DatasetsTab -ErrorAction Ignore }
+        if ($navKeepUpdate) { ${function:Update-TrainPage} = $navKeepUpdate } else { Remove-Item -LiteralPath function:Update-TrainPage -ErrorAction Ignore }
+        $script:dTab = $navKeepTab
         $script:preShown = $navKeepPre; $script:setupShown = $navKeepSetup
         Show-Page 'Server'
     }
