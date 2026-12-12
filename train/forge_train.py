@@ -5,6 +5,7 @@ import errno
 import json
 import math
 import os
+import stat
 from numbers import Number
 from pathlib import Path
 from statistics import mean
@@ -362,6 +363,24 @@ class TorchParts:
         if isinstance(peak, bool):
             return None
         return peak // (1024 * 1024)
+
+    def save(self, model, folder):
+        files = (folder / "adapter_config.json", folder / "adapter_model.safetensors")
+        for path in files:
+            try:
+                path.lstat()
+            except FileNotFoundError:
+                continue
+            raise FileExistsError(f"Adapter output already exists: {path.name}")
+
+        model.save_pretrained(
+            folder, safe_serialization=True, save_embedding_layers=False,
+            selected_adapters=["default"],
+        )
+        for path in files:
+            info = path.lstat()
+            if not stat.S_ISREG(info.st_mode) or info.st_size == 0:
+                raise ValueError(f"Expected a non-empty adapter file: {path.name}")
 
 
 def run(args, parts, out, clock):

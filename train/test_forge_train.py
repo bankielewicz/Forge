@@ -1848,6 +1848,100 @@ class AdapterTests(unittest.TestCase):
         self.check_load_error("ValueError: Unsupported layer.", before_wrap=False)
         self.peft.get_peft_model.assert_called_once_with(self.prepared, self.peft.LoraConfig.return_value)
 
+    config_name = "adapter_config.json"
+    weights_name = "adapter_model.safetensors"
+
+    def save_run(self, *, cpu=False, stale=None, missing=None, empty=None, directory=None, error=None):
+        self.adapter.mkdir()
+        if stale:
+            prior = self.adapter / stale
+            prior.write_text("existing adapter", encoding="ascii")
+            before = prior.stat()
+
+        def write(folder, **options):
+            self.assertEqual(folder, self.adapter)
+            self.assertEqual(list(folder.iterdir()), [])
+            self.assertEqual(len(self.out.flushes), 4)
+            self.assertEqual(json.loads(self.out.flushes[-1].splitlines()[-1]),
+                             {"forge": 1, "event": "phase", "phase": "save"})
+            if error:
+                raise error
+            for name in (self.config_name, self.weights_name, "README.md"):
+                path = folder / name
+                if name == directory:
+                    path.mkdir()
+                elif name != missing:
+                    path.write_text("" if name == empty else "marker", encoding="ascii")
+
+        # A base save can write the same names. Check which object wrote them.
+        self.base.save_pretrained.side_effect = write
+        self.prepared.save_pretrained.side_effect = write
+        self.wrapped.save_pretrained.side_effect = write
+        if cpu:
+            self.cpu_base()
+        failed = stale or missing or empty or directory or error
+        events = self.invoke(1 if failed else 0, cpu=cpu)
+        self.base.save_pretrained.assert_not_called()
+        self.prepared.save_pretrained.assert_not_called()
+        if stale:
+            self.wrapped.save_pretrained.assert_not_called()
+            self.assertEqual(list(self.adapter.iterdir()), [prior])
+            self.assertEqual(prior.stat(), before)
+        else:
+            self.wrapped.save_pretrained.assert_called_once_with(
+                self.adapter, safe_serialization=True, save_embedding_layers=False,
+                selected_adapters=["default"],
+            )
+        self.assertEqual([e.get("phase", e["event"]) for e in events],
+                         ["load", "train", "step", "save", "error" if failed else "done"])
+        return events[-1]
+
+    def test_main_saves_only_the_default_adapter_before_done(self):
+        done = self.save_run(cpu=True)
+        self.assertEqual(done, {
+            "forge": 1, "event": "done", "adapter": str(self.adapter), "loss": 2.5,
+        })
+        self.assertEqual(self.torch.cuda.mock_calls, [])
+        for name in (self.config_name, self.weights_name, "README.md"):
+            path = self.adapter / name
+            self.assertTrue(path.is_file())
+            self.assertEqual(path.stat().st_size, 6)
+
+    def check_bad_output(self, name, kind, **problem):
+        error = self.save_run(**problem)
+        self.assertEqual(error["kind"], kind)
+        self.assertIn(name, error["text"])
+
+    def test_stale_config_prevents_any_save(self):
+        self.check_bad_output(self.config_name, "other", stale=self.config_name)
+
+    def test_stale_weights_prevent_any_save(self):
+        self.check_bad_output(self.weights_name, "other", stale=self.weights_name)
+
+    def test_missing_adapter_config_prevents_done(self):
+        self.check_bad_output(self.config_name, "missing-file", missing=self.config_name)
+
+    def test_missing_adapter_weights_prevent_done(self):
+        self.check_bad_output(self.weights_name, "missing-file", missing=self.weights_name)
+
+    def test_empty_adapter_config_prevents_done(self):
+        self.check_bad_output(self.config_name, "other", empty=self.config_name)
+
+    def test_empty_adapter_weights_prevent_done(self):
+        self.check_bad_output(self.weights_name, "other", empty=self.weights_name)
+
+    def test_adapter_config_must_be_a_regular_file(self):
+        self.check_bad_output(self.config_name, "other", directory=self.config_name)
+
+    def test_adapter_weights_must_be_a_regular_file(self):
+        self.check_bad_output(self.weights_name, "other", directory=self.weights_name)
+
+    def test_disk_full_from_the_wrapper_keeps_the_error(self):
+        error = OSError(28, "Disk full during save.")
+        self.assertEqual(self.save_run(error=error), {
+            "forge": 1, "event": "error", "kind": "disk", "text": str(error),
+        })
+
 
 TRAINER_VERSIONS = {
     "accelerate": "1.16.0",
