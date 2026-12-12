@@ -4802,7 +4802,7 @@ function Get-HfModels([string]$repo) {
 
 # ---- the list of datasets ----
 
-$script:dTabs = 'Chat', 'Questions', 'Code', 'Most downloaded'
+$script:dTabs = 'Chat', 'Questions', 'Code', 'Most downloaded', 'Favorites'
 $script:dTab = ''; $script:dQuery = ''; $script:dCursor = ''; $script:dStatus = ''
 $script:dItems = @()
 $script:dByName = @{}    # a case change on More cannot undo a gate or a private flag
@@ -9169,7 +9169,7 @@ if ($SelfTest) {
         Show-Page 'Server'; Show-Page 'Datasets'
         Assert-Check ($dsBefore.Count -eq 0 -and $dsFirstCall -ceq "dlist $dsChatUri" -and $script:dsCalls.Count -eq 1) "only the first visit to Datasets asks for Chat (C1-g, before [$dsBefore], first [$dsFirstCall], calls $($script:dsCalls.Count))"
         $dsTabs = $ui.DatasetsTabs.Children.Content -join ','
-        Assert-Check ($dsTabs -ceq 'Chat,Questions,Code,Most downloaded' -and $ui.DatasetsReadyChk.Content -ceq 'Ready only' -and $ui.DatasetsSearchBtn.Content -ceq 'Search' -and $dsStartText -ceq 'Asking Hugging Face...') "the Datasets page shows four tabs, search and the ready filter (C1-f, tabs [$dsTabs], status [$dsStartText])"
+        Assert-Check ($dsTabs -ceq 'Chat,Questions,Code,Most downloaded,Favorites' -and $ui.DatasetsReadyChk.Content -ceq 'Ready only' -and $ui.DatasetsSearchBtn.Content -ceq 'Search' -and $dsStartText -ceq 'Asking Hugging Face...') "the Datasets page shows five tabs, search and the ready filter (C1-f, tabs [$dsTabs], status [$dsStartText])"
 
         if ($ui.DatasetsList) {
             & $dsFinish 'dlist' $dsPage
@@ -11027,13 +11027,13 @@ if ($SelfTest) {
             Open-DatasetsTab 'Favorites'
             $list = @(& $dsReadRows)
             $visible = ($list.Title.Text -join ',') -ceq 'd/y,d/x' -and ($list.Mark.Text -join ',') -ceq 'ready,ready' -and $ui.DatasetsTitle.Text -ceq 'Favorites'
-            $tabs = ($ui.DatasetsTabs.Children.Content -join ',') -ceq 'Chat,Questions,Code,Most downloaded'
+            $tabs = ($ui.DatasetsTabs.Children.Content -join ',') -ceq 'Chat,Questions,Code,Most downloaded,Favorites'
             Select-CheckDataset $script:dByName['d/y']
             $pair = (Test-CheckDatasetExample 'reply sample' 'upper sample') -and @(Get-CheckDatasetText) -ccontains '7,473 rows   2.2 MB'
             $ui.DatasetsReadyChk.IsChecked = $true; & $dsClick $ui.DatasetsReadyChk
             Update-HfJobs; Update-DatasetsView
             $kept = @(& $dsReadRows).Count -eq 2 -and (Get-CheckFavoriteButton).Content -ceq '* Favorite: on'
-            Assert-Check ($visible -and $tabs -and $pair -and $kept -and $script:dsCalls.Count -eq $before) "the local list can use known splits and the mapped preview without adding a tab or a call (C2b-core-favorite-view, visible $visible, four tabs $tabs, example $pair, kept $kept, extra $($script:dsCalls.Count - $before))"
+            Assert-Check ($visible -and $tabs -and $pair -and $kept -and $script:dsCalls.Count -eq $before) "the local list can use known splits and the mapped preview through the fifth tab without a call (C2b-core-favorite-view, visible $visible, five tabs $tabs, example $pair, kept $kept, extra $($script:dsCalls.Count - $before))"
             & $dsClick (Get-CheckFavoriteButton)
             $oneLeft = @(& $dsReadRows)
             $clear = $oneLeft.Count -eq 1 -and $oneLeft[0].Title.Text -ceq 'd/x' -and -not $script:dSelected -and $ui["DatasetsCard"].Visibility -eq 'Collapsed'
@@ -13034,7 +13034,7 @@ if ($SelfTest) {
         Select-CheckDataset $script:dByName['d/x']
     }
     function Test-CheckViewLocal {
-        return ($script:dTab -ceq 'Favorites' -and $ui.DatasetsTabs.Children.Tag -cnotcontains 'Favorites' -and
+        return ($script:dTab -ceq 'Favorites' -and $ui.DatasetsTabs.Children.Tag -ccontains 'Favorites' -and
             $script:dsCalls.Count -eq 4 -and -not $script:hfJobs.Count -and -not $script:dQueue.Count -and
             -not $script:steps.Count -and -not $script:step -and $ui.ModelsText.Text -ceq 'Keep the Models status')
     }
@@ -13541,6 +13541,115 @@ if ($SelfTest) {
         $removed = -not $script:dSelected -and -not (Get-CheckDatasetRowButtons).Count -and
             $ui.DatasetsCard.Visibility -eq 'Collapsed' -and $script:dsCalls.Count -eq $calls
         Assert-Check ($limited -and $removed) "later access limits keep the refusal card and a removed row clears every stale control (C2b-connect-row-access, limited $limited, removed $removed, calls $($script:dsCalls.Count))"
+    }
+
+    function Get-CheckDatasetTabButton([string]$name) {
+        $ui.DatasetsTabs.Children | Where-Object { $_ -is [Windows.Controls.Button] -and $_.Tag -ceq $name } | Select-Object -First 1
+    }
+
+    Invoke-WithDatasetIndex {
+        Open-DatasetsTab 'Chat'
+        $tabButtons = @($ui.DatasetsTabs.Children)
+        $firstFive = @($tabButtons | Select-Object -First 5)
+        $order = $firstFive.Content -join ','
+        $favorites = @($tabButtons | Where-Object Tag -ceq 'Favorites')
+        $labels = @($tabButtons.Content)
+        $named = @($tabButtons | Where-Object {
+            $_ -isnot [Windows.Controls.Button] -or $_.Tag -isnot [string] -or -not $_.Tag -or $_.Content -cne $_.Tag -or
+            -not $_.IsEnabled -or -not $_.IsHitTestVisible -or -not $_.Focusable -or -not $_.IsTabStop
+        }).Count -eq 0
+        $unique = @($labels | Sort-Object -Unique).Count -eq $labels.Count
+        $fifth = $firstFive.Count -eq 5 -and [object]::ReferenceEquals($firstFive[4], $favorites[0])
+        Assert-Check ($order -ceq 'Chat,Questions,Code,Most downloaded,Favorites' -and $favorites.Count -eq 1 -and
+            $fifth -and $named -and $unique) "the first five named tab buttons are the four remote questions and one actionable Favorites button (C2b-connect-tabs-order, first five [$order], total $($tabButtons.Count), favorites $($favorites.Count), fifth $fifth, named $named, unique $unique)"
+        $actions = 0
+        foreach ($name in 'Chat', 'Questions', 'Code', 'Most downloaded') {
+            $button = Get-CheckDatasetTabButton $name
+            $before = $script:dsCalls.Count
+            $want = Get-DatasetListUri $name '' ''
+            & $dsClick $button
+            if ($button -and $script:dTab -ceq $name -and $script:dsCalls.Count -eq $before + 1 -and
+                $script:dsCalls[-1] -ceq "dlist $want" -and $script:hfJobs.ContainsKey('dlist')) { $actions++ }
+            & $dsFinish 'dlist' (& $ans $true 200 '[]')
+            Update-HfJobs
+        }
+        Assert-Check ($actions -eq 4 -and -not $script:hfJobs.Count -and -not $script:dQueue.Count) "each of the first four real tab buttons asks its own fixed question (C2b-connect-tabs-remote, actions $actions, calls $($script:dsCalls.Count), jobs $($script:hfJobs.Count))"
+    }
+
+    Invoke-WithDatasetIndex {
+        Write-CheckIndexBytes $script:datasetsFile '{"favorites":[],"mappings":[]}'
+        Open-CheckDatasetList
+        Complete-CheckDatasetJob 'dinfo' $dsCoreChoose
+        & $dsClick (Get-CheckDatasetRowButton 'd/x')
+        Complete-CheckDatasetJob 'dfiles' $dsCoreFiles
+        Complete-CheckDatasetJob 'drows' $dsCoreExample
+        $boxes = @(Get-CheckDatasetBoxes)
+        if ($boxes.Count -eq 2) { $boxes[0].SelectedItem = 'Ticket'; $boxes[1].SelectedItem = '-reply' }
+        & $dsClick (Get-CheckFavoriteButton)
+        $before = $script:dsCalls.Count
+        $favoriteTab = Get-CheckDatasetTabButton 'Favorites'
+        & $dsClick $favoriteTab
+        $local = Get-CheckDatasetRowButton 'd/x'
+        & $dsClick $local
+        $record = Get-DatasetsData -Fresh
+        $warm = $favoriteTab -and $script:dTab -ceq 'Favorites' -and $script:dSelected.Repo -ceq 'd/x' -and
+            $record.favorites.Count -eq 1 -and $record.mappings.Count -eq 1 -and
+            $record.mappings[0].ask -ceq 'Ticket' -and $record.mappings[0].answer -ceq '-reply' -and
+            (Test-CheckDatasetExample 'upper sample' 'reply sample') -and $script:dsCalls.Count -eq $before
+        Assert-Check $warm "the real Favorites tab opens and activates the saved mapped row with no request (C2b-connect-tabs-warm, tab $([bool]$favoriteTab), selected [$($script:dSelected.Repo)], calls $($script:dsCalls.Count - $before), mappings $($record.mappings.Count))"
+
+        $ui.DatasetsReadyChk.IsChecked = $true; & $dsClick $ui.DatasetsReadyChk
+        & $dsClick (Get-CheckFavoriteButton)
+        Update-HfJobs; Update-DatasetsView
+        $left = Get-DatasetsData -Fresh
+        $removed = -not (Get-CheckDatasetRowButtons).Count -and -not $script:dSelected -and
+            $ui.DatasetsCard.Visibility -eq 'Collapsed' -and $ui.DatasetsText.Text -ceq '0 datasets in this list. 0 are ready for a training run.' -and
+            -not $left.favorites.Count -and $left.mappings.Count -eq 1 -and $script:dsCalls.Count -eq $before -and
+            -not $script:hfJobs.Count -and -not $script:dQueue.Count -and -not $script:steps.Count -and -not $script:step
+        Assert-Check $removed "removing the activated favorite clears its filtered list and detail while the mapping stays (C2b-connect-tabs-remove, rows $(@(Get-CheckDatasetRowButtons).Count), selected $([bool]$script:dSelected), favorites $($left.favorites.Count), mappings $($left.mappings.Count), calls $($script:dsCalls.Count - $before))"
+    }
+
+    Invoke-WithDatasetIndex {
+        Write-CheckIndexBytes $script:datasetsFile '{"favorites":[],"mappings":[]}'
+        Open-CheckDatasetList
+        Complete-CheckDatasetJob 'dinfo' $dsCoreInfo
+        & $dsClick (Get-CheckDatasetRowButton 'd/x')
+        & $dsClick (Get-CheckFavoriteButton)
+        $before = $script:dsCalls.Count
+        $pending = $script:hfJobs.Count -eq 2
+        & $dsClick (Get-CheckDatasetTabButton 'Favorites')
+        $local = $script:dTab -ceq 'Favorites' -and -not $script:dSelected -and $script:hfJobs.Count -eq 2 -and
+            $script:dsCalls.Count -eq $before
+        Complete-CheckDatasetJob 'drows' $dsCoreRows
+        Complete-CheckDatasetJob 'dfiles' $dsCoreFiles
+        Update-HfJobs; Update-HfJobs
+        $drained = -not $script:hfJobs.Count -and -not $script:dQueue.Count -and $script:dsCalls.Count -eq $before -and
+            -not $script:steps.Count -and -not $script:step
+        Assert-Check ($pending -and $local -and $drained) "Favorites drains detached viewer replies on later timer ticks without a new job (C2b-connect-tabs-pending, pending $pending, local $local, drained $drained, calls $($script:dsCalls.Count - $before))"
+
+        $script:dKnown = @{}; $script:dRecords = $null
+        Show-DatasetFavorites
+        $coldRow = Get-CheckDatasetRowButton 'd/x'
+        & $dsClick $coldRow
+        $rows = @(& $dsReadRows)
+        $coldRecord = Get-DatasetsData -Fresh
+        $cold = $coldRow -and $rows.Count -eq 1 -and $rows[0].Mark.Text -ceq 'unknown' -and
+            $rows[0].Note.Text -ceq 'No saved details.' -and $script:dSelected.Repo -ceq 'd/x' -and
+            $coldRecord.favorites.Count -eq 1 -and $script:dsCalls.Count -eq $before -and -not $script:hfJobs.Count
+        & $dsClick (Get-CheckFavoriteButton)
+        $empty = -not (Get-DatasetsData -Fresh).favorites.Count -and -not (Get-CheckDatasetRowButtons).Count -and -not $script:dSelected
+        Assert-Check ($cold -and $empty) "a cold Favorites action shows the unavailable saved row and can remove it locally (C2b-connect-tabs-cold, row $([bool]$coldRow), mark [$($rows.Mark.Text)], selected [$($script:dSelected.Repo)], empty $empty, calls $($script:dsCalls.Count - $before))"
+
+        $chat = Get-CheckDatasetTabButton 'Chat'
+        & $dsClick $chat
+        & $dsFinish 'dlist' (& $ans $true 200 $dsCoreList)
+        Update-HfJobs
+        if ($script:hfJobs.ContainsKey('dinfo')) { Complete-CheckDatasetJob 'dinfo' $dsCoreInfo }
+        $remote = Get-CheckDatasetRowButton 'd/x'
+        & $dsClick $remote
+        $returned = $chat -and $script:dTab -ceq 'Chat' -and $remote -and $script:dSelected.Repo -ceq 'd/x' -and
+            $script:hfJobs.ContainsKey('dfiles') -and $script:hfJobs.ContainsKey('drows')
+        Assert-Check $returned "the visible Chat control returns from Favorites and its current row selects again (C2b-connect-tabs-return, tab $([bool]$chat), row $([bool]$remote), selected [$($script:dSelected.Repo)], jobs $($script:hfJobs.Count))"
     }
 
     $script:mTab = 'Search'; $script:mSelected = 'a/coder-GGUF'
