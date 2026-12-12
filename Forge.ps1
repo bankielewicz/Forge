@@ -4910,7 +4910,7 @@ function Convert-DatasetInfo($answer) {
     }
     if (-not $config) {
         if ($answer.pending.Count) { return $null }
-        return @{ Shape = [DatasetShape]::Read($null, $true, $false, $false, $false) }
+        return @{ NoParquet = $true; Shape = [DatasetShape]::Read($null, $true, $false, $false, $false) }
     }
     $columns = [Column[]]@(Convert-DatasetFeatures $config.Value.features)
     $splits = @(foreach ($split in (Get-DatasetFields $config.Value.splits)) {
@@ -4945,7 +4945,7 @@ function Get-DatasetRow($item, $info) {
         'NeedsToken' { $state = 'needs your token'; $sub = 'gated' }
         'NotForTraining' {
             $state = 'not for training'
-            $sub = if ($item.Other) { $item.Other } else { $shape.Why }
+            $sub = if ($item.Other -and -not $info.NoParquet) { $item.Other } else { $shape.Why }
         }
     }
     return [pscustomobject]@{ State = $state; Sub = $sub }
@@ -4996,7 +4996,7 @@ function Receive-DatasetInfo($a, $item) {
         # Keep the order and case of names such as text and Text in the same answer.
         try { $info = Convert-DatasetInfo ($a.Text | ConvertFrom-Json -AsHashtable -NoEnumerate) } catch { }
     } elseif ($a.Code -in 501, 404) {
-        $info = @{ Shape = [DatasetShape]::Read($null, $true, $false, $false, $false) }
+        $info = @{ NoParquet = $true; Shape = [DatasetShape]::Read($null, $true, $false, $false, $false) }
     } elseif ($a.Code -in 401, 403) {
         $info = @{ Shape = [DatasetShape]::Read($null, $true, $true, $true, $false) }
     }
@@ -5018,11 +5018,17 @@ function Start-NextDatasetInfo {
         $item = $script:dQueue.Dequeue()
         if ($item.Private -or (Get-DatasetInfo $item) -or -not (Test-HfName $item.Repo)) { continue }
         if ($now -lt $item.RetryAt) { $script:dQueue.Enqueue($item); continue }
-        Start-HfJob 'dinfo' "$($script:hfDataSite)/info?dataset=$($item.Repo)" {
+        $done = {
             param($a, $row)
             Receive-DatasetInfo $a $row
             if ($script:dTab -and $row.Repo -in $script:dItems.Repo) { Update-DatasetsView }
-        } $item
+        }
+        try {
+            Start-HfJob 'dinfo' "$($script:hfDataSite)/info?dataset=$($item.Repo)" $done $item
+        } catch {
+            # A failed start has no task. Give it the same wait and limit as a network failure.
+            & $done @{ Ok = $false; Code = 0 } $item
+        }
         break
     }
 }
@@ -5066,7 +5072,11 @@ function Request-DatasetsPage {
     $uri = Get-DatasetListUri $script:dTab $script:dQuery $script:dCursor
     if (-not $uri -or $script:hfJobs.ContainsKey('dlist')) { return }
     Set-DatasetsStatus 'Asking Hugging Face...'
-    Start-HfJob 'dlist' $uri { param($a, $address) Receive-DatasetsPage $a $address } $uri
+    try {
+        Start-HfJob 'dlist' $uri { param($a, $address) Receive-DatasetsPage $a $address } $uri
+    } catch {
+        Set-DatasetsStatus 'Forge could not ask Hugging Face for datasets. Try again.'
+    }
     Update-DatasetsView
 }
 
@@ -7997,6 +8007,119 @@ if ($SelfTest) {
         Assert-Check (($dsPositions -join ',') -ceq '0/0/2,1/0/1,1/1/1' -and $dsContentOk -and $dsWrapOk) "the full name wraps above the mark and its note (C1R-board, $dsLayout, row/column/span [$dsPositions], content $dsContentOk, wrapped $dsWrapOk)"
         $dsColors = (@(& $dsReadRows) | ForEach-Object { "$($_.Mark.Text)=$($_.Mark.Foreground.Color)" }) -join ','
         Assert-Check ($dsColors -ceq 'ready=#FF5FD39A,needs mapping=#FFF2C14E,needs your token=#FFF2C14E,not for training=#FFA3A9B5' -and $dsButton.Style -eq $win.FindResource('Row') -and -not $dsButton.IsHitTestVisible -and -not $dsButton.Focusable) "the list keeps the row style and mark colors with no selection (C1R-colors, marks [$dsColors], focus $($dsButton.Focusable), clicks $($dsButton.IsHitTestVisible))"
+
+        # Fail before the job has a task. Move each wait back to test the next start.
+        & $dsReviewList $dsPublic
+        $dsStarts = [System.Collections.Generic.List[datetime]]::new()
+        $dsAttempts = @(); $dsEscaped = 0; $dsListThrew = $false
+        try {
+            ${function:Start-HfJob} = {
+                param($kind, $uri, $done, $state)
+                $script:dsCalls += "$kind $uri"
+                if ($kind -eq 'dinfo') { $dsStarts.Add((Get-Date)) }
+                throw 'Keep this remote text off the page.'
+            }
+            foreach ($dsTry in 1..3) {
+                $dsTick = Get-Date
+                try { Update-HfJobs } catch { $dsEscaped++ }
+                $dsEndTick = Get-Date
+                $dsItem = $script:dItems[0]
+                $dsTimed = $dsStarts.Count -eq $dsTry -and $dsStarts[-1] -ge $dsTick -and $dsStarts[-1] -le $dsEndTick
+                $dsWaitSet = $dsTimed -and $dsItem.RetryAt -ge $dsStarts[-1].AddMinutes(2) -and $dsItem.RetryAt -le $dsEndTick.AddMinutes(2)
+                try { Update-HfJobs } catch { $dsEscaped++ }
+                $dsAttempts += "$($dsStarts.Count)/$dsTimed/$($dsItem.Failures)/$dsWaitSet/$($script:dQueue.Count)"
+                $dsItem.RetryAt = [datetime]::MinValue
+            }
+            try { Update-HfJobs } catch { $dsEscaped++ }
+            $dsStopped = @(& $dsReadRows)
+            $dsStopOk = $dsStopped.Count -eq 1 -and $dsStopped[0].Mark.Text -ceq '' -and $dsStopped[0].Note.Text -ceq 'Hugging Face did not answer for this dataset.'
+            $dsTryOk = ($dsAttempts -join ',') -ceq '1/True/1/True/1,2/True/2/True/1,3/True/3/False/0' -and -not $dsEscaped -and -not $script:hfJobs.Count
+            Assert-Check ($dsTryOk -and $dsStopOk -and (& $dsInfoCalls) -ceq 'd/x,d/x,d/x' -and $ui.ModelsText.Text -ceq 'Keep the Models status') "a viewer start failure waits twice and ends on the row (C1R-dispatch, starts/on tick/failures/wait/queue [$dsAttempts], calls [$(& $dsInfoCalls)], escaped $dsEscaped, jobs $($script:hfJobs.Count), row [$($dsStopped.Mark.Text)/$($dsStopped.Note.Text)], Models [$($ui.ModelsText.Text)])"
+
+            try { Open-DatasetsTab 'Questions' } catch { $dsListThrew = $true }
+            $dsListError = $ui.DatasetsText.Text
+            $dsListOk = -not $dsListThrew -and -not $script:hfJobs.Count -and -not $ui.DatasetsList.Children.Count -and $script:dsCalls[-1] -ceq "dlist $($dsUris.Questions)"
+            Assert-Check ($dsListOk -and $dsListError -ceq 'Forge could not ask Hugging Face for datasets. Try again.' -and $ui.ModelsText.Text -ceq 'Keep the Models status') "a list start failure ends the wait in plain words (C1R-list-start, escaped $dsListThrew, status [$dsListError], children $($ui.DatasetsList.Children.Count), jobs $($script:hfJobs.Count), Models [$($ui.ModelsText.Text)])"
+        } finally {
+            ${function:Start-HfJob} = $dsStartJob
+        }
+
+        # A bad cursor cannot start More. A second visit keeps a populated list.
+        $dsBadChatUri = Get-DatasetListUri 'Chat' '' 'bad&more'
+        & $dsReviewList $dsPublic '<https://example.invalid/a?cursor=bad#part>; rel="next"'
+        Update-HfJobs; & $dsFinish 'dinfo' (& $ans $true 200 $dsPlain)
+        $dsMoreCount = @($ui.DatasetsList.Children | Where-Object { $_.Content -eq 'More' }).Count
+        Assert-Check ($dsBadChatUri -ceq $dsChatUri -and -not $script:dCursor -and -not $dsMoreCount) "Chat drops a bad cursor and a fragment gives no More (C1R-cursor, address [$dsBadChatUri], cursor [$($script:dCursor)], buttons $dsMoreCount)"
+        $dsPopulated = @(& $dsReadRows)
+        Show-Page 'Server'; Show-Page 'Datasets'; Update-HfJobs
+        $dsAgain = @(& $dsReadRows)
+        $dsSameRow = $dsPopulated.Count -eq 1 -and $dsAgain.Count -eq 1 -and $dsAgain[0].Title.Text -ceq 'd/x' -and $dsAgain[0].Mark.Text -ceq 'ready' -and $dsAgain[0].Note.Text -ceq $dsPopulated[0].Note.Text
+        Assert-Check ($dsSameRow -and $script:dTab -ceq 'Chat' -and ($script:dsCalls -join ',') -ceq "dlist $dsChatUri,$($dsInfoUri)d/x") "a return to a populated Chat keeps its rows and makes no new request (C1R-return, names [$($dsAgain.Title.Text)], marks [$($dsAgain.Mark.Text)], calls [$($script:dsCalls)])"
+
+        # A tab change keeps the old viewer job open until its reply arrives.
+        & $dsReviewList $dsPublic
+        Update-HfJobs
+        $dsOldRow = $script:hfJobs['dinfo'].State
+        Open-DatasetsTab 'Questions'
+        & $dsFinish 'dlist' (& $ans $true 200 '[{"id":"d/y","tags":["modality:text"]}]')
+        Update-HfJobs
+        $dsHeld = "$(& $dsInfoCalls)/$($script:hfJobs['dinfo'].State.Repo)/$($script:dQueue.Count)"
+        & $dsFinish 'dinfo' (& $ans $false 503 '')
+        $dsOldRow.RetryAt = [datetime]::MinValue
+        Update-HfJobs
+        $dsNextJob = $script:hfJobs['dinfo'].State.Repo
+        & $dsFinish 'dinfo' (& $ans $true 200 $dsPairs)
+        Update-HfJobs
+        $dsNewRows = @(& $dsReadRows)
+        $dsTabOk = $dsHeld -ceq 'd/x/d/x/1' -and $dsNextJob -ceq 'd/y' -and (& $dsInfoCalls) -ceq 'd/x,d/y' -and -not $script:dQueue.Count -and -not $script:hfJobs.Count
+        Assert-Check ($dsTabOk -and ($dsNewRows.Title.Text -join ',') -ceq 'd/y' -and $dsNewRows[0].Mark.Text -ceq 'ready') "only the new tab asks after a late viewer failure (C1R-switch, calls/open/queued [$dsHeld], next [$dsNextJob], calls [$(& $dsInfoCalls)], rows [$($dsNewRows.Title.Text) $($dsNewRows.Mark.Text)], queue $($script:dQueue.Count))"
+        & $dsReviewList $dsPublic
+        Update-HfJobs; Open-DatasetsTab 'Questions'
+        & $dsFinish 'dlist' (& $ans $true 200 $dsLocked)
+        Update-HfJobs; & $dsFinish 'dinfo' (& $ans $true 200 $dsPlain)
+        Update-HfJobs
+        $dsNewGate = @(& $dsReadRows)
+        Assert-Check ($dsNewGate.Count -eq 1 -and $dsNewGate[0].Mark.Text -ceq 'needs your token' -and $dsNewGate[0].Note.Text -ceq 'gated' -and (& $dsInfoCalls) -ceq 'd/x' -and -not $script:dCache.Count) "a late success cannot undo a gate on the next tab (C1R-switch-gate, mark [$($dsNewGate.Mark.Text)], note [$($dsNewGate.Note.Text)], calls [$(& $dsInfoCalls)], cache $($script:dCache.Count))"
+
+        & $dsReviewList $dsPublic
+        $dsDelays = @()
+        foreach ($dsCode in 429, 503, 200, 0) {
+            Update-HfJobs
+            $dsTick = Get-Date
+            & $dsFinish 'dinfo' (& $ans ($dsCode -eq 200) $dsCode '{"dataset_info":{},"pending":[{"config":"main"}]}')
+            Update-HfJobs
+            $dsItem = $script:dItems[0]
+            $dsRetry = if ($dsCode -eq 429) { $script:dSlowUntil } else { $dsItem.RetryAt }
+            $dsDelay = 0
+            foreach ($dsSec in 60, 120) {
+                if ($dsRetry -ge $dsTick.AddSeconds($dsSec) -and $dsRetry -le (Get-Date).AddSeconds($dsSec)) { $dsDelay = $dsSec }
+            }
+            $dsDelays += "$dsCode/$($dsItem.Failures)/$dsDelay/$($script:dQueue.Count)/$($script:hfJobs.Count)"
+            $script:dSlowUntil = [datetime]::MinValue; $dsItem.RetryAt = [datetime]::MinValue
+        }
+        Update-HfJobs
+        $dsEndRow = @(& $dsReadRows)
+        $dsBeforeReload = & $dsInfoCalls
+        Open-DatasetsTab 'Chat'; & $dsFinish 'dlist' (& $ans $true 200 $dsPublic)
+        Update-HfJobs
+        $dsLimitOk = ($dsDelays -join ',') -ceq '429/0/60/1/0,503/1/120/1/0,200/2/120/1/0,0/3/0/0/0' -and $dsEndRow[0].Note.Text -ceq 'Hugging Face did not answer for this dataset.'
+        Assert-Check ($dsLimitOk -and $dsBeforeReload -ceq 'd/x,d/x,d/x,d/x' -and (& $dsInfoCalls) -ceq 'd/x,d/x,d/x,d/x,d/x') "a 429 costs no try before a 503, pending and a network failure (C1R-delays, code/failures/seconds/queue/jobs [$dsDelays], before reload [$dsBeforeReload], after [$(& $dsInfoCalls)])"
+
+        $dsReasons = @()
+        foreach ($dsCode in 501, 404, 200) {
+            & $dsReviewList '[{"id":"d/mixed","tags":["modality:text","modality:tabular"]}]'
+            Update-HfJobs; & $dsFinish 'dinfo' (& $ans ($dsCode -eq 200) $dsCode '{"dataset_info":{},"pending":[]}')
+            Update-HfJobs
+            $dsMixed = @(& $dsReadRows)
+            $dsReasons += "$($dsMixed[0].Mark.Text)/$($dsMixed[0].Note.Text)"
+        }
+        $dsNoParquet = 'not for training/Hugging Face has no Parquet files for it.'
+        Assert-Check (($dsReasons -join ',') -ceq ((@($dsNoParquet) * 3) -join ',')) "a text dataset with another modality shows why the files are missing (C1R-parquet, 501, 404 and no config [$($dsReasons -join ', ')])"
+        & $dsReviewList '[{"id":"d/mixed","tags":["modality:text","modality:audio"]},{"id":"d/i","tags":["modality:image"]},{"id":"d/a","tags":["modality:audio"]},{"id":"d/v","tags":["modality:video"]},{"id":"d/t","tags":["modality:tabular"]}]'
+        Update-HfJobs; & $dsFinish 'dinfo' (& $ans $true 200 $dsOther)
+        Update-HfJobs
+        $dsKindsShown = @(& $dsReadRows)
+        Assert-Check (($dsKindsShown.Note.Text -join ',') -ceq 'audio,images,audio,video,tables' -and (& $dsInfoCalls) -ceq 'd/mixed') "unknown columns and rows without text keep their own labels (C1R-modality, notes [$($dsKindsShown.Note.Text)], calls [$(& $dsInfoCalls)])"
     } finally {
         ${function:Start-HfJob} = $dsKeepJob; $script:hfJobs = $dsKeepJobs
         $script:dItems = $dsKeepItems; $script:dQueue = $dsKeepQueue; $script:dCache = $dsKeepCache; $script:dSlowUntil = $dsKeepSlow
@@ -8026,6 +8149,14 @@ if ($SelfTest) {
     $f1 = "in hfCache: $($script:hfCache.ContainsKey('b/fail-GGUF')), list: $(Get-ListState 'b/fail-GGUF' $hwT2)"
     Select-Model 'b/fail-GGUF'; $f2 = "failure cleared: $(-not $script:hfFail.ContainsKey('b/fail-GGUF')), list: $(Get-ListState 'b/fail-GGUF' $hwT2), a request is open: $($script:hfJobs.ContainsKey('detail'))"
     Assert-Check ($null -ne $script:hfHandler -and -not $script:hfHandler.UseCookies) "the client for the lists sends no cookies (C1-a, UseCookies [$($script:hfHandler.UseCookies)])"
+    # Inspect the handler on the client already made by the loopback check above.
+    $dsHandlerMatch = $false
+    foreach ($dsField in [System.Net.Http.HttpMessageInvoker].GetFields([Reflection.BindingFlags]'Instance,NonPublic')) {
+        if ($dsField.FieldType -eq [System.Net.Http.HttpMessageHandler] -and $script:hfClient) {
+            $dsHandlerMatch = [object]::ReferenceEquals($dsField.GetValue($script:hfClient), $script:hfHandler)
+        }
+    }
+    Assert-Check ($dsHandlerMatch -and $null -ne $script:hfHandler -and -not $script:hfHandler.UseCookies) "the shared client holds the handler with cookies off (C1R-handler, same instance $dsHandlerMatch, cookies $($script:hfHandler.UseCookies))"
     $script:hfJobs.Clear()
     Receive-Detail (& $ans $true 200 ($fakeDetail | ConvertTo-Json -Depth 6)) 'a/coder-GGUF'
     "a failure, then a new try: $f1 | after a new selection: $f2 | a later success: $(Get-ListState 'a/coder-GGUF' $hwT2)"
