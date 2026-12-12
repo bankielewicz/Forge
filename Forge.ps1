@@ -4923,18 +4923,32 @@ function Convert-DatasetInfo($answer) {
         if ($answer.pending.Count) { return $null }
         return @{ NoParquet = $true; Shape = [DatasetShape]::Read($null, $true, $false, $false, $false) }
     }
-    $columns = [Column[]]@(Convert-DatasetFeatures $config.Value.features)
-    $splits = @(foreach ($split in (Get-DatasetFields $config.Value.splits)) {
-        [pscustomobject]@{ Name = $split.Name; Rows = $split.Value.num_examples }
-    })
+    # A supplied name must agree with its key before we can use this schema.
+    $features = $null; $splitMap = $null
+    foreach ($field in (Get-DatasetFields $config.Value)) {
+        if ($field.Name.Equals('config_name') -and ($field.Value -isnot [string] -or -not $config.Name.Equals($field.Value))) { return $null }
+        if ($field.Name.Equals('features')) { $features = $field.Value }
+        if ($field.Name.Equals('splits')) { $splitMap = $field.Value }
+    }
+    $columns = [Column[]]@(Convert-DatasetFeatures $features)
+    $splits = [System.Collections.Generic.List[object]]::new()
     $preview = $null
-    foreach ($split in $splits) {
+    foreach ($split in (Get-DatasetFields $splitMap)) {
+        if ($split.Value -isnot [System.Collections.IDictionary] -and $split.Value -isnot [System.Management.Automation.PSCustomObject]) { return $null }
+        $rows = $null
+        foreach ($field in (Get-DatasetFields $split.Value)) {
+            if ($field.Name.Equals('name') -and ($field.Value -isnot [string] -or -not $split.Name.Equals($field.Value))) { return $null }
+            # Never coerce a string, a flag or a rounded number. Unknown is different from zero.
+            if ($field.Name.Equals('num_examples') -and ($field.Value -is [long] -or $field.Value -is [int]) -and $field.Value -ge 0) {
+                $rows = [long]$field.Value
+            }
+        }
+        $splits.Add([pscustomobject]@{ Name = $split.Name; Rows = $rows })
         if (-not (Test-DatasetName $split.Name)) { continue }
-        if ($null -eq $preview) { $preview = $split.Name }
-        if ($split.Name.Equals('train')) { $preview = $split.Name; break }
+        if ($null -eq $preview -or $split.Name.Equals('train')) { $preview = $split.Name }
     }
     return [pscustomobject]@{
-        Config = $config.Name; Columns = $columns; Splits = $splits; PreviewSplit = $preview
+        Config = $config.Name; Columns = $columns; Splits = $splits.ToArray(); PreviewSplit = $preview
         Shape = [DatasetShape]::Read($columns, $true, $true, $false, $false)
     }
 }
@@ -8561,6 +8575,53 @@ if ($SelfTest) {
         $result = if (-not $missing) { Convert-DatasetParquet (& $ans $true 200 $files) $item $info }
         $sizes = ($result.Splits | ForEach-Object { "$($_.Name)=$($_.Rows)/$($_.Bytes)" }) -join ','
         Assert-Check ($sizes -ceq 'train=7473/2306545,test=1319/419088' -and $result.Shape.Kind -ceq 'pairs' -and $result.Config -ceq 'main' -and $result.PreviewSplit -ceq 'train' -and ($result | ConvertTo-Json -Depth 8) -notmatch 'unused|url') "each split counts only its own Parquet files (C2a-size, rows and bytes [$sizes])"
+        Invoke-WithDatasetReviewFolder {
+            $reply = & $ans $true 200 $files
+            $named = $dsPairs.Replace('"main":{','"main":{"config_name":"main",').Replace('"train":{','"train":{"name":"train",').Replace('"test":{','"test":{"name":"test",')
+            $joined = Convert-DatasetParquet $reply $item (& $readInfo $named)
+            $both = ($joined.Splits | ForEach-Object { "$($_.Name)=$($_.Rows)/$($_.Bytes)" }) -join ','
+            Assert-Check ($both -ceq 'train=7473/2306545,test=1319/419088' -and $joined.Config -ceq 'main' -and $joined.PreviewSplit -ceq 'train') "matching names keep both counts and sizes (C2aR-split-good, rows and bytes [$both])"
+
+            $wrong = & $readInfo $dsPairs.Replace('"num_examples":7473','"name":"test","num_examples":1319')
+            $mixed = Convert-DatasetParquet $reply $item $wrong
+            $train = if ($mixed) { "$($mixed.Splits[0].Rows)/$($mixed.Splits[0].Bytes)" }
+            $blocked = $null -eq $wrong -and $null -eq $mixed -and -not (Get-DatasetParquetUri $item $wrong) -and -not (Get-DatasetPreviewUri $item $wrong)
+            Assert-Check $blocked "a test count cannot be paired with train bytes (C2aR-split-conflict, train [$train])"
+            $invalid = @(
+                $named.Replace('"name":"train"', '"name":"Train"')
+                $named.Replace('"name":"test"', '"name":null')
+                $named.Replace('"name":"test"', '"name":["test"]')
+                $named.Replace('"config_name":"main"', '"config_name":"Main"')
+                $named.Replace('"config_name":"main"', '"config_name":null')
+                $named.Replace('"config_name":"main"', '"config_name":["main"]')
+                $dsPairs.Replace('{"num_examples":1319}', '[{"num_examples":1319}]')
+            )
+            $rejected = 0
+            foreach ($json in $invalid) {
+                $bad = & $readInfo $json
+                $direct = Convert-DatasetInfo ($json | ConvertFrom-Json)
+                if ($null -eq $bad -and $null -eq $direct -and $null -eq (Convert-DatasetParquet $reply $item $bad)) { $rejected++ }
+            }
+            Assert-Check ($rejected -eq 7) "wrong case, invalid names and nested split lists give no schema (C2aR-split-names, rejected $rejected)"
+
+            $limits = $named.Replace('7473','9007199254740993').Replace('1319','9223372036854775807')
+            $joined = Convert-DatasetParquet $reply $item (& $readInfo $limits)
+            $whole = $joined -and $joined.Splits[0].Rows -is [long] -and $joined.Splits[0].Rows -eq 9007199254740993L -and $joined.Splits[1].Rows -is [long] -and $joined.Splits[1].Rows -eq [long]::MaxValue
+            Assert-Check ($whole -and $joined.Splits[0].Bytes -eq 2306545 -and $joined.Splits[1].Bytes -eq 419088) "large integer counts stay exact through the file reader (C2aR-count-limit, rows [$($joined.Splits.Rows)])"
+            $zero = $dsPairs.Replace('7473','0').Replace('"num_examples":1319','"num_bytes":9')
+            $joined = Convert-DatasetParquet $reply $item (& $readInfo $zero)
+            $distinct = $joined -and $null -ne $joined.Splits[0].Rows -and $joined.Splits[0].Rows -eq 0 -and $null -eq $joined.Splits[1].Rows
+            Assert-Check ($distinct -and $joined.Splits[0].Bytes -eq 2306545 -and $joined.Splits[1].Bytes -eq 419088) 'zero and an omitted count stay distinct beside known sizes (C2aR-count-zero)'
+
+            $kept = @()
+            foreach ($number in '-1','1.5','true','false','"7"','[7]','null','9223372036854775808','9007199254740992.5','{}') {
+                $schema = & $readInfo $named.Replace('7473', $number)
+                $joined = Convert-DatasetParquet $reply $item $schema
+                if (-not $joined -or $null -ne $schema.Splits[0].Rows -or $null -ne $joined.Splits[0].Rows -or
+                    $joined.Splits[0].Bytes -ne 2306545 -or $joined.Splits[1].Bytes -ne 419088 -or $joined.Splits[1].Rows -ne 1319) { $kept += $number }
+            }
+            Assert-Check (-not $kept.Count) "an unusable count stays unknown without losing the file size (C2aR-count-invalid, wrong inputs [$($kept -join ',')])"
+        }
         $second = $entry.Replace('a.parquet', 'A.parquet')
         $third = $entry.Replace('a.parquet', 'a #&\u00e9.parquet').Replace(':7', ':9')
         $parts = & $parse (& $wrap "$entry,$second,$entry,$third")
