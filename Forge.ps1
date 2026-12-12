@@ -6237,8 +6237,8 @@ function Receive-DatasetDetail($a, $request) {
     } else {
         $what = 'preview'
         $part.Result = Convert-DatasetPreview $a $view.Item $info
-        # Keep the reply only for a pair that can change. It never goes into the record or schema.
-        if ($part.Result -and ($info.Mapped -or $info.Shape.Mark -eq 'NeedsMapping')) {
+        # A later read can restore a pair even on a chat or text card. Keep the reply in memory only.
+        if ($part.Result -and @(Get-DatasetTextNames $info.Columns).Count -ge 2) {
             $part.Reply = @{ Ok = $a.Ok; Code = $a.Code; Text = $a.Text }
         }
     }
@@ -6297,14 +6297,18 @@ function New-DatasetCell([string]$text, [bool]$heading) {
     return $cell
 }
 
-# Read the new pair before drawing the messages. A valid reply can have zero rows.
-function Update-DatasetPreviewPair($view, $info) {
+# The schema can stay the same while a saved pair changes or gives way to the automatic choice.
+function Update-DatasetPreview($view, $info) {
     $part = $view.drows
-    if (-not $part.Reply -or $part.Problem) { return }
-    $fields = $part.Result.Fields
-    if ($fields.Count -eq 2 -and $info.Shape.Ask.Equals($fields[0]) -and $info.Shape.Answer.Equals($fields[1])) { return }
+    if ($part.Problem -or (-not $part.Reply -and -not $part.Result)) { return }
+    $fields = $part.Result.Fields; $shape = $info.Shape
+    if ($shape.Kind -eq 'pairs') {
+        if ($fields.Count -eq 2 -and $shape.Ask.Equals($fields[0]) -and $shape.Answer.Equals($fields[1])) { return }
+    } elseif ($shape.Column) {
+        if ($fields.Count -eq 1 -and $shape.Column.Equals($fields[0])) { return }
+    } elseif (-not $fields.Count) { return }
 
-    $part.Result = Convert-DatasetPreview $part.Reply $view.Item $info
+    $part.Result = if ($part.Reply) { Convert-DatasetPreview $part.Reply $view.Item $info }
     if (-not $part.Result -and -not $view.Item.Offline) {
         # A retry must wait for its own answer, even if the choice changes again.
         $part.Reply = $null
@@ -6376,6 +6380,7 @@ function Set-DatasetBoxValues($view, $info) {
 function Save-DatasetSelection($sender) {
     $view = $script:dSelected
     if (-not $view -or $view.Updating -or -not [object]::ReferenceEquals($view, $sender.Tag) -or
+        (-not [object]::ReferenceEquals($sender, $view.AskBox) -and -not [object]::ReferenceEquals($sender, $view.AnswerBox)) -or
         -not (Test-DatasetRowVisible $view.Item)) { return }
     $info = Get-DatasetInfo $view.Item
     if (-not (Test-DatasetSchema $info $view.Schema)) { return }
@@ -6392,9 +6397,24 @@ function Save-DatasetSelection($sender) {
     }
 }
 
-# Build the selectors once. File, preview and unrelated list replies must leave a partial choice alone.
+# A later pair on the same card must never receive an event from these selectors.
+function Clear-DatasetMapping($view) {
+    if (-not $view.AskBox) { return }
+    foreach ($selector in $view.AskBox, $view.AnswerBox) {
+        $selector.Remove_SelectionChanged($view.SelectionHandler)
+        $selector.Tag = $null
+    }
+    $view.Choices.Children.Clear()
+    $view.AskBox = $null; $view.AnswerBox = $null; $view.MapNote = $null
+    $view.SavedAsk = $null; $view.SavedAnswer = $null; $view.SelectionHandler = $null
+}
+
+# Keep the same selectors through unrelated redraws so a partial choice survives.
 function Show-DatasetMapping($view, $info) {
-    if (-not $info.Mapped -and $info.Shape.Mark -ne 'NeedsMapping') { return }
+    if (-not $info.Mapped -and $info.Shape.Mark -ne 'NeedsMapping') {
+        Clear-DatasetMapping $view
+        return
+    }
     if (-not $view.AskBox) {
         $brush = [Windows.Media.BrushConverter]::new()
         $box = [Windows.Controls.Border]::new()
@@ -6435,12 +6455,13 @@ function Show-DatasetMapping($view, $info) {
         $box.Child = $inside
         [void]$view.Choices.Children.Add($box)
         Set-DatasetBoxValues $view $info
+        $view.SelectionHandler = [Windows.Controls.SelectionChangedEventHandler]{
+            param($sender, $e)
+            $e.Handled = $true
+            try { Save-DatasetSelection $sender } catch { $ui.DatasetsText.Text = 'Forge could not save the column choice.' }
+        }
         foreach ($selector in $view.AskBox, $view.AnswerBox) {
-            $selector.Add_SelectionChanged({
-                param($sender, $e)
-                $e.Handled = $true
-                try { Save-DatasetSelection $sender } catch { $ui.DatasetsText.Text = 'Forge could not save the column choice.' }
-            })
+            $selector.Add_SelectionChanged($view.SelectionHandler)
         }
     } elseif (($info.Mapped -and (-not $info.Shape.Ask.Equals($view.SavedAsk) -or -not $info.Shape.Answer.Equals($view.SavedAnswer))) -or
         (-not $info.Mapped -and $view.SavedAsk)) {
@@ -6498,7 +6519,7 @@ function Show-DatasetDetail {
         [void]$p.Children.Add((New-DetailText $note '#A9B1C0'))
         return
     }
-    if ($info.Mapped) { Update-DatasetPreviewPair $view $info }
+    Update-DatasetPreview $view $info
     foreach ($part in $view.drows, $view.dfiles) {
         if ($part.Problem) { [void]$p.Children.Add((New-DetailText $part.Problem '#F2C14E')) }
     }
@@ -12612,6 +12633,204 @@ if ($SelfTest) {
                 $null -eq (ConvertFrom-DatasetsData $json) -and $prior.Equals((Get-CheckIndexDisk))
             Assert-Check $invalid "two valid versions for one root and split still fail a strict read (C3a-fix-roots-duplicate, different $($idA -cne $idB), refused $invalid)"
         } finally { $script:ModelsDir = $testRoot }
+    }
+
+    # Capture the controls after the event, before a redraw or another record read.
+    $dsViewEmpty = '{"favorites":["d/keep"],"mappings":[]}'
+    $dsViewWarn = 'Forge could not save this favorite.'
+    $dsViewMapWarn = 'Forge could not save the column choice.'
+    $dsViewCount = '1 dataset in this list. 1 is ready for a training run.'
+    function Open-CheckViewCard($schema = $dsCoreChoose, $reply = $dsCoreExample, $list = $dsCoreList) {
+        Open-CheckDatasetList $list
+        Complete-CheckDatasetJob 'dinfo' $schema
+        Select-CheckDataset
+        Complete-CheckDatasetJob 'dfiles' $dsCoreFiles
+        Complete-CheckDatasetJob 'drows' $reply
+    }
+    function Get-CheckView {
+        $rows = @(& $dsReadRows)
+        $lines = @(Get-CheckDatasetText)
+        $boxes = @(Get-CheckDatasetBoxes)
+        $pair = if ($boxes.Count -eq 2) { [string]$boxes[0].SelectedItem + ',' + $boxes[1].SelectedItem } else { '' }
+        $parts = ($lines -cmatch '^(ready$|needs mapping$|main |[0-9,]+ rows )') -join '/'
+        $dot = [char]0xB7
+        $warnings = @(Get-CheckDatasetControls | Where-Object {
+            $_ -is [Windows.Controls.TextBlock] -and $_.Visibility -eq 'Visible' -and $_.Text -cin $dsViewWarn, $dsViewMapWarn
+        })
+        return @{
+            Names = $rows.Title.Text -join ','; Marks = $rows.Mark.Text -join ','; Notes = $rows.Note.Text -join ','
+            Status = $ui.DatasetsText.Text; Button = (Get-CheckFavoriteButton).Content; Lines = $lines
+            Boxes = $boxes; Pair = $pair; Warning = $warnings.Text -join ','; View = $script:dSelected
+            Ready = $parts -ceq "ready/main $dot train/7,473 rows   2.2 MB/ready/main $dot test/1,319 rows   0.4 MB"
+            Waiting = $parts -ceq "needs mapping/main $dot train/7,473 rows   2.2 MB/needs mapping/main $dot test/1,319 rows   0.4 MB"
+            Closed = -not $script:dSelected -and $ui.DatasetsCard.Visibility -eq 'Collapsed' -and -not $ui.DatasetsDetail.Children.Count
+        }
+    }
+    function Invoke-CheckViewClick($share = 'Read') {
+        $lock = [IO.File]::Open($script:datasetsFile, 'Open', 'Read', $share)
+        try {
+            & $dsClick (Get-CheckFavoriteButton)
+            return (Get-CheckView)
+        } finally { $lock.Dispose() }
+    }
+    # Block only the fixture writer. Count each attempt, including any from retired controls.
+    function Invoke-CheckViewGuard([scriptblock]$action) {
+        $guardBefore = ${function:Test-UserFileBlocked}
+        $blocks = [Collections.Generic.List[string]]::new()
+        try {
+            ${function:Test-UserFileBlocked} = {
+                param($path)
+                if (& $guardBefore $path) { return $true }
+                if ($path.StartsWith($script:datasetsFile + '.', [StringComparison]::Ordinal) -and $path.EndsWith('.tmp')) {
+                    $blocks.Add($path); return $true
+                }
+                return $false
+            }
+            & $action
+            $seen = Get-CheckView
+            $seen.Blocks = $blocks.Count
+            return $seen
+        } finally { ${function:Test-UserFileBlocked} = $guardBefore }
+    }
+
+    $dsViewChat = '{"dataset_info":{"main":{"features":' + $dsIndexChat.Replace(',"cost":{"dtype":"float64","_type":"Value"}','') +
+        ',"splits":{"train":{"num_examples":7473},"test":{"num_examples":1319}}}}}'
+    $dsViewReply = @'
+{"dataset":"d/x","config":"main","split":"train","features":[{"name":"Count","type":{"_type":"Value","dtype":"string"}},
+{"name":"count","type":{"_type":"Value","dtype":"string"}},{"name":"messages","type":[{"role":{"dtype":"string","_type":"Value"},"content":{"dtype":"string","_type":"Value"}}]}],
+"rows":[{"row":{"Count":"<Q>LONG","count":"LOWER","messages":[{"role":"user","content":"<Ask>"},{"role":"assistant","content":"{Reply}"}]}},
+{"row":{"Count":"second question","count":"second answer","messages":[{"role":"user","content":"next"},{"role":"assistant","content":"last"}]}}]}
+'@
+    $dsViewReply = $dsViewReply.Replace('LONG', ('q' * 200)).Replace('LOWER', ('a' * 203))
+    $dsViewAsk = '<Q>' + ('q' * 96) + [char]0x2026
+    $dsViewAnswer = ('a' * 99) + [char]0x2026
+    function Test-CheckViewChat($seen) {
+        $table = Get-CheckDatasetTable
+        return ($seen.Ready -and $seen.Marks -ceq 'ready' -and $seen.Status -ceq $dsViewCount -and -not $seen.Boxes.Count -and
+            -not ($seen.Lines -cmatch '^User$|^Assistant$|^One example|^Which columns|^Forge does not use|<Q>|second answer') -and
+            $seen.Lines -ccontains 'The first rows, as plain text' -and $table.Children.Count -eq 3 -and
+            $table.Children[0].Text -ceq 'messages' -and $table.Children[1] -is [Windows.Controls.TextBlock] -and
+            $table.Children[1].Text -ceq "user: <Ask>`nassistant: {Reply}" -and $table.Children[2].Text -ceq "user: next`nassistant: last")
+    }
+    function Test-CheckViewPair($seen) {
+        return ($seen.Ready -and $seen.Marks -ceq 'ready' -and $seen.Status -ceq $dsViewCount -and $seen.Pair -ceq 'Count,count' -and
+            $seen.Lines -ccontains 'Forge does not use the column messages.' -and (Test-CheckDatasetExample $dsViewAsk $dsViewAnswer) -and
+            -not ($seen.Lines -cmatch '<Ask>|second answer|^The first rows') -and $seen.Lines -cnotcontains $dsFixNote)
+    }
+
+    Invoke-WithDatasetIndex {
+        $file = $script:datasetsFile
+        Write-CheckIndexBytes $file $dsIndexOld
+        Open-CheckViewCard $dsViewChat $dsViewReply
+        $before = Get-CheckView
+        $old = $before.Boxes; $view = $before.View; $files = $view.dfiles.Result
+        $first = Test-CheckViewPair $before
+        Assert-Check ($first -and $script:dsCalls.Count -eq 4) "the saved pair takes precedence with two clipped sides and an unused column (C3a-view-initial, pair [$($before.Pair)], exact $first, calls $($script:dsCalls.Count))"
+        Write-CheckIndexBytes $file $dsViewEmpty
+        $bytes = Get-CheckIndexDisk
+        $now = Invoke-CheckViewClick
+        $chat = Test-CheckViewChat $now
+        $same = $bytes.Equals((Get-CheckIndexDisk))
+        Assert-Check ($chat -and $same -and $now.Warning -ceq $dsViewWarn -and $now.Button -ceq 'Favorite' -and
+            [object]::ReferenceEquals($view, $now.View) -and [object]::ReferenceEquals($files, $view.dfiles.Result)) "losing the saved pair restores both chat rows on the failed click (C3a-view-shape, boxes $($now.Boxes.Count), chat $chat, warning [$($now.Warning)], same bytes $same)"
+        Update-DatasetsView
+        $again = Get-CheckView
+        $kept = Test-CheckViewChat $again
+        Assert-Check ($kept -and $again.Warning -ceq $dsViewWarn -and $again.Notes -clike 'chat *' -and -not $view.MapNote) "a redraw keeps the chat without old selectors or their note (C3a-view-shape-redraw, chat $kept, note $([bool]$view.MapNote), row [$($again.Notes)])"
+
+        $gone = Invoke-CheckViewGuard {
+            $old[0].SelectedItem = 'count'; $old[1].SelectedItem = 'Count'
+        }
+        Assert-Check ($gone.Blocks -eq 0 -and (Test-CheckViewChat $gone) -and $gone.Warning -ceq $dsViewWarn -and
+            $bytes.Equals((Get-CheckIndexDisk))) "detached selectors cannot write or change the automatic display (C3a-view-retired, attempts $($gone.Blocks), boxes $($gone.Boxes.Count))"
+
+        Write-CheckIndexBytes $file $dsIndexOld
+        $bytes = Get-CheckIndexDisk
+        $pair = Invoke-CheckViewClick
+        $new = $pair.Boxes
+        $changed = $new.Count -eq 2 -and -not [object]::ReferenceEquals($old[0], $new[0]) -and -not [object]::ReferenceEquals($old[1], $new[1])
+        $restored = (Test-CheckViewPair $pair) -and [object]::ReferenceEquals($view, $pair.View) -and $pair.Warning -ceq $dsViewWarn
+        Assert-Check ($restored -and $changed -and $bytes.Equals((Get-CheckIndexDisk))) "the same card returns to the clipped pair with new selectors (C3a-view-return, restored $restored, new $changed, pair [$($pair.Pair)])"
+        $late = Invoke-CheckViewGuard {
+            if ($new.Count -eq 2) { $new[1].SelectedItem = 'Count' }
+            $old[0].SelectedItem = 'Count'; $old[1].SelectedItem = 'count'
+        }
+        Update-DatasetsView; Update-HfJobs
+        $current = Get-CheckView
+        $untouched = $late.Pair -ceq 'Count,Count' -and $current.Pair -ceq 'Count,Count' -and $current.Warning -ceq $dsViewWarn -and
+            [object]::ReferenceEquals($current.View, $view) -and [object]::ReferenceEquals($current.Boxes[0], $new[0]) -and
+            (Test-CheckDatasetExample $dsViewAsk $dsViewAnswer) -and $bytes.Equals((Get-CheckIndexDisk))
+        Assert-Check ($late.Blocks -eq 0 -and $untouched -and $script:dsCalls.Count -eq 4 -and -not $script:hfJobs.Count) "an old event cannot commit or undo a later partial edit (C3a-view-retired-return, attempts $($late.Blocks), pair [$($late.Pair)], kept $untouched, calls $($script:dsCalls.Count))"
+    }
+
+    Invoke-WithDatasetIndex {
+        $file = $script:datasetsFile
+        Write-CheckIndexBytes $file $dsIndexOld
+        $bytes = Get-CheckIndexDisk
+        Open-CheckViewCard $dsViewChat $dsViewReply
+        $files = $script:dSelected.dfiles.Result
+        $now = Invoke-CheckViewClick 'None'
+        $empty = $null -eq $script:dRecords
+        $chat = Test-CheckViewChat $now
+        Assert-Check ($empty -and $chat -and $now.Warning -ceq $dsViewWarn -and $bytes.Equals((Get-CheckIndexDisk))) "an exclusive lock cannot leave a stale pair on the card (C3a-view-exclusive, empty $empty, chat $chat, boxes $($now.Boxes.Count), warning [$($now.Warning)])"
+        Update-DatasetsView
+        $back = Get-CheckView
+        $pair = Test-CheckViewPair $back
+        Assert-Check ($pair -and $back.Warning -ceq $dsViewWarn -and [object]::ReferenceEquals($files, $back.View.dfiles.Result) -and
+            $script:dsCalls.Count -eq 4) "an ordinary redraw after release recovers the pair with the same files (C3a-view-unlock, pair $pair, warning [$($back.Warning)], calls $($script:dsCalls.Count))"
+    }
+
+    Invoke-WithDatasetIndex {
+        $file = $script:datasetsFile
+        Write-CheckIndexBytes $file $dsIndexOld
+        $bytes = Get-CheckIndexDisk
+        $lock = [IO.File]::Open($file, 'Open', 'Read', 'None')
+        try {
+            Open-CheckViewCard $dsViewChat $dsViewReply
+            $start = Get-CheckView
+            $chat = Test-CheckViewChat $start
+            $files = $start.View.dfiles.Result
+        } finally { $lock.Dispose() }
+        Assert-Check ($chat -and -not $start.Warning -and $start.Notes -clike 'chat *') "a cold locked record starts with an automatic chat (C3a-view-cold, chat $chat, boxes $($start.Boxes.Count), row [$($start.Notes)])"
+        $now = Invoke-CheckViewClick
+        $mapped = Test-CheckViewPair $now
+        $same = $bytes.Equals((Get-CheckIndexDisk))
+        Assert-Check ($mapped -and $same -and $now.Warning -ceq $dsViewWarn -and [object]::ReferenceEquals($files, $now.View.dfiles.Result) -and
+            $script:dsCalls.Count -eq 4) "a fresh pair uses its own two sides instead of a chat cell (C3a-view-reverse, pair [$($now.Pair)], exact $mapped, warning [$($now.Warning)], same bytes $same)"
+        Update-DatasetsView; Update-HfJobs
+        $again = Get-CheckView
+        $kept = Test-CheckViewPair $again
+        Assert-Check ($kept -and $again.Warning -ceq $dsViewWarn -and $again.Notes -clike 'questions *' -and
+            [object]::ReferenceEquals($now.Boxes[0], $again.Boxes[0]) -and $script:dsCalls.Count -eq 4) "a redraw preserves the recovered pair and its selectors (C3a-view-reverse-redraw, pair $kept, row [$($again.Notes)], calls $($script:dsCalls.Count))"
+        Open-CheckViewCard $dsViewChat $dsViewReply
+        $fresh = Get-CheckView
+        $reopened = Test-CheckViewPair $fresh
+        Assert-Check ($reopened -and -not $fresh.Warning -and $bytes.Equals((Get-CheckIndexDisk)) -and $script:dsCalls.Count -eq 7) "a new selection reads the same saved pair without an old warning (C3a-view-reopen, pair $reopened, warning [$($fresh.Warning)], calls $($script:dsCalls.Count))"
+    }
+
+    Invoke-WithDatasetIndex {
+        $file = $script:datasetsFile
+        $schema = $dsCoreChoose.Replace('Ticket', 'Count').Replace('-reply', 'count').Replace('ticket', 'text')
+        $reply = $dsCoreExample.Replace('Ticket', 'Count').Replace('-reply', 'count').Replace('ticket', 'text')
+        Write-CheckIndexBytes $file $dsIndexOld
+        Open-CheckViewCard $schema $reply
+        $first = Test-CheckDatasetExample 'upper sample' 'reply sample'
+        Write-CheckIndexBytes $file $dsViewEmpty
+        $bytes = Get-CheckIndexDisk
+        $now = Invoke-CheckViewClick
+        $table = Get-CheckDatasetTable
+        $plain = $table.Children.Count -eq 3 -and $table.Children[0].Text -ceq 'text' -and $table.Children[1].Text -ceq 'lower sample' -and
+            $table.Children[2].Text -ceq 'next lower' -and $now.Ready -and $now.Marks -ceq 'ready' -and -not $now.Boxes.Count -and
+            -not ($now.Lines -cmatch 'upper sample|reply sample|^User$|^Assistant$|^Forge does not use')
+        Assert-Check ($first -and $plain -and $now.Warning -ceq $dsViewWarn -and $bytes.Equals((Get-CheckIndexDisk))) "loss of a pair also restores the automatic text column (C3a-view-text, first $first, text $plain, boxes $($now.Boxes.Count))"
+        Update-DatasetsView
+        $row = (Get-CheckView).Notes
+        Write-CheckIndexBytes $file $dsIndexOld
+        $bytes = Get-CheckIndexDisk
+        $back = Invoke-CheckViewClick
+        $pair = Test-CheckDatasetExample 'upper sample' 'reply sample'
+        Assert-Check ($row -clike 'plain text *' -and $back.Pair -ceq 'Count,count' -and $pair -and $back.Ready -and
+            $back.Warning -ceq $dsViewWarn -and $bytes.Equals((Get-CheckIndexDisk)) -and $script:dsCalls.Count -eq 4) "restoring the choice gives the question and answer again (C3a-view-text-return, row [$row], pair $pair, calls $($script:dsCalls.Count))"
     }
 
     $script:mTab = 'Search'; $script:mSelected = 'a/coder-GGUF'
