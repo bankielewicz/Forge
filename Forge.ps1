@@ -4445,6 +4445,7 @@ function Save-SetupReport {
 # ---------------------------------------------------------------------------
 
 $script:hfSite = 'https://huggingface.co'
+$script:hfDataSite = 'https://datasets-server.huggingface.co'
 $script:hfClient = $null
 $script:hfJobs = @{}                # kind -> the one request of that kind that is open
 $script:hfCache = @{}               # repo -> its details, for this session (never a failure)
@@ -4779,12 +4780,64 @@ function Get-HfModels([string]$repo) {
     return @($d.Models)
 }
 
+# ---- the list of datasets ----
+
+# Each tab asks a fixed question. Only Search uses the words in the box.
+function Get-DatasetListUri([string]$tab, [string]$query, [string]$cursor) {
+    $search = ''
+    switch -CaseSensitive ($tab) {
+        'Chat'            { $filter = 'task_categories:text-generation' }
+        'Questions'       { $filter = 'task_categories:question-answering' }
+        'Code'            { $filter = 'task_categories:text-generation'; $search = 'code' }
+        'Most downloaded' { $filter = 'modality:text' }
+        'Search'          {
+            $filter = 'modality:text'
+            if (Test-HfQuery $query) { $search = [uri]::EscapeDataString($query) }
+        }
+        default { return '' }
+    }
+    $u = "$($script:hfSite)/api/datasets?filter=$filter&sort=downloads&direction=-1&limit=30" + '&expand[]=gated&expand[]=downloads&expand[]=likes&expand[]=tags&expand[]=private'
+    if ($search) { $u += '&search=' + $search }
+    if ($cursor -cmatch '^[A-Za-z0-9%=_.~+/-]{1,2000}\z') { $u += '&cursor=' + $cursor }
+    return $u
+}
+
+function Select-DatasetList($entries) {
+    foreach ($entry in $entries) {
+        if ($entry.private -or $entry.id -isnot [string] -or -not (Test-HfName $entry.id) -or $entry.id -match '\s') { continue }
+        $gated = ($entry.gated -is [bool] -and $entry.gated) -or ($entry.gated -is [string] -and $entry.gated -cin 'auto', 'manual')
+        $hasText = $false; $other = ''; $license = ''
+        foreach ($tag in $entry.tags) {
+            if ($tag -isnot [string]) { continue }
+            if ($tag -ceq 'modality:text') { $hasText = $true }
+            if (-not $other) {
+                switch -CaseSensitive ($tag) {
+                    'modality:image'   { $other = 'images' }
+                    'modality:audio'   { $other = 'audio' }
+                    'modality:video'   { $other = 'video' }
+                    'modality:tabular' { $other = 'tables' }
+                }
+            }
+            if (-not $license -and $tag -cmatch '^license:([A-Za-z0-9._+-]{1,40})\z') { $license = $Matches[1] }
+        }
+        $downloads = 0L; $likes = 0L
+        [void][long]::TryParse([string]$entry.downloads, [ref]$downloads)
+        [void][long]::TryParse([string]$entry.likes, [ref]$likes)
+        [pscustomobject]@{
+            Repo = $entry.id; Downloads = $downloads; Likes = $likes; Gated = $gated
+            HasText = $hasText; Other = $other; License = $license
+        }
+    }
+}
+
 # ---- the background requests ----
 
 # One open request for each kind. A new request of a kind replaces the old one: its answer is never read.
 function Start-HfJob([string]$kind, [string]$uri, [scriptblock]$done, $state) {
     if (-not $script:hfClient) {
-        $script:hfClient = [System.Net.Http.HttpClient]::new()
+        $script:hfHandler = [System.Net.Http.HttpClientHandler]::new()
+        $script:hfHandler.UseCookies = $false
+        $script:hfClient = [System.Net.Http.HttpClient]::new($script:hfHandler)
         $script:hfClient.Timeout = [TimeSpan]::FromSeconds(25)
         [void]$script:hfClient.DefaultRequestHeaders.UserAgent.TryParseAdd('Forge')
     }
@@ -7093,6 +7146,58 @@ if ($SelfTest) {
     # the order of answers: a description before the details; a failure, then a new try; a 429
     $ans = { param($ok, $code, $text) [pscustomobject]@{ Ok = $ok; Code = $code; Text = $text; Link = ''; Error = "code $code" } }
     $keepSite = $script:hfSite; $script:hfSite = 'http://127.0.0.1:9'     # no request leaves this computer in this test
+    $keepDataSite = $script:hfDataSite; $script:hfDataSite = 'http://127.0.0.1:9'
+
+    # The five questions have fixed addresses. A name of a tab is never part of the address.
+    $dsPrefix = "$($script:hfSite)/api/datasets?filter="
+    $dsFields = '&sort=downloads&direction=-1&limit=30&expand[]=gated&expand[]=downloads&expand[]=likes&expand[]=tags&expand[]=private'
+    $dsChatUri = $dsPrefix + 'task_categories:text-generation' + $dsFields
+    $dsTextUri = $dsPrefix + 'modality:text' + $dsFields
+    $dsUris = [ordered]@{
+        Chat = $dsChatUri
+        Questions = $dsPrefix + 'task_categories:question-answering' + $dsFields
+        Code = $dsChatUri + '&search=code'
+        'Most downloaded' = $dsTextUri
+        Search = $dsTextUri + '&search=two%20words'
+    }
+    $dsBadUris = @()
+    $dsMissing = Get-MissingFunctions 'Get-DatasetListUri'
+    if ($dsMissing) { $dsBadUris += $dsMissing } else {
+        foreach ($dsKey in $dsUris.Keys) {
+            $dsUri = Get-DatasetListUri $dsKey 'two words' ''
+            if ($dsUri -cne $dsUris[$dsKey]) { $dsBadUris += "$dsKey [$dsUri]" }
+        }
+    }
+    Assert-Check (-not $dsBadUris.Count) "each dataset tab has its own address and a search escapes spaces (C1-a, wrong addresses [$($dsBadUris -join ', ')])"
+    $dsRejected = @()
+    if ($dsMissing) { $dsRejected += $dsMissing } else {
+        foreach ($dsQuery in 'a&b', 'one#two', 'a&filter=x', 'a/b', 'a', ('c' * 61)) {
+            if ((Get-DatasetListUri 'Search' $dsQuery 'bad&more') -cne $dsTextUri) { $dsRejected += $dsQuery }
+        }
+        if ((Get-DatasetListUri 'Chat' '' 'ab%3D') -cne ($dsChatUri + '&cursor=ab%3D')) { $dsRejected += 'good cursor lost' }
+        if ((Get-DatasetListUri 'Chat&extra' 'words' '') -cne '') { $dsRejected += 'bad tab' }
+    }
+    Assert-Check (-not $dsRejected.Count) "dataset addresses keep a good cursor and drop bad words, cursors and tabs (C1-a, errors [$($dsRejected -join ', ')])"
+
+    # Only the fields that the list asks for. No tag or name can supply markup.
+    $dsEntries = @'
+[
+    {"id":"a/one","private":false,"gated":false,"downloads":1800000,"likes":7,"tags":["modality:text","modality:audio","modality:image","license:cc-by-4.0","license:other"]},
+    {"id":"b/two","gated":"auto","tags":["modality:image","license:<bad>"]},
+    {"id":"c/three","gated":"manual","tags":["modality:video","modality:text-more","license:a_b+c"]},
+    {"id":"d/four","gated":true,"tags":["modality:tabular"]},
+    {"id":"e/five","gated":false,"tags":["modality:other","Modality:text","license:12345678901234567890123456789012345678901"]},
+    {"id":"f/hidden","private":true},{"id":"g/../bad"},{"id":"h/<bad>"}
+]
+'@ | ConvertFrom-Json
+    $dsRows = @()
+    if (-not (Get-MissingFunctions 'Select-DatasetList')) { $dsRows = @(Select-DatasetList $dsEntries) }
+    $dsNames = $dsRows.Repo -join ','
+    $dsGates = $dsRows.Gated -join ','
+    Assert-Check ($dsNames -ceq 'a/one,b/two,c/three,d/four,e/five' -and $dsGates -ceq 'False,True,True,True,False' -and $dsRows[0].Downloads -eq 1800000 -and $dsRows[0].Likes -eq 7) "the dataset list keeps public names, counts and gates (C1-b, names [$dsNames], gated [$dsGates], counts [$($dsRows[0].Downloads), $($dsRows[0].Likes)])"
+    $dsTags = ($dsRows | ForEach-Object { "$($_.HasText)/$($_.Other)/$($_.License)" }) -join ','
+    Assert-Check ($dsTags -ceq 'True/audio/cc-by-4.0,False/images/,False/video/a_b+c,False/tables/,False//') "only exact dataset tags and short plain licences count (C1-b, tags [$dsTags])"
+
     $script:mTab = 'Search'; $script:mSelected = 'a/coder-GGUF'
     [void]$script:hfCache.Remove('a/coder-GGUF'); [void]$script:hfReadme.Remove('a/coder-GGUF')
     Show-SelectedDetail 'a/coder-GGUF'
@@ -7107,6 +7212,7 @@ if ($SelfTest) {
     Receive-Detail (& $ans $false 0 '') 'b/fail-GGUF'
     $f1 = "in hfCache: $($script:hfCache.ContainsKey('b/fail-GGUF')), list: $(Get-ListState 'b/fail-GGUF' $hwT2)"
     Select-Model 'b/fail-GGUF'; $f2 = "failure cleared: $(-not $script:hfFail.ContainsKey('b/fail-GGUF')), list: $(Get-ListState 'b/fail-GGUF' $hwT2), a request is open: $($script:hfJobs.ContainsKey('detail'))"
+    Assert-Check ($null -ne $script:hfHandler -and -not $script:hfHandler.UseCookies) "the client for the lists sends no cookies (C1-a, UseCookies [$($script:hfHandler.UseCookies)])"
     $script:hfJobs.Clear()
     Receive-Detail (& $ans $true 200 ($fakeDetail | ConvertTo-Json -Depth 6)) 'a/coder-GGUF'
     "a failure, then a new try: $f1 | after a new selection: $f2 | a later success: $(Get-ListState 'a/coder-GGUF' $hwT2)"
@@ -7237,6 +7343,7 @@ if ($SelfTest) {
     Show-Page 'Server'; $script:mTab = ''; $script:mItems = @(); $script:mSelected = ''; $script:mShown = ''
     $script:fitQueue.Clear()
     $script:hfSlowUntil = [datetime]::MinValue; $script:hfSite = $keepSite; $script:mSelected = ''; $script:mTab = ''
+    $script:hfDataSite = $keepDataSite
     $now = [datetime]::UtcNow
     $jsonDate = ('{"d":"' + $now.AddDays(-3).ToString('yyyy-MM-ddTHH:mm:ss.fffZ') + '"}' | ConvertFrom-Json).d
     "age: 14 hours [$(Format-Age $now.AddHours(-14))] | 36 hours [$(Format-Age $now.AddHours(-36))] | from JSON, 3 days [$(Format-Age $jsonDate)] | text [$(Format-Age $now.AddDays(-45).ToString('o'))] | 400 days [$(Format-Age $now.AddDays(-400))] | 800 days [$(Format-Age $now.AddDays(-800))] | bad [$(Format-Age 'x')]"
