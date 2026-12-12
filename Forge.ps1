@@ -6050,10 +6050,19 @@ function Receive-DatasetsPage($a, [string]$address) {
     Update-DatasetsView
 }
 
+function Get-DatasetFocusedElement { return [Windows.Input.Keyboard]::FocusedElement }
+
+function Set-DatasetFocusedElement($control) { [void]$control.Focus() }
+
 function Update-DatasetsView {
     if ($script:dTab -eq 'Favorites') { Sync-DatasetFavorites }
+    $focused = Get-DatasetFocusedElement
+    $focusedItem = $null
+    if ($focused -is [Windows.Controls.Button] -and $focused.Content -is [Windows.Controls.Grid] -and
+        $ui.DatasetsList.Children.Contains($focused)) { $focusedItem = $focused.Tag }
     $ui.DatasetsList.Children.Clear()
-    $shown = 0; $ready = 0
+    $shown = 0; $ready = 0; $focusButton = $null; $rowButtons = @()
+    $brush = [Windows.Media.BrushConverter]::new()
     foreach ($item in $script:dItems) {
         $info = Get-DatasetInfo $item
         if ($info.Shape.Mark -eq 'Ready') { $ready++ }
@@ -6083,9 +6092,16 @@ function Update-DatasetsView {
         [Windows.Controls.Grid]::SetRow($note, 1); [Windows.Controls.Grid]::SetColumn($note, 1)
         [void]$lines.Children.Add($note)
         $b = [Windows.Controls.Button]::new()
-        $b.Content = $lines; $b.Style = $win.FindResource('Row'); $b.Margin = [Windows.Thickness]::new(0)
-        $b.Focusable = $false; $b.IsHitTestVisible = $false
+        $b.Content = $lines; $b.Tag = $item; $b.Style = $win.FindResource('Row'); $b.Margin = [Windows.Thickness]::new(0)
+        $b.Add_Click({
+            param($sender, $e)
+            try {
+                if ($ui.DatasetsList.Children.Contains($sender)) { Select-Dataset $sender.Tag }
+            } catch { Set-DatasetsStatus "Failed: $_" }
+        })
         [void]$ui.DatasetsList.Children.Add($b)
+        $rowButtons += $b
+        if ([object]::ReferenceEquals($focusedItem, $item)) { $focusButton = $b }
     }
     if ($script:dCursor -and -not $script:hfJobs.ContainsKey('dlist')) {
         $more = [Windows.Controls.Button]::new(); $more.Content = 'More'; $more.Margin = [Windows.Thickness]::new(14, 10, 14, 10)
@@ -6098,6 +6114,11 @@ function Update-DatasetsView {
         $ui.DatasetsText.Text = "$shown $noun in this list. $ready $verb ready for a training run."
     }
     if ($script:dSelected) { Show-DatasetDetail }
+    $selected = $script:dSelected.Item
+    foreach ($button in $rowButtons) {
+        $button.Background = $brush.ConvertFromString($(if ([object]::ReferenceEquals($button.Tag, $selected)) { '#2A2F38' } else { '#00000000' }))
+    }
+    if ($focusButton -and $ui.DatasetsList.Children.Contains($focusButton)) { Set-DatasetFocusedElement $focusButton }
 }
 
 # A detail lives only as long as the selected row. A held job can still report a viewer wait.
@@ -9422,7 +9443,7 @@ if ($SelfTest) {
         }
         Assert-Check (($dsPositions -join ',') -ceq '0/0/2,1/0/1,1/1/1' -and $dsContentOk -and $dsWrapOk) "the full name wraps above the mark and its note (C1R-board, $dsLayout, row/column/span [$dsPositions], content $dsContentOk, wrapped $dsWrapOk)"
         $dsColors = (@(& $dsReadRows) | ForEach-Object { "$($_.Mark.Text)=$($_.Mark.Foreground.Color)" }) -join ','
-        Assert-Check ($dsColors -ceq 'ready=#FF5FD39A,needs mapping=#FFF2C14E,needs your token=#FFF2C14E,not for training=#FFA3A9B5' -and $dsButton.Style -eq $win.FindResource('Row') -and -not $dsButton.IsHitTestVisible -and -not $dsButton.Focusable) "the list keeps the row style and mark colors with no selection (C1R-colors, marks [$dsColors], focus $($dsButton.Focusable), clicks $($dsButton.IsHitTestVisible))"
+        Assert-Check ($dsColors -ceq 'ready=#FF5FD39A,needs mapping=#FFF2C14E,needs your token=#FFF2C14E,not for training=#FFA3A9B5' -and $dsButton.Style -eq $win.FindResource('Row') -and $dsButton.IsHitTestVisible -and $dsButton.Focusable) "the list keeps the row style and mark colors with no selection (C1R-colors, marks [$dsColors], focus $($dsButton.Focusable), clicks $($dsButton.IsHitTestVisible))"
 
         # Fail before the job has a task. Move each wait back to test the next start.
         & $dsReviewList $dsPublic
@@ -13330,6 +13351,196 @@ if ($SelfTest) {
         $current = (Test-CheckViewTicket $now) -and (Test-CheckViewKept $before $now) -and [object]::ReferenceEquals($files, $now.View.dfiles.Result)
         Assert-Check ($current -and -not $now.Blocks -and $bytes.Equals((Get-CheckIndexDisk)) -and -not $script:hfJobs.Count -and
             $script:dsCalls.Count -eq 6) "the new card takes its own reply and keeps its files (C3a-reply-current, current $current, pair [$($now.Pair)], writes $($now.Blocks), jobs $($script:hfJobs.Count), calls $($script:dsCalls.Count))"
+    }
+
+    function Get-CheckDatasetRowButtons {
+        @($ui.DatasetsList.Children | Where-Object {
+            $_ -is [Windows.Controls.Button] -and $_.Content -is [Windows.Controls.Grid]
+        })
+    }
+    function Get-CheckDatasetRowButton([string]$repo) {
+        Get-CheckDatasetRowButtons | Where-Object { $_.Content.Children[0].Text -ceq $repo } | Select-Object -First 1
+    }
+    function Test-CheckDatasetRowSelected($button) {
+        return ($button -and $button.Background -and $button.Background.Color.ToString() -ceq '#FF2A2F38')
+    }
+
+    Invoke-WithDatasetIndex {
+        $list = '[{"id":"a/shared","tags":["modality:text"]},{"id":"b/shared","tags":["modality:text"]}]'
+        Open-CheckDatasetList $list
+        Complete-CheckDatasetJob 'dinfo' $dsCoreInfo
+        Complete-CheckDatasetJob 'dinfo' $dsCoreInfo
+        $rows = @(Get-CheckDatasetRowButtons)
+        $second = $rows[1]
+        $controls = $rows.Count -eq 2 -and $rows[0].Style -eq $win.FindResource('Row') -and
+            $rows[0].IsEnabled -and $rows[0].IsHitTestVisible -and $rows[0].Focusable -and $rows[0].IsTabStop -and
+            $rows[0].Visibility -eq 'Visible' -and [object]::ReferenceEquals($rows[0].Tag, $script:dItems[0])
+        Assert-Check $controls "the real dataset row is an enabled focusable Row button and tab stop (C2b-connect-row-controls, rows $($rows.Count), enabled $($rows[0].IsEnabled), hit $($rows[0].IsHitTestVisible), focus $($rows[0].Focusable), tab $($rows[0].IsTabStop))"
+
+        & $dsClick $second
+        $selected = $script:dSelected -and $script:dSelected.Repo -ceq 'b/shared' -and
+            (Get-CheckDatasetText) -ccontains 'b/shared' -and (Test-CheckDatasetRowSelected (Get-CheckDatasetRowButton 'b/shared')) -and
+            -not (Test-CheckDatasetRowSelected (Get-CheckDatasetRowButton 'a/shared'))
+        Assert-Check $selected "the routed Click selects its own same-suffix row and highlight (C2b-connect-row-click, selected [$($script:dSelected.Repo)], calls $($script:dsCalls.Count))"
+
+        & $dsClick (Get-CheckDatasetRowButton 'a/shared')
+        & $dsClick (Get-CheckDatasetRowButton 'b/shared')
+        & $dsClick (Get-CheckDatasetRowButton 'a/shared')
+        $rapid = $script:dSelected.Repo -ceq 'a/shared' -and $script:hfJobs.Count -eq 2 -and
+            [object]::ReferenceEquals($script:hfJobs['dfiles'].State.View.Item, $script:dByName['b/shared']) -and
+            (Test-CheckDatasetRowSelected (Get-CheckDatasetRowButton 'a/shared'))
+        Assert-Check $rapid "rapid B, A, B, A clicks keep the last row while the earlier viewer jobs finish (C2b-connect-row-rapid, selected [$($script:dSelected.Repo)], jobs $($script:hfJobs.Count), calls $($script:dsCalls.Count))"
+
+        Complete-CheckDatasetJob 'drows' ($dsCoreRows.Replace('d/x', 'b/shared'))
+        Complete-CheckDatasetJob 'dfiles' ($dsCoreFiles.Replace('d/x', 'b/shared'))
+        Complete-CheckDatasetJob 'drows' ($dsCoreRows.Replace('d/x', 'a/shared'))
+        Complete-CheckDatasetJob 'dfiles' ($dsCoreFiles.Replace('d/x', 'a/shared'))
+        $rowsFirst = $script:dSelected.Repo -ceq 'a/shared' -and $script:dSelected.drows.Result.Rows[0].Cells[0] -ceq 'first sample' -and
+            $script:dSelected.drows.Result.Rows[0].Cells[1] -ceq 'first reply' -and
+            (Test-CheckDatasetRowSelected (Get-CheckDatasetRowButton 'a/shared')) -and -not $script:hfJobs.Count
+        Assert-Check $rowsFirst "the last row takes preview then files after stale replies drain (C2b-connect-row-rows-first, selected [$($script:dSelected.Repo)], calls $($script:dsCalls.Count))"
+
+        & $dsClick (Get-CheckDatasetRowButton 'b/shared')
+        Complete-CheckDatasetJob 'dfiles' ($dsCoreFiles.Replace('d/x', 'b/shared'))
+        Complete-CheckDatasetJob 'drows' ($dsCoreRows.Replace('d/x', 'b/shared'))
+        $filesFirst = $script:dSelected.Repo -ceq 'b/shared' -and $script:dSelected.drows.Result.Rows[0].Cells[0] -ceq 'first sample' -and
+            $script:dSelected.drows.Result.Rows[0].Cells[1] -ceq 'first reply' -and
+            (Test-CheckDatasetRowSelected (Get-CheckDatasetRowButton 'b/shared')) -and -not $script:hfJobs.Count
+        Assert-Check $filesFirst "a row selected through its button takes files then preview (C2b-connect-row-files-first, selected [$($script:dSelected.Repo)], calls $($script:dsCalls.Count))"
+    }
+
+    Invoke-WithDatasetIndex {
+        Open-CheckDatasetList
+        Complete-CheckDatasetJob 'dinfo' $dsCoreInfo
+        $old = Get-CheckDatasetRowButton 'd/x'
+        $before = $script:dsCalls.Count
+        Update-DatasetsView
+        $current = Get-CheckDatasetRowButton 'd/x'
+        & $dsClick $old
+        $detached = -not $script:dSelected -and $script:dsCalls.Count -eq $before
+        & $dsClick $current
+        $live = $script:dSelected.Repo -ceq 'd/x' -and $script:dsCalls.Count -eq $before + 2
+        Complete-CheckDatasetJob 'dfiles' $dsCoreFiles
+        Complete-CheckDatasetJob 'drows' $dsCoreRows
+        Update-DatasetsView
+        $redrawn = Get-CheckDatasetRowButton 'd/x'
+        Clear-DatasetDetail
+        & $dsClick $current
+        $oldAgain = -not $script:dSelected
+        & $dsClick $redrawn
+        $redrawWorks = $script:dSelected.Repo -ceq 'd/x'
+        Complete-CheckDatasetJob 'dfiles' $dsCoreFiles
+        Complete-CheckDatasetJob 'drows' $dsCoreRows
+        Assert-Check ($detached -and $live -and $oldAgain -and $redrawWorks) "a detached row stays inert and the current redraw keeps its own action (C2b-connect-row-detached, first $detached, current $live, old again $oldAgain, redraw $redrawWorks, calls $($script:dsCalls.Count))"
+
+        $prior = $redrawn
+        Open-DatasetsTab 'Questions'
+        & $dsFinish 'dlist' (& $ans $true 200 $dsCoreList)
+        Update-HfJobs
+        $fresh = Get-CheckDatasetRowButton 'd/x'
+        $queryCalls = $script:dsCalls.Count
+        & $dsClick $prior
+        $oldQuery = -not $script:dSelected -and $script:dsCalls.Count -eq $queryCalls
+        & $dsClick $fresh
+        $newQuery = $script:dSelected.Repo -ceq 'd/x' -and [object]::ReferenceEquals($script:dSelected.Item, $fresh.Tag) -and
+            $script:dsCalls.Count -eq $queryCalls + 2
+        Assert-Check ($oldQuery -and $newQuery) "a repeated query reuses the spelling without reviving its old button (C2b-connect-row-query, old $oldQuery, current $newQuery, calls $($script:dsCalls.Count))"
+    }
+
+    Invoke-WithDatasetIndex {
+        Write-CheckIndexBytes $script:datasetsFile $dsViewChoice
+        Open-CheckDatasetList
+        Complete-CheckDatasetJob 'dinfo' $dsCoreChoose
+        $button = Get-CheckDatasetRowButton 'd/x'
+        $peer = [Windows.Automation.Peers.ButtonAutomationPeer]::new($button)
+        $provider = $peer.GetPattern([Windows.Automation.Peers.PatternInterface]::Invoke)
+        if ($provider) {
+            $provider.Invoke()
+            $button.Dispatcher.Invoke([Action]{}, [Windows.Threading.DispatcherPriority]::ApplicationIdle)
+        }
+        $invoked = $provider -and $script:dSelected.Repo -ceq 'd/x' -and (Get-CheckDatasetText) -ccontains 'd/x' -and
+            (Test-CheckDatasetRowSelected (Get-CheckDatasetRowButton 'd/x'))
+        Assert-Check $invoked "the WPF automation peer invokes the real row once through its native action (C2b-connect-row-invoke, provider $([bool]$provider), selected [$($script:dSelected.Repo)], calls $($script:dsCalls.Count))"
+        Complete-CheckDatasetJob 'dfiles' $dsCoreFiles
+        Complete-CheckDatasetJob 'drows' $dsCoreExample
+        $boxes = @(Get-CheckDatasetBoxes)
+        if ($boxes.Count -eq 2) { $boxes[0].SelectedItem = 'Ticket'; $boxes[1].SelectedItem = '-reply' }
+        $saved = Get-DatasetsData -Fresh
+        Update-DatasetsView
+        $mapped = $saved.mappings.Count -eq 1 -and $saved.mappings[0].ask -ceq 'Ticket' -and $saved.mappings[0].answer -ceq '-reply' -and
+            $script:dSelected.Repo -ceq 'd/x' -and (Test-CheckDatasetRowSelected (Get-CheckDatasetRowButton 'd/x')) -and
+            (Test-CheckDatasetExample 'upper sample' 'reply sample')
+        Assert-Check $mapped "selectors opened from the row keep their saved mapping and highlight through a new view (C2b-connect-row-mapping, boxes $($boxes.Count), saved $($saved.mappings.Count), selected [$($script:dSelected.Repo)])"
+    }
+
+    Invoke-WithDatasetIndex {
+        Write-CheckIndexBytes $script:datasetsFile $dsViewChoice
+        Open-CheckDatasetList
+        Complete-CheckDatasetJob 'dinfo' $dsCoreChoose
+        & $dsClick (Get-CheckDatasetRowButton 'd/x')
+        Complete-CheckDatasetJob 'dfiles' $dsCoreFiles
+        Complete-CheckDatasetJob 'drows' $dsCoreExample
+        $missingFocus = Get-MissingFunctions 'Get-DatasetFocusedElement', 'Set-DatasetFocusedElement'
+        $restored = $false; $searchKept = $false; $columnKept = $false; $sets = 0
+        if (-not $missingFocus) {
+            $getFocus = ${function:Get-DatasetFocusedElement}; $setFocus = ${function:Set-DatasetFocusedElement}
+            try {
+                $script:dsCheckFocus = Get-CheckDatasetRowButton 'd/x'
+                ${function:Get-DatasetFocusedElement} = { $script:dsCheckFocus }
+                ${function:Set-DatasetFocusedElement} = { param($control) $script:dsCheckFocus = $control; $script:dsCheckFocusSets++ }
+                $script:dsCheckFocusSets = 0
+                $item = $script:dsCheckFocus.Tag
+                Update-DatasetsView
+                $restored = $script:dsCheckFocusSets -eq 1 -and (Get-CheckDatasetRowButtons) -contains $script:dsCheckFocus -and
+                    [object]::ReferenceEquals($item, $script:dsCheckFocus.Tag)
+                $script:dsCheckFocus = $ui.DatasetsSearchBox; $sets = $script:dsCheckFocusSets
+                Update-DatasetsView
+                $searchKept = $script:dsCheckFocusSets -eq $sets -and [object]::ReferenceEquals($script:dsCheckFocus, $ui.DatasetsSearchBox)
+                $box = @(Get-CheckDatasetBoxes)[0]; $script:dsCheckFocus = $box
+                Update-DatasetsView
+                $columnKept = $script:dsCheckFocusSets -eq $sets -and [object]::ReferenceEquals($script:dsCheckFocus, $box)
+                $sets = $script:dsCheckFocusSets
+            } finally {
+                ${function:Get-DatasetFocusedElement} = $getFocus; ${function:Set-DatasetFocusedElement} = $setFocus
+                Remove-Variable dsCheckFocus, dsCheckFocusSets -Scope Script -ErrorAction Ignore
+            }
+        }
+        Assert-Check (-not $missingFocus -and $restored -and $searchKept -and $columnKept -and $sets -eq 1) "an owned row alone receives restored focus across redraws (C2b-connect-row-focus, missing [$missingFocus], restored $restored, search $searchKept, column $columnKept, sets $sets)"
+    }
+
+    Invoke-WithDatasetIndex {
+        $list = '[{"id":"d/x","tags":["modality:text"]},{"id":"d/map","tags":["modality:text"]}]'
+        Open-CheckDatasetList $list '<https://example.invalid/a?cursor=next>; rel="next"'
+        Complete-CheckDatasetJob 'dinfo' $dsCoreInfo
+        Complete-CheckDatasetJob 'dinfo' $dsCoreChoose
+        & $dsClick (Get-CheckDatasetRowButton 'd/map')
+        $beforeJobs = $script:hfJobs.Count
+        $beforeMore = @($ui.DatasetsList.Children | Where-Object Content -eq 'More').Count
+        $ui.DatasetsReadyChk.IsChecked = $true; & $dsClick $ui.DatasetsReadyChk
+        $shown = @(Get-CheckDatasetRowButtons)
+        $afterMore = @($ui.DatasetsList.Children | Where-Object Content -eq 'More').Count
+        $filtered = -not $script:dSelected -and $ui.DatasetsCard.Visibility -eq 'Collapsed' -and $shown.Count -eq 1 -and
+            $shown[0].Content.Children[0].Text -ceq 'd/x' -and -not (Test-CheckDatasetRowSelected $shown[0]) -and
+            $script:hfJobs.Count -eq $beforeJobs -and $beforeMore -eq 1 -and $afterMore -eq 1 -and
+            $ui.DatasetsText.Text -ceq '1 dataset in this list. 1 is ready for a training run.'
+        Assert-Check $filtered "Ready only clears a hidden selection without changing More or active jobs (C2b-connect-row-filter, selected $([bool]$script:dSelected), rows $($shown.Count), jobs $beforeJobs/$($script:hfJobs.Count), More $beforeMore/$afterMore, status [$($ui.DatasetsText.Text)])"
+    }
+
+    Invoke-WithDatasetIndex {
+        Open-CheckDatasetList
+        Complete-CheckDatasetJob 'dinfo' $dsCoreInfo
+        & $dsClick (Get-CheckDatasetRowButton 'd/x')
+        $calls = $script:dsCalls.Count
+        Add-DatasetEntries @(@{ id = 'd/x'; tags = @('modality:text'); gated = 'manual' })
+        Update-DatasetsView
+        $limited = $script:dSelected -and $script:dSelected.Repo -ceq 'd/x' -and
+            (Test-CheckDatasetRowSelected (Get-CheckDatasetRowButton 'd/x')) -and
+            (Get-CheckDatasetText) -ccontains 'needs your token' -and $script:dsCalls.Count -eq $calls
+        Add-DatasetEntries @(@{ id = 'd/x'; tags = @('modality:text'); private = $true })
+        Update-DatasetsView
+        $removed = -not $script:dSelected -and -not (Get-CheckDatasetRowButtons).Count -and
+            $ui.DatasetsCard.Visibility -eq 'Collapsed' -and $script:dsCalls.Count -eq $calls
+        Assert-Check ($limited -and $removed) "later access limits keep the refusal card and a removed row clears every stale control (C2b-connect-row-access, limited $limited, removed $removed, calls $($script:dsCalls.Count))"
     }
 
     $script:mTab = 'Search'; $script:mSelected = 'a/coder-GGUF'
