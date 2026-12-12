@@ -132,6 +132,48 @@ jobs:
                   Write-Host "$Stage exit $code after $($timer.Elapsed.TotalSeconds) seconds"
                   if ($code -ne 0) {
                       if ($Stage -eq 'measure-train' -and $code -eq 42) { throw 'bitsandbytes import failed' }
+                      if ([string]::Equals($Stage, 'smoke', [StringComparison]::Ordinal)) {
+                          $record = $stderr.GetAwaiter().GetResult()
+                          $common = @('timeout', 'system error', 'invalid JSON', 'import error', 'operation error')
+                          $reasons = @{
+                              'setup' = @('wrong mode', 'need two interpreters', 'missing or empty product',
+                                  'source pin mismatch', 'missing program')
+                              'fixture' = @('output already exists', 'missing or empty product', 'duplicate JSON key',
+                                  'bad metadata', 'wrong architecture', 'wrong base config', 'wrong base tensors',
+                                  'wrong base weights', 'wrong saved tokenizer', 'wrong rendered pair', 'wrong pair IDs',
+                                  'bad package version', 'load packages', 'prepare model', 'create model config',
+                                  'create model', 'save model', 'build vocabulary', 'create tokenizer', 'save tokenizer',
+                                  'read base config', 'reopen base config', 'read base weights', 'reopen tokenizer',
+                                  'read vocabulary', 'render chat', 'encode chat', 'write pairs')
+                              'training' = @('output already exists', 'trainer exit', 'bad event JSON', 'bad event version',
+                                  'expected seven events', 'wrong phase', 'bad step event', 'bad step number',
+                                  'bad memory reading', 'bad time', 'bad step loss', 'expected done',
+                                  'wrong adapter path', 'bad mean loss')
+                              'adapter' = @('missing adapter', 'missing or empty product', 'duplicate JSON key',
+                                  'bad metadata', 'wrong LoRA settings', 'wrong LoRA initialization or scaling',
+                                  'unexpected LoRA option', 'wrong LoRA targets', 'wrong adapter tensors',
+                                  'wrong factor type or shape', 'nonfinite factor', 'all B factors are zero')
+                              'conversion' = @('output already exists', 'converter exit', 'missing or empty product')
+                              'inspection' = @('wrong GGUF magic', 'wrong GGUF library', 'wrong GGUF metadata',
+                                  'unexpected invocation tokens', 'wrong alignment', 'wrong GGUF tensors',
+                                  'wrong GGUF type or shape', 'wrong GGUF payload', 'nonfinite GGUF factor',
+                                  'wrong GGUF totals', 'reader exit', 'duplicate JSON key', 'GGUF values differ')
+                              'cleanup' = @()
+                          }
+                          $labels = @('Controller failed', 'Controller failed to start or finish')
+                          foreach ($phase in $reasons.Keys) {
+                              foreach ($reason in ($common + $reasons[$phase])) {
+                                  $labels += "$phase failed - $reason"
+                              }
+                          }
+                          foreach ($label in $labels) {
+                              foreach ($ending in @('', "`n", "`r`n")) {
+                                  if ([string]::Equals($record, ($label + $ending), [StringComparison]::Ordinal)) {
+                                      throw "smoke failed - $label"
+                                  }
+                              }
+                          }
+                      }
                       throw "$Stage failed"
                   }
                   $null = $stderr.GetAwaiter().GetResult()

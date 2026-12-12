@@ -3483,3 +3483,108 @@ class SmokeControllerTests(unittest.TestCase):
         job.run = invoke
         with patch.dict(self.smoke.PINS, self.pins):
             self.assertEqual(job.execute(), (1, "inspection failed - GGUF values differ"))
+
+    def test_fixture_exceptions_name_only_the_failed_operation(self):
+        cases = (
+            ("prepare model", lambda p: (p.modules["torch"], "manual_seed")),
+            ("create model config", lambda p: (p.modules["transformers"], "LlamaConfig")),
+            ("create model", lambda p: (p.modules["transformers"], "LlamaForCausalLM")),
+            ("save model", lambda p: (p.model, "save_pretrained")),
+            ("build vocabulary", lambda p: (p.modules["tokenizers"].models, "WordLevel")),
+            ("create tokenizer", lambda p: (p.modules["transformers"], "PreTrainedTokenizerFast")),
+            ("save tokenizer", lambda p: (p.fast, "save_pretrained")),
+            ("reopen base config", lambda p: (p.config_class, "from_pretrained")),
+            ("read base weights", lambda p: (p.modules["safetensors.torch"], "load_file")),
+            ("reopen tokenizer", lambda p: (p.auto, "from_pretrained")),
+            ("read vocabulary", lambda p: (p.reopened, "get_vocab")),
+            ("render chat", lambda p: (p.reopened, "apply_chat_template")),
+            ("encode chat", lambda p: (p.reopened, "encode")),
+        )
+        for cpu in (True, False):
+            for operation, target in cases:
+                with self.subTest(cpu=cpu, operation=operation):
+                    self.check_fixture_exception(cpu, operation, target)
+
+    def check_fixture_exception(self, cpu, operation, target):
+        job = SmokeJob(self, cpu)
+        private = "unlisted package detail"
+        error = OSError if operation == "read base weights" else RuntimeError
+        failed = Mock(side_effect=error(private))
+
+        @contextmanager
+        def temporary(*, prefix):
+            with SmokeJob.temporary(job, prefix=prefix) as folder:
+                owner, name = target(job.packages)
+                with patch.object(owner, name, failed):
+                    yield folder
+
+        with patch.dict(self.smoke.PINS, self.pins), patch.object(job, "temporary", temporary):
+            code, text = job.execute()
+        self.assertEqual(failed.call_count, 1)
+        self.assertEqual(job.events, ["create", "fixture", "cleanup"])
+        self.assertFalse(job.commands)
+        self.assertEqual(code, 1)
+        self.assertFalse(private in text)
+        self.assertTrue(text == "fixture failed - " + operation)
+
+    def test_fixture_read_failure_keeps_a_specific_validation_reason(self):
+        for raw, expected in ((b"\xff", "read base config"), (b"{}", "wrong architecture")):
+            job = SmokeJob(self)
+
+            def save(base, *, safe_serialization):
+                job.packages.save_model(base, safe_serialization=safe_serialization)
+                (base / "config.json").write_bytes(raw)
+
+            def load(name):
+                job.packages.model.save_pretrained.side_effect = save
+                return SmokeJob.load(job, name)
+
+            with self.subTest(reason=expected), patch.dict(self.smoke.PINS, self.pins):
+                with patch.object(job, "load", load):
+                    code, text = job.execute()
+                self.assertEqual(job.events, ["create", "fixture", "cleanup"])
+                self.assertFalse(job.commands)
+                self.assertEqual(code, 1)
+                self.assertTrue(text == "fixture failed - " + expected)
+
+    def test_fixture_pair_write_failure_does_not_reach_training(self):
+        job = SmokeJob(self)
+        original = Path.open
+        failed = Mock(side_effect=OSError("unlisted package detail"))
+
+        def open_file(path, *args, **kwargs):
+            if path == getattr(job, "data", None):
+                return failed(*args, **kwargs)
+            return original(path, *args, **kwargs)
+
+        with patch.dict(self.smoke.PINS, self.pins), patch.object(Path, "open", open_file):
+            code, text = job.execute()
+        failed.assert_called_once_with("x", encoding="utf-8", newline="\n")
+        self.assertFalse(job.commands)
+        self.assertEqual(job.events, ["create", "fixture", "cleanup"])
+        self.assertEqual(code, 1)
+        self.assertTrue(text == "fixture failed - write pairs")
+
+    def test_fixture_diagnostics_end_before_training_in_both_modes(self):
+        for cpu in (True, False):
+            for fault, reason in (("fixture", "fixture failed - load packages"),
+                                  ("version", "fixture failed - bad package version"),
+                                  ("trainer exit", "training failed - trainer exit"),
+                                  ("", "")):
+                job = SmokeJob(self, cpu, fault)
+                with self.subTest(cpu=cpu, fault=fault), patch.dict(self.smoke.PINS, self.pins):
+                    code, text = job.execute()
+                    self.assertEqual(code, int(bool(fault)))
+                    self.assertEqual(job.events[-1], "cleanup")
+                    if fault:
+                        self.assertTrue(text == reason)
+                        self.assertEqual(len(job.commands), int(fault == "trainer exit"))
+                    else:
+                        mode = "CPU" if cpu else "GPU"
+                        names = ("torch", "transformers", "peft", "tokenizers", "safetensors", "pyarrow")
+                        versions = " ".join(f"{k}={job.versions[k]}" for k in names)
+                        expected = (f"{mode} Python={sys.version.split()[0]} {versions} "
+                                    "steps=3 losses=2,1.2345,3.5 adapter=28 nonzero B "
+                                    "GGUF=28 4352 F32 values matched 17408 bytes")
+                        self.assertTrue(text == expected)
+                        self.assertEqual(len(job.commands), 3)
