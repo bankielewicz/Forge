@@ -1,0 +1,6 @@
+{"forge": 1, "event": "phase", "phase": "load"}
+{"forge": 1, "event": "phase", "phase": "train"}
+{"forge": 1, "event": "step", "step": 21, "of": 50, "loss": 1.42, "gpuMiB": 7780, "seconds": 7.3}
+{"forge": 1, "event": "phase", "phase": "save"}
+{"forge": 1, "event": "done", "adapter": "C:\\Models\\_train\\runs\\gsm8k-tune\\adapter", "loss": 0.88}
+{"forge": 1, "event": "error", "kind": "gpu-memory", "text": "CUDA out of memory. Tried to allocate 64.00 MiB."}

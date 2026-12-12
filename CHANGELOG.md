@@ -2,6 +2,15 @@
 
 What changed in Forge, newest first. The short version, with pictures: [New in Forge](https://bankielewicz.github.io/Forge/whats-new.html).
 
+## Datasets preview ([#5](https://github.com/bankielewicz/Forge/pull/5))
+
+- **Browse public datasets.** Open **Datasets** under **Models and data**. Search Hugging Face or try **Chat**, **Questions**, **Code** or **Most downloaded**.
+- **Read a sample.** **Ready only** shows datasets marked **ready**. Select one to see up to three rows when a preview is available.
+- **Pick two columns.** Turn off **Ready only** and select a dataset marked **needs mapping**. Choose the question and answer columns. Forge remembers them. The preview shows the first pair.
+- **Keep a favorite.** Press **Favorite** to save the dataset name in **Favorites** without downloading the data.
+
+[See an example](https://bankielewicz.github.io/Forge/whats-new.html#datasets). The **Train** page cannot start a run yet.
+
 ## Launch checks and placement ([#3](https://github.com/bankielewicz/Forge/pull/3))
 
 ### Added
