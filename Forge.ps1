@@ -4802,8 +4802,8 @@ function Get-HfModels([string]$repo) {
 $script:dTabs = 'Chat', 'Questions', 'Code', 'Most downloaded'
 $script:dTab = ''; $script:dQuery = ''; $script:dCursor = ''; $script:dStatus = ''
 $script:dItems = @()
-$script:dByName = @{}    # one row per name in this list, including names to keep private
-$script:dCache = @{}     # only final viewer answers, by owner/name
+$script:dByName = @{}    # a case change on More cannot undo a gate or a private flag
+$script:dCache = [hashtable]::new([StringComparer]::Ordinal)    # final answers need the exact owner/name
 $script:datasetsFile = Join-Path $dataDir 'datasets.json'
 $script:dRecords = $null    # Read the choices only when needed. Keep them out of the viewer cache.
 $script:dQueue = [System.Collections.Generic.Queue[object]]::new()
@@ -5320,6 +5320,7 @@ function Get-DatasetInfo($item, $info = $null) {
     if (-not $item.HasText -or ($listed -and -not $listed.HasText)) {
         return @{ Shape = [DatasetShape]::Read($null, $false, $true, $false, $false) }
     }
+    if ($info.Repo -and -not $item.Repo.Equals($info.Repo)) { return $null }
     if (-not $info -or -not (Test-DatasetName $info.Config)) { return $info }
     $pair = $null
     if (-not $info.NoParquet) {
@@ -5365,7 +5366,9 @@ function Receive-DatasetInfo($a, $item) {
     # A 429 pauses all viewer starts, even after a change of list or access.
     if ($a.Code -eq 429) { $script:dSlowUntil = (Get-Date).AddMinutes(1) }
     $listed = $script:dByName[$item.Repo]
-    if ($item.Gated -or $item.Private -or $listed.Gated -or $listed.Private) { return }
+    # A new list can contain the same name while the previous request is still open.
+    if (-not [object]::ReferenceEquals($listed, $item)) { return }
+    if ($item.Gated -or $item.Private) { return }
 
     $info = $null
     if ($a.Ok) {
@@ -5397,7 +5400,7 @@ function Start-NextDatasetInfo {
         $done = {
             param($a, $row)
             Receive-DatasetInfo $a $row
-            if ($script:dTab -and $row.Repo -in $script:dItems.Repo) { Update-DatasetsView }
+            if ($script:dTab -and -not $row.Private -and [object]::ReferenceEquals($script:dByName[$row.Repo], $row)) { Update-DatasetsView }
         }
         try {
             Start-HfJob 'dinfo' "$($script:hfDataSite)/info?dataset=$($item.Repo)" $done $item
@@ -9046,6 +9049,87 @@ if ($SelfTest) {
         $map = & $dsReviewInfo '{"dataset_info":{}}'
         $array = & $dsReviewInfo '{"dataset_info":[],"failed":[],"pending":[],"partial":false}'
         Assert-Check ($map.NoParquet -and $array.NoParquet -and -not $script:dQueue.Count) 'only a clean empty map or list confirms no files (C2aR-info-empty)'
+    }
+
+    Invoke-WithDatasetReviewList {
+        # Keep the comparer from the production cache across the two lists.
+        $script:dRecords = ConvertFrom-DatasetsData '{"favorites":["d/x"],"mappings":[{"repo":"d/x","config":"main","ask":"answer","answer":"question"}]}'
+        Open-DatasetsTab 'Chat'
+        & $dsFinish 'dlist' (& $ans $true 200 $dsPublic)
+        Update-HfJobs; & $dsFinish 'dinfo' (& $ans $true 200 $dsPlain)
+        Update-HfJobs
+        $first = $script:dItems[0]
+        $original = Get-DatasetInfo $first
+        $different = '[{"id":"d/X","tags":["modality:text"]}]'
+        Open-DatasetsTab 'Questions'
+        $page = & $ans $true 200 $different
+        $page.Link = $dsPage.Link
+        & $dsFinish 'dlist' $page
+        Update-HfJobs
+        $item = $script:dItems[0]
+        $waiting = @(& $dsReadRows)
+        $pending = Get-DatasetInfo $item
+        $status = $ui.DatasetsText.Text
+        $ui.DatasetsReadyChk.IsChecked = $true; & $dsClick $ui.DatasetsReadyChk
+        $filtered = @(& $dsReadRows).Count
+        $ui.DatasetsReadyChk.IsChecked = $false; & $dsClick $ui.DatasetsReadyChk
+        $asked = $original.Shape.Kind -ceq 'text' -and (& $dsInfoCalls) -ceq 'd/x,d/X' -and [object]::ReferenceEquals($script:hfJobs['dinfo'].State, $item)
+        $empty = $waiting[0].Title.Text -ceq 'd/X' -and $waiting[0].Mark.Text -ceq '...' -and $null -eq $pending -and -not $filtered
+        Assert-Check ($asked -and $empty -and $status -ceq '1 dataset in this list. 0 are ready for a training run.') "a second spelling waits for its own schema (C2aR-case, calls [$(& $dsInfoCalls)], mark [$($waiting[0].Mark.Text)], filtered $filtered, count [$status])"
+        $copied = Get-DatasetInfo $item $original
+        Assert-Check ($null -eq $copied -and -not (Get-DatasetPreviewUri $item $pending) -and -not (Get-DatasetParquetUri $item $original)) "the prior view cannot give the new name a detail or address (C2aR-case-detail, copied [$($copied.Repo)])"
+
+        & $dsFinish 'dinfo' (& $ans $true 200 $dsPairs)
+        Update-HfJobs
+        $current = Get-DatasetInfo $item
+        $kept = $script:dCache.Count -eq 2 -and $script:dCache['d/x'].Shape.Kind -ceq 'text' -and $script:dCache['d/X'].Shape.Kind -ceq 'pairs'
+        $pair = $current.Repo -ceq 'd/X' -and $current.Shape.Ask -ceq 'question' -and $current.Shape.Answer -ceq 'answer'
+        $uri = Get-DatasetPreviewUri $item $current
+        Assert-Check ($kept -and $pair -and $uri -ceq 'http://127.0.0.1:9/first-rows?dataset=d%2FX&config=main&split=train' -and $ui.DatasetsText.Text -ceq '1 dataset in this list. 1 is ready for a training run.') "the new schema uses its own columns without the other mapping (C2aR-case-answer, cache $($script:dCache.Count), kind [$($current.Shape.Kind)], pair [$($current.Shape.Ask)/$($current.Shape.Answer)])"
+
+        & $dsReviewMore $dsLocked $dsPage.Link
+        $locked = @(& $dsReadRows)
+        $gate = $locked[0].Title.Text -ceq 'd/X' -and $locked[0].Mark.Text -ceq 'needs your token' -and -not (Get-DatasetPreviewUri $first $original)
+        & $dsReviewMore $dsPrivate $dsPage.Link
+        & $dsReviewMore $different
+        Update-HfJobs
+        Assert-Check ($gate -and -not @(& $dsReadRows).Count -and $null -eq (Get-DatasetInfo $first) -and -not $script:hfJobs.Count) "a repeat with different case still restricts the current list (C2aR-case-access, gate $gate, rows $($script:dItems.Count))"
+        Open-DatasetsTab 'Chat'; & $dsFinish 'dlist' (& $ans $true 200 $dsPublic)
+        Update-HfJobs
+        $hit = Get-DatasetInfo $script:dItems[0]
+        Assert-Check ($hit.Repo -ceq 'd/x' -and $hit.Shape.Kind -ceq 'text' -and -not $script:hfJobs.Count -and (& $dsInfoCalls) -ceq 'd/x,d/X') "the exact name still hits its completed cache entry (C2aR-case-hit, calls [$(& $dsInfoCalls)], kind [$($hit.Shape.Kind)])"
+    }
+
+    Invoke-WithDatasetReviewList {
+        foreach ($code in 200, 503, 429, 403, 404) {
+            $script:dCache.Clear(); $script:dsCalls = @()
+            Open-DatasetsTab 'Chat'; & $dsFinish 'dlist' (& $ans $true 200 $dsPublic)
+            Update-HfJobs
+            $old = $script:hfJobs['dinfo'].State
+            Open-DatasetsTab 'Questions'; & $dsFinish 'dlist' (& $ans $true 200 $dsPublic)
+            Update-HfJobs
+            $fresh = $script:dItems[0]
+            $held = [object]::ReferenceEquals($script:hfJobs['dinfo'].State, $old) -and -not [object]::ReferenceEquals($fresh, $old) -and
+                $script:dQueue.Count -eq 1 -and (& $dsInfoCalls) -ceq 'd/x'
+            $tick = Get-Date
+            & $dsFinish 'dinfo' (& $ans ($code -eq 200) $code $dsPlain)
+            Update-HfJobs
+            $paused = $script:dSlowUntil -ge $tick.AddMinutes(1) -and $script:dSlowUntil -le (Get-Date).AddMinutes(1)
+            $waited = $paused -eq ($code -eq 429)
+            if ($code -eq 429) {
+                $waited = $waited -and -not $script:hfJobs.Count -and $script:dQueue.Count -eq 1 -and (& $dsInfoCalls) -ceq 'd/x'
+                $script:dSlowUntil = [datetime]::MinValue
+            }
+            Update-HfJobs
+            $row = @(& $dsReadRows)
+            $clean = -not $script:dCache.Count -and -not $fresh.Failures -and $fresh.RetryAt -eq [datetime]::MinValue -and $row[0].Mark.Text -ceq '...'
+            $next = $script:hfJobs.Count -eq 1 -and [object]::ReferenceEquals($script:hfJobs['dinfo'].State, $fresh) -and -not $script:dQueue.Count
+            & $dsFinish 'dinfo' (& $ans $true 200 $dsPairs)
+            Update-HfJobs
+            $result = Get-DatasetInfo $fresh
+            $done = $result.Shape.Kind -ceq 'pairs' -and (& $dsInfoCalls) -ceq 'd/x,d/x' -and -not $script:hfJobs.Count -and -not $script:dQueue.Count
+            Assert-Check ($held -and $waited -and $clean -and $next -and $done) "only the current row can supply its answer after a late $code (C2aR-late-$code, held $held, pause $paused, mark [$($row[0].Mark.Text)], next $next, calls [$(& $dsInfoCalls)], kind [$($result.Shape.Kind)])"
+        }
     }
 
     $script:mTab = 'Search'; $script:mSelected = 'a/coder-GGUF'
