@@ -5,6 +5,7 @@ import errno
 import json
 import math
 import os
+import stat
 from numbers import Number
 from pathlib import Path
 from statistics import mean
@@ -151,6 +152,26 @@ def error_text(error):
     return str(error)
 
 
+def read_parquet_rows(file, limit, open_parquet):
+    """Read at most limit rows from one file before filtering examples."""
+    if limit <= 0:
+        return []
+
+    rows = []
+    reader = open_parquet(file)
+    try:
+        for batch in reader.iter_batches(batch_size=min(limit, 1024)):
+            remaining = limit - len(rows)
+            if batch.num_rows > remaining:
+                batch = batch.slice(0, remaining)
+            rows.extend(batch.to_pylist())
+            if len(rows) == limit:
+                break
+    finally:
+        reader.close()
+    return rows
+
+
 def read_rows(path, count, read_parquet):
     path = Path(path)
     rows = []
@@ -266,8 +287,114 @@ def make_examples(rows, tokenizer, tokens, kind, column, ask, answer):
     return examples, skipped
 
 
+class TorchParts:
+    # Causal loss needs a token and its successor.
+    minimum_tokens = 2
+
+    def __init__(self, torch, open_parquet, *, transformers=None, peft=None):
+        self.torch = torch
+        self.open_parquet = open_parquet
+        self.transformers = transformers
+        self.peft = peft
+
+    def has_gpu(self):
+        return self.torch.cuda.is_available()
+
+    def read_parquet(self, file, limit):
+        return read_parquet_rows(file, limit, self.open_parquet)
+
+    def load(self, folder, rank, rate, cpu):
+        local = dict(local_files_only=True, trust_remote_code=False, token=False)
+        tokenizer = self.transformers.AutoTokenizer.from_pretrained(folder, **local)
+        dtype = self.torch.float32
+        gpu_options = {}
+        if not cpu:
+            if self.torch.cuda.is_bf16_supported(including_emulation=False):
+                dtype = self.torch.bfloat16
+            gpu_options["device_map"] = {"": 0}
+            gpu_options["quantization_config"] = self.transformers.BitsAndBytesConfig(
+                load_in_4bit=True, bnb_4bit_quant_type="nf4", bnb_4bit_compute_dtype=dtype
+            )
+        model = self.transformers.AutoModelForCausalLM.from_pretrained(
+            folder, dtype=dtype, use_safetensors=True, **local, **gpu_options
+        )
+
+        device = model.get_input_embeddings().weight.device
+        four_bit = getattr(model, "is_loaded_in_4bit", False)
+        if cpu:
+            if device.type != "cpu" or four_bit:
+                raise RuntimeError("The CPU run needs a CPU model without 4-bit weights.")
+        elif four_bit is not True:
+            raise RuntimeError("The model did not load in 4 bits.")
+        elif device.type != "cuda" or device.index != 0:
+            raise RuntimeError("The model must be on CUDA device 0.")
+
+        model.config.use_cache = False
+        if not cpu:
+            model = self.peft.prepare_model_for_kbit_training(model)
+        config = self.peft.LoraConfig(
+            r=rank, lora_alpha=2 * rank, target_modules="all-linear", task_type="CAUSAL_LM",
+            bias="none", lora_dropout=0.0,
+        )
+        wrapped = self.peft.get_peft_model(model, config)
+        wrapped.train()
+        trainable = [param for param in wrapped.parameters() if param.requires_grad]
+        if not trainable:
+            raise RuntimeError("The adapter has no trainable parameters.")
+        optimizer = self.torch.optim.AdamW(trainable, lr=rate)
+        return tokenizer, wrapped, optimizer
+
+    def train_example(self, model, ids, accumulate):
+        device = model.get_input_embeddings().weight.device
+        tokens = self.torch.tensor([ids], dtype=self.torch.long, device=device)
+        loss = model(input_ids=tokens, labels=tokens).loss
+        value = loss.detach().item()
+        if math.isfinite(value):
+            (loss / accumulate).backward()
+        return value
+
+    def step(self, optimizer):
+        optimizer.step()
+        optimizer.zero_grad(set_to_none=True)
+
+    def gpu_mib(self):
+        peak = self.torch.cuda.max_memory_reserved(0)
+        # Division would turn a bad boolean reading into zero.
+        if isinstance(peak, bool):
+            return None
+        return peak // (1024 * 1024)
+
+    def save(self, model, folder):
+        files = (folder / "adapter_config.json", folder / "adapter_model.safetensors")
+        for path in files:
+            try:
+                path.lstat()
+            except FileNotFoundError:
+                continue
+            raise FileExistsError(f"Adapter output already exists: {path.name}")
+
+        model.save_pretrained(
+            folder, safe_serialization=True, save_embedding_layers=False,
+            selected_adapters=["default"],
+        )
+        for path in files:
+            info = path.lstat()
+            if not stat.S_ISREG(info.st_mode) or info.st_size == 0:
+                raise ValueError(f"Expected a non-empty adapter file: {path.name}")
+
+
 def run(args, parts, out, clock):
     os.environ["HF_HUB_OFFLINE"] = "1"
+    if parts is None:
+        # Set both Hub options before any training package can read them.
+        os.environ["HF_HUB_DISABLE_IMPLICIT_TOKEN"] = "1"
+        import torch
+        from pyarrow.parquet import ParquetFile
+        import transformers
+        import peft
+
+        parts = TorchParts(torch, ParquetFile, transformers=transformers, peft=peft)
+
     if not args.cpu and not parts.has_gpu():
         raise NoGpuError("No CUDA GPU was found.")
 
@@ -285,6 +412,8 @@ def run(args, parts, out, clock):
     examples, _ = make_examples(
         rows, tokenizer, args.tokens, args.kind, args.column, args.ask, args.answer
     )
+    minimum = getattr(parts, "minimum_tokens", 0)
+    examples = [ids for ids in examples if len(ids) >= minimum]
     available = len(examples) * args.passes
     if available < args.accumulate:
         raise NoRowsError("There are too few usable rows for one step.")
@@ -336,3 +465,10 @@ def main(argv, parts, out, clock):
         say(out, "error", kind=error_kind(error), text=error_text(error))
         return 1
     return 0
+
+
+if __name__ == "__main__":
+    import sys
+    import time
+
+    raise SystemExit(main(sys.argv[1:], None, sys.stdout, time.monotonic))

@@ -1,12 +1,18 @@
+import argparse
+import builtins
+import hashlib
 import io
 import json
 import math
 import os
+import re
+import sys
 import tempfile
 import unittest
 from contextlib import chdir, redirect_stderr, redirect_stdout
 from decimal import Decimal
 from pathlib import Path
+from types import ModuleType
 from unittest.mock import Mock, call, patch
 
 import forge_train
@@ -419,6 +425,154 @@ class RowTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             forge_train.read_rows(path, 1, self.read_parquet)
         self.assertEqual(self.opened, [])
+
+
+def parquet_batch(*rows):
+    batch = Mock(spec_set=["num_rows", "slice", "to_pylist"])
+    batch.num_rows = len(rows)
+    batch.to_pylist.side_effect = [list(rows)]
+    batch.slice.side_effect = AssertionError("Unexpected slice.")
+    return batch
+
+
+def parquet_reader(*batches):
+    def iterate(*, batch_size):
+        for batch in batches:
+            if isinstance(batch, Exception):
+                raise batch
+            yield batch
+
+    reader = Mock(spec_set=["iter_batches", "close"])
+    reader.iter_batches.side_effect = iterate
+    return reader
+
+
+class ParquetTests(unittest.TestCase):
+    path = Path("data folder") / "caf\u00e9 rows.parquet"
+
+    def read(self, limit, *batches, expected_size=None):
+        reader = parquet_reader(*batches)
+        factory = Mock(side_effect=[reader])
+        rows = forge_train.read_parquet_rows(self.path, limit, factory)
+        factory.assert_called_once_with(self.path)
+        size = limit if expected_size is None else expected_size
+        self.assertEqual(reader.mock_calls, [call.iter_batches(batch_size=size), call.close()])
+        return rows
+
+    def test_zero_limit_does_not_open_the_file(self):
+        factory = Mock(side_effect=AssertionError("Unexpected open."))
+        self.assertEqual(forge_train.read_parquet_rows(self.path, 0, factory), [])
+        factory.assert_not_called()
+
+    def test_short_file_keeps_the_path_and_closes_once(self):
+        batch = parquet_batch({"n": 1}, {"n": 2})
+        self.assertEqual(self.read(5, batch), [{"n": 1}, {"n": 2}])
+        batch.to_pylist.assert_called_once_with()
+
+    def test_file_without_batches_closes_and_returns_an_empty_list(self):
+        self.assertEqual(self.read(2), [])
+
+    def test_an_empty_batch_does_not_end_the_file(self):
+        rows = self.read(2, parquet_batch(), parquet_batch({"n": 1}))
+        self.assertEqual(rows, [{"n": 1}])
+
+    def test_exact_limit_does_not_request_another_batch(self):
+        extra = AssertionError("Requested another batch after reaching the limit.")
+        rows = self.read(2, parquet_batch({"n": 1}, {"n": 2}), extra)
+        self.assertEqual(rows, [{"n": 1}, {"n": 2}])
+
+    def test_last_batch_is_sliced_before_conversion(self):
+        last = parquet_batch({"n": 4}, {"n": 5}, {"n": 6})
+        last.to_pylist.side_effect = AssertionError("Converted the unused tail.")
+        prefix = parquet_batch({"n": 4})
+        last.slice.side_effect = [prefix]
+        first = parquet_batch({"n": 1}, {"n": 2})
+        extra = AssertionError("Requested another batch after a slice.")
+        rows = self.read(4, first, parquet_batch({"n": 3}), last, extra)
+        self.assertEqual(rows, [{"n": 1}, {"n": 2}, {"n": 3}, {"n": 4}])
+        last.slice.assert_called_once_with(0, 1)
+        last.to_pylist.assert_not_called()
+        prefix.to_pylist.assert_called_once_with()
+
+    def test_large_limit_caps_the_batch_size_at_1024(self):
+        rows = self.read(1_000_000, parquet_batch({"n": 1}), expected_size=1024)
+        self.assertEqual(rows, [{"n": 1}])
+
+    def test_open_error_has_no_file_to_close(self):
+        error = OSError("Cannot open the file.")
+        reader = parquet_reader()
+        factory = Mock(return_value=reader, side_effect=error)
+        with self.assertRaises(OSError) as caught:
+            forge_train.read_parquet_rows(self.path, 2, factory)
+        self.assertIs(caught.exception, error)
+        factory.assert_called_once_with(self.path)
+        self.assertEqual(reader.mock_calls, [])
+
+    def check_read_error(self, failure, error):
+        first = parquet_batch({"n": 1})
+        reader = parquet_reader(first, failure)
+        factory = Mock(side_effect=[reader])
+        with self.assertRaises(type(error)) as caught:
+            forge_train.read_parquet_rows(self.path, 3, factory)
+        self.assertIs(caught.exception, error)
+        first.to_pylist.assert_called_once_with()
+        factory.assert_called_once_with(self.path)
+        reader.iter_batches.assert_called_once_with(batch_size=3)
+        self.assertEqual(reader.close.call_count, 1, "A failed read must close the file once.")
+
+    def test_iteration_error_closes_without_returning_partial_rows(self):
+        error = OSError("Cannot read the next batch.")
+        self.check_read_error(error, error)
+
+    def test_conversion_error_closes_without_returning_partial_rows(self):
+        error = ValueError("Cannot convert this batch.")
+        batch = parquet_batch({"n": 2})
+        batch.to_pylist.side_effect = error
+        self.check_read_error(batch, error)
+        batch.to_pylist.assert_called_once_with()
+
+    def test_folder_counts_rows_before_rejecting_a_chat(self):
+        chat = {"text": "lower", "Text": "upper", "messages": [
+            {"from": "human", "value": "One?", "weight": 0.5},
+            {"from": "gpt", "value": "1"},
+        ]}
+        bad = {"messages": [
+            {"role": "user", "content": "Two?"},
+            {"role": "assistant", "content": [{"text": "2", "flag": False, "extra": None}]},
+        ]}
+        readers = [parquet_reader(), parquet_reader(parquet_batch(chat, bad)),
+                   parquet_reader(parquet_batch({"text": "last"}))]
+        factory = Mock(side_effect=readers)
+
+        def read_file(file, limit):
+            return forge_train.read_parquet_rows(file, limit, factory)
+
+        read = Mock(side_effect=read_file)
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            empty, short, last, unused = [root / name for name in (
+                "B.parquet", "Z caf\u00e9.parquet", "a.parquet", "beyond.parquet",
+            )]
+            for path in (unused, last, short, empty):
+                path.touch()
+            rows = forge_train.read_rows(root, 3, read)
+
+        self.assertEqual(read.call_args_list, [call(empty, 3), call(short, 3), call(last, 1)])
+        self.assertEqual(factory.call_args_list, [call(empty), call(short), call(last)])
+        for reader, size in zip(readers, (3, 3, 1)):
+            self.assertEqual(reader.mock_calls, [call.iter_batches(batch_size=size), call.close()])
+        self.assertEqual(len(rows), 3)
+        self.assertEqual((rows[0]["text"], rows[0]["Text"]), ("lower", "upper"))
+        self.assertEqual(rows[0]["messages"][0]["weight"], 0.5)
+        self.assertEqual(rows[1]["messages"][1]["content"], [
+            {"text": "2", "flag": False, "extra": None},
+        ])
+        self.assertEqual(rows[2], {"text": "last"})
+        self.assertEqual(forge_train.make_messages(rows[0], "chat", "messages", None, None), [
+            {"role": "user", "content": "One?"},
+            {"role": "assistant", "content": "1"},
+        ])
+        self.assertIsNone(forge_train.make_messages(rows[1], "chat", "messages", None, None))
 
 
 class MessageTests(unittest.TestCase):
@@ -925,6 +1079,25 @@ class RunTests(unittest.TestCase):
         ])
         self.assertEqual(events[-1]["event"], "done")
 
+    def test_parquet_error_ends_the_run_after_load_without_saving(self):
+        self.data = self.root / "rows.parquet"
+        self.data.touch()
+        reader = parquet_reader(parquet_batch({"text": "1"}, {"text": "2"}), ValueError("Bad batch."))
+        factory = Mock(side_effect=[reader])
+        self.parts.read_parquet.side_effect = lambda file, limit: forge_train.read_parquet_rows(
+            file, limit, factory
+        )
+        events = self.check_error(self.argv(), "other")
+        self.assertEqual(events, [
+            {"forge": 1, "event": "phase", "phase": "load"},
+            {"forge": 1, "event": "error", "kind": "other", "text": "ValueError: Bad batch."},
+        ])
+        self.assertEqual(self.parts.mock_calls, [
+            call.has_gpu(), call.load(self.model_dir, 8, 0.0002, False), call.read_parquet(self.data, 4),
+        ])
+        factory.assert_called_once_with(self.data)
+        self.assertEqual(reader.mock_calls, [call.iter_batches(batch_size=4), call.close()])
+
     def test_cpu_skips_gpu_queries_and_reports_zero(self):
         self.parts.has_gpu.return_value = False
         events = self.invoke(self.argv() + ["--cpu"], 0)
@@ -1122,3 +1295,1072 @@ class RunTests(unittest.TestCase):
         self.assertEqual(self.parts.mock_calls, [])
         self.assertEqual(self.ticks, [])
         self.assertEqual(os.environ["HF_HUB_OFFLINE"], "0")
+
+
+class RecordedLoss:
+    def __init__(self, value, calls):
+        self.value = value
+        self.calls = calls
+
+    def detach(self):
+        scalar = self.calls.detach(self.value)
+        scalar.item.side_effect = [self.value]
+        return scalar
+
+    def __truediv__(self, count):
+        self.calls.divide(self.value, count)
+        return RecordedLoss(self.value / count, self.calls)
+
+    def backward(self):
+        self.calls.backward(self.value)
+
+
+class TorchPartsTests(unittest.TestCase):
+    def setUp(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        self.folder = root / "model"
+        self.folder.mkdir()
+        (self.folder / "config.json").touch()
+        (self.folder / "weights.safetensors").touch()
+        self.data = root / "data.jsonl"
+        self.adapter = root / "adapter"
+        self.write_text("a", "b", "c", "d", "e", " ")
+        self.columns = ["--kind", "text", "--column", "text"]
+        self.tokenizer = Tokenizer({
+            "a": [11, 12], "b": [13, 14, 15], "c": [0, 16], "d": [17, 0, 18], "e": [19, 20],
+        })
+
+        self.calls = Mock()
+        self.calls.torch = Mock(spec_set=["cuda", "tensor", "long"])
+        self.calls.torch.cuda = Mock(spec_set=["is_available", "max_memory_reserved"])
+        self.calls.torch.cuda.is_available.return_value = True
+        self.calls.torch.cuda.max_memory_reserved.side_effect = [7 * 1024**2 - 1, 9 * 1024**2 + 1]
+        self.calls.torch.long = object()
+        self.tensors = [object() for _ in range(6)]
+        self.calls.torch.tensor.side_effect = self.tensors
+        self.calls.model = Mock(spec_set=["get_input_embeddings"])
+        self.device = Mock(name="cuda:3", spec_set=[])
+        self.calls.model.get_input_embeddings.return_value.weight.device = self.device
+        self.calls.loss = Mock(spec_set=["detach", "divide", "backward"])
+        self.calls.loss.detach.return_value = Mock(spec_set=["item"])
+        self.calls.optimizer = Mock(spec_set=["step", "zero_grad"])
+        self.calls.clock.side_effect = [10, 11.5, 14, 17]
+        self.calls.load.return_value = self.tokenizer, self.calls.model, self.calls.optimizer
+        self.open_parquet = Mock(side_effect=AssertionError("Unexpected Parquet file."))
+        self.parts = forge_train.TorchParts(self.calls.torch, self.open_parquet)
+        self.parts.load = self.calls.load
+        self.parts.save = self.calls.save
+        self.maxDiff = None
+
+    def write_text(self, *values):
+        lines = [json.dumps({"text": value}) for value in values]
+        self.data.write_text("\n".join(lines), encoding="utf-8")
+
+    def losses(self, *values):
+        self.calls.model.side_effect = [
+            Mock(spec_set=["loss"], loss=RecordedLoss(value, self.calls.loss)) for value in values
+        ]
+
+    def invoke(self, *, rows=1, passes=1, tokens=8, accumulate=1, steps=1, cpu=False, code=0):
+        argv = [
+            "--model", str(self.folder), "--data", str(self.data), "--out", str(self.adapter),
+            *self.columns, "--rows", str(rows), "--passes", str(passes), "--tokens", str(tokens),
+            "--accumulate", str(accumulate), "--rank", "8", "--rate", "0.0002", "--steps", str(steps),
+        ]
+        if cpu:
+            argv.append("--cpu")
+        self.out = Output()
+        with patch.dict(os.environ, {"HF_HUB_OFFLINE": "0"}):
+            result = forge_train.main(argv, self.parts, self.out, self.calls.clock)
+        lines = self.out.getvalue().splitlines()
+        self.assertEqual(result, code, lines)
+        self.assertEqual(len(self.out.flushes), len(lines))
+        if code == 1:
+            self.calls.save.assert_not_called()
+            self.assertFalse(self.adapter.exists())
+        return [json.loads(line) for line in lines]
+
+    def example_calls(self, index, ids, value, count):
+        tensor = self.tensors[index]
+        return [
+            call.model.get_input_embeddings(),
+            call.torch.tensor([ids], dtype=self.calls.torch.long, device=self.device),
+            call.model(input_ids=tensor, labels=tensor),
+            call.loss.detach(value), call.loss.detach().item(),
+            call.loss.divide(value, count), call.loss.backward(value / count),
+        ]
+
+    def test_two_updates_keep_the_original_means_and_leave_the_tail_out(self):
+        self.losses(1.25, 2.75, 3.125, 6.625)
+        events = self.invoke(rows=6, accumulate=2, steps=3)
+        self.assertEqual(self.out.getvalue().splitlines()[2:4], [
+            '{"forge": 1, "event": "step", "step": 1, "of": 3, "loss": 2.0, "gpuMiB": 6, "seconds": 1.5}',
+            '{"forge": 1, "event": "step", "step": 2, "of": 3, "loss": 4.875, "gpuMiB": 9, "seconds": 2.5}',
+        ])
+        self.assertEqual([e.get("phase", e["event"]) for e in events],
+                         ["load", "train", "step", "step", "save", "done"])
+        self.assertEqual(events[-1], {
+            "forge": 1, "event": "done", "adapter": str(self.adapter), "loss": 3.4375,
+        })
+        self.assertEqual(self.tokenizer.calls, [("encode", x, True) for x in "abcde"])
+        update = [
+            call.optimizer.step(), call.optimizer.zero_grad(set_to_none=True),
+            call.clock(), call.torch.cuda.max_memory_reserved(0),
+        ]
+        self.assertEqual(self.calls.mock_calls, [
+            call.torch.cuda.is_available(), call.load(self.folder, 8, 0.0002, False), call.clock(),
+            *self.example_calls(0, [11, 12], 1.25, 2),
+            *self.example_calls(1, [13, 14, 15], 2.75, 2),
+            *update,
+            *self.example_calls(2, [0, 16], 3.125, 2),
+            *self.example_calls(3, [17, 0, 18], 6.625, 2),
+            *update,
+            call.save(self.calls.model, self.adapter),
+        ])
+
+    def test_only_backward_uses_the_divided_loss(self):
+        self.losses(1.234567)
+        result = self.parts.train_example(self.calls.model, [31, 32], 4)
+        self.assertEqual(result, 1.234567)
+        self.calls.loss.backward.assert_called_once_with(1.234567 / 4)
+        self.assertEqual(self.calls.mock_calls, self.example_calls(0, [31, 32], 1.234567, 4))
+
+    def test_cpu_uses_the_embedding_device_and_skips_both_gpu_queries(self):
+        self.device = Mock(name="cpu", spec_set=[])
+        self.calls.model.get_input_embeddings.return_value.weight.device = self.device
+        self.losses(0.375)
+        events = self.invoke(cpu=True)
+        self.assertEqual(events[2], {
+            "forge": 1, "event": "step", "step": 1, "of": 1, "loss": 0.375,
+            "gpuMiB": 0, "seconds": 1.5,
+        })
+        self.assertEqual(self.calls.mock_calls, [
+            call.load(self.folder, 8, 0.0002, True), call.clock(),
+            *self.example_calls(0, [11, 12], 0.375, 1),
+            call.optimizer.step(), call.optimizer.zero_grad(set_to_none=True), call.clock(),
+            call.save(self.calls.model, self.adapter),
+        ])
+
+    def test_no_cuda_does_not_fall_back_to_cpu(self):
+        self.calls.torch.cuda.is_available.return_value = False
+        self.assertEqual(self.invoke(code=1), [
+            {"forge": 1, "event": "error", "kind": "no-gpu", "text": "No CUDA GPU was found."},
+        ])
+        self.assertEqual(self.calls.mock_calls, [call.torch.cuda.is_available()])
+
+    def test_parquet_passes_the_remaining_limit_to_the_single_file_reader(self):
+        path = Path("two words") / "rows.parquet"
+        reader = parquet_reader(parquet_batch({"n": 1}, {"n": 2}))
+        self.open_parquet.side_effect = [reader]
+        with patch.object(forge_train, "read_parquet_rows", wraps=forge_train.read_parquet_rows) as read:
+            self.assertEqual(self.parts.read_parquet(path, 2), [{"n": 1}, {"n": 2}])
+        read.assert_called_once_with(path, 2, self.open_parquet)
+        self.open_parquet.assert_called_once_with(path)
+        self.assertEqual(reader.mock_calls, [call.iter_batches(batch_size=2), call.close()])
+        self.assertEqual(self.calls.mock_calls, [])
+
+    def test_peak_is_whole_mib_on_device_zero_without_rounding_or_reset(self):
+        self.calls.torch.cuda.max_memory_reserved.side_effect = [1024**2 - 1, 2**60 + 1024**2 - 1]
+        first = self.parts.gpu_mib()
+        self.assertIs(type(first), int)
+        self.assertEqual(first, 0)
+        self.assertEqual(self.parts.gpu_mib(), 2**40)
+        self.assertEqual(self.calls.torch.cuda.mock_calls, [call.max_memory_reserved(0)] * 2)
+
+    def test_failed_peak_omits_one_reading_and_keeps_the_next_step(self):
+        self.calls.torch.cuda.max_memory_reserved.side_effect = [RuntimeError("No peak."), 3 * 1024**2]
+        self.losses(2.0, 3.0)
+        events = self.invoke(rows=2, steps=2)
+        self.assertEqual(events[2:4], [
+            {"forge": 1, "event": "step", "step": 1, "of": 2, "loss": 2.0, "seconds": 1.5},
+            {"forge": 1, "event": "step", "step": 2, "of": 2, "loss": 3.0,
+             "gpuMiB": 3, "seconds": 2.5},
+        ])
+        self.assertEqual(self.calls.torch.cuda.max_memory_reserved.call_args_list, [call(0), call(0)])
+        self.assertEqual(events[-1]["event"], "done")
+
+    def test_invalid_peaks_do_not_turn_into_zero(self):
+        self.calls.torch.cuda.max_memory_reserved.side_effect = [False, -1]
+        self.losses(2.0, 3.0)
+        events = self.invoke(rows=2, steps=2)
+        self.assertEqual([e["step"] for e in events if e["event"] == "step"], [1, 2])
+        for step in events[2:4]:
+            self.assertNotIn("gpuMiB", step)
+
+    def test_forward_preserves_the_exception_without_a_retry(self):
+        error = RuntimeError("Forward failed.")
+        self.calls.model.side_effect = error
+        with self.assertRaises(RuntimeError) as raised:
+            self.parts.train_example(self.calls.model, [41, 42], 2)
+        self.assertIs(raised.exception, error)
+        self.assertEqual(self.calls.mock_calls, self.example_calls(0, [41, 42], 1.0, 2)[:3])
+
+    def check_training_error(self, text):
+        self.assertEqual(self.invoke(code=1), [
+            {"forge": 1, "event": "phase", "phase": "load"},
+            {"forge": 1, "event": "phase", "phase": "train"},
+            {"forge": 1, "event": "error", "kind": "other", "text": text},
+        ])
+        self.calls.model.assert_called_once()
+        self.calls.torch.cuda.max_memory_reserved.assert_not_called()
+
+    def test_nonfinite_loss_stops_before_backward_or_update(self):
+        self.losses(math.nan)
+        self.check_training_error("The loss is not a number.")
+        self.calls.loss.detach.return_value.item.assert_called_once_with()
+        self.calls.loss.divide.assert_not_called()
+        self.calls.loss.backward.assert_not_called()
+        self.assertEqual(self.calls.optimizer.mock_calls, [])
+
+    def test_infinite_losses_return_to_the_loop_without_backward(self):
+        self.losses(math.inf, -math.inf)
+        for value in (math.inf, -math.inf):
+            self.assertEqual(self.parts.train_example(self.calls.model, [41, 42], 2), value)
+        self.assertEqual(self.calls.model.call_count, 2)
+        self.calls.loss.backward.assert_not_called()
+
+    def test_failed_backward_stops_before_the_optimizer(self):
+        self.losses(3.5)
+        self.calls.loss.backward.side_effect = RuntimeError("Backward failed.")
+        self.check_training_error("RuntimeError: Backward failed.")
+        self.calls.loss.backward.assert_called_once_with(3.5)
+        self.assertEqual(self.calls.optimizer.mock_calls, [])
+
+    def test_failed_step_does_not_clear_gradients_or_save(self):
+        self.losses(3.5)
+        self.calls.optimizer.step.side_effect = RuntimeError("Update failed.")
+        self.check_training_error("RuntimeError: Update failed.")
+        self.calls.loss.backward.assert_called_once_with(3.5)
+        self.assertEqual(self.calls.optimizer.mock_calls, [call.step()])
+
+    def test_short_text_stays_out_of_a_group_across_two_passes(self):
+        self.write_text("empty", "a", "one", "b", "c")
+        self.tokenizer.ids.update({"empty": [], "one": [99]})
+        self.losses(1.5, 3.75, 2.25, 4.5, 6.0, 7.5)
+        events = self.invoke(rows=4, passes=2, accumulate=3, steps=2)
+        self.assertEqual(self.tokenizer.calls, [
+            ("encode", x, True) for x in ("empty", "a", "one", "b")
+        ])
+        self.assertEqual([c.args[0] for c in self.calls.torch.tensor.call_args_list], [
+            [[11, 12]], [[13, 14, 15]], [[11, 12]],
+        ])
+        self.assertEqual(self.calls.mock_calls, [
+            call.torch.cuda.is_available(), call.load(self.folder, 8, 0.0002, False), call.clock(),
+            *self.example_calls(0, [11, 12], 1.5, 3),
+            *self.example_calls(1, [13, 14, 15], 3.75, 3),
+            *self.example_calls(2, [11, 12], 2.25, 3),
+            call.optimizer.step(), call.optimizer.zero_grad(set_to_none=True),
+            call.clock(), call.torch.cuda.max_memory_reserved(0),
+            call.save(self.calls.model, self.adapter),
+        ])
+        self.assertEqual(events, [
+            {"forge": 1, "event": "phase", "phase": "load"},
+            {"forge": 1, "event": "phase", "phase": "train"},
+            {"forge": 1, "event": "step", "step": 1, "of": 2, "loss": 2.5,
+             "gpuMiB": 6, "seconds": 1.5},
+            {"forge": 1, "event": "phase", "phase": "save"},
+            {"forge": 1, "event": "done", "adapter": str(self.adapter), "loss": 2.5},
+        ])
+
+    def test_pairs_skip_one_token_and_train_on_the_cut_to_two(self):
+        self.columns = ["--kind", "pairs", "--ask", "q", "--answer", "a"]
+        self.data.write_text('{"q":"One?", "a":"1"}\n{"q":"Two?", "a":"2"}\n', encoding="utf-8")
+        self.tokenizer.ids = {"first chat": [99], "next chat": [7, 8, 9, 10]}
+        self.tokenizer.apply_chat_template = Mock(side_effect=["first chat", "next chat"])
+        self.losses(3.5, 5.0)
+        events = self.invoke(rows=2, tokens=2, steps=2)
+        self.assertEqual(self.tokenizer.apply_chat_template.call_args_list, [
+            call([{"role": "user", "content": q}, {"role": "assistant", "content": a}],
+                 tokenize=False, add_generation_prompt=False)
+            for q, a in (("One?", "1"), ("Two?", "2"))
+        ])
+        self.assertEqual(self.tokenizer.calls, [
+            ("encode", "first chat", False), ("encode", "next chat", False),
+        ])
+        self.calls.torch.tensor.assert_called_once_with(
+            [[7, 8]], dtype=self.calls.torch.long, device=self.device
+        )
+        self.calls.loss.backward.assert_called_once_with(3.5)
+        self.calls.optimizer.step.assert_called_once_with()
+        self.assertEqual((events[2]["step"], events[2]["of"], events[2]["loss"]), (1, 2, 3.5))
+        self.assertEqual((events[-1]["event"], events[-1]["loss"]), ("done", 3.5))
+
+    def check_no_group(self, **recipe):
+        self.losses(1.25, 2.75)
+        self.assertEqual(self.invoke(code=1, **recipe), [
+            {"forge": 1, "event": "phase", "phase": "load"},
+            {"forge": 1, "event": "error", "kind": "no-rows",
+             "text": "There are too few usable rows for one step."},
+        ])
+        self.assertEqual(self.calls.mock_calls, [
+            call.torch.cuda.is_available(), call.load(self.folder, 8, 0.0002, False),
+        ])
+
+    def test_cut_to_one_leaves_no_next_token(self):
+        self.check_no_group(tokens=1)
+        self.assertEqual(self.tokenizer.calls, [("encode", "a", True)])
+
+    def test_empty_encoding_has_no_target(self):
+        self.tokenizer.ids["a"] = []
+        self.check_no_group()
+        self.assertEqual(self.tokenizer.calls, [("encode", "a", True)])
+
+    def test_one_token_counts_toward_the_row_limit_without_filling_the_group(self):
+        self.tokenizer.ids["a"] = [99]
+        self.check_no_group(rows=2, accumulate=2)
+        self.assertEqual(self.tokenizer.calls, [("encode", "a", True), ("encode", "b", True)])
+
+
+class AdapterTests(unittest.TestCase):
+    def setUp(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        source = root / "caf\u00e9 model"
+        source.mkdir()
+        # Resolving the path would change the spelling given to the loaders.
+        self.folder = source / ".." / source.name
+        (source / "config.json").touch()
+        (source / "weights.safetensors").touch()
+        self.data = root / "rows.jsonl"
+        self.data.write_text('{"text":"first row"}\n', encoding="utf-8")
+        self.adapter = root / "my adapter"
+        self.tokenizer = Tokenizer({"first row": [11, 12, 13]})
+        self.device = Mock(spec_set=["type", "index"], type="cuda", index=0)
+        self.base = Mock(name="base", spec_set=[
+            "config", "is_loaded_in_4bit", "get_input_embeddings", "parameters", "save_pretrained",
+        ])
+        self.base.config = Mock(spec_set=["use_cache"], use_cache=True)
+        self.base.is_loaded_in_4bit = True
+        self.base.get_input_embeddings.return_value.weight.device = self.device
+        self.prepared = Mock(name="prepared", spec_set=["config", "parameters", "save_pretrained"])
+        self.wrapped = Mock(name="wrapped", spec_set=[
+            "config", "train", "parameters", "get_input_embeddings", "save_pretrained", "base_model",
+        ])
+        self.prepared.config = self.wrapped.config = self.base.config
+        self.wrapped.base_model = self.base
+        self.wrapped.get_input_embeddings.return_value.weight.device = self.device
+        self.wrapped.train.return_value = self.wrapped
+        self.loss = Mock(spec_set=["detach", "divide", "backward"])
+        self.wrapped.return_value = Mock(spec_set=["loss"], loss=RecordedLoss(2.5, self.loss))
+        self.frozen = Mock(name="frozen", spec_set=["requires_grad"], requires_grad=False)
+        self.first = Mock(name="first", spec_set=["requires_grad"], requires_grad=True)
+        self.last = Mock(name="last", spec_set=["requires_grad"], requires_grad=True)
+        self.base.parameters.return_value = [self.frozen]
+        self.prepared.parameters.return_value = [self.frozen]
+        self.wrapped.parameters.return_value = iter([self.first, self.frozen, self.last])
+
+        self.torch = Mock(spec_set=["long", "float32", "bfloat16", "tensor", "cuda", "optim"])
+        self.torch.cuda = Mock(spec_set=["is_available", "is_bf16_supported", "max_memory_reserved"])
+        self.torch.cuda.is_available.return_value = True
+        self.torch.cuda.is_bf16_supported.return_value = True
+        self.torch.cuda.max_memory_reserved.return_value = 3 * 1024**2
+        self.torch.optim = Mock(spec_set=["AdamW"])
+        self.optimizer = Mock(name="optimizer", spec_set=["step", "zero_grad"])
+        self.torch.optim.AdamW.return_value = self.optimizer
+        self.transformers = Mock(spec_set=["AutoTokenizer", "AutoModelForCausalLM", "BitsAndBytesConfig"])
+        self.transformers.AutoTokenizer = Mock(spec_set=["from_pretrained"])
+        self.transformers.AutoModelForCausalLM = Mock(spec_set=["from_pretrained"])
+        self.load_tokenizer = self.transformers.AutoTokenizer.from_pretrained
+        self.load_model = self.transformers.AutoModelForCausalLM.from_pretrained
+        self.load_tokenizer.return_value = self.tokenizer
+        self.load_model.return_value = self.base
+        self.peft = Mock(spec_set=["prepare_model_for_kbit_training", "LoraConfig", "get_peft_model"])
+        self.peft.prepare_model_for_kbit_training.side_effect = self.prepare
+        self.peft.get_peft_model.return_value = self.wrapped
+        no_parquet = Mock(side_effect=AssertionError("Unexpected Parquet file."))
+        self.parts = forge_train.TorchParts(
+            self.torch, no_parquet, transformers=self.transformers, peft=self.peft
+        )
+
+    def prepare(self, model):
+        self.assertIs(model, self.base)
+        self.assertIs(model.config.use_cache, False)
+        return self.prepared
+
+    def cpu_base(self):
+        self.device.type, self.device.index = "cpu", None
+        del self.base.is_loaded_in_4bit
+
+    def invoke(self, code, *, cpu=False):
+        argv = [
+            "--model", str(self.folder), "--data", str(self.data), "--out", str(self.adapter),
+            "--kind", "text", "--column", "text", "--rows", "1", "--passes", "1",
+            "--tokens", "2", "--accumulate", "1", "--rank", "8", "--rate", "2E-04", "--steps", "1",
+        ]
+        if cpu:
+            argv.append("--cpu")
+        self.out = Output()
+        with patch.dict(os.environ, {"HF_HUB_OFFLINE": "0"}):
+            result = forge_train.main(argv, self.parts, self.out, Mock(side_effect=[5, 6]))
+        lines = self.out.getvalue().splitlines()
+        self.assertEqual(result, code, lines)
+        self.assertEqual(len(self.out.flushes), len(lines))
+        return [json.loads(line) for line in lines]
+
+    def check_load(self, rank, rate, dtype, *, cpu=False):
+        local = dict(local_files_only=True, trust_remote_code=False, token=False)
+        self.load_tokenizer.assert_called_once_with(self.folder, **local)
+        options = dict(**local, use_safetensors=True, dtype=dtype)
+        quantize = self.transformers.BitsAndBytesConfig
+        if cpu:
+            self.assertEqual(self.torch.cuda.mock_calls, [])
+            quantize.assert_not_called()
+            self.peft.prepare_model_for_kbit_training.assert_not_called()
+        else:
+            self.torch.cuda.is_bf16_supported.assert_called_once_with(including_emulation=False)
+            quantize.assert_called_once_with(
+                load_in_4bit=True, bnb_4bit_quant_type="nf4", bnb_4bit_compute_dtype=dtype
+            )
+            options.update(device_map={"": 0}, quantization_config=quantize.return_value)
+            self.peft.prepare_model_for_kbit_training.assert_called_once_with(self.base)
+        self.load_model.assert_called_once_with(self.folder, **options)
+        self.base.get_input_embeddings.assert_called_once_with()
+        self.assertIs(self.base.config.use_cache, False)
+        self.peft.LoraConfig.assert_called_once_with(
+            r=rank, lora_alpha=2 * rank, target_modules="all-linear", task_type="CAUSAL_LM",
+            bias="none", lora_dropout=0.0,
+        )
+        self.peft.get_peft_model.assert_called_once_with(
+            self.base if cpu else self.prepared, self.peft.LoraConfig.return_value
+        )
+        self.wrapped.train.assert_called_once_with()
+        self.base.parameters.assert_not_called()
+        self.prepared.parameters.assert_not_called()
+        self.wrapped.parameters.assert_called_once_with()
+        self.torch.optim.AdamW.assert_called_once_with([self.first, self.last], lr=rate)
+
+    def check_return(self, result):
+        tokenizer, model, optimizer = result
+        self.assertIs(tokenizer, self.tokenizer)
+        self.assertIs(model, self.wrapped)
+        self.assertIs(optimizer, self.optimizer)
+
+    def test_cpu_loads_float32_without_quantization_or_cuda(self):
+        self.cpu_base()
+        result = self.parts.load(self.folder, 4, 0.0003, True)
+        self.check_load(4, 0.0003, self.torch.float32, cpu=True)
+        self.check_return(result)
+
+    def test_gpu_without_native_bf16_keeps_nf4_and_computes_in_float32(self):
+        self.torch.cuda.is_bf16_supported.return_value = False
+        result = self.parts.load(self.folder, 16, 0.0001, False)
+        self.check_load(16, 0.0001, self.torch.float32)
+        self.check_return(result)
+
+    def test_main_trains_the_prepared_adapter_with_native_bf16(self):
+        def tokenizer(folder, **options):
+            self.assertEqual(os.environ["HF_HUB_OFFLINE"], "1")
+            self.assertEqual(len(self.out.flushes), 1)
+            return self.tokenizer
+
+        self.load_tokenizer.side_effect = tokenizer
+        self.parts.save = Mock()
+        events = self.invoke(0)
+        self.check_load(8, 0.0002, self.torch.bfloat16)
+        self.assertEqual(self.tokenizer.calls, [("encode", "first row", True)])
+        self.torch.tensor.assert_called_once_with([[11, 12]], dtype=self.torch.long, device=self.device)
+        tokens = self.torch.tensor.return_value
+        self.wrapped.assert_called_once_with(input_ids=tokens, labels=tokens)
+        self.loss.backward.assert_called_once_with(2.5)
+        self.assertEqual(self.optimizer.mock_calls, [call.step(), call.zero_grad(set_to_none=True)])
+        self.parts.save.assert_called_once_with(self.wrapped, self.adapter)
+        self.assertEqual([e.get("phase", e["event"]) for e in events],
+                         ["load", "train", "step", "save", "done"])
+        self.assertEqual(events[2], {
+            "forge": 1, "event": "step", "step": 1, "of": 1, "loss": 2.5,
+            "gpuMiB": 3, "seconds": 1.0,
+        })
+
+    def check_load_error(self, text, kind="other", *, cpu=False, before_wrap=True):
+        self.parts.save = Mock()
+        expected = [{"forge": 1, "event": "error", "kind": kind, "text": text}]
+        if kind != "no-gpu":
+            expected.insert(0, {"forge": 1, "event": "phase", "phase": "load"})
+        self.assertEqual(self.invoke(1, cpu=cpu), expected)
+        self.assertLessEqual(self.load_tokenizer.call_count, 1)
+        self.assertLessEqual(self.load_model.call_count, 1)
+        if cpu:
+            self.assertEqual(self.torch.cuda.mock_calls, [])
+        if before_wrap:
+            self.assertEqual(self.peft.mock_calls, [])
+        self.torch.optim.AdamW.assert_not_called()
+        self.assertEqual(self.tokenizer.calls, [])
+        self.wrapped.assert_not_called()
+        self.parts.save.assert_not_called()
+        self.assertFalse(self.adapter.exists())
+
+    def test_no_gpu_stops_before_either_loader(self):
+        self.torch.cuda.is_available.return_value = False
+        self.check_load_error("No CUDA GPU was found.", "no-gpu")
+        self.assertEqual(self.torch.cuda.mock_calls, [call.is_available()])
+        self.assertEqual(self.transformers.mock_calls, [])
+
+    def test_gpu_rejects_a_base_on_cpu(self):
+        self.device.type, self.device.index = "cpu", None
+        self.check_load_error("RuntimeError: The model must be on CUDA device 0.")
+
+    def test_gpu_rejects_a_different_cuda_index(self):
+        self.device.index = 1
+        self.check_load_error("RuntimeError: The model must be on CUDA device 0.")
+
+    def test_gpu_requires_the_four_bit_flag(self):
+        del self.base.is_loaded_in_4bit
+        self.check_load_error("RuntimeError: The model did not load in 4 bits.")
+
+    def test_gpu_rejects_a_false_four_bit_flag(self):
+        self.base.is_loaded_in_4bit = False
+        self.check_load_error("RuntimeError: The model did not load in 4 bits.")
+
+    def test_cpu_rejects_a_base_on_cuda(self):
+        self.base.is_loaded_in_4bit = False
+        self.check_load_error("RuntimeError: The CPU run needs a CPU model without 4-bit weights.",
+                              cpu=True)
+
+    def test_cpu_rejects_four_bit_weights(self):
+        self.device.type, self.device.index = "cpu", None
+        self.check_load_error("RuntimeError: The CPU run needs a CPU model without 4-bit weights.",
+                              cpu=True)
+
+    def test_missing_tokenizer_stops_before_the_model(self):
+        self.load_tokenizer.side_effect = FileNotFoundError("Missing tokenizer.")
+        self.check_load_error("Missing tokenizer.", "missing-file")
+        self.load_tokenizer.assert_called_once_with(
+            self.folder, local_files_only=True, trust_remote_code=False, token=False
+        )
+        self.load_model.assert_not_called()
+
+    def test_missing_weight_shard_has_no_retry(self):
+        self.load_model.side_effect = FileNotFoundError("Missing shard.")
+        self.check_load_error("Missing shard.", "missing-file")
+        self.load_model.assert_called_once()
+        self.assertIs(self.load_model.call_args.kwargs["local_files_only"], True)
+        self.assertIs(self.load_model.call_args.kwargs["use_safetensors"], True)
+
+    def test_load_out_of_memory_has_no_precision_retry(self):
+        self.load_model.side_effect = OutOfMemoryError("No space for weights.")
+        self.check_load_error("No space for weights.", "gpu-memory")
+        self.load_model.assert_called_once()
+        self.assertIs(self.load_model.call_args.kwargs["dtype"], self.torch.bfloat16)
+
+    def test_untrainable_adapter_stops_before_adamw(self):
+        self.wrapped.parameters.return_value = iter([self.frozen])
+        self.check_load_error("RuntimeError: The adapter has no trainable parameters.",
+                              before_wrap=False)
+        self.wrapped.parameters.assert_called_once_with()
+
+    def test_unexpected_wrap_error_keeps_the_cause(self):
+        self.peft.get_peft_model.side_effect = ValueError("Unsupported layer.")
+        self.check_load_error("ValueError: Unsupported layer.", before_wrap=False)
+        self.peft.get_peft_model.assert_called_once_with(self.prepared, self.peft.LoraConfig.return_value)
+
+    config_name = "adapter_config.json"
+    weights_name = "adapter_model.safetensors"
+
+    def save_run(self, *, cpu=False, stale=None, missing=None, empty=None, directory=None, error=None):
+        self.adapter.mkdir()
+        if stale:
+            prior = self.adapter / stale
+            prior.write_text("existing adapter", encoding="ascii")
+            before = prior.stat()
+
+        def write(folder, **options):
+            self.assertEqual(folder, self.adapter)
+            self.assertEqual(list(folder.iterdir()), [])
+            self.assertEqual(len(self.out.flushes), 4)
+            self.assertEqual(json.loads(self.out.flushes[-1].splitlines()[-1]),
+                             {"forge": 1, "event": "phase", "phase": "save"})
+            if error:
+                raise error
+            for name in (self.config_name, self.weights_name, "README.md"):
+                path = folder / name
+                if name == directory:
+                    path.mkdir()
+                elif name != missing:
+                    path.write_text("" if name == empty else "marker", encoding="ascii")
+
+        # A base save can write the same names. Check which object wrote them.
+        self.base.save_pretrained.side_effect = write
+        self.prepared.save_pretrained.side_effect = write
+        self.wrapped.save_pretrained.side_effect = write
+        if cpu:
+            self.cpu_base()
+        failed = stale or missing or empty or directory or error
+        events = self.invoke(1 if failed else 0, cpu=cpu)
+        self.base.save_pretrained.assert_not_called()
+        self.prepared.save_pretrained.assert_not_called()
+        if stale:
+            self.wrapped.save_pretrained.assert_not_called()
+            self.assertEqual(list(self.adapter.iterdir()), [prior])
+            self.assertEqual(prior.stat(), before)
+        else:
+            self.wrapped.save_pretrained.assert_called_once_with(
+                self.adapter, safe_serialization=True, save_embedding_layers=False,
+                selected_adapters=["default"],
+            )
+        self.assertEqual([e.get("phase", e["event"]) for e in events],
+                         ["load", "train", "step", "save", "error" if failed else "done"])
+        return events[-1]
+
+    def test_main_saves_only_the_default_adapter_before_done(self):
+        done = self.save_run(cpu=True)
+        self.assertEqual(done, {
+            "forge": 1, "event": "done", "adapter": str(self.adapter), "loss": 2.5,
+        })
+        self.assertEqual(self.torch.cuda.mock_calls, [])
+        for name in (self.config_name, self.weights_name, "README.md"):
+            path = self.adapter / name
+            self.assertTrue(path.is_file())
+            self.assertEqual(path.stat().st_size, 6)
+
+    def check_bad_output(self, name, kind, **problem):
+        error = self.save_run(**problem)
+        self.assertEqual(error["kind"], kind)
+        self.assertIn(name, error["text"])
+
+    def test_stale_config_prevents_any_save(self):
+        self.check_bad_output(self.config_name, "other", stale=self.config_name)
+
+    def test_stale_weights_prevent_any_save(self):
+        self.check_bad_output(self.weights_name, "other", stale=self.weights_name)
+
+    def test_missing_adapter_config_prevents_done(self):
+        self.check_bad_output(self.config_name, "missing-file", missing=self.config_name)
+
+    def test_missing_adapter_weights_prevent_done(self):
+        self.check_bad_output(self.weights_name, "missing-file", missing=self.weights_name)
+
+    def test_empty_adapter_config_prevents_done(self):
+        self.check_bad_output(self.config_name, "other", empty=self.config_name)
+
+    def test_empty_adapter_weights_prevent_done(self):
+        self.check_bad_output(self.weights_name, "other", empty=self.weights_name)
+
+    def test_adapter_config_must_be_a_regular_file(self):
+        self.check_bad_output(self.config_name, "other", directory=self.config_name)
+
+    def test_adapter_weights_must_be_a_regular_file(self):
+        self.check_bad_output(self.weights_name, "other", directory=self.weights_name)
+
+    def test_disk_full_from_the_wrapper_keeps_the_error(self):
+        error = OSError(28, "Disk full during save.")
+        self.assertEqual(self.save_run(error=error), {
+            "forge": 1, "event": "error", "kind": "disk", "text": str(error),
+        })
+
+    def entry_args(self, *, cpu=True, parquet=False):
+        row = {"--cpu": "First question?", "my reply": "First answer."}
+        self.tokenizer.ids["rendered chat"] = [11, 12, 13]
+        self.parquet_file = Mock(side_effect=AssertionError("Unexpected Parquet read."))
+        if parquet:
+            self.data = self.data.with_name("my pairs.parquet")
+            self.data.touch()
+            self.reader = parquet_reader(parquet_batch(row))
+            self.parquet_file.side_effect = [self.reader]
+        else:
+            self.data = self.data.with_name("my pairs.jsonl")
+            self.data.write_text(json.dumps(row) + "\n", encoding="utf-8")
+
+        def save(folder, **options):
+            self.assertEqual(folder, self.adapter)
+            for name in (self.config_name, self.weights_name):
+                (folder / name).write_text("marker", encoding="ascii")
+
+        self.wrapped.save_pretrained.side_effect = save
+        argv = [
+            "--model", str(self.folder), "--data", str(self.data), "--out", str(self.adapter),
+            "--kind", "pairs", "--ask=--cpu", "--answer", "my reply", "--rows", "1",
+            "--passes", "1", "--tokens", "2", "--accumulate", "1", "--rank", "8",
+            "--rate", "2E-04", "--steps", "1",
+        ]
+        if cpu:
+            self.cpu_base()
+            argv.append("--cpu")
+        return argv
+
+    def run_source(self, argv, code, *, broken=None):
+        path = Path(__file__).with_name("forge_train.py")
+        source = compile(path.read_bytes(), str(path), "exec")
+        name = "forge_train" if code is None else "__main__"
+        module = ModuleType(name)
+        self.out, self.err = Output(), io.StringIO()
+        self.clock = Mock(side_effect=[10, 13.18])
+        self.environment = {"PYTHONUTF8": "1"}
+        packages = {
+            "torch": self.torch,
+            "pyarrow.parquet": Mock(spec_set=["ParquetFile"], ParquetFile=self.parquet_file),
+            "transformers": self.transformers,
+            "peft": self.peft,
+        }
+        self.requests = []
+
+        def request(name, globals=None, locals=None, fromlist=(), level=0):
+            if name == "time":
+                return Mock(spec_set=["monotonic"], monotonic=self.clock)
+            if not level and name in sys.stdlib_module_names:
+                return builtins.__import__(name, globals, locals, fromlist, level)
+            self.assertTrue(os.environ is self.environment)
+            self.requests.append((
+                name, tuple(fromlist or ()), level, os.environ.get("HF_HUB_OFFLINE") == "1",
+                os.environ.get("HF_HUB_DISABLE_IMPLICIT_TOKEN") == "1",
+            ))
+            if name not in packages or level:
+                raise AssertionError(f"Unexpected package {name}.")
+            if name == broken:
+                raise ImportError(f"Cannot load {name}.")
+            return packages[name]
+
+        # Only this copy of the trainer sees the stand-ins.
+        module.__builtins__ = dict(vars(builtins), __import__=request)
+        with (
+            patch.dict(sys.modules, {name: module}),
+            patch.object(sys, "argv", [str(path), *argv]),
+            patch.object(os, "environ", self.environment),
+            redirect_stdout(self.out), redirect_stderr(self.err),
+            patch.object(argparse.ArgumentParser, "parse_args", autospec=True,
+                         side_effect=argparse.ArgumentParser.parse_args) as parse,
+        ):
+            if code is None:
+                exec(source, module.__dict__)
+                parse.assert_not_called()
+            else:
+                with self.assertRaises(SystemExit) as stopped:
+                    exec(source, module.__dict__)
+                parse.assert_called_once()
+                self.assertEqual(parse.call_args.args[1:], (argv,))
+                self.assertEqual(stopped.exception.code, code, self.out.getvalue())
+
+        expected = [] if code in (None, 2) else list(packages)
+        if broken:
+            expected = expected[:expected.index(broken) + 1]
+        self.assertEqual(self.requests, [
+            (key, ("ParquetFile",) if key == "pyarrow.parquet" else (), 0, True, True)
+            for key in expected
+        ])
+        return module
+
+    def check_streams(self, *events, stderr=""):
+        text = ""
+        flushes = []
+        for event in events:
+            if isinstance(event, str):
+                text += event + "\n"
+            else:
+                text += json.dumps({"forge": 1, **event}) + "\n"
+                flushes.append(text)
+        self.assertEqual(self.out.getvalue(), text)
+        self.assertEqual(self.out.flushes, flushes)
+        self.assertEqual(self.err.getvalue(), stderr)
+
+    def check_entry_step(self, *, cpu, error=None):
+        self.check_load(8, 0.0002, self.torch.float32 if cpu else self.torch.bfloat16, cpu=cpu)
+        self.assertEqual(self.tokenizer.calls, [
+            ("template", [{"role": "user", "content": "First question?"},
+                          {"role": "assistant", "content": "First answer."}], False, False),
+            ("encode", "rendered chat", False),
+        ])
+        self.torch.tensor.assert_called_once_with([[11, 12]], dtype=self.torch.long, device=self.device)
+        tokens = self.torch.tensor.return_value
+        self.wrapped.assert_called_once_with(input_ids=tokens, labels=tokens)
+        self.loss.backward.assert_called_once_with(2.5)
+        self.assertEqual(self.optimizer.mock_calls, [call.step(), call.zero_grad(set_to_none=True)])
+        self.assertEqual(self.clock.call_args_list, [call(), call()])
+        self.wrapped.save_pretrained.assert_called_once_with(
+            self.adapter, safe_serialization=True, save_embedding_layers=False,
+            selected_adapters=["default"],
+        )
+        self.check_streams(
+            {"event": "phase", "phase": "load"},
+            {"event": "phase", "phase": "train"},
+            {"event": "step", "step": 1, "of": 1, "loss": 2.5,
+             "gpuMiB": 0 if cpu else 3, "seconds": 3.2},
+            {"event": "phase", "phase": "save"},
+            error or {"event": "done", "adapter": str(self.adapter), "loss": 2.5},
+        )
+        if error:
+            self.assertEqual(list(self.adapter.iterdir()), [])
+        else:
+            for name in (self.config_name, self.weights_name):
+                self.assertEqual((self.adapter / name).stat().st_size, 6)
+
+    def check_no_training(self):
+        self.parquet_file.assert_not_called()
+        self.assertEqual(self.tokenizer.calls, [])
+        self.clock.assert_not_called()
+        self.wrapped.assert_not_called()
+        self.torch.optim.AdamW.assert_not_called()
+        self.wrapped.save_pretrained.assert_not_called()
+        self.assertFalse(self.adapter.exists())
+
+    def test_import_has_no_entry_or_package_requests(self):
+        self.run_source(self.entry_args(), None)
+        self.check_streams()
+        self.assertEqual(self.environment, {"PYTHONUTF8": "1"})
+        self.assertEqual(self.torch.mock_calls, [])
+        self.assertEqual(self.transformers.mock_calls, [])
+        self.check_no_training()
+
+    def test_explicit_parts_keep_only_the_existing_offline_setting(self):
+        argv = self.entry_args(cpu=False)
+        module = self.run_source(argv, None)
+        self.torch.cuda.is_available.return_value = False
+        with patch.object(os, "environ", self.environment):
+            result = module.main(argv, self.parts, self.out, self.clock)
+        self.assertEqual(result, 1)
+        self.assertEqual(self.environment, {"PYTHONUTF8": "1", "HF_HUB_OFFLINE": "1"})
+        self.assertEqual(self.requests, [])
+        self.check_streams({"event": "error", "kind": "no-gpu", "text": "No CUDA GPU was found."})
+        self.check_no_training()
+
+    def test_cpu_entry_forwards_the_joined_column_and_trains_a_pair(self):
+        self.run_source(self.entry_args(), 0)
+        self.parquet_file.assert_not_called()
+        self.check_entry_step(cpu=True)
+
+    def test_gpu_entry_uses_parquet_and_reports_reserved_memory(self):
+        self.run_source(self.entry_args(cpu=False, parquet=True), 0)
+        self.torch.cuda.is_available.assert_called_once_with()
+        self.parquet_file.assert_called_once_with(self.data)
+        self.assertEqual(self.reader.mock_calls, [call.iter_batches(batch_size=1), call.close()])
+        self.torch.cuda.max_memory_reserved.assert_called_once_with(0)
+        self.check_entry_step(cpu=False)
+
+    def test_entry_without_cuda_stops_before_loading(self):
+        argv = self.entry_args(cpu=False)
+        self.cpu_base()
+        self.torch.cuda.is_available.return_value = False
+        self.run_source(argv, 1)
+        self.check_streams({"event": "error", "kind": "no-gpu", "text": "No CUDA GPU was found."})
+        self.assertEqual(self.torch.cuda.mock_calls, [call.is_available()])
+        self.assertEqual(self.transformers.mock_calls, [])
+        self.check_no_training()
+
+    def test_bad_entry_arguments_stop_before_packages_and_hardware(self):
+        argv = self.entry_args(cpu=False)
+        argv[argv.index("--rate") + 1] = "0"
+        self.run_source(argv, 2)
+        self.assertEqual(self.out.getvalue(), "")
+        self.assertEqual(self.out.flushes, [])
+        self.assertTrue(self.err.getvalue().strip().endswith("--rate must be a finite number over 0."))
+        self.assertNotIn("Traceback", self.err.getvalue())
+        self.assertEqual(self.environment, {"PYTHONUTF8": "1"})
+        self.assertEqual(self.torch.mock_calls, [])
+        self.assertEqual(self.transformers.mock_calls, [])
+        self.check_no_training()
+
+    def check_broken_import(self, name):
+        self.run_source(self.entry_args(cpu=False), 1, broken=name)
+        self.check_streams({"event": "error", "kind": "other",
+                            "text": f"ImportError: Cannot load {name}."})
+        self.assertEqual(self.torch.mock_calls, [])
+        self.assertEqual(self.transformers.mock_calls, [])
+        self.assertEqual(self.peft.mock_calls, [])
+        self.check_no_training()
+
+    def test_broken_torch_import_stops_the_entry(self):
+        self.check_broken_import("torch")
+
+    def test_broken_parquet_import_stops_the_entry(self):
+        self.check_broken_import("pyarrow.parquet")
+
+    def test_broken_transformers_import_stops_the_entry(self):
+        self.check_broken_import("transformers")
+
+    def test_broken_peft_import_stops_the_entry(self):
+        self.check_broken_import("peft")
+
+    def test_entry_keeps_loader_logs_separate_from_the_terminal_error(self):
+        def fail(folder, **options):
+            print("Loader notice.")
+            print("Loader detail.", file=sys.stderr)
+            raise FileNotFoundError("Missing shard.")
+
+        self.load_model.side_effect = fail
+        self.run_source(self.entry_args(), 1)
+        self.check_streams(
+            {"event": "phase", "phase": "load"},
+            "Loader notice.",
+            {"event": "error", "kind": "missing-file", "text": "Missing shard."},
+            stderr="Loader detail.\n",
+        )
+        self.load_model.assert_called_once()
+        self.assertEqual(self.peft.mock_calls, [])
+        self.check_no_training()
+
+    def test_entry_save_failure_returns_one_without_done(self):
+        argv = self.entry_args()
+        error = OSError(28, "Disk full.")
+        self.wrapped.save_pretrained.side_effect = error
+        self.run_source(argv, 1)
+        self.check_entry_step(cpu=True, error={"event": "error", "kind": "disk", "text": str(error)})
+
+
+TRAINER_VERSIONS = {
+    "accelerate": "1.16.0",
+    "annotated-doc": "0.0.7",
+    "annotated-types": "0.8.0",
+    "anyio": "4.16.0",
+    "bitsandbytes": "0.51.0",
+    "click": "8.5.1",
+    "colorama": "0.4.6",
+    "filelock": "4.5.1",
+    "fsspec": "2026.9.0",
+    "h11": "0.16.0",
+    "hf-xet": "1.8.2",
+    "httpcore2": "2.18.1",
+    "httpx2": "2.18.1",
+    "huggingface-hub": "2.7.0",
+    "idna": "3.22",
+    "jinja2": "3.1.6",
+    "kernels": "0.19.1",
+    "markdown-it-py": "4.3.0",
+    "markupsafe": "3.0.4",
+    "mdurl": "0.1.2",
+    "mpmath": "1.3.0",
+    "networkx": "3.7",
+    "numpy": "2.5.5",
+    "packaging": "26.4",
+    "peft": "0.22.0",
+    "psutil": "7.2.2",
+    "pyarrow": "26.0.1",
+    "pydantic": "2.14.4",
+    "pydantic-core": "2.50.5",
+    "pygments": "2.21.0",
+    "pyyaml": "6.0.4",
+    "regex": "2026.12.10",
+    "rich": "15.0.0",
+    "safetensors": "0.8.0",
+    "sentencepiece": "0.2.3",
+    "setuptools": "81.0.0",
+    "shellingham": "1.5.4",
+    "sympy": "1.14.0",
+    "tokenizers": "0.23.3",
+    "tomlkit": "0.15.3",
+    "tqdm": "4.70.1",
+    "transformers": "5.27.1",
+    "truststore": "0.10.5",
+    "typer": "0.29.3",
+    "typing-extensions": "4.16.0",
+    "typing-inspection": "0.4.5",
+}
+
+
+def parse_trainer_list(data):
+    text = data.decode("ascii").replace("\r\n", "\n")
+    # Only a hash field can continue the previous line.
+    text = re.sub(r"\\\n(?=[ \t]*--hash=)", " ", text)
+    name_pattern = r"[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?"
+    version = r"(?:[0-9]+!)?[0-9]+(?:\.[0-9]+)*(?:\.post[0-9]+)?(?:\+[a-z0-9]+(?:\.[a-z0-9]+)*)?"
+    pins = {}
+    for line in text.split("\n"):
+        line = line.strip(" \t")
+        if not line:
+            continue
+        pin, *fields = re.split(r"[ \t]+", line)
+        match = re.fullmatch(f"({name_pattern})==({version})", pin)
+        if not match:
+            raise ValueError("Expected one package pinned to a stable version.")
+        name = re.sub(r"[-_.]+", "-", match[1]).lower()
+        if name in pins:
+            raise ValueError(f"Duplicate package {name}.")
+        if not fields:
+            raise ValueError(f"{name} needs a SHA-256 hash.")
+        hashes = []
+        for field in fields:
+            digest = re.fullmatch(r"--hash=sha256:([0-9a-fA-F]{64})", field)
+            if not digest:
+                raise ValueError(f"Invalid SHA-256 field for {name}.")
+            hashes.append(digest[1])
+        pins[name] = (match[2], hashes)
+    if not pins:
+        raise ValueError("Empty trainer list.")
+    return pins
+
+
+class TrainerListTests(unittest.TestCase):
+    def check_list(self, filename, *, torch, hashes, wheel, digest):
+        path = Path(__file__).with_name(filename)
+        self.assertTrue(path.is_file(), f"Missing {filename}.")
+        data = path.read_bytes()
+        try:
+            pins = parse_trainer_list(data)
+        except ValueError as error:
+            self.fail(str(error))
+
+        expected = {**TRAINER_VERSIONS, "torch": torch}
+        self.assertSetEqual(set(pins), set(expected))
+        for name, version in expected.items():
+            self.assertEqual(pins[name][0], version, f"Wrong version for {name}.")
+        self.assertIn(wheel, pins["torch"][1], "Missing the Windows Python 3.12 torch hash.")
+        self.assertEqual(sum(len(values) for _, values in pins.values()), hashes)
+        normalized = data.replace(b"\r\n", b"\n")
+        self.assertEqual(hashlib.sha256(normalized).hexdigest(), digest, f"Changed {filename}.")
+
+    def test_cuda_list_matches_the_reviewed_pins_and_hashes(self):
+        self.check_list(
+            "requirements-train.txt", torch="2.11.0+cu128", hashes=861,
+            wheel="7c78215c3af4f62e63f2b2e360f1722fc719b0853c7ac22666483d9810613a4c",
+            digest="a2463bd072e6397b674d51cbf34df1388037afd3d11e8c4154e1bcb9c393977f",
+        )
+
+    def test_cpu_list_matches_the_reviewed_pins_and_hashes(self):
+        self.check_list(
+            "requirements-train-cpu.txt", torch="2.11.0+cpu", hashes=868,
+            wheel="1abeaa46fa7532ed35ed79146f4de5d7a9d4b30462c98052ea4ddfe781ea3eca",
+            digest="e55316ef05d53d6fd6c3b965d62d29648d8356c62ad758eecda5fa52559deb6d",
+        )
+
+    def test_single_and_continued_pins_keep_all_hashes(self):
+        first, last = "a1" * 32, "BF" * 32
+        text = (
+            f"Sample._-Lib==1.2.post3 --hash=sha256:{first} --hash=sha256:{last}\n"
+            f"other==2.0+cpu \\\n    --hash=sha256:{last} \\\n    --hash=sha256:{first}\n"
+        )
+        for ending in ("\n", "\r\n"):
+            data = text.replace("\n", ending).encode("ascii")
+            self.assertEqual(parse_trainer_list(data), {
+                "sample-lib": ("1.2.post3", [first, last]),
+                "other": ("2.0+cpu", [last, first]),
+            })
+
+    def test_rejects_unpinned_or_unstable_versions_and_other_sources(self):
+        field = "--hash=sha256:" + "1" * 64
+        for pin in (
+            "demo", "demo>=1", "demo==1.*", "demo==1.0rc1", "demo==1.0a1", "demo==1.0.dev2",
+            "demo==1;os_name", "demo==1 ; python_version", "demo @ https://example.invalid/a",
+            "https://example.invalid/a", "-r more.txt", "-e demo", "--index-url other",
+            "demo==1 extra==2", "demo==1 # comment",
+        ):
+            for separator in (" ", " \\\n    "):
+                data = f"valid==1 {field}\n{pin}{separator}{field}\n".encode("ascii")
+                with self.assertRaises(ValueError, msg=pin):
+                    parse_trainer_list(data)
+
+    def test_rejects_missing_and_malformed_hashes_through_the_last_field(self):
+        good = "--hash=sha256:" + "a" * 64
+        for separator in (" ", " \\\n    "):
+            for bad in (
+                "trailing", "--hash=sha1:" + "b" * 40, "--hash=sha256:", good[:-1],
+                good + "0", good[:-1] + "g", good + "#", "--no-index", "other==1",
+            ):
+                data = f"ok==1 {good}\ndemo==2{separator}{good}{separator}{bad}\n".encode("ascii")
+                with self.assertRaises(ValueError, msg=bad):
+                    parse_trainer_list(data)
+        with self.assertRaisesRegex(ValueError, "demo needs a SHA-256 hash"):
+            parse_trainer_list(f"ok==1 {good}\ndemo==2\n".encode("ascii"))
+
+    def test_rejects_empty_non_ascii_and_broken_lines(self):
+        field = b"--hash=sha256:" + b"2" * 64
+        valid = b"ok==1 " + field
+        for data in (
+            b"", b" \t\r\n", valid + b"\n\xff", valid + b"\r", valid + b"\x0b" + field,
+            valid + b" \\", valid + b" \\\n", valid + b" \\\nother==1 " + field,
+            valid + b" \\ \n    " + field, valid + b"\n    " + field,
+            b"bad==1 \\\n\n    " + field, b"bad==1 \\\n    --no-index " + field,
+        ):
+            with self.assertRaises(ValueError, msg=repr(data)):
+                parse_trainer_list(data)
+
+    def test_rejects_duplicate_names_with_other_case_and_separators(self):
+        field = b"--hash=sha256:" + b"3" * 64
+        data = b"My._-Name==1 " + field + b"\nmy-name==2 \\\r\n  " + field
+        with self.assertRaisesRegex(ValueError, "Duplicate package my-name"):
+            parse_trainer_list(data)
