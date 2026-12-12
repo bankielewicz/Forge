@@ -287,6 +287,9 @@ def make_examples(rows, tokenizer, tokens, kind, column, ask, answer):
 
 
 class TorchParts:
+    # Causal loss needs a token and its successor.
+    minimum_tokens = 2
+
     def __init__(self, torch, open_parquet):
         self.torch = torch
         self.open_parquet = open_parquet
@@ -337,6 +340,8 @@ def run(args, parts, out, clock):
     examples, _ = make_examples(
         rows, tokenizer, args.tokens, args.kind, args.column, args.ask, args.answer
     )
+    minimum = getattr(parts, "minimum_tokens", 0)
+    examples = [ids for ids in examples if len(ids) >= minimum]
     available = len(examples) * args.passes
     if available < args.accumulate:
         raise NoRowsError("There are too few usable rows for one step.")

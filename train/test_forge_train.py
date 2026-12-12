@@ -1526,3 +1526,80 @@ class TorchPartsTests(unittest.TestCase):
         self.check_training_error("RuntimeError: Update failed.")
         self.calls.loss.backward.assert_called_once_with(3.5)
         self.assertEqual(self.calls.optimizer.mock_calls, [call.step()])
+
+    def test_short_text_stays_out_of_a_group_across_two_passes(self):
+        self.write_text("empty", "a", "one", "b", "c")
+        self.tokenizer.ids.update({"empty": [], "one": [99]})
+        self.losses(1.5, 3.75, 2.25, 4.5, 6.0, 7.5)
+        events = self.invoke(rows=4, passes=2, accumulate=3, steps=2)
+        self.assertEqual(self.tokenizer.calls, [
+            ("encode", x, True) for x in ("empty", "a", "one", "b")
+        ])
+        self.assertEqual([c.args[0] for c in self.calls.torch.tensor.call_args_list], [
+            [[11, 12]], [[13, 14, 15]], [[11, 12]],
+        ])
+        self.assertEqual(self.calls.mock_calls, [
+            call.torch.cuda.is_available(), call.load(self.folder, 8, 0.0002, False), call.clock(),
+            *self.example_calls(0, [11, 12], 1.5, 3),
+            *self.example_calls(1, [13, 14, 15], 3.75, 3),
+            *self.example_calls(2, [11, 12], 2.25, 3),
+            call.optimizer.step(), call.optimizer.zero_grad(set_to_none=True),
+            call.clock(), call.torch.cuda.max_memory_reserved(0),
+            call.save(self.calls.model, self.adapter),
+        ])
+        self.assertEqual(events, [
+            {"forge": 1, "event": "phase", "phase": "load"},
+            {"forge": 1, "event": "phase", "phase": "train"},
+            {"forge": 1, "event": "step", "step": 1, "of": 2, "loss": 2.5,
+             "gpuMiB": 6, "seconds": 1.5},
+            {"forge": 1, "event": "phase", "phase": "save"},
+            {"forge": 1, "event": "done", "adapter": str(self.adapter), "loss": 2.5},
+        ])
+
+    def test_pairs_skip_one_token_and_train_on_the_cut_to_two(self):
+        self.columns = ["--kind", "pairs", "--ask", "q", "--answer", "a"]
+        self.data.write_text('{"q":"One?", "a":"1"}\n{"q":"Two?", "a":"2"}\n', encoding="utf-8")
+        self.tokenizer.ids = {"first chat": [99], "next chat": [7, 8, 9, 10]}
+        self.tokenizer.apply_chat_template = Mock(side_effect=["first chat", "next chat"])
+        self.losses(3.5, 5.0)
+        events = self.invoke(rows=2, tokens=2, steps=2)
+        self.assertEqual(self.tokenizer.apply_chat_template.call_args_list, [
+            call([{"role": "user", "content": q}, {"role": "assistant", "content": a}],
+                 tokenize=False, add_generation_prompt=False)
+            for q, a in (("One?", "1"), ("Two?", "2"))
+        ])
+        self.assertEqual(self.tokenizer.calls, [
+            ("encode", "first chat", False), ("encode", "next chat", False),
+        ])
+        self.calls.torch.tensor.assert_called_once_with(
+            [[7, 8]], dtype=self.calls.torch.long, device=self.device
+        )
+        self.calls.loss.backward.assert_called_once_with(3.5)
+        self.calls.optimizer.step.assert_called_once_with()
+        self.assertEqual((events[2]["step"], events[2]["of"], events[2]["loss"]), (1, 2, 3.5))
+        self.assertEqual((events[-1]["event"], events[-1]["loss"]), ("done", 3.5))
+
+    def check_no_group(self, **recipe):
+        self.losses(1.25, 2.75)
+        self.assertEqual(self.invoke(code=1, **recipe), [
+            {"forge": 1, "event": "phase", "phase": "load"},
+            {"forge": 1, "event": "error", "kind": "no-rows",
+             "text": "There are too few usable rows for one step."},
+        ])
+        self.assertEqual(self.calls.mock_calls, [
+            call.torch.cuda.is_available(), call.load(self.folder, 8, 0.0002, False),
+        ])
+
+    def test_cut_to_one_leaves_no_next_token(self):
+        self.check_no_group(tokens=1)
+        self.assertEqual(self.tokenizer.calls, [("encode", "a", True)])
+
+    def test_empty_encoding_has_no_target(self):
+        self.tokenizer.ids["a"] = []
+        self.check_no_group()
+        self.assertEqual(self.tokenizer.calls, [("encode", "a", True)])
+
+    def test_one_token_counts_toward_the_row_limit_without_filling_the_group(self):
+        self.tokenizer.ids["a"] = [99]
+        self.check_no_group(rows=2, accumulate=2)
+        self.assertEqual(self.tokenizer.calls, [("encode", "a", True), ("encode", "b", True)])
