@@ -13957,6 +13957,62 @@ if ($SelfTest) {
             }
         }
 
+        # Keep More attached. A detached button cannot isolate the list and cursor checks.
+        foreach ($component in 'list', 'cursor') {
+            Invoke-ActiveDatasetCase "more-tag-$component" {
+                Complete-ActivePage $dsCoreList 'first'
+                Complete-ActiveInfo 'd/x' $dsCoreInfo
+                & $dsClick (Get-CheckDatasetRowButton 'd/x')
+                $view = $script:dSelected
+                $files = $script:hfJobs.dfiles; $rows = $script:hfJobs.drows
+                $live = Get-ActiveMore
+                $tag = $live.Tag
+                $list = $script:dByName; $cursor = $script:dCursor
+                $sameList = $list -is [hashtable] -and [object]::ReferenceEquals($tag.List, $list)
+                $sameCursor = $cursor -ceq 'first' -and (Test-DatasetCursor $cursor) -and $tag.Cursor -ceq $cursor
+                $kept = {
+                    (Test-ActiveCard 'd/x') -and $picks.Count -eq 1 -and [object]::ReferenceEquals($picks[0], $view.Item) -and
+                        [object]::ReferenceEquals($view, $script:dSelected) -and [object]::ReferenceEquals($list, $script:dByName) -and
+                        $script:dCursor -ceq $cursor -and (Test-ActivePart $view 'dfiles' $files) -and (Test-ActivePart $view 'drows' $rows)
+                }
+                $setup = $live -and $tag -is [hashtable] -and $sameList -and $sameCursor -and
+                    (Test-ActivePair $view 4) -and $script:hfJobs.Count -eq 2 -and (& $kept)
+                $isolated = $false; $inert = $false; $next = $false
+                $after = $script:dsCalls.Count
+                if ($setup) {
+                    try {
+                        if ($component -eq 'list') {
+                            $tag.List = $list.Clone()
+                            $isolated = $tag.List -is [hashtable] -and -not [object]::ReferenceEquals($tag.List, $list) -and
+                                $tag.Cursor -ceq $cursor
+                        } else {
+                            $tag.Cursor = 'First'
+                            $isolated = [object]::ReferenceEquals($tag.List, $list) -and $tag.Cursor -cne $cursor -and
+                                (Test-DatasetCursor $tag.Cursor)
+                        }
+                        $isolated = $isolated -and [object]::ReferenceEquals((Get-ActiveMore), $live) -and
+                            [object]::ReferenceEquals($tag, $live.Tag) -and (& $kept)
+                        & $dsClick $live
+                        Update-HfJobs
+                        $after = $script:dsCalls.Count
+                        $inert = $after -eq 4 -and -not $script:hfJobs.ContainsKey('dlist') -and $script:hfJobs.Count -eq 2 -and
+                            $ui.DatasetsText.Text -ceq $dsViewCount -and (& $kept)
+                    } finally {
+                        $tag.List = $list
+                        $tag.Cursor = $cursor
+                    }
+                    if ([object]::ReferenceEquals((Get-ActiveMore), $live) -and [object]::ReferenceEquals($live.Tag, $tag) -and
+                        [object]::ReferenceEquals($tag.List, $script:dByName) -and $tag.Cursor -ceq $script:dCursor) {
+                        & $dsClick $live
+                        Update-HfJobs
+                        $next = (Test-ActiveListJob ($dsChatUri + '&cursor=first')) -and $script:dsCalls.Count -eq 5 -and
+                            $script:hfJobs.Count -eq 3 -and -not (Get-ActiveMore) -and (& $kept)
+                    }
+                }
+                Assert-Check ($setup -and $isolated -and $inert -and $next) "attached More rejects a wrong $component (C2b-proof-more-$component, list $sameList, cursor $sameCursor, isolated $isolated, inert $inert, calls $after, next $next)"
+            }
+        }
+
         # Hold only the keyboard boundary. The info reply must cause the redraw.
         function Invoke-ActiveFocus($target, [scriptblock]$refresh) {
             $getBefore = ${function:Get-DatasetFocusedElement}
@@ -14196,6 +14252,10 @@ if ($SelfTest) {
             Assert-Check ($grid -and $sizes -and $clean) "B shows only its own grid and split sizes (C2b-active-b-display, grid $grid, sizes $sizes, card $clean)"
         }
 
+        function Test-ActiveDetailText($cell, [string]$text) {
+            return ($cell -is [Windows.Controls.TextBlock] -and $text.Equals($cell.Text) -and
+                $cell.TextWrapping -eq 'Wrap' -and (Test-ActivePath $cell $ui.DatasetsDetail))
+        }
         Invoke-ActiveDatasetCase 'file-error' {
             Complete-ActivePage $dsCoreList
             Complete-ActiveInfo 'd/x' $dsCoreInfo
@@ -14212,8 +14272,23 @@ if ($SelfTest) {
             $kept = (Test-ActiveCard 'd/x') -and (Test-ActiveGrid 'first sample' 'first reply') -and
                 -not $script:hfJobs.Count -and $script:dsCalls.Count -eq 4
             Assert-Check ($bound -and $preview -and $failed -and $kept) "a failed file reply leaves the grid and no size (C2b-active-file-error, jobs $bound, grid $preview, problem $failed, kept $kept)"
+            $warnings = @(Get-CheckDatasetControls | Where-Object {
+                $_ -is [Windows.Controls.TextBlock] -and $warning.Equals($_.Text)
+            })
+            $shown = $warnings.Count -eq 1 -and [object]::ReferenceEquals($view, $script:dSelected) -and
+                $view.Parts.Children.Contains($warnings[0]) -and (Test-ActiveDetailText $warnings[0] $warning) -and (Test-ActiveCard 'd/x')
+            Assert-Check ($bound -and $failed -and $shown) "one wrapped file warning is visible on the card (C2b-proof-warning, problem $failed, matches $($warnings.Count), shown $shown)"
         }
 
+        function Test-ActiveRowMark([string]$repo, [string]$mark) {
+            $button = Get-CheckDatasetRowButton $repo
+            $item = $script:dByName[$repo]
+            if (-not $item -or -not (Test-ActiveAction $button $ui.DatasetsList) -or
+                -not [object]::ReferenceEquals($button.Tag, $item) -or $button.Content.Children.Count -lt 2) { return $false }
+            $title = $button.Content.Children[0]; $state = $button.Content.Children[1]
+            return ($title -is [Windows.Controls.TextBlock] -and $repo.Equals($title.Text) -and (Test-ActivePath $title $button) -and
+                $state -is [Windows.Controls.TextBlock] -and $mark.Equals($state.Text) -and (Test-ActivePath $state $button))
+        }
         Invoke-ActiveDatasetCase 'filter' {
             Complete-ActivePage ($dsCoreTwo.Replace('d/y','d/map')) 'next'
             Complete-ActiveInfo 'd/x' $dsCoreInfo
@@ -14227,6 +14302,11 @@ if ($SelfTest) {
             $open = (Test-ActiveCard 'd/map') -and $picks.Count -eq 1 -and (Test-ActiveAction $view.AskBox $view.Choices) -and
                 (Test-ActivePair $view 5) -and $script:hfJobs.Count -eq 2 -and (Get-ActiveMore) -and $ui.DatasetsText.Text -ceq $dsCoreHint
             Assert-Check ($ready -and $open) "the mapping row owns two requests before filtering (C2b-active-filter-before, row $ready, open $open, jobs $($script:hfJobs.Count), calls $($script:dsCalls.Count))"
+            # Opening the card replaced both row buttons. Read the pair again before the click.
+            $xShown = Test-ActiveRowMark 'd/x' 'ready'
+            $mapShown = Test-ActiveRowMark 'd/map' 'needs mapping'
+            $selected = (Test-ActiveCard 'd/map') -and -not $ui.DatasetsReadyChk.IsChecked
+            Assert-Check ($open -and $xShown -and $mapShown -and $selected) "both marks show before Ready only with just d/map selected (C2b-proof-filter-rows, ready $xShown, mapping $mapShown, selected $selected)"
             $ui.DatasetsReadyChk.IsChecked = $true
             & $dsClick $ui.DatasetsReadyChk
             $filtered = Get-CheckView
@@ -14259,6 +14339,26 @@ if ($SelfTest) {
                 @($seen.Lines -ceq 'User').Count -eq 1 -and @($seen.Lines -ceq 'Assistant').Count -eq 1 -and
                 -not ($seen.Lines -cmatch 'next row|next reply|next lower|^The first rows') -and -not @(Get-CheckDatasetTable).Count)
         }
+        function Test-ActiveExamplePath($view) {
+            if (-not (Test-ActiveCard 'd/x') -or -not [object]::ReferenceEquals($view, $script:dSelected)) { return $false }
+            $parts = $view.Parts.Children
+            $title = 'One example, as the model gets it'
+            $headings = @($parts | Where-Object { $_ -is [Windows.Controls.TextBlock] -and $title.Equals($_.Text) })
+            if ($headings.Count -ne 1 -or -not (Test-ActiveDetailText $headings[0] $title)) { return $false }
+            $at = $parts.IndexOf($headings[0])
+            if ($at -lt 0 -or $parts.Count -lt $at + 3) { return $false }
+            $labels = 'User', 'Assistant'
+            $values = 'upper sample', 'reply sample'
+            for ($i = 0; $i -lt 2; $i++) {
+                $box = $parts[$at + 1 + $i]
+                if ($box -isnot [Windows.Controls.Border] -or $box.Child -isnot [Windows.Controls.StackPanel]) { return $false }
+                # Each text path runs through the inner stack and its own box.
+                $cells = $box.Child.Children
+                if ($cells.Count -ne 2 -or -not (Test-ActiveDetailText $cells[0] $labels[$i]) -or
+                    -not (Test-ActiveDetailText $cells[1] $values[$i])) { return $false }
+            }
+            return $true
+        }
         function Test-ActiveOffline([int]$calls) {
             return ((Test-ActivePage) -and $script:dTab -ceq 'Favorites' -and $ui.DatasetsTitle.Text -ceq 'Favorites' -and
                 $script:dsCalls.Count -eq $calls -and -not $script:hfJobs.Count -and -not $script:dQueue.Count -and
@@ -14285,6 +14385,8 @@ if ($SelfTest) {
             if ($options) { $before.Boxes[1].SelectedItem = '-reply' }
             $saved = (Test-ActiveMapping) -and -not $original.Equals((Get-CheckIndexDisk)) -and (Test-ActiveExample)
             Assert-Check ($empty -and $partial -and $saved) "two live choices change the file and the mark (C2b-active-mapping, empty $empty, partial $partial, saved $saved)"
+            $shown = Test-ActiveExamplePath $before.View
+            Assert-Check ($empty -and $partial -and $saved -and $shown) "the two choices show both wrapped sides (C2b-proof-example-save, saved $saved, shown $shown)"
 
             # Read the saved bytes into a new card, then enter Favorites through the strip.
             & $dsClick (Get-CheckDatasetTabButton 'Chat')
@@ -14296,6 +14398,8 @@ if ($SelfTest) {
             Complete-CheckDatasetJob 'drows' $dsCoreExample
             Complete-CheckDatasetJob 'dfiles' $dsCoreFiles
             $reopened = $again -and (Test-ActiveExample) -and -not $script:hfJobs.Count
+            $shown = Test-ActiveExamplePath $second
+            Assert-Check ($reopened -and $shown) "the new card shows both wrapped sides (C2b-proof-example-reopen, fresh $reopened, shown $shown)"
             & $dsClick (Get-CheckFavoriteButton)
             $added = (Get-DatasetsData -Fresh).favorites -join ','
             & $dsClick (Get-CheckDatasetTabButton 'Favorites')
@@ -14304,6 +14408,8 @@ if ($SelfTest) {
             $warm = (Test-ActiveOffline 7) -and (Test-ActiveMapping) -and (Test-ActiveExample) -and $script:dSelected.Item.Offline -and
                 (Get-CheckFavoriteButton).Content -ceq '* Favorite: on' -and $added -ceq 'd/x,d/keep' -and $picks.Count -eq 3
             Assert-Check ($reopened -and $warm) "the mapped pair survives a new card and Favorites (C2b-active-reopen, fresh $reopened, warm $warm, calls $($script:dsCalls.Count))"
+            $shown = Test-ActiveExamplePath $script:dSelected
+            Assert-Check ($warm -and $shown) "Favorites shows both wrapped sides (C2b-proof-example-favorite, warm $warm, shown $shown)"
 
             $oldButton = Get-CheckFavoriteButton
             $bytes = Get-CheckIndexDisk
@@ -14313,6 +14419,8 @@ if ($SelfTest) {
                 [object]::ReferenceEquals($local, $script:dSelected) -and (Test-ActiveAction $oldButton $ui.DatasetsDetail) -and
                 $bytes.Equals((Get-CheckIndexDisk)) -and (Test-ActiveMapping) -and (Test-ActiveExample) -and (Test-ActiveOffline 7)
             Assert-Check $warn "a locked removal keeps the bytes and highlighted choice (C2b-active-locked, warning $($locked.Warning -ceq $dsViewWarn), kept $warn)"
+            $shown = Test-ActiveExamplePath $local
+            Assert-Check ($warn -and $shown) "a failed removal leaves both wrapped sides visible (C2b-proof-example-locked, kept $warn, shown $shown)"
 
             & $dsClick $oldButton
             $after = Get-CheckView
@@ -14430,9 +14538,21 @@ if ($SelfTest) {
             Complete-CheckDatasetJob 'dfiles' ($dsCoreFiles.Replace('2306545','3600000'))
             $first = (Test-ActiveWaiting 'd/x') -and (Test-ActivePart $fresh 'dfiles' $script:hfJobs.dfiles) -and
                 (Test-ActivePart $original 'drows' $rows) -and $script:dsCalls.Count -eq 10
+            $freshFiles = $script:hfJobs.dfiles
+            $atTen = $first -and [object]::ReferenceEquals($fresh, $script:dSelected) -and
+                -not [object]::ReferenceEquals($freshFiles, $files) -and (Test-ActivePart $fresh 'dfiles' $freshFiles)
             Complete-CheckDatasetJob 'drows' ($dsCoreRows.Replace('first sample','old sample'))
             $second = (Test-ActiveWaiting 'd/x') -and (Test-ActivePair $fresh 11) -and $script:hfJobs.Count -eq 2
+            $freshRows = $script:hfJobs.drows
+            $atEleven = $second -and [object]::ReferenceEquals($fresh, $script:dSelected) -and
+                (Test-ActivePart $fresh 'dfiles' $freshFiles) -and -not [object]::ReferenceEquals($freshRows, $rows) -and
+                (Test-ActivePart $fresh 'drows' $freshRows)
+            Assert-Check ($atTen -and $atEleven) "the late rows reply keeps the same fresh file job (C2b-proof-file-owner, ten $atTen, eleven $atEleven)"
             Complete-CheckDatasetJob 'dfiles' $dsCoreFiles
+            $one = (Test-ActiveCard 'd/x') -and [object]::ReferenceEquals($fresh, $script:dSelected) -and
+                (Test-ActiveFiles $fresh 2306545 419088) -and -not $fresh.drows.Result -and
+                (Test-ActivePart $fresh 'drows' $freshRows) -and $script:hfJobs.Count -eq 1 -and $script:dsCalls.Count -eq 11
+            Assert-Check ($atEleven -and $one) "only the same fresh rows job waits after files finish (C2b-proof-rows-owner, held $one, calls $($script:dsCalls.Count))"
             Complete-CheckDatasetJob 'drows' $dsCoreRows
             Update-HfJobs; Update-HfJobs
             $current = (Test-ActiveCard 'd/x') -and (Test-ActiveGrid 'first sample' 'first reply') -and (Test-ActiveSizes '2.2 MB' '0.4 MB') -and
