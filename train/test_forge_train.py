@@ -1,7 +1,9 @@
+import hashlib
 import io
 import json
 import math
 import os
+import re
 import tempfile
 import unittest
 from contextlib import chdir, redirect_stderr, redirect_stdout
@@ -1603,3 +1605,176 @@ class TorchPartsTests(unittest.TestCase):
         self.tokenizer.ids["a"] = [99]
         self.check_no_group(rows=2, accumulate=2)
         self.assertEqual(self.tokenizer.calls, [("encode", "a", True), ("encode", "b", True)])
+
+
+TRAINER_VERSIONS = {
+    "accelerate": "1.16.0",
+    "annotated-doc": "0.0.7",
+    "annotated-types": "0.8.0",
+    "anyio": "4.16.0",
+    "bitsandbytes": "0.51.0",
+    "click": "8.5.1",
+    "colorama": "0.4.6",
+    "filelock": "4.5.1",
+    "fsspec": "2026.9.0",
+    "h11": "0.16.0",
+    "hf-xet": "1.8.2",
+    "httpcore2": "2.18.1",
+    "httpx2": "2.18.1",
+    "huggingface-hub": "2.7.0",
+    "idna": "3.22",
+    "jinja2": "3.1.6",
+    "kernels": "0.19.1",
+    "markdown-it-py": "4.3.0",
+    "markupsafe": "3.0.4",
+    "mdurl": "0.1.2",
+    "mpmath": "1.3.0",
+    "networkx": "3.7",
+    "numpy": "2.5.5",
+    "packaging": "26.4",
+    "peft": "0.22.0",
+    "psutil": "7.2.2",
+    "pyarrow": "26.0.1",
+    "pydantic": "2.14.4",
+    "pydantic-core": "2.50.5",
+    "pygments": "2.21.0",
+    "pyyaml": "6.0.4",
+    "regex": "2026.12.10",
+    "rich": "15.0.0",
+    "safetensors": "0.8.0",
+    "sentencepiece": "0.2.3",
+    "setuptools": "81.0.0",
+    "shellingham": "1.5.4",
+    "sympy": "1.14.0",
+    "tokenizers": "0.23.3",
+    "tomlkit": "0.15.3",
+    "tqdm": "4.70.1",
+    "transformers": "5.27.1",
+    "truststore": "0.10.5",
+    "typer": "0.29.3",
+    "typing-extensions": "4.16.0",
+    "typing-inspection": "0.4.5",
+}
+
+
+def parse_trainer_list(data):
+    text = data.decode("ascii").replace("\r\n", "\n")
+    # Only a hash field can continue the previous line.
+    text = re.sub(r"\\\n(?=[ \t]*--hash=)", " ", text)
+    name_pattern = r"[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?"
+    version = r"(?:[0-9]+!)?[0-9]+(?:\.[0-9]+)*(?:\.post[0-9]+)?(?:\+[a-z0-9]+(?:\.[a-z0-9]+)*)?"
+    pins = {}
+    for line in text.split("\n"):
+        line = line.strip(" \t")
+        if not line:
+            continue
+        pin, *fields = re.split(r"[ \t]+", line)
+        match = re.fullmatch(f"({name_pattern})==({version})", pin)
+        if not match:
+            raise ValueError("Expected one package pinned to a stable version.")
+        name = re.sub(r"[-_.]+", "-", match[1]).lower()
+        if name in pins:
+            raise ValueError(f"Duplicate package {name}.")
+        if not fields:
+            raise ValueError(f"{name} needs a SHA-256 hash.")
+        hashes = []
+        for field in fields:
+            digest = re.fullmatch(r"--hash=sha256:([0-9a-fA-F]{64})", field)
+            if not digest:
+                raise ValueError(f"Invalid SHA-256 field for {name}.")
+            hashes.append(digest[1])
+        pins[name] = (match[2], hashes)
+    if not pins:
+        raise ValueError("Empty trainer list.")
+    return pins
+
+
+class TrainerListTests(unittest.TestCase):
+    def check_list(self, filename, *, torch, hashes, wheel, digest):
+        path = Path(__file__).with_name(filename)
+        self.assertTrue(path.is_file(), f"Missing {filename}.")
+        data = path.read_bytes()
+        try:
+            pins = parse_trainer_list(data)
+        except ValueError as error:
+            self.fail(str(error))
+
+        expected = {**TRAINER_VERSIONS, "torch": torch}
+        self.assertSetEqual(set(pins), set(expected))
+        for name, version in expected.items():
+            self.assertEqual(pins[name][0], version, f"Wrong version for {name}.")
+        self.assertIn(wheel, pins["torch"][1], "Missing the Windows Python 3.12 torch hash.")
+        self.assertEqual(sum(len(values) for _, values in pins.values()), hashes)
+        normalized = data.replace(b"\r\n", b"\n")
+        self.assertEqual(hashlib.sha256(normalized).hexdigest(), digest, f"Changed {filename}.")
+
+    def test_cuda_list_matches_the_reviewed_pins_and_hashes(self):
+        self.check_list(
+            "requirements-train.txt", torch="2.11.0+cu128", hashes=861,
+            wheel="7c78215c3af4f62e63f2b2e360f1722fc719b0853c7ac22666483d9810613a4c",
+            digest="a2463bd072e6397b674d51cbf34df1388037afd3d11e8c4154e1bcb9c393977f",
+        )
+
+    def test_cpu_list_matches_the_reviewed_pins_and_hashes(self):
+        self.check_list(
+            "requirements-train-cpu.txt", torch="2.11.0+cpu", hashes=868,
+            wheel="1abeaa46fa7532ed35ed79146f4de5d7a9d4b30462c98052ea4ddfe781ea3eca",
+            digest="e55316ef05d53d6fd6c3b965d62d29648d8356c62ad758eecda5fa52559deb6d",
+        )
+
+    def test_single_and_continued_pins_keep_all_hashes(self):
+        first, last = "a1" * 32, "BF" * 32
+        text = (
+            f"Sample._-Lib==1.2.post3 --hash=sha256:{first} --hash=sha256:{last}\n"
+            f"other==2.0+cpu \\\n    --hash=sha256:{last} \\\n    --hash=sha256:{first}\n"
+        )
+        for ending in ("\n", "\r\n"):
+            data = text.replace("\n", ending).encode("ascii")
+            self.assertEqual(parse_trainer_list(data), {
+                "sample-lib": ("1.2.post3", [first, last]),
+                "other": ("2.0+cpu", [last, first]),
+            })
+
+    def test_rejects_unpinned_or_unstable_versions_and_other_sources(self):
+        field = "--hash=sha256:" + "1" * 64
+        for pin in (
+            "demo", "demo>=1", "demo==1.*", "demo==1.0rc1", "demo==1.0a1", "demo==1.0.dev2",
+            "demo==1;os_name", "demo==1 ; python_version", "demo @ https://example.invalid/a",
+            "https://example.invalid/a", "-r more.txt", "-e demo", "--index-url other",
+            "demo==1 extra==2", "demo==1 # comment",
+        ):
+            for separator in (" ", " \\\n    "):
+                data = f"valid==1 {field}\n{pin}{separator}{field}\n".encode("ascii")
+                with self.assertRaises(ValueError, msg=pin):
+                    parse_trainer_list(data)
+
+    def test_rejects_missing_and_malformed_hashes_through_the_last_field(self):
+        good = "--hash=sha256:" + "a" * 64
+        for separator in (" ", " \\\n    "):
+            for bad in (
+                "trailing", "--hash=sha1:" + "b" * 40, "--hash=sha256:", good[:-1],
+                good + "0", good[:-1] + "g", good + "#", "--no-index", "other==1",
+            ):
+                data = f"ok==1 {good}\ndemo==2{separator}{good}{separator}{bad}\n".encode("ascii")
+                with self.assertRaises(ValueError, msg=bad):
+                    parse_trainer_list(data)
+        with self.assertRaisesRegex(ValueError, "demo needs a SHA-256 hash"):
+            parse_trainer_list(f"ok==1 {good}\ndemo==2\n".encode("ascii"))
+
+    def test_rejects_empty_non_ascii_and_broken_lines(self):
+        field = b"--hash=sha256:" + b"2" * 64
+        valid = b"ok==1 " + field
+        for data in (
+            b"", b" \t\r\n", valid + b"\n\xff", valid + b"\r", valid + b"\x0b" + field,
+            valid + b" \\", valid + b" \\\n", valid + b" \\\nother==1 " + field,
+            valid + b" \\ \n    " + field, valid + b"\n    " + field,
+            b"bad==1 \\\n\n    " + field, b"bad==1 \\\n    --no-index " + field,
+        ):
+            with self.assertRaises(ValueError, msg=repr(data)):
+                parse_trainer_list(data)
+
+    def test_rejects_duplicate_names_with_other_case_and_separators(self):
+        field = b"--hash=sha256:" + b"3" * 64
+        data = b"My._-Name==1 " + field + b"\nmy-name==2 \\\r\n  " + field
+        with self.assertRaisesRegex(ValueError, "Duplicate package my-name"):
+            parse_trainer_list(data)
