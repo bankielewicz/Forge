@@ -5348,6 +5348,7 @@ function Get-DatasetInfo($item, $info = $null) {
     $shape = [DatasetShape]::Read($info.Columns, $true, (-not $info.NoParquet), $false, $false, $pair.ask, $pair.answer)
     return [pscustomobject]@{
         Repo = $item.Repo; Config = $info.Config; Columns = $info.Columns; Shape = $shape
+        Mapped = ($pair -and $shape.Kind -eq 'pairs' -and $pair.ask.Equals($shape.Ask) -and $pair.answer.Equals($shape.Answer))
         Splits = $info.Splits; PreviewSplit = $info.PreviewSplit; NoParquet = [bool]$info.NoParquet
     }
 }
@@ -5582,8 +5583,10 @@ function Select-Dataset($item) {
         [void]$head.Children.Add($title)
         [void]$ui.DatasetsDetail.Children.Add($head)
         $view.Facts = [Windows.Controls.StackPanel]::new()
+        $view.Choices = [Windows.Controls.StackPanel]::new()
         $view.Parts = [Windows.Controls.StackPanel]::new()
         [void]$ui.DatasetsDetail.Children.Add($view.Facts)
+        [void]$ui.DatasetsDetail.Children.Add($view.Choices)
         [void]$ui.DatasetsDetail.Children.Add($view.Parts)
         $ui.DatasetsCard.Visibility = 'Visible'
         $ui.DatasetsCard.Child.ScrollToTop()
@@ -5592,7 +5595,7 @@ function Select-Dataset($item) {
             if ($part.Problem) { $part.Pending = $true; $part.Problem = '' }
         }
     }
-    Show-DatasetDetail
+    Update-DatasetsView
     Start-DatasetDetailJobs
 }
 
@@ -5647,6 +5650,10 @@ function Receive-DatasetDetail($a, $request) {
     } else {
         $what = 'preview'
         $part.Result = Convert-DatasetPreview $a $view.Item $info
+        # Keep the reply only for a pair that can change. It never goes into the record or schema.
+        if ($part.Result -and ($info.Mapped -or $info.Shape.Mark -eq 'NeedsMapping')) {
+            $part.Reply = @{ Ok = $a.Ok; Code = $a.Code; Text = $a.Text }
+        }
     }
     if (-not $part.Result) {
         $part.Problem = if ($a.Code -eq 429) { Get-HfProblem $a 'dataset' } else { "Forge could not read the $what. Select the dataset to try again." }
@@ -5688,6 +5695,164 @@ function Add-DatasetSplit($panel, $row, $config, $split) {
     [void]$panel.Children.Add($line)
 }
 
+# The reader has already bounded the values. Assign them only to TextBlock.Text.
+function New-DatasetCell([string]$text, [bool]$heading) {
+    $cell = [Windows.Controls.TextBlock]::new()
+    $cell.Text = $text
+    $cell.TextWrapping = 'Wrap'; $cell.FontSize = 12.5
+    $cell.Margin = [Windows.Thickness]::new(8, 5, 8, 5)
+    if ($heading) {
+        $cell.FontWeight = 'SemiBold'; $cell.Foreground = $win.FindResource('Muted')
+    } else {
+        $cell.FontFamily = $win.FindResource('Mono'); $cell.LineHeight = 18
+        $cell.Foreground = [Windows.Media.BrushConverter]::new().ConvertFromString('#C9CFDB')
+    }
+    return $cell
+}
+
+function Add-DatasetPreview($panel, $info, $part) {
+    if ($part.Problem) { return }
+    $preview = $part.Result
+    if ($info.Mapped -and $part.Reply -and ($preview.Fields.Count -ne 2 -or
+        -not $info.Shape.Ask.Equals($preview.Fields[0]) -or -not $info.Shape.Answer.Equals($preview.Fields[1]))) {
+        # A new pair may reverse the fields or use a column that was not displayed.
+        $preview = Convert-DatasetPreview $part.Reply $script:dSelected.Item $info
+        $part.Result = $preview
+    }
+    if (-not $preview.Rows.Count) {
+        $note = if ($part.Pending -or $script:hfJobs.ContainsKey('drows')) { 'Waiting for the preview.' } else { 'No preview is available.' }
+        [void]$panel.Children.Add((New-DetailText $note '#A9B1C0'))
+        return
+    }
+    $title = if ($info.Mapped) { 'One example, as the model gets it' } else { 'The first rows, as plain text' }
+    $heading = New-DetailText $title '#C9CFDB'
+    $heading.FontWeight = 'SemiBold'; $heading.FontSize = 13.5
+    [void]$panel.Children.Add($heading)
+    if ($info.Mapped) {
+        $sides = 'User', 'Assistant'
+        for ($i = 0; $i -lt 2; $i++) {
+            $box = [Windows.Controls.Border]::new(); $box.BorderBrush = $win.FindResource('Line')
+            $box.BorderThickness = [Windows.Thickness]::new(1); $box.CornerRadius = [Windows.CornerRadius]::new(8)
+            $box.Background = [Windows.Media.BrushConverter]::new().ConvertFromString('#0F1115')
+            $box.Margin = [Windows.Thickness]::new(18, 3, 18, 3); $box.Padding = [Windows.Thickness]::new(4)
+            $lines = [Windows.Controls.StackPanel]::new()
+            [void]$lines.Children.Add((New-DatasetCell $sides[$i] $true))
+            [void]$lines.Children.Add((New-DatasetCell $preview.Rows[0].Cells[$i] $false))
+            $box.Child = $lines
+            [void]$panel.Children.Add($box)
+        }
+        return
+    }
+
+    $grid = [Windows.Controls.Grid]::new(); $grid.Margin = [Windows.Thickness]::new(10, 0, 10, 6)
+    foreach ($field in $preview.Fields) { $grid.ColumnDefinitions.Add([Windows.Controls.ColumnDefinition]::new()) }
+    for ($r = 0; $r -le $preview.Rows.Count; $r++) {
+        $line = [Windows.Controls.RowDefinition]::new(); $line.Height = [Windows.GridLength]::Auto
+        $grid.RowDefinitions.Add($line)
+        for ($c = 0; $c -lt $preview.Fields.Count; $c++) {
+            $text = if ($r -eq 0) { (Get-DatasetClip $preview.Fields[$c] 100).Text } else { $preview.Rows[$r - 1].Cells[$c] }
+            $cell = New-DatasetCell $text ($r -eq 0)
+            [Windows.Controls.Grid]::SetRow($cell, $r); [Windows.Controls.Grid]::SetColumn($cell, $c)
+            [void]$grid.Children.Add($cell)
+        }
+    }
+    [void]$panel.Children.Add($grid)
+}
+
+function Set-DatasetBoxValues($view, $info) {
+    $view.Updating = $true
+    try {
+        if ($info.Mapped) {
+            $view.AskBox.SelectedItem = $info.Shape.Ask
+            $view.AnswerBox.SelectedItem = $info.Shape.Answer
+        } else {
+            $view.AskBox.SelectedIndex = -1; $view.AnswerBox.SelectedIndex = -1
+        }
+    } finally { $view.Updating = $false }
+}
+
+function Save-DatasetSelection($sender) {
+    $view = $script:dSelected
+    if (-not $view -or $view.Updating -or -not [object]::ReferenceEquals($view, $sender.Tag) -or
+        -not (Test-DatasetRowVisible $view.Item)) { return }
+    $info = Get-DatasetInfo $view.Item
+    if (-not (Test-DatasetSchema $info $view.Schema)) { return }
+    $ask = $view.AskBox.SelectedItem; $answer = $view.AnswerBox.SelectedItem
+    # While the two names are being swapped, the last committed pair still applies.
+    if (-not (Test-DatasetPair $info.Config $ask $answer)) { return }
+    $options = @(Get-DatasetTextNames $info.Columns)
+    if ([array]::IndexOf($options, $ask) -lt 0 -or [array]::IndexOf($options, $answer) -lt 0) { return }
+    $view.MapProblem = ''
+    if (-not (Set-DatasetMapping $view.Item $info.Config $ask $answer)) {
+        $view.MapProblem = 'Forge could not save the column choice.'
+        Set-DatasetBoxValues $view $info
+        Show-DatasetDetail
+    }
+}
+
+# Build the selectors once. File, preview and unrelated list replies must leave a partial choice alone.
+function Show-DatasetMapping($view, $info) {
+    if (-not $info.Mapped -and $info.Shape.Mark -ne 'NeedsMapping') { return }
+    if (-not $view.AskBox) {
+        $brush = [Windows.Media.BrushConverter]::new()
+        $box = [Windows.Controls.Border]::new()
+        $box.BorderThickness = [Windows.Thickness]::new(1); $box.CornerRadius = [Windows.CornerRadius]::new(10)
+        $box.Margin = [Windows.Thickness]::new(18, 12, 18, 8); $box.Padding = [Windows.Thickness]::new(16, 14, 16, 14)
+        $box.BorderBrush = $brush.ConvertFromString('#6B4A1F'); $box.Background = $brush.ConvertFromString('#1D1A14')
+        $inside = [Windows.Controls.StackPanel]::new()
+        $title = New-ModelsLine 'Which columns are the question and the answer?' '' 15 'SemiBold'
+        $title.TextWrapping = 'Wrap'; $title.TextTrimming = 'None'
+        [void]$inside.Children.Add($title)
+        $fields = [Windows.Controls.Grid]::new()
+        $options = @(Get-DatasetTextNames $info.Columns)
+        foreach ($label in 'Question column', 'Answer column') {
+            $fields.ColumnDefinitions.Add([Windows.Controls.ColumnDefinition]::new())
+            $side = [Windows.Controls.StackPanel]::new()
+            $name = New-ModelsLine $label '#A9B1C0' 13 ''
+            $name.TextWrapping = 'Wrap'; $name.TextTrimming = 'None'
+            $name.Margin = [Windows.Thickness]::new(0, 10, 0, 5)
+            [void]$side.Children.Add($name)
+            $selector = [Windows.Controls.ComboBox]::new()
+            $selector.MinHeight = 44; $selector.FontSize = 14; $selector.Tag = $view
+            [Windows.Automation.AutomationProperties]::SetName($selector, $label)
+            foreach ($option in $options) { [void]$selector.Items.Add($option) }
+            if ($label -eq 'Question column') {
+                $view.AskBox = $selector; $side.Margin = [Windows.Thickness]::new(0, 0, 6, 0)
+            } else {
+                $view.AnswerBox = $selector; $side.Margin = [Windows.Thickness]::new(6, 0, 0, 0)
+                [Windows.Controls.Grid]::SetColumn($side, 1)
+            }
+            [void]$side.Children.Add($selector)
+            [void]$fields.Children.Add($side)
+        }
+        [void]$inside.Children.Add($fields)
+        $view.MapNote = New-ModelsLine '' '#C9CFDB' 13.5 ''
+        $view.MapNote.TextWrapping = 'Wrap'; $view.MapNote.TextTrimming = 'None'
+        $view.MapNote.Margin = [Windows.Thickness]::new(0, 10, 0, 0)
+        [void]$inside.Children.Add($view.MapNote)
+        $box.Child = $inside
+        [void]$view.Choices.Children.Add($box)
+        Set-DatasetBoxValues $view $info
+        foreach ($selector in $view.AskBox, $view.AnswerBox) {
+            $selector.Add_SelectionChanged({
+                param($sender, $e)
+                $e.Handled = $true
+                try { Save-DatasetSelection $sender } catch { $ui.DatasetsText.Text = 'Forge could not save the column choice.' }
+            })
+        }
+    }
+    $view.MapNote.Text = ''
+    if (-not $info.Mapped) {
+        if (-not $script:dStatus) { $ui.DatasetsText.Text = 'Select the two columns. Then a training run can use this dataset.' }
+    } else {
+        $unused = @($info.Columns | Where-Object { -not $info.Shape.Ask.Equals($_.Name) -and -not $info.Shape.Answer.Equals($_.Name) })
+        if ($unused.Count -eq 1 -and [TrainPlan]::CanPassName($unused[0].Name)) {
+            $view.MapNote.Text = 'Forge does not use the column ' + (Get-DatasetClip $unused[0].Name 100).Text + '.'
+        }
+    }
+    $view.MapNote.Visibility = if ($view.MapNote.Text) { 'Visible' } else { 'Collapsed' }
+}
+
 function Show-DatasetDetail {
     $view = $script:dSelected
     if (-not $view) { return }
@@ -5702,9 +5867,9 @@ function Show-DatasetDetail {
     }
     $row = Get-DatasetRow $item $info
     $canRead = $info.Columns.Count -gt 0 -and (Test-DatasetViewer $item $info)
-    if ($canRead -and -not $view.Schema) { $view.Schema = $script:dCache[$item.Repo] }
+    if ($info.Columns.Count -and -not $view.Schema) { $view.Schema = $script:dCache[$item.Repo] }
     $license = if ($item.License) { $item.License } else { 'unknown' }
-    $columns = @($info.Columns | Where-Object { Test-DatasetName $_.Name } | ForEach-Object { (Get-DatasetClip $_.Name 100).Text })
+    $columns = @($info.Columns | Where-Object { $_.Name -is [string] -and [TrainPlan]::CanPassName($_.Name) } | ForEach-Object { (Get-DatasetClip $_.Name 100).Text })
     $names = if ($columns.Count) { (Get-DatasetClip ($columns -join ', ') 400).Text } else { 'unknown' }
     $downloads = 'unknown'
     if ($item.DownloadsKnown) {
@@ -5716,6 +5881,8 @@ function Show-DatasetDetail {
     }
     $p = $view.Parts
     $p.Children.Clear()
+    Show-DatasetMapping $view $info
+    if ($view.MapProblem) { [void]$p.Children.Add((New-DetailText $view.MapProblem '#F2C14E')) }
     if (-not $canRead) {
         [void]$p.Children.Add((New-DetailText $row.State (Get-FitColor 'partly')))
         $note = if ($info.Shape) { $info.Shape.Why } elseif ($item.Failures -ge 3) { $row.Sub } else { 'Waiting for the columns.' }
@@ -5725,6 +5892,7 @@ function Show-DatasetDetail {
     foreach ($part in $view.drows, $view.dfiles) {
         if ($part.Problem) { [void]$p.Children.Add((New-DetailText $part.Problem '#F2C14E')) }
     }
+    if ($info.Shape.Mark -eq 'Ready') { Add-DatasetPreview $p $info $view.drows }
     foreach ($split in $info.Splits) {
         if (Test-DatasetName $split.Name) { Add-DatasetSplit $p $row $info.Config $split }
     }
@@ -9815,6 +9983,319 @@ if ($SelfTest) {
         Update-DatasetsView; Update-HfJobs
         $gone = -not $script:dSelected.dfiles.Result -and -not $script:dSelected.drows.Result -and -not (@(Get-CheckDatasetText) -match '7,473|first sample|main . train')
         Assert-Check ($seen -and $gone -and $script:dsCalls.Count -eq 4 -and -not $script:hfJobs.Count) "a different schema removes old sizes and rejects the pending preview on redraw (C2b-core-change, seen $seen, gone $gone, calls $($script:dsCalls.Count))"
+    }
+
+    # Inspect the actual controls. No cell value goes into a check message.
+    function Get-CheckDatasetTable {
+        Get-CheckDatasetControls | Where-Object { $_ -is [Windows.Controls.Grid] -and $_.RowDefinitions.Count -ge 2 }
+    }
+    function Get-CheckDatasetBoxes {
+        Get-CheckDatasetControls | Where-Object { $_ -is [Windows.Controls.ComboBox] }
+    }
+    function Test-CheckDatasetExample([string]$question, [string]$answer) {
+        $lines = @(Get-CheckDatasetText)
+        $at = [array]::IndexOf($lines, 'One example, as the model gets it')
+        return ($at -ge 0 -and $lines.Count -gt $at + 4 -and $lines[$at+1] -ceq 'User' -and
+            $question.Equals($lines[$at+2]) -and $lines[$at+3] -ceq 'Assistant' -and $answer.Equals($lines[$at+4]))
+    }
+    $dsCoreChoose = @'
+{"dataset_info":{"main":{"features":{"Ticket":{"_type":"Value","dtype":"large_string"},"-reply":{"_type":"Value","dtype":"string"},"ticket":{"_type":"Value","dtype":"string"}},
+"splits":{"train":{"num_examples":7473},"test":{"num_examples":1319}}}},"pending":[]}
+'@
+    $dsCoreExample = @'
+{"dataset":"d/x","config":"main","split":"train","features":[{"feature_idx":0,"name":"Ticket","type":{"dtype":"large_string","_type":"Value"}},
+{"feature_idx":1,"name":"-reply","type":{"dtype":"string","_type":"Value"}},{"feature_idx":2,"name":"ticket","type":{"dtype":"string","_type":"Value"}}],
+"rows":[{"row_idx":0,"row":{"ticket":"lower sample","-reply":"reply sample","Ticket":"upper sample"},"truncated_cells":[]},
+{"row_idx":1,"row":{"Ticket":"next row","-reply":"next reply","ticket":"next lower"},"truncated_cells":[]}],"truncated":false}
+'@
+    $dsCoreHint = 'Select the two columns. Then a training run can use this dataset.'
+
+    Invoke-WithDatasetDetail {
+        Open-CheckDatasetList
+        Complete-CheckDatasetJob 'dinfo' $dsCoreInfo
+        Select-CheckDataset
+        $json = @'
+{"dataset":"d/x","config":"main","split":"train","features":[{"feature_idx":0,"name":"question","type":{"dtype":"string","_type":"Value"}},
+{"feature_idx":1,"name":"answer","type":{"dtype":"string","_type":"Value"}}],
+"rows":[{"row_idx":0,"row":{"question":"<Run Text=\"literal\"/> {0} $name","answer":"2026-04-02T14:25:00+05:30"},"truncated_cells":[]},
+{"row_idx":1,"row":{"question":"second","answer":{"nested":"no"}},"truncated_cells":[]},
+{"row_idx":2,"row":{"Question":"wrong case","answer":"third"},"truncated_cells":[]},
+{"row_idx":3,"row":{"question":"fourth sample","answer":"last sample"},"truncated_cells":[]}],"truncated":false}
+'@
+        Complete-CheckDatasetJob 'drows' $json
+        Complete-CheckDatasetJob 'dfiles' 'never echo' 503
+        $table = Get-CheckDatasetTable
+        $wanted = 'question', 'answer', '<Run Text="literal"/> {0} $name', '2026-04-02T14:25:00+05:30', 'second', '', '', 'third'
+        $values = 0; $aligned = 0; $plain = 0
+        if ($table -and $table.Children.Count -eq 8) {
+            for ($i = 0; $i -lt 8; $i++) {
+                $cell = $table.Children[$i]
+                if ($cell -is [Windows.Controls.TextBlock] -and $cell.TextWrapping -eq 'Wrap') { $plain++ }
+                if ($wanted[$i].Equals($cell.Text)) { $values++ }
+                if ([Windows.Controls.Grid]::GetRow($cell) -eq [Math]::Floor($i / 2) -and [Windows.Controls.Grid]::GetColumn($cell) -eq ($i % 2)) { $aligned++ }
+            }
+        }
+        $lines = @(Get-CheckDatasetText)
+        $heading = $lines -ccontains 'The first rows, as plain text'
+        $safe = -not ($lines -match 'fourth sample|last sample|wrong case|System\.|never echo')
+        Assert-Check ($heading -and $plain -eq 8 -and $values -eq 8 -and $safe) "literal headings and cells keep quotes, braces, case and a date offset in TextBlocks (C2b-core-literal, heading $heading, plain $plain, exact $values, safe $safe)"
+        Assert-Check ($aligned -eq 8 -and $table.RowDefinitions.Count -eq 4 -and $table.ColumnDefinitions.Count -eq 2 -and $lines -ccontains 'Forge could not read the file list. Select the dataset to try again.') "three rows stay aligned under two headings when the file list fails (C2b-core-grid, positions $aligned, rows $($table.RowDefinitions.Count), columns $($table.ColumnDefinitions.Count))"
+    }
+
+    Invoke-WithDatasetDetail {
+        $face = [char]::ConvertFromUtf32(0x1f642)
+        $mark = [char]0x2026
+        $values = @(('a' * 199), ('b' * 200), ('c' * 201), (('x' * 198) + $face + 'yz'), (('x' * 199) + $face + 'z'))
+        $expected = @($values[0], $values[1], (('c' * 199) + $mark), (('x' * 198) + $face + $mark), (('x' * 199) + $mark))
+        $ok = 0
+        for ($i = 0; $i -lt $values.Count; $i++) {
+            Open-CheckDatasetList
+            Complete-CheckDatasetJob 'dinfo' $dsPlain
+            Select-CheckDataset
+            $json = '{"dataset":"d/x","config":"default","split":"train","features":[{"feature_idx":0,"name":"text","type":{"dtype":"string","_type":"Value"}}],"rows":[{"row_idx":0,"row":{"text":"sample"},"truncated_cells":[]}],"truncated":false}'
+            Complete-CheckDatasetJob 'drows' $json.Replace('sample',$values[$i])
+            Complete-CheckDatasetJob 'dfiles' '' 503
+            $grid = Get-CheckDatasetTable
+            if ($grid.Children.Count -eq 2 -and $grid.Children[0].Text -ceq 'text' -and $grid.Children[1] -is [Windows.Controls.TextBlock] -and
+                $expected[$i].Equals($grid.Children[1].Text)) { $ok++ }
+        }
+        Assert-Check ($ok -eq 5) "one visible row respects 199, 200 and 201 characters and both sides of a Unicode cut (C2b-core-length, exact $ok of 5)"
+    }
+
+    Invoke-WithDatasetDetail {
+        Open-CheckDatasetList
+        Complete-CheckDatasetJob 'dinfo' $dsCoreInfo
+        Select-CheckDataset
+        Complete-CheckDatasetJob 'drows' $dsCoreRows.Replace('first sample',('x' * 300))
+        $grid = Get-CheckDatasetTable
+        $both = $grid.Children.Count -eq 4 -and (('x' * 188) + [char]0x2026).Equals($grid.Children[2].Text) -and $grid.Children[3].Text -ceq 'first reply'
+        Assert-Check $both "a long question leaves room for its complete answer inside 200 characters (C2b-core-both, exact $both, cells $($grid.Children.Count))"
+    }
+
+    Invoke-WithDatasetDetail {
+        $chatInfo = '{"dataset_info":{"main":{"features":{"messages":[{"role":{"dtype":"string","_type":"Value"},"content":{"dtype":"string","_type":"Value"}}]},"splits":{"train":{}}}}}'
+        $chatRows = @'
+{"dataset":"d/x","config":"main","split":"train","features":[{"feature_idx":0,"name":"messages","type":[{"role":{"dtype":"string","_type":"Value"},"content":{"dtype":"string","_type":"Value"}}]}],
+"rows":[{"row_idx":0,"row":{"messages":[{"role":"user","content":"<Ask>"},{"role":"assistant","content":"{Reply}"}]},"truncated_cells":[]}],"truncated":false}
+'@
+        Open-CheckDatasetList
+        Complete-CheckDatasetJob 'dinfo' $chatInfo
+        Select-CheckDataset
+        Complete-CheckDatasetJob 'drows' $chatRows
+        $grid = Get-CheckDatasetTable
+        $chat = $grid.Children.Count -eq 2 -and $grid.Children[1] -is [Windows.Controls.TextBlock] -and $grid.Children[1].Text -ceq "user: <Ask>`nassistant: {Reply}"
+        Assert-Check $chat "a chat is a plain list of speakers and content (C2b-core-chat, exact $chat, cells $($grid.Children.Count))"
+    }
+
+    Invoke-WithDatasetDetail {
+        $repo = ('n' * 96) + '/' + ('r' * 96)
+        Open-CheckDatasetList $dsCoreList.Replace('d/x',$repo)
+        Complete-CheckDatasetJob 'dinfo' $dsCoreInfo
+        Select-CheckDataset
+        $head = $ui["DatasetsDetail"].Children[0]
+        $head.Measure([Windows.Size]::new(280, [double]::PositiveInfinity))
+        $fav = $head.Children[0]; $title = $head.Children[1]
+        $wrapped = $title.Text -ceq $repo -and $title.TextWrapping -eq 'Wrap' -and $title.TextTrimming -eq 'None' -and $title.DesiredSize.Height -gt 2 * $title.FontSize
+        $apart = $fav.Content -ceq 'Favorite' -and [Windows.Controls.DockPanel]::GetDock($fav) -eq 'Right' -and $fav.DesiredSize.Width -gt 0 -and $title.DesiredSize.Width + $fav.DesiredSize.Width -le 280
+        Assert-Check ($wrapped -and $apart) "the longest selected title wraps beside Favorite (C2b-core-title, length $($title.Text.Length), wrapped $wrapped, apart $apart)"
+    }
+
+    Invoke-WithDatasetDetail {
+        Open-CheckDatasetList $dsCoreTwo
+        Complete-CheckDatasetJob 'dinfo' $dsCoreChoose
+        Select-CheckDataset
+        $boxes = @(Get-CheckDatasetBoxes)
+        $labels = @(Get-CheckDatasetText)
+        $prompt = $ui.DatasetsText.Text -ceq $dsCoreHint -and $labels -ccontains 'Which columns are the question and the answer?' -and
+            $labels -ccontains 'Question column' -and $labels -ccontains 'Answer column'
+        $empty = $boxes.Count -eq 2 -and $boxes[0].SelectedIndex -eq -1 -and $boxes[1].SelectedIndex -eq -1 -and
+            -not [object]::ReferenceEquals($boxes[0].Items, $boxes[1].Items) -and -not (Test-Path -LiteralPath $script:datasetsFile)
+        $ordered = @($boxes | Where-Object { 'Ticket,-reply,ticket'.Equals(($_.Items -join ',')) }).Count
+        $initial = @(& $dsReadRows)[0].Mark.Text -ceq 'needs mapping' -and @($labels -ceq 'needs mapping').Count -eq 2
+        Assert-Check ($prompt -and $empty -and $ordered -eq 2 -and $initial) "the two selectors start empty with their own ordered text names and the mapping hint (C2b-core-options, prompt $prompt, empty $empty, ordered $ordered, marks $initial)"
+        if ($boxes.Count -eq 2) { $boxes[0].SelectedItem = 'Ticket' }
+        $focused = [Windows.Input.Keyboard]::FocusedElement
+        Complete-CheckDatasetJob 'dinfo' $dsPlain
+        Complete-CheckDatasetJob 'dfiles' $dsCoreFiles
+        Complete-CheckDatasetJob 'drows' $dsCoreExample
+        Update-DatasetsView
+        $after = @(Get-CheckDatasetBoxes)
+        $same = $after.Count -eq 2 -and [object]::ReferenceEquals($boxes[0], $after[0]) -and [object]::ReferenceEquals($boxes[1], $after[1]) -and
+            $after[0].SelectedItem -ceq 'Ticket' -and $after[1].SelectedIndex -eq -1 -and [object]::ReferenceEquals($focused, [Windows.Input.Keyboard]::FocusedElement)
+        Assert-Check ($same -and $ui.DatasetsText.Text -ceq $dsCoreHint -and -not (Get-DatasetsData).mappings.Count) "other answers leave the first choice and focus alone (C2b-core-stable, same $same, records $((Get-DatasetsData).mappings.Count))"
+        if ($boxes.Count -eq 2) { $boxes[1].SelectedItem = 'Ticket' }
+        $incomplete = -not (Test-Path -LiteralPath $script:datasetsFile) -and $ui.DatasetsText.Text -ceq $dsCoreHint -and
+            @(& $dsReadRows)[0].Mark.Text -ceq 'needs mapping' -and @(@(Get-CheckDatasetText) -ceq 'needs mapping').Count -eq 2
+        Assert-Check ($incomplete -and $boxes.Count -eq 2 -and $boxes[1].SelectedItem -ceq 'Ticket') "one column twice leaves both split marks and the list waiting (C2b-core-same, waiting $incomplete, selectors $($boxes.Count))"
+        if ($boxes.Count -eq 2) { $boxes[1].SelectedItem = '-reply' }
+        $lines = @(Get-CheckDatasetText)
+        $actual = (Get-DatasetsData -Fresh).mappings
+        $ready = @(& $dsReadRows)[0].Mark.Text -ceq 'ready' -and @($lines -ceq 'ready').Count -eq 2 -and $lines -ccontains '7,473 rows   2.2 MB'
+        $saved = $actual.Count -eq 1 -and $actual[0].ask -ceq 'Ticket' -and $actual[0].answer -ceq '-reply' -and $actual[0].config -ceq 'main'
+        $counts = $ui.DatasetsText.Text -ceq '2 datasets in this list. 2 are ready for a training run.'
+        $cache = $script:dCache['d/x'].Shape.Mark -eq 'NeedsMapping' -and -not $script:dCache['d/x'].Shape.Ask
+        Assert-Check ($saved -and $ready -and $counts -and $cache -and $lines -ccontains 'Forge does not use the column ticket.') "a saved pair updates both split marks and the ready count without changing the schema (C2b-core-commit, saved $saved, ready $ready, counts $counts, original $cache)"
+        $example = Test-CheckDatasetExample 'upper sample' 'reply sample'
+        $alone = -not ($lines -match 'lower sample|next row|next reply')
+        Assert-Check ($example -and $alone) "User and Assistant get the first question and answer in order (C2b-core-roles, exact $example, only first $alone)"
+        $ui.DatasetsReadyChk.IsChecked = $true; & $dsClick $ui.DatasetsReadyChk
+        $shown = @(& $dsReadRows)
+        Assert-Check ($shown.Count -eq 2 -and $shown[0].Title.Text -ceq 'd/x' -and $shown[1].Title.Text -ceq 'd/y' -and (Test-CheckDatasetExample 'upper sample' 'reply sample')) "Ready only includes the newly mapped row with its example (C2b-core-ready, visible $($shown.Count))"
+        $ui.DatasetsReadyChk.IsChecked = $false; & $dsClick $ui.DatasetsReadyChk
+
+        # Clear the reader and the card. Reopen against the automatic schema and check both actual controls.
+        $script:dRecords = $null
+        Open-CheckDatasetList
+        Select-CheckDataset
+        Complete-CheckDatasetJob 'drows' $dsCoreExample
+        Complete-CheckDatasetJob 'dfiles' $dsCoreFiles
+        $boxes = @(Get-CheckDatasetBoxes)
+        $reloaded = $boxes.Count -eq 2 -and $boxes[0].SelectedItem -ceq 'Ticket' -and $boxes[1].SelectedItem -ceq '-reply'
+        $clean = (Test-Path -LiteralPath $script:datasetsFile) -and [IO.File]::ReadAllText($script:datasetsFile) -cnotmatch 'sample|rows|features|parquet'
+        Assert-Check ($reloaded -and $clean -and (Test-CheckDatasetExample 'upper sample' 'reply sample')) "a fresh view reads the two names in order and keeps preview text off disk (C2b-core-reload, restored $reloaded, clean $clean)"
+        if ($boxes.Count -eq 2) { $boxes[0].SelectedItem = '-reply' }
+        $previous = (Get-DatasetInfo $script:dItems[0]).Shape
+        $stayed = $previous.Ask -ceq 'Ticket' -and $previous.Answer -ceq '-reply' -and (Test-CheckDatasetExample 'upper sample' 'reply sample')
+        $pending = $boxes.Count -eq 2 -and $boxes[0].SelectedItem -ceq '-reply' -and $boxes[1].SelectedItem -ceq '-reply'
+        Assert-Check ($pending -and $stayed -and (Get-DatasetsData -Fresh).mappings[0].ask -ceq 'Ticket') "a duplicate during revision leaves the last saved pair in force (C2b-core-revising, pending $pending, committed $stayed)"
+        if ($boxes.Count -eq 2) { $boxes[1].SelectedItem = 'Ticket' }
+        $reversed = Test-CheckDatasetExample 'reply sample' 'upper sample'
+        $script:dRecords = $null
+        Open-CheckDatasetList
+        Select-CheckDataset
+        Complete-CheckDatasetJob 'drows' $dsCoreExample
+        $boxes = @(Get-CheckDatasetBoxes)
+        $again = $boxes.Count -eq 2 -and $boxes[0].SelectedItem -ceq '-reply' -and $boxes[1].SelectedItem -ceq 'Ticket' -and
+            (Test-CheckDatasetExample 'reply sample' 'upper sample') -and (Get-DatasetsData).mappings.Count -eq 1
+        Assert-Check ($reversed -and $again) "reversing the pair changes the roles now and on the next read (C2b-core-reverse, changed $reversed, restored $again)"
+    }
+
+    Invoke-WithDatasetDetail {
+        $extra = '," ":{"dtype":"string","_type":"Value"},"id":{"dtype":"int64","_type":"Value"},"si\u0000de":{"dtype":"string","_type":"Value"}'
+        $schema = $dsCoreChoose.Replace('"Ticket":', $extra.Substring(1) + ',"Ticket":')
+        Open-CheckDatasetList
+        Complete-CheckDatasetJob 'dinfo' $schema
+        Select-CheckDataset
+        $boxes = @(Get-CheckDatasetBoxes)
+        $valid = 0
+        foreach ($box in $boxes) {
+            if ($box.Items.Count -eq 3 -and 'Ticket,-reply,ticket'.Equals(($box.Items -join ','))) { $valid++ }
+        }
+        $raw = $script:dCache['d/x'].Columns.Count
+        Assert-Check ($valid -eq 2 -and $raw -eq 6) "neither selector offers blank, numeric or zero character fields (C2b-core-real-names, raw $raw, correct selectors $valid)"
+        $refused = 0
+        if ($boxes.Count -eq 2) {
+            foreach ($side in 0, 1) {
+                $boxes[$side].SelectedIndex = -1
+                $boxes[1-$side].SelectedItem = 'Ticket'
+                foreach ($bad in ' ', 'id', 'removed', ('si' + [char]0 + 'de')) {
+                    # A control may still carry a name from an older schema.
+                    if (-not $boxes[$side].Items.Contains($bad)) { [void]$boxes[$side].Items.Add($bad) }
+                    $boxes[$side].SelectedItem = $bad
+                    if (-not (Test-Path -LiteralPath $script:datasetsFile) -and -not (Get-DatasetsData).mappings.Count -and
+                        (Get-DatasetInfo $script:dItems[0]).Shape.Mark -eq 'NeedsMapping') { $refused++ }
+                }
+                $boxes[$side].SelectedIndex = -1
+            }
+        }
+        Assert-Check ($refused -eq 8) "both selection handlers refuse invalid or removed names without a partial write (C2b-core-foreign, refused $refused of 8)"
+    }
+
+    Invoke-WithDatasetDetail {
+        Open-CheckDatasetList $dsCoreTwo
+        Complete-CheckDatasetJob 'dinfo' $dsCoreChoose
+        Complete-CheckDatasetJob 'dinfo' $dsCoreChoose.Replace('"main":','"Main":')
+        Select-CheckDataset
+        Complete-CheckDatasetJob 'drows' $dsCoreExample
+        Complete-CheckDatasetJob 'dfiles' $dsCoreFiles
+        $first = @(Get-CheckDatasetBoxes)
+        if ($first.Count -eq 2) { $first[0].SelectedItem = 'Ticket'; $first[1].SelectedItem = '-reply' }
+        Select-CheckDataset $script:dItems[1]
+        Complete-CheckDatasetJob 'drows' $dsCoreExample.Replace('d/x','d/y').Replace('"main"','"Main"')
+        Complete-CheckDatasetJob 'dfiles' $dsCoreFiles.Replace('d/x','d/y').Replace('"main"','"Main"')
+        $second = @(Get-CheckDatasetBoxes)
+        $empty = $second.Count -eq 2 -and $second[0].SelectedIndex -eq -1 -and $second[1].SelectedIndex -eq -1
+        if ($second.Count -eq 2) { $second[0].SelectedItem = 'ticket'; $second[1].SelectedItem = 'Ticket' }
+        $other = Test-CheckDatasetExample 'lower sample' 'upper sample'
+        $file = $script:datasetsFile
+        $before = if (Test-Path -LiteralPath $file) { [IO.File]::ReadAllText($file) }
+        if ($first.Count -eq 2) {
+            $first[0].SelectedItem = 'ticket'
+            [void]$first[1].Items.Add(('old' + [char]0 + 'name'))
+            $first[1].SelectedIndex = $first[1].Items.Count - 1
+        }
+        $untouched = $before -and $before.Equals([IO.File]::ReadAllText($file)) -and (Test-CheckDatasetExample 'lower sample' 'upper sample')
+        $script:dRecords = $null
+        $a = (Get-DatasetInfo $script:dItems[0]).Shape
+        $b = (Get-DatasetInfo $script:dItems[1]).Shape
+        $separate = $a.Ask -ceq 'Ticket' -and $a.Answer -ceq '-reply' -and $b.Ask -ceq 'ticket' -and $b.Answer -ceq 'Ticket' -and (Get-DatasetsData).mappings.Count -eq 2
+        Assert-Check ($empty -and $other -and $untouched -and $separate) "identical names stay separate by dataset and config and stale controls cannot write (C2b-core-stale, empty $empty, roles $other, unchanged $untouched, separate $separate)"
+        $script:dCache.Clear()
+        Open-CheckDatasetList
+        Complete-CheckDatasetJob 'dinfo' $dsCoreChoose.Replace('"main":','"Main":')
+        Select-CheckDataset
+        $boxes = @(Get-CheckDatasetBoxes)
+        $clear = $boxes.Count -eq 2 -and $boxes[0].SelectedIndex -eq -1 -and $boxes[1].SelectedIndex -eq -1
+        if ($boxes.Count -eq 2) { $boxes[0].SelectedItem = '-reply'; $boxes[1].SelectedItem = 'ticket' }
+        $script:dRecords = $null
+        $records = (Get-DatasetsData).mappings
+        $keys = ($records | ForEach-Object { $_.repo + '/' + $_.config + '/' + $_.ask + '/' + $_.answer }) -join ','
+        $exact = $keys -ceq 'd/x/main/Ticket/-reply,d/y/Main/ticket/Ticket,d/x/Main/-reply/ticket'
+        Assert-Check ($clear -and $exact) "a config with different case gets a third independent pair (C2b-core-config, empty $clear, records $($records.Count), exact $exact)"
+    }
+
+    Invoke-WithDatasetDetail {
+        Open-CheckDatasetList $dsCoreList $dsPage.Link
+        Complete-CheckDatasetJob 'dinfo' $dsCoreChoose
+        Select-CheckDataset
+        Complete-CheckDatasetJob 'drows' $dsCoreExample
+        Complete-CheckDatasetJob 'dfiles' $dsCoreFiles
+        $ok = Set-DatasetFavorite 'd/other' $true
+        $file = $script:datasetsFile
+        $old = [IO.File]::ReadAllText($file)
+        $boxes = @(Get-CheckDatasetBoxes)
+        $lock = [IO.File]::Open($file, 'Open', 'Read', 'Read')
+        try {
+            if ($boxes.Count -eq 2) { $boxes[0].SelectedItem = 'Ticket'; $boxes[1].SelectedItem = '-reply' }
+        } finally { $lock.Dispose() }
+        $lines = @(Get-CheckDatasetText)
+        $warn = $lines -ccontains 'Forge could not save the column choice.'
+        $kept = $old.Equals([IO.File]::ReadAllText($file)) -and -not (Get-DatasetsData).mappings.Count -and @(& $dsReadRows)[0].Mark.Text -ceq 'needs mapping'
+        Assert-Check ($ok -and $warn -and $kept -and @($lines -ceq 'needs mapping').Count -eq 2 -and -not ($lines -ccontains 'User')) "a failed first save leaves the row and both splits waiting (C2b-core-write, warning $warn, kept $kept)"
+        if ($boxes.Count -eq 2) { $boxes[0].SelectedItem = 'Ticket'; $boxes[1].SelectedItem = '-reply' }
+        $old = [IO.File]::ReadAllText($file)
+        $lock = [IO.File]::Open($file, 'Open', 'Read', 'Read')
+        try { if ($boxes.Count -eq 2) { $boxes[0].SelectedItem = 'ticket' } } finally { $lock.Dispose() }
+        Update-DatasetsView
+        $stable = $boxes.Count -eq 2 -and $boxes[0].SelectedItem -ceq 'Ticket' -and $boxes[1].SelectedItem -ceq '-reply' -and
+            $old.Equals([IO.File]::ReadAllText($file)) -and (Get-DatasetsData -Fresh).mappings[0].ask -ceq 'Ticket'
+        $warn = @(Get-CheckDatasetText) -ccontains 'Forge could not save the column choice.'
+        $roles = Test-CheckDatasetExample 'upper sample' 'reply sample'
+        Assert-Check ($stable -and $warn -and $roles -and @(& $dsReadRows)[0].Mark.Text -ceq 'ready') "a failed revision shows the prior choice and example with the error (C2b-core-keep, stable $stable, warning $warn, roles $roles)"
+        & $dsReviewMore $dsLocked
+        if ($boxes.Count -eq 2) { $boxes[1].SelectedItem = 'ticket' }
+        Update-DatasetsView; Update-HfJobs
+        $clear = -not @(Get-CheckDatasetBoxes).Count -and -not (@(Get-CheckDatasetText) -match 'sample|7,473|^ready$|the column choice') -and @(Get-CheckDatasetText) -ccontains 'needs your token'
+        Assert-Check ($clear -and $old.Equals([IO.File]::ReadAllText($file)) -and (Get-CheckDatasetCalls) -ceq 'dfiles,drows') "an access change removes the mapping controls and stops a former handler (C2b-core-gated-pair, cleared $clear, calls [$(Get-CheckDatasetCalls)])"
+    }
+
+    Invoke-WithDatasetDetail {
+        Open-CheckDatasetList
+        Complete-CheckDatasetJob 'dinfo' $dsCoreChoose
+        Select-CheckDataset
+        Complete-CheckDatasetJob 'drows' '' 503
+        Complete-CheckDatasetJob 'dfiles' $dsCoreFiles
+        $boxes = @(Get-CheckDatasetBoxes)
+        if ($boxes.Count -eq 2) { $boxes[0].SelectedItem = 'Ticket'; $boxes[1].SelectedItem = '-reply' }
+        $lines = @(Get-CheckDatasetText)
+        $missing = $lines -ccontains 'Forge could not read the preview. Select the dataset to try again.' -and -not ($lines -ccontains 'User')
+        $usable = $lines -ccontains '7,473 rows   2.2 MB' -and @(& $dsReadRows)[0].Mark.Text -ceq 'ready'
+        Assert-Check ($missing -and $usable -and (Get-DatasetsData -Fresh).mappings.Count -eq 1) "a mapping can be saved with an honest preview error and the file sizes (C2b-core-no-preview, missing $missing, usable $usable)"
+        Select-CheckDataset
+        $missingKey = $dsCoreExample.Replace('"Ticket":"upper sample",', '').Replace(',"Ticket":"upper sample"', '')
+        Complete-CheckDatasetJob 'drows' $missingKey
+        $blank = Test-CheckDatasetExample '' 'reply sample'
+        Assert-Check ($blank -and -not (@(Get-CheckDatasetText) -ccontains 'lower sample')) "a missing chosen key never borrows a field that differs by case (C2b-core-missing-key, blank $blank)"
     }
 
     $script:mTab = 'Search'; $script:mSelected = 'a/coder-GGUF'
