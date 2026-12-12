@@ -4810,6 +4810,7 @@ $script:dCache = [hashtable]::new([StringComparer]::Ordinal)    # final answers 
 $script:datasetsFile = Join-Path $dataDir 'datasets.json'
 $script:dRecords = $null    # Read the choices only when needed. Keep them out of the viewer cache.
 $script:dSelected = $null
+$script:dKnown = @{}    # Last checked listing for the local view. A repeated restriction covers either spelling.
 $script:dQueue = [System.Collections.Generic.Queue[object]]::new()
 $script:dSlowUntil = [datetime]::MinValue
 
@@ -5297,7 +5298,9 @@ function Set-DatasetMapping($item, $config, $ask, $answer) {
 function Get-DatasetRow($item, $info) {
     $shape = $info.Shape
     $downloads = (Format-Count $item.Downloads).Replace(' ', '')
+    if ($item.Offline -and -not $item.DownloadsKnown) { $downloads = 'unknown' }
     if (-not $shape) {
+        if ($item.Offline) { return @{ State = 'unknown'; Sub = 'No saved details.' } }
         if ($item.Failures -ge 3) { return @{ State = ''; Sub = 'Hugging Face did not answer for this dataset.' } }
         return @{ State = '...'; Sub = "$downloads downloads" }
     }
@@ -5335,6 +5338,7 @@ function Get-DatasetInfo($item, $info = $null) {
     if ($item.Gated -or $listed.Gated -or $info.Shape.Mark -eq 'NeedsToken') {
         return @{ Shape = [DatasetShape]::Read($null, $true, $true, $true, $false) }
     }
+    if ($item.Unknown) { return $null }
     if (-not $item.HasText -or ($listed -and -not $listed.HasText)) {
         return @{ Shape = [DatasetShape]::Read($null, $false, $true, $false, $false) }
     }
@@ -5372,8 +5376,10 @@ function Add-DatasetEntries($entries) {
                 $existing.Private = $true
                 $script:dItems = @($script:dItems | Where-Object { -not $_.Private })
             }
+            if ($existing.Gated -or $existing.Private) { $script:dKnown[$existing.Repo] = @{ Item = $existing } }
             continue
         }
+        $script:dKnown[$item.Repo] = @{ Item = $item }
         $script:dByName[$item.Repo] = $item
         if ($item.Private) { continue }
         $script:dItems += $item
@@ -5409,6 +5415,7 @@ function Receive-DatasetInfo($a, $item) {
 }
 
 function Start-NextDatasetInfo {
+    if ($script:dTab -eq 'Favorites') { return }
     if (-not $script:dQueue.Count -or $script:hfJobs.ContainsKey('dinfo') -or (Get-Date) -lt $script:dSlowUntil) { return }
     # Look at each row at most once on this tick. Let another row go first during a wait.
     $now = Get-Date
@@ -5451,7 +5458,7 @@ function Show-DatasetsTabs {
 }
 
 function Open-DatasetsTab([string]$tab, [string]$query = '') {
-    if ($tab -cnotin $script:dTabs -and $tab -cne 'Search') { return }
+    if ($tab -cnotin $script:dTabs -and $tab -cnotin 'Search', 'Favorites') { return }
     if ($tab -eq 'Search' -and -not (Test-HfQuery $query)) {
         Set-DatasetsStatus 'Type search words with letters, digits and spaces.'
         return
@@ -5459,7 +5466,30 @@ function Open-DatasetsTab([string]$tab, [string]$query = '') {
     Reset-DatasetList
     $script:dTab = $tab; $script:dQuery = $query; $script:dCursor = ''
     Show-DatasetsTabs
+    if ($tab -eq 'Favorites') { Show-DatasetFavorites; return }
     Request-DatasetsPage
+}
+
+# Each favorite gets a new row. No reply still in flight can belong to it.
+function Show-DatasetFavorites {
+    $script:dStatus = ''; $script:dRecords = $null
+    $data = Get-DatasetsData
+    if (-not $data) { Set-DatasetsStatus 'Forge could not read the saved datasets.' }
+    $script:dByName = [hashtable]::new([StringComparer]::Ordinal)
+    foreach ($repo in $data.favorites) {
+        $last = $script:dKnown[$repo].Item
+        if ($last.Private) { continue }
+        $gated = [bool]$last.Gated
+        if (-not $repo.Equals($last.Repo)) { $last = $null }
+        $item = [pscustomobject]@{
+            Repo = $repo; Offline = $true; Unknown = -not $last
+            Private = $false; Gated = $gated; HasText = [bool]$last.HasText; Other = $last.Other
+            Downloads = $last.Downloads; DownloadsKnown = $last.DownloadsKnown; License = $last.License
+        }
+        $script:dItems += $item
+        $script:dByName[$repo] = $item
+    }
+    Update-DatasetsView
 }
 
 function Start-DatasetsSearch {
@@ -5551,6 +5581,17 @@ function Update-DatasetsView {
 
 # A detail lives only as long as the selected row. A held job can still report a viewer wait.
 function Clear-DatasetDetail {
+    $view = $script:dSelected
+    if ($view.IsFavorite -and -not $view.Item.Offline -and $view.Schema -and (Test-DatasetViewer $view.Item $view.Schema)) {
+        # Only completed parts of a favorite are useful offline. The schema stays automatic.
+        $known = $script:dKnown[$view.Repo]
+        if ([object]::ReferenceEquals($known.Item, $view.Item)) {
+            $known.Schema = $view.Schema
+            $known.Files = $view.dfiles.Result
+            $known.Preview = $view.drows.Result
+            $known.Reply = $view.drows.Reply
+        }
+    }
     $script:dSelected = $null
     $ui.DatasetsCard.Visibility = 'Collapsed'
     $ui.DatasetsDetail.Children.Clear()
@@ -5560,6 +5601,22 @@ function Test-DatasetRowVisible($item) {
     return ($item -and -not $item.Private -and (Test-DatasetRepo $item.Repo) -and
         [object]::ReferenceEquals($script:dByName[$item.Repo], $item) -and $item -in $script:dItems -and
         (-not $ui.DatasetsReadyChk.IsChecked -or (Get-DatasetInfo $item).Shape.Mark -eq 'Ready'))
+}
+
+function Switch-DatasetFavorite($button) {
+    $view = $script:dSelected
+    if (-not $view -or -not [object]::ReferenceEquals($button, $view.Favorite) -or
+        -not (Test-DatasetRowVisible $view.Item)) { return }
+    $view.FavoriteProblem = ''
+    if (-not (Set-DatasetFavorite $view.Repo (-not $view.IsFavorite))) {
+        $view.FavoriteProblem = 'Forge could not save this favorite.'
+    } elseif ($view.IsFavorite) {
+        $view.IsFavorite = $false
+        $known = $script:dKnown[$view.Repo]
+        if ($known) { $script:dKnown[$view.Repo] = @{ Item = $known.Item } }
+        if ($view.Item.Offline) { Open-DatasetsTab 'Favorites'; return }
+    }
+    Show-DatasetDetail
 }
 
 # Only an explicit selection can retry a failed part. A redraw must leave both jobs alone.
@@ -5573,8 +5630,21 @@ function Select-Dataset($item) {
             dfiles = @{ Pending = $true }; drows = @{ Pending = $true }
         }
         $script:dSelected = $view
+        if ($item.Offline) {
+            $known = $script:dKnown[$item.Repo]
+            if ($known.Schema -and (Test-DatasetSchema (Get-DatasetInfo $item) $known.Schema)) {
+                $view.dfiles.Result = $known.Files
+                $view.drows.Result = $known.Preview
+                $view.drows.Reply = $known.Reply
+            }
+        }
         $head = [Windows.Controls.DockPanel]::new(); $head.Margin = [Windows.Thickness]::new(18, 12, 18, 6)
         $fav = [Windows.Controls.Button]::new(); $fav.Content = 'Favorite'; $fav.MinHeight = 44
+        $view.Favorite = $fav
+        $fav.Add_Click({
+            param($sender, $e)
+            try { Switch-DatasetFavorite $sender } catch { $ui.DatasetsText.Text = 'Forge could not save this favorite.' }
+        })
         $fav.Margin = [Windows.Thickness]::new(14, 0, 0, 0)
         [Windows.Controls.DockPanel]::SetDock($fav, 'Right')
         [void]$head.Children.Add($fav)
@@ -5600,6 +5670,7 @@ function Select-Dataset($item) {
 }
 
 function Start-DatasetDetailJobs {
+    if ($script:dTab -eq 'Favorites') { return }
     $view = $script:dSelected
     if (-not $view.Schema -or (-not $view.dfiles.Pending -and -not $view.drows.Pending) -or
         (Get-Date) -lt $script:dSlowUntil -or -not (Test-DatasetRowVisible $view.Item)) { return }
@@ -5720,7 +5791,8 @@ function Add-DatasetPreview($panel, $info, $part) {
         $part.Result = $preview
     }
     if (-not $preview.Rows.Count) {
-        $note = if ($part.Pending -or $script:hfJobs.ContainsKey('drows')) { 'Waiting for the preview.' } else { 'No preview is available.' }
+        $waiting = $script:dTab -ne 'Favorites' -and ($part.Pending -or $script:hfJobs.ContainsKey('drows'))
+        $note = if ($waiting) { 'Waiting for the preview.' } else { 'No preview is available.' }
         [void]$panel.Children.Add((New-DetailText $note '#A9B1C0'))
         return
     }
@@ -5867,6 +5939,8 @@ function Show-DatasetDetail {
     }
     $row = Get-DatasetRow $item $info
     $canRead = $info.Columns.Count -gt 0 -and (Test-DatasetViewer $item $info)
+    $view.IsFavorite = [array]::IndexOf(@((Get-DatasetsData).favorites), $view.Repo) -ge 0
+    $view.Favorite.Content = if ($view.IsFavorite) { '* Favorite: on' } else { 'Favorite' }
     if ($info.Columns.Count -and -not $view.Schema) { $view.Schema = $script:dCache[$item.Repo] }
     $license = if ($item.License) { $item.License } else { 'unknown' }
     $columns = @($info.Columns | Where-Object { $_.Name -is [string] -and [TrainPlan]::CanPassName($_.Name) } | ForEach-Object { (Get-DatasetClip $_.Name 100).Text })
@@ -5882,10 +5956,11 @@ function Show-DatasetDetail {
     $p = $view.Parts
     $p.Children.Clear()
     Show-DatasetMapping $view $info
+    if ($view.FavoriteProblem) { [void]$p.Children.Add((New-DetailText $view.FavoriteProblem '#F2C14E')) }
     if ($view.MapProblem) { [void]$p.Children.Add((New-DetailText $view.MapProblem '#F2C14E')) }
     if (-not $canRead) {
         [void]$p.Children.Add((New-DetailText $row.State (Get-FitColor 'partly')))
-        $note = if ($info.Shape) { $info.Shape.Why } elseif ($item.Failures -ge 3) { $row.Sub } else { 'Waiting for the columns.' }
+        $note = if ($info.Shape) { $info.Shape.Why } elseif ($item.Offline) { 'No preview is available.' } elseif ($item.Failures -ge 3) { $row.Sub } else { 'Waiting for the columns.' }
         [void]$p.Children.Add((New-DetailText $note '#A9B1C0'))
         return
     }
@@ -10296,6 +10371,221 @@ if ($SelfTest) {
         Complete-CheckDatasetJob 'drows' $missingKey
         $blank = Test-CheckDatasetExample '' 'reply sample'
         Assert-Check ($blank -and -not (@(Get-CheckDatasetText) -ccontains 'lower sample')) "a missing chosen key never borrows a field that differs by case (C2b-core-missing-key, blank $blank)"
+    }
+
+    function Get-CheckFavoriteButton {
+        Get-CheckDatasetControls | Where-Object { $_ -is [Windows.Controls.Button] -and $_.Content -cin 'Favorite', '* Favorite: on' }
+    }
+
+    Invoke-WithDatasetDetail {
+        # Protect two separate sample files as well as the actual user folder.
+        $mf = $script:modelsFile; $sf = $script:settingsFile
+        $folder = [IO.Path]::GetDirectoryName($script:datasetsFile)
+        $modelsPath = Join-Path $folder 'models.json'; $settingsPath = Join-Path $folder 'settings.json'
+        $modelsText = '{"favorites":[{"repo":"keep/model","saved":"before"}]}'
+        $settingsText = '{"Ctx":"1234"}'
+        try {
+            if ((Test-UserFileBlocked $modelsPath) -or (Test-UserFileBlocked $settingsPath)) { throw 'The sample paths are unavailable.' }
+            $script:modelsFile = $modelsPath; $script:settingsFile = $settingsPath
+            [IO.File]::WriteAllText($modelsPath, $modelsText)
+            [IO.File]::WriteAllText($settingsPath, $settingsText)
+            Open-CheckDatasetList $dsCoreTwo
+            Complete-CheckDatasetJob 'dinfo' $dsCoreInfo
+            Complete-CheckDatasetJob 'dinfo' $dsCoreChoose
+            $one = $script:dItems[0]; $two = $script:dItems[1]
+            $other = Set-DatasetMapping $two 'main' '-reply' 'Ticket'
+            Select-CheckDataset $one
+            Complete-CheckDatasetJob 'drows' $dsCoreRows
+            Complete-CheckDatasetJob 'dfiles' $dsCoreFiles
+            $before = $script:dsCalls.Count
+            $button = Get-CheckFavoriteButton
+            & $dsClick $button
+            $on = (Get-CheckFavoriteButton).Content -ceq '* Favorite: on'
+            $script:dRecords = $null
+            $record = Get-DatasetsData
+            $first = ($record.favorites -join ',') -ceq 'd/x' -and $record.mappings.Count -eq 1 -and $record.mappings[0].repo -ceq 'd/y'
+            $json = [IO.File]::ReadAllText($script:datasetsFile)
+            $plain = $json -cnotmatch 'sample|preview|rows|columns|files|downloads|licen' -and (ConvertFrom-DatasetsData $json).favorites.Count -eq 1
+            Assert-Check ($other -and $on -and $first -and $plain -and $script:dsCalls.Count -eq $before) "Favorite works without a mapping and writes only the name beside the other choice (C2b-core-favorite-on, on $on, reloaded $first, minimal $plain, extra $($script:dsCalls.Count - $before))"
+            & $dsClick (Get-CheckFavoriteButton)
+            $off = (Get-CheckFavoriteButton).Content -ceq 'Favorite' -and -not (Get-DatasetsData -Fresh).favorites.Count
+            & $dsClick (Get-CheckFavoriteButton)
+            Select-CheckDataset $two
+            Complete-CheckDatasetJob 'drows' $dsCoreExample.Replace('d/x','d/y')
+            Complete-CheckDatasetJob 'dfiles' $dsCoreFiles.Replace('d/x','d/y')
+            & $dsClick (Get-CheckFavoriteButton)
+            & $dsClick $button
+            $script:dRecords = $null
+            $both = ((Get-DatasetsData).favorites -join ',') -ceq 'd/y,d/x'
+            $shown = (Get-CheckFavoriteButton).Content -ceq '* Favorite: on' -and (Test-CheckDatasetExample 'reply sample' 'upper sample')
+            Assert-Check ($off -and $both -and $shown) "turning a favorite off and on keeps both names and rejects a stale button (C2b-core-favorite-off, off $off, order $both, current $shown)"
+
+            $before = $script:dsCalls.Count
+            Open-DatasetsTab 'Favorites'
+            $list = @(& $dsReadRows)
+            $visible = ($list.Title.Text -join ',') -ceq 'd/y,d/x' -and ($list.Mark.Text -join ',') -ceq 'ready,ready' -and $ui.DatasetsTitle.Text -ceq 'Favorites'
+            $tabs = ($ui.DatasetsTabs.Children.Content -join ',') -ceq 'Chat,Questions,Code,Most downloaded'
+            Select-CheckDataset $script:dByName['d/y']
+            $pair = (Test-CheckDatasetExample 'reply sample' 'upper sample') -and @(Get-CheckDatasetText) -ccontains '7,473 rows   2.2 MB'
+            $ui.DatasetsReadyChk.IsChecked = $true; & $dsClick $ui.DatasetsReadyChk
+            Update-HfJobs; Update-DatasetsView
+            $kept = @(& $dsReadRows).Count -eq 2 -and (Get-CheckFavoriteButton).Content -ceq '* Favorite: on'
+            Assert-Check ($visible -and $tabs -and $pair -and $kept -and $script:dsCalls.Count -eq $before) "the local list can use known splits and the mapped preview without adding a tab or a call (C2b-core-favorite-view, visible $visible, four tabs $tabs, example $pair, kept $kept, extra $($script:dsCalls.Count - $before))"
+            & $dsClick (Get-CheckFavoriteButton)
+            $oneLeft = @(& $dsReadRows)
+            $clear = $oneLeft.Count -eq 1 -and $oneLeft[0].Title.Text -ceq 'd/x' -and -not $script:dSelected -and $ui["DatasetsCard"].Visibility -eq 'Collapsed'
+            Select-CheckDataset $script:dByName['d/x']
+            $sample = @(Get-CheckDatasetText) -ccontains 'first sample'
+            & $dsClick (Get-CheckFavoriteButton)
+            $script:dRecords = $null
+            Open-DatasetsTab 'Favorites'
+            Update-HfJobs
+            $last = -not $script:dSelected -and -not @(& $dsReadRows).Count -and -not (Get-DatasetsData).favorites.Count -and $ui.DatasetsText.Text -ceq '0 datasets in this list. 0 are ready for a training run.'
+            $mapping = (Get-DatasetsData).mappings
+            $unchanged = $mapping.Count -eq 1 -and $mapping[0].repo -ceq 'd/y' -and $mapping[0].ask -ceq '-reply' -and $mapping[0].answer -ceq 'Ticket'
+            Assert-Check ($clear -and $sample -and $last -and $unchanged -and $script:dsCalls.Count -eq $before) "removing the selected and last favorites clears detail but keeps the mapping (C2b-core-favorite-last, cleared $clear, sample $sample, empty $last, choice $unchanged, extra $($script:dsCalls.Count - $before))"
+            $separate = [IO.File]::ReadAllText($modelsPath).Equals($modelsText) -and [IO.File]::ReadAllText($settingsPath).Equals($settingsText) -and (Get-Favorites) -ceq 'keep/model'
+            Assert-Check ($separate -and @(Get-ChildItem -LiteralPath $folder -Force).Count -eq 3) "dataset choices leave model favorites and settings alone (C2b-core-favorite-files, unchanged $separate, files $(@(Get-ChildItem -LiteralPath $folder -Force).Count))"
+        } finally { $script:modelsFile = $mf; $script:settingsFile = $sf }
+    }
+
+    Invoke-WithDatasetDetail {
+        $saved = Set-DatasetFavorite 'd/x' $true
+        $script:dRecords = $null
+        Open-DatasetsTab 'Favorites'
+        $rows = @(& $dsReadRows)
+        $cold = $rows.Count -eq 1 -and $rows[0].Title.Text -ceq 'd/x' -and $rows[0].Mark.Text -ceq 'unknown' -and $rows[0].Note.Text -cnotmatch '0 downloads'
+        Select-CheckDataset $script:dByName['d/x']
+        Update-HfJobs; Update-DatasetsView
+        $lines = @(Get-CheckDatasetText)
+        $facts = $lines -ccontains 'd/x' -and $lines -ccontains 'Licence: unknown' -and $lines -ccontains 'Columns: unknown' -and $lines -ccontains 'Downloads: unknown'
+        $none = $lines -ccontains 'No preview is available.' -and -not @($lines -match 'Waiting|^ready$|main . train').Count
+        Assert-Check ($saved -and $cold -and $facts -and $none -and -not $script:dsCalls.Count) "a cold favorite is only a name with unknown fields and no preview (C2b-core-favorite-cold, name $cold, facts $facts, missing $none, calls $($script:dsCalls.Count))"
+        $ui.DatasetsReadyChk.IsChecked = $true; & $dsClick $ui.DatasetsReadyChk
+        $hidden = -not @(& $dsReadRows).Count -and -not $script:dSelected
+        $ui.DatasetsReadyChk.IsChecked = $false; & $dsClick $ui.DatasetsReadyChk
+        Open-DatasetsTab 'Favorites'
+        Select-CheckDataset $script:dByName['d/x']
+        Update-HfJobs; Update-HfJobs
+        $restored = @(& $dsReadRows).Count -eq 1 -and (Get-CheckFavoriteButton).Content -ceq '* Favorite: on'
+        Assert-Check ($hidden -and $restored -and -not $script:dsCalls.Count -and -not $script:dQueue.Count -and -not $script:hfJobs.Count) "a name alone stays out of Ready only and reopens without a request (C2b-core-favorite-filter, hidden $hidden, restored $restored, calls $($script:dsCalls.Count))"
+        Open-DatasetsTab 'Questions'
+        & $dsFinish 'dlist' (& $ans $true 200 $dsCoreList)
+        Update-HfJobs
+        $back = $script:dTab -ceq 'Questions' -and $script:dsCalls.Count -eq 2 -and $script:dsCalls[0] -ceq ('dlist ' + (Get-DatasetListUri 'Questions' '' '')) -and (& $dsInfoCalls) -ceq 'd/x'
+        Assert-Check ($back -and -not $script:dSelected) "leaving the local tab uses the ordinary remote list and info queue (C2b-core-favorite-leave, back $back, calls $($script:dsCalls.Count))"
+    }
+
+    Invoke-WithDatasetDetail {
+        $saved = Set-DatasetFavorite 'd/x' $true
+        Open-CheckDatasetList '[{"id":"d/x","tags":["modality:text"]},{"id":"d/y","tags":["modality:text"]},{"id":"d/z","tags":["modality:text"]}]' $dsPage.Link
+        Complete-CheckDatasetJob 'dinfo' $dsCoreInfo
+        & $dsClick ($ui.DatasetsList.Children | Where-Object { $_.Content -eq 'More' })
+        $old = $script:hfJobs['dlist']
+        $waiting = $old -and $script:hfJobs.ContainsKey('dinfo') -and $script:dQueue.Count -eq 1
+        $before = $script:dsCalls.Count
+        Open-DatasetsTab 'Favorites'
+        if ($old) { & $old.Done (& $ans $true 200 $dsPrivate) $old.State }
+        Complete-CheckDatasetJob 'dinfo' $dsPlain
+        Select-CheckDataset $script:dByName['d/x']
+        Update-HfJobs; Update-DatasetsView; Update-HfJobs
+        $lines = @(Get-CheckDatasetText)
+        $missing = $lines -ccontains 'No preview is available.' -and $lines -ccontains '7,473 rows   size unknown' -and -not ($lines -match 'Waiting')
+        $empty = -not $script:hfJobs.Count -and -not $script:dQueue.Count -and -not $script:dCache.ContainsKey('d/y')
+        $extra = $script:dsCalls.Count - $before
+        Assert-Check ($saved -and $waiting -and $missing -and $empty -and $extra -eq 0 -and $script:dTab -ceq 'Favorites') "a favorite with known columns but no preview makes no call on selection or a timer tick (C2b-core-favorite-quiet, old jobs $waiting, missing $missing, drained $empty, extra $extra)"
+    }
+
+    Invoke-WithDatasetDetail {
+        $saved = Set-DatasetFavorite 'd/x' $true
+        Open-CheckDatasetList
+        Complete-CheckDatasetJob 'dinfo' $dsCoreInfo
+        Select-CheckDataset
+        $old = $script:dItems[0]
+        $before = $script:dsCalls.Count
+        Open-DatasetsTab 'Favorites'
+        Select-CheckDataset $script:dByName['d/x']
+        Complete-CheckDatasetJob 'dfiles' $dsCoreFiles
+        Complete-CheckDatasetJob 'drows' $dsCoreRows
+        $local = $script:dSelected.Item
+        $different = $local -and -not [object]::ReferenceEquals($local, $old)
+        $lines = @(Get-CheckDatasetText)
+        $ignored = $lines -ccontains 'No preview is available.' -and -not ($lines -match 'first sample|2.2 MB|0.4 MB')
+        Open-DatasetsTab 'Favorites'
+        Select-CheckDataset $script:dByName['d/x']
+        Update-HfJobs
+        $extra = $script:dsCalls.Count - $before
+        Assert-Check ($saved -and $different -and $ignored -and -not $script:hfJobs.Count -and $extra -eq 0) "an old preview and file list cannot populate an offline selection with the same name (C2b-core-favorite-late, distinct $different, ignored $ignored, extra $extra)"
+    }
+
+    Invoke-WithDatasetDetail {
+        $saved = Set-DatasetFavorite 'd/x' $true
+        Open-CheckDatasetList
+        Complete-CheckDatasetJob 'dinfo' $dsCoreChoose
+        $mapped = Set-DatasetMapping $script:dItems[0] 'main' 'Ticket' '-reply'
+        Select-CheckDataset
+        Complete-CheckDatasetJob 'drows' $dsCoreExample
+        Complete-CheckDatasetJob 'dfiles' $dsCoreFiles
+        Open-DatasetsTab 'Favorites'
+        Select-CheckDataset $script:dByName['d/x']
+        $seen = Test-CheckDatasetExample 'upper sample' 'reply sample'
+        Open-CheckDatasetList $dsCoreList $dsPage.Link
+        & $dsReviewMore $dsLocked.Replace('d/x','d/X')
+        $before = $script:dsCalls.Count
+        $script:dRecords = $null
+        Open-DatasetsTab 'Favorites'
+        Select-CheckDataset $script:dByName['d/x']
+        Update-HfJobs
+        $lines = @(Get-CheckDatasetText)
+        $blocked = $lines -ccontains 'needs your token' -and -not ($lines -match 'sample|7,473|^ready$') -and -not @(Get-CheckDatasetBoxes).Count
+        $gate = @(& $dsReadRows)[0].Mark.Text -ceq 'needs your token' -and $script:dsCalls.Count -eq $before
+        Assert-Check ($saved -and $mapped -and $seen -and $blocked -and $gate) "a later gate hides the earlier example and choices even after a fresh read (C2b-core-favorite-gate, seen $seen, blocked $blocked, marked $gate)"
+        Open-CheckDatasetList $dsCoreList $dsPage.Link
+        & $dsReviewMore $dsPrivate
+        $before = $script:dsCalls.Count
+        Open-DatasetsTab 'Favorites'
+        Update-HfJobs; Update-DatasetsView
+        $gone = -not @(& $dsReadRows).Count -and -not $script:dSelected -and -not @(Get-CheckDatasetText).Count
+        $kept = (Get-DatasetsData).favorites.Count -eq 1 -and (Get-DatasetsData).mappings.Count -eq 1
+        Assert-Check ($gone -and $kept -and $script:dTab -ceq 'Favorites' -and $script:dsCalls.Count -eq $before) "a private favorite cannot return from its record or cached columns (C2b-core-favorite-private, gone $gone, saved $kept, extra $($script:dsCalls.Count - $before))"
+    }
+
+    Invoke-WithDatasetDetail {
+        Open-CheckDatasetList
+        Complete-CheckDatasetJob 'dinfo' $dsCoreInfo
+        Select-CheckDataset
+        $saved = Set-DatasetFavorite 'd/keep' $true
+        $file = $script:datasetsFile
+        $old = [IO.File]::ReadAllText($file)
+        $lock = [IO.File]::Open($file, 'Open', 'Read', 'Read')
+        try { & $dsClick (Get-CheckFavoriteButton) } finally { $lock.Dispose() }
+        $kept = $old.Equals([IO.File]::ReadAllText($file)) -and ((Get-DatasetsData).favorites -join ',') -ceq 'd/keep' -and (Get-CheckFavoriteButton).Content -ceq 'Favorite'
+        $errorLine = @(Get-CheckDatasetText) -ccontains 'Forge could not save this favorite.'
+        Assert-Check ($saved -and $kept -and $errorLine) "a failed favorite write leaves the old file and button in place with a warning (C2b-core-favorite-write, kept $kept, warning $errorLine)"
+        & $dsClick (Get-CheckFavoriteButton)
+        Open-DatasetsTab 'Favorites'
+        Select-CheckDataset $script:dByName['d/x']
+        $old = [IO.File]::ReadAllText($file)
+        $lock = [IO.File]::Open($file, 'Open', 'Read', 'Read')
+        try { & $dsClick (Get-CheckFavoriteButton) } finally { $lock.Dispose() }
+        $kept = $old.Equals([IO.File]::ReadAllText($file)) -and (Get-CheckFavoriteButton).Content -ceq '* Favorite: on' -and @(& $dsReadRows).Count -eq 2
+        $errorLine = @(Get-CheckDatasetText) -ccontains 'Forge could not save this favorite.'
+        Assert-Check ($kept -and $errorLine -and $ui.ModelsText.Text -ceq 'Keep the Models status') "a failed removal leaves the selected favorite visible (C2b-core-favorite-remove, kept $kept, warning $errorLine)"
+    }
+
+    Invoke-WithDatasetDetail {
+        $bad = '{"favorites":["d/x","bad name"],"mappings":[]}'
+        [IO.File]::WriteAllText($script:datasetsFile, $bad)
+        Open-CheckDatasetList
+        Complete-CheckDatasetJob 'dinfo' $dsCoreInfo
+        Select-CheckDataset
+        & $dsClick (Get-CheckFavoriteButton)
+        $before = $script:dsCalls.Count
+        Open-DatasetsTab 'Favorites'
+        Update-HfJobs; Update-DatasetsView
+        $empty = -not @(& $dsReadRows).Count -and -not $script:dSelected -and $null -eq (Get-DatasetsData)
+        $warning = $ui.DatasetsText.Text -ceq 'Forge could not read the saved datasets.'
+        Assert-Check ($empty -and $warning -and $bad.Equals([IO.File]::ReadAllText($script:datasetsFile)) -and $script:dsCalls.Count -eq $before) "an invalid record gives an empty local list and a warning without replacement (C2b-core-favorite-invalid, empty $empty, warning $warning, extra $($script:dsCalls.Count - $before))"
     }
 
     $script:mTab = 'Search'; $script:mSelected = 'a/coder-GGUF'
