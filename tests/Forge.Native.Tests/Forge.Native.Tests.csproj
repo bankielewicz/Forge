@@ -21,5 +21,6 @@
   <!-- trimmed logs of llama.cpp, the input of the tests that read logs (FitReportTests) -->
   <ItemGroup>
     <None Include="logs\*.log" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="data\*" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>
