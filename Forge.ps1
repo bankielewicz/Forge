@@ -5017,6 +5017,115 @@ function Convert-DatasetParquet($a, $item, $info) {
     finally { if ($doc) { $doc.Dispose() } }
 }
 
+# Read a cell as text only. In particular, a date with an offset must stay the same string.
+function Get-DatasetJsonText($element) {
+    if ($element.ValueKind -eq 'String') { return $element.GetString() }
+    return ''
+}
+
+# Stop at a whole character. Save the last position so the cut can include the mark.
+function Get-DatasetClip([string]$text, [int]$room) {
+    $end = 0; $used = 0
+    while ($end -lt $text.Length -and $used -lt $room) {
+        $last = $end
+        if ([char]::IsSurrogatePair($text, $end)) { $end++ }
+        $end++; $used++
+    }
+    if ($end -lt $text.Length) { $text = $text.Substring(0, $last) + [char]0x2026 }
+    return @{ Text = $text; Used = $used }
+}
+
+# One limit for the whole row. Give any space left by a short side to the other one.
+function Limit-DatasetCells([string[]]$cells) {
+    $room = 200
+    if ($cells.Count -eq 1) { return ,([string[]]@((Get-DatasetClip $cells[0] $room).Text)) }
+    $left = Get-DatasetClip $cells[0] ($room / 2)
+    $right = Get-DatasetClip $cells[1] ($room - $left.Used)
+    if ($left.Used + $right.Used -lt $room) { $left = Get-DatasetClip $cells[0] ($room - $right.Used) }
+    return ,([string[]]@($left.Text, $right.Text))
+}
+
+function Get-DatasetChatText($chat) {
+    if ($chat.ValueKind -ne 'Array') { return '' }
+    $user = $false; $assistant = $false; $side = 0; $parts = @('', '')
+    foreach ($message in $chat.EnumerateArray()) {
+        if ($message.ValueKind -ne 'Object') { return '' }
+        $fields = Get-DatasetJsonFields $message
+        $role = ''
+        foreach ($key in 'role', 'from') {
+            $other = if ($key -eq 'role') { 'content' } else { 'value' }
+            $name = Get-DatasetJsonText $fields[$key]
+            $text = Get-DatasetJsonText $fields[$other]
+            if (-not (Test-DatasetName $text)) { continue }
+            if ($name.Equals('user') -or $name.Equals('human')) { $role = 'user'; $user = $true; break }
+            if ($name.Equals('assistant') -or $name.Equals('gpt')) { $role = 'assistant'; $assistant = $true; break }
+            if ($name.Equals('system')) { $role = 'system'; break }
+        }
+        if (-not $role) { return '' }
+        # Reserve space for the first reply even when the first message is long.
+        if ($user -and $assistant) { $side = 1 }
+        # Even 200 pairs of surrogates fit in 400 code units. Check later roles but keep no more text.
+        if ($parts[$side].Length -gt 400) { continue }
+        if ($parts[0]) { $parts[$side] += "`n" }
+        $parts[$side] += $role + ': ' + $text
+    }
+    if (-not $user -or -not $assistant) { return '' }
+    return ((Limit-DatasetCells $parts) -join '')
+}
+
+# Display only. The caller may supply a pair to preview before saving the choice.
+function Convert-DatasetPreview($a, $item, $info, [DatasetShape]$shape = $info.Shape) {
+    if ($a.Ok -isnot [bool] -or -not $a.Ok -or $a.Code -ne 200 -or $a.Text -isnot [string] -or
+        -not (Test-DatasetViewer $item $info)) { return $null }
+    $doc = $null
+    try {
+        $doc = [System.Text.Json.JsonDocument]::Parse($a.Text)
+        $root = Get-DatasetJsonFields $doc.RootElement
+        if (-not $item.Repo.Equals($root['dataset'].GetString()) -or
+            -not $info.Config.Equals($root['config'].GetString()) -or
+            -not $info.PreviewSplit.Equals($root['split'].GetString()) -or $root['rows'].ValueKind -ne 'Array') { return $null }
+
+        # Only type descriptions go to the info reader. Names and cells never pass through date conversion.
+        $features = [System.Collections.Specialized.OrderedDictionary]::new([StringComparer]::Ordinal)
+        foreach ($entry in $root['features'].EnumerateArray()) {
+            $field = Get-DatasetJsonFields $entry
+            $type = $field['type'].GetRawText() | ConvertFrom-Json -AsHashtable -NoEnumerate
+            $features.Add($field['name'].GetString(), $type)
+        }
+        $columns = [Column[]]@(Convert-DatasetFeatures $features)
+        $fields = @()
+        if ($shape.Mark -eq 'Ready') {
+            $current = [DatasetShape]::Read($columns, $true, $true, $false, $false, $shape.Ask, $shape.Answer)
+            if ($current.Kind -cne $shape.Kind) { return $null }
+            if ($shape.Kind -eq 'pairs') {
+                if (-not $current.Ask.Equals($shape.Ask) -or -not $current.Answer.Equals($shape.Answer)) { return $null }
+                $fields = @($shape.Ask, $shape.Answer)
+            } else {
+                if (-not $current.Column.Equals($shape.Column)) { return $null }
+                $fields = @($shape.Column)
+            }
+        }
+        $rows = @()
+        foreach ($entry in $root['rows'].EnumerateArray()) {
+            if ($rows.Count -eq 3 -or -not $fields.Count) { break }
+            $row = Get-DatasetJsonFields $entry
+            $values = Get-DatasetJsonFields $row['row']
+            if ($shape.Kind -eq 'chat') {
+                $cells = [string[]]@(Get-DatasetChatText $values[$shape.Column])
+            } elseif ($shape.Kind -eq 'pairs') {
+                $ask = Get-DatasetJsonText $values[$shape.Ask]
+                $answer = Get-DatasetJsonText $values[$shape.Answer]
+                $cells = Limit-DatasetCells @($ask, $answer)
+            } else {
+                $cells = Limit-DatasetCells @((Get-DatasetJsonText $values[$shape.Column]))
+            }
+            $rows += [pscustomobject]@{ Cells = $cells }
+        }
+        return [pscustomobject]@{ Columns = $columns; Fields = $fields; Rows = $rows }
+    } catch { return $null }
+    finally { if ($doc) { $doc.Dispose() } }
+}
+
 function Get-DatasetRow($item, $info) {
     $shape = $info.Shape
     $downloads = (Format-Count $item.Downloads).Replace(' ', '')
@@ -8351,6 +8460,77 @@ if ($SelfTest) {
             (Get-DatasetInfo $row).Shape.Mark
         }
         Assert-Check (($marks -join ',') -ceq 'Ready/pairs,NeedsToken,NotForTraining,Ready/pairs,NeedsToken,NotForTraining') "identical columns give the same mark under unrelated names and respect access (C2a-11a, marks [$($marks -join ',')])"
+    }
+
+    Invoke-WithDatasetSample 'preview' {
+        $item = Select-DatasetList @{ id = 'd/sample'; tags = @('modality:text') }
+        $info = Convert-DatasetInfo ('{"dataset_info":{"main":{"splits":{"train":{}},"features":{"text":{"dtype":"string","_type":"Value"},"Text":{"dtype":"large_string","_type":"Value"},"Keys":{"dtype":"string","_type":"Value"},"Count":{"dtype":"string","_type":"Value"}}}}}' | ConvertFrom-Json -AsHashtable -NoEnumerate)
+        $pair = [DatasetShape]::Read($info.Columns, $true, $true, $false, $false, 'Text', 'text')
+        $keys = [DatasetShape]::Read($info.Columns, $true, $true, $false, $false, 'Count', 'Keys')
+        $missing = Get-MissingFunctions 'Convert-DatasetPreview'
+        $read = {
+            param($json, $shape)
+            if (-not $missing) { Convert-DatasetPreview (& $ans $true 200 $json) $item $info $shape }
+        }
+        $sample = @'
+{"dataset":"d/sample","config":"main","split":"train","features":[
+{"feature_idx":0,"name":"Keys","type":{"dtype":"string","_type":"Value"}},
+{"feature_idx":1,"name":"text","type":{"dtype":"string","_type":"Value"}},
+{"feature_idx":2,"name":"Count","type":{"dtype":"string","_type":"Value"}},
+{"feature_idx":3,"name":"Text","type":{"dtype":"large_string","_type":"Value"}}],
+"rows":[
+{"row_idx":0,"row":{"text":"reply","Keys":"2026-01-02T03:04:05.670+05:30","Text":"<Run>\"{0}\" & $(x)</Run>","Count":"  keep  "},"truncated_cells":[]},
+{"row_idx":1,"row":{"Text":"next","text":"last","keys":"other","Count":42},"truncated_cells":[]},
+{"row_idx":2,"row":{"Text":["list"],"text":3,"Keys":"key"},"truncated_cells":[]},
+{"row_idx":3,"row":{"Text":"fourth","text":"extra"},"truncated_cells":[]}],"truncated":false}
+'@
+        $view = & $read $sample $pair
+        $named = & $read $sample $keys
+        $order = $view.Columns.Name -join ','
+        Assert-Check ($order -ceq 'Keys,text,Count,Text' -and ($view.Columns.Type -join ',') -ceq 'string,string,string,string' -and $view.Rows.Count -eq 3) "a preview keeps feature order and takes just three rows (C2a-fields, names [$order], rows [$($view.Rows.Count)])"
+        Assert-Check ($view -and ($view.Fields -join ',') -ceq 'Text,text' -and ($view.Rows[0].Cells -join '|') -ceq '<Run>"{0}" & $(x)</Run>|reply' -and ($view.Rows[1].Cells -join '|') -ceq 'next|last') 'the selected question comes before its answer with markup, quotes and braces intact (C2a-question)'
+        Assert-Check ($named -and ($named.Rows[0].Cells -join '|') -ceq '  keep  |2026-01-02T03:04:05.670+05:30') 'Count and Keys preserve spaces and the exact time and offset (C2a-time)'
+        Assert-Check ($named -and $view -and ($named.Rows[1].Cells -join '|') -ceq '|' -and ($named.Rows[2].Cells -join '|') -ceq '|key' -and ($view.Rows[2].Cells -join '|') -ceq '|') 'missing or differently named fields, numbers and lists are empty cells (C2a-cells)'
+        $refused = 0
+        foreach ($bad in $sample.Replace('d/sample','D/sample'), $sample.Replace('main','Main'), $sample.Replace('train','Train'),
+            $sample.Replace('"main"','["main"]'), $sample.Replace('"rows":','"Rows":'), $sample.Replace('"dataset":','"id":'),
+            $sample.Replace('"Keys","type"','"Count","type"'), '{}', '{') {
+            if (-not $missing -and $null -eq (& $read $bad $pair)) { $refused++ }
+        }
+        Assert-Check ($refused -eq 9 -and $null -eq (Convert-DatasetPreview (& $ans $false 503 $sample) $item $info)) "a preview needs the exact dataset, config and split and a good reply (C2a-identity, refused [$refused])"
+
+        $mark = [string][char]0x2026
+        $symbol = [char]::ConvertFromUtf32(0x1f642)
+        $textRows = {
+            param($a, $b, $c)
+            $rows = @(foreach ($value in $a, $b, $c) { @{ row = @{ text = $value }; row_idx = 0; truncated_cells = @() } })
+            $json = $sample.Substring(0, $sample.IndexOf('"rows":')) + '"rows":' + (ConvertTo-Json -InputObject $rows -Depth 5 -Compress) + '}'
+            & $read $json $info.Shape
+        }
+        $limits = & $textRows ('a' * 199) ('b' * 200) ('c' * 201)
+        $bounded = $limits -and $limits.Rows[0].Cells[0] -ceq ('a' * 199) -and $limits.Rows[1].Cells[0] -ceq ('b' * 200) -and $limits.Rows[2].Cells[0] -ceq (('c' * 199) + $mark)
+        Assert-Check $bounded "only the 201 character row is cut and its mark fits inside 200 (C2a-limit, missing [$missing])"
+        $unicode = & $textRows (('a' * 198) + $symbol + 'xy') (('b' * 199) + $symbol) (('c' * 199) + $symbol + 'z')
+        Assert-Check ($unicode -and $unicode.Rows[0].Cells[0] -ceq (('a' * 198) + $symbol + $mark) -and $unicode.Rows[1].Cells[0] -ceq (('b' * 199) + $symbol) -and $unicode.Rows[2].Cells[0] -ceq (('c' * 199) + $mark)) 'a Unicode pair at the cut stays together and counts once (C2a-unicode)'
+        $long = $sample.Replace('next',('q' * 210)).Replace('last',('a' * 210)).Replace('reply',('b' * 220))
+        $shared = & $read $long $pair
+        $literal = '<Run>"{0}" & $(x)</Run>'
+        $both = $shared -and ($shared.Rows[1].Cells -join '|') -ceq (('q' * 99) + $mark + '|' + ('a' * 99) + $mark)
+        Assert-Check ($both -and $shared.Rows[0].Cells[0] -ceq $literal -and $shared.Rows[0].Cells[1] -ceq (('b' * (199 - $literal.Length)) + $mark)) 'both long cells keep a share and a short cell leaves room for the other (C2a-share)'
+
+        $chat = @'
+{"dataset":"d/sample","config":"main","split":"train","features":[{"feature_idx":0,"name":"messages",
+"type":[{"role":{"dtype":"string","_type":"Value"},"content":{"dtype":"string","_type":"Value"}}]}],"rows":[
+{"row_idx":0,"row":{"messages":[{"role":"system","content":"plain"},{"role":"user","content":"<b>","from":"gpt","value":"unused"},{"role":"bad","content":"unused","from":"gpt","value":"{ok}"}]},"truncated_cells":[]},
+{"row_idx":1,"row":{"messages":[{"role":"user","content":["no"],"from":"human","value":"ask"},{"role":"assistant","content":"\u001c","from":"gpt","value":"answer"}]},"truncated_cells":[]},
+{"row_idx":2,"row":{"messages":[{"role":"user","value":"mixed"},{"role":"assistant","content":"no"}]},"truncated_cells":[]}],"truncated":false}
+'@
+        $chatInfo = Convert-DatasetInfo ('{"dataset_info":{"main":{"splits":{"train":{}},"features":{"messages":[{"role":{"dtype":"string","_type":"Value"},"content":{"dtype":"string","_type":"Value"}}]}}}}' | ConvertFrom-Json -AsHashtable -NoEnumerate)
+        $talk = & $read $chat $chatInfo.Shape
+        Assert-Check ($talk -and $talk.Rows[0].Cells[0] -ceq "system: plain`nuser: <b>`nassistant: {ok}" -and $talk.Rows[1].Cells[0] -ceq "user: ask`nassistant: answer" -and $talk.Rows[2].Cells[0] -ceq '') 'a chat tries each complete pair in order and keeps plain roles and text (C2a-chat)'
+        $longChat = & $read $chat.Replace('"ask"',('"' + ('x' * 250) + '"')).Replace('"answer"','"ok"') $chatInfo.Shape
+        $tail = "`nassistant: ok"
+        Assert-Check ($longChat -and $longChat.Rows[1].Cells[0] -ceq ('user: ' + ('x' * (193 - $tail.Length)) + $mark + $tail)) 'a long user message leaves room for the assistant inside 200 characters (C2a-chat-limit)'
     }
 
     $script:mTab = 'Search'; $script:mSelected = 'a/coder-GGUF'
