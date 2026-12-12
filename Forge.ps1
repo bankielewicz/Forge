@@ -4561,6 +4561,256 @@ function Test-FileRecord($rec, [string]$repo, $f, [string]$path) {
     return [bool]($it -and $it.Length -eq [long]$f.size -and $it.LastWriteTimeUtc.Ticks -eq [long]$rec.written)
 }
 
+# A claim belongs to a physical destination. The window lock alone covers only one settings folder.
+# No path is taken from the mark. The source names and content ID only identify the expected bytes.
+function Get-TransferHash([string]$value) {
+    return [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($value))).ToLowerInvariant()
+}
+
+function Get-TransferFacts([string]$path) {
+    try { $attr = [IO.File]::GetAttributes($path) }
+    catch [IO.FileNotFoundException], [IO.DirectoryNotFoundException] { return $null }
+    if ($attr -band ([IO.FileAttributes]::ReparsePoint -bor [IO.FileAttributes]::Directory)) { throw 'The name is in use.' }
+    $f = [IO.FileInfo]::new($path)
+    return [pscustomobject]@{ Size = $f.Length; Written = $f.LastWriteTimeUtc.Ticks; Created = $f.CreationTimeUtc.Ticks
+        Key = "$($f.Length)|$($f.LastWriteTimeUtc.Ticks)|$($f.CreationTimeUtc.Ticks)" }
+}
+
+function Get-TransferPlace([string]$root, [string]$path) {
+    if (-not [IO.Path]::IsPathFullyQualified($root) -or -not [IO.Path]::IsPathFullyQualified($path) -or
+        -not $path.Equals([IO.Path]::GetFullPath($path))) { throw 'Choose a full path in the models folder.' }
+    $relative = [IO.Path]::GetRelativePath($root, $path)
+    $physical = Get-CanonicalDir $root
+    $dir = $root
+    $names = $relative.Split('\')
+    if ([IO.Path]::IsPathRooted($relative)) { throw 'Choose a file in the models folder.' }
+    for ($i = 0; $i -lt $names.Length; $i++) {
+        if (-not (Test-DatasetPathComponent $names[$i])) { throw 'Choose a plain file name.' }
+        if ($i -eq $names.Length - 1) { break }
+        $dir = [IO.Path]::Combine($dir, $names[$i])
+        try { $attr = [IO.File]::GetAttributes($dir) }
+        catch [IO.FileNotFoundException], [IO.DirectoryNotFoundException] { continue }
+        if (($attr -band [IO.FileAttributes]::ReparsePoint) -or -not ($attr -band [IO.FileAttributes]::Directory)) { throw 'Choose a folder without links.' }
+    }
+    $actual = [IO.Path]::Combine($physical, $relative)
+    if ((Test-UserFileBlocked $path) -or (Test-UserFileBlocked $actual)) { throw 'This folder is protected.' }
+    return Get-TransferHash ($physical.ToUpperInvariant() + '|' + $actual.ToUpperInvariant())
+}
+
+function Test-TransferSource($repo, $rel, $group, $size, $sha) {
+    return ($repo -is [string] -and (Test-HfName $repo) -and $repo -cnotmatch '[^A-Za-z0-9/._-]' -and
+        $rel -is [string] -and $rel.Length -le 512 -and $rel -cmatch '^[A-Za-z0-9][A-Za-z0-9._-]*(/[A-Za-z0-9][A-Za-z0-9._-]*)*\z' -and
+        $rel -notmatch '\.\.' -and $group -is [string] -and $group -cmatch '^[A-Za-z0-9][A-Za-z0-9._-]{0,254}\z' -and
+        $size -is [long] -and $size -gt 0 -and $sha -is [string] -and $sha -cmatch '^[0-9a-f]{64}\z')
+}
+
+function New-TransferTarget([string]$root, [string]$path, $repo, $rel, [long]$size, $sha, $group) {
+    if (-not (Test-TransferSource $repo $rel $group $size $sha) -or -not [IO.Path]::GetFileName($path).Equals($rel.Split('/')[-1])) {
+        throw 'The source does not match this file.'
+    }
+    $place = Get-TransferPlace $root $path
+    return [pscustomobject]@{
+        Root = $root; Path = $path; Dir = [IO.Path]::GetDirectoryName($path); Place = $place
+        Part = "$path.part"; Marker = "$path.forge-part"; Lock = "$path.forge-lock"
+        Repo = $repo; Rel = $rel; Group = $group; Size = $size; Sha = $sha
+        Source = Get-TransferHash "$place|$repo|$rel|$group|$size|$sha"
+    }
+}
+
+function Close-TransferClaims($claims) {
+    if ($null -eq $claims) { return }
+    foreach ($h in $claims.Values) { try { $h.Dispose() } catch { } }
+    $claims.Clear()
+}
+
+function Open-TransferClaims($targets) {
+    $claims = @{}
+    try {
+        foreach ($t in $targets) {
+            if ($claims.ContainsKey($t.Path) -or (Test-UserFileBlocked $t.Lock) -or
+                $t.Place -cne (Get-TransferPlace $t.Root $t.Path)) { throw 'The destination changed.' }
+            # CreateNew never replaces a file. Windows removes the claim even on a crash.
+            $claims[$t.Path] = [IO.FileStream]::new($t.Lock, 'CreateNew', 'ReadWrite', 'None', 1, [IO.FileOptions]::DeleteOnClose)
+        }
+        return $claims
+    } catch {
+        Close-TransferClaims $claims
+        throw 'Forge cannot claim these files. Wait for other downloads or choose another folder.'
+    }
+}
+
+function Test-TransferClaim($t, $claims) {
+    return ($null -ne $claims -and $claims[$t.Path] -and $claims[$t.Path].CanWrite -and
+        $claims[$t.Path].Name -eq $t.Lock -and $t.Place -ceq (Get-TransferPlace $t.Root $t.Path))
+}
+
+# A bounded, checked record. Check its location using the file we found, even on the Local tab.
+function Read-TransferMark([string]$root, [string]$path) {
+    $marker = "$path.forge-part"
+    if (-not (Get-TransferFacts $marker)) { return $null }
+    $stream = [IO.File]::Open($marker, 'Open', 'Read', 'Read')
+    try {
+        if ($stream.Length -lt 66 -or $stream.Length -gt 4096) { throw 'Unexpected record size.' }
+        $reader = [IO.BinaryReader]::new($stream)
+        $bytes = $reader.ReadBytes([int]$stream.Length)
+        if ($bytes.Length -ne $stream.Length) { throw 'Incomplete record.' }
+    } finally { $stream.Dispose() }
+    $text = [Text.UTF8Encoding]::new($false, $true).GetString($bytes)
+    $json, $seal = $text -split "`n", 2
+    if ($seal -cne (Get-TransferHash $json)) { throw 'The download record changed.' }
+    $m = ConvertFrom-Json -InputObject $json -AsHashtable -Depth 3
+    if ($m -isnot [Collections.IDictionary] -or $m.psbase.Count -ne 12 -or
+        $m.Format -isnot [string] -or $m.Format -cne 'Forge1' -or $m.Place -isnot [string] -or $m.Place -cne (Get-TransferPlace $root $path) -or
+        -not (Test-TransferSource $m.Repo $m.Rel $m.Group $m.Size $m.Sha) -or
+        -not [IO.Path]::GetFileName($path).Equals($m.Rel.Split('/')[-1]) -or
+        $m.Id -isnot [string] -or $m.Id -cnotmatch '^[a-f0-9]{32}\z' -or $m.Phase -isnot [string] -or $m.Phase -cnotin 'writing', 'stable' -or
+        $m.Offset -isnot [long] -or $m.Offset -lt 0 -or $m.Offset -gt $m.Size -or $m.Written -isnot [long] -or $m.Created -isnot [long] -or
+        $json -cne (ConvertTo-TransferJson $m $m.Id $m.Phase $m.Offset $m.Written $m.Created)) { throw 'Unknown download record.' }
+    $m.Seal = $seal; $m.Text = $text
+    return $m
+}
+
+function Write-TransferMark($t, $claims, $before, [string]$text) {
+    $temp = [IO.Path]::Combine($t.Dir, [guid]::NewGuid().ToString('N') + '.forge-mark')
+    $created = $false
+    try {
+        if ((Test-UserFileBlocked $t.Marker) -or (Test-UserFileBlocked $temp) -or -not (Test-TransferClaim $t $claims)) { throw 'No claim.' }
+        $bytes = [Text.Encoding]::UTF8.GetBytes($text)
+        $stream = [IO.File]::Open($temp, 'CreateNew', 'Write', 'None')
+        $created = $true
+        try { $stream.Write($bytes, 0, $bytes.Length); $stream.Flush($true) } finally { $stream.Dispose() }
+        $now = Read-TransferMark $t.Root $t.Path
+        if ($now.Seal -cne $before.Seal) { throw 'The download record changed.' }
+        [IO.File]::Move($temp, $t.Marker, [bool]$before)
+        $created = $false
+        $mark = Read-TransferMark $t.Root $t.Path
+        if (-not $text.Equals($mark.Text)) { throw 'Incomplete write.' }
+        return $mark
+    } catch { throw 'Forge could not save and read the download record. Check the folder and free space.' }
+    finally {
+        if ($created -and -not (Test-UserFileBlocked $temp)) { try { [IO.File]::Delete($temp) } catch { } }
+    }
+}
+
+function ConvertTo-TransferJson($t, $id, $phase, [long]$offset, [long]$written, [long]$created) {
+    return ConvertTo-Json -Compress -InputObject ([ordered]@{
+        Format = 'Forge1'; Place = $t.Place; Repo = $t.Repo; Rel = $t.Rel; Group = $t.Group; Size = $t.Size; Sha = $t.Sha
+        Id = $id; Phase = $phase; Offset = $offset; Written = $written; Created = $created
+    })
+}
+
+function Set-TransferMark($t, $claims, $before, $id, $phase, $facts) {
+    $json = ConvertTo-TransferJson $t $id $phase $facts.Size $facts.Written $facts.Created
+    return Write-TransferMark $t $claims $before ($json + "`n" + (Get-TransferHash $json))
+}
+
+function Remove-TransferMark($t, $claims, $mark) {
+    if (-not (Test-TransferClaim $t $claims) -or (Test-UserFileBlocked $t.Marker) -or
+        (Read-TransferMark $t.Root $t.Path).Seal -cne $mark.Seal) { throw 'Keep the download record. Check the folder.' }
+    if ($mark) { [IO.File]::Delete($t.Marker) }
+}
+
+# This read never makes a claim, writes a mark or changes a part. The key pins the answer for consent.
+function Get-TransferPlan($t, $claims = $null) {
+    $p = [pscustomobject]@{ Target = $t; Action = 'blocked'; Have = 0L; Key = ''; Facts = $null; Mark = $null
+        Reason = 'Forge cannot verify this download. Check the files or choose another folder.' }
+    try {
+        if ($null -ne $claims) {
+            if (-not (Test-TransferClaim $t $claims)) { return $p }
+        } elseif ([IO.File]::Exists($t.Lock)) {
+            $p.Action = 'busy'; $p.Reason = 'Another download owns this file. Wait for it to finish.'
+            return $p
+        } elseif ($t.Place -cne (Get-TransferPlace $t.Root $t.Path)) { return $p }
+        if ((Get-TransferFacts ($t.Path + '.forge-old')) -or
+            ($null -eq $claims -and (Get-TransferFacts $t.Lock))) { return $p }
+        $m = Read-TransferMark $t.Root $t.Path
+        $f = Get-TransferFacts $t.Part
+        $p.Mark = $m; $p.Facts = $f
+        $p.Key = "$($t.Source)|$($m.Seal)|$($f.Key)"
+        if ($m -and ($m.Repo -cne $t.Repo -or $m.Rel -cne $t.Rel -or $m.Group -cne $t.Group)) { return $p }
+        if ($m -and $m.Phase -ceq 'writing') {
+            # The old child may not even have opened its file yet. Never use that name again.
+            if ($f) { return $p }
+            $p.Action = 'restart'
+            $p.Reason = 'Forge could not confirm the stop. This file must start again.'
+            return $p
+        }
+        if ($m -and (-not $f -or $m.Offset -ne $f.Size -or $m.Written -ne $f.Written -or $m.Created -ne $f.Created)) { return $p }
+        if (($m -and ($m.Sha -cne $t.Sha -or $m.Size -ne $t.Size)) -or ($f -and $f.Size -gt $t.Size)) {
+            $p.Action = 'restart'
+            $p.Reason = 'This part does not fit the file. It must start again.'
+            return $p
+        }
+        $p.Have = [long]$f.Size
+        $p.Action = Get-PartAction $p.Have $t.Size
+        $p.Reason = ''
+    } catch { $p.Action = 'blocked'; $p.Have = 0L }
+    return $p
+}
+
+# Hold the source against writers during the rename. No copy, no replacement and no change of volume.
+function Move-TransferFile([string]$from, [string]$to, $facts) {
+    if ((Test-UserFileBlocked $from) -or (Test-UserFileBlocked $to) -or
+        [IO.Path]::GetDirectoryName($from) -ne [IO.Path]::GetDirectoryName($to)) { throw 'The move is blocked.' }
+    $h = [IO.File]::Open($from, 'Open', 'Read', 'Delete')
+    try {
+        if (-not $facts -or (Get-TransferFacts $from).Key -cne $facts.Key) { throw 'The part changed.' }
+        [IO.File]::Move($from, $to)
+    } finally { $h.Dispose() }
+}
+
+function Start-TransferPart($plan, $claims) {
+    $t = $plan.Target
+    $now = Get-TransferPlan $t $claims
+    if ($now.Action -notin 'download', 'restart' -or $now.Key -cne $plan.Key -or
+        $now.Action -ne $plan.Action -or $now.Have -ne $plan.Have) { throw 'The part changed. Check the download again.' }
+    $id = [guid]::NewGuid().ToString('N')
+    $work = [IO.Path]::Combine($t.Dir, "$id.forge-work")
+    if ((Test-UserFileBlocked $work) -or (Get-TransferFacts $work) -or $id -ceq $now.Mark.Id) { throw 'Choose another folder.' }
+    $mark = Set-TransferMark $t $claims $now.Mark $id 'writing' $null
+    $saved = $null
+    try {
+        if ($now.Facts -and $now.Action -eq 'download') {
+            Move-TransferFile $t.Part $work $now.Facts
+        } else {
+            if ($now.Facts) {
+                $saved = [IO.Path]::Combine($t.Dir, "$id.forge-kept")
+                Move-TransferFile $t.Part $saved $now.Facts
+            }
+            [IO.File]::Open($work, 'CreateNew', 'Write', 'None').Dispose()
+        }
+    } catch {
+        try {
+            if ($saved -and -not [IO.File]::Exists($t.Part)) { Move-TransferFile $saved $t.Part $now.Facts }
+            if ((Get-TransferFacts $t.Part).Key -ceq $now.Facts.Key) {
+                if ($now.Mark) { $null = Write-TransferMark $t $claims $mark $now.Mark.Text }
+                else { Remove-TransferMark $t $claims $mark }
+            }
+        } catch { }
+        throw 'Forge could not prepare this part. Check for an open or changed file.'
+    }
+    return [pscustomobject]@{ Target = $t; Work = $work; Id = $id; Claims = $claims; Mark = $mark; Offset = $now.Have }
+}
+
+# Call only before a launch or after the exact writer has exited. An uncertain end leaves the mark alone.
+function Complete-TransferPart($attempt) {
+    try {
+        $t = $attempt.Target
+        if (-not (Test-TransferClaim $t $attempt.Claims) -or
+            $attempt.Work -cne [IO.Path]::Combine($t.Dir, "$($attempt.Id).forge-work")) { return $false }
+        $now = Get-TransferPlan $t $attempt.Claims
+        if ($now.Action -ne 'restart' -or $now.Mark.Phase -cne 'writing' -or $now.Mark.Seal -cne $attempt.Mark.Seal -or
+            $now.Mark.Id -cne $attempt.Id) { return $false }
+        $facts = Get-TransferFacts $attempt.Work
+        if (-not $facts -or $facts.Size -gt $t.Size) { return $false }
+        Move-TransferFile $attempt.Work $t.Part $facts
+        $after = Get-TransferFacts $t.Part
+        if ($after.Key -cne $facts.Key) { return $false }
+        $null = Set-TransferMark $t $attempt.Claims $now.Mark $attempt.Id 'stable' $after
+        return $true
+    } catch { return $false }
+}
+
 # One row for each file that a model needs: its parts and, for a vision model with no picture file in
 # its folder, the picture file (mmproj) of the repository. The details, the download, the disk check and
 # Check it read these rows (review findings 2, 4 and 5). State: verified (a record fits), unknown (a file
@@ -15055,6 +15305,180 @@ if ($SelfTest) {
         Remove-Item -LiteralPath $mRoot -Recurse -Force -ErrorAction Ignore
         Remove-Item -LiteralPath $tempMf3 -Force -ErrorAction Ignore
     }
+    # The public download checks use a private folder and never ask a service or start a program.
+    function Invoke-WithTransferFiles([scriptblock]$cases) {
+        $box = Join-Path ([IO.Path]::GetTempPath()) ('forge-transfer-test-' + [guid]::NewGuid().ToString('N'))
+        $root = Join-Path $box 'models'
+        $names = 'ModelsDir modelsFile datasetsFile settingsFile dRecords hfSite hfDataSite hfJobs hfCache hfFail hfReadme hfReadmeFail fitQueue step steps setupBusy setupFollow setupShown dl test speedTest upd task taskCancel cancelAfter stepError lastHash onCancel onFail onDone transferTest'.Split(' ')
+        $keep = @{}
+        foreach ($n in $names) { $keep[$n] = Get-Variable $n -Scope Script -ErrorAction Ignore -ValueOnly }
+        $keepText = $ui.ModelsText.Text; $keepStop = $ui.ModelsCancelBtn.Visibility
+        $keepBar = $ui.ModelsProgress.Visibility; $keepValue = $ui.ModelsProgress.Value
+        $keepUpd = $ui.UpdLog.Text; $keepSetup = $ui.SetupLog.Text
+        $made = $false
+        try {
+            $script:transferTest = @{ Requests = 0; Plain = 0; Questions = 0; Space = 1GB }
+            $script:hfSite = 'http://127.0.0.1:9'; $script:hfDataSite = $script:hfSite
+            $script:hfJobs = @{}; $script:hfCache = @{}; $script:hfFail = @{}; $script:hfReadme = @{}; $script:hfReadmeFail = @{}
+            $script:fitQueue = [Collections.Generic.Queue[string]]::new()
+            $script:task = [pscustomobject]@{ OnStart = $null; P = $null; Protected = $false; Running = $false; Lines = [Collections.Concurrent.ConcurrentQueue[string]]::new() }
+            $script:task | Add-Member ScriptMethod Start { $script:transferTest.Plain++; throw 'Unexpected regular start.' }
+            $script:task | Add-Member ScriptMethod Stop { $script:transferTest.Plain++ }
+            function Start-HfJob { $script:transferTest.Requests++ }
+            function Confirm-User { $script:transferTest.Questions++; return $false }
+            function Get-FreeGB { return $script:transferTest.Space / 1GB }
+            function Start-Process { throw 'No program start in a download check.' }
+            function Remove-SetupTemp { throw 'A model has no Setup folder.' }
+            $script:step = $null; $script:steps = [Collections.Generic.List[object]]::new()
+            $script:setupBusy = $false; $script:setupFollow = $false; $script:setupShown = $false
+            $script:dl = $null; $script:test = $null; $script:speedTest = $null; $script:upd = ''
+            $script:ModelsDir = $root; $script:dRecords = $null
+            $script:modelsFile = Join-Path $box 'models.json'
+            $script:datasetsFile = Join-Path $box 'datasets.json'
+            $script:settingsFile = Join-Path $box 'settings.json'
+            foreach ($path in $box, $root, $script:modelsFile, $script:datasetsFile, $script:settingsFile) {
+                if ((Test-UserFileBlocked $path) -or (Test-Path -LiteralPath $path)) { throw 'Unsafe test folder.' }
+            }
+            [void][IO.Directory]::CreateDirectory($root); $made = $true
+            $repo = 'example/Small-GGUF'
+            $dir = Get-ModelDir $repo
+            [void][IO.Directory]::CreateDirectory($dir)
+            $leaf = 'small.gguf'; $final = Join-Path $dir $leaf; $part = "$final.part"
+            $sha = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([byte[]]::new(40))).ToLowerInvariant()
+            $item = [pscustomobject]@{ Name = $leaf; Rel = "one/$leaf"; Size = 40L; Sha = $sha }
+            $model = [pscustomobject]@{ Name = 'small'; Files = @($item); Bytes = 40L }
+            $detail = [pscustomobject]@{ Repo = $repo; Models = @($model); Mmproj = $null; Mmprojs = @(); Flags = @{ Gated = $false } }
+            $script:hfCache[$repo] = $detail
+            & $cases
+        } finally {
+            foreach ($n in $names) { Set-Variable -Name $n -Scope Script -Value $keep[$n] }
+            $ui.ModelsText.Text = $keepText; $ui.ModelsCancelBtn.Visibility = $keepStop
+            $ui.ModelsProgress.Visibility = $keepBar; $ui.ModelsProgress.Value = $keepValue
+            $ui.UpdLog.Text = $keepUpd; $ui.SetupLog.Text = $keepSetup
+            if ($made -and -not (Test-UserFileBlocked $box)) { [IO.Directory]::Delete($box, $true) }
+        }
+    }
+
+    Invoke-WithTransferFiles {
+        $claims = $null; $peer = $null; $probe = $null
+        $phase = 'prefix'
+        try {
+            [IO.File]::WriteAllBytes($part, [byte[]]::new(35))
+            $was = Get-DownloadNeed (Get-ModelFileState $model $repo).Rows
+            Assert-Check ($was -eq 5) "a legacy prefix leaves five bytes to get (MQ-parts-legacy, need $was)"
+            if (Get-MissingFunctions 'New-TransferTarget', 'Open-TransferClaims', 'Get-TransferPlan', 'Start-TransferPart', 'Complete-TransferPart') {
+                # Observe the old queue without running its command.
+                function Start-Steps($list) {
+                    $a = $list[0].Args
+                    $script:transferTest.Path = $a[[array]::IndexOf($a, '--output') + 1]
+                }
+                Start-ModelDownload $model $repo -Confirmed
+                $out = $script:transferTest.Path
+                $script:dl = $null; $script:setupBusy = $false
+                $script:modelsFile = Join-Path $box 'other.json'
+                $cost = Get-DownloadNeed (Get-ModelFileState $model $repo).Rows
+                Assert-Check ($out -and $out -ne $part -and -not [IO.File]::Exists($part)) "a writer never receives the stable part (MQ-parts-path, stable $($out -eq $part))"
+                Assert-Check ($cost -eq 40 -and [IO.File]::Exists("$final.forge-part")) "an unconfirmed writer leaves a durable full restart (MQ-parts-trust, need $cost)"
+                return
+            }
+            $newTarget = { New-TransferTarget $root $final $repo $item.Rel 40 $sha 'small' }
+            $t = & $newTarget
+            $otherPath = Join-Path $dir 'other.gguf'
+            $other = New-TransferTarget $root $otherPath $repo 'other.gguf' 14 ('a' * 64) 'other'
+            [IO.File]::WriteAllBytes($other.Part, [byte[]]::new(10))
+            $phase = 'claims'
+            $peer = Open-TransferClaims @($other)
+            $refused = $false
+            try { $probe = Open-TransferClaims @($t, $other) } catch { $refused = $true }
+            $claims = Open-TransferClaims @($t)
+            $busy = Get-TransferPlan $t
+            $second = $false
+            try { $probe = Open-TransferClaims @($t) } catch { $second = $true }
+            Assert-Check ($refused -and $second -and $busy.Action -eq 'busy' -and $busy.Have -eq 0 -and $claims.Count -eq 1) "two owners cannot write one file and the first lock is free after a later refusal (MQ-parts-lock, refused $refused, second $second, state $($busy.Action))"
+            Close-TransferClaims $peer
+            $phase = 'mark failure'
+            $plan = Get-TransferPlan $t $claims
+            $failed = & {
+                function Write-TransferMark { throw 'Cannot save the mark.' }
+                try { $null = Start-TransferPart $plan $claims; return $false } catch { return $true }
+            }
+            $unchanged = (Get-TransferPlan $t $claims).Key -ceq $plan.Key
+            Assert-Check ($failed -and $unchanged -and [IO.FileInfo]::new($part).Length -eq 35 -and -not [IO.File]::Exists($t.Marker) -and [IO.Directory]::GetFiles($dir, '*.forge-work').Count -eq 0) "a failed mark leaves the only prefix in place (MQ-parts-write, refused $failed, unchanged $unchanged)"
+            $phase = 'registered'
+            $a = Start-TransferPart $plan $claims
+            $plain = [IO.File]::ReadAllText($t.Marker)
+            $one = [IO.FileInfo]::new($a.Work).Length -eq 35 -and [IO.Directory]::GetFiles($dir, '*.forge-work').Count -eq 1
+            Assert-Check ($a.Work -ne $part -and $a.Work -like '*.forge-work' -and $one -and -not [IO.File]::Exists($part) -and [IO.Path]::GetDirectoryName($a.Work) -eq $dir -and $plain.Contains($a.Id) -and -not $plain.Contains($root)) "a writer gets the sole prefix at a fresh name after a checked mark (MQ-parts-path, moved $one)"
+            $phase = 'restart'
+            Close-TransferClaims $claims
+            $script:modelsFile = Join-Path $box 'other.json'
+            $script:hfCache = @{}; $script:dl = $null; $claims = $null; $plan = $null; $t = & $newTarget
+            $lost = Get-TransferPlan $t
+            $sibling = Get-TransferPlan $other
+            $cost = Get-DownloadNeed @(@{ State = 'verified'; Size = 90L; Have = 0L }, @{ State = $lost.Action; Size = 40L; Have = $lost.Have })
+            Assert-Check ($lost.Action -eq 'restart' -and $lost.Have -eq 0 -and $cost -eq 40 -and $sibling.Have -eq 10) "an unconfirmed 35 of 40 costs 40 beside a verified member and a safe partial (MQ-parts-trust, need $cost, other $($sibling.Have))"
+            [IO.File]::WriteAllBytes($a.Work, [byte[]]::new(40))
+            $full = Get-TransferPlan $t
+            Assert-Check ($full.Action -eq 'restart' -and $full.Have -eq 0) "even a full unconfirmed file earns no credit (MQ-parts-full, action $($full.Action))"
+            $claims = Open-TransferClaims @($t)
+            $b = Start-TransferPart $full $claims
+            [IO.File]::WriteAllBytes($b.Work, [byte[]]::new(35))
+            [IO.File]::WriteAllBytes($a.Work, [byte[]](8, 9))
+            $stale = try { Complete-TransferPart $a } catch { $false }
+            $ok = Complete-TransferPart $b
+            Close-TransferClaims $claims
+            $phase = 'stopped'
+            $stopped = Get-TransferPlan (& $newTarget)
+            $safe = [IO.File]::Exists($part) -and [IO.FileInfo]::new($part).Length -eq 35 -and [IO.File]::ReadAllBytes($part)[0] -eq 0
+            Assert-Check ($a.Work -ne $b.Work -and $a.Id -ne $b.Id -and -not $stale -and $ok -and $safe -and [IO.FileInfo]::new($a.Work).Length -eq 2) "a late old open and callback cannot change the next part (MQ-parts-late, different $($a.Work -ne $b.Work), stale $stale, safe $safe)"
+            Assert-Check ($stopped.Have -eq 35 -and $stopped.Action -eq 'download' -and $stopped.Mark.Offset -eq 35) "a proved stop restores 35 and charges five (MQ-parts-offset, credit $($stopped.Have))"
+            $phase = 'source'
+            $foreign = @(
+                (New-TransferTarget $root $final 'Example/Small-GGUF' $item.Rel 40 $sha 'small')
+                (New-TransferTarget $root $final $repo "two/$leaf" 40 $sha 'small')
+                (New-TransferTarget $root $final $repo $item.Rel 40 ('b' * 64) 'small')
+                (New-TransferTarget $root $final $repo $item.Rel 41 $sha 'small')
+                (New-TransferTarget $root $final $repo $item.Rel 40 $sha 'another')
+            )
+            $free = @($foreign | Where-Object { (Get-TransferPlan $_).Have -ne 0 })
+            $outside = try { $null = New-TransferTarget $root (Join-Path $box $leaf) $repo $item.Rel 40 $sha 'small'; $true } catch { $false }
+            Assert-Check (-not $free.Count -and -not $outside -and (Get-TransferPlan $foreign[1]).Action -eq 'blocked') "the exact owner, relative path, revision, size, group and root matter (MQ-parts-binding, wrong credits $($free.Count), escape $outside)"
+            $phase = 'collision'
+            $claims = Open-TransferClaims @($t)
+            $c = Start-TransferPart $stopped $claims
+            [IO.File]::WriteAllBytes($part, [byte[]](7, 9))
+            $moved = try { Complete-TransferPart $c } catch { $false }
+            Close-TransferClaims $claims
+            $both = (Get-TransferPlan $t).Action -eq 'blocked' -and [IO.FileInfo]::new($c.Work).Length -eq 35 -and [IO.File]::ReadAllBytes($part)[0] -eq 7
+            Assert-Check (-not $moved -and $both) "a part that reappears blocks promotion and both files stay (MQ-parts-collision, moved $moved, both $both)"
+            $phase = 'broken'
+            [IO.File]::WriteAllText($other.Marker, $plain)
+            $copied = Get-TransferPlan $other
+            [IO.File]::WriteAllText($other.Marker, '{')
+            $broken = Get-TransferPlan $other
+            $handle = [IO.File]::Open($t.Marker, 'Open', 'Read', 'None')
+            try { $held = Get-TransferPlan $t } finally { $handle.Dispose() }
+            Assert-Check ($copied.Action -eq 'blocked' -and $broken.Action -eq 'blocked' -and $held.Action -eq 'blocked' -and -not $broken.Have -and [IO.File]::ReadAllText($other.Marker) -ceq '{') "a copied, broken or unreadable mark cannot authorize a write (MQ-parts-evidence, copied $($copied.Action), broken $($broken.Action), held $($held.Action))"
+            $phase = 'check'
+            [IO.File]::Delete($other.Marker)
+            [IO.File]::WriteAllBytes($other.Part, [byte[]]::new(14))
+            $claims = Open-TransferClaims @($other)
+            $check = Get-TransferPlan $other $claims
+            $started = try { $null = Start-TransferPart $check $claims; $true } catch { $false }
+            $nothing = -not [IO.File]::Exists($other.Marker)
+            [IO.File]::WriteAllBytes($other.Part, [byte[]]::new(15))
+            $big = Get-TransferPlan $other $claims
+            Assert-Check ($check.Action -eq 'check' -and $check.Have -eq 14 -and -not $started -and $nothing -and $big.Action -eq 'restart' -and $big.Have -eq 0 -and [IO.FileInfo]::new($other.Part).Length -eq 15) "a full part needs only a check and a large part stays until consent (MQ-parts-size, started $started, large $($big.Action))"
+            [IO.File]::WriteAllBytes(($otherPath + '.forge-old'), [byte[]](5))
+            $backup = Get-TransferPlan $other $claims
+            Assert-Check ($backup.Action -eq 'blocked' -and [IO.File]::ReadAllBytes(($otherPath + '.forge-old'))[0] -eq 5 -and -not $script:transferTest.Requests -and -not $script:transferTest.Plain) "an existing backup stays and blocks the writer (MQ-parts-backup, state $($backup.Action))"
+        } catch {
+            Assert-Check $false "the part cases run to the end (MQ-parts-error, phase $phase, line $($_.InvocationInfo.ScriptLineNumber), type $($_.Exception.GetType().Name))"
+        } finally {
+            foreach ($set in $claims, $peer, $probe) { if ($set) { Close-TransferClaims $set } }
+        }
+    }
+
     $pumpHf = { param($max) for ($i = 0; $i -lt $max -and ($script:hfJobs.Count -or $script:fitQueue.Count); $i++) { Start-Sleep -Milliseconds 100; Update-HfJobs } }
     if ($script:setupSim['mrepo']) {
         try {
