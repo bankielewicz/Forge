@@ -1,11 +1,12 @@
 import io
 import json
 import math
+import os
 import tempfile
 import unittest
-from contextlib import redirect_stderr, redirect_stdout
+from contextlib import chdir, redirect_stderr, redirect_stdout
 from pathlib import Path
-from unittest.mock import Mock
+from unittest.mock import Mock, call
 
 import forge_train
 
@@ -515,3 +516,313 @@ class ExampleTests(unittest.TestCase):
         result = forge_train.make_examples(rows, tokenizer, 3, "chat", "messages", None, None)
         self.assertEqual(result, ([], 3))
         self.assertEqual(tokenizer.calls, [])
+
+
+class RunTests(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name).resolve()
+        self.model_dir = self.root / "my model"
+        self.model_dir.mkdir()
+        (self.model_dir / "config.json").write_text("{}", encoding="utf-8")
+        (self.model_dir / "weights.safetensors").touch()
+        self.data = self.root / "rows.jsonl"
+        self.write_rows("1", "2", "3", "4")
+        self.adapter = self.root / "run" / "adapter"
+
+        previous = os.environ.get("HF_HUB_OFFLINE")
+        if previous is None:
+            self.addCleanup(os.environ.pop, "HF_HUB_OFFLINE", None)
+        else:
+            self.addCleanup(os.environ.__setitem__, "HF_HUB_OFFLINE", previous)
+        os.environ["HF_HUB_OFFLINE"] = "0"
+
+        self.out = Output()
+        self.tokenizer = Tokenizer({str(i): [i] for i in range(1, 13)})
+        self.model = object()
+        self.optimizer = object()
+        self.parts = Mock(spec=[
+            "has_gpu", "read_parquet", "load", "train_example", "step", "gpu_mib", "save",
+        ])
+        self.parts.has_gpu.return_value = True
+        self.parts.load.side_effect = self.load
+        self.parts.train_example.side_effect = self.train_example
+        self.parts.gpu_mib.return_value = 700
+        self.parts.save.side_effect = self.save
+        self.ticks = []
+        self.now = 100
+
+    def write_rows(self, *values):
+        lines = [json.dumps({"text": value}) for value in values]
+        self.data.write_text("\n".join(lines), encoding="utf-8")
+
+    def argv(self, *, rows=4, passes=1, accumulate=2, steps=2):
+        return [
+            "--model", str(self.model_dir), "--data", str(self.data), "--out", str(self.adapter),
+            "--kind", "text", "--column", "text", "--rows", str(rows), "--passes", str(passes),
+            "--tokens", "3", "--accumulate", str(accumulate), "--rank", "8", "--rate", "2E-04",
+            "--steps", str(steps),
+        ]
+
+    def load(self, folder, rank, rate, cpu):
+        self.offline_at_load = os.environ.get("HF_HUB_OFFLINE")
+        self.lines_at_load = len(self.out.flushes)
+        self.now += 30
+        return self.tokenizer, self.model, self.optimizer
+
+    def train_example(self, model, ids, accumulate):
+        self.now += ids[0] / 4
+        return float(ids[0])
+
+    def save(self, model, folder):
+        self.lines_at_save = len(self.out.flushes)
+        self.folder_ready = folder.is_dir()
+
+    def clock(self):
+        self.ticks.append((len(self.out.flushes), self.parts.train_example.call_count))
+        return self.now
+
+    def invoke(self, argv, expected_code):
+        code = forge_train.main(argv, self.parts, self.out, self.clock)
+        self.assertEqual(code, expected_code)
+        lines = self.out.getvalue().splitlines()
+        self.assertEqual(len(self.out.flushes), len(lines))
+        return [json.loads(line) for line in lines]
+
+    def check_error(self, argv, kind, *, at_save=False):
+        events = self.invoke(argv, 1)
+        self.assertEqual([e["event"] for e in events].count("error"), 1)
+        self.assertEqual(events[-1]["event"], "error")
+        self.assertEqual(events[-1]["kind"], kind)
+        self.assertNotIn("done", [e["event"] for e in events])
+        if not at_save:
+            self.assertNotIn("save", [e.get("phase") for e in events])
+            self.parts.save.assert_not_called()
+            self.assertFalse(self.adapter.exists())
+        return events
+
+    def test_good_run_loads_trains_and_saves_in_order(self):
+        self.parts.gpu_mib.side_effect = [700, 950]
+        argv = self.argv()
+        argv[argv.index("--out") + 1] = str(Path("run") / "adapter")
+        with chdir(self.root):
+            events = self.invoke(argv, 0)
+        self.assertEqual(events, [
+            {"forge": 1, "event": "phase", "phase": "load"},
+            {"forge": 1, "event": "phase", "phase": "train"},
+            {"forge": 1, "event": "step", "step": 1, "of": 2, "loss": 1.5,
+             "gpuMiB": 700, "seconds": 0.8},
+            {"forge": 1, "event": "step", "step": 2, "of": 2, "loss": 3.5,
+             "gpuMiB": 950, "seconds": 1.8},
+            {"forge": 1, "event": "phase", "phase": "save"},
+            {"forge": 1, "event": "done", "adapter": str(self.adapter), "loss": 2.5},
+        ])
+        self.assertEqual(self.lines_at_load, 1)
+        self.assertEqual(self.offline_at_load, "1")
+        self.assertEqual(self.ticks, [(2, 0), (2, 2), (3, 4)])
+        self.assertEqual(self.lines_at_save, 5)
+        self.assertTrue(self.folder_ready)
+        self.assertEqual(self.parts.mock_calls, [
+            call.has_gpu(),
+            call.load(self.model_dir, 8, 0.0002, False),
+            call.train_example(self.model, [1], 2),
+            call.train_example(self.model, [2], 2),
+            call.step(self.optimizer),
+            call.gpu_mib(),
+            call.train_example(self.model, [3], 2),
+            call.train_example(self.model, [4], 2),
+            call.step(self.optimizer),
+            call.gpu_mib(),
+            call.save(self.model, self.adapter),
+        ])
+
+    def test_a_group_can_span_passes_and_the_last_two_examples_stay_out(self):
+        self.write_rows("1", "2", "3", "4", "5", "6", "7")
+        events = self.invoke(self.argv(rows=7, passes=2, accumulate=4, steps=3), 0)
+        steps = [e for e in events if e["event"] == "step"]
+        self.assertEqual([(e["step"], e["of"]) for e in steps], [(1, 3), (2, 3), (3, 3)])
+        self.assertEqual([e["loss"] for e in steps], [2.5, 4.75, 3.5])
+        self.assertEqual(self.parts.train_example.call_args_list, [
+            call(self.model, [i], 4) for i in (1, 2, 3, 4, 5, 6, 7, 1, 2, 3, 4, 5)
+        ])
+        self.assertEqual(self.parts.step.call_count, 3)
+        self.assertEqual(events[-1]["loss"], 3.5833)
+
+    def test_two_short_passes_can_make_one_step(self):
+        self.write_rows("1", "2")
+        events = self.invoke(self.argv(rows=2, passes=2, accumulate=4, steps=1), 0)
+        self.assertEqual(events[2]["loss"], 1.5)
+        self.parts.step.assert_called_once_with(self.optimizer)
+        self.assertEqual(events[-1]["event"], "done")
+
+    def test_done_uses_the_last_ten_reported_losses(self):
+        self.write_rows(*(str(i) for i in range(1, 13)))
+        self.parts.train_example.side_effect = [80.0, 90.0] + [1.000049] * 6 + [1.000149] * 4
+        events = self.invoke(self.argv(rows=12, accumulate=1, steps=12), 0)
+        losses = [e["loss"] for e in events if e["event"] == "step"]
+        self.assertEqual(losses, [80.0, 90.0] + [1.0] * 6 + [1.0001] * 4)
+        self.assertEqual(events[-1]["loss"], 1.0)
+
+    def test_extra_rows_cannot_raise_the_step_limit(self):
+        events = self.invoke(self.argv(steps=1), 0)
+        self.assertEqual([(e["step"], e["of"]) for e in events if e["event"] == "step"], [(1, 1)])
+        self.assertEqual(self.parts.train_example.call_count, 2)
+        self.parts.step.assert_called_once_with(self.optimizer)
+        self.assertEqual(events[-1]["event"], "done")
+
+    def test_bad_rows_reduce_steps_but_keep_the_given_total(self):
+        self.write_rows("1", "", "3", "4", "5", "6")
+        events = self.invoke(self.argv(), 0)
+        self.assertEqual([(e["step"], e["of"]) for e in events if e["event"] == "step"], [(1, 2)])
+        self.assertEqual(events[-1]["event"], "done")
+        self.assertEqual(events[-1]["loss"], 2.0)
+        self.assertEqual(self.parts.train_example.call_count, 2)
+
+    def test_parquet_uses_the_reader_after_load_with_the_requested_limit(self):
+        self.data = self.root / "rows.parquet"
+        self.data.touch()
+        self.parts.read_parquet.return_value = [{"text": "1"}, {"text": "2"}]
+        events = self.invoke(self.argv(rows=2, steps=1), 0)
+        self.assertEqual(self.parts.mock_calls[1:3], [
+            call.load(self.model_dir, 8, 0.0002, False),
+            call.read_parquet(self.data, 2),
+        ])
+        self.assertEqual(events[-1]["event"], "done")
+
+    def test_cpu_skips_gpu_queries_and_reports_zero(self):
+        self.parts.has_gpu.return_value = False
+        events = self.invoke(self.argv() + ["--cpu"], 0)
+        self.parts.has_gpu.assert_not_called()
+        self.parts.gpu_mib.assert_not_called()
+        self.parts.load.assert_called_once_with(self.model_dir, 8, 0.0002, True)
+        self.assertEqual([e["gpuMiB"] for e in events if e["event"] == "step"], [0, 0])
+
+    def test_too_few_usable_rows_fail_before_train(self):
+        self.write_rows("1", None, "", " ")
+        events = self.check_error(self.argv(), "no-rows")
+        self.assertEqual([e["event"] for e in events], ["phase", "error"])
+        self.assertEqual(events[0]["phase"], "load")
+        self.parts.train_example.assert_not_called()
+        self.parts.step.assert_not_called()
+        self.assertEqual(self.ticks, [])
+
+    def test_no_usable_rows_fail_even_with_more_passes(self):
+        self.write_rows("", None, 5, " ")
+        self.check_error(self.argv(passes=3), "no-rows")
+        self.parts.train_example.assert_not_called()
+
+    def test_no_gpu_stops_before_the_model_check(self):
+        self.parts.has_gpu.return_value = False
+        self.model_dir = self.root / "absent"
+        events = self.check_error(self.argv(), "no-gpu")
+        self.assertEqual(len(events), 1)
+        self.assertEqual(self.parts.mock_calls, [call.has_gpu()])
+
+    def test_missing_model_folder_is_named_before_load(self):
+        self.model_dir = self.root / "absent"
+        events = self.check_error(self.argv(), "missing-file")
+        self.assertIn("absent", events[-1]["text"])
+        self.assertEqual(len(events), 1)
+        self.parts.load.assert_not_called()
+
+    def test_config_must_be_a_file(self):
+        self.model_dir = self.root / "no config"
+        self.model_dir.mkdir()
+        (self.model_dir / "weights.safetensors").touch()
+        (self.model_dir / "config.json").mkdir()
+        events = self.check_error(self.argv(), "missing-file")
+        self.assertIn("config.json", events[-1]["text"])
+        self.assertEqual(len(events), 1)
+        self.parts.load.assert_not_called()
+
+    def test_model_needs_at_least_one_safetensors_file(self):
+        self.model_dir = self.root / "no weights"
+        self.model_dir.mkdir()
+        (self.model_dir / "config.json").touch()
+        (self.model_dir / "weights.safetensors").mkdir()
+        events = self.check_error(self.argv(), "missing-file")
+        self.assertIn(".safetensors", events[-1]["text"])
+        self.assertEqual(len(events), 1)
+        self.parts.load.assert_not_called()
+
+    def test_load_can_report_another_missing_file(self):
+        self.parts.load.side_effect = FileNotFoundError("tokenizer.json")
+        events = self.check_error(self.argv(), "missing-file")
+        self.assertEqual(events[0]["phase"], "load")
+        self.assertIn("tokenizer.json", events[-1]["text"])
+        self.parts.train_example.assert_not_called()
+
+    def test_data_is_checked_after_the_model_load(self):
+        self.data = self.root / "missing.jsonl"
+        self.check_error(self.argv(), "missing-file")
+        self.parts.load.assert_called_once()
+        self.parts.train_example.assert_not_called()
+
+    def test_missing_template_keeps_its_own_message(self):
+        self.tokenizer.chat_template = None
+        argv = self.argv()
+        argv[argv.index("--kind") + 1] = "chat"
+        events = self.check_error(argv, "other")
+        self.assertEqual(events[-1]["text"], "The model has no chat template.")
+        self.parts.train_example.assert_not_called()
+
+    def test_a_pair_reaches_training_through_the_template(self):
+        self.data.write_text('{"ask":"One?", "reply":"1"}\n', encoding="utf-8")
+        self.tokenizer.ids = {"rendered chat": [6, 7, 8, 9]}
+        argv = self.argv(rows=1, accumulate=1, steps=1)
+        argv[argv.index("--kind"):argv.index("--rows")] = [
+            "--kind", "pairs", "--ask", "ask", "--answer", "reply",
+        ]
+        self.invoke(argv, 0)
+        self.parts.train_example.assert_called_once_with(self.model, [6, 7, 8], 1)
+
+    def test_out_of_memory_type_stops_at_the_example(self):
+        self.parts.train_example.side_effect = OutOfMemoryError("full")
+        self.check_error(self.argv(), "gpu-memory")
+        self.parts.train_example.assert_called_once()
+        self.parts.step.assert_not_called()
+
+    def test_out_of_memory_message_stops_at_the_example(self):
+        self.parts.train_example.side_effect = RuntimeError("CUDA out of memory")
+        self.check_error(self.argv(), "gpu-memory")
+        self.parts.step.assert_not_called()
+
+    def test_a_step_error_ends_the_run_without_a_step_line(self):
+        self.parts.step.side_effect = RuntimeError("step failed")
+        events = self.check_error(self.argv(), "other")
+        self.assertEqual(events[-1]["text"], "RuntimeError: step failed")
+        self.assertNotIn("step", [e["event"] for e in events])
+        self.parts.step.assert_called_once()
+
+    def test_a_bad_loss_in_step_two_stops_before_its_update(self):
+        self.parts.train_example.side_effect = [1.0, math.nan, 3.0, 4.0]
+        events = self.check_error(self.argv(accumulate=1, steps=4), "other")
+        self.assertEqual(events[-1]["text"], "The loss is not a number.")
+        self.assertEqual([e["step"] for e in events if e["event"] == "step"], [1])
+        self.assertEqual(self.parts.train_example.call_count, 2)
+        self.parts.step.assert_called_once_with(self.optimizer)
+
+    def test_a_full_disk_during_save_gives_one_last_error(self):
+        self.parts.save.side_effect = OSError(28, "full")
+        events = self.check_error(self.argv(), "disk", at_save=True)
+        self.assertEqual(events[-2]["phase"], "save")
+        self.parts.save.assert_called_once_with(self.model, self.adapter)
+
+    def test_run_leaves_the_error_line_to_main(self):
+        self.parts.has_gpu.side_effect = ValueError("bad check")
+        args = forge_train.read_arguments(self.argv())
+        with self.assertRaisesRegex(ValueError, "bad check"):
+            forge_train.run(args, self.parts, self.out, self.clock)
+        self.assertEqual(self.out.getvalue(), "")
+        self.parts.load.assert_not_called()
+
+    def test_bad_arguments_return_two_without_starting_a_run(self):
+        err = io.StringIO()
+        with redirect_stderr(err):
+            events = self.invoke(self.argv(steps=0), 2)
+        self.assertEqual(events, [])
+        self.assertTrue(err.getvalue())
+        self.assertEqual(self.parts.mock_calls, [])
+        self.assertEqual(self.ticks, [])
+        self.assertEqual(os.environ["HF_HUB_OFFLINE"], "0")

@@ -4,6 +4,7 @@ import argparse
 import errno
 import json
 import math
+import os
 from pathlib import Path
 from statistics import mean
 
@@ -94,7 +95,7 @@ class NoGpuError(Exception):
 
 
 class NoRowsError(Exception):
-    """No row could be used."""
+    """The usable rows cannot make a full step."""
 
 
 def error_kind(error):
@@ -236,3 +237,70 @@ def make_examples(rows, tokenizer, tokens, kind, column, ask, answer):
         ids = tokenizer.encode(text, add_special_tokens=(kind == "text"))
         examples.append(ids[:tokens])
     return examples, skipped
+
+
+def run(args, parts, out, clock):
+    os.environ["HF_HUB_OFFLINE"] = "1"
+    if not args.cpu and not parts.has_gpu():
+        raise NoGpuError("No CUDA GPU was found.")
+
+    folder = Path(args.model)
+    if not folder.is_dir():
+        raise FileNotFoundError(f"Model folder not found: {folder}")
+    if not (folder / "config.json").is_file():
+        raise FileNotFoundError(f"Missing config.json in {folder}")
+    if not any(p.name.endswith(".safetensors") and p.is_file() for p in folder.iterdir()):
+        raise FileNotFoundError(f"No .safetensors file in {folder}")
+
+    say(out, "phase", phase="load")
+    tokenizer, model, optimizer = parts.load(folder, args.rank, args.rate, args.cpu)
+    rows = read_rows(args.data, args.rows, parts.read_parquet)
+    examples, _ = make_examples(
+        rows, tokenizer, args.tokens, args.kind, args.column, args.ask, args.answer
+    )
+    available = len(examples) * args.passes
+    if available < args.accumulate:
+        raise NoRowsError("There are too few usable rows for one step.")
+
+    losses = []
+    say(out, "phase", phase="train")
+    start = clock()
+    for step in range(1, args.steps + 1):
+        end = step * args.accumulate
+        if end > available:
+            break
+
+        # A group can end in the next pass. Keep only one copy of the examples.
+        group = []
+        for index in range(end - args.accumulate, end):
+            ids = examples[index % len(examples)]
+            loss = parts.train_example(model, ids, args.accumulate)
+            if not math.isfinite(loss):
+                raise LossError()
+            group.append(loss)
+        parts.step(optimizer)
+        now = clock()
+        losses.append(round(mean(group), 4))
+        say(out, "step", step=step, of=args.steps, loss=losses[-1],
+            gpuMiB=0 if args.cpu else parts.gpu_mib(), seconds=now - start)
+        start = now
+
+    say(out, "phase", phase="save")
+    adapter = Path(args.out).resolve()
+    adapter.mkdir(parents=True, exist_ok=True)
+    parts.save(model, adapter)
+    say(out, "done", adapter=str(adapter), loss=done_loss(losses))
+
+
+def main(argv, parts, out, clock):
+    try:
+        args = read_arguments(argv)
+    except SystemExit as error:
+        return error.code
+
+    try:
+        run(args, parts, out, clock)
+    except Exception as error:
+        say(out, "error", kind=error_kind(error), text=error_text(error))
+        return 1
+    return 0
