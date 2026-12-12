@@ -10,6 +10,7 @@ import sys
 import tempfile
 import unittest
 from contextlib import chdir, redirect_stderr, redirect_stdout
+from contextlib import contextmanager
 from decimal import Decimal
 from pathlib import Path
 from types import ModuleType
@@ -2537,3 +2538,363 @@ class SmokeEventTests(unittest.TestCase):
             events[4]["gpuMiB"] = value
             with self.subTest(memory=value), self.assertRaises(ValueError):
                 self.smoke.check_training(smoke_result(events), self.adapter, False)
+
+
+PAIR_WORDS = [("one", "two"), ("three", "four"), ("five", "six")]
+PAIR_IDS = [[1, 4, 7, 5, 8, 2], [1, 4, 9, 5, 10, 2], [1, 4, 11, 5, 12, 2]]
+SMOKE_VOCAB = dict(zip(
+    "pad bos eos unk user assistant zero one two three four five six seven eight nine".split(),
+    range(16), strict=True,
+))
+SMOKE_CONFIG = dict(
+    architectures=["LlamaForCausalLM"], hidden_size=32, intermediate_size=64,
+    num_hidden_layers=2, num_attention_heads=4, num_key_value_heads=4, head_dim=8,
+    max_position_embeddings=64, vocab_size=16, pad_token_id=0, bos_token_id=1, eos_token_id=2,
+    tie_word_embeddings=False, attention_bias=False, mlp_bias=False, use_cache=False,
+)
+SMOKE_LOCAL = dict(local_files_only=True, trust_remote_code=False, token=False)
+SMOKE_TEMPLATE = ("{{ bos_token }}{% for message in messages %} {{ message['role'] }}"
+                  " {{ message['content'] }}{% endfor %} {{ eos_token }}")
+SMOKE_SITES = [
+    ("self_attn.q_proj", "attn_q", 32, 32), ("self_attn.k_proj", "attn_k", 32, 32),
+    ("self_attn.v_proj", "attn_v", 32, 32), ("self_attn.o_proj", "attn_output", 32, 32),
+    ("mlp.gate_proj", "ffn_gate", 32, 64), ("mlp.up_proj", "ffn_up", 32, 64),
+    ("mlp.down_proj", "ffn_down", 64, 32),
+]
+
+
+def smoke_adapter_config():
+    return dict(peft_type="LORA", task_type="CAUSAL_LM", r=4, lora_alpha=8, bias="none",
+                lora_dropout=0.0, init_lora_weights=True, use_rslora=False, use_dora=False,
+                target_modules=[site.split(".")[1] for site, *_ in SMOKE_SITES],
+                modules_to_save=None, rank_pattern={}, alpha_pattern={}, lora_bias=False)
+
+
+def write_smoke_adapter(folder):
+    folder.mkdir()
+    (folder / "adapter_config.json").write_text(json.dumps(smoke_adapter_config()),
+                                               encoding="utf-8")
+    (folder / "adapter_model.safetensors").write_bytes(b"stand-in")
+
+
+class SmokeFactor:
+    def __init__(self, rows, columns, start):
+        self.shape = (rows, columns)
+        self.values = [[float(start + row * columns + col) / 8192 for col in range(columns)]
+                       for row in range(rows)]
+        self.reads = 0
+
+    def is_floating_point(self):
+        return True
+
+    def float(self):
+        return self
+
+    def tolist(self):
+        self.reads += 1
+        return self.values
+
+
+def smoke_factors():
+    result = {}
+    start = 1
+    for block in (0, 1):
+        for site, _, width, height in SMOKE_SITES:
+            for part, rows, cols in (("A", 4, width), ("B", height, 4)):
+                name = f"base_model.model.model.layers.{block}.{site}.lora_{part}.weight"
+                result[name] = SmokeFactor(rows, cols, start)
+                start += rows * cols
+    return result
+
+
+def smoke_base_weights():
+    shapes = {"model.embed_tokens.weight": (16, 32), "lm_head.weight": (16, 32),
+              "model.norm.weight": (32,)}
+    for i in (0, 1):
+        prefix = f"model.layers.{i}."
+        for site, _, width, height in SMOKE_SITES:
+            shapes[prefix + site + ".weight"] = (height, width)
+        for norm in ("input_layernorm", "post_attention_layernorm"):
+            shapes[prefix + norm + ".weight"] = (32,)
+    return {name: SimpleNamespace(shape=shape, dtype="float32") for name, shape in shapes.items()}
+
+
+class SmokePackages:
+    """The files and the reloaded objects are independent of the constructor calls."""
+
+    def __init__(self, test, base, adapter):
+        self.test, self.base, self.adapter = test, base, adapter
+        self.config = dict(SMOKE_CONFIG, model_type="llama")
+        self.weights = smoke_base_weights()
+        self.factors = smoke_factors()
+        self.actions = []
+        self.reopened = Mock(name="reopened", spec_set=["get_vocab", "apply_chat_template", "encode",
+                                      "chat_template"])
+        self.reopened.chat_template = SMOKE_TEMPLATE
+        self.reopened.get_vocab.return_value = dict(SMOKE_VOCAB)
+        self.reopened.apply_chat_template.side_effect = [
+            f"bos user {q} assistant {a} eos" for q, a in PAIR_WORDS
+        ]
+        self.ids = [row.copy() for row in PAIR_IDS]
+        self.reopened.encode.side_effect = self.ids
+        self.tokenizer = SimpleNamespace(pre_tokenizer=None)
+        self.model = Mock(spec_set=["float", "save_pretrained"])
+        self.model.float.return_value = self.model
+        self.model.save_pretrained.side_effect = self.save_model
+        self.fast = Mock(spec_set=["save_pretrained"])
+        self.fast.save_pretrained.side_effect = self.save_tokenizer
+        self.config_class = Mock(spec_set=["from_pretrained"], return_value="config")
+        self.config_class.from_pretrained.return_value = SimpleNamespace(**self.config)
+        self.auto = Mock(spec_set=["from_pretrained"])
+        self.auto.from_pretrained.return_value = self.reopened
+        self.modules = {
+            "torch": SimpleNamespace(device=self.device, float32="float32",
+                                     manual_seed=lambda seed: self.actions.append(("seed", seed))),
+            "transformers": SimpleNamespace(
+                LlamaConfig=self.config_class, LlamaForCausalLM=self.make_model,
+                PreTrainedTokenizerFast=self.wrap, AutoTokenizer=self.auto),
+            "tokenizers": SimpleNamespace(
+                models=SimpleNamespace(WordLevel=self.words),
+                pre_tokenizers=SimpleNamespace(WhitespaceSplit=lambda: "spaces"),
+                Tokenizer=self.make_tokenizer),
+            "safetensors.torch": SimpleNamespace(load_file=self.load_file),
+        }
+        self.loads = []
+
+    def load(self, name):
+        self.loads.append(name)
+        return self.modules[name]
+
+    @contextmanager
+    def device(self, name):
+        self.test.assertEqual(name, "cpu")
+        self.actions.append("cpu")
+        yield
+        self.actions.append("leave")
+
+    def make_model(self, config):
+        self.test.assertEqual(config, "config")
+        self.actions.append("model")
+        return self.model
+
+    def save_model(self, path, *, safe_serialization):
+        self.test.assertEqual(path, self.base)
+        self.test.assertIs(safe_serialization, True)
+        (path / "config.json").write_text(json.dumps(self.config), encoding="utf-8")
+        (path / "model.safetensors").write_bytes(b"stand-in")
+
+    def words(self, *, vocab, unk_token):
+        self.test.assertEqual((vocab, unk_token), (SMOKE_VOCAB, "unk"))
+        return "word level"
+
+    def make_tokenizer(self, model):
+        self.test.assertEqual(model, "word level")
+        return self.tokenizer
+
+    def wrap(self, *, tokenizer_object, **kwargs):
+        self.test.assertIs(tokenizer_object, self.tokenizer)
+        self.test.assertEqual(tokenizer_object.pre_tokenizer, "spaces")
+        self.test.assertEqual(kwargs, dict(pad_token="pad", bos_token="bos", eos_token="eos",
+                                           unk_token="unk", chat_template=SMOKE_TEMPLATE))
+        self.actions.append("wrap")
+        return self.fast
+
+    def save_tokenizer(self, path):
+        self.test.assertEqual(path, self.base)
+        (path / "tokenizer.json").write_bytes(b"{}")
+
+    def load_file(self, path, *, device):
+        self.test.assertEqual(device, "cpu")
+        if path == self.base / "model.safetensors":
+            self.actions.append("read base")
+            return self.weights
+        self.test.assertEqual(path, self.adapter / "adapter_model.safetensors")
+        self.actions.append("read adapter")
+        return self.factors
+
+
+class SmokeFixtureTests(unittest.TestCase):
+    def setUp(self):
+        self.smoke = read_smoke()
+        folder = tempfile.TemporaryDirectory(prefix="smoke test ")
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name).resolve()
+        self.base, self.data, self.adapter = (self.root / name for name in
+                                              ("base model", "data.jsonl", "adapter"))
+        self.packages = SmokePackages(self, self.base, self.adapter)
+
+    def test_builds_on_cpu_and_reopens_local_model_and_tokenizer(self):
+        p = self.packages
+        self.smoke.build_fixture(self.base, self.data, p.load)
+        self.assertEqual(p.loads, ["torch", "transformers", "tokenizers", "safetensors.torch"])
+        self.assertEqual(p.actions, ["cpu", ("seed", 42), "model", "leave", "wrap", "read base"])
+        self.assertEqual(p.config_class.mock_calls, [
+            call(**SMOKE_CONFIG, dtype="float32"), call.from_pretrained(self.base, **SMOKE_LOCAL),
+        ])
+        self.assertEqual(p.model.mock_calls,
+                         [call.float(), call.save_pretrained(self.base, safe_serialization=True)])
+        self.assertEqual(p.fast.mock_calls, [call.save_pretrained(self.base)])
+        self.assertEqual(p.auto.mock_calls, [call.from_pretrained(self.base, **SMOKE_LOCAL)])
+        calls = [call.get_vocab()]
+        for q, a in PAIR_WORDS:
+            messages = [{"role": "user", "content": q}, {"role": "assistant", "content": a}]
+            calls.append(call.apply_chat_template(messages, tokenize=False,
+                                                  add_generation_prompt=False))
+            calls.append(call.encode(f"bos user {q} assistant {a} eos", add_special_tokens=False))
+        self.assertEqual(p.reopened.mock_calls, calls)
+        lines = self.data.read_bytes().decode("utf-8").splitlines()
+        self.assertEqual([json.loads(line) for line in lines],
+                         [{"question": q, "answer": a} for q, a in PAIR_WORDS])
+        self.assertFalse(self.adapter.exists())
+
+    def test_existing_fixture_or_rows_are_never_reused(self):
+        build = self.smoke.build_fixture
+        for item in (self.data, self.base):
+            item.write_bytes(b"old")
+            with self.assertRaises(ValueError):
+                build(self.base, self.data, self.packages.load)
+            self.assertEqual(item.read_bytes(), b"old")
+            item.unlink()
+        self.assertEqual(self.packages.loads, [])
+
+    def test_saved_architecture_settings_and_base_weights_are_checked(self):
+        check = self.smoke.check_base
+        p = self.packages
+        self.base.mkdir()
+        p.save_model(self.base, safe_serialization=True)
+        args = (self.base, p.modules["torch"], p.modules["transformers"], p.load_file)
+        config = self.base / "config.json"
+        for key in p.config:
+            config.write_text(json.dumps(dict(p.config, **{key: "wrong"})), encoding="utf-8")
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                check(*args)
+        config.write_text(json.dumps(p.config), encoding="utf-8")
+        with patch.object(p.config_class.from_pretrained.return_value, "head_dim", 4):
+            with self.assertRaises(ValueError):
+                check(*args)
+        tensor = p.weights["lm_head.weight"]
+        for attr, value in (("shape", (32, 16)), ("dtype", "float16")):
+            with patch.object(tensor, attr, value), self.assertRaises(ValueError):
+                check(*args)
+        with patch.dict(p.weights, {}, clear=True), self.assertRaises(ValueError):
+            check(*args)
+        with self.assertRaises(OSError):
+            check(*args[:-1], Mock(side_effect=OSError("unreadable")))
+        (self.base / "model.safetensors").write_bytes(b"")
+        with self.assertRaises(ValueError):
+            check(*args)
+
+    def test_each_reopened_pair_must_render_and_encode_exactly(self):
+        check = self.smoke.check_tokenizer
+        self.base.mkdir()
+        for index in range(3):
+            for wrong in ("text", "ids", "vocabulary", "template"):
+                p = SmokePackages(self, self.base, self.adapter)
+                p.save_tokenizer(self.base)
+                if wrong == "text":
+                    texts = [f"bos user {q} assistant {a} eos" for q, a in PAIR_WORDS]
+                    texts[index] = "wrong"
+                    p.reopened.apply_chat_template.side_effect = texts
+                elif wrong == "ids":
+                    p.ids[index][2] = 3
+                elif wrong == "vocabulary":
+                    p.reopened.get_vocab.return_value["nine"] = 3
+                else:
+                    p.reopened.chat_template = ""
+                with self.subTest(index=index, wrong=wrong), self.assertRaises(ValueError):
+                    check(self.base, p.modules["transformers"])
+
+    def test_reads_both_factors_at_all_fourteen_sites_on_cpu(self):
+        check = self.smoke.check_adapter
+        write_smoke_adapter(self.adapter)
+        p = self.packages
+        values = check(self.adapter, p.load_file)
+        self.assertEqual(p.actions, ["read adapter"])
+        self.assertEqual(len(values), 28)
+        self.assertEqual(values, {key: tensor.values for key, tensor in p.factors.items()})
+        self.assertTrue(all(tensor.reads == 1 for tensor in p.factors.values()))
+        for name, tensor in p.factors.items():
+            if ".lora_B." in name:
+                tensor.values = [[0.0] * 4 for _ in tensor.values]
+        name = "base_model.model.model.layers.1.mlp.down_proj.lora_B.weight"
+        p.factors[name].values[-1][-1] = -0.25
+        self.assertEqual(check(self.adapter, p.load_file)[name][-1][-1], -0.25)
+
+    def test_adapter_files_must_exist_and_be_nonempty_before_reading(self):
+        check = self.smoke.check_adapter
+        with self.assertRaises(ValueError):
+            check(self.adapter, self.packages.load_file)
+        write_smoke_adapter(self.adapter)
+        for name in ("adapter_config.json", "adapter_model.safetensors"):
+            path = self.adapter / name
+            saved = path.read_bytes()
+            path.unlink()
+            for missing in (True, False):
+                if not missing:
+                    path.touch()
+                with self.subTest(file=name, missing=missing), self.assertRaises(ValueError):
+                    check(self.adapter, self.packages.load_file)
+            path.write_bytes(saved)
+        self.assertEqual(self.packages.actions, [])
+
+    def test_saved_lora_settings_must_justify_the_zero_b_assumption(self):
+        check = self.smoke.check_adapter
+        write_smoke_adapter(self.adapter)
+        path = self.adapter / "adapter_config.json"
+        bad = dict(peft_type="OTHER", task_type="OTHER", r=8, lora_alpha=4, bias="all",
+                   lora_dropout=0.1, target_modules=["lm_head"], lora_bias=True,
+                   modules_to_save=["lm_head"], invocation_string="invoke",
+                   alora_invocation_tokens=[1], rank_pattern={"q_proj": 2},
+                   alpha_pattern={"v_proj": 1}, use_rslora=True, use_dora=True,
+                   init_lora_weights="gaussian", use_qalora=True, trainable_token_indices=[2])
+        for key, value in list(bad.items()) + [
+            ("init_lora_weights", 1), ("use_rslora", 0), ("init_lora_weights", False),
+            ("use_rslora", None), ("init_lora_weights", None), ("use_dora", None),
+        ]:
+            config = smoke_adapter_config()
+            if value is None:
+                del config[key]
+            else:
+                config[key] = value
+            path.write_text(json.dumps(config), encoding="utf-8")
+            with self.subTest(key=key, value=value), self.assertRaises(ValueError):
+                check(self.adapter, self.packages.load_file)
+        self.assertEqual(self.packages.actions, [])
+
+    def test_missing_b_leaves_an_unpaired_a_even_when_other_b_values_changed(self):
+        check = self.smoke.check_adapter
+        write_smoke_adapter(self.adapter)
+        del self.packages.factors["base_model.model.model.layers.1.mlp.down_proj.lora_B.weight"]
+        with self.assertRaises(ValueError):
+            check(self.adapter, self.packages.load_file)
+
+    def test_wrong_keys_shapes_types_and_nonfinite_factors_fail(self):
+        check = self.smoke.check_adapter
+        write_smoke_adapter(self.adapter)
+        p = self.packages
+        for bad in ("missing A", "extra head", "extra embedding", "transpose", "integer",
+                    "NaN", "Infinity", "-Infinity"):
+            p.factors = smoke_factors()
+            name = next(iter(p.factors))
+            first = p.factors[name]
+            if bad == "missing A":
+                del p.factors[name]
+            elif bad.startswith("extra"):
+                p.factors[bad] = first
+            elif bad == "transpose":
+                first.shape = (32, 4)
+            elif bad == "integer":
+                first.is_floating_point = lambda: False
+            else:
+                first.values[-1][-1] = float(bad)
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                check(self.adapter, p.load_file)
+
+    def test_all_zero_b_is_no_evidence_of_an_update(self):
+        check = self.smoke.check_adapter
+        write_smoke_adapter(self.adapter)
+        for key, tensor in self.packages.factors.items():
+            if ".lora_B." in key:
+                tensor.values = [[0.0] * 4 for _ in tensor.values]
+        with self.assertRaises(ValueError):
+            check(self.adapter, self.packages.load_file)
