@@ -2898,3 +2898,244 @@ class SmokeFixtureTests(unittest.TestCase):
                 tensor.values = [[0.0] * 4 for _ in tensor.values]
         with self.assertRaises(ValueError):
             check(self.adapter, self.packages.load_file)
+
+
+class SmokeConvertTests(unittest.TestCase):
+    def setUp(self):
+        self.smoke = read_smoke()
+        folder = tempfile.TemporaryDirectory(prefix="convert test ")
+        self.addCleanup(folder.cleanup)
+        root = Path(folder.name).resolve()
+        self.source = root / "llama.cpp"
+        self.source.mkdir()
+        self.converter = self.source / "convert_lora_to_gguf.py"
+        self.converter.touch()
+        self.python = root / "convert env" / "python.exe"
+        self.base, self.adapter = root / "source model", root / "run adapter"
+        self.output = root / "result file.gguf"
+        self.paths = self.python, self.source, self.base, self.adapter, self.output
+
+    def test_converter_uses_only_the_second_interpreter_and_explicit_local_paths(self):
+        def run(args, *, timeout):
+            self.output.write_bytes(b"GGUF")
+            return smoke_result([])
+
+        invoke = Mock(side_effect=run)
+        self.smoke.convert(*self.paths, invoke)
+        self.assertEqual(invoke.mock_calls, [call([
+            str(self.python), str(self.converter), "--base", str(self.base),
+            "--outfile", str(self.output), str(self.adapter),
+        ], timeout=300)])
+
+    def test_nonzero_converter_exit_fails_even_with_a_new_file(self):
+        def failed(args, *, timeout):
+            self.output.write_bytes(b"GGUF")
+            return SimpleNamespace(returncode=1, stdout="success", stderr="")
+
+        with self.assertRaises(ValueError):
+            self.smoke.convert(*self.paths, failed)
+        self.assertTrue(self.output.is_file())
+
+    def test_converter_must_make_a_new_nonempty_file_at_the_requested_path(self):
+        convert = self.smoke.convert
+        invoke = Mock(return_value=SimpleNamespace(returncode=0, stdout="success", stderr=""))
+        with self.assertRaises(ValueError):
+            convert(*self.paths, invoke)
+
+        def empty(args, *, timeout):
+            self.output.touch()
+            return smoke_result([])
+
+        invoke.side_effect = empty
+        with self.assertRaises(ValueError):
+            convert(*self.paths, invoke)
+        self.output.write_bytes(b"old")
+        with self.assertRaises(ValueError):
+            convert(*self.paths, invoke)
+        self.assertEqual(invoke.call_count, 2)
+        self.assertEqual(self.output.read_bytes(), b"old")
+
+
+def smoke_gguf_values(factors, order=(0, 4, 1, 5, 2, 6, 3, 7)):
+    # Explicit row order from the pinned Llama conversion, per head.
+    values = {}
+    for block in (0, 1):
+        for site, target, _, _ in SMOKE_SITES:
+            for part in ("A", "B"):
+                name = f"base_model.model.model.layers.{block}.{site}.lora_{part}.weight"
+                rows = [row.copy() for row in factors[name]]
+                if part == "B" and target in ("attn_q", "attn_k"):
+                    rows = [rows[i + j] for i in (0, 8, 16, 24) for j in order]
+                values[f"blk.{block}.{target}.weight.lora_{part.lower()}"] = rows
+    return values
+
+
+class SmokeReader:
+    def __init__(self, test, source, output, matrices):
+        self.test = test
+        self.output = output
+        self.folder = source / "gguf-py"
+        self.calls = []
+        self.mapping = Mock(spec_set=["close"])
+        kind = SimpleNamespace(UINT32="u32", UINT64="u64", STRING="str", FLOAT32="f32")
+        self.gguf = SimpleNamespace(
+            __file__=str(self.folder / "gguf" / "__init__.py"), GGUFValueType=kind,
+            GGMLQuantizationType=SimpleNamespace(F32="F32"),
+            Keys=SimpleNamespace(Adapter=SimpleNamespace(
+                ALORA_INVOCATION_TOKENS="adapter.alora.invocation_tokens")),
+        )
+        self.module = SimpleNamespace(__file__=str(self.folder / "gguf" / "gguf_reader.py"),
+                                      GGUFReader=self.open)
+        self.fields = {
+            key: SimpleNamespace(types=[field_type], contents=lambda v=value: v)
+            for key, field_type, value in (
+                ("GGUF.version", "u32", 3), ("GGUF.tensor_count", "u64", 28),
+                ("general.type", "str", "adapter"), ("general.architecture", "str", "llama"),
+                ("adapter.type", "str", "lora"), ("adapter.lora.alpha", "f32", 8.0),
+            )
+        }
+        self.data = SimpleNamespace(_mmap=self.mapping)
+        self.data_offset, self.alignment = 256, 32
+        self.tensors = []
+        offset = self.data_offset
+        for name, rows in matrices.items():
+            height, width = len(rows), len(rows[0])
+            data = SimpleNamespace(shape=(height, width), tolist=lambda r=rows: r)
+            size = height * width
+            self.tensors.append(SimpleNamespace(
+                name=name, shape=(width, height), data=data, tensor_type="F32",
+                n_bytes=size * 4, n_elements=size, data_offset=offset,
+            ))
+            offset += size * 4
+        self.tensors.reverse()
+
+    def load(self, name):
+        self.test.assertEqual(sys.path[0], str(self.folder))
+        self.calls.append(name)
+        return {"gguf": self.gguf, "gguf.gguf_reader": self.module}[name]
+
+    def open(self, path, *, mode):
+        self.test.assertEqual((path, mode), (self.output, "r"))
+        self.calls.append("open")
+        return self
+
+
+class SmokeGgufTests(unittest.TestCase):
+    def setUp(self):
+        self.smoke = read_smoke()
+        folder = tempfile.TemporaryDirectory(prefix="reader test ")
+        self.addCleanup(folder.cleanup)
+        root = Path(folder.name).resolve()
+        self.source, self.output = root / "local source", root / "result file.gguf"
+        self.output.write_bytes(b"GGUF" + bytes(252 + 17408))
+        self.factors = {k: t.values for k, t in smoke_factors().items()}
+        self.matrices = smoke_gguf_values(self.factors)
+        self.reader = SmokeReader(self, self.source, self.output, self.matrices)
+
+    def read(self):
+        before = sys.path.copy()
+        self.reader.mapping.reset_mock()
+        self.reader.calls.clear()
+        try:
+            return self.smoke.read_gguf(self.source, self.output, self.reader.load)
+        finally:
+            self.assertEqual(sys.path, before)
+            if "open" in self.reader.calls:
+                self.assertEqual(self.reader.mapping.mock_calls, [call.close()])
+
+    def test_reads_pinned_source_in_read_only_mode_and_checks_every_factor(self):
+        values = self.read()
+        self.assertEqual(self.reader.calls, ["gguf", "gguf.gguf_reader", "open"])
+        self.assertEqual(len(values), 28)
+        self.assertEqual(sum(len(row) for matrix in values.values() for row in matrix), 4352)
+        self.assertEqual(values, self.matrices)
+        self.assertTrue(self.smoke.matches(values, self.factors))
+
+    def test_wrong_magic_or_a_reader_from_another_tree_fails(self):
+        read = self.smoke.read_gguf
+        for module in (self.reader.gguf, self.reader.module):
+            with patch.object(module, "__file__", str(self.source / "other.py")):
+                with self.assertRaises(ValueError):
+                    self.read()
+            self.assertNotIn("open", self.reader.calls)
+        self.output.write_bytes(b"wrong" + bytes(18000))
+        with self.assertRaises(ValueError):
+            read(self.source, self.output, self.reader.load)
+
+    def test_missing_wrong_or_mistyped_metadata_and_invocation_tokens_fail(self):
+        fields = self.reader.fields
+        for key, field in list(fields.items()):
+            for bad in ("missing", "type", "value"):
+                with self.subTest(key=key, bad=bad), patch.dict(fields):
+                    if bad == "missing":
+                        del fields[key]
+                    else:
+                        fields[key] = SimpleNamespace(
+                            types=["wrong"] if bad == "type" else field.types,
+                            contents=field.contents if bad == "type" else lambda: 0,
+                        )
+                    with self.assertRaises(ValueError):
+                        self.read()
+        fields["adapter.alora.invocation_tokens"] = SimpleNamespace(contents=lambda: [1])
+        with self.assertRaises(ValueError):
+            self.read()
+        self.reader.mapping.close.assert_called_once_with()
+
+    def test_duplicate_missing_extra_and_unexpected_names_fail(self):
+        tensors = self.reader.tensors
+        for bad in (tensors[1:], tensors + tensors[:1], tensors[1:] + tensors[1:2]):
+            with patch.object(self.reader, "tensors", bad), self.assertRaises(ValueError):
+                self.read()
+        with patch.object(tensors[0], "name", "other"), self.assertRaises(ValueError):
+            self.read()
+
+    def test_type_shape_alignment_bounds_overlap_and_payload_sizes_are_checked(self):
+        tensor, other = self.reader.tensors[:2]
+        for attr, bad in (
+            ("tensor_type", "F16"), ("shape", tensor.data.shape), ("n_elements", 1),
+            ("n_bytes", tensor.n_bytes - 4), ("data_offset", other.data_offset),
+            ("data_offset", 224), ("data_offset", tensor.data_offset - 1),
+            ("data_offset", tensor.data_offset + 32),
+        ):
+            with self.subTest(attr=attr, bad=bad), patch.object(tensor, attr, bad):
+                with self.assertRaises(ValueError):
+                    self.read()
+        with patch.object(tensor.data, "shape", tensor.shape), self.assertRaises(ValueError):
+            self.read()
+        for attr, bad in (("alignment", 0), ("alignment", 3), ("data_offset", 255)):
+            with patch.object(self.reader, attr, bad), self.assertRaises(ValueError):
+                self.read()
+
+    def test_nonfinite_values_and_read_or_close_errors_cannot_pass(self):
+        for value in (math.nan, math.inf, -math.inf):
+            self.matrices["blk.0.ffn_gate.weight.lora_a"][3][30] = value
+            with self.assertRaises(ValueError):
+                self.read()
+        self.matrices["blk.0.ffn_gate.weight.lora_a"][3][30] = 1.0
+        with patch.object(self.reader.tensors[0].data, "tolist", side_effect=OSError()):
+            with self.assertRaises(OSError):
+                self.read()
+        self.reader.mapping.close.side_effect = OSError()
+        with self.assertRaises(OSError):
+            self.read()
+
+    def test_one_changed_finite_value_in_any_of_the_28_factors_fails(self):
+        matches = self.smoke.matches
+        for name, rows in self.matrices.items():
+            saved = rows[-1][-1]
+            rows[-1][-1] = -0.5
+            with self.subTest(name=name):
+                self.assertFalse(matches(self.matrices, self.factors))
+            rows[-1][-1] = saved
+        for bad in ({}, dict(self.matrices, extra=[])):
+            self.assertFalse(matches(bad, self.factors))
+
+    def test_missing_or_inverse_query_and_key_permutations_fail(self):
+        matches = self.smoke.matches
+        for order in (range(8), (0, 2, 4, 6, 1, 3, 5, 7)):
+            wrong = smoke_gguf_values(self.factors, order)
+            self.assertFalse(matches(wrong, self.factors))
+            for name, rows in wrong.items():
+                if rows != self.matrices[name]:
+                    with self.subTest(name=name), patch.dict(self.matrices, {name: rows}):
+                        self.assertFalse(matches(self.matrices, self.factors))

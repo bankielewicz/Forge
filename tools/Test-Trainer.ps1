@@ -1,6 +1,7 @@
 $program = @'
 import json
 import sys
+from pathlib import Path
 from statistics import mean
 
 
@@ -215,4 +216,102 @@ def check_adapter(adapter, load_file):
         factors[name] = rows
     require(changed, "all B factors are zero")
     return factors
+
+
+def convert(convert_python, source, base, adapter, output, invoke):
+    fresh(output)
+    command = [
+        str(convert_python), str(source / "convert_lora_to_gguf.py"),
+        "--base", str(base), "--outfile", str(output), str(adapter),
+    ]
+    result = invoke(command, timeout=300)
+    require(result.returncode == 0, "converter exit")
+    product(output)
+
+
+def gguf_layout():
+    names = dict(q_proj="attn_q", k_proj="attn_k", v_proj="attn_v", o_proj="attn_output",
+                 gate_proj="ffn_gate", up_proj="ffn_up", down_proj="ffn_down")
+    for site, width, height in sites():
+        _, _, block, _, projection = site.split(".")
+        stem = f"blk.{block}.{names[projection]}.weight"
+        key = f"base_model.model.{site}"
+        yield stem + ".lora_a", key + ".lora_A.weight", (4, width), False
+        reorder = projection in ("q_proj", "k_proj")
+        yield stem + ".lora_b", key + ".lora_B.weight", (height, 4), reorder
+
+
+def matches(matrices, factors):
+    expected = {}
+    for name, key, _, reorder in gguf_layout():
+        rows = factors[key]
+        if reorder:
+            # Each of the four heads interleaves its two halves of four B rows.
+            rows = [rows[head * 8 + pair + half * 4]
+                    for head in range(4) for pair in range(4) for half in range(2)]
+        expected[name] = rows
+    return matrices == expected
+
+
+def gguf_values(reader, gguf, size):
+    kind = gguf.GGUFValueType
+    for key, field_type, value in (
+        ("GGUF.version", kind.UINT32, 3), ("GGUF.tensor_count", kind.UINT64, 28),
+        ("general.type", kind.STRING, "adapter"), ("general.architecture", kind.STRING, "llama"),
+        ("adapter.type", kind.STRING, "lora"), ("adapter.lora.alpha", kind.FLOAT32, 8.0),
+    ):
+        field = reader.fields.get(key)
+        require(field is not None and field.types == [field_type] and field.contents() == value,
+                "wrong GGUF metadata")
+    require(gguf.Keys.Adapter.ALORA_INVOCATION_TOKENS not in reader.fields,
+            "unexpected invocation tokens")
+    alignment = int(reader.alignment)
+    start = int(reader.data_offset)
+    require(alignment > 0 and alignment & (alignment - 1) == 0
+            and start >= 24 and start % alignment == 0, "wrong alignment")
+    shapes = {name: shape for name, _, shape, _ in gguf_layout()}
+    require(len(reader.tensors) == 28 and {t.name for t in reader.tensors} == shapes.keys(),
+            "wrong GGUF tensors")
+    matrices = {}
+    elements = payload = 0
+    for tensor in sorted(reader.tensors, key=lambda t: t.data_offset):
+        shape = shapes[tensor.name]
+        require(tensor.tensor_type == gguf.GGMLQuantizationType.F32
+                and tuple(tensor.shape) == shape[::-1] and tuple(tensor.data.shape) == shape,
+                "wrong GGUF type or shape")
+        offset = int(tensor.data_offset)
+        count = shape[0] * shape[1]
+        require(tensor.n_elements == count and tensor.n_bytes == count * 4
+                and offset >= start and offset % alignment == 0 and offset + count * 4 <= size,
+                "wrong GGUF payload")
+        start = offset + count * 4
+        elements += count
+        payload += count * 4
+        rows = tensor.data.tolist()
+        require(all(finite(x) for row in rows for x in row), "nonfinite GGUF factor")
+        matrices[tensor.name] = rows
+    require(elements == 4352 and payload == 17408, "wrong GGUF totals")
+    return matrices
+
+
+def read_gguf(source, output, load):
+    with product(output).open("rb") as file:
+        require(file.read(4) == b"GGUF", "wrong GGUF magic")
+    folder = source / "gguf-py"
+    previous = sys.path.copy()
+    try:
+        sys.path.insert(0, str(folder))
+        gguf = load("gguf")
+        module = load("gguf.gguf_reader")
+        for library, name in ((gguf, "__init__.py"), (module, "gguf_reader.py")):
+            require(Path(library.__file__).resolve() == folder / "gguf" / name,
+                    "wrong GGUF library")
+        reader = module.GGUFReader(output, mode="r")
+        try:
+            return gguf_values(reader, gguf, output.stat().st_size)
+        finally:
+            # The pinned reader owns a single NumPy memmap and has no close method.
+            reader.data._mmap.close()
+    finally:
+        sys.path[:] = previous
 '@
