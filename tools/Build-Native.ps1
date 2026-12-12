@@ -13,6 +13,25 @@ $BuildDir = [System.IO.Path]::GetFullPath($BuildDir)
 $rootFull = [System.IO.Path]::GetFullPath($root).TrimEnd('\') + '\'
 if (($BuildDir.TrimEnd('\') + '\').StartsWith($rootFull, [StringComparison]::OrdinalIgnoreCase)) { throw "The build folder must be outside the repository: $BuildDir" }
 
+# A virus scanner looks at each new DLL: it must load in a new process, with each class. The path goes to that
+# process in an environment value, as data: a folder such as O'Brien does not break a command text (nit 4 of the
+# review of pull request #2). The self test of Forge.ps1 takes this function and the next one from this file.
+function Test-NativeDllLoads([string]$dll) {
+    $env:FORGE_NATIVE_DLL = $dll
+    try {
+        & (Get-Process -Id $PID).Path -NoProfile -Command "Add-Type -Path `$env:FORGE_NATIVE_DLL; foreach (`$t in 'LlamaProcRunner', 'LlamaLoadProgress', 'LlamaStats', 'LlamaKillJob', 'LlamaGui.FinalPath', 'FitReport', 'FitDevice', 'LoadDiagnosis', 'LoadLog', 'MemoryFacts', 'LaunchLimits', 'LaunchCheck', 'LaunchFacts', 'LaunchProblem', 'Severity', 'SpeedPlan', 'SpeedSet', 'SpeedRow') { if (-not (`$t -as [type])) { throw ""The DLL has no `$t."" } }; 'The DLL loads in a new process.'" | Out-Host
+        return ($LASTEXITCODE -eq 0)
+    } finally { Remove-Item -LiteralPath Env:FORGE_NATIVE_DLL -ErrorAction Ignore }
+}
+# lib\ changes only after the new DLL passed the load check where it was built: then the copy, then its record.
+function Publish-NativeDll([string]$built, [string]$lib, [string]$hash) {
+    if (-not (Test-NativeDllLoads $built)) { throw 'The new DLL did not load. lib is not changed.' }
+    $dll = Join-Path $lib 'Forge.Native.dll'
+    Copy-Item -LiteralPath $built -Destination $dll -Force
+    $dllHash = (Get-FileHash -LiteralPath $dll -Algorithm SHA256).Hash.ToLowerInvariant()
+    [System.IO.File]::WriteAllText((Join-Path $lib 'Forge.Native.sha256'), "source $hash`ndll $dllHash`n")
+}
+
 # the hash function of Forge.ps1 itself, so that there is one copy of it
 $ast = [System.Management.Automation.Language.Parser]::ParseFile((Join-Path $root 'Forge.ps1'), [ref]$null, [ref]$null)
 $fn = $ast.Find({ param($a) $a -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $a.Name -eq 'Get-NativeSourceHash' }, $true)
@@ -38,12 +57,5 @@ if ($LASTEXITCODE -ne 0) { throw "dotnet build failed with exit code $LASTEXITCO
 
 # src\ must still be the source that was built, before anything in lib\ is written
 if ((Get-NativeSourceHash $src) -cne $hash) { throw 'src changed during the build: build again. lib is not changed.' }
-$dll = Join-Path $lib 'Forge.Native.dll'
-Copy-Item -LiteralPath (Join-Path $out 'Forge.Native.dll') -Destination $dll -Force
-$dllHash = (Get-FileHash -LiteralPath $dll -Algorithm SHA256).Hash.ToLowerInvariant()
-[System.IO.File]::WriteAllText((Join-Path $lib 'Forge.Native.sha256'), "source $hash`ndll $dllHash`n")
-
-# A virus scanner looks at each new DLL: load it in a new process before it ships.
-& (Get-Process -Id $PID).Path -NoProfile -Command "Add-Type -Path '$dll'; foreach (`$t in 'LlamaProcRunner', 'LlamaLoadProgress', 'LlamaStats', 'LlamaKillJob', 'LlamaGui.FinalPath') { if (-not (`$t -as [type])) { throw ""The DLL has no `$t."" } }; 'The DLL loads in a new process.'"
-if ($LASTEXITCODE -ne 0) { throw 'The new DLL did not load.' }
+Publish-NativeDll (Join-Path $out 'Forge.Native.dll') $lib $hash
 "Built lib\Forge.Native.dll. Source hash: $hash"

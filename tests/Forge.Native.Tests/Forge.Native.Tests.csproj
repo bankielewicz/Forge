@@ -18,4 +18,8 @@
   <ItemGroup>
     <ProjectReference Include="$(NativeProject)" />
   </ItemGroup>
+  <!-- trimmed logs of llama.cpp, the input of the tests that read logs (FitReportTests) -->
+  <ItemGroup>
+    <None Include="logs\*.log" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
 </Project>

@@ -49,9 +49,21 @@ function Import-ForgeNative([string]$dll = $script:nativeDll, [string]$dir = $sc
     }
     if (-not ('LlamaProcRunner' -as [type])) { Add-Type -TypeDefinition ([System.IO.File]::ReadAllText((Join-Path $dir 'LlamaNative.cs'))) }
     if (-not ('LlamaGui.FinalPath' -as [type])) { Add-Type -TypeDefinition ([System.IO.File]::ReadAllText((Join-Path $dir 'FinalPath.cs'))) }
+    # the rules (FitReport and the files that come after it) have no window code and no call into Windows; one
+    # compile for all of them, so that one can use the classes of another
+    $rules = @(Get-ChildItem -LiteralPath $dir -File | Where-Object { $_.Extension -eq '.cs' -and $_.Name -notin 'LlamaNative.cs', 'FinalPath.cs', 'KillJob.cs' } | ForEach-Object { $_.FullName })
+    if ($rules.Count -and -not ('FitReport' -as [type])) { Add-Type -Path $rules }
     return 'source'
 }
 $script:nativeFrom = Import-ForgeNative
+# The self test: 'check' runs the three checks that need the loaded DLL, 'skip' lists them as one skipped part. They
+# run where the DLL loaded, and where it is demanded (GitHub: a DLL that is not used must fail there); else a
+# computer that cannot use the DLL (an older PowerShell, a scanner) passes with the fallback (nit 3 of the review).
+function Get-NativeCheckMode([string]$from, [bool]$demanded) {
+    if ($from -eq 'lib') { return 'check' }
+    if ($demanded) { return 'check' }
+    return 'skip'
+}
 
 $dataDir = Join-Path $env:LOCALAPPDATA 'Forge'
 $settingsFile = Join-Path $dataDir 'settings.json'
@@ -151,14 +163,24 @@ function Send-ShowSignal([string]$name) {
 # The program that the user just started may bring a window to the front; a Forge that waits in the tray may
 # not. So this start waits until the window of the other Forge shows (3 s at most), then brings it to the front
 # as before item 4.
+# The other Forge in a list of pwsh.exe processes: its command line has Forge.ps1 and no test switch of the param
+# block (a self test, a smoke test, a build test, a snapshot, a setup test is never chosen: review of pull request
+# #2). Among the others, the first that has a window within $tries rounds of 100 ms ($hasWindow; 30: 3 s); with
+# none, the first of them, as before. $null when there is none.
+function Select-OtherForge($list, [scriptblock]$hasWindow, [int]$tries = 30) {
+    $cands = @($list | Where-Object { $_.ProcessId -ne $PID -and [string]$_.CommandLine -like '*Forge.ps1*' -and [string]$_.CommandLine -notmatch '(?i)\s-(SelfTest|SmokeTest|BuildTest|Snapshot|SetupTest)\b' })
+    if (-not $cands.Count) { return $null }
+    for ($i = 0; $i -lt $tries; $i++) {
+        foreach ($c in $cands) { if (& $hasWindow $c.ProcessId) { return $c } }
+        Start-Sleep -Milliseconds 100
+    }
+    return $cands[0]
+}
 function Set-OtherForgeFront {
     try {
-        $other = Get-CimInstance Win32_Process -Filter "Name = 'pwsh.exe'" -ErrorAction Stop | Where-Object { $_.ProcessId -ne $PID -and [string]$_.CommandLine -like '*Forge.ps1*' } | Select-Object -First 1
+        $all = Get-CimInstance Win32_Process -Filter "Name = 'pwsh.exe'" -ErrorAction Stop
+        $other = Select-OtherForge $all { param($id) try { (Get-Process -Id $id -ErrorAction Stop).MainWindowHandle -ne [IntPtr]::Zero } catch { $false } }
         if (-not $other) { return }
-        for ($i = 0; $i -lt 30; $i++) {
-            if ((Get-Process -Id $other.ProcessId -ErrorAction Stop).MainWindowHandle -ne [IntPtr]::Zero) { break }
-            Start-Sleep -Milliseconds 100
-        }
         [void](New-Object -ComObject WScript.Shell).AppActivate([int]$other.ProcessId)
     } catch { }
 }
@@ -293,19 +315,22 @@ function Get-ModelMmproj([string]$modelPath, $recs = $null) {
     return $null
 }
 
+# The folder and the names are read literally: PowerShell reads "[" and "]" in a -Path or a -like pattern as a pattern.
 function Get-Models([string]$dir) {
-    if (-not (Test-Path $dir)) { return @() }
-    $all = Get-ChildItem -Path $dir -Recurse -Filter *.gguf -File
+    if (-not (Test-Path -LiteralPath $dir)) { return @() }
+    $all = Get-ChildItem -LiteralPath $dir -Recurse -Filter *.gguf -File
     # the records of checked files (Set-FileRecord) tell which picture file belongs to which model file
     $recs = (Get-ModelsData).files
     $list = foreach ($f in $all) {
         if ($f.Name -like 'mmproj*' -or (Test-NotAModelName $f.Name)) { continue }
         $parts = @($f)
         $name = $f.BaseName
-        if ($f.Name -match '^(.*)-(\d{5})-of-(\d{5})\.gguf$') {
+        # llama.cpp writes the two numbers with %05d: ASCII digits only (\d also takes other digits)
+        if ($f.Name -match '^(.*)-([0-9]{5})-of-([0-9]{5})\.gguf$') {
             if ($Matches[2] -ne '00001') { continue }
             $name = $Matches[1]
-            $parts = @($all | Where-Object { $_.DirectoryName -eq $f.DirectoryName -and $_.Name -like "$name-*-of-$($Matches[3]).gguf" })
+            $stem = [System.Management.Automation.WildcardPattern]::Escape($name)
+            $parts = @($all | Where-Object { $_.DirectoryName -eq $f.DirectoryName -and $_.Name -like "$stem-*-of-$($Matches[3]).gguf" })
         }
         # the picture file by the rule of Get-ModelMmproj; Start asks the rule again
         $mmproj = Get-ModelMmproj $f.FullName $recs
@@ -574,6 +599,11 @@ function Get-Models([string]$dir) {
               <StackPanel x:Name="LivePanel" Visibility="Hidden">
                 <TextBlock x:Name="LiveText" Text=" " FontFamily="{StaticResource Mono}" FontSize="12.5" TextWrapping="Wrap"/>
                 <TextBlock x:Name="SlotsText" Text=" " Style="{StaticResource Hint}" TextWrapping="Wrap" Margin="0,5,0,0"/>
+                <TextBlock x:Name="GpuTookText" Text="" Style="{StaticResource Hint}" TextWrapping="Wrap" Margin="0,5,0,0" Visibility="Collapsed"/>
+              </StackPanel>
+              <StackPanel x:Name="FailPanel" Visibility="Collapsed">
+                <TextBlock x:Name="FailText" Text=" " Foreground="#FF8A7A" TextWrapping="Wrap"/>
+                <TextBlock x:Name="FailRemedy" Text=" " Style="{StaticResource Hint}" TextWrapping="Wrap" Margin="0,5,0,0"/>
               </StackPanel></Grid></StackPanel>
           </DockPanel>
         </Border>
@@ -601,6 +631,7 @@ function Get-Models([string]$dir) {
           <DockPanel>
             <Border DockPanel.Dock="Top" BorderBrush="{StaticResource Line}" BorderThickness="0,0,0,1" Padding="18,10">
               <DockPanel><Button x:Name="ClearBtn" DockPanel.Dock="Right" Content="Clear" Margin="14,0,0,0"/>
+                <Button x:Name="CopyStartBtn" DockPanel.Dock="Right" Content="Copy the last start" Margin="14,0,0,0" ToolTip="Copies what happened at the last start (Server, Setup test or speed test), with no key."/>
                 <CheckBox x:Name="HideChk" DockPanel.Dock="Right" Content="Hide 'unused tensor' lines" IsChecked="True" VerticalAlignment="Center"/>
                 <TextBox x:Name="LogFilterBox" DockPanel.Dock="Right" Width="210" Padding="8,4" Margin="0,0,20,0" VerticalAlignment="Center" ToolTip="Show only the lines that hold each of these words. Empty: all lines."/>
                 <TextBlock DockPanel.Dock="Right" Text="Show lines with" Foreground="{StaticResource Muted}" VerticalAlignment="Center" Margin="0,0,8,0"/>
@@ -679,7 +710,7 @@ function Get-Models([string]$dir) {
 </StackPanel>
                 <DockPanel Margin="0,0,0,8"><Button x:Name="CopyKeyBtn" DockPanel.Dock="Right" Content="Copy key" Margin="0"/><Button x:Name="NewKeyBtn" DockPanel.Dock="Right" Content="New key"/>
                   <TextBlock x:Name="KeyPathText" Text="-" FontFamily="{StaticResource Mono}" FontSize="12" Foreground="{StaticResource Soft}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/></DockPanel>
-                <TextBlock Text="With a key, the status bar does not show the speed. Forge sends the key in one place only: one request for the loading progress, to the server it started." Style="{StaticResource Hint}"/>
+                <TextBlock Text="Forge sends the key only to the server that it started: for the loading progress, and for the speed and the slots while it runs." Style="{StaticResource Hint}"/>
               </StackPanel></Border>
             </StackPanel>
             <StackPanel Grid.Column="2">
@@ -771,6 +802,11 @@ function Get-Models([string]$dir) {
   <DockPanel><TextBlock DockPanel.Dock="Right" Text="-ub" Style="{StaticResource Flag}"/><TextBlock Text="Physical batch size" FontWeight="Medium"/></DockPanel>
   <TextBox x:Name="T_UBatch" Margin="0,5,0,3" FontFamily="{StaticResource Mono}"/>
   <TextBlock Text="larger uses more GPU memory" Style="{StaticResource Hint}"/>
+</StackPanel>
+<StackPanel Width="218" Margin="0,0,16,14">
+  <DockPanel><TextBlock DockPanel.Dock="Right" Text="--fit-target" Style="{StaticResource Flag}"/><TextBlock Text="GPU memory to keep free" FontWeight="Medium"/></DockPanel>
+  <TextBox x:Name="T_FitTarget" Margin="0,5,0,3" FontFamily="{StaticResource Mono}"/>
+  <TextBlock Text="MiB; counts only when Layers on the GPU is auto" Style="{StaticResource Hint}" TextWrapping="Wrap"/>
 </StackPanel>
 <StackPanel Width="218" Margin="0,0,16,14">
   <DockPanel><TextBlock DockPanel.Dock="Right" Text="-tb" Style="{StaticResource Flag}"/><TextBlock Text="Batch threads" FontWeight="Medium"/></DockPanel>
@@ -1008,6 +1044,8 @@ $ui = @{}
 foreach ($n in $xaml.SelectNodes('//*[@*[local-name()="Name"]]')) { $ui[$n.Name] = $win.FindName($n.Name) }
 
 $runner = [LlamaProcRunner]::new()
+$script:loadLog = [LoadLog]::new()     # the first error lines of the start of the server
+$script:startFacts = $null             # Get-MemoryFacts before that start
 $runner.SplitOnCr = $false
 
 # The server and the test server end with Forge, however Forge ends (Quit, the console of Start-Forge.cmd closed, a
@@ -1190,6 +1228,8 @@ $script:tune = @(
     @{ Name = 'ReasoningBudget'; Label = 'Reasoning budget';     Flag = '--reasoning-budget';   Kind = 'int';   Min = -1;   Max = 10000000 }
     @{ Name = 'Batch';           Label = 'Batch size';           Flag = '-b';                   Kind = 'int';   Min = 1;    Max = 1000000 }
     @{ Name = 'UBatch';          Label = 'Physical batch size';  Flag = '-ub';                  Kind = 'int';   Min = 1;    Max = 1000000 }
+    # the MiB of GPU memory that llama.cpp keeps free when it fits the layers (-ngl auto); empty: 1024, its default
+    @{ Name = 'FitTarget';       Label = 'GPU memory to keep free'; Flag = '--fit-target';       Kind = 'int';   Min = 0;    Max = 65536 }
     @{ Name = 'ThreadsBatch';    Label = 'Batch threads';        Flag = '-tb';                  Kind = 'int';   Min = 1;    Max = 1024 }
     @{ Name = 'CacheRam';        Label = 'Prompt cache in RAM';  Flag = '--cache-ram';          Kind = 'int';   Min = -1;   Max = 4194304 }
     @{ Name = 'CacheReuse';      Label = 'Cache reuse';          Flag = '--cache-reuse';        Kind = 'int';   Min = 0;    Max = 10000000 }
@@ -1394,7 +1434,8 @@ function Format-CommandLine([switch]$MaskSecrets, [string[]]$Arguments = $null) 
     } else { Get-ServerArgs -NoExtra:$dropExtra })
     if ($dropExtra) { $list += '[extra options not shown: they hold a key or token]' }
     $quoted = $list | ForEach-Object { if ($_ -match '\s') { '"' + $_ + '"' } else { $_ } }
-    $exe = if ($ServerExe -and (Test-Path $ServerExe)) { (Resolve-Path $ServerExe).Path } else { 'llama-server.exe' }
+    # the path is read as it is: "[" and "]" in a -Path are a pattern
+    $exe = if ($ServerExe -and (Test-Path -LiteralPath $ServerExe)) { (Resolve-Path -LiteralPath $ServerExe).Path } else { 'llama-server.exe' }
     return ('"{0}" {1}' -f $exe, ($quoted -join ' '))
 }
 
@@ -1505,6 +1546,11 @@ function Show-StartCommand([string[]]$arguments) {
 
 function Set-State([string]$s, [string]$text) {
     $script:state = $s
+    $ui.FailPanel.Visibility = 'Collapsed'
+    # the GPU memory of a load shows from its Ready (Show-GpuTook) until the next state
+    $ui.GpuTookText.Visibility = 'Collapsed'; $ui.GpuTookText.Text = ''
+    # the lines of a load that reached Ready are no cause of an end later
+    if ($s -eq 'Ready' -and $script:loadLog) { $script:loadLog.Reset() }
     $ui.StateText.Text = $text
     $colors = @{ Stopped = '#2A2F38'; Loading = '#3D3013'; Ready = '#173A2B'; Failed = '#421C19' }
     $brush = [Windows.Media.BrushConverter]::new()
@@ -1531,10 +1577,114 @@ function Set-State([string]$s, [string]$text) {
 # with a carriage return in it stays on its line and is masked with it. No line is hidden by a
 # guess. A key with a line feed in it would print over two lines; this window does not start a
 # server with such a key (see Test-KeyHasControlChar), so that case does not occur here.
+# The first error lines of the start are kept as they come (LoadLog, src\LoadDiagnosis.cs): the cause of a failed
+# load is read from them, not from the last lines.
 function Add-ServerLog([string]$line) {
     Add-Log $line
-    if ($line -match "unknown model architecture: ''") { Add-Log 'Forge: this file is not a model (for example an "imatrix" data file). Select a different file.' }
-    elseif ($line -match 'unknown model architecture') { Add-Log 'Forge: this llama.cpp is too old for this model, or the file is not a model. Update llama.cpp, or select a different file.' }
+    Add-LaunchLine $line
+    $script:loadLog.Add($line)
+}
+
+# The memory of the computer at a start (plan claim 2): CIM and nvidia-smi, as the live numbers read them, and no
+# new call into Windows. A value that cannot be read stays -1. The largest programs are read only for a failure.
+function Get-MemoryFacts {
+    $f = [MemoryFacts]::new()
+    try {
+        $os = Get-CimInstance Win32_OperatingSystem -Property FreeVirtualMemory, TotalVirtualMemorySize, FreePhysicalMemory, TotalVisibleMemorySize -ErrorAction Stop
+        $f.CommitFreeMiB = [long][Math]::Floor([double]$os.FreeVirtualMemory / 1024); $f.CommitLimitMiB = [long][Math]::Floor([double]$os.TotalVirtualMemorySize / 1024)
+        $f.RamFreeMiB = [long][Math]::Floor([double]$os.FreePhysicalMemory / 1024); $f.RamTotalMiB = [long][Math]::Floor([double]$os.TotalVisibleMemorySize / 1024)
+    } catch { }
+    if ($script:nvidiaSmi) {
+        try {
+            $rows = @(& $script:nvidiaSmi '--query-gpu=memory.free,memory.total' '--format=csv,noheader,nounits' | Where-Object { "$_".Trim() })
+            $f.GpuCount = $rows.Count
+            if ($rows.Count) { $v = "$($rows[0])" -split ','; $f.GpuFreeMiB = [long]$v[0].Trim(); $f.GpuTotalMiB = [long]$v[1].Trim() }
+        } catch { }
+    }
+    return $f
+}
+# the programs with the most private memory, as "name 62.0 GB"
+function Get-LargestPrograms([int]$count = 2) {
+    try { return [string[]]@(Get-Process | Sort-Object PrivateMemorySize64 -Descending | Select-Object -First $count | ForEach-Object { '{0} {1}' -f $_.ProcessName, [LoadDiagnosis]::Gb($_.PrivateMemorySize64 / 1MB) }) } catch { return [string[]]@() }
+}
+# The record of the last start (plan claim 5): one, in memory only, never in a file (LC-5.3). Each starter writes
+# it: the facts before, the arguments after the masks, the question about the memory and its answer, the result and
+# the cause. The question is asked one time for a start; the speed test gives it to the record of each of its loads.
+# GpuTookMiB: the GPU memory that the server of Start took at Ready (Show-GpuTook).
+$script:lastLaunch = $null
+$script:launchProblems = @()
+function New-LaunchRecord([string]$For, [string]$Arguments, $Facts, [string]$Which = '') {
+    $script:lastLaunch = [pscustomobject]@{
+        When = (Get-Date).ToUniversalTime(); For = $For; Which = $Which
+        Build = $(if ($script:built) { [string]$script:built.Build } else { '' })
+        Arguments = (Protect-LogText $Arguments); Before = $Facts; Problems = @($script:launchProblems)
+        Result = 'loading'; ExitCode = $null; Seconds = $null; Failure = $null
+        FitLines = [System.Collections.Generic.List[string]]::new(); GpuTookMiB = $null
+    }
+    $script:launchProblems = @()
+}
+# a line of the load: the lines of the placement are kept for the copy
+function Add-LaunchLine([string]$line) {
+    $r = $script:lastLaunch
+    if ($r -and $r.Result -eq 'loading' -and $r.FitLines.Count -lt 300 -and $line -match 'MiB|layers to GPU|failed to fit') { $r.FitLines.Add($line) }
+}
+# the end of the load: ready, exited (with its cause) or stopped by the user. Only a record that still loads changes.
+function Set-LaunchResult([string]$For, [string]$Result, $ExitCode = $null, $Failure = $null) {
+    $r = $script:lastLaunch
+    if (-not $r -or $r.For -ne $For -or $r.Result -ne 'loading') { return }
+    $r.Result = $Result; $r.ExitCode = $ExitCode; $r.Failure = $Failure
+    $r.Seconds = [Math]::Round(((Get-Date).ToUniversalTime() - $r.When).TotalSeconds, 1)
+}
+# the record as text: each part goes through the masks of Add-Log (G-17)
+function Format-LastLaunch {
+    $r = $script:lastLaunch
+    if (-not $r) { return '' }
+    $where = switch ($r.For) { 'Start' { 'Server page' } 'SetupTest' { 'Setup test' } default { "speed test$(if ($r.Which) { ', ' + $r.Which })" } }
+    $gb = { param($free, $total) if ($free -ge 0 -and $total -ge 0) { "$([LoadDiagnosis]::Gb($free)) of $([LoadDiagnosis]::Gb($total)) free" } else { 'not known' } }
+    $lines = [System.Collections.Generic.List[string]]::new()
+    $lines.Add("Forge, last start: $($r.When.ToString('yyyy-MM-dd HH:mm', [Globalization.CultureInfo]::InvariantCulture)) UTC ($where)")
+    $lines.Add("llama.cpp build $(if ($r.Build) { $r.Build } else { 'not known' })")
+    $lines.Add("arguments: $($r.Arguments)")
+    $f = $r.Before
+    if ($f) { $lines.Add("before: GPU $(& $gb $f.GpuFreeMiB $f.GpuTotalMiB), commit $(& $gb $f.CommitFreeMiB $f.CommitLimitMiB), RAM $(& $gb $f.RamFreeMiB $f.RamTotalMiB)") }
+    foreach ($q in $r.Problems) { $lines.Add("question: $q (answer: start anyway)") }
+    $secs = if ($null -ne $r.Seconds) { " after $($r.Seconds.ToString([Globalization.CultureInfo]::InvariantCulture)) s" } else { '' }
+    $lines.Add('result: ' + $(switch ($r.Result) { 'exited' { "exited with code $($r.ExitCode)$secs" } 'ready' { "ready$secs" } 'stopped' { "stopped by the user$secs" } 'same' { "stopped by Forge: the placement of an earlier set$secs" } 'timeout' { 'did not load in 15 minutes' } default { 'still loading' } }))
+    if ($r.Failure) {
+        $lines.Add("cause: $($r.Failure.Text) $($r.Failure.Remedy)".TrimEnd())
+        if ($r.Failure.Line -and $r.Failure.Line -cne $r.Failure.Text) { $lines.Add("first error: $($r.Failure.Line)") }
+    }
+    if ($null -ne $r.GpuTookMiB) { $lines.Add("GPU memory at Ready: the server took $([LoadDiagnosis]::Gb($r.GpuTookMiB))") }
+    if ($r.FitLines.Count) {
+        $fit = [FitReport]::Parse($r.FitLines)
+        foreach ($d in $fit.Devices) { $lines.Add("placement: $($d.Name): $($d.Layers) layers$(if ($d.Overflowing -ge 0) { " ($($d.Overflowing) overflowing)" }), $($d.UsedMiB) MiB used, $($d.FreeMiB) MiB free") }
+        if ($fit.GpuLayers -ge 0) { $lines.Add("offloaded: $($fit.GpuLayers) of $($fit.Layers) layers to the GPU") }
+        if ($fit.FitRefusal) { $lines.Add("fit refused: $($fit.FitRefusal)") }
+    }
+    return (@($lines | ForEach-Object { Protect-LogText $_ }) -join "`r`n")
+}
+function Copy-LastLaunch {
+    if (-not $script:lastLaunch) { Add-Log 'There is no start to copy yet.'; return }
+    & $script:setClipboard (Format-LastLaunch)
+    Add-Log 'The record of the last start is on the clipboard.'
+}
+# One cause for a failed load: the one call of the server, the Setup test and the speed test, so the same log and
+# the same facts give the same text (LC-2.3). Each text goes through the masks of Add-Log here (G-17).
+function Get-LoadFailure($log, [int]$exitCode, $facts) {
+    if (-not $facts) { $facts = [MemoryFacts]::new() }
+    $facts.LargestPrograms = Get-LargestPrograms
+    $r = [LoadDiagnosis]::Classify($log, $exitCode, $facts)
+    $r.Text = Protect-LogText $r.Text; $r.Remedy = Protect-LogText $r.Remedy; $r.Line = Protect-LogText $r.Line
+    return $r
+}
+# the cause and the remedy as one text, for a row of the Setup test and of the speed test
+function Format-LoadFailure($f) { return "$($f.Text) $($f.Remedy)".Trim() }
+# the State card in Failed, and the same words in the log
+function Show-LoadFailure($f) {
+    $ui.FailText.Text = $f.Text
+    $ui.FailRemedy.Text = if ($f.Remedy) { $f.Remedy } else { ' ' }
+    $ui.FailPanel.Visibility = 'Visible'
+    Add-Log ('Forge: ' + $f.Text.Substring(0, 1).ToLowerInvariant() + $f.Text.Substring(1) + $(if ($f.Remedy) { ' ' + $f.Remedy }))
 }
 
 # True when the file is missing or holds no key line at all (only empty lines and comments).
@@ -1656,7 +1806,8 @@ function Update-LoadBar {
 # the lines of the log, each one after the masks of Add-Log; the log filter reads only these
 $script:logLines = [System.Collections.Generic.List[string]]::new()
 
-function Add-Log([string]$line) {
+# The masks of the log: each text that leaves Forge (the log, a cause, a row of a test) goes through them.
+function Protect-LogText([string]$line) {
     # the server can echo its arguments, for example in an error about one of them
     foreach ($v in $script:secretValues) { if ($v) { $line = $line.Replace($v, '***') } }
     # also by name, for a value that is printed in another form than it was typed
@@ -1671,6 +1822,11 @@ function Add-Log([string]$line) {
     # A name with no sign after it ("API key abc...", "api keys: ..."): mask only a word that looks
     # like a key (12 or more characters with a digit), so plain words and file names stay.
     $line = $line -replace '(?i)((?:api[-_ ]?key|hf[-_ ]?token)(?![-_]file)\w*["'']?\s*[:=]?\s*["'']?)(?=[^\s"'',;*=:]*\d)[^\s"'',;*=:\\/.]{12,}', '$1***'
+    return $line
+}
+
+function Add-Log([string]$line) {
+    $line = Protect-LogText $line
     if ($ui.HideChk.IsChecked -and $line -match 'unused tensor') { $script:hidden++; return }
     # The line goes in the list after the masks above, so the filtered view cannot show a key that the
     # full view masks (plan AC-3.4).
@@ -1800,11 +1956,63 @@ function Get-ExtraToSave {
 # boxes. Never the extra options or the key: only these values, and only values that look like values when
 # they are read back.
 $script:modelSettings = @{}
-$script:modelSetFields = 'Ctx', 'Ngl', 'Moe', 'Threads', 'UBatch', 'Fa', 'CacheTypeK', 'CacheTypeV'
+$script:modelSetFields = 'Ctx', 'Ngl', 'Moe', 'Threads', 'UBatch', 'Fa', 'CacheTypeK', 'CacheTypeV', 'FitTarget'
+# what a load of the model took, in MiB: no box shows these, Use puts them in none, and they make no offer
+# CommitByMode: the commit memory of the last load in each load mode, as one text "none=26624;mmap=11878" (a text,
+# so the copy of Save-StartSnapshot and ConvertTo-Json keep it whole). settings.json of 2026-12-10 had CommitMiB with
+# CommitMode: Read-ModelSettings reads it as the number of that mode and does not write the two names again.
+$script:modelMemFields = 'TestGpuMiB', 'CommitByMode'
+# the load modes of llama-server, and "default" for a start with none on its command line
+$script:loadModeWords = 'default', 'none', 'mmap', 'mlock', 'mmap+mlock', 'dio'
+# The pairs of a CommitByMode text: a mode of $script:loadModeWords and a number of 1 to 7 digits over 0; the
+# others are dropped. The last pair of a mode wins.
+function Get-CommitPairs([string]$text) {
+    $d = @{}
+    foreach ($pair in ($text -split ';')) {
+        $k = $pair.IndexOf('=')
+        if ($k -le 0) { continue }
+        $m = $pair.Substring(0, $k); $n = $pair.Substring($k + 1)
+        if ($m -cin $script:loadModeWords -and $n -match '^\d{1,7}$' -and [long]$n -gt 0) { $d[$m] = $n }
+    }
+    return $d
+}
+# the text of the pairs, in the order of $script:loadModeWords
+function Format-CommitPairs($d) {
+    return (@($script:loadModeWords | Where-Object { $d.ContainsKey($_) } | ForEach-Object { "$_=$($d[$_])" }) -join ';')
+}
+# the values that llama-server takes for --load-mode (b13039); "auto" is its default
+$script:serverLoadModes = 'auto', 'none', 'mmap', 'mlock', 'mmap+mlock', 'dio'
+# The load mode of a start: the one that its command line gets (section 7 of the brief, rule 2). The gate and the
+# record of a start both ask this one function, when the start takes its arguments. When the extra options name a
+# load mode, Get-TuneArgs does not pass the box. llama-server (b13039) takes no "--name=value", reads each word
+# strictly, and its one option with two values takes two numbers. So in a load that reaches Ready, a separate
+# --load-mode (or --load_mode, -lm) with a mode word after it is the option, and the last one wins; any other is the
+# value of another option (an alias named "--load-mode") and sets nothing. With none on the command line, Start
+# gets the mode of LLAMA_ARG_LOAD_MODE, as Start passes the environment of Forge to the server; else the mode is
+# "default" (auto).
+# $SpeedTest: the loads of the speed test. They run in the mode that the controls of Forge give the next Start
+# (Start-SpeedTest puts it on their command line, as they get no extra options), and they get no LLAMA_ARG_* names
+# (Get-TestEnv).
+function Get-LaunchLoadMode([switch]$SpeedTest) {
+    $extra = [string]$ui.ExtraBox.Text
+    $mode = ''
+    if ($extra -match '(^|\s)(--load[-_]mode|-lm)(\s|=|$)') {
+        $l = @($extra.Trim() -split '\s+')
+        for ($i = 0; $i + 1 -lt $l.Count; $i++) {
+            if ($l[$i] -cmatch '^(--load[-_]mode|-lm)$' -and $l[$i + 1] -cin $script:serverLoadModes) { $mode = $l[$i + 1] }
+        }
+    } else {
+        $d = $script:tune | Where-Object { $_.Name -eq 'LoadMode' }
+        $t = Get-TuneText $d
+        if ($t -and $d.Map.ContainsKey($t)) { $mode = [string]$d.Map[$t] }
+    }
+    if (-not $mode -and -not $SpeedTest -and [string]$env:LLAMA_ARG_LOAD_MODE -cin $script:serverLoadModes) { $mode = [string]$env:LLAMA_ARG_LOAD_MODE }
+    return $(if (-not $mode -or $mode -ceq 'auto') { 'default' } else { $mode })
+}
 function Get-ModelSettingsNow {
     $k = $ui['T_CacheTypeK']; $v = $ui['T_CacheTypeV']
     return [pscustomobject]@{ Ctx = $ui.CtxBox.Text.Trim(); Ngl = $ui.NglBox.Text.Trim(); Moe = $ui.MoeBox.Text.Trim(); Threads = $ui.ThreadsBox.Text.Trim()
-        UBatch = ([string]$ui['T_UBatch'].Text).Trim(); Fa = [string][bool]$ui.FaChk.IsChecked
+        UBatch = ([string]$ui['T_UBatch'].Text).Trim(); Fa = [string][bool]$ui.FaChk.IsChecked; FitTarget = ([string]$ui['T_FitTarget'].Text).Trim()
         CacheTypeK = $(if ($k.SelectedIndex -gt 0) { [string]$k.SelectedItem.Content } else { '' }); CacheTypeV = $(if ($v.SelectedIndex -gt 0) { [string]$v.SelectedItem.Content } else { '' })
         Saved = (Get-Date).ToUniversalTime().ToString('o') }
 }
@@ -1817,6 +2025,11 @@ function Read-ModelSettings($obj) {
     foreach ($pr in @($obj.PSObject.Properties | Select-Object -First 50)) {
         $o = [ordered]@{}; $ok = $true
         foreach ($f in $script:modelSetFields) { $v = [string]$pr.Value.$f; if (-not (Test-ModelSetValue $v)) { $ok = $false }; $o[$f] = $v }
+        # a number is digits; CommitByMode keeps the whole pairs. A record of 2026-12-10 (CommitMiB with CommitMode)
+        # gives the number of that mode; a number with no mode matches no start.
+        $v = [string]$pr.Value.TestGpuMiB; $o['TestGpuMiB'] = if ($v -match '^\d{1,7}$') { $v } else { '' }
+        $c = if ($pr.Value.PSObject.Properties['CommitByMode']) { [string]$pr.Value.CommitByMode } else { "$([string]$pr.Value.CommitMode)=$([string]$pr.Value.CommitMiB)" }
+        $o['CommitByMode'] = Format-CommitPairs (Get-CommitPairs $c)
         # ConvertFrom-Json gives a time for such a text: write it back in the one form, so the oldest record is found
         $sv = $pr.Value.Saved
         $o['Saved'] = if ($sv -is [datetime]) { $sv.ToUniversalTime().ToString('o') } else { [string]$sv }
@@ -1826,7 +2039,7 @@ function Read-ModelSettings($obj) {
 }
 function Format-ModelSettings($m) {
     $parts = @()
-    foreach ($pair in @(@('Ctx', '-c'), @('Ngl', '-ngl'), @('Moe', '--n-cpu-moe'), @('Threads', '-t'), @('UBatch', '-ub'), @('CacheTypeK', '-ctk'), @('CacheTypeV', '-ctv'))) { if ([string]$m.($pair[0])) { $parts += "$($pair[1]) $($m.($pair[0]))" } }
+    foreach ($pair in @(@('Ctx', '-c'), @('Ngl', '-ngl'), @('Moe', '--n-cpu-moe'), @('Threads', '-t'), @('UBatch', '-ub'), @('CacheTypeK', '-ctk'), @('CacheTypeV', '-ctv'), @('FitTarget', '--fit-target'))) { if ([string]$m.($pair[0])) { $parts += "$($pair[1]) $($m.($pair[0]))" } }
     if ([string]$m.Fa -eq 'True') { $parts += '-fa on' }
     return ($parts -join ' ')
 }
@@ -1834,16 +2047,71 @@ function Format-ModelSettings($m) {
 # refused, or fail to load. The record changes only when the server of this window reaches Ready
 # (Save-StartSnapshot, from Update-Status); an adopted server writes none.
 $script:startSnapshot = $null
+# the values of a start, and its load mode, which goes with the commit memory of the record
 function Get-StartSnapshot {
     $path = [string]$ui.ModelBox.SelectedItem.Path
     if (-not $path) { return $null }
-    return [pscustomobject]@{ Path = $path; Values = (Get-ModelSettingsNow) }
+    return [pscustomobject]@{ Path = $path; Values = (Get-ModelSettingsNow); Mode = (Get-LaunchLoadMode) }
 }
 function Save-StartSnapshot {
     $snap = $script:startSnapshot; $script:startSnapshot = $null
     if (-not $snap) { return }
+    # the memory of the load: the private memory of the server at Ready was the commit memory that the load took,
+    # within 0.4 GB (section 7 of the brief, 2026-12-10). A reading that fails keeps the number of before.
+    $old = if ($script:modelSettings.ContainsKey([string]$snap.Path)) { $script:modelSettings[[string]$snap.Path] } else { $null }
+    foreach ($f in $script:modelMemFields) { $snap.Values | Add-Member -NotePropertyName $f -NotePropertyValue $(if ($old) { [string]$old.$f } else { '' }) -Force }
+    $commit = Get-ServerCommitMiB
+    # the number of the mode of this start; the numbers of the other modes stay as they were
+    if ($commit -gt 0) { $d = Get-CommitPairs $snap.Values.CommitByMode; $d[[string]$snap.Mode] = [string]$commit; $snap.Values.CommitByMode = Format-CommitPairs $d }
     Save-ModelSettingsNow $snap
     try { Save-Settings } catch { }
+}
+# LC-1.6: at Ready, the GPU memory that the server took (the free GPU memory before the start minus now), on the
+# State card and in the record of the start. Under 85 percent of the GPU memory of the set at the speed test
+# (TestGpuMiB of the record of the model) the text says that less of the model is on the GPU. No number: no text.
+# Get-MemoryFacts reads the free memory of the first NVIDIA card only, and TestGpuMiB is the sum of the buffers of all
+# the cards (FitReport). So with more than one card there is no number: no text, and nothing in the record.
+function Show-GpuTook {
+    $before = if ($script:startFacts) { [long]$script:startFacts.GpuFreeMiB } else { [long]-1 }
+    $nowFacts = Get-MemoryFacts
+    $now = [long]$nowFacts.GpuFreeMiB
+    # a reading before that failed (-1) gives a number under 0, and so no text
+    $took = if ($now -ge 0 -and $nowFacts.GpuCount -eq 1) { $before - $now } else { [long]-1 }
+    $test = [long]-1
+    if ($script:loadModel -and $script:modelSettings.ContainsKey([string]$script:loadModel)) {
+        $v = [string]$script:modelSettings[[string]$script:loadModel].TestGpuMiB
+        if ($v -match '^\d{1,9}$') { $test = [long]$v }
+    }
+    $text = [LaunchCheck]::GpuTook($took, $test)
+    if ($script:lastLaunch -and $took -ge 0) { $script:lastLaunch.GpuTookMiB = $took }
+    if ($text) { $ui.GpuTookText.Text = $text; $ui.GpuTookText.Visibility = 'Visible' }
+    else { $ui.GpuTookText.Text = ''; $ui.GpuTookText.Visibility = 'Collapsed' }
+}
+# the private memory of the server of this window in MiB, or -1
+function Get-ServerCommitMiB {
+    try { $p = $script:runner.P; $p.Refresh(); return [long][Math]::Floor([double]$p.PrivateMemorySize64 / 1MB) } catch { return [long]-1 }
+}
+# The commit memory before a start (LC-3.3): a warning, one question, the last one. True when the start goes on.
+# The largest programs are read only when there is a warning. The record of the model gives the number of its
+# last load with the load mode of this start (Get-LaunchLoadMode); with none, the floor decides.
+function Confirm-LaunchMemory([string]$For) {
+    $f = [LaunchFacts]::new(); $f.For = $For
+    $f.Memory = Get-MemoryFacts
+    $path = [string]$ui.ModelBox.SelectedItem.Path
+    $f.LastLoadCommits = if ($path -and $script:modelSettings.ContainsKey($path)) { [string]$script:modelSettings[$path].CommitByMode } else { '' }
+    $f.LoadMode = Get-LaunchLoadMode -SpeedTest:($For -eq 'SpeedTest')
+    if (-not @([LaunchCheck]::Evaluate($f, 'memory')).Count) { return $true }
+    $f.Memory.LargestPrograms = Get-LargestPrograms
+    $w = @([LaunchCheck]::Evaluate($f, 'memory'))[0]
+    $text = Protect-LogText ($w.Lines -join ' ')
+    if (Confirm-User "$text Start anyway?" 'Forge') {
+        if ($For -eq 'Start') { Add-Log "Forge: $text" }
+        $script:launchProblems = @($w.Lines[0])
+        return $true
+    }
+    $no = 'Not started: the commit memory of Windows is low.'
+    if ($For -eq 'Start') { Add-Log $no } else { $ui.SpeedTestText.Text = $no }
+    return $false
 }
 # the record of one model (at most 50 models, the oldest goes)
 function Save-ModelSettingsNow($snap) {
@@ -1863,7 +2131,7 @@ function Use-ModelSettings {
     $path = [string]$ui.ModelBox.SelectedItem.Path
     if (-not $path -or -not $script:modelSettings.ContainsKey($path)) { return }
     $m = $script:modelSettings[$path]
-    $ui.CtxBox.Text = [string]$m.Ctx; $ui.NglBox.Text = [string]$m.Ngl; $ui.MoeBox.Text = [string]$m.Moe; $ui.ThreadsBox.Text = [string]$m.Threads; $ui['T_UBatch'].Text = [string]$m.UBatch
+    $ui.CtxBox.Text = [string]$m.Ctx; $ui.NglBox.Text = [string]$m.Ngl; $ui.MoeBox.Text = [string]$m.Moe; $ui.ThreadsBox.Text = [string]$m.Threads; $ui['T_UBatch'].Text = [string]$m.UBatch; $ui['T_FitTarget'].Text = [string]$m.FitTarget
     $ui.FaChk.IsChecked = ([string]$m.Fa -eq 'True')
     foreach ($pair in @(@('T_CacheTypeK', [string]$m.CacheTypeK), @('T_CacheTypeV', [string]$m.CacheTypeV))) { $c = $ui[$pair[0]]; $c.SelectedIndex = 0; for ($i = 1; $i -lt $c.Items.Count; $i++) { if ([string]$c.Items[$i].Content -eq $pair[1]) { $c.SelectedIndex = $i } } }
     Update-CommandLine
@@ -1914,42 +2182,108 @@ function Restore-Settings {
 
 # The model box keeps the model that was selected, when it is still there: a download or a new
 # folder must not change the model of the next Start without a word.
-function Update-Models {
+# $signature: what Sync-Models read just before; each read keeps it, so Sync-Models sees the next change
+function Update-Models($signature = $null) {
+    $sig = if ($signature -is [string]) { $signature } else { Get-ModelsSignature $ModelsDir }
+    # the folder is read before the box changes: a read that fails keeps the box, and no signature, so the next
+    # focus reads again
+    try { $found = @(Get-Models $ModelsDir) }
+    catch { if ($script:modelsBoxDir -cne [string]$ModelsDir) { $ui.ModelBox.Items.Clear(); $script:modelsBoxDir = [string]$ModelsDir }; throw }
     $keep = [string]$ui.ModelBox.SelectedItem.Path
     $ui.ModelBox.Items.Clear()
-    foreach ($m in @(Get-Models $ModelsDir)) { [void]$ui.ModelBox.Items.Add($m) }
+    foreach ($m in $found) { [void]$ui.ModelBox.Items.Add($m) }
     $pick = -1
     if ($keep) { for ($i = 0; $i -lt $ui.ModelBox.Items.Count; $i++) { if ($ui.ModelBox.Items[$i].Path -eq $keep) { $pick = $i; break } } }
     if ($pick -lt 0 -and $ui.ModelBox.Items.Count -gt 0) { $pick = 0 }
     if ($pick -ge 0) { $ui.ModelBox.SelectedIndex = $pick }
+    $script:modelsSignature = $sig
+    $script:modelsBoxDir = [string]$ModelsDir
 }
+
+# The names, sizes and times of the .gguf files of the folder: a change of the folder changes this text.
+function Get-ModelsSignature([string]$dir) {
+    if (-not $dir -or -not (Test-Path -LiteralPath $dir)) { return '' }
+    return (@(Get-ChildItem -LiteralPath $dir -Recurse -Filter *.gguf -File -ErrorAction SilentlyContinue | Sort-Object FullName | ForEach-Object { '{0}|{1}|{2}' -f $_.FullName, $_.Length, $_.LastWriteTimeUtc.Ticks }) -join "`n")
+}
+# Update-Models for Rescan and the focus of the window: when the selected model is gone, the log names it and the
+# model that the box shows now (LC-4.2)
+function Update-ModelBox($signature = $null) {
+    $before = [string]$ui.ModelBox.SelectedItem.Path
+    Update-Models $signature
+    if ($before -and [string]$ui.ModelBox.SelectedItem.Path -cne $before -and -not (Test-Path -LiteralPath $before)) {
+        Add-Log "The selected model is not in $ModelsDir any more: $before"
+        Add-Log $(if ($ui.ModelBox.SelectedItem) { "The box shows $($ui.ModelBox.SelectedItem.Name) now." } else { 'The box shows no model now.' })
+    }
+}
+# When the window gets the focus (LC-4.1, 4.3): the folder is read one time in 5 seconds at most, and not while a
+# server loads or runs (the Connect card keeps the name of the model that runs) or other work runs
+$script:modelsScanned = [datetime]::MinValue
+$script:modelsSignature = ''
+$script:modelsBoxDir = ''               # the folder whose models the box shows
+function Sync-Models {
+    if (((Get-Date) - $script:modelsScanned).TotalSeconds -lt 5) { return }
+    if ($script:state -in 'Loading', 'Ready' -or (Test-WorkRuns) -or $script:dl) { return }
+    $script:modelsScanned = Get-Date
+    $now = Get-ModelsSignature $ModelsDir
+    if ($now -ceq $script:modelsSignature) { return }
+    Update-ModelBox $now
+}
+$script:onActivated = { try { Sync-Models } catch { } }
 
 # bin is a mix of two builds (a build failed, and its rollback too): Start, the Setup test and the speed test refuse
 $script:restoreRefusal = 'Not started: the last build failed and the old programs could not be put back. Press Build again on the Update tab.'
+# The facts of a start for the gate (src\LaunchCheck.cs): the flags of the work, the boxes and the files, read one
+# time for one step of a starter. $modelPath: the model that the Setup flow gives to its test.
+function Get-LaunchFacts([string]$For, [string]$modelPath = '') {
+    $f = [LaunchFacts]::new()
+    $f.For = $For
+    $f.SpeedTestRuns = [bool]$script:speedTest; $f.SetupTestRuns = [bool]$script:test
+    $f.DownloadRuns = [bool]($script:dl -and $script:dl.Backend -ne 'model'); $f.UpdateRuns = [bool]($script:upd -in $script:updBusy)
+    $f.WorkRuns = Test-WorkRuns; $f.RestoreNeeded = [bool](Test-RestoreNeeded); $f.ServerRuns = $script:state -in 'Loading', 'Ready'
+    $f.RestoreText = $script:restoreRefusal; $f.DamagedText = $script:damagedText
+    $f.PortValid = [bool](Get-PortNumber)
+    $f.ServerExe = [string]$script:ServerExe
+    $f.ProgramThere = [bool]($f.ServerExe -and (Test-Path -LiteralPath $f.ServerExe))
+    $f.ProgramWhole = if ($f.ProgramThere) { [bool](Test-ProgramFile $f.ServerExe) } else { $true }
+    $f.KeyInOptions = [bool](Test-HasSecret $ui.ExtraBox.Text)
+    $f.TuneErrors = [string[]]@((Get-TuneArgs).Errors)
+    $f.ModelsDir = [string]$ModelsDir
+    $f.ModelGiven = [bool]$modelPath
+    if (-not $modelPath -and $ui.ModelBox.SelectedItem) { $modelPath = [string]$ui.ModelBox.SelectedItem.Path }
+    $f.ModelSelected = [bool]$modelPath
+    $f.ModelPath = $modelPath
+    # LC-3.2: each file of the start is on the disk: the model, each part of a split model, and the picture file
+    # that the scan found for the selected model when Images is on (Start and the speed test load it)
+    $f.ModelThere = $f.ModelSelected -and (Test-Path -LiteralPath $modelPath -PathType Leaf)
+    if ($f.ModelThere) { $f.MissingParts = [string[]]@([LaunchCheck]::ModelParts($modelPath) | Where-Object { -not (Test-Path -LiteralPath $_ -PathType Leaf) }) }
+    if ($For -ne 'SetupTest' -and -not $f.ModelGiven -and $ui.VisionChk.IsChecked -and $ui.ModelBox.SelectedItem -and $ui.ModelBox.SelectedItem.Mmproj) {
+        $f.PictureFile = [string]$ui.ModelBox.SelectedItem.Mmproj
+        $f.PictureThere = Test-Path -LiteralPath $f.PictureFile -PathType Leaf
+    }
+    $f.ContextValid = $ui.CtxBox.Text.Trim() -match '^\d+$'
+    return $f
+}
+# The first refusal of the gate for this step, shown where the starter showed it before: Start in the log and,
+# for some, in the state; a test in its status line. True when the start must stop.
+function Test-LaunchRefused([string]$For, [string]$Step, [string]$modelPath = '') {
+    $p = @([LaunchCheck]::Evaluate((Get-LaunchFacts $For $modelPath), $Step) | Where-Object { $_.Severity -eq [Severity]::Refuse } | Select-Object -First 1)
+    if (-not $p.Count) { return $false }
+    $p = $p[0]
+    switch ($For) {
+        'Start' { foreach ($l in $p.Lines) { Add-Log $l }; if ($p.State) { Set-State 'Failed' $p.State } }
+        'SetupTest' { $ui.SetupText.Text = $p.Text }
+        'SpeedTest' { $ui.SpeedTestText.Text = $p.Text }
+    }
+    # a file that is gone: the box shows the models folder as it is now
+    if ($p.Id -in 'model file', 'model part', 'picture file') { Update-Models }
+    return $true
+}
+
 function Start-Server {
-    if ($script:speedTest) { Add-Log 'Not started: the speed test of the Performance page runs its own server now. Wait until it is complete, or cancel it.'; return }
-    if ($script:test) { Add-Log 'Not started: the Setup test runs its own server now. Wait until the test is complete, or cancel it on the Setup page.'; return }
-    if ($script:dl -and $script:dl.Backend -ne 'model') { Add-Log 'Not started: Setup replaces the server programs now. Wait until that download is complete.'; return }
-    if ($script:upd -in $script:updBusy) { Add-Log 'Not started: an update or a build runs. See the Update tab.'; return }
-    if (Test-RestoreNeeded) { Add-Log $script:restoreRefusal; return }
-    if (-not (Get-PortNumber)) { Add-Log 'Not started: the port must be a whole number from 1 to 65535.'; Set-State 'Failed' 'Not started: port not valid'; return }
-    if (-not $ServerExe -or -not (Test-Path $ServerExe)) { Add-Log "llama-server.exe not found: $ServerExe. See the Update tab."; return }
-    if (-not (Test-ProgramFile $ServerExe)) { Add-Log "Not started: $ServerExe is not a whole program file. $script:damagedText"; Set-State 'Failed' 'Not started: program damaged'; return }
-    # A key typed here would be on the command line, where the server and this log can repeat it.
-    # So this window never starts a server with one: the key must come from a file.
-    if (Test-HasSecret $ui.ExtraBox.Text) {
-        Add-Log 'Not started: the extra options hold a key or token (--api-key, --hf-token).'
-        Add-Log 'Put the key in a text file and use --api-key-file <file>. For a Hugging Face token, set HF_TOKEN in Windows.'
-        Set-State 'Failed' 'Not started: key in options'
-        return
-    }
-    $bad = @((Get-TuneArgs).Errors)
-    if ($bad) {
-        foreach ($b in $bad) { Add-Log "Not started: $b" }
-        Add-Log 'Correct the value in Performance settings, or make the field empty.'
-        Set-State 'Failed' 'Not started: a setting is not valid'
-        return
-    }
+    $script:launchProblems = @()     # a start that ended early leaves no question for this one
+    # the work that runs, the port, the program, a key in the extra options (the command line can repeat it, so the
+    # key must come from a file) and the settings: the gate, in the order of before
+    if (Test-LaunchRefused 'Start' 'work') { return }
     # A ticked box must never give a server without a key. The key is read into memory one time;
     # that value is what the server gets, so a later change to the file cannot remove it.
     $script:keyRequired = [bool]$ui.KeyChk.IsChecked
@@ -1977,12 +2311,13 @@ function Start-Server {
         Set-State 'Failed' 'Not started: key not usable'
         return
     }
-    $a = Get-ServerArgs
-    if ($a.Count -eq 0) { Add-Log "No model found in $ModelsDir"; return }
+    if (Test-LaunchRefused 'Start' 'model') { return }
+    $a = Remove-UnknownFitTarget (Get-ServerArgs) $ServerExe 'Start'
     Save-Settings
     $script:stopAsked = $false
     $port = [string](Get-PortNumber)
     if ((Get-LlamaHealth $port) -ne 'none') { Add-Log "A llama-server already runs on port $port."; return }
+    if (-not (Confirm-LaunchMemory 'Start')) { return }
     $script:external = $false
     $script:activePort = $port
     $script:warnedPort = $false
@@ -2003,8 +2338,13 @@ function Start-Server {
 
     # Unload when idle on a llama.cpp build that /metrics keeps awake: the live numbers are not asked for this start
     $script:statsSleepOld = [bool]((Get-SleepIdleSeconds $a) -and (Test-MetricsKeepAwake $(if ($script:built) { $script:built } else { Get-BuiltVersion })))
-    $runner.Start((Resolve-Path $ServerExe).Path, [string[]]$a, (Split-Path (Resolve-Path $ServerExe).Path), $script:startKey)
+    $script:startFacts = Get-MemoryFacts
+    $script:loadLog.Reset()
+    # the path is read as it is, as the Setup test and the speed test read it: "[" and "]" in a -Path are a pattern
+    $exe = (Resolve-Path -LiteralPath $ServerExe).Path
+    $runner.Start($exe, [string[]]$a, (Split-Path $exe), $script:startKey)
     if ($runner.JobError) { Add-Log "Note: this server does not end by itself if Forge is ended by force ($($runner.JobError))." }
+    New-LaunchRecord 'Start' (Format-CommandLine -MaskSecrets -Arguments $a) $script:startFacts
     $script:startSnapshot = Get-StartSnapshot
     $script:loadStart = Get-Date
     $script:loadModel = if ($ui.ModelBox.SelectedItem) { [string]$ui.ModelBox.SelectedItem.Path } else { '' }
@@ -2020,6 +2360,7 @@ function Start-Server {
 
 function Stop-Server {
     $script:stopAsked = $true
+    Set-LaunchResult 'Start' 'stopped'
     if ($script:external) {
         # end only the process pinned at adoption, if it is still the same one
         $p = if ($script:adopted) { Get-Process -Id $script:adopted.Id -ErrorAction SilentlyContinue }
@@ -2353,8 +2694,18 @@ function Update-Status {
     if ($script:state -in 'Loading', 'Ready') {
         if (-not $script:external -and -not $runner.Running) {
             if (-not $script:stopAsked) {
+                # the last lines can come after the process ended
+                try { $runner.WaitOutput(2000) } catch { }
+                while ($runner.Lines.TryDequeue([ref]$line)) { Add-ServerLog $line }
                 Hide-Chat
+                # after Ready the memory facts of the start are old: no cause of memory then (the facts stay)
+                $factsNow = if ($script:state -eq 'Loading') { $script:startFacts } else { $null }
                 Set-State 'Failed' ("Exited with code {0}" -f $runner.ExitCode)
+                $failNow = Get-LoadFailure $script:loadLog $runner.ExitCode $factsNow
+                Show-LoadFailure $failNow
+                Set-LaunchResult 'Start' 'exited' $runner.ExitCode $failNow
+                # the lines gave their cause; the next start keeps its own
+                $script:loadLog.Reset()
             }
             return
         }
@@ -2392,8 +2743,10 @@ function Update-Status {
                 Add-Log ("The model was ready after {0:N1} s." -f $took)
             }
             if (-not $script:external) { Save-StartSnapshot }
+            if (-not $script:external) { Set-LaunchResult 'Start' 'ready' }
             if (-not $script:external) { Clear-WentBack }
             Set-State 'Ready' $(if ($script:external) { 'Ready (started outside)' } else { 'Ready' })
+            if (-not $script:external) { Show-GpuTook }
             Show-ToolsWarning $port
             Open-Chat "http://127.0.0.1:$port/"
         }
@@ -3449,17 +3802,29 @@ function Get-TestEnv {
     return $e
 }
 
-# True when the answer of "<program> <option> --version" shows that the program knows the option:
+# True when the answer of "<program> <option> [<value>] --version" shows that the program knows the option:
 # llama-server stops with "error: invalid argument: <option>" at an option that it does not know.
 function Test-OptionAccepted([string]$output) {
     return [bool]($output -match '(?m)^version:' -and $output -notmatch 'invalid argument')
 }
 
+# A llama-server that does not know --fit-target stops at it: the value of the Performance page is left out then,
+# and the log says so. The program is asked only when the list has the option (Test-ServerOption runs it one time).
+function Remove-UnknownFitTarget([string[]]$arguments, [string]$exe, [string]$who) {
+    $i = [array]::IndexOf([string[]]$arguments, '--fit-target')
+    if ($i -lt 0 -or (Test-ServerOption $exe '--fit-target' '1024')) { return [string[]]$arguments }
+    Add-Log "Forge: this llama-server does not know --fit-target. $who leaves GPU memory to keep free out."
+    $l = [System.Collections.Generic.List[string]]::new([string[]]$arguments); $l.RemoveRange($i, [Math]::Min(2, $l.Count - $i))
+    return [string[]]$l
+}
 # --no-agent came to llama.cpp on 2026-06-19, and an older program stops at it. Asked once for each program.
+# An option that takes a value gets a sample value ($value): llama-server reads the next word as the value of the
+# option (common/arg.cpp), so "--fit-target --version" stops at "--version" as a number, and --version never runs.
 $script:optionCache = @{}
-function Test-ServerOption([string]$exe, [string]$option) {
-    $key = "$(Get-ProgramKey $exe)|$option"
-    if (-not $script:optionCache.ContainsKey($key)) { $script:optionCache[$key] = Test-OptionAccepted (Get-ToolOutput $exe @($option, '--version') 15000) }
+function Test-ServerOption([string]$exe, [string]$option, [string]$value = '') {
+    $key = "$(Get-ProgramKey $exe)|$option|$value"
+    $ask = if ($value) { [string[]]@($option, $value, '--version') } else { [string[]]@($option, '--version') }
+    if (-not $script:optionCache.ContainsKey($key)) { $script:optionCache[$key] = Test-OptionAccepted (Get-ToolOutput $exe $ask 15000) }
     return [bool]$script:optionCache[$key]
 }
 
@@ -3538,6 +3903,7 @@ function Show-TestRows {
 }
 
 function Stop-SetupTest([string]$text, [bool]$passed) {
+    Set-LaunchResult 'SetupTest' 'stopped'
     try { if ($script:testCts) { $script:testCts.Cancel() } } catch { }
     try { $script:testRunner.Stop() } catch { }
     $script:test = $null; $script:setupBusy = $false
@@ -3549,23 +3915,22 @@ function Stop-SetupTest([string]$text, [bool]$passed) {
 
 # $modelPath and $ngl are given only by a test run; normally the selected model and the GPU are used
 function Start-SetupTest([string]$modelPath = '', [int]$ngl = -1) {
-    if (Test-WorkRuns) { $ui.SetupText.Text = 'Another task runs now. Try again when it is complete.'; return }
-    if (Test-RestoreNeeded) { $ui.SetupText.Text = $script:restoreRefusal; return }
-    if (-not $modelPath -and $script:state -in 'Loading', 'Ready') { $ui.SetupText.Text = 'Stop the server first. The test loads the model a second time, and the memory is not sufficient for two.'; return }
+    $script:launchProblems = @()     # this test asks no question about the memory
+    if (Test-LaunchRefused 'SetupTest' 'work' $modelPath) { return }
     Set-ServerExe
-    if (-not $script:ServerExe -or -not (Test-Path -LiteralPath $script:ServerExe)) { $ui.SetupText.Text = 'There is no llama-server.exe to test.'; return }
-    if (-not (Test-ProgramFile $script:ServerExe)) { $ui.SetupText.Text = $script:damagedText; return }
+    if (Test-LaunchRefused 'SetupTest' 'model' $modelPath) { return }
     if (-not $modelPath) { $modelPath = [string]$ui.ModelBox.SelectedItem.Path }
-    if (-not $modelPath -or -not (Test-Path -LiteralPath $modelPath)) { $ui.SetupText.Text = 'Select a model in the box at the top first.'; return }
     $hw = Get-Hardware (Split-Path $modelPath)
     $port = Get-FreePort
     $script:testRows = @(); $script:testSettings = $null
     $ui.SetupUseBtn.Visibility = 'Collapsed'
     $exe = (Resolve-Path -LiteralPath $script:ServerExe).Path
     $noAgent = Test-ServerOption $exe '--no-agent'
+    $facts = Get-MemoryFacts
     try { $script:testRunner.Start($exe, (Get-TestArgs $modelPath $port $ngl $noAgent), (Split-Path $exe), '', (Get-TestEnv)) }
     catch { Add-TestRow 'failed' 'llama-server did not start' "$_"; Stop-SetupTest 'The test failed: the server program did not start.' $false; return }
-    $script:test = [pscustomobject]@{ Port = $port; Model = $modelPath; Ngl = $ngl; Started = Get-Date; Hw = $hw; Tail = [System.Collections.Generic.List[string]]::new()
+    New-LaunchRecord 'SetupTest' ("`"$exe`" " + ((Get-TestArgs $modelPath $port $ngl $noAgent | ForEach-Object { if ($_ -match '\s') { '"' + $_ + '"' } else { $_ } }) -join ' ')) $facts
+    $script:test = [pscustomobject]@{ Port = $port; Model = $modelPath; Ngl = $ngl; Started = Get-Date; Hw = $hw; LoadLog = [LoadLog]::new(); Facts = $facts
         Offloaded = -1; Layers = 0; Ask = $null; Asked = $null }
     $script:setupBusy = $true
     $ui.SetupLog.Visibility = 'Visible'
@@ -3581,22 +3946,27 @@ function Update-SetupTest {
     if (-not $t) { return }
     $line = $null
     while ($script:testRunner.Lines.TryDequeue([ref]$line)) {
-        # the layer count that llama.cpp chose; read as the lines come, because the tail keeps only 40
+        # the layer count that llama.cpp chose; read as the lines come
         if ($line -match 'offloaded (\d+)/(\d+) layers to GPU') { $t.Offloaded = [int]$Matches[1]; $t.Layers = [int]$Matches[2] }
-        $t.Tail.Add($line); if ($t.Tail.Count -gt 40) { $t.Tail.RemoveAt(0) }
+        $t.LoadLog.Add($line); Add-LaunchLine $line
         if ($ui.SetupLog.Text.Length -gt 100000) { $ui.SetupLog.Text = $ui.SetupLog.Text.Substring(50000) }
         $ui.SetupLog.AppendText($line + "`r`n"); $ui.SetupLog.ScrollToEnd()
     }
     $secs = [int]((Get-Date) - $t.Started).TotalSeconds
     if (-not $script:testRunner.Running) {
-        $last = @($t.Tail | Where-Object { $_ -match 'error|failed|unable|not enough|out of memory' } | Select-Object -Last 1)
-        Add-TestRow 'failed' 'The server stopped before the model was ready' $(if ($last.Count) { $last[0] } else { "exit code $($script:testRunner.ExitCode)" })
+        # the last lines can come after the process ended
+        try { $script:testRunner.WaitOutput(2000) } catch { }
+        while ($script:testRunner.Lines.TryDequeue([ref]$line)) { $t.LoadLog.Add($line); Add-LaunchLine $line; $ui.SetupLog.AppendText($line + "`r`n") }
+        $failNow = Get-LoadFailure $t.LoadLog $script:testRunner.ExitCode $t.Facts
+        Set-LaunchResult 'SetupTest' 'exited' $script:testRunner.ExitCode $failNow
+        Add-TestRow 'failed' 'The server stopped before the model was ready' (Format-LoadFailure $failNow)
         Stop-SetupTest 'The test failed. The log below has the reason.' $false; return
     }
     if ($t.Ask) { Receive-TestAnswer $t; return }
-    if ($secs -gt 900) { Add-TestRow 'failed' 'The model did not load in 15 minutes' ''; Stop-SetupTest 'The test failed: the load took too long.' $false; return }
+    if ($secs -gt 900) { Set-LaunchResult 'SetupTest' 'timeout'; Add-TestRow 'failed' 'The model did not load in 15 minutes' ''; Stop-SetupTest 'The test failed: the load took too long.' $false; return }
     $h = Get-LlamaHealth ([string]$t.Port)
     if ($h -ne 'ready') { $ui.SetupText.Text = "The test loads the model... $secs s"; return }
+    Set-LaunchResult 'SetupTest' 'ready'
     # the answer must come from the server that this test started
     $owner = Get-PortOwner ([string]$t.Port)
     if (-not $owner.Found -or -not $owner.Proc -or $owner.Proc.Id -ne $script:testRunner.P.Id) {
@@ -3657,20 +4027,12 @@ function Receive-TestAnswer($t) {
 # as they are. The text names each change, so the user sees the values that were there before.
 # ---- Find the fastest settings (plan item 2): the speed test ----
 # One load of the test server for each set of values, with the arguments of Start at the context size of the
-# Context box, on a server with no tools (it asks /tools before its question): --fit and
-# llama-fit-params stop when -ngl or --n-cpu-moe is set, so only a load shows that a set fits. The context
-# size is never a value of the test (rule of 2026-12-08). A set that does not load is not offered.
+# Context box, on a server with no tools (it asks /tools before its question). The sets come from SpeedPlan
+# (src\SpeedPlan.cs): first llama.cpp fits the layers (-ngl auto, --n-cpu-moe 0) with less and less GPU memory kept
+# free (--fit-target 1024, 512, 256), then the values of the boxes, then -ub 2048 and the KV types q8_0 on the best
+# placement. Only a load shows that a set fits. The context size is never a value of the test (rule of 2026-12-08).
+# A set that does not load is not offered.
 $script:speedPrompt = ('Forge measures how fast this model reads a long prompt and writes an answer on this computer. ' * 24).Trim()
-function Get-SpeedSets {
-    $ngl = Get-LayersArg $ui.NglBox.Text; if (-not $ngl) { $ngl = 'auto' }
-    $m = 0; [void][int]::TryParse($ui.MoeBox.Text.Trim(), [ref]$m)
-    # expert layers on the CPU: 4 fewer and 4 more than now, when the box has a value (a model of experts)
-    $moes = if ($m -gt 0) { @(@(($m - 4), $m, ($m + 4)) | Where-Object { $_ -ge 0 } | Select-Object -Unique) } else { @(0) }
-    $sets = [System.Collections.Generic.List[object]]::new()
-    foreach ($x in $moes) { foreach ($ub in '512', '2048') { $sets.Add([pscustomobject]@{ Ngl = $ngl; Moe = [string]$x; UBatch = $ub; Kv = 'f16' }) } }
-    $sets.Add([pscustomobject]@{ Ngl = $ngl; Moe = [string]$m; UBatch = '2048'; Kv = 'q8_0' })
-    return @($sets)
-}
 # Each load has the arguments of Start (Bryan, 2026-12-09: "From the list of Start, with the values of the
 # set"; Codex review F6): the picture file, the threads, the batch sizes and the other values of the
 # Performance page, as Start passes them, from a list that Start-SpeedTest takes one time. Not passed: the
@@ -3678,7 +4040,7 @@ function Get-SpeedSets {
 # request gets the whole context; -lv 4 gives the layer count.
 function Get-SpeedArgs([string[]]$base, [int]$port, $set, [bool]$noAgent = $false) {
     $a = [System.Collections.Generic.List[string]]::new()
-    $drop = @{ '--api-key-file' = 1; '--tools' = 1; '--host' = 1; '--port' = 1 }
+    $drop = @{ '--api-key-file' = 1; '--tools' = 1; '--host' = 1; '--port' = 1; '--fit-target' = 1 }
     for ($i = 0; $i -lt @($base).Count; $i++) {
         $x = [string]$base[$i]
         if ($drop.ContainsKey($x)) { $i += $drop[$x]; continue }
@@ -3689,6 +4051,8 @@ function Get-SpeedArgs([string[]]$base, [int]$port, $set, [bool]$noAgent = $fals
         $j = $a.IndexOf([string]$k)
         if ($j -ge 0 -and $j + 1 -lt $a.Count) { $a[$j + 1] = $vals[$k] } else { $a.Add([string]$k); $a.Add($vals[$k]) }
     }
+    # the free memory of a fitted set; the box of the Performance page does not count in the test
+    if ($set.FitTargetMiB -ge 0) { $a.AddRange([string[]]@('--fit-target', [string]$set.FitTargetMiB)) }
     $a.AddRange([string[]]@('--host', '127.0.0.1', '--port', [string]$port, '-lv', '4'))
     if ($noAgent) { $a.Add('--no-agent') }
     return [string[]]$a
@@ -3697,31 +4061,61 @@ function Get-SpeedArgs([string[]]$base, [int]$port, $set, [bool]$noAgent = $fals
 function Read-SpeedTimings([string]$json) {
     $r = try { $json | ConvertFrom-Json } catch { $null }
     if (-not $r -or -not $r.timings) { return $null }
+    # timings with no generation speed gave no speed: no timings, not the speed 0
+    if ($null -eq $r.timings.predicted_per_second) { return $null }
     return [pscustomobject]@{ Prompt = [double]$r.timings.prompt_per_second; Gen = [double]$r.timings.predicted_per_second }
 }
 # the GPU memory of a load, from the buffer lines of llama.cpp ("CUDA0 model buffer size = 9876.54 MiB"). The
-# buffers of the CPU and of the host (CPU, CPU_Mapped, CUDA_Host) do not count.
+# buffers of the CPU and of the host (CPU, CPU_Mapped, CUDA_Host) do not count. FitReport (src\FitReport.cs) has
+# the rule; it also reads the placement lines of the fit.
 function Read-LoadMemory([string[]]$lines) {
-    $mib = 0.0
-    foreach ($l in $lines) { if ($l -match '\b(CUDA\d+|Vulkan\d+|ROCm\d+|SYCL\d+)\s+[A-Za-z0-9_ ]*?buffer size\s*=\s*([\d.]+)\s*MiB') { $mib += [double]$Matches[2] } }
-    return $mib
+    return [FitReport]::Parse([string[]]@($lines)).GpuBufferMiB
 }
-function Get-SpeedBest($rows) { return @($rows | Where-Object { $_.Loaded -and $_.Gen -gt 0 } | Sort-Object Gen -Descending | Select-Object -First 1)[0] }
-# Use: the layers, the expert layers, -ub, flash attention and the KV types of the set; the context size stays.
-# The other values of the Performance page stay too (Set-TuneValues would clear them).
+# the GPU memory of a load of the speed test: -1 when no buffer line came (not read), so that it wins no mark
+function Get-SpeedGpuMiB($buffers) {
+    $b = @(@($buffers) | Where-Object { $_ })
+    if (-not $b.Count) { return [double]-1 }
+    return [double](Read-LoadMemory $b)
+}
+# the marked row of the table (SpeedPlan.Mark), or null
+function Get-SpeedBest($rows) {
+    $plan = [System.Collections.Generic.List[SpeedRow]]::new()
+    foreach ($r in @($rows)) { if ($r -and $r.R) { $plan.Add($r.R) } }
+    $m = [SpeedPlan]::Mark($plan)
+    if (-not $m) { return $null }
+    return @($rows | Where-Object { $_.R -eq $m })[0]
+}
+# Use: the layers, the expert layers, -ub, flash attention and the KV types of the set; the context size stays (G-9).
+# A set that llama.cpp fitted writes auto, 0 and its free memory (decision 1 of the plan): llama.cpp fits again at
+# each start. The other values of the Performance page stay too (Set-TuneValues would clear them).
 function Use-SpeedResult($row) {
-    if (-not $row) { return '' }
+    if (-not $row -or -not $row.R) { return '' }
+    $set = $row.R.Set
+    $fitted = $set.Ngl -ceq 'auto' -and $set.Moe -ceq '0'
     $changed = [System.Collections.Generic.List[string]]::new()
-    foreach ($f in @(@{ Box = 'NglBox'; Value = $row.Ngl; Name = 'layers on the GPU' }, @{ Box = 'MoeBox'; Value = $row.Moe; Name = 'expert layers on the CPU' }, @{ Box = 'T_UBatch'; Value = $row.UBatch; Name = 'physical batch size' })) {
+    $boxes = @(@{ Box = 'NglBox'; Value = $set.Ngl; Name = 'layers on the GPU' }, @{ Box = 'MoeBox'; Value = $set.Moe; Name = 'expert layers on the CPU' }, @{ Box = 'T_UBatch'; Value = $set.UBatch; Name = 'physical batch size' })
+    if ($fitted) { $boxes += @{ Box = 'T_FitTarget'; Value = $(if ($set.FitTargetMiB -ge 0) { [string]$set.FitTargetMiB } else { '' }); Name = 'GPU memory to keep free' } }
+    foreach ($f in $boxes) {
         $old = ([string]$ui[$f.Box].Text).Trim(); $new = [string]$f.Value
-        if ($old -cne $new) { $changed.Add("$($f.Name) from $(if ($old) { $old } else { 'empty' }) to $new") }
+        if ($old -cne $new) { $changed.Add("$($f.Name) from $(if ($old) { $old } else { 'empty' }) to $(if ($new) { $new } else { 'empty' })") }
         $ui[$f.Box].Text = $new
     }
     if (-not $ui.FaChk.IsChecked) { $ui.FaChk.IsChecked = $true; $changed.Add('flash attention on') }
     foreach ($k in @(@{ Box = 'T_CacheTypeK'; Name = 'cache type K' }, @{ Box = 'T_CacheTypeV'; Name = 'cache type V' })) {
         $c = $ui[$k.Box]; $old = if ($c.SelectedIndex -gt 0) { [string]$c.SelectedItem.Content } else { '' }
-        for ($i = 1; $i -lt $c.Items.Count; $i++) { if ([string]$c.Items[$i].Content -eq [string]$row.Kv) { $c.SelectedIndex = $i } }
-        if ($old -ne [string]$row.Kv) { $changed.Add("$($k.Name) to $($row.Kv)") }
+        for ($i = 1; $i -lt $c.Items.Count; $i++) { if ([string]$c.Items[$i].Content -eq [string]$set.Kv) { $c.SelectedIndex = $i } }
+        if ($old -ne [string]$set.Kv) { $changed.Add("$($k.Name) to $($set.Kv)") }
+    }
+    # LC-1.6: the GPU memory of the set goes into the record of the model, for the State card at Ready. A memory that
+    # was not read (-1) writes nothing. With no record, the record is made from the page as it is now.
+    $path = if ($ui.ModelBox.SelectedItem) { [string]$ui.ModelBox.SelectedItem.Path } else { '' }
+    if ($path -and $row.R.GpuMiB -ge 0) {
+        if (-not $script:modelSettings.ContainsKey($path)) {
+            $rec = Get-ModelSettingsNow
+            foreach ($f in $script:modelMemFields) { $rec | Add-Member -NotePropertyName $f -NotePropertyValue '' -Force }
+            $script:modelSettings[$path] = $rec
+        }
+        $script:modelSettings[$path] | Add-Member -NotePropertyName TestGpuMiB -NotePropertyValue ([string][long][Math]::Round($row.R.GpuMiB)) -Force
     }
     Save-Settings
     Update-CommandLine
@@ -3733,33 +4127,45 @@ function Use-SpeedResult($row) {
 # The run: the test server loads the model one time for each set, and answers one long question. A load
 # that stops, or that does not complete in 15 minutes, is a set that does not fit.
 $script:speedTest = $null; $script:speedBest = $null
+# the state of one run of the test. Plan: the rows for SpeedPlan; Rows: the rows of the table (each with its SpeedRow
+# in R); Set: the set that loads now; Load: the number of loads so far. The boxes of the layers are taken one time.
+function New-SpeedTestState([string]$exe, [string]$model, [string]$ctx, [string[]]$base, [string]$mmproj, [bool]$noAgent, [bool]$fitOpt, [string]$boxNgl, [string]$boxMoe, $problems = @()) {
+    return [pscustomobject]@{ Problems = @($problems); Exe = $exe; Model = $model; Ctx = $ctx; Base = $base; Mmproj = $mmproj; NoAgent = $noAgent
+        FitOpt = $fitOpt; BoxNgl = $boxNgl; BoxMoe = $boxMoe; Note = $(if ($fitOpt) { '' } else { 'This llama-server does not know --fit-target: llama.cpp fits the layers one time, with 1024 MiB free (its default).' })
+        Plan = [System.Collections.Generic.List[SpeedRow]]::new(); Rows = [System.Collections.Generic.List[object]]::new(); Set = $null; Load = 0
+        Port = 0; Started = $null; Ask = $null; Asked = $null; Readings = [System.Collections.Generic.List[double]]::new(); Prompts = [System.Collections.Generic.List[double]]::new()
+        Buffers = [System.Collections.Generic.List[string]]::new(); Lines = [System.Collections.Generic.List[string]]::new(); LoadLog = [LoadLog]::new(); Facts = $null }
+}
+# one row of the table. $readings: the speeds of the questions (the first is the warm-up), for the lowest and highest.
+function New-SpeedResultRow($set, [bool]$loaded, [string]$why, [double]$gen = 0, [double]$prompt = 0, [double]$mib = 0, $fit = $null, $readings = @(), [switch]$Same) {
+    $r = [SpeedRow]::new(); $r.Set = $set; $r.Loaded = $loaded; $r.Gen = $gen; $r.Prompt = $prompt; $r.GpuMiB = $mib; $r.Fit = $fit; $r.SamePlacement = [bool]$Same
+    $counted = @(@($readings) | Select-Object -Skip 1)
+    if ($counted.Count) { $r.GenLow = ($counted | Measure-Object -Minimum).Minimum; $r.GenHigh = ($counted | Measure-Object -Maximum).Maximum } else { $r.GenLow = $gen; $r.GenHigh = $gen }
+    return [pscustomobject]@{ R = $r; Label = [SpeedPlan]::Label($set); Loaded = $loaded; Why = $why; Gen = $gen; Prompt = $prompt; GpuGB = [Math]::Round($mib / 1024, 1); Placement = [SpeedPlan]::Placement($r) }
+}
+function Add-SpeedRow($set, [bool]$loaded, [string]$why, [double]$gen = 0, [double]$prompt = 0, [double]$mib = 0, $fit = $null, $readings = @(), [switch]$Same) {
+    $row = New-SpeedResultRow $set $loaded $why $gen $prompt $mib $fit $readings -Same:$Same
+    $script:speedTest.Plan.Add($row.R); $script:speedTest.Rows.Add($row)
+}
 function Start-SpeedTest {
-    if (Test-WorkRuns) { $ui.SpeedTestText.Text = 'Another task runs now. Try again when it is complete.'; return }
-    if (Test-RestoreNeeded) { $ui.SpeedTestText.Text = $script:restoreRefusal; return }
-    if ($script:state -in 'Loading', 'Ready') { $ui.SpeedTestText.Text = 'Stop the server first: the test loads the model, and the memory is not sufficient for two.'; return }
+    $script:launchProblems = @()
+    if (Test-LaunchRefused 'SpeedTest' 'work') { return }
     Set-ServerExe
-    if (-not $script:ServerExe -or -not (Test-Path -LiteralPath $script:ServerExe)) { $ui.SpeedTestText.Text = 'There is no llama-server.exe to test.'; return }
-    if (-not (Test-ProgramFile $script:ServerExe)) { $ui.SpeedTestText.Text = $script:damagedText; return }
+    if (Test-LaunchRefused 'SpeedTest' 'model') { return }
+    if (-not (Confirm-LaunchMemory 'SpeedTest')) { return }
     $model = [string]$ui.ModelBox.SelectedItem.Path
-    if (-not $model -or -not (Test-Path -LiteralPath $model)) { $ui.SpeedTestText.Text = 'Select a model in the box at the top first.'; return }
     $ctx = $ui.CtxBox.Text.Trim()
-    if ($ctx -notmatch '^\d+$') { $ui.SpeedTestText.Text = 'Set the context size on this page first: the test loads at that size.'; return }
-    $bad = @((Get-TuneArgs).Errors)
-    if ($bad) { $ui.SpeedTestText.Text = "Correct the Performance settings first, as for Start: $($bad[0])"; return }
     # the arguments of Start, taken one time: a box that changes during the test does not change its loads
     $base = [string[]]@(Get-ServerArgs -NoExtra)
+    # the load mode of the extra options: the box is not on the list then (Get-TuneArgs), and the extra options are not
+    $lm = Get-LaunchLoadMode -SpeedTest
+    if ($ui.ExtraBox.Text -match '(^|\s)(--load[-_]mode|-lm)(\s|=|$)' -and $lm -ne 'default') { $base += @('--load-mode', $lm) }
     $mi = [array]::IndexOf($base, '--mmproj')
     $exe = (Resolve-Path -LiteralPath $script:ServerExe).Path
-    $script:speedTest = [pscustomobject]@{ Exe = $exe; Model = $model; Ctx = $ctx; Base = $base; Mmproj = $(if ($mi -ge 0 -and $mi + 1 -lt $base.Count) { $base[$mi + 1] } else { '' }); NoAgent = (Test-ServerOption $exe '--no-agent'); Sets = @(Get-SpeedSets); Index = -1
-        Rows = [System.Collections.Generic.List[object]]::new(); Port = 0; Started = $null; Ask = $null; Asked = $null
-        Buffers = [System.Collections.Generic.List[string]]::new(); Tail = [System.Collections.Generic.List[string]]::new() }
+    $script:speedTest = New-SpeedTestState $exe $model $ctx $base $(if ($mi -ge 0 -and $mi + 1 -lt $base.Count) { $base[$mi + 1] } else { '' }) (Test-ServerOption $exe '--no-agent') (Test-ServerOption $exe '--fit-target' '1024') (Get-LayersArg $ui.NglBox.Text) $ui.MoeBox.Text $script:launchProblems
     $script:speedBest = $null
     $ui.SpeedTestUseBtn.Visibility = 'Collapsed'; $ui.SpeedTestCancelBtn.Visibility = 'Visible'; $ui.SpeedTestBox.Visibility = 'Visible'
     Start-NextSpeedLoad
-}
-function Add-SpeedRow($set, [bool]$loaded, [string]$why, $tm = $null, [double]$mib = 0) {
-    $script:speedTest.Rows.Add([pscustomobject]@{ Ngl = $set.Ngl; Moe = $set.Moe; UBatch = $set.UBatch; Kv = $set.Kv; Loaded = $loaded; Why = $why
-        Prompt = $(if ($tm) { $tm.Prompt } else { 0 }); Gen = $(if ($tm) { $tm.Gen } else { 0 }); GpuGB = [Math]::Round($mib / 1024, 1) })
 }
 # Stops the test server and waits until its process ended (15 s at most), then drops its last lines. The next
 # load must not start before that: the old process can still hold GPU memory, and its lines would count for
@@ -3775,23 +4181,38 @@ function Stop-SpeedServer {
 function Start-NextSpeedLoad {
     $t = $script:speedTest
     Stop-SpeedServer
-    $t.Index++
-    if ($t.Index -ge $t.Sets.Count) { Complete-SpeedTest; return }
-    $t.Port = Get-FreePort; $t.Started = Get-Date; $t.Ask = $null; $t.Buffers.Clear(); $t.Tail.Clear()
-    $set = $t.Sets[$t.Index]
-    try { $script:testRunner.Start($t.Exe, (Get-SpeedArgs $t.Base $t.Port $set $t.NoAgent), (Split-Path $t.Exe), '', (Get-TestEnv)) }
+    $set = [SpeedPlan]::Next($t.Plan, $t.BoxNgl, $t.BoxMoe, $t.FitOpt)
+    if (-not $set) { $t.Set = $null; Complete-SpeedTest; return }
+    $t.Set = $set; $t.Load++
+    $t.Port = Get-FreePort; $t.Started = Get-Date; $t.Ask = $null; $t.Readings.Clear(); $t.Prompts.Clear(); $t.Buffers.Clear(); $t.Lines.Clear(); $t.LoadLog.Reset(); $t.Facts = Get-MemoryFacts
+    $spArgs = Get-SpeedArgs $t.Base $t.Port $set $t.NoAgent
+    $script:launchProblems = @($t.Problems)     # the one question of the test, in the record of each load
+    New-LaunchRecord 'SpeedTest' ("`"$($t.Exe)`" " + (($spArgs | ForEach-Object { if ($_ -match '\s') { '"' + $_ + '"' } else { $_ } }) -join ' ')) $t.Facts "load $($t.Load) of at most $([SpeedPlan]::MaxLoads)"
+    try { $script:testRunner.Start($t.Exe, $spArgs, (Split-Path $t.Exe), '', (Get-TestEnv)) }
     catch { Add-SpeedRow $set $false "the server did not start: $_"; Start-NextSpeedLoad; return }
-    Show-SpeedTable "Load $($t.Index + 1) of $($t.Sets.Count)..."
+    Show-SpeedTable "Load $($t.Load) of at most $([SpeedPlan]::MaxLoads)..."
 }
 # runs on the 300 ms timer while the speed test runs
 function Update-SpeedTest {
     $t = $script:speedTest
-    if (-not $t -or $t.Index -lt 0 -or $t.Index -ge $t.Sets.Count) { return }
-    $set = $t.Sets[$t.Index]
-    $line = $null
+    if (-not $t -or -not $t.Set) { return }
+    $set = $t.Set
+    $n = "Load $($t.Load) of at most $([SpeedPlan]::MaxLoads)"
+    $line = $null; $placed = $false
     while ($script:testRunner.Lines.TryDequeue([ref]$line)) {
         if ($line -match 'buffer size') { $t.Buffers.Add($line) }
-        $t.Tail.Add($line); if ($t.Tail.Count -gt 30) { $t.Tail.RemoveAt(0) }
+        if ($line -match 'MiB used') { $placed = $true }
+        $t.Lines.Add($line); $t.LoadLog.Add($line); Add-LaunchLine $line
+    }
+    # a fitted set whose fit line has the MiB of an earlier set: the same placement, so it stops at once, no measurement
+    if ($placed -and $set.Kind -eq 'fitted' -and -not $t.Ask) {
+        $fit = [FitReport]::Parse($t.Lines)
+        $same = [SpeedPlan]::SamePlacement($t.Plan, $fit)
+        if ($same -ge 0) {
+            Set-LaunchResult 'SpeedTest' 'same'
+            Add-SpeedRow $set $false "the same placement as $([SpeedPlan]::Label($t.Plan[$same].Set)): stopped, no measurement" 0 0 0 $fit -Same
+            Start-NextSpeedLoad; return
+        }
     }
     if ($t.Ask) {
         if (-not $t.Ask.IsCompleted) {
@@ -3800,19 +4221,29 @@ function Update-SpeedTest {
         }
         $tm = $null
         try { if (-not $t.Ask.IsFaulted -and -not $t.Ask.IsCanceled -and $t.Ask.Result.IsSuccessStatusCode) { $tm = Read-SpeedTimings ($t.Ask.Result.Content.ReadAsStringAsync().GetAwaiter().GetResult()) } } catch { }
-        if ($tm) { Add-SpeedRow $set $true '' $tm (Read-LoadMemory @($t.Buffers)) }
+        if ($tm) {
+            $t.Readings.Add($tm.Gen); $t.Prompts.Add($tm.Prompt)
+            # three questions; the first is a warm-up and does not count (section 7 of the brief)
+            if ($t.Readings.Count -lt 3) { Send-SpeedQuestion $t; Show-SpeedTable "${n}: question $($t.Readings.Count + 1) of 3..."; return }
+            Add-SpeedRow $set $true '' ([SpeedPlan]::Speed($t.Readings)) ([SpeedPlan]::Speed($t.Prompts)) (Get-SpeedGpuMiB @($t.Buffers)) ([FitReport]::Parse($t.Lines)) @($t.Readings)
+        }
         elseif (-not $script:testRunner.Running) { Add-SpeedRow $set $false 'the server stopped during the question' }
         else { Add-SpeedRow $set $true 'the answer had no timings' }
         Start-NextSpeedLoad; return
     }
     $secs = [int]((Get-Date) - $t.Started).TotalSeconds
     if (-not $script:testRunner.Running) {
-        $last = @($t.Tail | Where-Object { $_ -match 'error|failed|unable|not enough|out of memory' } | Select-Object -Last 1)
-        Add-SpeedRow $set $false $(if ($last.Count) { $last[0] } else { "the server stopped (exit code $($script:testRunner.ExitCode))" })
+        # the last lines can come after the process ended
+        try { $script:testRunner.WaitOutput(2000) } catch { }
+        while ($script:testRunner.Lines.TryDequeue([ref]$line)) { if ($line -match 'buffer size') { $t.Buffers.Add($line) }; $t.Lines.Add($line); $t.LoadLog.Add($line); Add-LaunchLine $line }
+        $failNow = Get-LoadFailure $t.LoadLog $script:testRunner.ExitCode $t.Facts
+        Set-LaunchResult 'SpeedTest' 'exited' $script:testRunner.ExitCode $failNow
+        Add-SpeedRow $set $false (Format-LoadFailure $failNow)
         Start-NextSpeedLoad; return
     }
-    if ($secs -gt 900) { Add-SpeedRow $set $false 'it did not load in 15 minutes'; Start-NextSpeedLoad; return }
-    if ((Get-LlamaHealth ([string]$t.Port)) -ne 'ready') { Show-SpeedTable "Load $($t.Index + 1) of $($t.Sets.Count): $secs s"; return }
+    if ($secs -gt 900) { Set-LaunchResult 'SpeedTest' 'timeout'; Add-SpeedRow $set $false 'it did not load in 15 minutes'; Start-NextSpeedLoad; return }
+    if ((Get-LlamaHealth ([string]$t.Port)) -ne 'ready') { Show-SpeedTable "${n}: $secs s"; return }
+    Set-LaunchResult 'SpeedTest' 'ready'
     # the answer must come from the server that this test started
     $owner = Get-PortOwner ([string]$t.Port)
     if (-not $owner.Found -or -not $owner.Proc -or $owner.Proc.Id -ne $script:testRunner.P.Id) { Add-SpeedRow $set $false 'another program answered on the test port'; Start-NextSpeedLoad; return }
@@ -3824,9 +4255,13 @@ function Update-SpeedTest {
         Complete-SpeedTest "The test stopped: $($toolsRow.Name) ($($toolsRow.Detail)). No question was sent." -Stopped
         return
     }
-    $t.Ask = Start-TestQuestion $t.Port ($script:speedPrompt + ' Now write a story of five sentences about a lighthouse.') 128
+    Send-SpeedQuestion $t
+    Show-SpeedTable "${n}: it loaded, and it answers..."
+}
+# one question; each one starts with its number, so no question takes its prompt from the cache of the one before
+function Send-SpeedQuestion($t) {
+    $t.Ask = Start-TestQuestion $t.Port ("Question $($t.Readings.Count + 1). " + $script:speedPrompt + ' Now write a story of five sentences about a lighthouse.') 128
     $t.Asked = Get-Date
-    Show-SpeedTable "Load $($t.Index + 1) of $($t.Sets.Count): it loaded, and it answers..."
 }
 function Complete-SpeedTest([string]$text = 'The test is complete.', [switch]$Stopped) {
     Stop-SpeedServer
@@ -3834,10 +4269,18 @@ function Complete-SpeedTest([string]$text = 'The test is complete.', [switch]$St
     if (-not $t) { return }
     # a test that stopped offers no set
     $script:speedBest = if ($Stopped) { $null } else { Get-SpeedBest $t.Rows }
+    $note = [SpeedPlan]::MarkNote($t.Plan)
     $script:speedFor = [pscustomobject]@{ Model = [string]$t.Model; Ctx = [string]$t.Ctx; Mmproj = [string]$t.Mmproj }
     $ui.SpeedTestCancelBtn.Visibility = 'Collapsed'
     $ui.SpeedTestUseBtn.Visibility = if ($script:speedBest) { 'Visible' } else { 'Collapsed' }
-    $script:speedDoneText = if ($Stopped) { $text } elseif ($script:speedBest) { "$text The fastest set that fits is marked. Use these settings writes it on this page." } else { "$text No set loaded at this context size." }
+    # with no marked set, the summary says whether a set loaded: a set that loaded and gave no speed (a question that
+    # failed) names its reason (nit 6 of the review of 25a830f). It never says that the sets loaded: some may not have.
+    # A measured row whose answers gave the speed 0 has no reason: then the sentence says that.
+    $noSpeed = @($t.Rows | Where-Object { $_.Loaded -and $_.Gen -le 0 })
+    $done = if ($Stopped) { $text } elseif ($script:speedBest) { "$text The marked set (>) is the best one that loaded. Use these settings writes it on this page.$(if ($note) { ' ' + $note })" }
+            elseif ($noSpeed.Count) { "$text No set gave a speed. $(if ($noSpeed[0].Why) { "The test question failed: $($noSpeed[0].Why.TrimEnd('.'))." } else { 'The answers of the test question gave a speed of 0.' })" }
+            else { "$text No set loaded at this context size." }
+    $script:speedDoneText = if ($t.Note) { "$done $($t.Note)" } else { $done }
     Show-SpeedTable $script:speedDoneText $t
     Update-SpeedUseBtn
 }
@@ -3862,6 +4305,7 @@ function Update-SpeedUseBtn {
 }
 function Stop-SpeedTest {
     if (-not $script:speedTest) { return }
+    Set-LaunchResult 'SpeedTest' 'stopped'
     try { if ($script:testCts) { $script:testCts.Cancel() } } catch { }
     Complete-SpeedTest 'The test was cancelled.' -Stopped
 }
@@ -3869,13 +4313,17 @@ function Show-SpeedTable([string]$status, $t = $script:speedTest) {
     if ($status) { $ui.SpeedTestText.Text = $status }
     if (-not $t) { return }
     $best = Get-SpeedBest $t.Rows
+    $inv = [Globalization.CultureInfo]::InvariantCulture
     $lines = [System.Collections.Generic.List[string]]::new()
-    $lines.Add('-ngl   --n-cpu-moe   -ub    KV       prompt t/s   gen t/s   GPU')
+    # the mark is the sign "> " at the start of its row, so a narrow window shows it too; the other rows and the
+    # header start with two spaces, and the column of the labels stays straight
+    $lines.Add('  set                                  generation (low to high)    prompt t/s   GPU       what llama.cpp did')
     foreach ($r in $t.Rows) {
-        $head = '{0,-6} {1,-13} {2,-6} {3,-7}' -f $r.Ngl, $r.Moe, $r.UBatch, $r.Kv
-        $row = if (-not $r.Loaded) { "$head  does not fit: $($r.Why)" }
-               elseif ($r.Gen -le 0) { "$head  loaded, no speed: $($r.Why)" }
-               else { [string]::Format([Globalization.CultureInfo]::InvariantCulture, '{0} {1,11:N1} {2,9:N1}   {3:N1} GB{4}', $head, $r.Prompt, $r.Gen, $r.GpuGB, $(if ($r -eq $best) { '   <- fastest' } else { '' })) }
+        $head = $(if ($r -eq $best) { '> ' } else { '  ' }) + ('{0,-36}' -f $r.Label)
+        $row = if ($r.R.SamePlacement) { "$head stopped: $($r.Why)" -replace 'stopped: stopped: ', 'stopped: ' }
+               elseif (-not $r.Loaded) { "$head did not load: $($r.Why)" }
+               elseif ($r.Gen -le 0) { "$head loaded, no speed: $($r.Why)" }
+               else { [string]::Format($inv, '{0} {1,5:N1} t/s ({2:N1} to {3:N1})   {4,9:N1}   {5}   {6}', $head, $r.Gen, $r.R.GenLow, $r.R.GenHigh, $r.Prompt, $(if ($r.R.GpuMiB -lt 0) { 'GPU not read' } else { [string]::Format($inv, '{0,4:N1} GB', $r.GpuGB) }), $r.Placement) }
         $lines.Add($row)
     }
     $ui.SpeedTestBox.Text = $lines -join "`r`n"
@@ -6060,12 +6508,16 @@ function Test-WindowHidden { return [bool]($script:trayOn -and -not $win.IsVisib
 
 # The memory of the NVIDIA card, each 3 s. Nobody sees it while the window is hidden, so nothing is read then. The
 # health check and /metrics go on: the menu shows the speed, and a server that ends must show.
+# the used and total MiB of the NVIDIA card: the number of the State card and the text of the bar at the bottom
+function Show-GpuNumbers([int]$used, [int]$total) {
+    $script:gpuMem = @($used, $total)
+    $ui.VramText.Text = 'GPU memory: {0} / {1} GB' -f (Format-GpuGb $used), (Format-GpuGb $total)
+}
 function Update-GpuNumbers {
     if ($script:tick % 3 -ne 0 -or -not $script:nvidiaSmi -or (Test-WindowHidden)) { return }
     try {
         $v = (& $script:nvidiaSmi '--query-gpu=memory.used,memory.total' '--format=csv,noheader,nounits' | Select-Object -First 1) -split ','
-        $script:gpuMem = @([int]$v[0].Trim(), [int]$v[1].Trim())
-        $ui.VramText.Text = 'GPU memory: {0} / {1} GB' -f (Format-GpuGb $script:gpuMem[0]), (Format-GpuGb $script:gpuMem[1])
+        Show-GpuNumbers ([int]$v[0].Trim()) ([int]$v[1].Trim())
     } catch { }
 }
 
@@ -6141,7 +6593,7 @@ $ui.CopyKeyBtn.Add_Click({
     [Windows.Clipboard]::SetText($k)
     Add-Log 'The API key is on the clipboard.'
 })
-$ui.RescanBtn.Add_Click({ Update-Models; Update-CommandLine })
+$ui.RescanBtn.Add_Click({ Update-ModelBox; Update-CommandLine })
 # Copy gives the command line as Start would run it now (secrets masked), not an older text of the box: a file
 # can change after the last update of the box, for example the picture file. The clipboard is one step, so the
 # self test can take the text and leave the clipboard of the user alone.
@@ -6154,6 +6606,7 @@ $ui.SpeedTestCancelBtn.Add_Click({ try { Stop-SpeedTest } catch { $ui.SpeedTestT
 $ui.ModelSetBtn.Add_Click({ try { Use-ModelSettings } catch { Add-Log "Failed: $_" } })
 $ui.SpeedTestUseBtn.Add_Click({ try { if (-not (Test-SpeedResultFits)) { $ui.SpeedTestText.Text = $script:speedUseOff; return }; $ui.SpeedTestText.Text = Use-SpeedResult $script:speedBest; $ui.SpeedTestUseBtn.Visibility = 'Collapsed' } catch { $ui.SpeedTestText.Text = "Failed: $_" } })
 $ui.ClearBtn.Add_Click({ $ui.LogBox.Clear(); $script:logLines.Clear() })
+$ui.CopyStartBtn.Add_Click({ try { Copy-LastLaunch } catch { Add-Log "Copy failed: $_" } })
 $ui.LogFilterBox.Add_TextChanged({ try { Show-LogLines } catch { } })
 $ui.StartBtn.Add_Click({ try { Start-Server } catch { Add-Log "Start failed: $_"; Set-State 'Failed' 'Start failed' } })
 $ui.StopBtn.Add_Click({ Stop-Server })
@@ -6304,7 +6757,138 @@ $timer.Add_Tick({ try { Update-Status } catch { }; try { Update-TrayText } catch
 $taskTimer = [Windows.Threading.DispatcherTimer]::new()
 $taskTimer.Interval = [TimeSpan]::FromMilliseconds(300)
 $taskTimer.Add_Tick({ try { Update-Tasks } catch { Add-UpdLog "Task error: $_" }; try { Update-LoadBar } catch { }; try { Update-SetupProgress } catch { }; try { Update-SetupTest } catch { }; try { Update-HfJobs } catch { }; try { Clear-StaleBusy } catch { }; try { Update-SetupNext } catch { }; try { Update-DetailButtons } catch { }; try { Update-GoBackBtn -Timer } catch { }; try { Update-SpeedTest } catch { $ui.SpeedTestText.Text = "Failed: $_" }; try { Update-SpeedTestBtn } catch { }; try { [void](Receive-ShowSignal) } catch { } })
+# The docs (README.md, CHANGELOG.md, docs\): the local targets of the links and pictures of a Markdown or HTML text.
+# Markdown [text](target) and ![text](target), and HTML href="..." and src="...". A web link (http:, https:,
+# mailto:) and a link to a place on the page (#name) are not local.
+function Get-DocLinks([string]$text) {
+    $t = [System.Collections.Generic.List[string]]::new()
+    foreach ($m in [regex]::Matches($text, '!?\[[^\]]*\]\(\s*([^)\s]+)(?:\s+"[^"]*")?\s*\)')) { $t.Add($m.Groups[1].Value) }
+    foreach ($m in [regex]::Matches($text, '(?i)\b(?:href|src)\s*=\s*"([^"]*)"')) { $t.Add($m.Groups[1].Value) }
+    return @($t | Where-Object { $_ -and $_ -notmatch '^(?i)(https?|mailto):' -and -not $_.StartsWith('#') } | Select-Object -Unique)
+}
+# Each local target of a text whose file is not there, from the folder of that file. For file#name only the file
+# counts. Each part of the path must be equal by case to a name that the folder holds: GitHub Pages tells Perf.png
+# from perf.png, Windows does not. $root is the root of the site of the file (GitHub Pages serves docs\ as its root):
+# a link that leaves it, or that starts with / (the root of the host), gives 404 there.
+function Get-DocLinkProblems([string]$text, [string]$dir, [string]$root = $dir) {
+    $out = [System.Collections.Generic.List[string]]::new()
+    $top = [System.IO.Path]::GetFullPath($root).TrimEnd('\')
+    foreach ($link in @(Get-DocLinks $text)) {
+        $cur = $dir; $ok = $link -notmatch '^[\\/]'   # a browser reads \ as /
+        foreach ($part in (($link -split '#', 2)[0] -split '[\\/]')) {
+            if (-not $ok) { break }
+            if (-not $part -or $part -eq '.') { continue }
+            if ($part -eq '..') {
+                if ([System.IO.Path]::GetFullPath($cur).TrimEnd('\') -ieq $top) { $ok = $false; break }
+                $cur = Split-Path $cur -Parent; continue
+            }
+            $names = @(Get-ChildItem -LiteralPath $cur -Force -ErrorAction SilentlyContinue | ForEach-Object { $_.Name })
+            if ($names -cnotcontains $part) { $ok = $false; break }
+            $cur = Join-Path $cur $part
+        }
+        if (-not $ok) { $out.Add($link) }
+    }
+    return @($out)
+}
+# The pictures that -Snapshot writes into docs\screenshots (Setup-VS only with -SetupTest 'vsnocpp=...'). The block of
+# -Snapshot writes no other name, and the self test checks that the docs show no other picture.
+$script:snapshotPictures = @('Loading-Server', 'Loading-Chat', 'Server', 'Ready-Server', 'Failed-Server', 'Perf', 'Perf-SpeedTest', 'Update', 'Chat', 'Models', 'Setup', 'Setup-VS', 'Setup-Source', 'Setup-Model', 'Perf-Generation')
+# The sample states of the pictures Ready-Server, Failed-Server and Perf-SpeedTest: each fills the window from sample
+# data through the functions of the window. No server starts, no request goes out, no file is written. Each
+# Show-Sample* returns what it changed, and its Reset-Sample* puts that back.
+function Get-SampleKeep {
+    return [pscustomobject]@{ State = $script:state; StateText = $ui.StateText.Text; Live = $script:live; Gpu = $script:gpuMem; External = $script:external
+        StartFacts = $script:startFacts; LoadModel = $script:loadModel; LastLaunch = $script:lastLaunch; Hidden = $script:hidden
+        LogText = $ui.LogBox.Text; LogLines = [string[]]$script:logLines.ToArray(); VramText = $ui.VramText.Text
+        LivePanel = $ui.LivePanel.Visibility; LiveText = $ui.LiveText.Text; SlotsText = $ui.SlotsText.Text; SpeedText = $ui.SpeedText.Text
+        TookVis = $ui.GpuTookText.Visibility; TookText = $ui.GpuTookText.Text; FailPanel = $ui.FailPanel.Visibility; FailText = $ui.FailText.Text; FailRemedy = $ui.FailRemedy.Text
+        SpeedTest = $script:speedTest; SpeedBest = $script:speedBest; SpeedFor = $script:speedFor; SpeedDone = $script:speedDoneText
+        SpeedTestText = $ui.SpeedTestText.Text; SpeedTestBox = $ui.SpeedTestBox.Text; BoxVis = $ui.SpeedTestBox.Visibility; UseVis = $ui.SpeedTestUseBtn.Visibility; UseOn = $ui.SpeedTestUseBtn.IsEnabled; CancelVis = $ui.SpeedTestCancelBtn.Visibility }
+}
+function Restore-SampleKeep($k) {
+    $script:live = $k.Live; $script:gpuMem = $k.Gpu; $script:external = $k.External; $script:startFacts = $k.StartFacts; $script:loadModel = $k.LoadModel
+    $script:lastLaunch = $k.LastLaunch; $script:hidden = $k.Hidden
+    Set-State $k.State $k.StateText
+    $ui.VramText.Text = $k.VramText
+    $ui.LivePanel.Visibility = $k.LivePanel; $ui.LiveText.Text = $k.LiveText; $ui.SlotsText.Text = $k.SlotsText; $ui.SpeedText.Text = $k.SpeedText
+    $ui.GpuTookText.Visibility = $k.TookVis; $ui.GpuTookText.Text = $k.TookText; $ui.FailPanel.Visibility = $k.FailPanel; $ui.FailText.Text = $k.FailText; $ui.FailRemedy.Text = $k.FailRemedy
+    $script:speedTest = $k.SpeedTest; $script:speedBest = $k.SpeedBest; $script:speedFor = $k.SpeedFor; $script:speedDoneText = $k.SpeedDone
+    $ui.SpeedTestText.Text = $k.SpeedTestText; $ui.SpeedTestBox.Text = $k.SpeedTestBox; $ui.SpeedTestBox.Visibility = $k.BoxVis; $ui.SpeedTestUseBtn.Visibility = $k.UseVis; $ui.SpeedTestUseBtn.IsEnabled = $k.UseOn; $ui.SpeedTestCancelBtn.Visibility = $k.CancelVis
+    $script:logLines.Clear(); $script:logLines.AddRange($k.LogLines); $ui.LogBox.Text = $k.LogText
+}
+# Ready: the live numbers of a card with 12 GB, the slots, and the GPU memory that the server took (Show-GpuTook,
+# with a stand-in for the reading of the GPU only during that call)
+function Show-SampleReady {
+    $k = Get-SampleKeep
+    $script:external = $false; $script:hidden = 0; $script:lastLaunch = $null; $script:loadModel = ''
+    Set-State 'Ready' 'Ready'
+    Show-GpuNumbers 10394 12227
+    $l = New-LiveNumbers; $l.Gen = 42.7; $l.Prompt = 611.3; $l.RamUsed = 21; $l.RamTotal = 64
+    # the context of the Context size box when it is a number, and the 4 slots that the server makes by default
+    $ctx = 0; if (-not [int]::TryParse($ui.CtxBox.Text.Trim(), [ref]$ctx) -or $ctx -le 0) { $ctx = 32768 }
+    # the busy slot holds 3,412 tokens, or half of a smaller context: never more than it has
+    $l.Slots = [pscustomobject]@{ Busy = 1; Idle = 3; Used = [Math]::Min(3412, [int][Math]::Floor($ctx / 2)); Ctx = $ctx }
+    $script:live = $l
+    Show-Live
+    $before = [MemoryFacts]::new(); $before.GpuFreeMiB = 11035; $before.GpuTotalMiB = 12227; $script:startFacts = $before
+    $keepFacts = ${function:Get-MemoryFacts}
+    try {
+        ${function:Get-MemoryFacts} = { $n = [MemoryFacts]::new(); $n.GpuFreeMiB = 1106; $n.GpuTotalMiB = 12227; $n.GpuCount = 1; $n }
+        Show-GpuTook
+    } finally { ${function:Get-MemoryFacts} = $keepFacts }
+    # lines that llama-server prints at the default level, from the format strings of the build of 2026-12-11
+    # (tools\server\server-common.h: the prefix "srv  " or "slot " and the first 12 letters of the function), in the order
+    # of a start of that build (server_run_instance: the load, "model loaded", then the listening line); the last ones
+    # are those of the busy slot, with the speed of the sample
+    $sampleLines = @('load_tensors: offloaded 42/42 layers to GPU', 'srv  server_run_i: model loaded', 'srv  server_on_li: listening on http://127.0.0.1:8080',
+        'slot launch_slot_: id  0 | task 12 | processing task, is_child = 0',
+        [string]::Format([Globalization.CultureInfo]::InvariantCulture, 'slot print_timing: id  0 | task 12 | n_gen = {0,6}, tg = {1,6:F2} t/s, tg_3s = {1,6:F2} t/s', 512, $l.Gen))
+    foreach ($line in $sampleLines) { Add-Log $line }
+    return $k
+}
+function Reset-SampleReady($k) { Restore-SampleKeep $k }
+# the lines of a load on a GPU with too little free memory, and the diagnosis of LoadDiagnosis for them (the samples of
+# the Failed state and of the set of the speed test that did not load)
+$script:sampleFailLines = @('0.00.700.000 I load_tensors: offloaded 42/42 layers to GPU', '0.00.968.863 E ggml_backend_cuda_buffer_type_alloc_buffer: allocating 8469.32 MiB on device 0: cudaMalloc failed: out of memory')
+function Get-SampleLoadFailure {
+    $log = [LoadLog]::new()
+    foreach ($line in $script:sampleFailLines) { $log.Add($line) }
+    $f = [MemoryFacts]::new(); $f.GpuFreeMiB = 5000; $f.GpuTotalMiB = 12227; $f.GpuCount = 1; $f.CommitFreeMiB = 30720; $f.CommitLimitMiB = 127386
+    return [LoadDiagnosis]::Classify($log, 1, $f)
+}
+# Failed: the cause and its remedy from LoadDiagnosis for the lines of a GPU with too little free memory
+function Show-SampleFailed {
+    $k = Get-SampleKeep
+    $fail = Get-SampleLoadFailure
+    Set-State 'Failed' 'Failed'
+    foreach ($line in $script:sampleFailLines) { Add-Log $line }
+    Show-LoadFailure $fail
+    return $k
+}
+function Reset-SampleFailed($k) { Restore-SampleKeep $k }
+# A speed test that is complete, for the model and the context of the boxes (so Use these settings is on): a marked
+# set, a set with the placement of an earlier one, a set that did not load, and two measured sets
+function Show-SampleSpeedTest {
+    $k = Get-SampleKeep
+    $model = if ($ui.ModelBox.SelectedItem) { [string]$ui.ModelBox.SelectedItem.Path } else { '' }
+    $mm = if ($ui.VisionChk.IsChecked -and $model) { [string](Get-ModelMmproj $model) } else { '' }
+    # the table shows, as Start-SpeedTest shows it (it is hidden until a test runs)
+    $ui.SpeedTestBox.Visibility = 'Visible'
+    $script:speedTest = New-SpeedTestState 'llama-server.exe' $model $ui.CtxBox.Text.Trim() @() $mm $false $true 'auto' '0'
+    $mk = { param($kind, $ngl, $moe, $ub, $kv, $target) $x = [SpeedSet]::new(); $x.Kind = $kind; $x.Ngl = $ngl; $x.Moe = $moe; $x.UBatch = $ub; $x.Kv = $kv; $x.FitTargetMiB = $target; $x }
+    $fit = [FitReport]::Parse([string[]]@('common_params_fit_impl:   - CUDA0 (NVIDIA GeForce RTX 4070): 41 layers (29 overflowing),  9929 MiB used,  1105 MiB free', 'load_tensors: offloaded 42/42 layers to GPU'))
+    Add-SpeedRow (& $mk 'fitted' 'auto' '0' '512' 'f16' 1024) $true '' 31.0 600.2 9929 $fit @(5.1, 30.5, 31.5)
+    Add-SpeedRow (& $mk 'fitted' 'auto' '0' '512' 'f16' 512) $false 'the same placement as auto, 1024 MiB free: stopped, no measurement' 0 0 0 $fit -Same
+    Add-SpeedRow (& $mk 'yours' '99' '0' '512' 'f16' -1) $false (Format-LoadFailure (Get-SampleLoadFailure))
+    Add-SpeedRow (& $mk 'ub' 'auto' '0' '2048' 'f16' 1024) $true '' 32.4 655.4 10240 $fit @(5.3, 32.1, 32.6)
+    Add-SpeedRow (& $mk 'kv' 'auto' '0' '512' 'q8_0' 1024) $true '' 30.2 590.8 9300 $fit @(5.0, 29.9, 30.6)
+    Complete-SpeedTest
+    return $k
+}
+function Reset-SampleSpeedTest($k) { Restore-SampleKeep $k }
+
 $win.Add_Closing({ param($sender, $e) Invoke-Closing $e })
+$win.Add_Activated($script:onActivated)
 
 if ($SelfTest) {
     # A check that must hold. It prints "check ok" or "check FAILED"; one FAILED check makes the
@@ -6318,6 +6902,21 @@ if ($SelfTest) {
     # is never a pass: it is not a check.
     $script:selfSkips = [System.Collections.Generic.List[string]]::new()
     function Skip-SelfPart([string]$what, [string]$why) { $script:selfSkips.Add("$what ($why)"); "skipped: $what ($why)" }
+    # No check starts a file that is not a program, also when Test-ProgramFile is a stand-in. Windows can show a
+    # dialog for such a file ("Unsupported 16-Bit Application") and wait for a click, so the self test would wait
+    # until it is stopped. Each start for a version or an option read goes through $script:startProbe. Here the
+    # self test puts a guard on it: the real test of the headers, kept before any stand-in, runs first, and a file
+    # that fails it is not started. The guard keeps the file name and the callers; a check near the end lists them.
+    $script:selfPeTest = ${function:Test-ProgramFile}
+    $script:selfRealProbe = $script:startProbe
+    $script:selfBadStarts = [System.Collections.Generic.List[string]]::new()
+    $script:startProbe = { param($psi)
+        if (-not (& $script:selfPeTest $psi.FileName)) {
+            $from = @(Get-PSCallStack | Select-Object -Skip 1 -First 4 | ForEach-Object { $_.Command }) -join ' < '
+            $script:selfBadStarts.Add("$([System.IO.Path]::GetFileName(([string]$psi.FileName).TrimEnd('\'))) from $from")
+            throw 'the self test starts no file that is not a program'
+        }
+        & $script:selfRealProbe $psi }
     # Plan item 4: the new functions that a check needs. On a copy without them, the check fails at once and
     # changes nothing: it swaps no function, queues no work and calls no old function in their place (an old
     # function can show a box, or reach the Forge of the user).
@@ -7020,29 +7619,132 @@ if ($SelfTest) {
     Assert-Check (($toolsRows -join ' ') -ceq 'ok failed failed failed failed') "the Setup test goes on only when /tools answers 403 (403, 200, 404, 401, none -> $($toolsRows -join ', '))"
     $optRows = @((Test-OptionAccepted "version: 1.1.1-dev (build 13039, commit e07f2c6cb)`nbuilt with MSVC"), (Test-OptionAccepted 'error: invalid argument: --no-agent'), (Test-OptionAccepted ''))
     Assert-Check (($optRows -join ' ') -ceq 'True False False') "an option counts as known only when the program prints its version ($($optRows -join ', '))"
-    # Find the fastest settings (plan AC-2.1, 2.2, 2.3, 2.5), offline: the sets, the speed, the memory, Use
-    $keepSpeed = @{ Ctx = $ui.CtxBox.Text; Ngl = $ui.NglBox.Text; Moe = $ui.MoeBox.Text; Ub = $ui['T_UBatch'].Text; Fa = $ui.FaChk.IsChecked; K = $ui['T_CacheTypeK'].SelectedIndex; V = $ui['T_CacheTypeV'].SelectedIndex }
+    # Review of pull request #3, item 1: llama-server reads the word after an option that takes a value as that value
+    # (common/arg.cpp), so "--fit-target --version" stops with "invalid stoull argument". Test-ServerOption gives such
+    # an option a sample value. The real Test-ServerOption and Remove-UnknownFitTarget run; Get-ToolOutput is a stand-in
+    # that answers as llama-server does, and Get-ProgramKey gives a key with no file.
+    $keepTo = @{ Tool = ${function:Get-ToolOutput}; Key = ${function:Get-ProgramKey}; Cache = $script:optionCache }
+    $to = [ordered]@{}; $toErr = ''
     try {
-        $ui.CtxBox.Text = '64768'; $ui.NglBox.Text = '99'; $ui.MoeBox.Text = '32'; $ui['T_UBatch'].Text = ''; $ui.FaChk.IsChecked = $false; $ui['T_CacheTypeK'].SelectedIndex = 0; $ui['T_CacheTypeV'].SelectedIndex = 0
-        $sets = @(Get-SpeedSets)
-        $baseT = @('-m', 'C:\m\Big.gguf', '--jinja', '-c', '64768', '-ngl', '99', '--n-cpu-moe', '32', '-t', '12', '--host', '127.0.0.1', '--port', '8080', '--metrics')
-        $argSets = @($sets | ForEach-Object { , @(Get-SpeedArgs $baseT 8123 $_ $true) })
-        $ctxOk = @($argSets | Where-Object { (' ' + ($_ -join ' ') + ' ') -match ' -c 64768 ' }).Count
-        $moeSeen = (@($argSets | ForEach-Object { if (($_ -join ' ') -match '--n-cpu-moe (\d+)') { $Matches[1] } }) | Select-Object -Unique) -join ','
-        $shapeBad = @($argSets | Where-Object { $j = ' ' + ($_ -join ' ') + ' '; $j -notmatch ' -ngl 99 ' -or $j -notmatch ' -ub (512|2048) ' -or $j -notmatch ' -fa on ' -or $j -notmatch ' -ctk (f16|q8_0) ' -or $j -notmatch ' -ctv (f16|q8_0) ' }).Count
-        Assert-Check ($sets.Count -eq 7 -and $ctxOk -eq 7 -and $moeSeen -eq '28,32,36' -and $shapeBad -eq 0) "the tune loads each set at the context of the Context box ($($sets.Count) sets | at 64768: $ctxOk | expert layers [$moeSeen] | other shape: $shapeBad)"
+        $script:optionCache = @{}; $script:toCalls = [System.Collections.Generic.List[string]]::new()
+        ${function:Get-ProgramKey} = { param([string]$exe) "key of $exe" }
+        ${function:Get-ToolOutput} = { param([string]$exe, [string[]]$arguments, [int]$ms = 8000) $script:toCalls.Add($arguments -join ' ')
+            if ($arguments.Count -ge 2 -and $arguments[0] -ceq '--fit-target' -and $arguments[1] -ceq '--version') { return "error while handling argument `"--fit-target`": invalid stoull argument" }
+            "version: 1.1.1-dev (build 13039, commit e07f2c6cb)`nbuilt with MSVC" }
+        $toExe = 'C:\forge-test\llama-server.exe'
+        $to.Kept = (Remove-UnknownFitTarget ([string[]]@('-m', 'x.gguf', '--fit-target', '512', '-c', '4096')) $toExe 'Start') -join ' '
+        $to.Again = (Remove-UnknownFitTarget ([string[]]@('--fit-target', '256')) $toExe 'The speed test') -join ' '
+        $to.NoValue = "$(Test-ServerOption $toExe '--no-agent') $(Test-ServerOption $toExe '--no-agent')"
+        # the answer with a value is not the answer with none: the key of the cache has the value
+        $to.Bare = "$(Test-ServerOption $toExe '--fit-target')"
+        $to.Calls = $script:toCalls -join ' | '
+    } catch { $toErr = "$_" } finally {
+        ${function:Get-ToolOutput} = $keepTo.Tool; ${function:Get-ProgramKey} = $keepTo.Key; $script:optionCache = $keepTo.Cache
+    }
+    $toWant = [ordered]@{ Kept = '-m x.gguf --fit-target 512 -c 4096'; Again = '--fit-target 256'; NoValue = 'True True'; Bare = 'False'; Calls = '--fit-target 1024 --version | --no-agent --version | --fit-target --version' }
+    $toDiff = @($toWant.Keys | Where-Object { [string]$to[$_] -cne [string]$toWant[$_] } | ForEach-Object { "$_ [$($to[$_])], want [$($toWant[$_])]" })
+    Assert-Check (-not $toErr -and $toDiff.Count -eq 0) "an option that takes a value is asked with a sample value, one time for each program (item 1 of the review; error: [$toErr] | differs: $($toDiff -join ' ; '))"
+    # The same on the real program, when there is one: the answer for --fit-target agrees with its --help text. An old
+    # build that does not know the option passes too. With no program nothing is compared. A program that is here
+    # but gives no help text fails: then nothing was compared, and the check must not pass.
+    $fitHelp = if ($script:ServerExe -and (Test-Path -LiteralPath $script:ServerExe)) { Get-ToolOutput $script:ServerExe @('--help') 15000 } else { $null }
+    if ($null -eq $fitHelp) { Assert-Check $true 'the answer for --fit-target agrees with --help (no llama-server here: not compared)' }
+    elseif ($fitHelp -notmatch '(?m)^\s*-h,\s+--help') { Assert-Check $false 'the answer for --fit-target agrees with --help (this llama-server gave no help text, so nothing was compared)' }
+    else {
+        $fitInHelp = $fitHelp -match '--fit-target(?![\w-])'; $fitKnown = Test-ServerOption $script:ServerExe '--fit-target' '1024'
+        Assert-Check ($fitInHelp -eq $fitKnown) "the answer for --fit-target agrees with --help of this llama-server (in the help text: $fitInHelp | Test-ServerOption: $fitKnown)"
+    }
+    # Review of pull request #3, item 4: brackets in the name of the models folder or of a model. PowerShell reads "[" and
+    # "]" in a -Path or a -like pattern as a pattern: "Models [fast]" matches "Models f", and not itself. Get-Models lists
+    # the models of the folder itself, the part count of a split model with "[" in its name is right, the signature of the
+    # folder has the same files, and Update-Models puts the models in the box. The folders are made with .NET, not with a
+    # -Path. Then the folder step of Start-ModelDownload (New-Item -Path) in such a folder, with no network.
+    $bkRoot = Join-Path ([System.IO.Path]::GetTempPath()) ('forge-models-test-' + [guid]::NewGuid().ToString('N'))
+    $bkDir = Join-Path $bkRoot 'Models [fast]'
+    $keepBk = @{ Dir = $script:ModelsDir; Sel = [string]$ui.ModelBox.SelectedItem.Path; Sig = $script:modelsSignature }
+    $bk = [ordered]@{}; $bkErr = ''
+    try {
+        foreach ($d in $bkDir, (Join-Path $bkRoot 'Models f')) { [void][System.IO.Directory]::CreateDirectory($d) }
+        foreach ($n in 'Fast-Q4.gguf', 'Big [x]-00001-of-00002.gguf', 'Big [x]-00002-of-00002.gguf') { [System.IO.File]::WriteAllBytes((Join-Path $bkDir $n), [byte[]](1, 2, 3)) }
+        [System.IO.File]::WriteAllBytes((Join-Path $bkRoot 'Models f\Other-Q4.gguf'), [byte[]](1, 2, 3))
+        # a folder whose pattern matches no other folder: Test-Path of the pattern says False for it
+        [void][System.IO.Directory]::CreateDirectory((Join-Path $bkRoot 'Alone [q]')); [System.IO.File]::WriteAllBytes((Join-Path $bkRoot 'Alone [q]\Solo-Q4.gguf'), [byte[]](1, 2, 3))
+        $bk.Alone = (@(Get-Models (Join-Path $bkRoot 'Alone [q]') | ForEach-Object { $_.Name }) -join ' | ')
+        $bkList = @(Get-Models $bkDir)
+        $bk.Names = (@($bkList | ForEach-Object { $_.Name } | Sort-Object) -join ' | ')
+        $bk.Parts = [string](@($bkList | Where-Object { $_.Name -ceq 'Big [x]' }) | ForEach-Object { $_.Label -replace '^.*, (\d+) parts?\).*$', '$1' })
+        $bkSig = @((Get-ModelsSignature $bkDir) -split "`n" | Where-Object { $_ } | ForEach-Object { ($_ -split '\|')[0] })
+        $bk.Signature = "$($bkSig.Count) files | the models are in it: $(@($bkList | Where-Object { $bkSig -contains $_.Path }).Count) of $($bkList.Count)"
+        $script:ModelsDir = $bkDir; Update-Models
+        $bk.Box = (@($ui.ModelBox.Items | ForEach-Object { $_.Name } | Sort-Object) -join ' | ')
+        # the folder step of Start-ModelDownload: the same call, in the folder of a model under "Models [fast]"
+        $bkNew = Join-Path $bkDir 'owner\Fast-GGUF'
+        New-Item -ItemType Directory -Force -Path $bkNew | Out-Null
+        $bk.NewFolder = "$([System.IO.Directory]::Exists($bkNew)) | folders under the root: $(@([System.IO.Directory]::GetDirectories($bkRoot, '*', 'AllDirectories') | ForEach-Object { $_.Substring($bkRoot.Length + 1) } | Sort-Object) -join ', ')"
+    } catch { $bkErr = "$_" } finally {
+        $script:ModelsDir = $keepBk.Dir; Update-Models
+        for ($i = 0; $i -lt $ui.ModelBox.Items.Count; $i++) { if ($ui.ModelBox.Items[$i].Path -eq $keepBk.Sel) { $ui.ModelBox.SelectedIndex = $i; break } }
+        if ([System.IO.Directory]::Exists($bkRoot)) { [System.IO.Directory]::Delete($bkRoot, $true) }
+    }
+    $bkWant = [ordered]@{ Alone = 'Solo-Q4'; Names = 'Big [x] | Fast-Q4'; Parts = '2'; Signature = '3 files | the models are in it: 2 of 2'; Box = 'Big [x] | Fast-Q4'
+        NewFolder = 'True | folders under the root: Alone [q], Models [fast], Models [fast]\owner, Models [fast]\owner\Fast-GGUF, Models f' }
+    $bkDiff = @($bkWant.Keys | Where-Object { [string]$bk[$_] -cne [string]$bkWant[$_] } | ForEach-Object { "$_ [$($bk[$_])], want [$($bkWant[$_])]" })
+    Assert-Check (-not $bkErr -and $bkDiff.Count -eq 0) "a models folder and a model with brackets in the name: the list, the part count, the signature, the box and a download folder (item 4 of the review; error: [$bkErr] | differs: $($bkDiff -join ' ; '))"
+    # Finding 9: llama.cpp writes the numbers of a split model with %05d, so only ASCII digits make a split name. Regex \d
+    # also takes other digits, such as the full-width digits (U+FF10 to U+FF19). A file whose count or part number has
+    # such digits is one model with its own name. The names are made from character codes: this file stays ASCII.
+    $fwDigits = { param([string]$ascii) -join @($ascii.ToCharArray() | ForEach-Object { [char](0xFF10 + [int][string]$_) }) }
+    $fwRoot = Join-Path ([System.IO.Path]::GetTempPath()) ('forge-models-test-' + [guid]::NewGuid().ToString('N'))
+    $fwSeen = ''; $fwWant = ''; $fwErr = ''; $fwFacts = ''
+    try {
+        [void][System.IO.Directory]::CreateDirectory($fwRoot)
+        $fwNames = @(('Wide-00001-of-' + (& $fwDigits '00002')), ('Wide2-' + (& $fwDigits '00002') + '-of-00002'))
+        foreach ($n in $fwNames) { [System.IO.File]::WriteAllBytes((Join-Path $fwRoot ($n + '.gguf')), [byte[]](1, 2, 3)) }
+        $fwSeen = (@(Get-Models $fwRoot | ForEach-Object { $n = $_.Label -replace '^.*, (\d+) parts?\).*$', '$1'; $_.Name + ' (' + $n + ')' } | Sort-Object) -join ' | ')
+        $fwWant = (@($fwNames | ForEach-Object { "$_ (1)" } | Sort-Object) -join ' | ')
+        # the C# half (LaunchCheck.Split): the checks before a start throw nothing for such a file, and it stands alone
+        $fwFacts = (@(foreach ($n in $fwNames) { try { $lf = Get-LaunchFacts 'Start' (Join-Path $fwRoot ($n + '.gguf')); "$($lf.ModelThere) $(@($lf.MissingParts).Count)" } catch { 'threw' } }) -join ' | ')
+    } catch { $fwErr = "$_" } finally { if ([System.IO.Directory]::Exists($fwRoot)) { [System.IO.Directory]::Delete($fwRoot, $true) } }
+    Assert-Check (-not $fwErr -and $fwSeen -ceq $fwWant -and $fwFacts -ceq 'True 0 | True 0') "a file name with digits that are not ASCII in its part numbers is one model with its own name, and the checks before a start throw nothing for it (finding 9; error: [$fwErr] | start checks: [$fwFacts], want [True 0 | True 0] | seen: [$($fwSeen.Length) chars, $(@($fwSeen -split ' \| ').Count) models], want [$($fwWant.Length) chars, 2 models] | equal: $($fwSeen -ceq $fwWant))"
+    # Find the fastest settings (plan claim 1, LC-1.1 to 1.5), offline: the arguments of each set, the speed, the
+    # memory, Use. The sets come from SpeedPlan (src\SpeedPlan.cs, unit tests in SpeedPlanTests.cs).
+    $keepSpeed = @{ Ctx = $ui.CtxBox.Text; Ngl = $ui.NglBox.Text; Moe = $ui.MoeBox.Text; Ub = $ui['T_UBatch'].Text; Fa = $ui.FaChk.IsChecked; K = $ui['T_CacheTypeK'].SelectedIndex; V = $ui['T_CacheTypeV'].SelectedIndex; Fit = $ui['T_FitTarget'].Text }
+    try {
+        $ui.CtxBox.Text = '64768'; $ui.NglBox.Text = '99'; $ui.MoeBox.Text = '32'; $ui['T_UBatch'].Text = ''; $ui.FaChk.IsChecked = $false; $ui['T_CacheTypeK'].SelectedIndex = 0; $ui['T_CacheTypeV'].SelectedIndex = 0; $ui['T_FitTarget'].Text = '2048'
+        $baseT = @('-m', 'C:\m\Big.gguf', '--jinja', '-c', '64768', '-ngl', '99', '--n-cpu-moe', '32', '-t', '12', '--fit-target', '2048', '--host', '127.0.0.1', '--port', '8080', '--metrics')
+        $planT = [System.Collections.Generic.List[SpeedRow]]::new()
+        $setF = [SpeedPlan]::Next($planT, '99', '32', $true)
+        $aF = ' ' + ((Get-SpeedArgs $baseT 8123 $setF $true) -join ' ') + ' '
+        $failT = [SpeedRow]::new(); $failT.Set = $setF; $planT.Add($failT)
+        $setY = [SpeedPlan]::Next($planT, '99', '32', $true)
+        $aY = ' ' + ((Get-SpeedArgs $baseT 8123 $setY $true) -join ' ') + ' '
+        $fitOnce = @(($aF.Trim() -split ' ') | Where-Object { $_ -ceq '--fit-target' }).Count
+        Assert-Check ($aF -match ' -c 64768 ' -and $aF -match ' -ngl auto ' -and $aF -match ' --n-cpu-moe 0 ' -and $aF -match ' --fit-target 1024 ' -and $fitOnce -eq 1 -and $aY -match ' -c 64768 ' -and $aY -match ' -ngl 99 ' -and $aY -match ' --n-cpu-moe 32 ' -and $aY -notmatch '--fit-target') "the speed test lets llama.cpp fit the layers first, whatever the boxes hold, then loads the values of the boxes (LC-1.1, 1.4; fitted: $($aF.Trim()) | yours: $($aY.Trim()))"
         $tm = Read-SpeedTimings '{"choices":[{"message":{"content":"ok"}}],"timings":{"prompt_n":412,"prompt_per_second":655.25,"predicted_n":128,"predicted_per_second":36.5}}'
         Assert-Check ($tm -and $tm.Prompt -eq 655.25 -and $tm.Gen -eq 36.5 -and $null -eq (Read-SpeedTimings 'not json')) "the tune reads the speed of each load (prompt $($tm.Prompt), generation $($tm.Gen))"
         $memLines = @('load_tensors:        CUDA0 model buffer size =  9000.50 MiB', 'load_tensors:   CPU_Mapped model buffer size = 20000.00 MiB', 'llama_kv_cache:      CUDA0 KV buffer size =  1500.00 MiB', 'sched_reserve:      CUDA0 compute buffer size =   499.50 MiB', 'sched_reserve:  CUDA_Host compute buffer size =    80.00 MiB')
         $memT = Read-LoadMemory $memLines
         Assert-Check ($memT -eq 11000) "the tune counts the GPU memory of a load, not the memory of the CPU ($memT MiB)"
-        $rowsT = @([pscustomobject]@{ Moe = '28'; Loaded = $true; Gen = 30.0 }, [pscustomobject]@{ Moe = '24'; Loaded = $false; Gen = 99.0 }, [pscustomobject]@{ Moe = '32'; Loaded = $true; Gen = 36.0 })
-        $bestT = Get-SpeedBest $rowsT; $noneT = Get-SpeedBest @([pscustomobject]@{ Moe = '24'; Loaded = $false; Gen = 99.0 })
-        Assert-Check ($bestT.Moe -eq '32' -and $null -eq $noneT) "a set that does not load is not offered (best: $($bestT.Moe) | when no set loads: $(if ($noneT) { $noneT.Moe } else { 'none' }))"
-        $msgU = Use-SpeedResult ([pscustomobject]@{ Ngl = '99'; Moe = '28'; UBatch = '2048'; Kv = 'q8_0' })
-        Assert-Check ($ui.CtxBox.Text -ceq '64768' -and $ui.MoeBox.Text -ceq '28' -and $ui['T_UBatch'].Text -ceq '2048' -and [string]$ui['T_CacheTypeK'].SelectedItem.Content -eq 'q8_0' -and $ui.FaChk.IsChecked -and $msgU -match 'stays at 64768' -and $msgU -match 'expert layers on the CPU from 32 to 28') "the tune keeps the context size, and names each change ($msgU)"
+        # the rule of today, kept before FitReport (src\FitReport.cs) reads it: decimals add up, any GPU backend
+        # counts, the debug and warning lines of a compute buffer ("is", "of", no "=") do not, the case of the
+        # letters does not matter, and a line can end with a CR
+        $memLines2 = @("load_tensors:      Vulkan0 model buffer size =  1234.25 MiB`r", 'llama_context:      cuda1 compute buffer size =    10.50 MiB', 'sched_reserve:      CUDA0 compute buffer size is   499.5000 MiB, matches expectation of 499.5000 MiB', 'sched_reserve:      CUDA0 compute buffer size of   499.5000 MiB, does not match expectation of 400.0000 MiB', 'load_tensors:          CPU model buffer size =   100.00 MiB', 'not a buffer line')
+        $memT2 = Read-LoadMemory $memLines2; $memT3 = Read-LoadMemory @()
+        Assert-Check ($memT2 -eq 1244.75 -and $memT3 -eq 0) "the tune counts each GPU buffer line of llama.cpp, and nothing else ($memT2 MiB, want 1244.75 | no lines: $memT3)"
+        # the mark (LC-1.3): within 40 percent, the set that uses the least GPU memory; a set that does not load gets none
+        $rowsT = @((New-SpeedResultRow $setF $true '' 31.0 600 9929), (New-SpeedResultRow $setY $false 'out of memory' 99.0 0 0), (New-SpeedResultRow $setF $true '' 36.2 650 10685))
+        $bestT = Get-SpeedBest $rowsT; $noneT = Get-SpeedBest @((New-SpeedResultRow $setF $false 'out of memory' 99.0 0 0))
+        Assert-Check ($bestT -eq $rowsT[0] -and $null -eq $noneT) "the mark goes to the set within 40 percent that uses the least GPU memory, never to a set that does not load (marked: $(if ($bestT) { $bestT.Gen } else { 'none' }) | when no set loads: $(if ($noneT) { $noneT.Gen } else { 'none' }))"
+        # Use (LC-1.5): the row of the boxes as before; a fitted row writes auto, 0 and its free memory; -c stays (G-9)
+        $setU = [SpeedSet]::new(); $setU.Kind = 'yours'; $setU.Ngl = '99'; $setU.Moe = '28'; $setU.UBatch = '2048'; $setU.Kv = 'q8_0'; $setU.FitTargetMiB = -1
+        $msgU = Use-SpeedResult (New-SpeedResultRow $setU $true '' 30.0 600 9000)
+        $useY = $ui.CtxBox.Text -ceq '64768' -and $ui.NglBox.Text -ceq '99' -and $ui.MoeBox.Text -ceq '28' -and $ui['T_UBatch'].Text -ceq '2048' -and [string]$ui['T_CacheTypeK'].SelectedItem.Content -eq 'q8_0' -and $ui.FaChk.IsChecked -and $ui['T_FitTarget'].Text -ceq '2048' -and $msgU -match 'stays at 64768'
+        $setW = [SpeedSet]::new(); $setW.Kind = 'ub'; $setW.Ngl = 'auto'; $setW.Moe = '0'; $setW.UBatch = '2048'; $setW.Kv = 'f16'; $setW.FitTargetMiB = 512
+        $msgW = Use-SpeedResult (New-SpeedResultRow $setW $true '' 36.0 650 10393)
+        $useW = $ui.CtxBox.Text -ceq '64768' -and $ui.NglBox.Text -ceq 'auto' -and $ui.MoeBox.Text -ceq '0' -and $ui['T_FitTarget'].Text -ceq '512' -and [string]$ui['T_CacheTypeK'].SelectedItem.Content -eq 'f16' -and $msgW -match 'layers on the GPU from 99 to auto' -and $msgW -match 'expert layers on the CPU from 28 to 0' -and $msgW -match 'GPU memory to keep free from 2048 to 512' -and $msgW -match 'stays at 64768'
+        Assert-Check ($useY -and $useW) "Use these settings writes the set and keeps the context size; a fitted set writes auto, 0 and its free memory (the boxes: $useY | $msgU | fitted: $useW | $msgW)"
     } finally {
-        $ui.CtxBox.Text = $keepSpeed.Ctx; $ui.NglBox.Text = $keepSpeed.Ngl; $ui.MoeBox.Text = $keepSpeed.Moe; $ui['T_UBatch'].Text = $keepSpeed.Ub; $ui.FaChk.IsChecked = $keepSpeed.Fa; $ui['T_CacheTypeK'].SelectedIndex = $keepSpeed.K; $ui['T_CacheTypeV'].SelectedIndex = $keepSpeed.V
+        $ui.CtxBox.Text = $keepSpeed.Ctx; $ui.NglBox.Text = $keepSpeed.Ngl; $ui.MoeBox.Text = $keepSpeed.Moe; $ui['T_FitTarget'].Text = $keepSpeed.Fit; $ui['T_UBatch'].Text = $keepSpeed.Ub; $ui.FaChk.IsChecked = $keepSpeed.Fa; $ui['T_CacheTypeK'].SelectedIndex = $keepSpeed.K; $ui['T_CacheTypeV'].SelectedIndex = $keepSpeed.V
     }
     # the speed test (plan AC-2.4): it is work, it waits for other work, Start waits for it; the table. The
     # context box is empty here, so no load can start, even in a copy without a guard.
@@ -7058,26 +7760,39 @@ if ($SelfTest) {
         $lbS = $ui.LogBox.Text.Length; Start-Server; $saidS = $ui.LogBox.Text.Substring($lbS) -match 'the speed test of the Performance page runs'
         $script:speedTest = $null
         Assert-Check ($isWork -and -not $btnRun -and $saidS) "the speed test counts as work, and Start waits for it (work: $isWork | its button: $btnRun | Start refused: $saidS)"
-        $rowsS = [System.Collections.Generic.List[object]]::new()
-        $rowsS.Add([pscustomobject]@{ Ngl = '99'; Moe = '28'; UBatch = '2048'; Kv = 'f16'; Loaded = $true; Why = ''; Prompt = 600.0; Gen = 30.0; GpuGB = 11.1 })
-        $rowsS.Add([pscustomobject]@{ Ngl = '99'; Moe = '24'; UBatch = '2048'; Kv = 'f16'; Loaded = $false; Why = 'out of memory'; Prompt = 0; Gen = 0; GpuGB = 0 })
-        $rowsS.Add([pscustomobject]@{ Ngl = '99'; Moe = '32'; UBatch = '2048'; Kv = 'f16'; Loaded = $true; Why = ''; Prompt = 650.0; Gen = 36.0; GpuGB = 10.4 })
+        # the table (LC-1.4): the set, the speed with the lowest and highest reading, the GPU memory, what llama.cpp did
+        $tf = [SpeedSet]::new(); $tf.Kind = 'fitted'; $tf.Ngl = 'auto'; $tf.Moe = '0'; $tf.UBatch = '512'; $tf.Kv = 'f16'; $tf.FitTargetMiB = 1024
+        $tf2 = [SpeedSet]::new(); $tf2.Kind = 'fitted'; $tf2.Ngl = 'auto'; $tf2.Moe = '0'; $tf2.UBatch = '512'; $tf2.Kv = 'f16'; $tf2.FitTargetMiB = 512
+        $ty = [SpeedSet]::new(); $ty.Kind = 'yours'; $ty.Ngl = '0'; $ty.Moe = '95'; $ty.UBatch = '512'; $ty.Kv = 'f16'; $ty.FitTargetMiB = -1
+        $fitS = [FitReport]::Parse([string[]]@('common_params_fit_impl:   - CUDA0 (NVIDIA GeForce RTX 4070): 41 layers (29 overflowing),  9929 MiB used,  1105 MiB free', 'load_tensors: offloaded 42/42 layers to GPU'))
+        $cpuS = [FitReport]::Parse([string[]]@('load_tensors: offloaded 0/42 layers to GPU'))
+        $rowsS = @((New-SpeedResultRow $tf $true '' 31.0 600 9929 $fitS @(5.0, 30.5, 31.5)), (New-SpeedResultRow $tf2 $false 'the same placement as auto, 1024 MiB free: stopped, no measurement' 0 0 0 $fitS -Same),
+            (New-SpeedResultRow $ty $true '' 9.8 90 600 $cpuS @(9.0, 9.7, 9.9)), (New-SpeedResultRow $tf2 $false 'Likely cause: out of memory.' 0 0 0),
+            (New-SpeedResultRow $ty $true '' 5.0 50 -1))
         Show-SpeedTable 'done' ([pscustomobject]@{ Rows = $rowsS })
         $tbl = @($ui.SpeedTestBox.Text -split "`r`n")
-        $fast = @($tbl | Where-Object { $_ -match '<- fastest' })
-        $noFit = @($tbl | Where-Object { $_ -match '^99\s+24\s.*does not fit' }).Count
-        Assert-Check ($fast.Count -eq 1 -and $fast[0] -match '^99\s+32\s' -and $noFit -eq 1) "the table marks the fastest set that fits ($(if ($fast.Count) { ($fast -join ' / ').Trim() } else { 'no mark' }) | does not fit: $noFit)"
+        $sSeen = [ordered]@{
+            # the mark is the sign "> " at the start of its row (each other row and the header start with two spaces), so a
+            # narrow window shows it; no mark at the end of a row
+            Marked = @($tbl | Where-Object { $_.StartsWith('> ') }).Count -eq 1 -and @($tbl | Where-Object { $_.StartsWith('> ') })[0] -match '^> auto, 1024 MiB free\s' -and @($tbl | Where-Object { -not $_.StartsWith('> ') -and -not $_.StartsWith('  ') }).Count -eq 0 -and $tbl[0].StartsWith('  set ') -and -not ($tbl -match 'marked')
+            Fitted = [bool](@($tbl | Where-Object { $_ -match '^> auto, 1024 MiB free\s+31\.0 t/s \(30\.5 to 31\.5\).*9\.7 GB.*41 layers on the GPU, the experts of 29 off the GPU' }).Count)
+            Same = [bool](@($tbl | Where-Object { $_ -match '^  auto, 512 MiB free\s+stopped: the same placement as auto, 1024 MiB free' }).Count)
+            Cpu = [bool](@($tbl | Where-Object { $_ -match '^  yours: -ngl 0, moe 95\s+9\.8 t/s.*the CPU only: no layer is on the GPU' }).Count)
+            Failed = [bool](@($tbl | Where-Object { $_ -match '^  auto, 512 MiB free\s+did not load: Likely cause: out of memory\.' }).Count)
+            # a load with no buffer line: its GPU memory was not read (-1), and the table says so
+            Unread = [bool](@($tbl | Where-Object { $_ -match '^  yours: -ngl 0, moe 95\s+5\.0 t/s.*GPU not read' }).Count) -and (Get-SpeedGpuMiB @()) -eq -1 -and (Get-SpeedGpuMiB @('load_tensors:        CUDA0 model buffer size =  9000.00 MiB')) -eq 9000 }
+        Assert-Check (@($sSeen.Values | Where-Object { -not $_ }).Count -eq 0) "the table names each set, its speed, its GPU memory and what llama.cpp did, and marks one set (LC-1.4; $(@($sSeen.Keys | ForEach-Object { "$_ $($sSeen[$_])" }) -join ' | ') | $($tbl -join ' / '))"
     } finally {
         $script:upd = $keepSt.Upd; $script:speedTest = $keepSt.St; $ui.SpeedTestText.Text = $keepSt.Text; $ui.CtxBox.Text = $keepSt.Ctx; $ui.SpeedTestBox.Text = $keepSt.Box; Update-SpeedTestBtn
     }
     # Codex review F5 and F6 (RC-4.1 to RC-4.4), offline: a stand-in runner keeps the arguments of each load and
     # starts nothing; stand-ins answer /health, the port owner and /tools, and count the questions.
     $spDir = Join-Path ([System.IO.Path]::GetTempPath()) ('forge-models-test-' + [guid]::NewGuid().ToString('N'))
-    $keepSp = @{ Runner = $script:testRunner; Exe = $script:ServerExe; SetExe = ${function:Set-ServerExe}; PeOk = ${function:Test-ProgramFile}; Opt = ${function:Test-ServerOption}; Health = ${function:Get-LlamaHealth}
+    $keepSp = @{ MemF = ${function:Get-MemoryFacts}; Runner = $script:testRunner; Exe = $script:ServerExe; SetExe = ${function:Set-ServerExe}; PeOk = ${function:Test-ProgramFile}; Opt = ${function:Test-ServerOption}; Health = ${function:Get-LlamaHealth}
         Owner = ${function:Get-PortOwner}; Text = ${function:Get-Text}; Ask = ${function:Start-TestQuestion}; Models = $script:ModelsDir; Sel = [string]$ui.ModelBox.SelectedItem.Path
         Vision = $ui.VisionChk.IsChecked; Thr = $ui.ThreadsBox.Text; Mtp = $ui.MtpChk.IsChecked; Key = $ui.KeyChk.IsChecked; Tools = $ui.ToolsChk.IsChecked; Extra = $ui.ExtraBox.Text
         Np = $ui['T_Parallel'].Text; Ctx = $ui.CtxBox.Text; Ngl = $ui.NglBox.Text; Moe = $ui.MoeBox.Text; Port = $ui.PortBox.Text; Temp = $ui['T_Temp'].Text; Status = $ui.SpeedTestText.Text; Box = $ui.SpeedTestBox.Text
-        Best = $script:speedBest; For = $script:speedFor; UseVis = $ui.SpeedTestUseBtn.Visibility; UseOn = $ui.SpeedTestUseBtn.IsEnabled; Ub = $ui['T_UBatch'].Text; Fa = $ui.FaChk.IsChecked; K = $ui['T_CacheTypeK'].SelectedIndex; V = $ui['T_CacheTypeV'].SelectedIndex }
+        Ms = $script:modelSettings; Best = $script:speedBest; For = $script:speedFor; UseVis = $ui.SpeedTestUseBtn.Visibility; UseOn = $ui.SpeedTestUseBtn.IsEnabled; Ub = $ui['T_UBatch'].Text; Fa = $ui.FaChk.IsChecked; K = $ui['T_CacheTypeK'].SelectedIndex; V = $ui['T_CacheTypeV'].SelectedIndex }
     $fakeRun = [pscustomobject]@{ Running = $false; ExitCode = 0; P = [pscustomobject]@{ Id = 4242 }; Lines = [System.Collections.Concurrent.ConcurrentQueue[string]]::new(); Calls = [System.Collections.Generic.List[object]]::new(); Stops = 0 }
     $fakeRun | Add-Member -MemberType ScriptMethod -Name Start -Value { param($exe, $arguments, $cwd, $key, $envs) $this.Calls.Add([string[]]$arguments); $this.Running = $true }
     $fakeRun | Add-Member -MemberType ScriptMethod -Name Stop -Value { $this.Stops++; $this.Running = $false }
@@ -7092,11 +7807,13 @@ if ($SelfTest) {
         $script:testRunner = $fakeRun; $script:ServerExe = [System.IO.Path]::GetTempPath()
         ${function:Set-ServerExe} = { }
         ${function:Test-ProgramFile} = { param([string]$path) $true }
-        ${function:Test-ServerOption} = { param([string]$exe, [string]$option) $true }
+        $script:spAsked = [System.Collections.Generic.List[string]]::new()
+        ${function:Test-ServerOption} = { param([string]$exe, [string]$option, [string]$value) $script:spAsked.Add("$option $value".Trim()); $true }
         ${function:Get-LlamaHealth} = { param([string]$port) 'ready' }
         ${function:Get-PortOwner} = { param([string]$port) [pscustomobject]@{ Found = $true; Proc = [pscustomobject]@{ Id = 4242 } } }
         ${function:Get-Text} = { param([string]$url) if ($script:toolsAnswer -eq 0) { throw 'a stand-in: no answer' }; [pscustomobject]@{ Code = $script:toolsAnswer; Body = '' } }
         ${function:Start-TestQuestion} = { param([int]$port, [string]$text, [int]$max) $script:questions++; $null }
+        ${function:Get-MemoryFacts} = { [MemoryFacts]::new() }    # free memory not known: no question
         # RC-4.3: a load has the arguments of Start with the values of the set
         $script:toolsAnswer = 403; $script:questions = 0
         Start-SpeedTest
@@ -7108,11 +7825,68 @@ if ($SelfTest) {
             noKey = $a1 -notcontains '--api-key-file'; noTools = $a1 -notcontains '--tools'; noExtra = $a1 -notcontains '--seed'
             host = (& $argOf $a1 '--host') -ceq '127.0.0.1' -and @($a1 | Where-Object { $_ -ceq '--port' }).Count -eq 1 -and (& $argOf $a1 '--port') -cne '8099'
             slot = (& $argOf $a1 '-np') -ceq '1' -and @($a1 | Where-Object { $_ -ceq '-np' }).Count -eq 1
-            set = (& $argOf $a1 '-ngl') -ceq '99' -and (& $argOf $a1 '--n-cpu-moe') -ceq '0' -and (& $argOf $a1 '-ub') -ceq '512' -and (& $argOf $a1 '-fa') -ceq 'on' -and (& $argOf $a1 '-ctk') -ceq 'f16' -and (& $argOf $a1 '-ctv') -ceq 'f16'
+            set = (& $argOf $a1 '-ngl') -ceq 'auto' -and (& $argOf $a1 '--n-cpu-moe') -ceq '0' -and (& $argOf $a1 '--fit-target') -ceq '1024' -and (& $argOf $a1 '-ub') -ceq '512' -and (& $argOf $a1 '-fa') -ceq 'on' -and (& $argOf $a1 '-ctk') -ceq 'f16' -and (& $argOf $a1 '-ctv') -ceq 'f16'
             ctx = (& $argOf $a1 '-c') -ceq '4096'
+            asked = ($script:spAsked -join ' | ') -ceq '--no-agent | --fit-target 1024'
         }
         $argsBad = @($argsOk.Keys | Where-Object { -not $argsOk[$_] })
         Assert-Check ($a1.Count -gt 0 -and $argsBad.Count -eq 0) "a load of the speed test has the arguments of Start with the values of the set (not as wanted: [$($argsBad -join ', ')] | load 1: $($a1 -join ' '))"
+        # Part D (LC-1.3): each set asks 3 questions (each a new text, so no prompt comes from the cache); the first does
+        # not count, and the speed is the median of the others. The next fitted set keeps less memory free. A fitted set
+        # whose fit line has the MiB of an earlier set stops at once, with no measurement; then the boxes load.
+        $script:toolsAnswer = 403; $script:questions = 0; $script:qTexts = [System.Collections.Generic.List[string]]::new()
+        $script:speedAnswers = [System.Collections.Generic.Queue[double]]::new([double[]]@(5.0, 28.0, 32.0))
+        ${function:Start-TestQuestion} = { param([int]$port, [string]$text, [int]$max) $script:questions++; $script:qTexts.Add($text.Substring(0, 12))
+            $g = if ($script:speedAnswers.Count) { $script:speedAnswers.Dequeue() } else { 50.0 }; $resp = [System.Net.Http.HttpResponseMessage]::new([System.Net.HttpStatusCode]::OK)
+            $resp.Content = [System.Net.Http.StringContent]::new('{"choices":[{"message":{"content":"ok"}}],"timings":{"prompt_per_second":' + (600 + $g) + ',"predicted_per_second":' + $g + '}}')
+            [System.Threading.Tasks.Task]::FromResult($resp) }
+        $calls0 = $fakeRun.Calls.Count; $q3 = [ordered]@{}
+        Start-SpeedTest
+        $fitLine = 'common_params_fit_impl:   - CUDA0 (NVIDIA GeForce RTX 4070): 41 layers (29 overflowing),  9929 MiB used,  1105 MiB free'
+        $fakeRun.Lines.Enqueue($fitLine); $fakeRun.Lines.Enqueue('load_tensors:        CUDA0 model buffer size =  9000.00 MiB')
+        for ($k = 0; $k -lt 4; $k++) { Update-SpeedTest }
+        $r1 = $script:speedTest.Rows[0]
+        $q3.Row = "$($r1.Loaded) $($r1.Gen) $($r1.R.GenLow) $($r1.R.GenHigh) $($r1.GpuGB) $($r1.R.Fit.UsedMiB)"
+        $q3.Questions = "$($script:questions) $(@($script:qTexts | Select-Object -Unique).Count)"
+        $a2 = @($fakeRun.Calls[$fakeRun.Calls.Count - 1])
+        $q3.Load2 = "$(& $argOf $a2 '-ngl') $(& $argOf $a2 '--n-cpu-moe') $(& $argOf $a2 '--fit-target') | loads $($fakeRun.Calls.Count - $calls0)"
+        $rec2 = $script:lastLaunch; $fakeRun.Lines.Enqueue($fitLine); Update-SpeedTest
+        $r2 = $script:speedTest.Rows[1]
+        $a3 = @($fakeRun.Calls[$fakeRun.Calls.Count - 1])
+        $q3.Same = "$($r2.Loaded) $($r2.R.SamePlacement) $($r2.Gen) $($r2.R.Gen) | $($r2.Why) | $($rec2.Which): $($rec2.Result)"
+        $q3.Load3 = "$(& $argOf $a3 '-ngl') $(& $argOf $a3 '--n-cpu-moe') $(@($a3) -contains '--fit-target') | loads $($fakeRun.Calls.Count - $calls0) | $($ui.SpeedTestText.Text)"
+        # the load of the boxes gives no buffer line: its GPU memory was not read (-1), not 0 (question a of the lead)
+        for ($k = 0; $k -lt 4; $k++) { Update-SpeedTest }
+        $r3 = $script:speedTest.Rows[2]
+        $q3.Unread = "$($r3.Loaded) $($r3.Gen) $($r3.R.GpuMiB)"
+        Stop-SpeedTest
+        # a llama-server that does not know --fit-target: one fitted set with no --fit-target, and the test says so
+        ${function:Test-ServerOption} = { param([string]$exe, [string]$option) $option -ne '--fit-target' }
+        $calls0 = $fakeRun.Calls.Count; Start-SpeedTest
+        $a4 = @($fakeRun.Calls[$fakeRun.Calls.Count - 1])
+        $q3.NoOption = "$(& $argOf $a4 '-ngl') $(@($a4) -contains '--fit-target') | $($fakeRun.Calls.Count - $calls0) | $($script:speedTest.Note)"
+        Stop-SpeedTest
+        # review of pull request #3, item 2: a layer word typed as "AUTO" or "All" goes to the loads of the test in lower
+        # case, as it goes to Start (Get-LayersArg): llama.cpp stops at "AUTO". One fitted set, then the next set.
+        $ngSeen = foreach ($typed in 'AUTO', 'All') {
+            $ui.NglBox.Text = $typed; $script:speedAnswers = [System.Collections.Generic.Queue[double]]::new([double[]]@(5.0, 28.0, 32.0))
+            $calls0 = $fakeRun.Calls.Count; Start-SpeedTest; $ngBox = $script:speedTest.BoxNgl
+            $fakeRun.Lines.Enqueue($fitLine); $fakeRun.Lines.Enqueue('load_tensors:        CUDA0 model buffer size =  9000.00 MiB')
+            for ($k = 0; $k -lt 4; $k++) { Update-SpeedTest }
+            $ngLast = @($fakeRun.Calls[$fakeRun.Calls.Count - 1])
+            "$typed -> box $ngBox, load $($fakeRun.Calls.Count - $calls0): -ngl $(& $argOf $ngLast '-ngl')"
+            Stop-SpeedTest
+        }
+        $ui.NglBox.Text = '99'
+        Assert-Check (($ngSeen -join ' ; ') -ceq 'AUTO -> box auto, load 2: -ngl auto ; All -> box all, load 2: -ngl all') "the speed test gives the layer word of the box in lower case (item 2 of the review; seen: $($ngSeen -join ' ; '))"
+        ${function:Test-ServerOption} = { param([string]$exe, [string]$option) $true }
+        ${function:Start-TestQuestion} = { param([int]$port, [string]$text, [int]$max) $script:questions++; $null }
+        $q3Want = [ordered]@{ Row = 'True 30 28 32 8.8 9929'; Questions = '3 3'; Load2 = 'auto 0 512 | loads 2'
+            Same = 'False True 0 0 | the same placement as auto, 1024 MiB free: stopped, no measurement | load 2 of at most 7: same'
+            Load3 = '99 0 False | loads 3 | Load 3 of at most 7...'; Unread = 'True 50 -1'
+            NoOption = 'auto False | 1 | This llama-server does not know --fit-target: llama.cpp fits the layers one time, with 1024 MiB free (its default).' }
+        $q3Diff = @($q3Want.Keys | Where-Object { [string]$q3[$_] -cne [string]$q3Want[$_] } | ForEach-Object { "$_ [$($q3[$_])], want [$($q3Want[$_])]" })
+        Assert-Check ($q3Diff.Count -eq 0) "the speed test asks three questions for each set, tries less free memory, and stops a set with the placement of an earlier one (differs: $($q3Diff -join ' ; '))"
         # RC-4.1 and RC-4.2: the speed test asks /tools before its question; any answer but 403 stops the whole run
         $toolsRes = [ordered]@{}
         foreach ($code in 200, 404, 0, 403) {
@@ -7136,29 +7910,39 @@ if ($SelfTest) {
         $script:toolsAnswer = 403
         Start-SpeedTest
         $tU = $script:speedTest
-        $tU.Rows.Add([pscustomobject]@{ Ngl = '99'; Moe = '4'; UBatch = '2048'; Kv = 'f16'; Loaded = $true; Why = ''; Prompt = 600.0; Gen = 30.0; GpuGB = 5.0 })
+        $setU4 = [SpeedSet]::new(); $setU4.Kind = 'yours'; $setU4.Ngl = '99'; $setU4.Moe = '4'; $setU4.UBatch = '2048'; $setU4.Kv = 'f16'; $setU4.FitTargetMiB = -1
+        Add-SpeedRow $setU4 $true '' 30.0 600.0 5120
         Complete-SpeedTest
         $useOn1 = $ui.SpeedTestUseBtn.Visibility -eq 'Visible' -and $ui.SpeedTestUseBtn.IsEnabled
         $ui.CtxBox.Text = '8192'; $useCtx = $ui.SpeedTestUseBtn.IsEnabled; $textOff = $ui.SpeedTestText.Text -match 'is off'
         $moeBefore = $ui.MoeBox.Text
         $ui.SpeedTestUseBtn.RaiseEvent([Windows.RoutedEventArgs]::new([Windows.Controls.Primitives.ButtonBase]::ClickEvent))
         $clickRefused = $ui.MoeBox.Text -ceq $moeBefore -and $ui.SpeedTestUseBtn.Visibility -eq 'Visible'
-        $ui.CtxBox.Text = '4096'; $useBack = $ui.SpeedTestUseBtn.IsEnabled; $textBack = $ui.SpeedTestText.Text -match 'The fastest set that fits is marked'
+        $ui.CtxBox.Text = '4096'; $useBack = $ui.SpeedTestUseBtn.IsEnabled; $textBack = $ui.SpeedTestText.Text.Contains('The marked set (>) is the best one that loaded')
         $ui.VisionChk.IsChecked = $false; $ui.VisionChk.RaiseEvent([Windows.RoutedEventArgs]::new([Windows.Controls.Primitives.ButtonBase]::ClickEvent)); $useImages = $ui.SpeedTestUseBtn.IsEnabled
         $ui.VisionChk.IsChecked = $true; $ui.VisionChk.RaiseEvent([Windows.RoutedEventArgs]::new([Windows.Controls.Primitives.ButtonBase]::ClickEvent))
         [System.IO.File]::WriteAllBytes((Join-Path $spDir 'Other-Q4.gguf'), [byte[]](1, 2, 3)); Update-Models
         for ($i = 0; $i -lt $ui.ModelBox.Items.Count; $i++) { if ($ui.ModelBox.Items[$i].Path -eq (Join-Path $spDir 'Other-Q4.gguf')) { $ui.ModelBox.SelectedIndex = $i } }
         $useModel = $ui.SpeedTestUseBtn.IsEnabled
         Assert-Check ($useOn1 -and -not $useCtx -and $textOff -and $clickRefused -and $useBack -and $textBack -and -not $useImages -and -not $useModel) "Use these settings is off when the model, the context size or Images changed after the test (after the test: $useOn1 | other context: $useCtx, the page says why: $textOff, its click refused: $clickRefused | context back: $useBack, the text of the test is back: $textBack | Images off: $useImages | another model: $useModel)"
+        # Use writes TestGpuMiB, the GPU memory of the set at the test, into the record of the model (LC-1.6)
+        for ($i = 0; $i -lt $ui.ModelBox.Items.Count; $i++) { if ($ui.ModelBox.Items[$i].Path -eq (Join-Path $spDir 'Spd-Q4.gguf')) { $ui.ModelBox.SelectedIndex = $i } }
+        $script:modelSettings = @{}
+        [void](Use-SpeedResult $script:speedBest)
+        $useGpu = [string]$script:modelSettings[(Join-Path $spDir 'Spd-Q4.gguf')].TestGpuMiB
+        # a set whose GPU memory was not read (-1) writes no number: the one of before stays
+        [void](Use-SpeedResult (New-SpeedResultRow $script:speedBest.R.Set $true '' 30.0 600 -1))
+        $useGpu2 = [string]$script:modelSettings[(Join-Path $spDir 'Spd-Q4.gguf')].TestGpuMiB
+        Assert-Check ($useGpu -ceq '5120' -and $useGpu2 -ceq '5120') "Use these settings writes the GPU memory of the set into the record of the model, and nothing for a memory not read (TestGpuMiB: [$useGpu], want [5120] | after a set not read: [$useGpu2], want [5120])"
     } finally {
         if ($script:speedTest) { try { Stop-SpeedTest } catch { $script:speedTest = $null } }
         $script:testRunner = $keepSp.Runner; $script:ServerExe = $keepSp.Exe
         ${function:Set-ServerExe} = $keepSp.SetExe; ${function:Test-ProgramFile} = $keepSp.PeOk; ${function:Test-ServerOption} = $keepSp.Opt; ${function:Get-LlamaHealth} = $keepSp.Health
-        ${function:Get-PortOwner} = $keepSp.Owner; ${function:Get-Text} = $keepSp.Text; ${function:Start-TestQuestion} = $keepSp.Ask
+        ${function:Get-PortOwner} = $keepSp.Owner; ${function:Get-Text} = $keepSp.Text; ${function:Start-TestQuestion} = $keepSp.Ask; ${function:Get-MemoryFacts} = $keepSp.MemF
         $ui.VisionChk.IsChecked = $keepSp.Vision; $ui.ThreadsBox.Text = $keepSp.Thr; $ui.MtpChk.IsChecked = $keepSp.Mtp; $ui.KeyChk.IsChecked = $keepSp.Key; $ui.ToolsChk.IsChecked = $keepSp.Tools
         $ui.ExtraBox.Text = $keepSp.Extra; $ui['T_Parallel'].Text = $keepSp.Np; $ui.CtxBox.Text = $keepSp.Ctx; $ui.NglBox.Text = $keepSp.Ngl; $ui.MoeBox.Text = $keepSp.Moe; $ui.PortBox.Text = $keepSp.Port; $ui['T_Temp'].Text = $keepSp.Temp
         $ui['T_UBatch'].Text = $keepSp.Ub; $ui.FaChk.IsChecked = $keepSp.Fa; $ui['T_CacheTypeK'].SelectedIndex = $keepSp.K; $ui['T_CacheTypeV'].SelectedIndex = $keepSp.V
-        $script:speedBest = $keepSp.Best; $script:speedFor = $keepSp.For; $ui.SpeedTestUseBtn.Visibility = $keepSp.UseVis; $ui.SpeedTestUseBtn.IsEnabled = $keepSp.UseOn
+        $script:modelSettings = $keepSp.Ms; $script:speedBest = $keepSp.Best; $script:speedFor = $keepSp.For; $ui.SpeedTestUseBtn.Visibility = $keepSp.UseVis; $ui.SpeedTestUseBtn.IsEnabled = $keepSp.UseOn
         $script:ModelsDir = $keepSp.Models; Update-Models
         for ($i = 0; $i -lt $ui.ModelBox.Items.Count; $i++) { if ($ui.ModelBox.Items[$i].Path -eq $keepSp.Sel) { $ui.ModelBox.SelectedIndex = $i; break } }
         $ui.SpeedTestText.Text = $keepSp.Status; $ui.SpeedTestBox.Text = $keepSp.Box
@@ -7939,7 +8723,7 @@ if ($SelfTest) {
     "server echo in log: $($ui.LogBox.Text.Trim())"
     $ui.ExtraBox.Text = ''
     if ($script:selfHasServer) {
-        $exe = (Resolve-Path $ServerExe).Path
+        $exe = (Resolve-Path -LiteralPath $ServerExe).Path
         $runner.Start($exe, [string[]]@('--version'), (Split-Path $exe), '')
         $runner.P.WaitForExit(20000) | Out-Null
         Start-Sleep -Milliseconds 300
@@ -8277,6 +9061,727 @@ if ($SelfTest) {
     }
     $rOk = -not $rErr -and $rSeen.First -ceq '8123|4242|2026-12-09T10:00:00' -and $rSeen.During -eq 1 -and $rSeen.After -eq 2 -and $rSeen.Blocked -eq 2 -and $rSeen.Outside -eq 0 -and $rSeen.OutsideText -ceq 'Forge shows the speed and the slots only for a server that it started.' -and $rSeen.OutsideMem -match 'RAM \d+ / \d+ GB' -and $rSeen.FailWait -eq 0 -and $rSeen.Loading -eq 0 -and $rSeen.Stopped -eq 0 -and $rSeen.Progress -ceq '8123|4242|2026-12-09T10:00:00'
     Assert-Check $rOk "the live numbers ask only the port, id and start time of the server of this window, never a server started outside, and wait after a failed check (first: [$($rSeen.First)] | in the next 20 s: $($rSeen.During), want 1 | after 30 s: $($rSeen.After), want 2 | after a refusal: $($rSeen.Blocked), want 2 | started outside: $($rSeen.Outside) [$($rSeen.OutsideText)] [$($rSeen.OutsideMem)] | after a round with no answer: $($rSeen.FailWait), want 0 | loading: $($rSeen.Loading) | stopped: $($rSeen.Stopped) | the loading progress with a key: [$($rSeen.Progress)]$(if ($rErr) { " | error: $rErr" }))"
+    # The two texts of Forge for "unknown model architecture" (src/llama.cpp:374 with src/llama-model.cpp:436): the
+    # log has each one time after that server ended. Recorded before they move into the table of the causes (Part B).
+    $keepU = [pscustomobject]@{ Runner = $script:runner; State = $script:state; External = $script:external; Stop = $script:stopAsked; Port = $script:activePort }
+    $uSeen = @{}; $uErr = ''
+    try {
+        foreach ($uCase in @(@{ Name = 'NotAModel'; Line = "0.00.900.100 E llama_model_load: error loading model: unknown model architecture: ''"; Text = 'Forge: this file is not a model (for example an "imatrix" data file). Select a different file.' },
+                             @{ Name = 'TooOld'; Line = "0.00.900.100 E llama_model_load: error loading model: unknown model architecture: 'qwen9'"; Text = 'Forge: this llama.cpp is too old for this model, or the file is not a model. Update llama.cpp, or select a different file.' })) {
+            $fakeU = [pscustomobject]@{ Running = $true; ExitCode = 1; P = [pscustomobject]@{ Id = 4243; StartTime = [datetime]'2026-12-10T10:00:00' }; Lines = [System.Collections.Concurrent.ConcurrentQueue[string]]::new() }
+            $fakeU | Add-Member -MemberType ScriptMethod -Name Stop -Value { $this.Running = $false }
+            $script:runner = $fakeU; $script:external = $false; $script:stopAsked = $false; $script:activePort = '8123'
+            Set-State 'Loading' 'Loading model...'
+            $uBefore = @($script:logLines | Where-Object { $_ -ceq $uCase.Text }).Count
+            $fakeU.Lines.Enqueue("0.00.090.874 I srv    load_model: loading model 'C:\m\x.gguf'"); $fakeU.Lines.Enqueue($uCase.Line); $fakeU.Lines.Enqueue('0.01.064.763 E srv  server_run_i: exiting due to model loading error')
+            $fakeU.Running = $false
+            Update-Status; Update-Status
+            $uSeen[$uCase.Name] = "$(@($script:logLines | Where-Object { $_ -ceq $uCase.Text }).Count - $uBefore) $($script:state)"
+        }
+    } catch { $uErr = "$_" } finally {
+        $script:runner = $keepU.Runner; $script:external = $keepU.External; $script:stopAsked = $keepU.Stop; $script:activePort = $keepU.Port
+        Set-State $keepU.State $keepU.State
+    }
+    Assert-Check (-not $uErr -and $uSeen.NotAModel -ceq '1 Failed' -and $uSeen.TooOld -ceq '1 Failed') "the log gives the text of Forge for an unknown model architecture one time after the server ended (not a model: [$($uSeen.NotAModel)] | too old: [$($uSeen.TooOld)], want 1 Failed$(if ($uErr) { " | error: $uErr" }))"
+    # Part B (plan claim 2, LC-2.2, 2.3, 2.4): one cause for a failed load. The server, the Setup test and the speed
+    # test show the same text for the same log and the same facts. The first error line decides, also when 200
+    # lines follow; a line that the table does not know shows after the masks. Stand-ins give the runners, the
+    # memory facts and the largest programs; no server starts and nothing is measured.
+    $keepD = [pscustomobject]@{ Runner = $script:runner; TestRunner = $script:testRunner; Test = $script:test; Speed = $script:speedTest; State = $script:state; External = $script:external; Stop = $script:stopAsked
+        Port = $script:activePort; Facts = ${function:Get-MemoryFacts}; Top = ${function:Get-LargestPrograms}; Secrets = $script:secretValues; Rows = $script:testRows; SetupText = $ui.SetupText.Text; Busy = $script:setupBusy
+        LoadLog = $script:loadLog; StartFacts = $script:startFacts; SpText = $ui.SpeedTestText.Text; SpBox = $ui.SpeedTestBox.Text; SpBest = $script:speedBest; SpFor = $script:speedFor; SpDone = $script:speedDoneText; Cts = $script:testCts }
+    $dSeen = [ordered]@{}; $dErr = ''
+    try {
+        ${function:Get-MemoryFacts} = { $f = [MemoryFacts]::new(); $f.GpuFreeMiB = 10146; $f.GpuTotalMiB = 12227; $f.GpuCount = 1; $f.CommitFreeMiB = 1946; $f.CommitLimitMiB = 127386; $f.RamFreeMiB = 30720; $f.RamTotalMiB = 97587; $f }
+        ${function:Get-LargestPrograms} = { @('vmmemWSL 62.0 GB', 'sqlservr 28.2 GB') }
+        $script:secretValues = @('made-up-secret-7713')
+        # the error lines of the saved log inkling-cuda-oom-gpu-had-room (tests\Forge.Native.Tests\logs), then 200 more
+        $dOom = @('0.00.781.085 W load: special_eos_id is not in special_eog_ids - the tokenizer config may be incorrect', '0.00.968.863 E ggml_backend_cuda_buffer_type_alloc_buffer: allocating 8469.32 MiB on device 0: cudaMalloc failed: out of memory', '0.00.968.870 E ggml_backend_buft_alloc_buffer_n_default: failed to allocate CUDA0 buffer of size 8880730240', '0.01.063.214 E llama_model_load: error loading model: unable to allocate CUDA0 buffer') + @(1..200 | ForEach-Object { "0.01.064.$_ E srv  later error line $_" })
+        $dKey = @('0.00.100.000 E srv  load_model: a new failure near made-up-secret-7713', '0.00.200.000 E srv  server_run_i: exiting due to model loading error')
+        $dCases = @(@{ Name = 'oom'; Lines = $dOom; Text = 'Likely cause: Windows had too little commit memory left. The load asked for 8.3 GB on the GPU, and the GPU had 9.9 GB free. Windows had 1.9 GB of commit memory free of 124.4 GB. The largest programs: vmmemWSL 62.0 GB, sqlservr 28.2 GB.'; Remedy = 'Stop a program that holds memory, make the page file larger, or set Load mode to mmap (it needs less commit memory, but reads a prompt at less than half the speed).' },
+                    @{ Name = 'key'; Lines = $dKey; Text = '0.00.100.000 E srv  load_model: a new failure near ***'; Remedy = 'The log has the details.' })
+        $mkFake = { param($lines) $f = [pscustomobject]@{ Running = $false; ExitCode = 1; Lines = [System.Collections.Concurrent.ConcurrentQueue[string]]::new(); P = $null }
+            $f.P = [pscustomobject]@{ Id = 4245; StartTime = [datetime]'2026-12-10T10:00:00' } | Add-Member -MemberType ScriptMethod -Name WaitForExit -Value { param($ms) $true } -PassThru
+            $f | Add-Member -MemberType ScriptMethod -Name Stop -Value { $this.Running = $false }
+            $f | Add-Member -MemberType ScriptMethod -Name WaitOutput -Value { param($ms) }
+            $f | Add-Member -MemberType ScriptMethod -Name Start -Value { param($exe, $arguments, $cwd, $key, $envs) }
+            foreach ($l in $lines) { $f.Lines.Enqueue($l) }; $f }
+        foreach ($c in $dCases) {
+            # the server of this window
+            $script:runner = & $mkFake $c.Lines; $script:external = $false; $script:stopAsked = $false; $script:activePort = '8123'
+            $script:loadLog = [LoadLog]::new(); $script:startFacts = Get-MemoryFacts
+            Set-State 'Loading' 'Loading model...'
+            Update-Status; Update-Status
+            $dSeen["$($c.Name) server"] = "$($script:state) | $($ui.FailText.Text) | $($ui.FailRemedy.Text) | $($ui.FailPanel.Visibility)"
+            $dSeen["$($c.Name) server log"] = @($script:logLines | Where-Object { $_ -ceq ('Forge: ' + $c.Text.Substring(0, 1).ToLowerInvariant() + $c.Text.Substring(1) + ' ' + $c.Remedy) }).Count
+            # the Setup test
+            $script:testRunner = & $mkFake $c.Lines; $script:testRows = @()
+            $script:test = [pscustomobject]@{ Port = 8124; Model = 'C:\m\x.gguf'; Ngl = -1; Started = Get-Date; Hw = $null; LoadLog = [LoadLog]::new(); Facts = (Get-MemoryFacts); Offloaded = -1; Layers = 0; Ask = $null; Asked = $null }
+            Update-SetupTest
+            $dSeen["$($c.Name) setup"] = [string](@($script:testRows | Where-Object { $_.State -eq 'failed' } | Select-Object -Last 1).Detail)
+            # the speed test
+            $script:testRunner = & $mkFake $c.Lines
+            $script:speedTest = New-SpeedTestState 'C:\x\llama-server.exe' 'C:\m\x.gguf' '4096' ([string[]]@('-m', 'C:\m\x.gguf', '-c', '4096')) '' $false $true '99' '0'
+            $script:speedTest.Set = [SpeedPlan]::Next($script:speedTest.Plan, '99', '0', $true); $script:speedTest.Load = 1; $script:speedTest.Port = 8125; $script:speedTest.Started = Get-Date; $script:speedTest.Facts = (Get-MemoryFacts)
+            $script:testCts = [System.Threading.CancellationTokenSource]::new()
+            $dSpeed = $script:speedTest
+            Update-SpeedTest
+            $dSeen["$($c.Name) speed"] = [string]$dSpeed.Rows[0].Why
+        }
+        # a server that was Ready and ends later: the lines of its load are no cause; the State card hides the cause
+        # in each other state
+        $script:runner = & $mkFake @(); $script:runner.ExitCode = 3
+        $script:loadLog = [LoadLog]::new(); Set-State 'Loading' 'Loading model...'
+        $script:loadLog.Add('0.00.100.000 E srv  load_model: a line of the load that did not stop it')
+        Set-State 'Ready' 'Ready'
+        Update-Status
+        $dSeen.LaterEnd = "$($script:state) | $($ui.FailText.Text)"
+        # a failure after Ready (Part C): the facts of the start are old then, so no cause of memory; they stay for the record
+        $script:runner = & $mkFake @(); $script:runner.ExitCode = 1
+        $script:loadLog = [LoadLog]::new(); $script:startFacts = Get-MemoryFacts
+        Set-State 'Loading' 'Loading model...'; Set-State 'Ready' 'Ready'
+        $script:runner.Lines.Enqueue('0.09.968.863 E ggml_backend_cuda_buffer_type_alloc_buffer: allocating 8469.32 MiB on device 0: cudaMalloc failed: out of memory')
+        Update-Status
+        $dSeen.ReadyOom = "$($script:state) | $($ui.FailText.Text) | facts kept: $([bool]$script:startFacts)"
+        Set-State 'Stopped' 'Stopped'; $dSeen.Hidden = [string]$ui.FailPanel.Visibility
+    } catch { $dErr = "$_" } finally {
+        $script:runner = $keepD.Runner; $script:testRunner = $keepD.TestRunner; $script:test = $keepD.Test; $script:speedTest = $keepD.Speed; $script:external = $keepD.External; $script:stopAsked = $keepD.Stop; $script:activePort = $keepD.Port
+        ${function:Get-MemoryFacts} = $keepD.Facts; ${function:Get-LargestPrograms} = $keepD.Top; $script:secretValues = $keepD.Secrets; $script:testRows = $keepD.Rows; $script:setupBusy = $keepD.Busy; $script:loadLog = $keepD.LoadLog; $script:startFacts = $keepD.StartFacts
+        $script:speedBest = $keepD.SpBest; $script:speedFor = $keepD.SpFor; $script:speedDoneText = $keepD.SpDone; $script:testCts = $keepD.Cts
+        Set-State $keepD.State $keepD.State; Show-TestRows; $ui.SetupText.Text = $keepD.SetupText; $ui.SpeedTestText.Text = $keepD.SpText; $ui.SpeedTestBox.Text = $keepD.SpBox
+    }
+    $dWant = [ordered]@{}
+    foreach ($c in $dCases) {
+        $dWant["$($c.Name) server"] = "Failed | $($c.Text) | $($c.Remedy) | Visible"; $dWant["$($c.Name) server log"] = 1
+        $dWant["$($c.Name) setup"] = "$($c.Text) $($c.Remedy)"; $dWant["$($c.Name) speed"] = "$($c.Text) $($c.Remedy)"
+    }
+    $dWant.LaterEnd = 'Failed | Exited with code 3'; $dWant.Hidden = 'Collapsed'
+    $dWant.ReadyOom = 'Failed | The GPU could not allocate 8.3 GB. The free memory of that GPU is not known. | facts kept: True'
+    $dBad = @(foreach ($k in $dWant.Keys) { if ([string]$dSeen[$k] -cne [string]$dWant[$k]) { "$k [$($dSeen[$k])], want [$($dWant[$k])]" } })
+    $dLeak = @($dSeen.Values | Where-Object { "$_" -match 'made-up-secret-7713' }).Count
+    Assert-Check (-not $dErr -and $dBad.Count -eq 0 -and $dLeak -eq 0) "a failed load gives one cause, the same text for the server, the Setup test and the speed test; the first error line decides when 200 lines follow; an unknown line shows after the masks; the lines of a load that reached Ready are no cause (differs: $(if ($dBad.Count) { $dBad -join ' ; ' } else { 'none' }) | the key shows: $dLeak times$(if ($dErr) { " | error: $dErr" }))"
+    # Get-MemoryFacts reads CIM and nvidia-smi, as the live numbers do; a value that it cannot read stays -1
+    $keepMf = @{ Smi = $script:nvidiaSmi; Cim = ${function:Get-CimInstance} }; $mf = @{}; $mfErr = ''
+    try {
+        ${function:Get-CimInstance} = { param($ClassName, $Property, $ErrorAction) [pscustomobject]@{ FreeVirtualMemory = 1992704; TotalVirtualMemorySize = 130443264; FreePhysicalMemory = 31457280; TotalVisibleMemorySize = 99929088 } }
+        $script:nvidiaSmi = { param($a, $b) '10146, 12227' }
+        $f1 = Get-MemoryFacts; $mf.One = "$($f1.GpuFreeMiB) $($f1.GpuTotalMiB) $($f1.GpuCount) $($f1.CommitFreeMiB) $($f1.CommitLimitMiB) $($f1.RamFreeMiB) $($f1.RamTotalMiB)"
+        $script:nvidiaSmi = { param($a, $b) '10146, 12227'; '8000, 8192' }
+        $f2 = Get-MemoryFacts; $mf.Two = "$($f2.GpuCount)"
+        $script:nvidiaSmi = $null; ${function:Get-CimInstance} = { param($ClassName, $Property, $ErrorAction) throw 'a stand-in: no CIM' }
+        $f3 = Get-MemoryFacts; $mf.None = "$($f3.GpuFreeMiB) $($f3.GpuCount) $($f3.CommitFreeMiB) $($f3.RamTotalMiB)"
+        $mf.Top = @(Get-LargestPrograms).Count
+    } catch { $mfErr = "$_" } finally { $script:nvidiaSmi = $keepMf.Smi; ${function:Get-CimInstance} = $keepMf.Cim }
+    Assert-Check (-not $mfErr -and $mf.One -ceq '10146 12227 1 1946 127386 30720 97587' -and $mf.Two -ceq '2' -and $mf.None -ceq '-1 -1 -1 -1' -and $mf.Top -eq 2) "Get-MemoryFacts reads the GPU, the commit memory and the RAM, and -1 for what it cannot read (one card: [$($mf.One)] | two cards: [$($mf.Two)] | nothing: [$($mf.None)] | the largest programs: $($mf.Top)$(if ($mfErr) { " | error: $mfErr" }))"
+    # Part C (plan claim 3, LC-3.1): what the three starters refuse today, text by text and in order, recorded on
+    # 25a830f before the gate takes them. Each condition of a refusal is made true, the starter runs, and the top
+    # condition is taken away, until the starter launches. Stand-ins give the runners, the program file, the
+    # key, the port and the health; a temp models folder gives the model. No server starts.
+    $keepG = [pscustomobject]@{ LoadModeEnv = $env:LLAMA_ARG_LOAD_MODE; Runner = $script:runner; TestRunner = $script:testRunner; Load = $script:loadProg; Exe = $script:ServerExe; Dir = $script:ModelsDir; Speed = $script:speedTest; Test = $script:test; Dl = $script:dl; Upd = $script:upd
+        Busy = $script:setupBusy; State = $script:state; Port = $ui.PortBox.Text; Extra = $ui.ExtraBox.Text; Ub = $ui['T_UBatch'].Text; Key = $ui.KeyChk.IsChecked; Ctx = $ui.CtxBox.Text; Vision = $ui.VisionChk.IsChecked
+        SetupText = $ui.SetupText.Text; SpeedText = $ui.SpeedTestText.Text; Active = $script:activePort; External = $script:external; Rows = $script:testRows; Cts = $script:testCts; SpBest = $script:speedBest; SpFor = $script:speedFor
+        Fn = @{}; Secrets = $script:secretValues; KeyReq = $script:keyRequired; StartKey = $script:startKey
+        ModelSet = $script:modelSettings; Snap = $script:startSnapshot; LoadMode = $ui['T_LoadMode'].SelectedIndex; Built = $script:built; Last = $script:lastLaunch; Clip = $script:setClipboard; Log = $script:loadLog; StartFacts = $script:startFacts }
+    foreach ($n in 'Test-RestoreNeeded', 'Test-ProgramFile', 'Set-ServerExe', 'Get-LlamaHealth', 'Get-ApiKey', 'Test-KeyFileEmpty', 'Get-KeyFileProblem', 'Test-ServerOption', 'Get-MemoryFacts', 'Get-LargestPrograms', 'Confirm-User', 'Get-ServerArgs') { $keepG.Fn[$n] = (Get-Item "function:$n").ScriptBlock }
+    # the checks do not depend on the environment of the person who runs them: Start takes the load mode of this name
+    $env:LLAMA_ARG_LOAD_MODE = $null
+    $gDir = Join-Path ([System.IO.Path]::GetTempPath()) ('forge-gate-test-' + [guid]::NewGuid().ToString('N'))
+    $gSeen = [ordered]@{}; $mSeen = [ordered]@{}; $fSeen = [ordered]@{}; $gErr = ''
+    try {
+        New-Item -ItemType Directory -Path $gDir | Out-Null
+        $gExe = Join-Path $gDir 'llama-server.exe'; [System.IO.File]::WriteAllBytes($gExe, [byte[]](1, 2, 3))
+        $gModel = Join-Path $gDir 'Gate-Q4.gguf'; [System.IO.File]::WriteAllBytes($gModel, [byte[]](1, 2, 3))
+        $script:ModelsDir = $gDir; Update-Models
+        $script:gStarts = 0
+        $mkG = { $f = [pscustomobject]@{ Running = $false; ExitCode = 0; JobError = ''; Lines = [System.Collections.Concurrent.ConcurrentQueue[string]]::new(); P = [pscustomobject]@{ Id = 4246; StartTime = [datetime]'2026-12-10T10:00:00' } }
+            $f | Add-Member -MemberType ScriptMethod -Name Start -Value { param($exe, $arguments, $cwd, $key, $envs) $script:gStarts++; $script:gArgs = @($arguments); $this.Running = $true }
+            $f | Add-Member -MemberType ScriptMethod -Name Stop -Value { $this.Running = $false }
+            $f | Add-Member -MemberType ScriptMethod -Name WaitOutput -Value { param($ms) }
+            $f.P | Add-Member -MemberType ScriptMethod -Name WaitForExit -Value { param($ms) $true }; $f }
+        $fakeLoadG = [pscustomobject]@{}; $fakeLoadG | Add-Member ScriptMethod Stop { }; $fakeLoadG | Add-Member ScriptMethod Start { param($url, $key, $sock) }
+        $script:loadProg = $fakeLoadG
+        ${function:Test-RestoreNeeded} = { [bool]$script:gOn['restore'] }
+        ${function:Test-ProgramFile} = { param([string]$path) -not $script:gOn['damaged'] }
+        ${function:Set-ServerExe} = { $script:ServerExe = if ($script:gOn['exe']) { Join-Path $script:gDirNow 'none\llama-server.exe' } else { Join-Path $script:gDirNow 'llama-server.exe' } }
+        ${function:Get-LlamaHealth} = { param([string]$port) if ($script:gOn['port in use']) { 'ready' } else { 'none' } }
+        ${function:Get-ApiKey} = { if ($script:gOn['no key']) { '' } else { 'made-up-gate-key-4417' } }
+        ${function:Test-KeyFileEmpty} = { param([string]$path) $false }
+        ${function:Get-KeyFileProblem} = { param([string]$path) if ($script:gOn['key problem']) { 'The key file has a line that is not usable.' } else { '' } }
+        ${function:Test-ServerOption} = { param([string]$exe, [string]$option) $false }
+        ${function:Get-MemoryFacts} = { [MemoryFacts]::new() }
+        # the program file of this part is 3 bytes and Test-ProgramFile says True for it: a read of its devices or its
+        # version must not start it (Start-SetupTest asks Get-Hardware, which asks the devices of the program)
+        $keepProbeG = $script:startProbe; $script:startProbe = { param($psi) throw 'a stand-in: nothing starts in the checks of the starters' }
+        $script:gDirNow = $gDir
+        # puts the window in the state of the conditions that are on
+        $applyG = {
+            $o = $script:gOn
+            $script:speedTest = if ($o['speed test']) { [pscustomobject]@{ StandIn = $true } } else { $null }
+            $script:test = if ($o['setup test']) { [pscustomobject]@{ Port = 1 } } else { $null }
+            $script:dl = if ($o['download']) { [pscustomobject]@{ Backend = 'cpu' } } else { $null }
+            $script:upd = if ($o['work']) { 'building' } else { $null }
+            $script:setupBusy = $false
+            $ui.PortBox.Text = if ($o['port']) { 'x' } else { '8131' }
+            & ${function:Set-ServerExe}
+            $ui.ExtraBox.Text = if ($o['key in options']) { '--api-key sk-made-up-77' } else { '' }
+            $ui['T_UBatch'].Text = if ($o['setting']) { 'abc' } else { '' }
+            $ui.KeyChk.IsChecked = [bool]($o['no key'] -or $o['key problem'])
+            $ui.CtxBox.Text = if ($o['context']) { 'x' } else { '4096' }
+            if ($o['no model']) { $ui.ModelBox.SelectedIndex = -1 } else { for ($i = 0; $i -lt $ui.ModelBox.Items.Count; $i++) { if ($ui.ModelBox.Items[$i].Path -eq $gModel) { $ui.ModelBox.SelectedIndex = $i } } }
+            if ($o['running']) { if ($script:state -ne 'Loading') { Set-State 'Loading' 'Loading model...' } } elseif ($script:state -ne 'Stopped') { Set-State 'Stopped' 'Stopped' }
+        }
+        $gOrder = @{
+            Start = @('speed test', 'setup test', 'download', 'work', 'restore', 'port', 'exe', 'damaged', 'key in options', 'setting', 'no key', 'key problem', 'no model', 'port in use')
+            SetupTest = @('work', 'restore', 'running', 'exe', 'damaged', 'no model')
+            SpeedTest = @('work', 'restore', 'running', 'exe', 'damaged', 'no model', 'context', 'setting')
+        }
+        foreach ($who in 'Start', 'SetupTest', 'SpeedTest') {
+            $script:gOn = @{}; foreach ($c in $gOrder[$who]) { $script:gOn[$c] = $true }
+            foreach ($c in @($gOrder[$who]) + @('(none)')) {
+                $script:runner = & $mkG; $script:testRunner = & $mkG; $script:gStarts = 0
+                & $applyG
+                $logBefore = $script:logLines.Count
+                switch ($who) {
+                    'Start' {
+                        # the error lines of an earlier start are no cause of this one (Part B: reset at each start)
+                        $script:loadLog.Reset(); $script:loadLog.Add('0.00.000.001 E an error line of an earlier start')
+                        Start-Server
+                        $said = if ($c -eq '(none)') { "(launched), error lines kept: $($script:loadLog.ErrorLines.Count)" } else { (@($script:logLines | Select-Object -Skip $logBefore) -join ' / ') }
+                        $gSeen["$who $c"] = "$said | $($ui.StateText.Text) | starts $($script:gStarts)"
+                    }
+                    'SetupTest' { $ui.SetupText.Text = ''; Start-SetupTest; $gSeen["$who $c"] = "$($ui.SetupText.Text) | starts $($script:gStarts)" }
+                    'SpeedTest' { $ui.SpeedTestText.Text = ''; Start-SpeedTest; $gSeen["$who $c"] = "$($ui.SpeedTestText.Text -replace '(?s)\r?\n.*$', '') | starts $($script:gStarts)" }
+                }
+                # after a launch: back to no work
+                try { if ($script:speedTest -and -not $script:speedTest.StandIn) { $script:speedTest = $null } } catch { }
+                $script:test = $null; $script:setupBusy = $false; $script:upd = $null; $script:speedTest = $null
+                if ($script:state -ne 'Stopped') { Set-State 'Stopped' 'Stopped' }
+                if ($c -ne '(none)') { $script:gOn[$c] = $false }
+            }
+        }
+        # a file of the start is gone after the scan: the model file, a part of a split model, the picture file
+        # (Images on). Today the tests say the text of no model, and Start has no such refusal.
+        $gBig1 = Join-Path $gDir 'Big-Q4-00001-of-00002.gguf'; $gBig2 = Join-Path $gDir 'Big-Q4-00002-of-00002.gguf'; $gPic = Join-Path $gDir 'mmproj-Gate-f16.gguf'
+        $script:gOn = @{}
+        foreach ($gone in 'file gone', 'part gone', 'picture gone') {
+            foreach ($who in 'Start', 'SetupTest', 'SpeedTest') {
+                if ($who -eq 'SetupTest' -and $gone -eq 'picture gone') { continue }
+                $script:runner = & $mkG; $script:testRunner = & $mkG; $script:gStarts = 0
+                foreach ($fp in $gModel, $gBig1, $gBig2, $gPic) { [System.IO.File]::WriteAllBytes($fp, [byte[]](1, 2, 3)) }
+                Update-Models; & $applyG
+                $gSel = if ($gone -eq 'part gone') { $gBig1 } else { $gModel }
+                for ($i = 0; $i -lt $ui.ModelBox.Items.Count; $i++) { if ($ui.ModelBox.Items[$i].Path -eq $gSel) { $ui.ModelBox.SelectedIndex = $i } }
+                $ui.VisionChk.IsChecked = ($gone -eq 'picture gone')
+                Remove-Item -LiteralPath $(switch ($gone) { 'file gone' { $gModel } 'part gone' { $gBig2 } default { $gPic } }) -Force
+                $logBefore = $script:logLines.Count
+                switch ($who) {
+                    'Start' { Start-Server; $said = if ($script:gStarts) { '(launched)' } else { (@($script:logLines | Select-Object -Skip $logBefore) -join ' / ') }; $said = "$said | $($ui.StateText.Text)" }
+                    'SetupTest' { $ui.SetupText.Text = ''; Start-SetupTest; $said = $ui.SetupText.Text }
+                    'SpeedTest' { $ui.SpeedTestText.Text = ''; Start-SpeedTest; $said = $ui.SpeedTestText.Text -replace '(?s)\r?\n.*$', '' }
+                }
+                $inBox = [bool]@($ui.ModelBox.Items | Where-Object { $_.Path -eq $gSel -and ($gone -ne 'picture gone' -or $_.Mmproj) }).Count
+                $gSeen["$who $gone"] = "$said | starts $($script:gStarts) | in the box: $inBox"
+                $script:test = $null; $script:setupBusy = $false; $script:speedTest = $null
+                if ($script:state -ne 'Stopped') { Set-State 'Stopped' 'Stopped' }
+            }
+        }
+        # Part C (LC-3.3, 3.4): the commit memory warns, last, one question for Start and one for the speed test,
+        # and refuses nothing by itself (G-18): No stops the start, Yes starts. With a record of the model, the record
+        # decides; with none, the floor. Load mode mmap has a remedy with no mmap in it.
+        $script:gOn = @{}; [System.IO.File]::WriteAllBytes($gModel, [byte[]](1, 2, 3)); Update-Models
+        $script:gAsked = [System.Collections.Generic.List[string]]::new()
+        ${function:Get-LargestPrograms} = { param([int]$count = 2) @('vmmemWSL 62.0 GB', 'sqlservr 28.2 GB') }
+        ${function:Get-MemoryFacts} = { $f = [MemoryFacts]::new(); $f.CommitFreeMiB = $script:gFree; $f.CommitLimitMiB = 127386; $f }
+        ${function:Confirm-User} = { param([string]$text, [string]$title) $script:gAsked.Add($text); $script:gYes }
+        foreach ($mc in @(@{ Name = 'record, short, No'; Free = 1946; Rec = '27853'; Yes = $false }, @{ Name = 'record, short, Yes'; Free = 1946; Rec = '27853'; Yes = $true },
+                @{ Name = 'record, enough'; Free = 30720; Rec = '27853'; Yes = $false }, @{ Name = 'no record, short'; Free = 1946; Rec = ''; Yes = $false },
+                @{ Name = 'no record, enough'; Free = 29082; Rec = ''; Yes = $false }, @{ Name = 'mmap, short'; Free = 1946; Rec = '27853'; Yes = $false; Mmap = $true })) {
+            foreach ($who in 'Start', 'SpeedTest') {
+                $script:runner = & $mkG; $script:testRunner = & $mkG; $script:gStarts = 0
+                & $applyG
+                $ui['T_LoadMode'].SelectedIndex = if ($mc.Mmap) { 2 } else { 0 }
+                $script:modelSettings = @{}
+                if ($mc.Rec) { $rec = Get-ModelSettingsNow; $rec | Add-Member -NotePropertyName TestGpuMiB -NotePropertyValue ''; $rec | Add-Member -NotePropertyName CommitByMode -NotePropertyValue "$(if ($mc.Mmap) { 'mmap' } else { 'default' })=$($mc.Rec)"; $script:modelSettings[$gModel] = $rec }
+                $script:gFree = $mc.Free; $script:gYes = $mc.Yes; $script:gAsked.Clear()
+                $logBefore = $script:logLines.Count
+                switch ($who) {
+                    'Start' { Start-Server; $said = @($script:logLines | Select-Object -Skip $logBefore | Where-Object { $_ -match 'commit memory' }) -join ' / ' }
+                    'SpeedTest' { $ui.SpeedTestText.Text = ''; Start-SpeedTest; $said = $ui.SpeedTestText.Text -replace '(?s)\r?\n.*$', '' }
+                }
+                $mSeen["$who $($mc.Name)"] = "asked $($script:gAsked.Count): $($script:gAsked -join ' ') | starts $($script:gStarts) | $said"
+                $script:test = $null; $script:setupBusy = $false; $script:speedTest = $null
+                if ($script:state -ne 'Stopped') { Set-State 'Stopped' 'Stopped' }
+            }
+        }
+        $ui['T_LoadMode'].SelectedIndex = 0
+        # Bryan, 2026-12-10 (section 7 of the brief): the number holds only for the load mode of its load. The mode of a
+        # start is the one of its command line: for Start the extra options win over the box; the loads of the speed
+        # test get no extra options. The gate and the record of the start find it in one way.
+        foreach ($mc in @(@{ Name = 'extra wins'; Who = 'Start'; Extra = '--load-mode mmap'; Box = 1; Free = 20480; Rec = 'mmap=27853' },
+                # a note of the lead on 6c540e9: the loads of the speed test run in the load mode that the controls of Forge
+                # give the next Start: a valid --load-mode of the extra options wins over the box; LLAMA_ARG_* stay out
+                @{ Name = 'speed, extra wins'; Who = 'SpeedTest'; Extra = '--load-mode mmap'; Box = 1; Free = 20480; Rec = 'mmap=27853' },
+                @{ Name = 'speed, the last of the extra'; Who = 'SpeedTest'; Extra = '--load-mode none --threads 8 --load-mode mmap'; Box = 0; Free = 20480; Rec = 'mmap=27853' },
+                @{ Name = 'speed, the box'; Who = 'SpeedTest'; Extra = ''; Box = 1; Free = 20480; Rec = 'none=27853' },
+                @{ Name = 'speed, alias'; Who = 'SpeedTest'; Extra = '--alias --load-mode=mmap'; Box = 1; Free = 20480; Rec = 'default=27853' },
+                @{ Name = 'other mode'; Who = 'Start'; Extra = ''; Box = 2; Free = 20480; Rec = 'none=27853' },
+                @{ Name = 'other mode, short'; Who = 'Start'; Extra = ''; Box = 2; Free = 1946; Rec = 'none=27853' },
+                @{ Name = 'record of before'; Who = 'Start'; Extra = ''; Box = 0; Free = 20480; Rec = '' },
+                # llama-server b13039 takes no "--name=value", reads each word strictly, and its only option with two
+                # values takes two numbers. So for a load that reaches Ready, a separate --load-mode (or -lm) with a mode
+                # word after it is the option; any other --load-mode is the value of another option and sets no mode.
+                @{ Name = 'alias ='; Who = 'Start'; Extra = '--alias --load-mode=mmap'; Box = 1; Free = 20480; Rec = 'default=27853' },
+                @{ Name = 'alias =, then options'; Who = 'Start'; Extra = '--alias --load-mode=mmap --threads 8'; Box = 1; Free = 20480; Rec = 'default=27853' },
+                @{ Name = 'value not a mode'; Who = 'Start'; Extra = '--load-mode fast'; Box = 1; Free = 20480; Rec = 'default=27853' },
+                @{ Name = 'upper case'; Who = 'Start'; Extra = '--load-mode MMAP'; Box = 1; Free = 20480; Rec = 'default=27853' },
+                @{ Name = 'auto'; Who = 'Start'; Extra = '--load-mode auto'; Box = 1; Free = 20480; Rec = 'default=27853' },
+                @{ Name = 'after a value'; Who = 'Start'; Extra = '--threads 8 --load-mode mmap'; Box = 1; Free = 20480; Rec = 'mmap=27853' },
+                @{ Name = 'short, after a value'; Who = 'Start'; Extra = '-ngl 99 -lm mmap'; Box = 1; Free = 20480; Rec = 'mmap=27853' },
+                @{ Name = 'alias, then the option'; Who = 'Start'; Extra = '--alias --load-mode --load-mode mmap'; Box = 1; Free = 20480; Rec = 'mmap=27853' },
+                @{ Name = 'the option, then an alias'; Who = 'Start'; Extra = '--load-mode mmap --alias --load-mode'; Box = 1; Free = 20480; Rec = 'mmap=27853' },
+                @{ Name = 'alias, then other options'; Who = 'Start'; Extra = '--alias --load-mode --threads 8'; Box = 1; Free = 20480; Rec = 'default=27853' },
+                # Start passes the environment of Forge to the server: with no load mode on the command line, the server
+                # takes LLAMA_ARG_LOAD_MODE (common/arg.cpp). The speed test removes it (Get-TestEnv).
+                @{ Name = 'env'; Who = 'Start'; Extra = ''; Box = 0; Free = 20480; Rec = 'mmap=27853'; Env = 'mmap' },
+                @{ Name = 'env, alias'; Who = 'Start'; Extra = '--alias --load-mode=none'; Box = 1; Free = 20480; Rec = 'mmap=27853'; Env = 'mmap' },
+                @{ Name = 'env auto'; Who = 'Start'; Extra = ''; Box = 0; Free = 20480; Rec = 'default=27853'; Env = 'auto' },
+                @{ Name = 'env, the box wins'; Who = 'Start'; Extra = ''; Box = 1; Free = 20480; Rec = 'mmap=27853'; Env = 'mmap' },
+                @{ Name = 'env, the extra options win'; Who = 'Start'; Extra = '--load-mode none'; Box = 0; Free = 20480; Rec = 'mmap=27853'; Env = 'mmap' },
+                # one number for each load mode (Bryan, 2026-12-11): loads with none, one with mmap, then none again
+                @{ Name = 'each mode, back to none'; Who = 'Start'; Extra = ''; Box = 1; Free = 20480; Rec = 'none=26624;mmap=11878' },
+                @{ Name = 'each mode, mmap'; Who = 'Start'; Extra = ''; Box = 2; Free = 20480; Rec = 'none=26624;mmap=11878' },
+                @{ Name = 'each mode, only others'; Who = 'Start'; Extra = ''; Box = 2; Free = 1946; Rec = 'default=30000;none=26624' },
+                @{ Name = 'env, speed test'; Who = 'SpeedTest'; Extra = ''; Box = 0; Free = 20480; Rec = 'default=27853'; Env = 'mmap' })) {
+            $script:runner = & $mkG; $script:testRunner = & $mkG; $script:gStarts = 0
+            & $applyG
+            $ui.ExtraBox.Text = $mc.Extra; $ui['T_LoadMode'].SelectedIndex = $mc.Box; $env:LLAMA_ARG_LOAD_MODE = $mc.Env
+            # the record: one number for each load mode (Bryan, 2026-12-11)
+            $rec = Get-ModelSettingsNow; $rec | Add-Member -NotePropertyName TestGpuMiB -NotePropertyValue ''; $rec | Add-Member -NotePropertyName CommitByMode -NotePropertyValue $mc.Rec
+            $script:modelSettings = @{}; $script:modelSettings[$gModel] = $rec
+            $script:gFree = $mc.Free; $script:gYes = $true; $script:gAsked.Clear(); $script:startSnapshot = $null; $script:gArgs = @()
+            if ($mc.Who -eq 'Start') { Start-Server } else { $ui.SpeedTestText.Text = ''; Start-SpeedTest }
+            # the load mode on the command line of the first load of the speed test ("-": none)
+            $gLm = [array]::IndexOf([string[]]$script:gArgs, '--load-mode'); $gLm = if ($gLm -ge 0) { $script:gArgs[$gLm + 1] } else { '-' }
+            $mSeen["mode: $($mc.Name)"] = "asked $($script:gAsked.Count): $($script:gAsked -join ' ') | starts $($script:gStarts)$(if ($mc.Who -eq 'Start') { " | record mode: $($script:startSnapshot.Mode)" } else { " | load mode: $gLm" })"
+            $script:test = $null; $script:setupBusy = $false; $script:speedTest = $null
+            if ($script:state -ne 'Stopped') { Set-State 'Stopped' 'Stopped' }
+        }
+        $ui.ExtraBox.Text = ''; $ui['T_LoadMode'].SelectedIndex = 0; $env:LLAMA_ARG_LOAD_MODE = $null
+        # Part D (LC-1.5, G-8): FitTarget is a row of $script:tune (--fit-target, MiB, 0 to 65536). The command line, the
+        # snapshot of a start, the record of the model and its offer read it. A llama-server that does not know
+        # --fit-target does not get it, and the log says so (the stand-in Test-ServerOption of this block says no).
+        & $applyG; $script:modelSettings = @{}; $dSeen = [ordered]@{}
+        $ui['T_FitTarget'].Text = '512'
+        $dSeen.Args = [string](((Get-TuneArgs).Args -join ' ') -match '(^| )--fit-target 512( |$)')
+        $ui['T_FitTarget'].Text = '70000'; $dSeen.Bad = ((Get-TuneArgs).Errors -join ' '); $ui['T_FitTarget'].Text = '512'
+        $dSnap = Get-ModelSettingsNow; $dSeen.Snapshot = [string]$dSnap.FitTarget; $dSeen.Format = [string]((Format-ModelSettings $dSnap) -match '(^| )--fit-target 512( |$)')
+        $script:modelSettings[$gModel] = $dSnap
+        $dSeen.RoundTrip = [string](Read-ModelSettings ((Get-SettingsJson | ConvertFrom-Json).PerModel))[$gModel].FitTarget
+        $ui['T_FitTarget'].Text = ''; Update-ModelSettingsOffer; $dSeen.Offer = [string]$ui.ModelSetPanel.Visibility
+        Use-ModelSettings; $dSeen.Use = [string]$ui['T_FitTarget'].Text
+        foreach ($dKnows in $false, $true) {
+            ${function:Test-ServerOption} = if ($dKnows) { { param([string]$exe, [string]$option) $true } } else { { param([string]$exe, [string]$option) $false } }
+            $script:runner = & $mkG; $script:testRunner = & $mkG; $script:gStarts = 0; $script:gArgs = @(); $script:gYes = $true; $script:gFree = 30720; $script:gAsked.Clear()
+            $dLog = $script:logLines.Count
+            Start-Server
+            $dSeen["Start, knows $dKnows"] = "passed: $(@($script:gArgs) -contains '--fit-target') | starts $($script:gStarts) | $(@($script:logLines | Select-Object -Skip $dLog | Where-Object { $_ -match 'does not know --fit-target' }) -join ' / ')"
+            if ($script:state -ne 'Stopped') { Set-State 'Stopped' 'Stopped' }
+        }
+        # Part C of the review fixes: the path of the server program is read as it is. PowerShell reads "[" and "]" in a
+        # -Path as a pattern: "llama [x]" matches "llama x", and "solo [q]" matches no folder. Start gives the runner the
+        # program and its folder, and the command line shows the program. The files are 3 bytes, made with .NET; the
+        # runner is a stand-in, so nothing starts.
+        $scSeen = [ordered]@{}; $keepScExe = ${function:Set-ServerExe}; ${function:Set-ServerExe} = { }
+        try {
+            foreach ($d in 'llama [x]', 'llama x', 'solo [q]') { [void][System.IO.Directory]::CreateDirectory((Join-Path $gDir $d)); [System.IO.File]::WriteAllBytes((Join-Path $gDir "$d\llama-server.exe"), [byte[]](1, 2, 3)) }
+            foreach ($d in 'llama [x]', 'solo [q]') {
+                $script:ServerExe = Join-Path $gDir "$d\llama-server.exe"
+                $scRun = & $mkG; $scRun | Add-Member -MemberType NoteProperty -Name Got -Value 'no start'
+                $scRun | Add-Member -MemberType ScriptMethod -Name Start -Value { param($exe, $arguments, $cwd, $key) $this.Got = "$exe | $cwd"; $this.Running = $true } -Force
+                $script:runner = $scRun
+                $scStart = try { Start-Server; $scRun.Got.Replace($gDir + '\', '') } catch { "threw: $($_.Exception.Message.Split([char]10)[0])" }
+                $scLine = Format-CommandLine
+                $scShown = if ($scLine -match '^"([^"]*)"') { $Matches[1].Replace($gDir + '\', '') } else { $scLine }
+                $scSeen[$d] = "start: $scStart | shown: $scShown"
+                if ($script:state -ne 'Stopped') { Set-State 'Stopped' 'Stopped' }
+            }
+        } finally { ${function:Set-ServerExe} = $keepScExe; & $keepScExe }
+        $scWant = [ordered]@{ 'llama [x]' = 'start: llama [x]\llama-server.exe | llama [x] | shown: llama [x]\llama-server.exe'
+            'solo [q]' = 'start: solo [q]\llama-server.exe | solo [q] | shown: solo [q]\llama-server.exe' }
+        $scDiff = @($scWant.Keys | Where-Object { [string]$scSeen[$_] -cne [string]$scWant[$_] } | ForEach-Object { "$_ [$($scSeen[$_])], want [$($scWant[$_])]" })
+        Assert-Check ($scDiff.Count -eq 0) "Start and the command line read the path of the server program as it is, with brackets in a folder name (part C of the review fixes; differs: $($scDiff -join ' ; '))"
+        ${function:Test-ServerOption} = { param([string]$exe, [string]$option) $false }
+        $ui['T_FitTarget'].Text = ''; $script:modelSettings = @{}
+        $dWant = [ordered]@{ Args = 'True'; Bad = 'GPU memory to keep free: use a whole number from 0 to 65536.'; Snapshot = '512'; Format = 'True'
+            RoundTrip = '512'; Offer = 'Visible'; Use = '512'
+            'Start, knows False' = 'passed: False | starts 1 | Forge: this llama-server does not know --fit-target. Start leaves GPU memory to keep free out.'
+            'Start, knows True' = 'passed: True | starts 1 | ' }
+        $dDiff = @($dWant.Keys | Where-Object { [string]$dSeen[$_] -cne [string]$dWant[$_] } | ForEach-Object { "$_ [$($dSeen[$_])], want [$($dWant[$_])]" })
+        Assert-Check ($dDiff.Count -eq 0) "FitTarget reaches the command line, the snapshot, the record and its offer, and only a program that knows it (differs: $($dDiff -join ' ; '))"
+        # the record: CommitMiB is the private memory of the server at Ready (section 7 of the brief: within 0.4 GB of
+        # the commit memory that the load took), kept beside the settings of the model and read back from settings.json
+        & $applyG; $script:modelSettings = @{}
+        $script:runner = & $mkG
+        $script:runner.P | Add-Member -NotePropertyName PrivateMemorySize64 -NotePropertyValue ([long]27853 * 1MB + 5)
+        $script:runner.P | Add-Member -MemberType ScriptMethod -Name Refresh -Value { }
+        # with its load mode (the box at mmap here)
+        $ui['T_LoadMode'].SelectedIndex = 2
+        $script:startSnapshot = Get-StartSnapshot; Save-StartSnapshot
+        $mSeen.Record = [string]$script:modelSettings[$gModel].CommitByMode
+        $mBack = Read-ModelSettings ((Get-SettingsJson | ConvertFrom-Json).PerModel)
+        $mSeen.RoundTrip = "$($mBack[$gModel].CommitByMode) | $($mBack[$gModel].Ctx)"
+        # a reading that fails keeps the number of before and its mode, also when this start has another mode
+        $ui['T_LoadMode'].SelectedIndex = 1
+        $script:runner.P.PrivateMemorySize64 = 0
+        $script:startSnapshot = Get-StartSnapshot; Save-StartSnapshot
+        $mSeen.Kept = [string]$script:modelSettings[$gModel].CommitByMode
+        # an alias named "--load-mode=mmap": the load has the default mode, and its reading is saved with it
+        $script:runner.P.PrivateMemorySize64 = [long]30000 * 1MB; $ui.ExtraBox.Text = '--alias --load-mode=mmap'
+        $script:startSnapshot = Get-StartSnapshot; Save-StartSnapshot
+        $mSeen.AliasSaved = [string]$script:modelSettings[$gModel].CommitByMode
+        $ui.ExtraBox.Text = ''
+        # one number for each load mode: a Ready sets the number of its mode and leaves the others
+        $ui['T_LoadMode'].SelectedIndex = 1; $script:runner.P.PrivateMemorySize64 = [long]26624 * 1MB
+        $script:startSnapshot = Get-StartSnapshot; Save-StartSnapshot
+        $ui['T_LoadMode'].SelectedIndex = 2; $script:runner.P.PrivateMemorySize64 = [long]11878 * 1MB
+        $script:startSnapshot = Get-StartSnapshot; Save-StartSnapshot
+        $mSeen.EachMode = [string]$script:modelSettings[$gModel].CommitByMode
+        $mJson = (Get-SettingsJson | ConvertFrom-Json).PerModel.$gModel
+        $mSeen.Shape = (@($mJson.PSObject.Properties.Name | Where-Object { $_ -like 'Commit*' -or $_ -like 'TestGpu*' } | Sort-Object) -join ' ') + ' = ' + $mJson.CommitByMode
+        $mSeen.EachRoundTrip = [string](Read-ModelSettings ((Get-SettingsJson | ConvertFrom-Json).PerModel))[$gModel].CommitByMode
+        $ui['T_LoadMode'].SelectedIndex = 0
+        # a value that is not a number is not kept; the settings of the model are
+        $mBad = Read-ModelSettings ([pscustomobject]@{ $gModel = [pscustomobject]@{ Ctx = '4096'; CommitMiB = '12 GB'; TestGpuMiB = '-3'; CommitMode = 'fast' } })
+        $mSeen.Bad = "[$($mBad[$gModel].CommitByMode)] [$($mBad[$gModel].TestGpuMiB)] $($mBad[$gModel].Ctx) | old names: $(@($mBad[$gModel].PSObject.Properties.Name) -contains 'CommitMiB') $(@($mBad[$gModel].PSObject.Properties.Name) -contains 'CommitMode')"
+        # settings.json of 2026-12-10 (CommitMiB with CommitMode): the number of that mode
+        $mSeen.ModeWord = [string](Read-ModelSettings ([pscustomobject]@{ $gModel = [pscustomobject]@{ Ctx = '4096'; CommitMiB = '11878'; CommitMode = 'mmap+mlock' } }))[$gModel].CommitByMode
+        # settings.json of before (a number with no mode): it matches no start
+        $mSeen.NoMode = '[' + [string](Read-ModelSettings ([pscustomobject]@{ $gModel = [pscustomobject]@{ Ctx = '4096'; CommitMiB = '27853' } }))[$gModel].CommitByMode + ']'
+        # the shape of now: a pair whose mode is not a known word, or whose number is not digits over 0, is dropped
+        $mSeen.Pairs = [string](Read-ModelSettings ([pscustomobject]@{ $gModel = [pscustomobject]@{ Ctx = '4096'; CommitByMode = 'mmap=11878;fast=100;none=26624;dio=12 GB;mlock=0;=5;default;MMAP=3' } }))[$gModel].CommitByMode
+        # only the memory differs: no offer; Use puts it into no box
+        $script:modelSettings[$gModel].CommitByMode = 'none=99999'
+        Update-ModelSettingsOffer; $mSeen.Offer = [string]$ui.ModelSetPanel.Visibility
+        Use-ModelSettings
+        $mSeen.Use = [bool](@($ui.CtxBox.Text, $ui.NglBox.Text, $ui.MoeBox.Text, $ui.ThreadsBox.Text, [string]$ui['T_UBatch'].Text) -contains '99999')
+        # Part F (plan claim 5, LC-5.1 to 5.3): each starter writes the record of its start, in memory only; the button
+        # copies it after the masks. A made-up key is in the arguments of Start and in an error line of the Setup test.
+        $script:gOn = @{}; [System.IO.File]::WriteAllBytes($gModel, [byte[]](1, 2, 3)); Update-Models; $script:modelSettings = @{}
+        $script:built = [pscustomobject]@{ Version = '13039'; Build = '13039'; Commit = 'e07f2c6cb' }
+        ${function:Get-MemoryFacts} = { $f = [MemoryFacts]::new(); $f.GpuFreeMiB = 10146; $f.GpuTotalMiB = 12227; $f.GpuCount = 1; $f.CommitFreeMiB = 1946; $f.CommitLimitMiB = 127386; $f.RamFreeMiB = 30720; $f.RamTotalMiB = 97587; $f }
+        ${function:Confirm-User} = { param([string]$text, [string]$title) $true }
+        ${function:Get-ServerArgs} = { param([switch]$NoExtra) [string[]]@('-m', $gModel, '--api-key', 'made-up-gate-key-4417', '-c', '4096', '--port', '8131') }
+        $script:gCopied = ''; $script:setClipboard = { param([string]$text) $script:gCopied = $text }
+        $fCopy = { $script:gCopied = ''; $ui.CopyStartBtn.RaiseEvent([System.Windows.RoutedEventArgs]::new([System.Windows.Controls.Primitives.ButtonBase]::ClickEvent)); ([string]$script:gCopied).Replace($gDir, '<dir>') -replace 'after \d+(\.\d+)? s', 'after N s' -replace 'last start: [0-9-]+ [0-9:]+ UTC', 'last start: <time> UTC' }
+        # no start yet: the button says so and copies nothing
+        $script:lastLaunch = $null; $l0 = $script:logLines.Count
+        $fSeen.None = "[$(& $fCopy)] $(@($script:logLines | Select-Object -Skip $l0) -join ' / ')"
+        # Start: the server ends while it loads
+        $script:runner = & $mkG; $script:testRunner = & $mkG; & $applyG
+        Start-Server
+        $script:runner.ExitCode = 1; $script:runner.Running = $false
+        foreach ($l in '0.00.500.000 I llama_params_fit_impl:   - CUDA0 (NVIDIA GeForce RTX 4070):  41 layers (33 overflowing),   7832 MiB used,   3202 MiB free', '0.00.968.863 E ggml_backend_cuda_buffer_type_alloc_buffer: allocating 8469.32 MiB on device 0: cudaMalloc failed: out of memory', '0.01.000.000 E srv  load_model: a later line near made-up-gate-key-4417') { $script:runner.Lines.Enqueue($l) }
+        Update-Status
+        $fSeen.Start = & $fCopy
+        $fSeen.Kept = [string]$script:lastLaunch.Result
+        # the Setup test: its first error line holds the key
+        if ($script:state -ne 'Stopped') { Set-State 'Stopped' 'Stopped' }
+        $script:testRunner = & $mkG; & $applyG
+        Start-SetupTest
+        $script:testRunner.ExitCode = 1; $script:testRunner.Running = $false
+        $script:testRunner.Lines.Enqueue('0.00.100.000 E srv  load_model: a new failure near made-up-gate-key-4417')
+        Update-SetupTest
+        $fSeen.Setup = & $fCopy
+        # a Setup test whose load takes more than 15 minutes was not stopped by the user
+        $script:testRunner = & $mkG; & $applyG
+        Start-SetupTest
+        $script:test.Started = (Get-Date).AddSeconds(-901)
+        Update-SetupTest
+        $fSeen.SetupLate = & $fCopy
+        # lead remark 1: a Start that ends early after the question ("start anyway") leaves no question for the record
+        # of the next start, here a Setup test, which asks none
+        if ($script:state -ne 'Stopped') { Set-State 'Stopped' 'Stopped' }
+        $script:runner = & $mkG; $script:runner | Add-Member -Force -MemberType ScriptMethod -Name Start -Value { param($exe, $arguments, $cwd, $key, $envs) throw 'a stand-in: the program did not start' }
+        & $applyG
+        try { Start-Server } catch { }
+        if ($script:state -ne 'Stopped') { Set-State 'Stopped' 'Stopped' }
+        $script:testRunner = & $mkG; & $applyG
+        Start-SetupTest
+        $fSeen.AfterThrow = & $fCopy
+        # lead remark 2: the lines that come after the process ended are lines of the load too
+        $fLate = { $this.Lines.Enqueue('0.00.500.000 I llama_params_fit_impl:   - CUDA0 (NVIDIA GeForce RTX 4070):  41 layers (33 overflowing),   7832 MiB used,   3202 MiB free')
+            $this.Lines.Enqueue('0.00.600.000 W llama_params_fit: failed to fit params to free device memory: n_gpu_layers already set by user') }
+        $script:testRunner.ExitCode = 1; $script:testRunner.Running = $false
+        $script:testRunner | Add-Member -Force -MemberType ScriptMethod -Name WaitOutput -Value $fLate
+        Update-SetupTest
+        $fSeen.SetupLateLines = & $fCopy
+        # the speed test: load 1 ends, load 2 is stopped by the user. The boxes of the layers are not auto and 0, so a
+        # second load (the values of the boxes) comes after a fitted load that ends (SpeedPlan).
+        $script:testRunner = & $mkG; & $applyG
+        $fKeepNgl = $ui.NglBox.Text; $fKeepMoe = $ui.MoeBox.Text; $ui.NglBox.Text = '99'; $ui.MoeBox.Text = '0'
+        Start-SpeedTest
+        $ui.NglBox.Text = $fKeepNgl; $ui.MoeBox.Text = $fKeepMoe
+        $fRec1 = $script:lastLaunch
+        $script:testRunner.ExitCode = 3; $script:testRunner.Running = $false
+        $script:testRunner | Add-Member -Force -MemberType ScriptMethod -Name WaitOutput -Value $fLate
+        Update-SpeedTest
+        Stop-SpeedTest
+        $fSeen.Speed = & $fCopy
+        $fLast = $script:lastLaunch; $script:lastLaunch = $fRec1; $fSeen.SpeedLoad1 = & $fCopy; $script:lastLaunch = $fLast
+        # in memory only (LC-5.3): settings.json holds no part of it
+        $fSeen.Settings = [bool]((Get-SettingsJson) -match 'made-up-gate-key|last start|lastLaunch')
+        # Ready needs a server that answers, so the check reads where each starter writes it: after the record of the
+        # model (Start), and after the answer of /health (the two tests)
+        $fSeen.Ready = '{0} {1} {2}' -f [bool](${function:Update-Status}.ToString() -match "Save-StartSnapshot \}\s+if \(-not \`$script:external\) \{ Set-LaunchResult 'Start' 'ready' \}"),
+            [bool](${function:Update-SetupTest}.ToString() -match "if \(\`$h -ne 'ready'\) \{[^\n]*\}\s+Set-LaunchResult 'SetupTest' 'ready'"),
+            [bool](${function:Update-SpeedTest}.ToString() -match "-ne 'ready'\) \{ Show-SpeedTable[^\n]*\}\s+Set-LaunchResult 'SpeedTest' 'ready'")
+    } catch { $gErr = "$_ at $($_.InvocationInfo.ScriptLineNumber)" } finally {
+        foreach ($n in $keepG.Fn.Keys) { Set-Item "function:$n" $keepG.Fn[$n] }
+        $env:LLAMA_ARG_LOAD_MODE = $keepG.LoadModeEnv
+        $script:runner = $keepG.Runner; $script:testRunner = $keepG.TestRunner; $script:loadProg = $keepG.Load; $script:ServerExe = $keepG.Exe; $script:speedTest = $keepG.Speed; $script:test = $keepG.Test; $script:dl = $keepG.Dl; $script:upd = $keepG.Upd
+        $script:setupBusy = $keepG.Busy; $ui.PortBox.Text = $keepG.Port; $ui.ExtraBox.Text = $keepG.Extra; $ui['T_UBatch'].Text = $keepG.Ub; $ui.KeyChk.IsChecked = $keepG.Key; $ui.CtxBox.Text = $keepG.Ctx; $ui.VisionChk.IsChecked = $keepG.Vision
+        $ui.SetupText.Text = $keepG.SetupText; $ui.SpeedTestText.Text = $keepG.SpeedText; $script:activePort = $keepG.Active; $script:external = $keepG.External; $script:testRows = $keepG.Rows; $script:testCts = $keepG.Cts; $script:speedBest = $keepG.SpBest; $script:speedFor = $keepG.SpFor
+        $script:secretValues = $keepG.Secrets; $script:keyRequired = $keepG.KeyReq; $script:startKey = $keepG.StartKey
+        if ($keepProbeG) { $script:startProbe = $keepProbeG }
+        $script:built = $keepG.Built; $script:lastLaunch = $keepG.Last; $script:setClipboard = $keepG.Clip; $script:loadLog = $keepG.Log; $script:startFacts = $keepG.StartFacts
+        $script:modelSettings = $keepG.ModelSet; $script:startSnapshot = $keepG.Snap; $ui['T_LoadMode'].SelectedIndex = $keepG.LoadMode; Update-ModelSettingsOffer
+        if ($script:state -ne $keepG.State) { Set-State $keepG.State $keepG.State }
+        $script:ModelsDir = $keepG.Dir; Update-Models
+        Remove-Item -LiteralPath $gDir -Recurse -Force -ErrorAction Ignore
+    }
+    # the texts with no temp folder and no user folder in them (the repository is public)
+    # the number of the sets of the speed test depends on the computer: the check is not about it
+    foreach ($k in @($gSeen.Keys)) { $gSeen[$k] = ([string]$gSeen[$k]).Replace($gDir, '<dir>').Replace($keyFile, '<key file>') -replace 'Load 1 of (at most )?\d+\.\.\.', 'Load 1 of N...' }
+    foreach ($k in @($mSeen.Keys)) { $mSeen[$k] = [string]$mSeen[$k] -replace 'Load 1 of (at most )?\d+\.\.\.', 'Load 1 of N...' }
+    $gRun = 'Not started: the last build failed and the old programs could not be put back. Press Build again on the Update tab.'
+    $gDamaged = 'The llama-server.exe of this computer is damaged: its headers are cut off. Build again on the Update tab, or download the programs again on the Setup page.'
+    $gGone = 'Not started: the model file is not on the disk:'; $gPart = 'Not started: a part of the model is not on the disk:'; $gAgain = 'Forge read the models folder again. Select a model.'
+    $gPicGone = 'Not started: the picture file is not on the disk:'; $gPicAgain = 'Forge read the models folder again. Put the file back, or turn Images off.'
+    $gWant = [ordered]@{
+        'Start speed test' = 'Not started: the speed test of the Performance page runs its own server now. Wait until it is complete, or cancel it. | Stopped | starts 0'
+        'Start setup test' = 'Not started: the Setup test runs its own server now. Wait until the test is complete, or cancel it on the Setup page. | Stopped | starts 0'
+        'Start download' = 'Not started: Setup replaces the server programs now. Wait until that download is complete. | Stopped | starts 0'
+        'Start work' = 'Not started: an update or a build runs. See the Update tab. | Stopped | starts 0'
+        'Start restore' = "$gRun | Stopped | starts 0"
+        'Start port' = 'Not started: the port must be a whole number from 1 to 65535. | Not started: port not valid | starts 0'
+        'Start exe' = 'llama-server.exe not found: <dir>\none\llama-server.exe. See the Update tab. | Stopped | starts 0'
+        'Start damaged' = "Not started: <dir>\llama-server.exe is not a whole program file. $gDamaged | Not started: program damaged | starts 0"
+        'Start key in options' = 'Not started: the extra options hold a key or token (--api-key, --hf-token). / Put the key in a text file and use --api-key-file <file>. For a Hugging Face token, set HF_TOKEN in Windows. | Not started: key in options | starts 0'
+        'Start setting' = 'Not started: Physical batch size: use a whole number from 1 to 1000000. / Correct the value in Performance settings, or make the field empty. | Not started: a setting is not valid | starts 0'
+        'Start no key' = 'Not started: an API key is required, and <key file> holds no usable key. Press New key to replace the file. | Not started: no API key | starts 0'
+        'Start key problem' = 'Not started: The key file has a line that is not usable. Use a key of normal characters. | Not started: key not usable | starts 0'
+        'Start no model' = 'No model found in <dir> | Stopped | starts 0'
+        'Start port in use' = 'A llama-server already runs on port 8131. | Stopped | starts 0'
+        'Start (none)' = '(launched), error lines kept: 0 | Loading model... | starts 1'
+        'SetupTest work' = 'Another task runs now. Try again when it is complete. | starts 0'
+        'SetupTest restore' = "$gRun | starts 0"
+        'SetupTest running' = 'Stop the server first. The test loads the model a second time, and the memory is not sufficient for two. | starts 0'
+        'SetupTest exe' = 'There is no llama-server.exe to test. | starts 0'
+        'SetupTest damaged' = "$gDamaged | starts 0"
+        'SetupTest no model' = 'Select a model in the box at the top first. | starts 0'
+        'SetupTest (none)' = 'The test loads the model... | starts 1'
+        'SpeedTest work' = 'Another task runs now. Try again when it is complete. | starts 0'
+        'SpeedTest restore' = "$gRun | starts 0"
+        'SpeedTest running' = 'Stop the server first: the test loads the model, and the memory is not sufficient for two. | starts 0'
+        'SpeedTest exe' = 'There is no llama-server.exe to test. | starts 0'
+        'SpeedTest damaged' = "$gDamaged | starts 0"
+        'SpeedTest no model' = 'Select a model in the box at the top first. | starts 0'
+        'SpeedTest context' = 'Set the context size on this page first: the test loads at that size. | starts 0'
+        'SpeedTest setting' = 'Correct the Performance settings first, as for Start: Physical batch size: use a whole number from 1 to 1000000. | starts 0'
+        'SpeedTest (none)' = 'Load 1 of N... | starts 1'
+        # LC-3.2 (Part C): a file of the start that is gone is refused with its path, for each starter, and the box
+        # shows the models folder as it is now. The Setup test does not load the picture file.
+        'Start file gone' = "$gGone <dir>\Gate-Q4.gguf / $gAgain | Not started: file not found | starts 0 | in the box: False"
+        'SetupTest file gone' = "$gGone <dir>\Gate-Q4.gguf $gAgain | starts 0 | in the box: False"
+        'SpeedTest file gone' = "$gGone <dir>\Gate-Q4.gguf $gAgain | starts 0 | in the box: False"
+        'Start part gone' = "$gPart <dir>\Big-Q4-00002-of-00002.gguf / $gAgain | Not started: file not found | starts 0 | in the box: True"
+        'SetupTest part gone' = "$gPart <dir>\Big-Q4-00002-of-00002.gguf $gAgain | starts 0 | in the box: True"
+        'SpeedTest part gone' = "$gPart <dir>\Big-Q4-00002-of-00002.gguf $gAgain | starts 0 | in the box: True"
+        'Start picture gone' = "$gPicGone <dir>\mmproj-Gate-f16.gguf / $gPicAgain | Not started: file not found | starts 0 | in the box: False"
+        'SpeedTest picture gone' = "$gPicGone <dir>\mmproj-Gate-f16.gguf $gPicAgain | starts 0 | in the box: False"
+    }
+    $gBad = @(foreach ($k in $gWant.Keys) { if ([string]$gSeen[$k] -cne [string]$gWant[$k]) { "$k [$($gSeen[$k])], want [$($gWant[$k])]" } })
+    if ($gSeen.Count -ne $gWant.Count) { $gBad += "recorded $($gSeen.Count) cases, want $($gWant.Count)" }
+    Assert-Check (-not $gErr -and $gBad.Count -eq 0) "each starter refuses with the texts of today, in their order, and starts no server then (differs: $(if ($gBad.Count) { $gBad -join ' ; ' } else { 'none' })$(if ($gErr) { " | error: $gErr" }))"
+    $mAsk = 'Windows has 1.9 GB of commit memory free. The last load of this model with the default load mode took 27.2 GB. The largest programs: vmmemWSL 62.0 GB, sqlservr 28.2 GB.'
+    $mAskM = 'Windows has 1.9 GB of commit memory free. The last load of this model with load mode mmap took 27.2 GB. The largest programs: vmmemWSL 62.0 GB, sqlservr 28.2 GB.'
+    $mTop = 'The largest programs: vmmemWSL 62.0 GB, sqlservr 28.2 GB.'; $mFixM = 'Stop a program that holds memory, or make the page file larger.'
+    $mFix = 'Stop a program that holds memory, make the page file larger, or set Load mode to mmap (it needs less commit memory, but reads a prompt at less than half the speed).'
+    # in the default mode the remedy does not promise the gain of mmap (a note of the lead on 6c540e9)
+    $mFixD = 'Stop a program that holds memory, or make the page file larger. Load mode mmap needs less commit memory, but the default load mode is most often mmap already.'
+    $wD = "asked 1: Windows has 20.0 GB of commit memory free. The last load of this model with the default load mode took 27.2 GB. $mTop $mFixD Start anyway? | starts 1 | record mode: default"
+    $wM = "asked 1: Windows has 20.0 GB of commit memory free. The last load of this model with load mode mmap took 27.2 GB. $mTop $mFixM Start anyway? | starts 1 | record mode: mmap"
+    $mNo = 'Not started: the commit memory of Windows is low.'
+    $mFloor = 'Windows has 1.9 GB of commit memory free. No load of this model is known; under 4.0 GB a load is likely to fail. The largest programs: vmmemWSL 62.0 GB, sqlservr 28.2 GB.'
+    $mWant = [ordered]@{
+        'Start record, short, No' = "asked 1: $mAsk $mFixD Start anyway? | starts 0 | $mNo"
+        'SpeedTest record, short, No' = "asked 1: $mAsk $mFixD Start anyway? | starts 0 | $mNo"
+        'Start record, short, Yes' = "asked 1: $mAsk $mFixD Start anyway? | starts 1 | Forge: $mAsk $mFixD"
+        'SpeedTest record, short, Yes' = "asked 1: $mAsk $mFixD Start anyway? | starts 1 | Load 1 of N..."
+        'Start record, enough' = 'asked 0:  | starts 1 | '
+        'SpeedTest record, enough' = 'asked 0:  | starts 1 | Load 1 of N...'
+        'Start no record, short' = "asked 1: $mFloor $mFixD Start anyway? | starts 0 | $mNo"
+        'SpeedTest no record, short' = "asked 1: $mFloor $mFixD Start anyway? | starts 0 | $mNo"
+        'Start no record, enough' = 'asked 0:  | starts 1 | '
+        'SpeedTest no record, enough' = 'asked 0:  | starts 1 | Load 1 of N...'
+        'Start mmap, short' = "asked 1: $mAskM Stop a program that holds memory, or make the page file larger. Start anyway? | starts 0 | $mNo"
+        'SpeedTest mmap, short' = "asked 1: $mAskM Stop a program that holds memory, or make the page file larger. Start anyway? | starts 0 | $mNo"
+        'mode: extra wins' = "asked 1: Windows has 20.0 GB of commit memory free. The last load of this model with load mode mmap took 27.2 GB. $mTop $mFixM Start anyway? | starts 1 | record mode: mmap"
+        'mode: speed, extra wins' = "asked 1: Windows has 20.0 GB of commit memory free. The last load of this model with load mode mmap took 27.2 GB. $mTop $mFixM Start anyway? | starts 1 | load mode: mmap"
+        'mode: speed, the last of the extra' = "asked 1: Windows has 20.0 GB of commit memory free. The last load of this model with load mode mmap took 27.2 GB. $mTop $mFixM Start anyway? | starts 1 | load mode: mmap"
+        'mode: speed, the box' = "asked 1: Windows has 20.0 GB of commit memory free. The last load of this model with load mode none took 27.2 GB. $mTop $mFix Start anyway? | starts 1 | load mode: none"
+        'mode: speed, alias' = "asked 1: Windows has 20.0 GB of commit memory free. The last load of this model with the default load mode took 27.2 GB. $mTop $mFixD Start anyway? | starts 1 | load mode: -"
+        'mode: other mode' = 'asked 0:  | starts 1 | record mode: mmap'
+        'mode: other mode, short' = "asked 1: Windows has 1.9 GB of commit memory free. No load of this model with load mode mmap is known; under 4.0 GB a load is likely to fail. $mTop $mFixM Start anyway? | starts 1 | record mode: mmap"
+        'mode: record of before' = 'asked 0:  | starts 1 | record mode: default'
+        'mode: alias =' = $wD
+        'mode: alias =, then options' = $wD
+        'mode: value not a mode' = $wD
+        'mode: upper case' = $wD
+        'mode: auto' = $wD
+        'mode: after a value' = $wM
+        'mode: short, after a value' = $wM
+        'mode: alias, then the option' = $wM
+        'mode: the option, then an alias' = $wM
+        'mode: alias, then other options' = $wD
+        'mode: each mode, back to none' = "asked 1: Windows has 20.0 GB of commit memory free. The last load of this model with load mode none took 26.0 GB. $mTop $mFix Start anyway? | starts 1 | record mode: none"
+        'mode: each mode, mmap' = 'asked 0:  | starts 1 | record mode: mmap'
+        'mode: each mode, only others' = "asked 1: Windows has 1.9 GB of commit memory free. No load of this model with load mode mmap is known; under 4.0 GB a load is likely to fail. $mTop $mFixM Start anyway? | starts 1 | record mode: mmap"
+        'mode: env' = $wM
+        'mode: env, alias' = $wM
+        'mode: env auto' = $wD
+        'mode: env, the box wins' = 'asked 0:  | starts 1 | record mode: none'
+        'mode: env, the extra options win' = 'asked 0:  | starts 1 | record mode: none'
+        'mode: env, speed test' = "asked 1: Windows has 20.0 GB of commit memory free. The last load of this model with the default load mode took 27.2 GB. $mTop $mFixD Start anyway? | starts 1 | load mode: -"
+        Record = 'mmap=27853'; RoundTrip = 'mmap=27853 | 4096'; Kept = 'mmap=27853'; AliasSaved = 'default=30000;mmap=27853'
+        EachMode = 'default=30000;none=26624;mmap=11878'; Shape = 'CommitByMode TestGpuMiB = default=30000;none=26624;mmap=11878'; EachRoundTrip = 'default=30000;none=26624;mmap=11878'
+        Bad = '[] [] 4096 | old names: False False'; ModeWord = 'mmap+mlock=11878'; NoMode = '[]'; Pairs = 'none=26624;mmap=11878'; Offer = 'Collapsed'; Use = 'False'
+    }
+    $mBadList = @(foreach ($k in $mWant.Keys) { if ([string]$mSeen[$k] -cne [string]$mWant[$k]) { "$k [$($mSeen[$k])], want [$($mWant[$k])]" } })
+    Assert-Check (-not $gErr -and $mBadList.Count -eq 0) "the commit memory asks one question, last, and refuses nothing by itself; the record of a load keeps its commit memory beside the settings of the model (differs: $(if ($mBadList.Count) { $mBadList -join ' ; ' } else { 'none' })$(if ($gErr) { " | error: $gErr" }))"
+    # each text holds these lines (the time and the seconds vary), and no key
+    $fNeed = [ordered]@{
+        None = @('[] There is no start to copy yet.')
+        Start = @('Forge, last start: <time> UTC (Server page)', 'llama.cpp build 13039', 'arguments: "<dir>\llama-server.exe" -m <dir>\Gate-Q4.gguf --api-key *** -c 4096 --port 8131',
+            'before: GPU 9.9 GB of 11.9 GB free, commit 1.9 GB of 124.4 GB free, RAM 30.0 GB of 95.3 GB free',
+            'question: Windows has 1.9 GB of commit memory free. No load of this model is known; under 4.0 GB a load is likely to fail.', '(answer: start anyway)',
+            'result: exited with code 1 after N s', 'cause: Likely cause: Windows had too little commit memory left.', 'first error: 0.00.968.863 E ggml_backend_cuda_buffer_type_alloc_buffer: allocating 8469.32 MiB on device 0: cudaMalloc failed: out of memory',
+            'placement: CUDA0 (NVIDIA GeForce RTX 4070): 41 layers (33 overflowing), 7832 MiB used, 3202 MiB free')
+        Setup = @('Forge, last start: <time> UTC (Setup test)', 'result: exited with code 1 after N s', 'cause: 0.00.100.000 E srv  load_model: a new failure near ***')
+        SetupLate = @('Forge, last start: <time> UTC (Setup test)', 'result: did not load in 15 minutes')
+        Speed = @('Forge, last start: <time> UTC (speed test, load 2 of ', 'result: stopped by the user after N s', 'question: Windows has 1.9 GB of commit memory free.')
+        SpeedLoad1 = @('(speed test, load 1 of ', 'result: exited with code 3', 'question: Windows has 1.9 GB of commit memory free.', 'placement: CUDA0 (NVIDIA GeForce RTX 4070): 41 layers (33 overflowing), 7832 MiB used, 3202 MiB free', 'fit refused: n_gpu_layers already set by user')
+        AfterThrow = @('Forge, last start: <time> UTC (Setup test)')
+        SetupLateLines = @('result: exited with code 1', 'placement: CUDA0 (NVIDIA GeForce RTX 4070): 41 layers (33 overflowing), 7832 MiB used, 3202 MiB free', 'fit refused: n_gpu_layers already set by user')
+    }
+    $fBad = @(foreach ($k in $fNeed.Keys) { foreach ($n in $fNeed[$k]) { if (-not ([string]$fSeen[$k]).Contains($n)) { "$k lacks [$n]" } }; if ([string]$fSeen[$k] -match 'made-up-gate-key-4417') { "$k holds the key" } })
+    if ($fSeen.Kept -cne 'exited') { $fBad += "the result of Start: [$($fSeen.Kept)]" }
+    if (([string]$fSeen.AfterThrow).Contains('question:')) { $fBad += 'the Setup test after a Start that ended early holds the question of that Start' }
+    if ($fSeen.Settings -ne $false) { $fBad += 'settings.json holds a part of the record' }
+    if ($fSeen.Ready -cne 'True True True') { $fBad += "the result ready is written by: [$($fSeen.Ready)]" }
+    foreach ($k in 'Start', 'Setup', 'SetupLate', 'AfterThrow', 'SetupLateLines', 'Speed', 'SpeedLoad1') { "copied ($k): $(([string]$fSeen[$k]) -replace "`r?`n", ' | ')" }
+    Assert-Check (-not $gErr -and $fBad.Count -eq 0) "each starter writes the record of its start in memory, and Copy the last start copies it with no key (missing: $(if ($fBad.Count) { $fBad -join ' ; ' } else { 'none' })$(if ($gErr) { " | error: $gErr" }))"
+    # Part E (plan claim 4, LC-4.1 to 4.3): the model box follows the models folder. The self test shows no window, so
+    # the Activated event does not fire: the check calls the script block that the event calls, and reads the line
+    # that adds it. A stand-in counts the reads of the folder.
+    $eDir = Join-Path ([System.IO.Path]::GetTempPath()) ('forge-sync-test-' + [guid]::NewGuid().ToString('N'))
+    $keepE = [pscustomobject]@{ Dir = $script:ModelsDir; State = $script:state; Speed = $script:speedTest; Dl = $script:dl; Scanned = $script:modelsScanned; Sig = $script:modelsSignature; SigFn = ${function:Get-ModelsSignature}; GetModels = ${function:Get-Models} }
+    $eSeen = [ordered]@{}; $eErr = ''
+    try {
+        New-Item -ItemType Directory -Path $eDir | Out-Null
+        foreach ($n in 'Alpha-Q4.gguf', 'Beta-Q4.gguf') { [System.IO.File]::WriteAllBytes((Join-Path $eDir $n), [byte[]](1, 2, 3)) }
+        if ($script:state -ne 'Stopped') { Set-State 'Stopped' 'Stopped' }
+        $script:ModelsDir = $eDir; Update-Models
+        $script:modelsSignature = Get-ModelsSignature $eDir
+        $script:eScans = 0; $script:eSigReal = ${function:Get-ModelsSignature}
+        ${function:Get-ModelsSignature} = { param([string]$dir) $script:eScans++; & $script:eSigReal $dir }
+        $eBox = { (@($ui.ModelBox.Items | ForEach-Object { $_.Name }) -join ',') + ' | ' + [string]$ui.ModelBox.SelectedItem.Name }
+        $eLog = { param($from) (@($script:logLines | Select-Object -Skip $from) -join ' / ').Replace($eDir, '<dir>') }
+        $eSel = { param($name) for ($i = 0; $i -lt $ui.ModelBox.Items.Count; $i++) { if ($ui.ModelBox.Items[$i].Name -eq $name) { $ui.ModelBox.SelectedIndex = $i } } }
+        & $eSel 'Beta-Q4'
+        # LC-4.1: a file added shows after the window gets the focus
+        $script:modelsScanned = [datetime]::MinValue
+        [System.IO.File]::WriteAllBytes((Join-Path $eDir 'Gamma-Q4.gguf'), [byte[]](1, 2, 3))
+        $l0 = $script:logLines.Count; & $script:onActivated
+        $eSeen.Added = "$(& $eBox) | scans $($script:eScans) | log: $(& $eLog $l0)"
+        # LC-4.3: one read in 5 seconds at most
+        [System.IO.File]::WriteAllBytes((Join-Path $eDir 'Delta-Q4.gguf'), [byte[]](1, 2, 3))
+        & $script:onActivated
+        $eSeen.Soon = "$(& $eBox) | scans $($script:eScans)"
+        # LC-4.2: the selected model is gone: the log names it and the model that the box shows now
+        $script:modelsScanned = (Get-Date).AddSeconds(-6)
+        Remove-Item -LiteralPath (Join-Path $eDir 'Beta-Q4.gguf') -Force
+        $l0 = $script:logLines.Count; & $script:onActivated
+        $eSeen.Gone = "$(& $eBox) | scans $($script:eScans) | log: $(& $eLog $l0)"
+        # a read by another way (a download that ends, the gate) keeps what it saw too: a model that came so and is then
+        # deleted while it is selected goes from the box
+        [System.IO.File]::WriteAllBytes((Join-Path $eDir 'Eps-Q4.gguf'), [byte[]](1, 2, 3)); Update-Models; & $eSel 'Eps-Q4'
+        Remove-Item -LiteralPath (Join-Path $eDir 'Eps-Q4.gguf') -Force
+        $script:modelsScanned = (Get-Date).AddSeconds(-6)
+        $l0 = $script:logLines.Count; & $script:onActivated
+        $eSeen.OtherRead = "$(& $eBox) | log: $(& $eLog $l0)"
+        # a read that fails keeps the box as it was, and the next focus reads again
+        ${function:Get-Models} = { param([string]$dir) throw 'a stand-in: the folder cannot be read' }
+        [System.IO.File]::WriteAllBytes((Join-Path $eDir 'Zeta-Q4.gguf'), [byte[]](1, 2, 3))
+        $script:modelsScanned = (Get-Date).AddSeconds(-6); & $script:onActivated
+        $eSeen.ReadFails = & $eBox
+        ${function:Get-Models} = $keepE.GetModels
+        $script:modelsScanned = (Get-Date).AddSeconds(-6); & $script:onActivated
+        $eSeen.ReadAgain = & $eBox
+        # a read of another folder that fails empties the box: no model of the old folder stays there to start
+        ${function:Get-Models} = { param([string]$dir) throw 'a stand-in: the folder cannot be read' }
+        $script:ModelsDir = Join-Path $eDir 'other'
+        try { Update-Models } catch { }
+        $eSeen.OtherFolderFails = & $eBox
+        # the new folder can be read later: the next focus fills the box
+        $eOther = Join-Path $eDir 'other'; New-Item -ItemType Directory -Path $eOther | Out-Null
+        [System.IO.File]::WriteAllBytes((Join-Path $eOther 'Other-Q4.gguf'), [byte[]](1, 2, 3))
+        ${function:Get-Models} = $keepE.GetModels
+        $script:modelsScanned = (Get-Date).AddSeconds(-6); & $script:onActivated
+        $eSeen.OtherFolderLater = & $eBox
+        Remove-Item -LiteralPath $eOther -Recurse -Force
+        $script:ModelsDir = $eDir; Update-Models
+        # LC-4.3: no read while a server loads or runs, or other work runs (the Connect card keeps the model that runs)
+        foreach ($st in 'Loading', 'Ready', 'speed test', 'download') {
+            $script:modelsScanned = [datetime]::MinValue
+            if ($st -in 'Loading', 'Ready') { Set-State $st $st } elseif ($st -eq 'speed test') { $script:speedTest = [pscustomobject]@{ StandIn = $true } } else { $script:dl = [pscustomobject]@{ Backend = 'model' } }
+            [System.IO.File]::WriteAllBytes((Join-Path $eDir "New-$($st -replace ' ', '')-Q4.gguf"), [byte[]](1, 2, 3))
+            $n0 = $script:eScans; & $script:onActivated
+            $eSeen[$st] = "scans $($script:eScans - $n0) | shows the new file: $([bool]@($ui.ModelBox.Items | Where-Object { $_.Name -like 'New-*' }).Count)"
+            Remove-Item -LiteralPath (Join-Path $eDir "New-$($st -replace ' ', '')-Q4.gguf") -Force
+            $script:speedTest = $null; $script:dl = $null; if ($script:state -ne 'Stopped') { Set-State 'Stopped' 'Stopped' }
+        }
+        # LC-4.2 for Rescan
+        & $eSel 'Gamma-Q4'
+        Remove-Item -LiteralPath (Join-Path $eDir 'Gamma-Q4.gguf') -Force
+        $l0 = $script:logLines.Count
+        $ui.RescanBtn.RaiseEvent([System.Windows.RoutedEventArgs]::new([System.Windows.Controls.Primitives.ButtonBase]::ClickEvent))
+        $eSeen.Rescan = "$(& $eBox) | log: $(& $eLog $l0)"
+        # a Rescan with the selected model there says nothing
+        $l0 = $script:logLines.Count
+        $ui.RescanBtn.RaiseEvent([System.Windows.RoutedEventArgs]::new([System.Windows.Controls.Primitives.ButtonBase]::ClickEvent))
+        $eSeen.Quiet = "log: $(& $eLog $l0)"
+        $eSeen.Event = [bool]((Get-Content -LiteralPath $PSCommandPath -Raw) -cmatch '(?m)^\$win\.Add_Activated\(\$script:onActivated\)\r?$')
+    } catch { $eErr = "$_ at $($_.InvocationInfo.ScriptLineNumber)" } finally {
+        if ($keepE.SigFn) { Set-Item function:Get-ModelsSignature $keepE.SigFn }
+        ${function:Get-Models} = $keepE.GetModels
+        $script:speedTest = $keepE.Speed; $script:dl = $keepE.Dl; $script:modelsScanned = $keepE.Scanned; $script:modelsSignature = $keepE.Sig
+        if ($script:state -ne $keepE.State) { Set-State $keepE.State $keepE.State }
+        $script:ModelsDir = $keepE.Dir; Update-Models
+        Remove-Item -LiteralPath $eDir -Recurse -Force -ErrorAction Ignore
+    }
+    $eWant = [ordered]@{
+        Added = 'Alpha-Q4,Beta-Q4,Gamma-Q4 | Beta-Q4 | scans 1 | log: '
+        Soon = 'Alpha-Q4,Beta-Q4,Gamma-Q4 | Beta-Q4 | scans 1'
+        Gone = 'Alpha-Q4,Delta-Q4,Gamma-Q4 | Alpha-Q4 | scans 2 | log: The selected model is not in <dir> any more: <dir>\Beta-Q4.gguf / The box shows Alpha-Q4 now.'
+        Loading = 'scans 0 | shows the new file: False'; Ready = 'scans 0 | shows the new file: False'; 'speed test' = 'scans 0 | shows the new file: False'; download = 'scans 0 | shows the new file: False'
+        OtherRead = 'Alpha-Q4,Delta-Q4,Gamma-Q4 | Alpha-Q4 | log: The selected model is not in <dir> any more: <dir>\Eps-Q4.gguf / The box shows Alpha-Q4 now.'
+        ReadFails = 'Alpha-Q4,Delta-Q4,Gamma-Q4 | Alpha-Q4'; ReadAgain = 'Alpha-Q4,Delta-Q4,Gamma-Q4,Zeta-Q4 | Alpha-Q4'; OtherFolderFails = ' | '; OtherFolderLater = 'Other-Q4 | Other-Q4'
+        Rescan = 'Alpha-Q4,Delta-Q4,Zeta-Q4 | Alpha-Q4 | log: The selected model is not in <dir> any more: <dir>\Gamma-Q4.gguf / The box shows Alpha-Q4 now.'
+        Quiet = 'log: '; Event = 'True'
+    }
+    $eBad = @(foreach ($k in $eWant.Keys) { if ([string]$eSeen[$k] -cne [string]$eWant[$k]) { "$k [$($eSeen[$k])], want [$($eWant[$k])]" } })
+    Assert-Check (-not $eErr -and $eBad.Count -eq 0) "the model box follows the models folder when the window gets the focus, one read in 5 seconds at most and none while a server or other work runs; a selected model that is gone is named in the log (differs: $(if ($eBad.Count) { $eBad -join ' ; ' } else { 'none' })$(if ($eErr) { " | error: $eErr" }))"
     # Plan item 3, AC-3.2: the speed comes from a saved /metrics sample (the two gauges, not the counters). A 0
     # after a time with no work keeps the speed of the last work. /slots is asked only while a request is in work
     # (a request for /slots wakes a sleeping server). A refusal stops the requests until the next start. The bar
@@ -8517,6 +10022,27 @@ if ($SelfTest) {
         } catch { $ssErr = "$_" } finally { ${function:Send-ShowSignal} = $keepSS.Send; ${function:Set-OtherForgeFront} = $keepSS.Front; $script:Tray = $keepSS.Tray }
     }
     Assert-Check (-not $miss3b -and -not $ssErr -and ($ssOut -join ' | ') -ceq 'tray=False got=True [signal,front] | tray=False got=False [signal,front] note | tray=True got=True []') "a second start shows no box when the Forge that runs got the signal ($($ssOut -join ' | ')$(if ($miss3b) { " | missing: $($miss3b -join ', ')" })$(if ($ssErr) { " | error: $ssErr" }))"
+    # B5 (from before pull request #2, in its review): the Forge that a second start brings to the front is never a test
+    # run (a command line with a test switch of the param block, such as one of these self tests), and among the others
+    # the one that has a window after the signal wins. A list and a stand-in for "has a window"; no command line is
+    # printed.
+    $b5 = [ordered]@{}; $b5Err = ''
+    try {
+        $b5P = { param($id, $cmd) [pscustomobject]@{ ProcessId = $id; CommandLine = $cmd } }
+        $b5Normal = 'pwsh.exe -NoProfile -File C:\Forge\Forge.ps1'
+        $b5Win = { param($id) $id -in $script:b5Windows }
+        $script:b5Windows = @(101, 102)
+        $b5.TestFirst = [string](Select-OtherForge @((& $b5P 101 'pwsh.exe -STA -File C:\Forge\Forge.ps1 -SelfTest'), (& $b5P 102 $b5Normal)) $b5Win).ProcessId
+        $b5.OnlyTests = [string](Select-OtherForge @((& $b5P 101 'pwsh.exe -File C:\Forge\Forge.ps1 -SmokeTest'), (& $b5P 102 'pwsh.exe -File C:\Forge\Forge.ps1 -SetupTest "repo=none"')) $b5Win).ProcessId
+        $script:b5Windows = @(104)
+        $b5.Window = [string](Select-OtherForge @((& $b5P 103 $b5Normal), (& $b5P 104 "$b5Normal -Tray")) $b5Win).ProcessId
+        # none has a window: the first of the others, as before (one try, so the check does not wait 3 s)
+        $script:b5Windows = @()
+        $b5.NoWindow = [string](Select-OtherForge @((& $b5P 105 'pwsh.exe -File C:\Forge\Forge.ps1 -BuildTest'), (& $b5P 106 $b5Normal), (& $b5P 107 $b5Normal)) $b5Win 1).ProcessId
+    } catch { $b5Err = "$_" }
+    $b5Want = [ordered]@{ TestFirst = '102'; OnlyTests = ''; Window = '104'; NoWindow = '106' }
+    $b5Diff = @($b5Want.Keys | Where-Object { [string]$b5[$_] -cne $b5Want[$_] } | ForEach-Object { "$_ [$($b5[$_])], want [$($b5Want[$_])]" })
+    Assert-Check (-not $b5Err -and $b5Diff.Count -eq 0) "a second start brings no test run to the front, and among the others the one with a window (B5; differs: $($b5Diff -join ' ; ')$(if ($b5Err) { " | error: $b5Err" }))"
     # The wiring of the second start, read from this file as the check of the controls reads it (a timer swallows
     # its errors, and no check starts a real second Forge). The Forge that holds the lock makes the show event: a
     # test run makes none, so no check could see a missing line. The task timer asks for the signal each 300 ms.
@@ -8840,8 +10366,10 @@ if ($SelfTest) {
             $script:tick = 3
             foreach ($on in $true, $false) {
                 $script:trayOn = $on; $script:smiCalls = 0; $script:cimCalls = 0; $script:live = New-LiveNumbers; $script:gpuMem = $null
+                # the text of the bar at the bottom follows a read (Show-GpuNumbers), and stays as it was without one
+                $ui.VramText.Text = 'GPU memory: before'
                 Update-GpuNumbers; Update-RamNumbers
-                $outG += "tray=$on hidden=$(Test-WindowHidden) smi=$($script:smiCalls) ram reads=$($script:cimCalls) gpu=$($script:gpuMem -join '/') ram=$($script:live.RamUsed)"
+                $outG += "tray=$on hidden=$(Test-WindowHidden) smi=$($script:smiCalls) ram reads=$($script:cimCalls) gpu=$($script:gpuMem -join '/') ram=$($script:live.RamUsed) bar=$($ui.VramText.Text)"
             }
             # the health check and /metrics stay: neither Update-Status nor Update-Monitor asks if the window is hidden
             $statusBody = ${function:Update-Status}.ToString(); $monitorBody = ${function:Update-Monitor}.ToString()
@@ -8852,7 +10380,7 @@ if ($SelfTest) {
         }
     }
     Assert-Check (-not $missTray -and ($outF -join ' ') -ceq 'True/True=True True/False=False False/True=False False/False=False') "a start with -Tray starts hidden only when the icon is there ($($outF -join ' ')$missTrayText)"
-    $wantG = 'tray=True hidden=True smi=0 ram reads=0 gpu= ram= | tray=False hidden=False smi=1 ram reads=1 gpu=1000/2000 ram=1 | Update-Status asks: False and reads the GPU in a function: True | Update-Monitor asks: False, reads the RAM at 2 places'
+    $wantG = 'tray=True hidden=True smi=0 ram reads=0 gpu= ram= bar=GPU memory: before | tray=False hidden=False smi=1 ram reads=1 gpu=1000/2000 ram=1 bar=GPU memory: 1.0 / 2.0 GB | Update-Status asks: False and reads the GPU in a function: True | Update-Monitor asks: False, reads the RAM at 2 places'
     Assert-Check (-not $missTray -and -not $errG -and ($outG -join ' | ') -ceq $wantG) "while the window is hidden, Forge skips the nvidia-smi and the RAM reads and keeps the health check and /metrics ($($outG -join ' | ')$missTrayText$(if ($errG) { " | error: $errG" }))"
     # the picture of the icon is drawn in memory: an orange disc with a letter F, clear outside the disc
     $outH = ''; $errH = ''
@@ -8917,10 +10445,7 @@ if ($SelfTest) {
         $fake2 | Add-Member -MemberType ScriptMethod -Name WaitOutput -Value { param($ms) $script:v2Log.Add('output') }
         $fake2 | Add-Member -MemberType ScriptMethod -Name Start -Value { param($exe, $arguments, $cwd, $key, $envs) $script:v2Log.Add('start'); $script:v2AtStart = $this.Lines.Count }
         $script:testRunner = $fake2
-        $sets2 = @(Get-SpeedSets | Select-Object -First 3)
-        $script:speedTest = [pscustomobject]@{ Exe = 'C:\x\llama-server.exe'; Model = 'C:\m\x.gguf'; Ctx = '4096'; Base = [string[]]@('-m', 'C:\m\x.gguf', '-c', '4096'); Mmproj = ''; NoAgent = $false; Sets = $sets2; Index = -1
-            Rows = [System.Collections.Generic.List[object]]::new(); Port = 0; Started = $null; Ask = $null; Asked = $null
-            Buffers = [System.Collections.Generic.List[string]]::new(); Tail = [System.Collections.Generic.List[string]]::new() }
+        $script:speedTest = New-SpeedTestState 'C:\x\llama-server.exe' 'C:\m\x.gguf' '4096' ([string[]]@('-m', 'C:\m\x.gguf', '-c', '4096')) '' $false $true '99' '0'
         $cts2 = [System.Threading.CancellationTokenSource]::new(); $script:testCts = $cts2
         Start-NextSpeedLoad
         $v2.Order = $script:v2Log -join ' '; $v2.AtStart = $script:v2AtStart; $v2.Cancelled = $cts2.IsCancellationRequested
@@ -8930,11 +10455,12 @@ if ($SelfTest) {
         Update-SpeedTest
         $r0 = $script:speedTest.Rows[0]; $v2.Died = "$($r0.Loaded) $($r0.Why)"
         # a row with speeds, shown with the German number format of Windows
-        $script:speedTest.Rows.Add([pscustomobject]@{ Ngl = '99'; Moe = '32'; UBatch = '512'; Kv = 'f16'; Loaded = $true; Why = ''; Prompt = 655.4; Gen = 30.5; GpuGB = 11.4 })
+        $setV2 = [SpeedSet]::new(); $setV2.Kind = 'yours'; $setV2.Ngl = '99'; $setV2.Moe = '32'; $setV2.UBatch = '512'; $setV2.Kv = 'f16'; $setV2.FitTargetMiB = -1
+        Add-SpeedRow $setV2 $true '' 30.5 655.4 11673.6
         [System.Globalization.CultureInfo]::CurrentCulture = 'de-DE'
         Show-SpeedTable 'x'
         [System.Globalization.CultureInfo]::CurrentCulture = $keepV2.Cul
-        $v2.Table = [bool]($ui.SpeedTestBox.Text -match '655\.4\s+30\.5\s+11\.4 GB') -and -not ($ui.SpeedTestBox.Text -match '30,5')
+        $v2.Table = [bool]($ui.SpeedTestBox.Text -match '30\.5 t/s.*655\.4.*11\.4 GB') -and -not ($ui.SpeedTestBox.Text -match '30,5')
         # Cancel offers no set
         Stop-SpeedTest
         $v2.Offer = [bool]$script:speedBest -or [string]$ui.SpeedTestUseBtn.Visibility -eq 'Visible'
@@ -8945,6 +10471,79 @@ if ($SelfTest) {
     }
     Assert-Check (-not $v2Err -and $v2.Order -ceq 'stop wait output start' -and $v2.AtStart -eq 0 -and $v2.Cancelled) "the next load of the speed test starts after the server before ended and its lines are gone (order: [$($v2.Order)], want [stop wait output start] | old lines at the start: $($v2.AtStart) | question cancelled: $($v2.Cancelled)$(if ($v2Err) { " | error: $v2Err" }))"
     Assert-Check (-not $v2Err -and $v2.Died -ceq 'False the server stopped during the question' -and $v2.Table -and $v2.Offer -eq $false) "the speed test: a server that ends during the question does not fit, the table has one number format, and Cancel offers no set (row: [$($v2.Died)] | table: $($v2.Table) | a set offered after Cancel: $($v2.Offer)$(if ($v2Err) { " | error: $v2Err" }))"
+    # B3 (nit 6 of the review of 25a830f): the summary of a test with no marked set says what happened. No set loaded:
+    # the text of before. A set loaded but none gave a speed: it says so, with the reason of the first such row, and it
+    # never says that the sets loaded (some may not have: round 2 of Part B).
+    $keepB3 = [pscustomobject]@{ Test = $script:speedTest; Best = $script:speedBest; For = $script:speedFor; Done = $script:speedDoneText; Text = $ui.SpeedTestText.Text; Box = $ui.SpeedTestBox.Text; Use = $ui.SpeedTestUseBtn.Visibility; Cancel = $ui.SpeedTestCancelBtn.Visibility }
+    $b3 = [ordered]@{}; $b3Err = ''
+    try {
+        $b3Set = [SpeedSet]::new(); $b3Set.Kind = 'fitted'; $b3Set.Ngl = 'auto'; $b3Set.Moe = '0'; $b3Set.UBatch = '512'; $b3Set.Kv = 'f16'; $b3Set.FitTargetMiB = 1024
+        $script:speedTest = New-SpeedTestState 'x.exe' 'C:\m\B3-Q4.gguf' '512' @() '' $false $true 'auto' '0'
+        Add-SpeedRow $b3Set $false 'Likely cause: out of memory.'
+        Complete-SpeedTest; $b3.NoneLoaded = $script:speedDoneText
+        $script:speedTest = New-SpeedTestState 'x.exe' 'C:\m\B3-Q4.gguf' '512' @() '' $false $true 'auto' '0'
+        Add-SpeedRow $b3Set $false 'Likely cause: out of memory.'
+        Add-SpeedRow $b3Set $true 'the answer had no timings' 0 0 5120
+        Add-SpeedRow $b3Set $true 'no answer in 3 minutes' 0 0 5120
+        Complete-SpeedTest; $b3.LoadedNoSpeed = $script:speedDoneText
+        # a set that loaded and whose answers gave the speed 0: a measured row with the reason '' (round 2 of Part B)
+        $script:speedTest = New-SpeedTestState 'x.exe' 'C:\m\B3-Q4.gguf' '512' @() '' $false $true 'auto' '0'
+        Add-SpeedRow $b3Set $true '' 0 0 5120 $null @(0.0, 0.0, 0.0)
+        Complete-SpeedTest; $b3.SpeedZero = $script:speedDoneText
+        # an answer whose timings have no generation speed gave no speed (not the speed 0): it is an answer with no
+        # timings (a finding of the stop-time review of d3b1401)
+        $b3.NoGenField = [string](Read-SpeedTimings '{"timings":{"prompt_per_second":600.5}}')
+        $b3.GenZero = [string](Read-SpeedTimings '{"timings":{"prompt_per_second":600.5,"predicted_per_second":0}}').Gen
+    } catch { $b3Err = "$_" } finally {
+        $script:speedTest = $keepB3.Test; $script:speedBest = $keepB3.Best; $script:speedFor = $keepB3.For; $script:speedDoneText = $keepB3.Done
+        $ui.SpeedTestText.Text = $keepB3.Text; $ui.SpeedTestBox.Text = $keepB3.Box; $ui.SpeedTestUseBtn.Visibility = $keepB3.Use; $ui.SpeedTestCancelBtn.Visibility = $keepB3.Cancel
+    }
+    $b3Want = [ordered]@{ NoneLoaded = 'The test is complete. No set loaded at this context size.'
+        LoadedNoSpeed = 'The test is complete. No set gave a speed. The test question failed: the answer had no timings.'
+        SpeedZero = 'The test is complete. No set gave a speed. The answers of the test question gave a speed of 0.'
+        NoGenField = ''; GenZero = '0' }
+    $b3Diff = @($b3Want.Keys | Where-Object { [string]$b3[$_] -cne $b3Want[$_] } | ForEach-Object { "$_ [$($b3[$_])], want [$($b3Want[$_])]" })
+    Assert-Check (-not $b3Err -and $b3Diff.Count -eq 0) "the summary of a speed test with no marked set says whether a set loaded, and why no set gave a speed (B3; differs: $($b3Diff -join ' ; ')$(if ($b3Err) { " | error: $b3Err" }))"
+    # Part D (LC-1.6): at Ready the State card gives the GPU memory that the server took (Show-GpuTook, called by
+    # Update-Status after Set-State Ready): the free GPU memory before the start minus at Ready. Under 85 percent of
+    # TestGpuMiB of the record of the model it says that less of the model is on the GPU. The record of the last start
+    # keeps the number (GpuTookMiB), and its copy shows it. Stand-ins for the two readings; no window shows.
+    $keepGt = [pscustomobject]@{ Facts = ${function:Get-MemoryFacts}; StartFacts = $script:startFacts; Ms = $script:modelSettings; Model = $script:loadModel; Last = $script:lastLaunch; State = $script:state; StateText = $ui.StateText.Text }
+    $gt = [ordered]@{}; $gtErr = ''
+    try {
+        $gtModel = 'C:\m\Gt-Q4.gguf'; $script:loadModel = $gtModel
+        ${function:Get-MemoryFacts} = { $f = [MemoryFacts]::new(); $f.GpuFreeMiB = $script:gtAfter; $f.GpuTotalMiB = 12227; $f.GpuCount = $script:gtCount; $f }
+        $gtBefore = { param($free) $f = [MemoryFacts]::new(); $f.GpuFreeMiB = $free; $f.GpuTotalMiB = 12227; $f }
+        $gtRec = { param($test) $script:modelSettings = @{}; if ($null -ne $test) { $r = [pscustomobject]@{ Ctx = '4096'; TestGpuMiB = $test; CommitByMode = '' }; $script:modelSettings[$gtModel] = $r } }
+        $gtCase = { param($name, $before, $after, $test, $count = 1)
+            & $gtRec $test; $script:startFacts = & $gtBefore $before; $script:gtAfter = $after; $script:gtCount = $count
+            New-LaunchRecord 'Start' 'llama-server.exe -m x' $script:startFacts
+            Set-State 'Ready' 'Ready'; Show-GpuTook
+            $gt[$name] = "$($ui.GpuTookText.Visibility) | $($ui.GpuTookText.Text) | record: $($script:lastLaunch.GpuTookMiB)" }
+        & $gtCase 'no record' 11035 1106 $null
+        & $gtCase 'under 85' 11035 1106 '12000'
+        & $gtCase 'over 85' 11035 1106 '11000'
+        & $gtCase 'no number' -1 -1 '12000'
+        & $gtCase 'no number now' 11035 -1 '12000'
+        & $gtCase 'no number before' -1 1106 '12000'
+        & $gtCase 'not digits' 11035 1106 'abc'
+        # review of pull request #3, item 3: nvidia-smi gives the free memory of the first card only, and TestGpuMiB is
+        # the sum of the buffers of all the cards. With two cards the numbers do not compare: no text, no number.
+        & $gtCase 'two cards' 11035 1106 '12000' 2
+        & $gtCase 'before the copy' 11035 1106 '12000'
+        $gt.CopyLine = [string]((Format-LastLaunch) -split "`n" | Where-Object { $_ -match 'GPU memory' })
+        Set-State 'Stopped' 'Stopped'; $gt.Stopped = [string]$ui.GpuTookText.Visibility
+        $gt.Called = [bool](${function:Update-Status}.ToString() -match "Set-State 'Ready'[^\n]*\n\s*if \(-not \`$script:external\) \{ Show-GpuTook \}")
+    } catch { $gtErr = "$_" } finally {
+        ${function:Get-MemoryFacts} = $keepGt.Facts; $script:startFacts = $keepGt.StartFacts; $script:modelSettings = $keepGt.Ms; $script:loadModel = $keepGt.Model; $script:lastLaunch = $keepGt.Last
+        Set-State $keepGt.State $keepGt.StateText
+    }
+    $gtWarn = 'The server took 9.7 GB of GPU memory. Less of the model is on the GPU than at the speed test: 9.7 GB now, 11.7 GB then. Another program can hold GPU memory, or the settings changed.'
+    $gtWant = [ordered]@{ 'no record' = 'Visible | The server took 9.7 GB of GPU memory. | record: 9929'; 'under 85' = "Visible | $gtWarn | record: 9929"
+        'over 85' = 'Visible | The server took 9.7 GB of GPU memory. | record: 9929'; 'no number' = 'Collapsed |  | record: '; 'no number now' = 'Collapsed |  | record: '; 'no number before' = 'Collapsed |  | record: '; 'not digits' = 'Visible | The server took 9.7 GB of GPU memory. | record: 9929'; 'two cards' = 'Collapsed |  | record: '
+        'before the copy' = "Visible | $gtWarn | record: 9929"; CopyLine = 'GPU memory at Ready: the server took 9.7 GB'; Stopped = 'Collapsed'; Called = 'True' }
+    $gtDiff = @($gtWant.Keys | Where-Object { [string]$gt[$_] -cne [string]$gtWant[$_] } | ForEach-Object { "$_ [$($gt[$_])], want [$($gtWant[$_])]" })
+    Assert-Check (-not $gtErr -and $gtDiff.Count -eq 0) "at Ready the State card gives the GPU memory that the server took, and warns under 85 percent of the speed test (LC-1.6; error: [$gtErr] | differs: $($gtDiff -join ' ; '))"
     # The nits of the settings: a record with -1 comes back; Saved keeps its text; a context of 11 digits does not
     # stop the Connect card; a downloaded program file is checked before it is started; the 300 ms timer reads
     # the copy only while the Update page shows.
@@ -9110,12 +10709,24 @@ if ($SelfTest) {
     $q5Dot = [string][char]0x00B7
     $q5Ok = -not $q5Err -and $q5.Fresh -ceq "Forge $q5Dot server runs $q5Dot 36 t/s" -and $q5.Old -ceq "Forge $q5Dot server runs $q5Dot 36 t/s (old)" -and $q5.Wait -eq 30 -and $q5.Thrown -eq $true
     Assert-Check $q5Ok "the tray marks old numbers, and a round that failed marks them old too (tray: [$($q5.Fresh)], old: [$($q5.Old)] | a round that threw: wait $($q5.Wait), old $($q5.Thrown)$(if ($q5Err) { " | error: $q5Err" }))"
+    # B1 (nit 3 of the review of 25a830f): the rule of the three checks that need the loaded DLL. On GitHub
+    # (GITHUB_ACTIONS is 'true') the DLL is demanded, so a DLL that is not used fails there; on a computer where it
+    # cannot be used (an older PowerShell, a scanner) the three checks that need it loaded (the two below, and the
+    # load check of the build script, B2) are one skipped part with the reason. The cases of
+    # the rule run on every computer, so its mutants fail also where the DLL loads.
+    $nmCases = [ordered]@{}; $nmErr = ''
+    try { foreach ($nmC in @(@('lib', $false), @('lib', $true), @('source', $true), @('source', $false))) { $nmCases["$($nmC[0]) demanded=$($nmC[1])"] = Get-NativeCheckMode $nmC[0] $nmC[1] } } catch { $nmErr = "$_" }
+    $nmWant = [ordered]@{ 'lib demanded=False' = 'check'; 'lib demanded=True' = 'check'; 'source demanded=True' = 'check'; 'source demanded=False' = 'skip' }
+    $nmDiff = @($nmWant.Keys | Where-Object { [string]$nmCases[$_] -cne $nmWant[$_] } | ForEach-Object { "$_ [$($nmCases[$_])], want [$($nmWant[$_])]" })
+    Assert-Check (-not $nmErr -and $nmDiff.Count -eq 0) "the checks of the loaded DLL run where it loaded and on GitHub, and are one skipped part elsewhere (B1; differs: $($nmDiff -join ' ; ')$(if ($nmErr) { " | error: $nmErr" }))"
+    $nmMode = Get-NativeCheckMode $script:nativeFrom ($env:GITHUB_ACTIONS -eq 'true')
+    if ($nmMode -eq 'skip') { Skip-SelfPart 'the three checks that need a DLL that this PowerShell can load' $script:nativeError }
     # Round 3 (Bryan, 2026-12-10): Forge's C# comes from lib\Forge.Native.dll, a .NET SDK build of src\, so a normal
     # start compiles nothing (a virus scanner refused some of it compiled in memory). Each class is from that file.
     $n1Dll = Join-Path $lib 'Forge.Native.dll'
-    $n1Loc = foreach ($n1T in 'LlamaProcRunner', 'LlamaLoadProgress', 'LlamaStats', 'LlamaKillJob', 'LlamaGui.FinalPath') { $n1Ty = $n1T -as [type]; "$n1T=$(if ($n1Ty) { $n1Ty.Assembly.Location } else { 'none' })" }
+    $n1Loc = foreach ($n1T in 'LlamaProcRunner', 'LlamaLoadProgress', 'LlamaStats', 'LlamaKillJob', 'LlamaGui.FinalPath', 'FitReport', 'FitDevice', 'LoadDiagnosis', 'LoadLog', 'MemoryFacts', 'LaunchLimits', 'LaunchCheck', 'LaunchFacts', 'LaunchProblem', 'Severity', 'SpeedPlan', 'SpeedSet', 'SpeedRow') { $n1Ty = $n1T -as [type]; "$n1T=$(if ($n1Ty) { $n1Ty.Assembly.Location } else { 'none' })" }
     $n1Bad = @($n1Loc | Where-Object { ($_ -split '=', 2)[1] -ne $n1Dll })
-    Assert-Check ($script:nativeFrom -eq 'lib' -and $n1Bad.Count -eq 0) "the C# of Forge comes from lib\Forge.Native.dll, so a normal start compiles nothing (from: [$($script:nativeFrom)] | .NET $([Environment]::Version) | not from the DLL: [$($n1Bad -join ' ')]$(if ($script:nativeError) { " | $($script:nativeError)" }))"
+    if ($nmMode -eq 'check') { Assert-Check ($script:nativeFrom -eq 'lib' -and $n1Bad.Count -eq 0) "the C# of Forge comes from lib\Forge.Native.dll, so a normal start compiles nothing (from: [$($script:nativeFrom)] | .NET $([Environment]::Version) | not from the DLL: [$($n1Bad -join ' ')]$(if ($script:nativeError) { " | $($script:nativeError)" }))" }
     # The DLL matches the source: the hash that the build wrote beside it equals the hash of src\ now. Line ends do
     # not count (a checkout can give CRLF); a change of a .cs file or of the project file counts.
     $n2 = @{}; $n2Err = ''; $n2Dir = Join-Path ([System.IO.Path]::GetTempPath()) ('forge-native-test-' + [guid]::NewGuid().ToString('N'))
@@ -9135,6 +10746,40 @@ if ($SelfTest) {
         [System.IO.File]::WriteAllText($n2Proj, [System.IO.File]::ReadAllText($n2Proj) + "<!-- a change -->`n"); $n2.Proj = Get-NativeSourceHash $n2Dir
     } catch { $n2Err = "$_" } finally { Remove-Item -LiteralPath $n2Dir -Recurse -Force -ErrorAction Ignore }
     Assert-Check (-not $n2Err -and $n2.Recorded -match '^[0-9a-f]{64}$' -and $n2.Now -ceq $n2.Recorded -and $n2.DllRec -match '^[0-9a-f]{64}$' -and $n2.DllNow -ceq $n2.DllRec -and $n2.Crlf -ceq $n2.Now -and $n2.Changed -ne $n2.Now -and $n2.Proj -ne $n2.Now) "lib\Forge.Native.dll matches src\ (the hash of its build: [$($n2.Recorded)] | of src\ now: [$($n2.Now)] | the DLL is the one of that build: $($n2.DllRec -and $n2.DllNow -ceq $n2.DllRec) | with CRLF: same $($n2.Crlf -ceq $n2.Now) | a changed .cs: differs $($n2.Changed -ne $n2.Now) | a changed project: differs $($n2.Proj -ne $n2.Now)$(if ($n2Err) { " | error: $n2Err" }))$(if ($n2.Now -and $n2.Now -cne $n2.Recorded) { ' | build it again: tools\Build-Native.ps1' })"
+    # B2 (nit 4 of the review of 25a830f): the load check of tools\Build-Native.ps1 takes the path of the DLL as data,
+    # so a folder such as O'Brien does not break it; and lib\ changes only after the new DLL passed it. The two
+    # functions come from the script itself (its syntax tree), as the script takes Get-NativeSourceHash from here. The
+    # folders are in TEMP: this check runs on GitHub too. No compile runs here, only a load in a new process.
+    # it needs a DLL that this PowerShell can load in a new process: where the DLL cannot be used, it is a part of
+    # the one skipped part (round 2 of Part B; on GitHub it runs, as the other two)
+    if ($nmMode -eq 'check') {
+        $b2 = [ordered]@{}; $b2Err = ''; $b2Dir = Join-Path ([System.IO.Path]::GetTempPath()) ("forge-b2-test-O'Brien-" + [guid]::NewGuid().ToString('N'))
+        try {
+            $b2Ast = [System.Management.Automation.Language.Parser]::ParseFile((Join-Path $PSScriptRoot 'tools\Build-Native.ps1'), [ref]$null, [ref]$null)
+            foreach ($b2N in 'Test-NativeDllLoads', 'Publish-NativeDll') {
+                $b2F = $b2Ast.Find({ param($x) $x -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $x.Name -eq $b2N }, $true)
+                if (-not $b2F) { throw "$b2N is not in tools\Build-Native.ps1" }
+                . ([scriptblock]::Create($b2F.Extent.Text))
+            }
+            New-Item -ItemType Directory -Path (Join-Path $b2Dir 'out') | Out-Null; New-Item -ItemType Directory -Path (Join-Path $b2Dir 'lib') | Out-Null
+            $b2Good = Join-Path $b2Dir 'Forge.Native.dll'; Copy-Item -LiteralPath (Join-Path $lib 'Forge.Native.dll') -Destination $b2Good
+            $b2.Apostrophe = (Test-NativeDllLoads $b2Good) -eq $true
+            # a new DLL that does not load: lib\ stays as it was, and the publish ends with an error
+            $b2Lib = Join-Path $b2Dir 'lib'; $b2Old = Join-Path $b2Lib 'Forge.Native.dll'; $b2Rec = Join-Path $b2Lib 'Forge.Native.sha256'
+            [System.IO.File]::WriteAllText($b2Old, 'the DLL of before'); [System.IO.File]::WriteAllText($b2Rec, "the record of before`n")
+            $b2Bad = Join-Path $b2Dir 'out\Forge.Native.dll'; [System.IO.File]::WriteAllText($b2Bad, 'not a program file')
+            $b2E = ''; try { Publish-NativeDll $b2Bad $b2Lib ('0' * 64) } catch { $b2E = $_.Exception.Message }
+            $b2.BadKept = [bool]$b2E -and [System.IO.File]::ReadAllText($b2Old) -ceq 'the DLL of before' -and [System.IO.File]::ReadAllText($b2Rec) -ceq "the record of before`n"
+            # a good one goes in, with its record
+            Publish-NativeDll $b2Good $b2Lib ('a' * 64)
+            $b2H = (Get-FileHash -LiteralPath $b2Good -Algorithm SHA256).Hash.ToLowerInvariant()
+            $b2.GoodIn = (Get-FileHash -LiteralPath $b2Old -Algorithm SHA256).Hash.ToLowerInvariant() -ceq $b2H -and [System.IO.File]::ReadAllText($b2Rec) -ceq "source $('a' * 64)`ndll $b2H`n"
+        } catch { $b2Err = "$_" } finally {
+            Remove-Item -LiteralPath function:Test-NativeDllLoads, function:Publish-NativeDll -ErrorAction Ignore
+            Remove-Item -LiteralPath $b2Dir -Recurse -Force -ErrorAction Ignore
+        }
+        Assert-Check (-not $b2Err -and @($b2.Values | Where-Object { -not $_ }).Count -eq 0 -and $b2.Count -eq 3) "the build script checks a new DLL in a folder with an apostrophe, and changes lib\ only after the check (B2; $(@($b2.Keys | ForEach-Object { "$_ $($b2[$_])" }) -join ' | ')$(if ($b2Err) { " | error: $b2Err" }))"
+    }
     # When the DLL is missing, cannot load, or is made for a newer .NET, Forge compiles the source as before. The
     # classes are loaded already, so here no compile runs: the check shows the choice and the reason.
     $n3 = @{}; $n3Err = ''; $keepN3 = $script:nativeError; $n3Bad = Join-Path ([System.IO.Path]::GetTempPath()) ('forge-native-test-' + [guid]::NewGuid().ToString('N') + '.dll')
@@ -9143,7 +10788,7 @@ if ($SelfTest) {
         $n3.Old = "$(Import-ForgeNative -major 7) [$($script:nativeError)]"
         [System.IO.File]::WriteAllText($n3Bad, 'not a program file')
         $script:nativeError = ''; $n3.Bad = "$(Import-ForgeNative $n3Bad) [$(if ($script:nativeError) { 'an error' })]"
-        $n3.Types = [bool](('LlamaProcRunner' -as [type]) -and ('LlamaGui.FinalPath' -as [type]))
+        $n3.Types = [bool](('LlamaProcRunner' -as [type]) -and ('LlamaGui.FinalPath' -as [type]) -and ('FitReport' -as [type]) -and ('LoadDiagnosis' -as [type]) -and ('LaunchCheck' -as [type]))
     } catch { $n3Err = "$_" } finally { $script:nativeError = $keepN3; Remove-Item -LiteralPath $n3Bad -Force -ErrorAction Ignore }
     Assert-Check (-not $n3Err -and $n3.Missing -match '^source \[.*is missing\]$' -and $n3.Old -match '^source \[the DLL is made for \.NET 8, this PowerShell runs on \.NET 7\]$' -and $n3.Bad -ceq 'source [an error]' -and $n3.Types) "without a DLL that loads, Forge compiles its C# as before (missing: [$($n3.Missing)] | an older .NET: [$($n3.Old)] | not a DLL: [$($n3.Bad)] | classes there: $($n3.Types)$(if ($n3Err) { " | error: $n3Err" }))"
     # The DLL that runs was built from src\ as it is now: the build writes the hash of src\ into the DLL itself, so a
@@ -9154,9 +10799,122 @@ if ($SelfTest) {
         $n4.Built = if ($n4A.Count -eq 1) { [string]$n4A[0].Value } else { "$($n4A.Count) values" }
         $n4.Now = Get-NativeSourceHash (Join-Path $PSScriptRoot 'src')
     } catch { $n4Err = "$_" }
-    Assert-Check (-not $n4Err -and $script:nativeFrom -eq 'lib' -and $n4.Built -match '^[0-9a-f]{64}$' -and $n4.Built -ceq $n4.Now) "the DLL that runs was built from src\ as it is now (the hash in the DLL: [$($n4.Built)] | of src\ now: [$($n4.Now)]$(if ($n4Err) { " | error: $n4Err" }))$(if ($n4.Now -and $n4.Built -cne $n4.Now) { ' | build it again: tools\Build-Native.ps1' })"
+    if ($nmMode -eq 'check') { Assert-Check (-not $n4Err -and $script:nativeFrom -eq 'lib' -and $n4.Built -match '^[0-9a-f]{64}$' -and $n4.Built -ceq $n4.Now) "the DLL that runs was built from src\ as it is now (the hash in the DLL: [$($n4.Built)] | of src\ now: [$($n4.Now)]$(if ($n4Err) { " | error: $n4Err" }))$(if ($n4.Now -and $n4.Built -cne $n4.Now) { ' | build it again: tools\Build-Native.ps1' })" }
+    # The hint of the API key card says where the key goes (out of date since #2: the speed and the slots of the server
+    # that this window started are asked with the key, and the status bar shows the speed). Read from the XAML.
+    $kh = [regex]::Match((Get-Content -LiteralPath $PSCommandPath -Raw), 'Text="([^"]*Forge sends the key[^"]*)"').Groups[1].Value
+    Assert-Check ($kh -and $kh.Contains('only to the server that it started') -and $kh.Contains('the loading progress') -and $kh.Contains('the speed and the slots') -and $kh -notmatch 'does not show the speed') "the hint of the API key card names each request that sends the key, and does not say that the speed does not show ([$kh])"
+    # Part D (docs, a): Get-DocLinkProblems gives each local link or picture of a Markdown or HTML text whose file is
+    # not there. A web link and a link to a place on the page do not count; for file#name only the file counts; the
+    # name must be equal by case too (GitHub Pages tells Perf.png from perf.png, Windows does not). No network.
+    $dlDir = Join-Path ([System.IO.Path]::GetTempPath()) ('forge-doclinks-test-' + [guid]::NewGuid().ToString('N'))
+    $dl = [ordered]@{}; $dlErr = ''
+    try {
+        New-Item -ItemType Directory -Path (Join-Path $dlDir 'screenshots') | Out-Null
+        foreach ($dlF in 'screenshots\Perf.png', 'CHANGELOG.md', 'page.html') { [System.IO.File]::WriteAllText((Join-Path $dlDir $dlF), 'x') }
+        $dlT = { param($t) (@(Get-DocLinkProblems $t $dlDir) -join ',') }
+        $dl.Good = & $dlT '[All changes](CHANGELOG.md)'
+        $dl.MissingPic = & $dlT 'Text ![a picture](screenshots/Gone.png) text'
+        $dl.Web = & $dlT '[w](https://example.com/x.png) <a href="http://example.com/y">y</a> [m](mailto:a@example.com)'
+        $dl.Anchor = & $dlT '[up](#start) <a href="#features">f</a>'
+        $dl.FileAnchorThere = & $dlT '<a href="page.html#features">f</a>'
+        $dl.FileAnchorGone = & $dlT '<a href="gone.html#features">f</a>'
+        $dl.MdPicture = & $dlT '![Performance](screenshots/Perf.png)'
+        $dl.HtmlSrc = & $dlT '<img src="screenshots/Gone2.png" alt="x">'
+        $dl.HtmlHref = & $dlT '<a href="gone2.html">x</a>'
+        $dl.Case = & $dlT '![p](screenshots/perf.png)'
+        # the root of the site: GitHub Pages serves docs\ as its root, so a page there cannot reach a file above it, and
+        # a link that starts with / goes to the root of the host
+        New-Item -ItemType Directory -Path (Join-Path $dlDir 'docs') | Out-Null
+        $dlSub = Join-Path $dlDir 'docs'
+        $dl.ClimbsOut = @(Get-DocLinkProblems '[c](../CHANGELOG.md)' $dlSub $dlSub) -join ','
+        $dl.RootHigher = @(Get-DocLinkProblems '[c](../CHANGELOG.md)' $dlSub $dlDir) -join ','
+        $dl.HostRoot = & $dlT '![p](/screenshots/Perf.png)'
+        # a browser reads \ as /: a link that starts with \ goes to the root of the host too
+        $dl.HostRootBack = & $dlT '<img src="\screenshots\Perf.png">'
+    } catch { $dlErr = "$_" } finally { Remove-Item -LiteralPath $dlDir -Recurse -Force -ErrorAction Ignore }
+    $dlWant = [ordered]@{ Good = ''; MissingPic = 'screenshots/Gone.png'; Web = ''; Anchor = ''; FileAnchorThere = ''; FileAnchorGone = 'gone.html#features'
+        MdPicture = ''; HtmlSrc = 'screenshots/Gone2.png'; HtmlHref = 'gone2.html'; Case = 'screenshots/perf.png'
+        ClimbsOut = '../CHANGELOG.md'; RootHigher = ''; HostRoot = '/screenshots/Perf.png'; HostRootBack = '\screenshots\Perf.png' }
+    $dlDiff = @($dlWant.Keys | Where-Object { [string]$dl[$_] -cne $dlWant[$_] } | ForEach-Object { "$_ [$($dl[$_])], want [$($dlWant[$_])]" })
+    Assert-Check (-not $dlErr -and $dlDiff.Count -eq 0) "the check of the links of the docs finds each local file that is not there, by case too (D-a; differs: $($dlDiff -join ' ; ')$(if ($dlErr) { " | error: $dlErr" }))"
+    # Part D (b): README.md, CHANGELOG.md and the two pages of docs\ are there, and each local link and picture works
+    $dbFiles = 'README.md', 'CHANGELOG.md', 'docs\index.html', 'docs\whats-new.html'
+    $dbGone = @(); $dbBad = @(); $dbErr = ''
+    try {
+        foreach ($dbF in $dbFiles) {
+            $dbP = Join-Path $PSScriptRoot $dbF
+            if (-not (Test-Path -LiteralPath $dbP -PathType Leaf)) { $dbGone += $dbF; continue }
+            # the root of each file: the folder of the repository for the two Markdown files, docs\ for the pages
+            $dbRoot = if ($dbF.StartsWith('docs\')) { Join-Path $PSScriptRoot 'docs' } else { $PSScriptRoot }
+            foreach ($dbX in @(Get-DocLinkProblems ([System.IO.File]::ReadAllText($dbP)) (Split-Path $dbP) $dbRoot)) { $dbBad += "$dbF -> $dbX" }
+        }
+    } catch { $dbErr = "$_" }
+    Assert-Check (-not $dbErr -and -not $dbGone -and -not $dbBad) "the README, the changelog and the pages of docs\ are there, and each local link and picture of them works (D-b; not there: [$($dbGone -join ', ')] | links to no file: [$($dbBad -join ' ; ')]$(if ($dbErr) { " | error: $dbErr" }))"
+    # Part D (c): each picture of docs\screenshots that these files show is one that -Snapshot writes, so each one can
+    # be made again. -Snapshot and this check both read the list $script:snapshotPictures.
+    $dcOff = @(); $dcErr = ''; $dcStand = ''
+    $dcOffOf = { param([string]$text) foreach ($dcL in @(Get-DocLinks $text)) {
+            $dcM = [regex]::Match(($dcL -split '#', 2)[0], '(?:^|/)screenshots/([^/]+)\.png$')
+            if ($dcM.Success -and $script:snapshotPictures -cnotcontains $dcM.Groups[1].Value) { "$($dcM.Groups[1].Value).png" } } }
+    try {
+        foreach ($dcF in $dbFiles) {
+            $dcP = Join-Path $PSScriptRoot $dcF
+            if (-not (Test-Path -LiteralPath $dcP -PathType Leaf)) { continue }
+            foreach ($dcX in @(& $dcOffOf ([System.IO.File]::ReadAllText($dcP)))) { $dcOff += "$dcF -> $dcX" }
+        }
+        # a stand-in text: a picture that -Snapshot does not write, and a name of the list in another case
+        $dcStand = @(& $dcOffOf '![a](docs/screenshots/Not-Made.png) <img src="screenshots/ready-server.png"> ![b](docs/screenshots/Perf.png)') -join ','
+    } catch { $dcErr = "$_" }
+    Assert-Check (-not $dcErr -and -not $dcOff -and $dcStand -ceq 'Not-Made.png,ready-server.png') "each picture that the docs show is one that -Snapshot writes (D-c; not written by -Snapshot: [$($dcOff -join ' ; ')] | a stand-in text: [$dcStand], want [Not-Made.png,ready-server.png]$(if ($dcErr) { " | error: $dcErr" }))"
+    # Part D (section 4): the three sample states of -Snapshot fill the State card and the speed test from sample data
+    # (no server, no request, no file), and each reset puts each control back as it was.
+    $sdRead = { "$($script:state) | $($ui.StateText.Text) | $($ui.VramText.Text) | $($ui.LivePanel.Visibility) | $($ui.LiveText.Text) | $($ui.SlotsText.Text) | $($ui.SpeedText.Text) | $($ui.GpuTookText.Visibility) | $($ui.GpuTookText.Text) | $($ui.FailPanel.Visibility) | $($ui.FailText.Text) | $($ui.FailRemedy.Text) | $($ui.SpeedTestText.Text) | $($ui.SpeedTestBox.Text) | $($ui.SpeedTestBox.Visibility) | $($ui.SpeedTestUseBtn.Visibility) | $($ui.LogBox.Text.Length) | $($script:logLines.Count) | $([bool]$script:speedBest) | $([bool]$script:speedTest) | $([bool]$script:live)" }
+    $sd = [ordered]@{}; $sdErr = ''; $sdBoxV = $ui.SpeedTestBox.Visibility
+    try {
+        # as in a window that ran no speed test: the table is hidden (-Snapshot runs in such a window)
+        $ui.SpeedTestBox.Visibility = 'Collapsed'
+        $sdBefore = & $sdRead
+        $sdK = Show-SampleReady
+        # the log of the sample: lines that llama-server prints at the default level, none that says that all slots
+        # are idle while the card shows a busy slot, and the last one a line of the busy slot with the speed of the sample
+        $sdNew = @($script:logLines | Select-Object -Skip $sdK.LogLines.Count)
+        # the order of a start of this build (server_run_instance): the load, "model loaded", then the listening line
+        $sdIdx = { param($w) for ($i = 0; $i -lt $sdNew.Count; $i++) { if ($sdNew[$i].Contains($w)) { return $i } }; return -1 }
+        $sd.ReadyOrder = (& $sdIdx 'load_tensors:') -ge 0 -and (& $sdIdx 'load_tensors:') -lt (& $sdIdx 'model loaded') -and (& $sdIdx 'model loaded') -lt (& $sdIdx 'listening on')
+        $sd.ReadyLog = $sdNew.Count -ge 2 -and -not ($sdNew -match 'all slots are idle') -and $sdNew[-1] -cmatch '^slot print_timing: id  0 \| task \d+ \| n_gen = +\d+, tg =  42\.70 t/s' -and $sdNew[-2] -cmatch '^slot launch_slot_: id  0 \| task \d+ \| processing task'
+        $sd.Ready = $script:state -ceq 'Ready' -and $ui.LiveText.Text -match 'Generation \d' -and $ui.LiveText.Text -match 'GPU ' -and $ui.LiveText.Text -match 'RAM ' -and $ui.SlotsText.Text -match '^Slots: ' -and [string]$ui.GpuTookText.Visibility -eq 'Visible' -and $ui.GpuTookText.Text -match 'The server took'
+        Reset-SampleReady $sdK; $sd.ReadyBack = (& $sdRead) -ceq $sdBefore
+        # a small Context size: the busy slot never holds more tokens than it has
+        $sdCtx = $ui.CtxBox.Text
+        try {
+            $ui.CtxBox.Text = '2048'; $sdK = Show-SampleReady
+            $sdM = [regex]::Match($ui.SlotsText.Text, 'holds ([\d,]+) of ([\d,]+) tokens')
+            $sd.SlotFits = $sdM.Success -and [long]($sdM.Groups[1].Value -replace ',', '') -le [long]($sdM.Groups[2].Value -replace ',', '') -and $sdM.Groups[2].Value -ceq '2,048'
+            Reset-SampleReady $sdK
+        } finally { $ui.CtxBox.Text = $sdCtx }
+        $sdK = Show-SampleFailed
+        $sd.Failed = $script:state -ceq 'Failed' -and [string]$ui.FailPanel.Visibility -eq 'Visible' -and $ui.FailText.Text -match 'GPU had too little free memory' -and $ui.FailRemedy.Text -match '\S'
+        Reset-SampleFailed $sdK; $sd.FailedBack = (& $sdRead) -ceq $sdBefore
+        $sdK = Show-SampleSpeedTest
+        $sdRows = @($ui.SpeedTestBox.Text -split "`r`n")
+        $sd.SpeedTest = [bool](@($sdRows | Where-Object { $_.StartsWith('> ') }).Count) -and [bool](@($sdRows | Where-Object { $_.EndsWith('did not load: ' + (Format-LoadFailure (Get-SampleLoadFailure)), [System.StringComparison]::Ordinal) }).Count) -and [bool](@($sdRows | Where-Object { $_ -match 'stopped: the same placement' }).Count) -and $sdRows.Count -ge 5 -and [string]$ui.SpeedTestBox.Visibility -eq 'Visible' -and [string]$ui.SpeedTestUseBtn.Visibility -eq 'Visible'
+        Reset-SampleSpeedTest $sdK; $sd.SpeedTestBack = (& $sdRead) -ceq $sdBefore
+    } catch { $sdErr = "$_" } finally { $ui.SpeedTestBox.Visibility = $sdBoxV }
+    Assert-Check (-not $sdErr -and @($sd.Values | Where-Object { -not $_ }).Count -eq 0 -and $sd.Count -eq 9) "the sample states of -Snapshot show Ready, Failed and a speed test, and each reset puts the controls back (D-4; $(@($sd.Keys | ForEach-Object { "$_ $($sd[$_])" }) -join ' | ')$(if ($sdErr) { " | error: $sdErr" }))"
+    # The guard on the real start is in place, and it asks the real test of the headers: with a stand-in for
+    # Test-ProgramFile that says True, a path with no file is refused by the guard, so nothing starts (a path with no
+    # file cannot show the dialog, also when the guard is missing). Then: no check started such a file.
+    $guardWhy = ''; $keepPeGuard = ${function:Test-ProgramFile}
+    try {
+        ${function:Test-ProgramFile} = { param([string]$path) $true }
+        [void](& $script:startProbe ([System.Diagnostics.ProcessStartInfo]::new((Join-Path ([System.IO.Path]::GetTempPath()) ('forge-no-file-' + [guid]::NewGuid().ToString('N') + '\llama-server.exe')))))
+    } catch { $guardWhy = $_.Exception.Message } finally { ${function:Test-ProgramFile} = $keepPeGuard }
+    $guardSeen = $script:selfBadStarts.Count -ge 1 -and $script:selfBadStarts[$script:selfBadStarts.Count - 1] -clike 'llama-server.exe from *'
+    if ($guardSeen) { $script:selfBadStarts.RemoveAt($script:selfBadStarts.Count - 1) }
+    Assert-Check ($guardWhy -ceq 'the self test starts no file that is not a program' -and $guardSeen -and $script:selfBadStarts.Count -eq 0) "no check of the self test starts a file that is not a program, also with a stand-in for Test-ProgramFile (guard: [$guardWhy] | refused starts: $($script:selfBadStarts.Count)$(if ($script:selfBadStarts.Count) { ': ' + ($script:selfBadStarts -join '; ') }))"
     # each part that needs the server program is listed when it could not run (plan AC-5.2)
-    $wantSkips = if ($script:selfHasServer) { 0 } else { 2 }
+    $wantSkips = $(if ($script:selfHasServer) { 0 } else { 2 }) + $(if ($nmMode -eq 'skip') { 1 } else { 0 })
     "skipped parts: $($script:selfSkips.Count)$(if ($script:selfSkips.Count) { ': ' + ($script:selfSkips -join '; ') })"
     Assert-Check ($script:selfSkips.Count -eq $wantSkips) "the self test lists each part that it skipped (server program: $($script:selfHasServer) | want $wantSkips, listed $($script:selfSkips.Count))"
     "checks failed: $($script:selfFailed.Count)$(if ($script:selfFailed.Count) { ': ' + ($script:selfFailed -join '; ') })"
@@ -9184,6 +10942,8 @@ if ($Snapshot) {
         $ui.AdvChk.IsChecked = $true; $ui.AdvPanel.Visibility = 'Visible'
         $shoot = {
             param($name)
+            # each name is one of the list (the self test checks that the docs show only those)
+            if ($script:snapshotPictures -cnotcontains $name) { throw "-Snapshot writes no picture named $name" }
             $win.Dispatcher.Invoke([Action]{}, [Windows.Threading.DispatcherPriority]::ApplicationIdle)
             $root = $win.Content
             $bmp = [Windows.Media.Imaging.RenderTargetBitmap]::new([int]$root.ActualWidth, [int]$root.ActualHeight, 96, 96, [Windows.Media.PixelFormats]::Pbgra32)
@@ -9201,16 +10961,16 @@ if ($Snapshot) {
         Show-Page 'Chat'; & $shoot 'Loading-Chat'
         $loadProg.Status = 0; $loadProg.StageCount = 0
         Set-State 'Stopped' 'Stopped'
-        foreach ($p in 'Server', 'Perf', 'Update', 'Chat') {
-            Show-Page $p
-            $win.Dispatcher.Invoke([Action]{}, [Windows.Threading.DispatcherPriority]::ApplicationIdle)
-            $root = $win.Content
-            $bmp = [Windows.Media.Imaging.RenderTargetBitmap]::new([int]$root.ActualWidth, [int]$root.ActualHeight, 96, 96, [Windows.Media.PixelFormats]::Pbgra32)
-            $bmp.Render($root)
-            $enc = [Windows.Media.Imaging.PngBitmapEncoder]::new()
-            $enc.Frames.Add([Windows.Media.Imaging.BitmapFrame]::Create($bmp))
-            $fs = [System.IO.File]::Create((Join-Path $dir "$p.png")); $enc.Save($fs); $fs.Close()
-        }
+        foreach ($p in 'Server', 'Perf', 'Update', 'Chat') { Show-Page $p; & $shoot $p }
+        # the three sample states (no server, no request, no file): the timer of the window waits meanwhile, so no
+        # check of /health or of the live numbers changes them
+        $timer.Stop()
+        Show-Page 'Server'
+        $k = Show-SampleReady; & $shoot 'Ready-Server'; Reset-SampleReady $k
+        $k = Show-SampleFailed; & $shoot 'Failed-Server'; Reset-SampleFailed $k
+        Show-Page 'Perf'
+        $k = Show-SampleSpeedTest; & $shoot 'Perf-SpeedTest'; Reset-SampleSpeedTest $k
+        $timer.Start()
         Show-Page 'Models'
         for ($i = 0; $i -lt 100 -and (-not $script:mItems.Count -or $script:hfJobs.Count -or $script:fitQueue.Count); $i++) { Start-Sleep -Milliseconds 150; Update-HfJobs }
         if ($script:mItems.Count) {
@@ -9233,9 +10993,14 @@ if ($Snapshot) {
         $script:setupSim = @{ models = 'none' }
         Update-Setup; & $shoot 'Setup-Model'
         $script:setupSim = $keepSim; $script:setupShown = $false
-        # the lower part of the Performance page
+        # the lower part of the Performance page: the card Generation defaults from its heading down, found by its
+        # place on the page (the card of the speed test above it made a fixed offset show another part)
         Show-Page 'Perf'
-        $scroll = $win.FindName('PagePerf'); $scroll.UpdateLayout(); $scroll.ScrollToVerticalOffset(520); $scroll.UpdateLayout()
+        $scroll = $win.FindName('PagePerf'); $scroll.UpdateLayout()
+        $find = { param($o) if ($o -is [Windows.Controls.TextBlock] -and $o.Text -ceq 'Generation defaults') { return $o }; foreach ($c in [Windows.LogicalTreeHelper]::GetChildren($o)) { if ($c -is [Windows.DependencyObject]) { $r = & $find $c; if ($r) { return $r } } } }
+        $head = & $find $scroll
+        if ($head) { $scroll.ScrollToVerticalOffset([Math]::Max(0, $head.TranslatePoint([Windows.Point]::new(0, 0), $scroll.Content).Y - 6)) }
+        $scroll.UpdateLayout()
         & $shoot 'Perf-Generation'
         $win.Close()
     })

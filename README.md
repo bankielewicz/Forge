@@ -2,13 +2,15 @@
 
 <p align="center">One window to run, tune and update llama.cpp on Windows.</p>
 
+<p align="center"><a href="https://bankielewicz.github.io/Forge/">Website</a> &middot; <a href="https://bankielewicz.github.io/Forge/whats-new.html">New in Forge</a> &middot; <a href="CHANGELOG.md">Changelog</a></p>
+
 <p align="center"><img src="docs/screenshots/Loading-Server.png" alt="Forge while a model loads, with its progress bar"></p>
 
 ## Why
 
 - **Start from nothing.** Setup finds what is missing, installs it, gets llama.cpp and a first model, then tests it.
 - **Find a model that fits.** Browse coding and chat models from Hugging Face, see which files fit your memory, download with a checksum.
-- **Start, stop, pick a model.** A real progress bar while it loads.
+- **Start, stop, pick a model.** A real progress bar while it loads. A load that fails says why, and what to do.
 - **Tune without flags.** GPU layers, context, threads, sampling. Save them as profiles.
 - **Stay current.** Update and build llama.cpp, stable or development. A failed build puts the old one back.
 - **Chat and code inside.** The server's own chat page, in the same window.
@@ -17,6 +19,15 @@
 | Performance | Update |
 | :---: | :---: |
 | ![Performance settings page](docs/screenshots/Perf.png) | ![Update page](docs/screenshots/Update.png) |
+
+## New in Forge
+
+- **Find the fastest settings.** One button measures your model and marks the best set. No more guessing GPU layers.
+- **Connect a coding tool.** A ready block for Claude Code, opencode or Continue.
+- **See it work.** Live speed, GPU memory, RAM and slots.
+- **Go back.** One button puts the previous build back.
+
+[See it with pictures](https://bankielewicz.github.io/Forge/whats-new.html) &middot; [All changes](CHANGELOG.md)
 
 ## Quick start
 

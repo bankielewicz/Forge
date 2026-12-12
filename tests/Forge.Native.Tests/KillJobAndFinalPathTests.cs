@@ -61,13 +61,14 @@ namespace Forge.Native.Tests {
         }
 
         [Fact]
-        public void AfterClose_NothingIsAdded() {
+        // nit 8 of the review of pull request #2: after Close, Add says that the job is closed ("" would mean "added")
+        public void AfterClose_NothingIsAdded_AndAddSaysSo() {
             var j = new LlamaKillJob();
             j.Close();
             j.Close();
             var p = Child.Sleeper();
             try {
-                Assert.Equal(j.Error, j.Add(p));
+                Assert.Equal("the job is closed", j.Add(p));
                 Assert.False(j.Contains(p));
             } finally { Child.Kill(p); }
         }

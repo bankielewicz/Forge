@@ -1,0 +1,5 @@
+0.00.707.313 I common_params_fit_impl: projected to use 22926 MiB of device memory vs. 11035 MiB of free device memory
+0.00.707.322 I common_params_fit_impl: cannot meet free memory target of 512 MiB, need to reduce device memory by 12403 MiB
+0.02.223.068 I common_params_fit_impl:   - CUDA0 (NVIDIA GeForce RTX 5070): 41 layers,   4929 MiB used,   6105 MiB free
+0.05.004.291 I common_params_fit_impl:   - CUDA0 (NVIDIA GeForce RTX 5070): 41 layers (28 overflowing),  10393 MiB used,    641 MiB free
+0.05.004.294 I common_fit_params: successfully fit params to free device memory

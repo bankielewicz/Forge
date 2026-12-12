@@ -1,0 +1,10 @@
+0.00.198.290 E gguf_init_from_file: failed to open GGUF file 'C:\Models\unsloth\Qwen4-35B-A3B-GGUF\mmproj-BF16.gguf' (No such file or directory)
+0.00.199.672 E mtmd_get_memory_usage: error: mtmd_model_loader: failed to load mmproj model from C:\Models\unsloth\Qwen4-35B-A3B-GGUF\mmproj-BF16.gguf. Does this file exist?
+0.00.199.678 E srv    load_model: [mtmd] failed to get memory usage of mmproj
+0.00.199.799 E gguf_init_from_file: failed to open GGUF file 'C:\Models\unsloth\Qwen4-35B-A3B-GGUF\Qwen4-35B-A3B-UD-Q4_K_M-00001-of-00002.gguf' (No such file or directory)
+0.00.199.980 E llama_model_load: error loading model: llama_model_loader: failed to load model from C:\Models\unsloth\Qwen4-35B-A3B-GGUF\Qwen4-35B-A3B-UD-Q4_K_M-00001-of-00002.gguf
+0.00.199.986 E llama_model_load_from_file_impl: failed to load model
+0.00.200.009 E common_fit_params: encountered an error while trying to fit params to free device memory: failed to load model
+0.00.200.111 E cmn  common_init_: failed to load model 'C:\Models\unsloth\Qwen4-35B-A3B-GGUF\Qwen4-35B-A3B-UD-Q4_K_M-00001-of-00002.gguf'
+0.00.200.114 E srv    load_model: failed to load model, 'C:\Models\unsloth\Qwen4-35B-A3B-GGUF\Qwen4-35B-A3B-UD-Q4_K_M-00001-of-00002.gguf'
+0.00.201.449 E srv  server_run_i: exiting due to model loading error
