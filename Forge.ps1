@@ -577,7 +577,7 @@ function Get-Models([string]$dir) {
     </Border>
     <Border DockPanel.Dock="Left" Width="212" BorderBrush="{StaticResource Line}" BorderThickness="0,0,1,0" Padding="12,16">
       <StackPanel x:Name="NavList">
-        <TextBlock Text="RUN" Style="{StaticResource NavGroup}"/>
+        <TextBlock Text="RUN" Style="{StaticResource NavGroup}" Margin="12,2,0,4"/>
         <RadioButton x:Name="NavServer" GroupName="nav" Style="{StaticResource Nav}" Tag="M3 4h14v5H3zM3 11h14v5H3zM6 6.5h.1M6 13.5h.1" Content="Server" IsChecked="True"/>
         <RadioButton x:Name="NavPerf" GroupName="nav" Style="{StaticResource Nav}" Tag="M4 14a6 6 0 1 1 12 0M10 14l3-4" Content="Performance"/>
         <RadioButton x:Name="NavChat" GroupName="nav" Style="{StaticResource Nav}" Tag="M3.5 4.5h13v9h-7l-3.5 3v-3h-2.5z" Content="Chat and Code"/>
