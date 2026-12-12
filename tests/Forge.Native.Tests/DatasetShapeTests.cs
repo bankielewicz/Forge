@@ -207,6 +207,81 @@ namespace Forge.Native.Tests {
             Assert.Null(shape.Answer);
         }
 
+        [Theory]
+        [InlineData("", "")]
+        [InlineData("", "text")]
+        [InlineData("te", "xt")]
+        [InlineData("text", "")]
+        public void NameWithZero_LeavesOnlyOneUsableColumn(string before, string after) {
+            var columns = new[] { Text("reply"), Text(before + "\0" + after) };
+            NotReady(Read(columns), DataMark.NotForTraining, "Forge does not know its columns.");
+        }
+
+        static DatasetShape WithBadSelection(bool badQuestion, params Column[] otherColumns) {
+            const string bad = "subject\0line";
+            var columns = new List<Column> { Text(bad), Text("reply") };
+            columns.AddRange(otherColumns);
+            return DatasetShape.Read(columns, true, true, false, false,
+                badQuestion ? bad : "reply", badQuestion ? "reply" : bad);
+        }
+
+        [Theory]
+        [InlineData(true)]
+        [InlineData(false)]
+        public void SelectionWithZero_CannotMakeAPair(bool badQuestion) {
+            NotReady(WithBadSelection(badQuestion), DataMark.NotForTraining, "Forge does not know its columns.");
+            NotReady(WithBadSelection(badQuestion, Text("note")), DataMark.NeedsMapping,
+                "Select one column for the question and one for the answer.");
+        }
+
+        [Theory]
+        [InlineData(true)]
+        [InlineData(false)]
+        public void SelectionWithZero_LeavesPlainTextReady(bool badQuestion) {
+            var shape = WithBadSelection(badQuestion, Text("text"));
+            Assert.Equal(DataMark.Ready, shape.Mark);
+            Assert.Equal("text", shape.Kind);
+            Assert.Equal("text", shape.Column);
+            Assert.Null(shape.Ask);
+            Assert.Null(shape.Answer);
+        }
+
+        [Theory]
+        [InlineData(true)]
+        [InlineData(false)]
+        public void SelectionWithZero_LeavesTheKnownPairReady(bool badQuestion) {
+            var shape = WithBadSelection(badQuestion, Text("answer"), Text("question"));
+            Assert.NotEqual("reply", badQuestion ? shape.Answer : shape.Ask);
+            Pair(shape, "question", "answer");
+        }
+
+        [Theory]
+        [InlineData(true)]
+        [InlineData(false)]
+        public void SelectionWithZero_LeavesTheChatListReady(bool badQuestion) {
+            var shape = WithBadSelection(badQuestion, ListOf("messages", "role", "content"));
+            Assert.Equal(DataMark.Ready, shape.Mark);
+            Assert.Equal("chat", shape.Kind);
+            Assert.Equal("messages", shape.Column);
+            Assert.Null(shape.Ask);
+            Assert.Null(shape.Answer);
+        }
+
+        [Fact]
+        public void TwoUsableNames_StillAllowAnExactChoice() {
+            var columns = new[] { Text("topic"), Text("unused\0name"), Text("Topic") };
+            NotReady(Read(columns), DataMark.NeedsMapping, "Select one column for the question and one for the answer.");
+            Pair(DatasetShape.Read(columns, true, true, false, false, "Topic", "topic"), "Topic", "topic");
+        }
+
+        [Fact]
+        public void ZeroInAKnownName_DoesNotMakeAnAutomaticMatch() {
+            var shape = Read(ListOf("messages\0", "role", "content"), Text("question\0"), Text("answer"), Text("text"));
+            Assert.Equal(DataMark.Ready, shape.Mark);
+            Assert.Equal("text", shape.Kind);
+            Assert.Equal("text", shape.Column);
+        }
+
         [Fact]
         public void SelectedPair_WinsOverAChatList() {
             var columns = new[] { ListOf("messages", "role", "content"), Text("reply"), Text("subject line") };

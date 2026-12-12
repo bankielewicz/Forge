@@ -52,7 +52,7 @@ public class DatasetShape {
         string chat = null;
         if (columns != null) {
             foreach (var column in columns) {
-                if (column == null || TrainPlan.IsBlank(column.Name)) continue;
+                if (column == null || !TrainPlan.CanPassName(column.Name)) continue;
                 if (column.Type == "string" && !text.Contains(column.Name)) text.Add(column.Name);
                 if (column.Name == "messages" && IsChatList(column)) chat = column.Name;
                 if (chat == null && column.Name == "conversations" && IsChatList(column)) chat = column.Name;

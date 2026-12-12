@@ -157,6 +157,75 @@ namespace Forge.Native.Tests {
             });
         }
 
+        static void CheckZero(string value, Func<string, string[]> arguments) {
+            // Report the position and list length without printing a zero character.
+            var lengths = new[] {
+                arguments("\0")?.Length,
+                arguments("\0" + value)?.Length,
+                arguments(value.Insert(value.Length / 2, "\0"))?.Length,
+                arguments(value + "\0")?.Length
+            };
+            Assert.All(lengths, length => Assert.Null(length));
+        }
+
+        [Fact]
+        public void ZeroInModelPath_GivesNoCall() {
+            CheckZero(Model, path => TrainPlan.Arguments(path, Data, Output, "text", "text", null, TrainPlan.QuickTry, 4));
+        }
+
+        [Fact]
+        public void ZeroInDataPath_GivesNoCall() {
+            CheckZero(Data, path => TrainPlan.Arguments(Model, path, Output, "text", "text", null, TrainPlan.QuickTry, 4));
+        }
+
+        [Fact]
+        public void ZeroInOutputPath_GivesNoCall() {
+            CheckZero(Output, path => TrainPlan.Arguments(Model, Data, path, "text", "text", null, TrainPlan.QuickTry, 4));
+        }
+
+        [Theory]
+        [InlineData("text", "text")]
+        [InlineData("chat", "messages")]
+        [InlineData("pairs", "question")]
+        [InlineData("pairs", "--cpu")]
+        public void ZeroInColumnOrQuestion_GivesNoCall(string kind, string column) {
+            CheckZero(column, name => TrainPlan.Arguments(Model, Data, Output, kind, name,
+                kind == "pairs" ? "answer" : null, TrainPlan.QuickTry, 4));
+        }
+
+        [Theory]
+        [InlineData("answer")]
+        [InlineData("--cpu")]
+        public void ZeroInAnswer_GivesNoCall(string answer) {
+            CheckZero(answer, name => TrainPlan.Arguments(Model, Data, Output, "pairs", "question", name, TrainPlan.QuickTry, 4));
+        }
+
+        [Theory]
+        [InlineData("text")]
+        [InlineData("chat")]
+        public void SingleColumn_IgnoresAnUnusedAnswer(string kind) {
+            const string model = "C:\\Mod\u00e8les\\My Model";
+            const string column = " caf\u00e9 ";
+            var expected = new[] {
+                "--model", model, "--data", Data, "--out", Output, "--kind", kind, "--column", column,
+                "--rows", "200", "--passes", "1", "--tokens", "512", "--accumulate", "4",
+                "--rank", "8", "--rate", "0.0002", "--steps", "1"
+            };
+            Assert.Equal(expected, TrainPlan.Arguments(model, Data, Output, kind, column, null, TrainPlan.QuickTry, 4));
+            Assert.Equal(expected, TrainPlan.Arguments(model, Data, Output, kind, column, "a\0b", TrainPlan.QuickTry, 4));
+        }
+
+        [Fact]
+        public void Pair_PreservesANonblankControlAndJoinsADashName() {
+            var args = TrainPlan.Arguments(Model, Data, Output, "pairs", "\u0001", "--cpu", TrainPlan.QuickTry, 4);
+            Assert.Equal(new[] {
+                "--model", Model, "--data", Data, "--out", Output, "--kind", "pairs",
+                "--ask", "\u0001", "--answer=--cpu",
+                "--rows", "200", "--passes", "1", "--tokens", "512", "--accumulate", "4",
+                "--rank", "8", "--rate", "0.0002", "--steps", "1"
+            }, args);
+        }
+
         [Theory]
         [InlineData("pairs", "--cpu", "answer", "--ask=--cpu", "--answer", "answer")]
         [InlineData("pairs", "question", "--cpu", "--ask", "question", "--answer=--cpu")]

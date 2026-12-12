@@ -39,8 +39,13 @@ public static class TrainPlan {
         return true;
     }
 
+    // A zero character ends the Windows command line, even inside a name.
+    public static bool CanPassName(string name) {
+        return !IsBlank(name) && name.IndexOf('\0') < 0;
+    }
+
     static bool BadPath(string path) {
-        return IsBlank(path) || path[0] == '-';
+        return !CanPassName(path) || path[0] == '-';
     }
 
     // Join a name like --cpu to its option so the trainer never reads it as a switch.
@@ -56,11 +61,11 @@ public static class TrainPlan {
     public static string[] Arguments(string model, string data, string output, string kind,
                                      string column, string answer, Recipe recipe, int rowsOfData) {
         int steps = recipe.Steps(rowsOfData);
-        if (steps == 0 || BadPath(model) || BadPath(data) || BadPath(output) || IsBlank(column)) return null;
+        if (steps == 0 || BadPath(model) || BadPath(data) || BadPath(output) || !CanPassName(column)) return null;
         var args = new List<string>();
         args.AddRange(new string[] { "--model", model, "--data", data, "--out", output, "--kind", kind });
         if (kind == "pairs") {
-            if (IsBlank(answer)) return null;
+            if (!CanPassName(answer)) return null;
             AddColumn(args, "--ask", column);
             AddColumn(args, "--answer", answer);
         } else if (kind == "chat" || kind == "text") {
