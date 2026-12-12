@@ -1289,3 +1289,240 @@ class RunTests(unittest.TestCase):
         self.assertEqual(self.parts.mock_calls, [])
         self.assertEqual(self.ticks, [])
         self.assertEqual(os.environ["HF_HUB_OFFLINE"], "0")
+
+
+class RecordedLoss:
+    def __init__(self, value, calls):
+        self.value = value
+        self.calls = calls
+
+    def detach(self):
+        scalar = self.calls.detach(self.value)
+        scalar.item.side_effect = [self.value]
+        return scalar
+
+    def __truediv__(self, count):
+        self.calls.divide(self.value, count)
+        return RecordedLoss(self.value / count, self.calls)
+
+    def backward(self):
+        self.calls.backward(self.value)
+
+
+class TorchPartsTests(unittest.TestCase):
+    def setUp(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        self.folder = root / "model"
+        self.folder.mkdir()
+        (self.folder / "config.json").touch()
+        (self.folder / "weights.safetensors").touch()
+        self.data = root / "data.jsonl"
+        self.adapter = root / "adapter"
+        self.write_text("a", "b", "c", "d", "e", " ")
+        self.columns = ["--kind", "text", "--column", "text"]
+        self.tokenizer = Tokenizer({
+            "a": [11, 12], "b": [13, 14, 15], "c": [0, 16], "d": [17, 0, 18], "e": [19, 20],
+        })
+
+        self.calls = Mock()
+        self.calls.torch = Mock(spec_set=["cuda", "tensor", "long"])
+        self.calls.torch.cuda = Mock(spec_set=["is_available", "max_memory_reserved"])
+        self.calls.torch.cuda.is_available.return_value = True
+        self.calls.torch.cuda.max_memory_reserved.side_effect = [7 * 1024**2 - 1, 9 * 1024**2 + 1]
+        self.calls.torch.long = object()
+        self.tensors = [object() for _ in range(6)]
+        self.calls.torch.tensor.side_effect = self.tensors
+        self.calls.model = Mock(spec_set=["get_input_embeddings"])
+        self.device = Mock(name="cuda:3", spec_set=[])
+        self.calls.model.get_input_embeddings.return_value.weight.device = self.device
+        self.calls.loss = Mock(spec_set=["detach", "divide", "backward"])
+        self.calls.loss.detach.return_value = Mock(spec_set=["item"])
+        self.calls.optimizer = Mock(spec_set=["step", "zero_grad"])
+        self.calls.clock.side_effect = [10, 11.5, 14, 17]
+        self.calls.load.return_value = self.tokenizer, self.calls.model, self.calls.optimizer
+        self.open_parquet = Mock(side_effect=AssertionError("Unexpected Parquet file."))
+        self.parts = forge_train.TorchParts(self.calls.torch, self.open_parquet)
+        self.parts.load = self.calls.load
+        self.parts.save = self.calls.save
+        self.maxDiff = None
+
+    def write_text(self, *values):
+        lines = [json.dumps({"text": value}) for value in values]
+        self.data.write_text("\n".join(lines), encoding="utf-8")
+
+    def losses(self, *values):
+        self.calls.model.side_effect = [
+            Mock(spec_set=["loss"], loss=RecordedLoss(value, self.calls.loss)) for value in values
+        ]
+
+    def invoke(self, *, rows=1, passes=1, tokens=8, accumulate=1, steps=1, cpu=False, code=0):
+        argv = [
+            "--model", str(self.folder), "--data", str(self.data), "--out", str(self.adapter),
+            *self.columns, "--rows", str(rows), "--passes", str(passes), "--tokens", str(tokens),
+            "--accumulate", str(accumulate), "--rank", "8", "--rate", "0.0002", "--steps", str(steps),
+        ]
+        if cpu:
+            argv.append("--cpu")
+        self.out = Output()
+        with patch.dict(os.environ, {"HF_HUB_OFFLINE": "0"}):
+            result = forge_train.main(argv, self.parts, self.out, self.calls.clock)
+        lines = self.out.getvalue().splitlines()
+        self.assertEqual(result, code, lines)
+        self.assertEqual(len(self.out.flushes), len(lines))
+        if code == 1:
+            self.calls.save.assert_not_called()
+            self.assertFalse(self.adapter.exists())
+        return [json.loads(line) for line in lines]
+
+    def example_calls(self, index, ids, value, count):
+        tensor = self.tensors[index]
+        return [
+            call.model.get_input_embeddings(),
+            call.torch.tensor([ids], dtype=self.calls.torch.long, device=self.device),
+            call.model(input_ids=tensor, labels=tensor),
+            call.loss.detach(value), call.loss.detach().item(),
+            call.loss.divide(value, count), call.loss.backward(value / count),
+        ]
+
+    def test_two_updates_keep_the_original_means_and_leave_the_tail_out(self):
+        self.losses(1.25, 2.75, 3.125, 6.625)
+        events = self.invoke(rows=6, accumulate=2, steps=3)
+        self.assertEqual(self.out.getvalue().splitlines()[2:4], [
+            '{"forge": 1, "event": "step", "step": 1, "of": 3, "loss": 2.0, "gpuMiB": 6, "seconds": 1.5}',
+            '{"forge": 1, "event": "step", "step": 2, "of": 3, "loss": 4.875, "gpuMiB": 9, "seconds": 2.5}',
+        ])
+        self.assertEqual([e.get("phase", e["event"]) for e in events],
+                         ["load", "train", "step", "step", "save", "done"])
+        self.assertEqual(events[-1], {
+            "forge": 1, "event": "done", "adapter": str(self.adapter), "loss": 3.4375,
+        })
+        self.assertEqual(self.tokenizer.calls, [("encode", x, True) for x in "abcde"])
+        update = [
+            call.optimizer.step(), call.optimizer.zero_grad(set_to_none=True),
+            call.clock(), call.torch.cuda.max_memory_reserved(0),
+        ]
+        self.assertEqual(self.calls.mock_calls, [
+            call.torch.cuda.is_available(), call.load(self.folder, 8, 0.0002, False), call.clock(),
+            *self.example_calls(0, [11, 12], 1.25, 2),
+            *self.example_calls(1, [13, 14, 15], 2.75, 2),
+            *update,
+            *self.example_calls(2, [0, 16], 3.125, 2),
+            *self.example_calls(3, [17, 0, 18], 6.625, 2),
+            *update,
+            call.save(self.calls.model, self.adapter),
+        ])
+
+    def test_only_backward_uses_the_divided_loss(self):
+        self.losses(1.234567)
+        result = self.parts.train_example(self.calls.model, [31, 32], 4)
+        self.assertEqual(result, 1.234567)
+        self.calls.loss.backward.assert_called_once_with(1.234567 / 4)
+        self.assertEqual(self.calls.mock_calls, self.example_calls(0, [31, 32], 1.234567, 4))
+
+    def test_cpu_uses_the_embedding_device_and_skips_both_gpu_queries(self):
+        self.device = Mock(name="cpu", spec_set=[])
+        self.calls.model.get_input_embeddings.return_value.weight.device = self.device
+        self.losses(0.375)
+        events = self.invoke(cpu=True)
+        self.assertEqual(events[2], {
+            "forge": 1, "event": "step", "step": 1, "of": 1, "loss": 0.375,
+            "gpuMiB": 0, "seconds": 1.5,
+        })
+        self.assertEqual(self.calls.mock_calls, [
+            call.load(self.folder, 8, 0.0002, True), call.clock(),
+            *self.example_calls(0, [11, 12], 0.375, 1),
+            call.optimizer.step(), call.optimizer.zero_grad(set_to_none=True), call.clock(),
+            call.save(self.calls.model, self.adapter),
+        ])
+
+    def test_no_cuda_does_not_fall_back_to_cpu(self):
+        self.calls.torch.cuda.is_available.return_value = False
+        self.assertEqual(self.invoke(code=1), [
+            {"forge": 1, "event": "error", "kind": "no-gpu", "text": "No CUDA GPU was found."},
+        ])
+        self.assertEqual(self.calls.mock_calls, [call.torch.cuda.is_available()])
+
+    def test_parquet_passes_the_remaining_limit_to_the_single_file_reader(self):
+        path = Path("two words") / "rows.parquet"
+        reader = parquet_reader(parquet_batch({"n": 1}, {"n": 2}))
+        self.open_parquet.side_effect = [reader]
+        with patch.object(forge_train, "read_parquet_rows", wraps=forge_train.read_parquet_rows) as read:
+            self.assertEqual(self.parts.read_parquet(path, 2), [{"n": 1}, {"n": 2}])
+        read.assert_called_once_with(path, 2, self.open_parquet)
+        self.open_parquet.assert_called_once_with(path)
+        self.assertEqual(reader.mock_calls, [call.iter_batches(batch_size=2), call.close()])
+        self.assertEqual(self.calls.mock_calls, [])
+
+    def test_peak_is_whole_mib_on_device_zero_without_rounding_or_reset(self):
+        self.calls.torch.cuda.max_memory_reserved.side_effect = [1024**2 - 1, 2**60 + 1024**2 - 1]
+        first = self.parts.gpu_mib()
+        self.assertIs(type(first), int)
+        self.assertEqual(first, 0)
+        self.assertEqual(self.parts.gpu_mib(), 2**40)
+        self.assertEqual(self.calls.torch.cuda.mock_calls, [call.max_memory_reserved(0)] * 2)
+
+    def test_failed_peak_omits_one_reading_and_keeps_the_next_step(self):
+        self.calls.torch.cuda.max_memory_reserved.side_effect = [RuntimeError("No peak."), 3 * 1024**2]
+        self.losses(2.0, 3.0)
+        events = self.invoke(rows=2, steps=2)
+        self.assertEqual(events[2:4], [
+            {"forge": 1, "event": "step", "step": 1, "of": 2, "loss": 2.0, "seconds": 1.5},
+            {"forge": 1, "event": "step", "step": 2, "of": 2, "loss": 3.0,
+             "gpuMiB": 3, "seconds": 2.5},
+        ])
+        self.assertEqual(self.calls.torch.cuda.max_memory_reserved.call_args_list, [call(0), call(0)])
+        self.assertEqual(events[-1]["event"], "done")
+
+    def test_invalid_peaks_do_not_turn_into_zero(self):
+        self.calls.torch.cuda.max_memory_reserved.side_effect = [False, -1]
+        self.losses(2.0, 3.0)
+        events = self.invoke(rows=2, steps=2)
+        self.assertEqual([e["step"] for e in events if e["event"] == "step"], [1, 2])
+        for step in events[2:4]:
+            self.assertNotIn("gpuMiB", step)
+
+    def test_forward_preserves_the_exception_without_a_retry(self):
+        error = RuntimeError("Forward failed.")
+        self.calls.model.side_effect = error
+        with self.assertRaises(RuntimeError) as raised:
+            self.parts.train_example(self.calls.model, [41, 42], 2)
+        self.assertIs(raised.exception, error)
+        self.assertEqual(self.calls.mock_calls, self.example_calls(0, [41, 42], 1.0, 2)[:3])
+
+    def check_training_error(self, text):
+        self.assertEqual(self.invoke(code=1), [
+            {"forge": 1, "event": "phase", "phase": "load"},
+            {"forge": 1, "event": "phase", "phase": "train"},
+            {"forge": 1, "event": "error", "kind": "other", "text": text},
+        ])
+        self.calls.model.assert_called_once()
+        self.calls.torch.cuda.max_memory_reserved.assert_not_called()
+
+    def test_nonfinite_loss_stops_before_backward_or_update(self):
+        self.losses(math.nan)
+        self.check_training_error("The loss is not a number.")
+        self.calls.loss.detach.return_value.item.assert_called_once_with()
+        self.calls.loss.divide.assert_not_called()
+        self.calls.loss.backward.assert_not_called()
+        self.assertEqual(self.calls.optimizer.mock_calls, [])
+
+    def test_infinite_losses_return_to_the_loop_without_backward(self):
+        self.losses(math.inf, -math.inf)
+        for value in (math.inf, -math.inf):
+            self.assertEqual(self.parts.train_example(self.calls.model, [41, 42], 2), value)
+        self.assertEqual(self.calls.model.call_count, 2)
+        self.calls.loss.backward.assert_not_called()
+
+    def test_failed_backward_stops_before_the_optimizer(self):
+        self.losses(3.5)
+        self.calls.loss.backward.side_effect = RuntimeError("Backward failed.")
+        self.check_training_error("RuntimeError: Backward failed.")
+        self.calls.loss.backward.assert_called_once_with(3.5)
+        self.assertEqual(self.calls.optimizer.mock_calls, [])
+
+    def test_failed_step_does_not_clear_gradients_or_save(self):
+        self.losses(3.5)
+        self.calls.optimizer.step.side_effect = RuntimeError("Update failed.")
+        self.check_training_error("RuntimeError: Update failed.")
+        self.calls.loss.backward.assert_called_once_with(3.5)
+        self.assertEqual(self.calls.optimizer.mock_calls, [call.step()])

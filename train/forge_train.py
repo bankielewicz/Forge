@@ -286,6 +286,38 @@ def make_examples(rows, tokenizer, tokens, kind, column, ask, answer):
     return examples, skipped
 
 
+class TorchParts:
+    def __init__(self, torch, open_parquet):
+        self.torch = torch
+        self.open_parquet = open_parquet
+
+    def has_gpu(self):
+        return self.torch.cuda.is_available()
+
+    def read_parquet(self, file, limit):
+        return read_parquet_rows(file, limit, self.open_parquet)
+
+    def train_example(self, model, ids, accumulate):
+        device = model.get_input_embeddings().weight.device
+        tokens = self.torch.tensor([ids], dtype=self.torch.long, device=device)
+        loss = model(input_ids=tokens, labels=tokens).loss
+        value = loss.detach().item()
+        if math.isfinite(value):
+            (loss / accumulate).backward()
+        return value
+
+    def step(self, optimizer):
+        optimizer.step()
+        optimizer.zero_grad(set_to_none=True)
+
+    def gpu_mib(self):
+        peak = self.torch.cuda.max_memory_reserved(0)
+        # Division would turn a bad boolean reading into zero.
+        if isinstance(peak, bool):
+            return None
+        return peak // (1024 * 1024)
+
+
 def run(args, parts, out, clock):
     os.environ["HF_HUB_OFFLINE"] = "1"
     if not args.cpu and not parts.has_gpu():
