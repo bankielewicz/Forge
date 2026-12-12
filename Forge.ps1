@@ -5206,10 +5206,15 @@ function Test-DatasetPair($config, $ask, $answer) {
         (Test-DatasetName $answer) -and -not $ask.Equals($answer))
 }
 
-# The converted tree is a proof for one split. Its names are both URI segments and Windows names.
-function Test-DatasetSegment($name) {
-    if (-not (Test-DatasetName $name) -or $name.Length -gt 255 -or $name -match '^\s|[\s.]\z|[<>:"/\\|?*%\x00-\x1f]') { return $false }
+# A percent sign in the local models folder is a literal character.
+function Test-DatasetPathComponent($name) {
+    if (-not (Test-DatasetName $name) -or $name.Length -gt 255 -or $name -match '^\s|[\s.]\z|[<>:"/\\|?*\x00-\x1f]') { return $false }
     return ($name -notmatch '^(CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|(?:COM|LPT)[0-9\u00b9\u00b2\u00b3]) *(?:\.|\z)')
+}
+
+# Names from the converted tree must also be safe as URI segments.
+function Test-DatasetSegment($name) {
+    return ((Test-DatasetPathComponent $name) -and -not $name.Contains('%'))
 }
 
 function Test-DatasetLeaf($name) {
@@ -5232,7 +5237,7 @@ function Get-DatasetRoot($path) {
         if (-not $root.Equals([IO.Path]::GetFullPath($root))) { return '' }
         if ($root.Length -gt 3) {
             foreach ($part in $root.Substring(3).Split('\')) {
-                if (-not (Test-DatasetSegment $part)) { return '' }
+                if (-not (Test-DatasetPathComponent $part)) { return '' }
             }
         }
         return $root
@@ -12349,6 +12354,55 @@ if ($SelfTest) {
         $schema = $script:dCache['openai/gsm8k']
         Assert-Check ($schema.Config -ceq 'main' -and ($schema.Splits.Rows -join ',') -ceq '7473,1319' -and
             $schema.Shape.Kind -ceq 'pairs' -and $script:dItems[0].Failures -eq 0 -and -not $script:dQueue.Count) "the measured schema still supplies both splits without a retry (C3a-fix-info-measured, counts [$($schema.Splits.Rows -join ',')], failures $($script:dItems[0].Failures))"
+    }
+
+    Invoke-WithDatasetIndex {
+        $literal = [IO.Path]::Combine($homeDir, '100% [local]')
+        if (Test-UserFileBlocked $literal) { throw 'The test folder is blocked.' }
+        [void][IO.Directory]::CreateDirectory($literal)
+        try {
+            $script:ModelsDir = $literal
+            Open-CheckIndexSplit -names @('x.parquet') -sizes @(7L)
+            $m = Get-CheckIndexManifest @($dsIndexX)
+            $part = $null; $again = $null; $installed = $null; $read = $null
+            if ($m -and (New-DatasetStage $m)) {
+                $stage = Get-DatasetFileState $m
+                if ($stage.Owned -and $stage.Rows.Count -eq 1) {
+                    Write-CheckIndexBytes $stage.Rows[0].Part 'abc'
+                    $part = Get-DatasetFileState $m
+                }
+            }
+            $script:dRecords = $null
+            Open-CheckIndexSplit -names @('x.parquet') -sizes @(7L)
+            $fresh = Get-CheckIndexManifest @($dsIndexX)
+            if ($fresh) { $again = Get-DatasetFileState $fresh }
+            $resumed = $part.Owned -and $part.Have -eq 3 -and $part.Need -eq 4 -and $part.Rows[0].State -ceq 'part' -and
+                $literal.Equals($m.Root) -and $literal.Equals($fresh.Root) -and $again.Owned -and $part.Id.Equals($again.Id) -and
+                $again.Have -eq 3 -and $again.Need -eq 4 -and $again.Rows[0].State -ceq 'part' -and
+                $part.Rows[0].Part.Equals($again.Rows[0].Part) -and [IO.File]::ReadAllText($again.Rows[0].Part) -ceq 'abc'
+            Assert-Check $resumed "a literal percent and brackets keep the same stage on reopen (C3a-fix-local, manifest $([bool]$m), first [$($part.Have),$($part.Need)], again [$($again.Have),$($again.Need)], same $resumed)"
+            $saved = $resumed -and (Save-DatasetInstallation $fresh @(New-CheckIndexFiles $fresh))
+            $changed = $saved -and (Set-DatasetMapping $script:dSelected.Item 'main' 'Count' 'count') -and (Set-DatasetFavorite 'd/x' $true)
+            if ($saved) {
+                $read = Get-DatasetsData -Fresh
+                $installed = Get-CheckIndexSet $fresh
+            }
+            $kept = $changed -and $read.installed.Count -eq 1 -and $literal.Equals($read.installed[0].root) -and
+                $read.favorites[0] -ceq 'd/x' -and $read.mappings[0].ask -ceq 'Count' -and $read.mappings[0].answer -ceq 'count' -and
+                $installed.Installed -and $installed.Ready -and $literal.Equals($installed.Record.root) -and $installed.Id.Equals($part.Id) -and
+                $installed.Rows[0].Path.Equals($again.Rows[0].Path) -and $installed.Rows[0].State -ceq 'verified' -and (Get-DatasetFileState $fresh).Installed
+            Assert-Check $kept "saving both choices keeps the checked file at its literal path (C3a-fix-local-save, saved $saved, choices $changed, installed $($installed.Installed), exact $kept)"
+            $requests = ($script:dsCalls -creplace ' .*', '') -join ','
+            Assert-Check ($requests -ceq 'dlist,dinfo,dfiles,drows,dlist,dinfo,dfiles,drows' -and -not $script:hfJobs.Count) "only the two cards ask for list and viewer replies (C3a-fix-local-calls, calls [$requests], jobs $($script:hfJobs.Count))"
+            $encoded = $testRoot + '\a%2Fb'
+            Assert-Check ($encoded.Equals((Get-DatasetRoot $encoded))) "a local percent sequence stays literal (C3a-fix-local-literal, exact $($encoded.Equals((Get-DatasetRoot $encoded))))"
+            $bad = @('..\other', 'CON.txt', 'a.', 'a ', 'a?', ('a' * 256))
+            $roots = @($bad | Where-Object { Get-DatasetRoot ($testRoot + '\' + $_) })
+            $remote = (Test-DatasetLeaf '%.parquet') -or (Test-DatasetSegment 'a%2Fb') -or (Test-DatasetTarget 'd/x%' 'main' 'train') -or
+                (Test-DatasetTarget 'd/x' 'a%2Fb' 'train') -or (Test-DatasetTarget 'd/x' 'main' 't%')
+            Assert-Check (-not $remote -and -not $roots.Count -and -not (Get-DatasetRoot ('\\?\' + $testRoot)) -and
+                -not (Get-DatasetRoot 'models\local')) "remote percent signs and unsafe local roots stay blocked (C3a-fix-local-limits, remote $remote, unsafe roots $($roots.Count))"
+        } finally { $script:ModelsDir = $testRoot }
     }
 
     $script:mTab = 'Search'; $script:mSelected = 'a/coder-GGUF'
