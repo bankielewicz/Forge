@@ -49,3 +49,218 @@ jobs:
         run: |
           python -B -m unittest discover -s train -p "test_*.py"
           exit $LASTEXITCODE
+  trainer-smoke:
+    if: github.event_name == 'pull_request'
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: ggml-org/llama.cpp
+          ref: e07f2c6cb5a89f7a6439f39656fc24d2ad80455e
+          path: llama.cpp
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /convert_lora_to_gguf.py
+            /conversion/
+            /gguf-py/
+            /requirements/
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        id: setup
+        with:
+          python-version: '3.12'
+          architecture: x64
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d
+        with:
+          version: '0.13.9'
+          enable-cache: false
+      - name: Train three steps on CPU and check the adapter
+        shell: pwsh
+        env:
+          SETUP_PYTHON: ${{ steps.setup.outputs.python-path }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($PSVersionTable.PSVersion -lt [version]'7.4') { throw 'PowerShell 7.4 is required' }
+          Write-Host "PowerShell $($PSVersionTable.PSVersion) Windows $([Environment]::OSVersion.Version) image $env:ImageOS $env:ImageVersion"
+          $setup = $env:SETUP_PYTHON
+          if (-not [IO.Path]::IsPathFullyQualified($setup) -or $setup -ne (Join-Path $env:pythonLocation 'python.exe')) { throw 'Expected the setup Python' }
+          $git = (Get-Command git.exe -CommandType Application).Source
+          $uv = (Get-Command uv.exe -CommandType Application).Source
+          $pwsh = Join-Path $PSHOME 'pwsh.exe'
+          $workspace = (Get-Item -LiteralPath $env:GITHUB_WORKSPACE).FullName
+          $temp = (Get-Item -LiteralPath $env:RUNNER_TEMP).FullName
+          $root = Join-Path $temp ('forge-smoke-' + [guid]::NewGuid().ToString('N'))
+          $null = New-Item -ItemType Directory -Path $root
+
+          function Invoke-Checked([string]$Stage, [string]$File, [string[]]$Arguments) {
+              if (-not [IO.Path]::IsPathFullyQualified($File) -or -not [IO.File]::Exists($File)) { throw 'Missing executable' }
+              $dir = Join-Path $root $Stage
+              $null = New-Item -ItemType Directory -Path $dir
+              $hub = Join-Path $dir 'hub'
+              $null = New-Item -ItemType Directory -Path $hub
+              $info = [Diagnostics.ProcessStartInfo]::new()
+              $info.FileName = $File
+              $info.WorkingDirectory = $workspace
+              $info.UseShellExecute = $false
+              foreach ($arg in $Arguments) { $info.ArgumentList.Add($arg) }
+              $info.Environment.Clear()
+              foreach ($key in 'SYSTEMROOT', 'WINDIR', 'COMSPEC') {
+                  $info.Environment[$key] = [Environment]::GetEnvironmentVariable($key)
+              }
+              foreach ($key in 'TEMP', 'TMP', 'HOME', 'USERPROFILE', 'LOCALAPPDATA', 'APPDATA', 'HF_HOME') {
+                  $info.Environment[$key] = $dir
+              }
+              $info.Environment['HF_HUB_CACHE'] = $hub
+              foreach ($key in 'HF_HUB_OFFLINE', 'HF_HUB_DISABLE_IMPLICIT_TOKEN', 'HF_HUB_DISABLE_TELEMETRY',
+                               'DO_NOT_TRACK', 'PYTHONNOUSERSITE', 'PYTHONUTF8', 'PYTHONDONTWRITEBYTECODE') {
+                  $info.Environment[$key] = '1'
+              }
+              $info.RedirectStandardOutput = $true
+              $info.RedirectStandardError = $true
+              $info.StandardOutputEncoding = [Text.Encoding]::UTF8
+              $timer = [Diagnostics.Stopwatch]::StartNew()
+              $process = [Diagnostics.Process]::Start($info)
+              try {
+                  $stdout = $process.StandardOutput.ReadToEndAsync()
+                  $stderr = $process.StandardError.ReadToEndAsync()
+                  $process.WaitForExit()
+                  $code = $process.ExitCode
+                  Write-Host "$Stage exit $code after $($timer.Elapsed.TotalSeconds) seconds"
+                  if ($code -ne 0) {
+                      if ($Stage -eq 'measure-train' -and $code -eq 42) { throw 'bitsandbytes import failed' }
+                      throw "$Stage failed"
+                  }
+                  $null = $stderr.GetAwaiter().GetResult()
+                  return $stdout.GetAwaiter().GetResult().Trim()
+              } finally {
+                  $process.Dispose()
+              }
+          }
+
+          $trainList = Join-Path $workspace 'train/requirements-train-cpu.txt'
+          $source = Join-Path $workspace 'llama.cpp'
+          $convertList = Join-Path $source 'requirements/requirements-convert_lora_to_gguf.txt'
+          $files = @('./tools/Test-Trainer.ps1', './train/forge_train.py', $trainList, $convertList,
+                     './llama.cpp/convert_lora_to_gguf.py', './llama.cpp/conversion/__init__.py',
+                     './llama.cpp/conversion/llama.py', './llama.cpp/gguf-py/gguf/__init__.py',
+                     './llama.cpp/gguf-py/gguf/gguf_reader.py',
+                     './llama.cpp/requirements/requirements-convert_hf_to_gguf.txt',
+                     './llama.cpp/requirements/requirements-convert_legacy_llama.txt')
+          if ($PWD.ProviderPath -ne $workspace) { throw 'Expected the checkout root' }
+          foreach ($path in $files) {
+              $item = Get-Item -LiteralPath $path
+              if ($item.PSIsContainer -or $item.LinkType -or $item.Length -eq 0) { throw 'Expected a regular input file' }
+          }
+
+          $top = Invoke-Checked 'source-root' $git @('-C', $source, 'rev-parse', '--show-toplevel')
+          if ([IO.Path]::GetFullPath($top) -ne $source) { throw 'Wrong source root' }
+          $head = Invoke-Checked 'source-head' $git @('-C', $source, 'rev-parse', 'HEAD')
+          if ($head -cne 'e07f2c6cb5a89f7a6439f39656fc24d2ad80455e') { throw 'Wrong converter revision' }
+          $sparse = Invoke-Checked 'source-sparse' $git @('-C', $source, 'config', '--bool', '--get', 'core.sparseCheckout')
+          $cone = Invoke-Checked 'source-cone' $git @('-C', $source, 'config', '--bool', '--default', 'false', '--get', 'core.sparseCheckoutCone')
+          if ($sparse -cne 'true' -or $cone -cne 'false') { throw 'Expected a non-cone sparse checkout' }
+          $dirty = Invoke-Checked 'source-status' $git @('-C', $source, 'status', '--porcelain=v1', '--untracked-files=all', '--ignored')
+          if ($dirty) { throw 'Converter checkout is dirty' }
+          Write-Host "Converter $head"
+
+          $measure = @'
+          import hashlib
+          import re
+          import sys
+          import sysconfig
+          from contextlib import redirect_stdout
+          from importlib.metadata import distribution
+          from pathlib import Path
+
+
+          def need(ok):
+              if not ok:
+                  raise SystemExit(1)
+
+
+          setup, lock, role, expected = sys.argv[1:]
+          need(role in ("setup", "train", "convert"))
+          need(sys.implementation.name == "cpython")
+          need(sys.version_info[:2] == (3, 12))
+          need(sysconfig.get_platform() == "win-amd64")
+          need(Path(sys.executable) == Path(expected))
+          need(Path(sys._base_executable).samefile(setup))
+          need(Path(sys.base_prefix) == Path(setup).parent)
+          label = f"{role} Python {sys.version.split()[0]} {sysconfig.get_platform()}"
+          if role != "convert":
+              raw = Path(lock).read_bytes().replace(b"\r\n", b"\n")
+              need(hashlib.sha256(raw).hexdigest() == "e55316ef05d53d6fd6c3b965d62d29648d8356c62ad758eecda5fa52559deb6d")
+          if role == "setup":
+              print(label)
+              raise SystemExit(0)
+
+          need(Path(sys.prefix) == Path(expected).parent.parent)
+          need(sys.prefix != sys.base_prefix)
+          if role == "train":
+              pins = dict(re.findall(r"(?m)^([a-z0-9-]+)==(\S+) ", raw.decode("ascii")))
+              need(len(pins) == 47)
+              need(pins["torch"] == "2.11.0+cpu")
+              need(pins["transformers"] == "5.27.1")
+          else:
+              pins = {"torch": "2.11.0+cpu", "transformers": "4.57.6"}
+          for name, version in pins.items():
+              dist = distribution(name)
+              need(dist.version == version)
+              need(Path(dist.locate_file("")).resolve().is_relative_to(Path(sys.prefix)))
+
+          with redirect_stdout(sys.stderr):
+              import torch
+              import transformers
+
+              available = torch.cuda.is_available()
+              need(torch.__version__ == "2.11.0+cpu")
+              need(torch.version.cuda is None)
+              need(available is False)
+              need(transformers.__version__ == pins["transformers"])
+              if role == "train":
+                  try:
+                      import bitsandbytes
+                  except (Exception, SystemExit):
+                      raise SystemExit(42)
+
+          extra = " bitsandbytes=imported" if role == "train" else ""
+          print(f"{label} backend=cpu torch={torch.__version__} CUDA={available} "
+                f"runtime={torch.version.cuda} transformers={transformers.__version__}{extra}")
+          '@
+          $probe = @('-I', '-B', '-X', 'utf8', '-c', $measure, $setup, $trainList)
+          $setupReport = Invoke-Checked 'measure-setup' $setup ($probe + @('setup', $setup))
+          if ($setupReport -cnotmatch '^setup Python 3\.12\.\d+ win-amd64$') { throw 'Wrong setup Python' }
+          Write-Host $setupReport
+
+          $uvFlags = @('--no-config', '--no-python-downloads', '--no-cache')
+          $uvVersion = Invoke-Checked 'uv-version' $uv ($uvFlags + @('--offline', '--version'))
+          if ($uvVersion -cnotmatch '^uv 0\.13\.9(?: |$)') { throw 'Wrong uv version' }
+          Write-Host $uvVersion
+          $trainDir = Join-Path $root 'train'
+          $convertDir = Join-Path $root 'convert'
+          if ((Test-Path -LiteralPath $trainDir) -or (Test-Path -LiteralPath $convertDir)) { throw 'Environment already exists' }
+          $trainPython = Join-Path $trainDir 'Scripts/python.exe'
+          $convertPython = Join-Path $convertDir 'Scripts/python.exe'
+          $null = Invoke-Checked 'create-train' $uv ($uvFlags + @('--offline', 'venv', '--no-project', '--python', $setup, $trainDir))
+          $null = Invoke-Checked 'create-convert' $uv ($uvFlags + @('--offline', 'venv', '--no-project', '--python', $setup, $convertDir))
+          if (-not [IO.File]::Exists($trainPython) -or -not [IO.File]::Exists($convertPython)) { throw 'Environment Python is missing' }
+
+          $null = Invoke-Checked 'install-train' $uv ($uvFlags + @('pip', 'install', '--torch-backend', 'cpu', '--no-build', '--python', $trainPython, '--require-hashes', '--prerelease', 'disallow', '-r', $trainList))
+          $null = Invoke-Checked 'install-convert' $uv ($uvFlags + @('pip', 'install', '--torch-backend', 'cpu', '--no-build', '--python', $convertPython, '-r', $convertList))
+          $null = Invoke-Checked 'check-train' $uv ($uvFlags + @('--offline', 'pip', 'check', '--python', $trainPython))
+          $null = Invoke-Checked 'check-convert' $uv ($uvFlags + @('--offline', 'pip', 'check', '--python', $convertPython))
+
+          $trainReport = Invoke-Checked 'measure-train' $trainPython ($probe + @('train', $trainPython))
+          if ($trainReport -cnotmatch '^train Python 3\.12\.\d+ win-amd64 backend=cpu torch=2\.11\.0\+cpu CUDA=False runtime=None transformers=5\.27\.1 bitsandbytes=imported$') { throw 'Wrong train versions' }
+          Write-Host $trainReport
+          $convertReport = Invoke-Checked 'measure-convert' $convertPython ($probe + @('convert', $convertPython))
+          if ($convertReport -cnotmatch '^convert Python 3\.12\.\d+ win-amd64 backend=cpu torch=2\.11\.0\+cpu CUDA=False runtime=None transformers=4\.57\.6$') { throw 'Wrong convert versions' }
+          Write-Host $convertReport
+
+          $summary = Invoke-Checked 'smoke' $pwsh @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', './tools/Test-Trainer.ps1', '-Cpu', '-Source', './llama.cpp', '-TrainPython', $trainPython, '-ConvertPython', $convertPython)
+          if ($summary -cnotmatch '^CPU Python=3\.12\.\d+ [A-Za-z0-9=.+ -]+ steps=3 losses=[0-9eE.,+-]+ adapter=28 nonzero B GGUF=28 4352 F32 values matched 17408 bytes$') { throw 'Missing CPU smoke result' }
+          Write-Host $summary

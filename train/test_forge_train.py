@@ -10,9 +10,11 @@ import sys
 import tempfile
 import unittest
 from contextlib import chdir, redirect_stderr, redirect_stdout
+from contextlib import contextmanager
 from decimal import Decimal
 from pathlib import Path
 from types import ModuleType
+from types import SimpleNamespace
 from unittest.mock import Mock, call, patch
 
 import forge_train
@@ -2364,3 +2366,1120 @@ class TrainerListTests(unittest.TestCase):
         data = b"My._-Name==1 " + field + b"\nmy-name==2 \\\r\n  " + field
         with self.assertRaisesRegex(ValueError, "Duplicate package my-name"):
             parse_trainer_list(data)
+
+
+SMOKE_TOOL = Path(__file__).resolve().parents[1] / "tools" / "Test-Trainer.ps1"
+
+
+def read_smoke():
+    if not SMOKE_TOOL.is_file():
+        raise AssertionError("Missing tools/Test-Trainer.ps1")
+    source = SMOKE_TOOL.read_text(encoding="ascii")
+    programs = re.findall(r"^\$program = @'\n(.*?)\n'@$", source, re.M | re.S)
+    if len(programs) != 1:
+        raise AssertionError("Expected one literal smoke program")
+
+    def standard_only(name, *args, **kwargs):
+        if name in {"subprocess", "importlib"}:
+            return ModuleType(name)
+        if name.split(".")[0] not in sys.stdlib_module_names:
+            raise AssertionError("Unexpected package import")
+        return builtins.__import__(name, *args, **kwargs)
+
+    module = ModuleType("smoke_checks")
+    module.__builtins__ = dict(vars(builtins), __import__=standard_only)
+    exec(compile(programs[0], "smoke", "exec", optimize=2), vars(module))
+    return module
+
+
+def smoke_events(adapter, cpu):
+    return [
+        dict(forge=1, event="phase", phase="load"),
+        dict(forge=1, event="phase", phase="train"),
+        *(dict(forge=1, event="step", step=i, of=3, loss=loss, gpuMiB=0 if cpu else 91,
+               seconds=0.2) for i, loss in enumerate([2, 1.2345, 3.5], 1)),
+        dict(forge=1, event="phase", phase="save"),
+        dict(forge=1, event="done", adapter=str(adapter), loss=2.2448),
+    ]
+
+
+def smoke_result(events, code=0, stderr=""):
+    return SimpleNamespace(returncode=code, stderr=stderr,
+                           stdout="".join(json.dumps(event) + "\n" for event in events))
+
+
+class SmokeEventTests(unittest.TestCase):
+    def setUp(self):
+        self.smoke = read_smoke()
+        folder = tempfile.TemporaryDirectory(prefix="smoke test ")
+        self.addCleanup(folder.cleanup)
+        root = Path(folder.name).resolve()
+        self.paths = (root / "train env" / "python.exe", root / "train" / "forge_train.py",
+                      root / "base model", root / "pairs.jsonl", root / "adapter")
+        self.adapter = self.paths[-1]
+        self.events = smoke_events(self.adapter, True)
+
+    def test_cpu_and_gpu_commands_match_the_actual_trainer_parser(self):
+        python, trainer, base, data, adapter = map(str, self.paths)
+        expected = [
+            python, "-u", trainer, "--model", base, "--data", data, "--out", adapter,
+            "--kind", "pairs", "--ask", "question", "--answer", "answer",
+            "--rows", "3", "--passes", "2", "--tokens", "32", "--accumulate", "2",
+            "--rank", "4", "--rate", "0.0002", "--steps", "3",
+        ]
+        for cpu in (True, False):
+            command = self.smoke.trainer_command(*self.paths, cpu)
+            self.assertEqual(command, expected + (["--cpu"] if cpu else []))
+            self.assertIs(forge_train.read_arguments(command[3:]).cpu, cpu)
+
+    def test_the_second_step_joins_the_two_passes_in_the_real_loop(self):
+        _, _, base, data, adapter = self.paths
+        base.mkdir()
+        (base / "config.json").write_bytes(b"{}")
+        (base / "model.safetensors").touch()
+        rows = [dict(question=q, answer=a) for q, a in
+                (("one", "two"), ("three", "four"), ("five", "six"))]
+        data.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
+        tokenizer = Mock(spec_set=["chat_template", "apply_chat_template", "encode"])
+        tokenizer.chat_template = "pairs"
+        tokenizer.apply_chat_template.side_effect = ["one", "three", "five"]
+        tokenizer.encode.side_effect = [[1, 2], [3, 4], [5, 6]]
+        parts = Mock(spec_set=["load", "read_parquet", "train_example", "step", "save"])
+        parts.read_parquet.side_effect = AssertionError("Expected JSON Lines")
+        parts.load.return_value = tokenizer, "model", "optimizer"
+        parts.train_example.side_effect = [2, 2, 1, 1, 3, 3]
+        out = Output()
+        args = self.smoke.trainer_command(*self.paths, True)[3:]
+        with patch.object(os, "environ", {}):
+            code = forge_train.main(args, parts, out, iter([0, 1, 2, 3]).__next__)
+        result = SimpleNamespace(returncode=code, stdout=out.getvalue(), stderr="")
+        self.assertEqual(self.smoke.check_training(result, adapter, True), [2, 1, 3])
+        calls = [call.load(base, 4, 0.0002, True)]
+        for left, right in ((1, 3), (5, 1), (3, 5)):
+            calls.extend([call.train_example("model", [i, i + 1], 2) for i in (left, right)])
+            calls.append(call.step("optimizer"))
+        self.assertEqual(parts.mock_calls, calls + [call.save("model", adapter)])
+        self.assertEqual(len(out.flushes), 7)
+
+    def test_seven_events_allow_logs_and_rising_loss_in_both_modes(self):
+        for cpu in (True, False):
+            result = smoke_result(smoke_events(self.adapter, cpu), stderr='{"forge": 1}')
+            result.stdout = 'loading\n{"progress": 1}\n' + result.stdout + "finished\n"
+            self.assertEqual(self.smoke.check_training(result, self.adapter, cpu),
+                             [2, 1.2345, 3.5])
+
+    def test_two_steps_and_a_consistent_done_are_still_too_few(self):
+        events = self.events[:4] + self.events[5:]
+        events[3]["loss"] = 1
+        events[-1]["loss"] = 1.5
+        with self.assertRaises(ValueError):
+            self.smoke.check_training(smoke_result(events), self.adapter, True)
+
+    def test_only_the_requested_absolute_adapter_is_valid(self):
+        for other in ("adapter", str(self.adapter.parent / "another"), ""):
+            self.events[-1]["adapter"] = other
+            with self.subTest(other=other), self.assertRaises(ValueError):
+                self.smoke.check_training(smoke_result(self.events), self.adapter, True)
+
+    def test_stderr_done_and_success_text_cannot_replace_exit_and_stdout(self):
+        for result in (smoke_result(self.events, code=1), smoke_result([]),
+                       smoke_result(self.events[:-1], stderr=json.dumps(self.events[-1]))):
+            with self.assertRaises(ValueError):
+                self.smoke.check_training(result, self.adapter, True)
+
+    def test_missing_extra_reordered_and_error_events_fail(self):
+        events = self.events
+        for i in range(7):
+            for bad in (events[:i] + events[i + 1:], events[:i] + [events[i]] + events[i:],
+                        events[:i] + [events[(i + 1) % 7]] + events[i + 1:]):
+                with self.subTest(index=i), self.assertRaises(ValueError):
+                    self.smoke.check_training(smoke_result(bad), self.adapter, True)
+        error = dict(forge=1, event="error", kind="other", text="failure")
+        for bad in (events + [error], [error] + events, events[:-1] + [error]):
+            with self.assertRaises(ValueError):
+                self.smoke.check_training(smoke_result(bad), self.adapter, True)
+
+    def test_malformed_or_duplicate_claims_cannot_hide_among_logs(self):
+        for line in ('{"forge":', '{"event": "step"}', '{"forge": 1}', '{"forge": 2}',
+                     '{"event": "done", "forge": 1}', '{"forge": 1, "event": "unknown"}',
+                     '{"forge": 1, "event": "phase", "phase": "load"} junk'):
+            result = smoke_result(self.events)
+            result.stdout = line + "\n" + result.stdout
+            with self.subTest(line=line), self.assertRaises(ValueError):
+                self.smoke.check_training(result, self.adapter, True)
+        for name in ("forge", "event", "loss"):
+            result = smoke_result(self.events)
+            key = json.dumps(name) + ": "
+            result.stdout = result.stdout.replace(key, key + "null, " + key, 1)
+            with self.subTest(key=name), self.assertRaises(ValueError):
+                self.smoke.check_training(result, self.adapter, True)
+
+    def test_required_keys_types_rounding_and_ranges_are_strict(self):
+        numbers = [False, True, "1", None, math.inf, -math.inf, math.nan]
+        for i, values in (
+            (0, {"phase": ["train", {"load": 1}]}),
+            (2, {"forge": [True, 1.0, 2, "1"], "event": [[], "error"],
+                 "step": [True, 1.0, "1", 2], "of": [3.0, True, "3", 2],
+                 "loss": numbers + [2.00001], "seconds": numbers + [-1, 1.22],
+                 "gpuMiB": [0.0, True, False, -1, 1]}),
+            (6, {"loss": numbers + [2.2449, 2.24483], "adapter": [False, []]}),
+        ):
+            for key, bad in values.items():
+                for value in bad + [Ellipsis]:
+                    events = smoke_events(self.adapter, True)
+                    if value is Ellipsis:
+                        del events[i][key]
+                    else:
+                        events[i][key] = value
+                    with self.subTest(key=key, value=value), self.assertRaises(ValueError):
+                        self.smoke.check_training(smoke_result(events), self.adapter, True)
+        for value in (0, -1, 1.0, True, 2**63):
+            events = smoke_events(self.adapter, False)
+            events[4]["gpuMiB"] = value
+            with self.subTest(memory=value), self.assertRaises(ValueError):
+                self.smoke.check_training(smoke_result(events), self.adapter, False)
+
+
+PAIR_WORDS = [("one", "two"), ("three", "four"), ("five", "six")]
+PAIR_IDS = [[1, 4, 7, 5, 8, 2], [1, 4, 9, 5, 10, 2], [1, 4, 11, 5, 12, 2]]
+SMOKE_VOCAB = dict(zip(
+    "pad bos eos unk user assistant zero one two three four five six seven eight nine".split(),
+    range(16), strict=True,
+))
+SMOKE_CONFIG = dict(
+    architectures=["LlamaForCausalLM"], hidden_size=32, intermediate_size=64,
+    num_hidden_layers=2, num_attention_heads=4, num_key_value_heads=4, head_dim=8,
+    max_position_embeddings=64, vocab_size=16, pad_token_id=0, bos_token_id=1, eos_token_id=2,
+    tie_word_embeddings=False, attention_bias=False, mlp_bias=False, use_cache=False,
+)
+SMOKE_LOCAL = dict(local_files_only=True, trust_remote_code=False, token=False)
+SMOKE_TEMPLATE = ("{{ bos_token }}{% for message in messages %} {{ message['role'] }}"
+                  " {{ message['content'] }}{% endfor %} {{ eos_token }}")
+SMOKE_SITES = [
+    ("self_attn.q_proj", "attn_q", 32, 32), ("self_attn.k_proj", "attn_k", 32, 32),
+    ("self_attn.v_proj", "attn_v", 32, 32), ("self_attn.o_proj", "attn_output", 32, 32),
+    ("mlp.gate_proj", "ffn_gate", 32, 64), ("mlp.up_proj", "ffn_up", 32, 64),
+    ("mlp.down_proj", "ffn_down", 64, 32),
+]
+
+
+def smoke_adapter_config():
+    return dict(peft_type="LORA", task_type="CAUSAL_LM", r=4, lora_alpha=8, bias="none",
+                lora_dropout=0.0, init_lora_weights=True, use_rslora=False, use_dora=False,
+                target_modules=[site.split(".")[1] for site, *_ in SMOKE_SITES],
+                modules_to_save=None, rank_pattern={}, alpha_pattern={}, lora_bias=False)
+
+
+def write_smoke_adapter(folder):
+    folder.mkdir()
+    (folder / "adapter_config.json").write_text(json.dumps(smoke_adapter_config()),
+                                               encoding="utf-8")
+    (folder / "adapter_model.safetensors").write_bytes(b"stand-in")
+
+
+class SmokeFactor:
+    def __init__(self, rows, columns, start):
+        self.shape = (rows, columns)
+        self.values = [[float(start + row * columns + col) / 8192 for col in range(columns)]
+                       for row in range(rows)]
+        self.reads = 0
+
+    def is_floating_point(self):
+        return True
+
+    def float(self):
+        return self
+
+    def tolist(self):
+        self.reads += 1
+        return self.values
+
+
+def smoke_factors():
+    result = {}
+    start = 1
+    for block in (0, 1):
+        for site, _, width, height in SMOKE_SITES:
+            for part, rows, cols in (("A", 4, width), ("B", height, 4)):
+                name = f"base_model.model.model.layers.{block}.{site}.lora_{part}.weight"
+                result[name] = SmokeFactor(rows, cols, start)
+                start += rows * cols
+    return result
+
+
+def smoke_base_weights():
+    shapes = {"model.embed_tokens.weight": (16, 32), "lm_head.weight": (16, 32),
+              "model.norm.weight": (32,)}
+    for i in (0, 1):
+        prefix = f"model.layers.{i}."
+        for site, _, width, height in SMOKE_SITES:
+            shapes[prefix + site + ".weight"] = (height, width)
+        for norm in ("input_layernorm", "post_attention_layernorm"):
+            shapes[prefix + norm + ".weight"] = (32,)
+    return {name: SimpleNamespace(shape=shape, dtype="float32") for name, shape in shapes.items()}
+
+
+class SmokePackages:
+    """The files and the reloaded objects are independent of the constructor calls."""
+
+    def __init__(self, test, base, adapter):
+        self.test, self.base, self.adapter = test, base, adapter
+        self.config = dict(SMOKE_CONFIG, model_type="llama")
+        self.weights = smoke_base_weights()
+        self.factors = smoke_factors()
+        self.actions = []
+        self.reopened = Mock(name="reopened", spec_set=["get_vocab", "apply_chat_template", "encode",
+                                      "chat_template"])
+        self.reopened.chat_template = SMOKE_TEMPLATE
+        self.reopened.get_vocab.return_value = dict(SMOKE_VOCAB)
+        self.reopened.apply_chat_template.side_effect = [
+            f"bos user {q} assistant {a} eos" for q, a in PAIR_WORDS
+        ]
+        self.ids = [row.copy() for row in PAIR_IDS]
+        self.reopened.encode.side_effect = self.ids
+        self.tokenizer = SimpleNamespace(pre_tokenizer=None)
+        self.model = Mock(spec_set=["float", "save_pretrained"])
+        self.model.float.return_value = self.model
+        self.model.save_pretrained.side_effect = self.save_model
+        self.fast = Mock(spec_set=["save_pretrained"])
+        self.fast.save_pretrained.side_effect = self.save_tokenizer
+        self.config_class = Mock(spec_set=["from_pretrained"], return_value="config")
+        self.config_class.from_pretrained.return_value = SimpleNamespace(**self.config)
+        self.auto = Mock(spec_set=["from_pretrained"])
+        self.auto.from_pretrained.return_value = self.reopened
+        self.modules = {
+            "torch": SimpleNamespace(device=self.device, float32="float32",
+                                     manual_seed=lambda seed: self.actions.append(("seed", seed))),
+            "transformers": SimpleNamespace(
+                LlamaConfig=self.config_class, LlamaForCausalLM=self.make_model,
+                PreTrainedTokenizerFast=self.wrap, AutoTokenizer=self.auto),
+            "tokenizers": SimpleNamespace(
+                models=SimpleNamespace(WordLevel=self.words),
+                pre_tokenizers=SimpleNamespace(WhitespaceSplit=lambda: "spaces"),
+                Tokenizer=self.make_tokenizer),
+            "safetensors.torch": SimpleNamespace(load_file=self.load_file),
+        }
+        self.loads = []
+
+    def load(self, name):
+        self.loads.append(name)
+        return self.modules[name]
+
+    @contextmanager
+    def device(self, name):
+        self.test.assertEqual(name, "cpu")
+        self.actions.append("cpu")
+        yield
+        self.actions.append("leave")
+
+    def make_model(self, config):
+        self.test.assertEqual(config, "config")
+        self.actions.append("model")
+        return self.model
+
+    def save_model(self, path, *, safe_serialization):
+        self.test.assertEqual(path, self.base)
+        self.test.assertIs(safe_serialization, True)
+        (path / "config.json").write_text(json.dumps(self.config), encoding="utf-8")
+        (path / "model.safetensors").write_bytes(b"stand-in")
+
+    def words(self, *, vocab, unk_token):
+        self.test.assertEqual((vocab, unk_token), (SMOKE_VOCAB, "unk"))
+        return "word level"
+
+    def make_tokenizer(self, model):
+        self.test.assertEqual(model, "word level")
+        return self.tokenizer
+
+    def wrap(self, *, tokenizer_object, **kwargs):
+        self.test.assertIs(tokenizer_object, self.tokenizer)
+        self.test.assertEqual(tokenizer_object.pre_tokenizer, "spaces")
+        self.test.assertEqual(kwargs, dict(pad_token="pad", bos_token="bos", eos_token="eos",
+                                           unk_token="unk", chat_template=SMOKE_TEMPLATE))
+        self.actions.append("wrap")
+        return self.fast
+
+    def save_tokenizer(self, path):
+        self.test.assertEqual(path, self.base)
+        (path / "tokenizer.json").write_bytes(b"{}")
+
+    def load_file(self, path, *, device):
+        self.test.assertEqual(device, "cpu")
+        if path == self.base / "model.safetensors":
+            self.actions.append("read base")
+            return self.weights
+        self.test.assertEqual(path, self.adapter / "adapter_model.safetensors")
+        self.actions.append("read adapter")
+        return self.factors
+
+
+class SmokeFixtureTests(unittest.TestCase):
+    def setUp(self):
+        self.smoke = read_smoke()
+        folder = tempfile.TemporaryDirectory(prefix="smoke test ")
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name).resolve()
+        self.base, self.data, self.adapter = (self.root / name for name in
+                                              ("base model", "data.jsonl", "adapter"))
+        self.packages = SmokePackages(self, self.base, self.adapter)
+
+    def test_builds_on_cpu_and_reopens_local_model_and_tokenizer(self):
+        p = self.packages
+        self.smoke.build_fixture(self.base, self.data, p.load)
+        self.assertEqual(p.loads, ["torch", "transformers", "tokenizers", "safetensors.torch"])
+        self.assertEqual(p.actions, ["cpu", ("seed", 42), "model", "leave", "wrap", "read base"])
+        self.assertEqual(p.config_class.mock_calls, [
+            call(**SMOKE_CONFIG, dtype="float32"), call.from_pretrained(self.base, **SMOKE_LOCAL),
+        ])
+        self.assertEqual(p.model.mock_calls,
+                         [call.float(), call.save_pretrained(self.base, safe_serialization=True)])
+        self.assertEqual(p.fast.mock_calls, [call.save_pretrained(self.base)])
+        self.assertEqual(p.auto.mock_calls, [call.from_pretrained(self.base, **SMOKE_LOCAL)])
+        calls = [call.get_vocab()]
+        for q, a in PAIR_WORDS:
+            messages = [{"role": "user", "content": q}, {"role": "assistant", "content": a}]
+            calls.append(call.apply_chat_template(messages, tokenize=False,
+                                                  add_generation_prompt=False))
+            calls.append(call.encode(f"bos user {q} assistant {a} eos", add_special_tokens=False))
+        self.assertEqual(p.reopened.mock_calls, calls)
+        lines = self.data.read_bytes().decode("utf-8").splitlines()
+        self.assertEqual([json.loads(line) for line in lines],
+                         [{"question": q, "answer": a} for q, a in PAIR_WORDS])
+        self.assertFalse(self.adapter.exists())
+
+    def test_existing_fixture_or_rows_are_never_reused(self):
+        build = self.smoke.build_fixture
+        for item in (self.data, self.base):
+            item.write_bytes(b"old")
+            with self.assertRaises(ValueError):
+                build(self.base, self.data, self.packages.load)
+            self.assertEqual(item.read_bytes(), b"old")
+            item.unlink()
+        self.assertEqual(self.packages.loads, [])
+
+    def test_saved_architecture_settings_and_base_weights_are_checked(self):
+        check = self.smoke.check_base
+        p = self.packages
+        self.base.mkdir()
+        p.save_model(self.base, safe_serialization=True)
+        args = (self.base, p.modules["torch"], p.modules["transformers"], p.load_file)
+        config = self.base / "config.json"
+        for key in p.config:
+            config.write_text(json.dumps(dict(p.config, **{key: "wrong"})), encoding="utf-8")
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                check(*args)
+        config.write_text(json.dumps(p.config), encoding="utf-8")
+        with patch.object(p.config_class.from_pretrained.return_value, "head_dim", 4):
+            with self.assertRaises(ValueError):
+                check(*args)
+        tensor = p.weights["lm_head.weight"]
+        for attr, value in (("shape", (32, 16)), ("dtype", "float16")):
+            with patch.object(tensor, attr, value), self.assertRaises(ValueError):
+                check(*args)
+        with patch.dict(p.weights, {}, clear=True), self.assertRaises(ValueError):
+            check(*args)
+        with self.assertRaises(OSError):
+            check(*args[:-1], Mock(side_effect=OSError("unreadable")))
+        (self.base / "model.safetensors").write_bytes(b"")
+        with self.assertRaises(ValueError):
+            check(*args)
+
+    def test_each_reopened_pair_must_render_and_encode_exactly(self):
+        check = self.smoke.check_tokenizer
+        self.base.mkdir()
+        for index in range(3):
+            for wrong in ("text", "ids", "vocabulary", "template"):
+                p = SmokePackages(self, self.base, self.adapter)
+                p.save_tokenizer(self.base)
+                if wrong == "text":
+                    texts = [f"bos user {q} assistant {a} eos" for q, a in PAIR_WORDS]
+                    texts[index] = "wrong"
+                    p.reopened.apply_chat_template.side_effect = texts
+                elif wrong == "ids":
+                    p.ids[index][2] = 3
+                elif wrong == "vocabulary":
+                    p.reopened.get_vocab.return_value["nine"] = 3
+                else:
+                    p.reopened.chat_template = ""
+                with self.subTest(index=index, wrong=wrong), self.assertRaises(ValueError):
+                    check(self.base, p.modules["transformers"])
+
+    def test_reads_both_factors_at_all_fourteen_sites_on_cpu(self):
+        check = self.smoke.check_adapter
+        write_smoke_adapter(self.adapter)
+        p = self.packages
+        values = check(self.adapter, p.load_file)
+        self.assertEqual(p.actions, ["read adapter"])
+        self.assertEqual(len(values), 28)
+        self.assertEqual(values, {key: tensor.values for key, tensor in p.factors.items()})
+        self.assertTrue(all(tensor.reads == 1 for tensor in p.factors.values()))
+        for name, tensor in p.factors.items():
+            if ".lora_B." in name:
+                tensor.values = [[0.0] * 4 for _ in tensor.values]
+        name = "base_model.model.model.layers.1.mlp.down_proj.lora_B.weight"
+        p.factors[name].values[-1][-1] = -0.25
+        self.assertEqual(check(self.adapter, p.load_file)[name][-1][-1], -0.25)
+
+    def test_adapter_files_must_exist_and_be_nonempty_before_reading(self):
+        check = self.smoke.check_adapter
+        with self.assertRaises(ValueError):
+            check(self.adapter, self.packages.load_file)
+        write_smoke_adapter(self.adapter)
+        for name in ("adapter_config.json", "adapter_model.safetensors"):
+            path = self.adapter / name
+            saved = path.read_bytes()
+            path.unlink()
+            for missing in (True, False):
+                if not missing:
+                    path.touch()
+                with self.subTest(file=name, missing=missing), self.assertRaises(ValueError):
+                    check(self.adapter, self.packages.load_file)
+            path.write_bytes(saved)
+        self.assertEqual(self.packages.actions, [])
+
+    def test_saved_lora_settings_must_justify_the_zero_b_assumption(self):
+        check = self.smoke.check_adapter
+        write_smoke_adapter(self.adapter)
+        path = self.adapter / "adapter_config.json"
+        bad = dict(peft_type="OTHER", task_type="OTHER", r=8, lora_alpha=4, bias="all",
+                   lora_dropout=0.1, target_modules=["lm_head"], lora_bias=True,
+                   modules_to_save=["lm_head"], invocation_string="invoke",
+                   alora_invocation_tokens=[1], rank_pattern={"q_proj": 2},
+                   alpha_pattern={"v_proj": 1}, use_rslora=True, use_dora=True,
+                   init_lora_weights="gaussian", use_qalora=True, trainable_token_indices=[2])
+        for key, value in list(bad.items()) + [
+            ("init_lora_weights", 1), ("use_rslora", 0), ("init_lora_weights", False),
+            ("use_rslora", None), ("init_lora_weights", None), ("use_dora", None),
+        ]:
+            config = smoke_adapter_config()
+            if value is None:
+                del config[key]
+            else:
+                config[key] = value
+            path.write_text(json.dumps(config), encoding="utf-8")
+            with self.subTest(key=key, value=value), self.assertRaises(ValueError):
+                check(self.adapter, self.packages.load_file)
+        self.assertEqual(self.packages.actions, [])
+
+    def test_missing_b_leaves_an_unpaired_a_even_when_other_b_values_changed(self):
+        check = self.smoke.check_adapter
+        write_smoke_adapter(self.adapter)
+        del self.packages.factors["base_model.model.model.layers.1.mlp.down_proj.lora_B.weight"]
+        with self.assertRaises(ValueError):
+            check(self.adapter, self.packages.load_file)
+
+    def test_wrong_keys_shapes_types_and_nonfinite_factors_fail(self):
+        check = self.smoke.check_adapter
+        write_smoke_adapter(self.adapter)
+        p = self.packages
+        for bad in ("missing A", "extra head", "extra embedding", "transpose", "integer",
+                    "NaN", "Infinity", "-Infinity"):
+            p.factors = smoke_factors()
+            name = next(iter(p.factors))
+            first = p.factors[name]
+            if bad == "missing A":
+                del p.factors[name]
+            elif bad.startswith("extra"):
+                p.factors[bad] = first
+            elif bad == "transpose":
+                first.shape = (32, 4)
+            elif bad == "integer":
+                first.is_floating_point = lambda: False
+            else:
+                first.values[-1][-1] = float(bad)
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                check(self.adapter, p.load_file)
+
+    def test_all_zero_b_is_no_evidence_of_an_update(self):
+        check = self.smoke.check_adapter
+        write_smoke_adapter(self.adapter)
+        for key, tensor in self.packages.factors.items():
+            if ".lora_B." in key:
+                tensor.values = [[0.0] * 4 for _ in tensor.values]
+        with self.assertRaises(ValueError):
+            check(self.adapter, self.packages.load_file)
+
+
+class SmokeConvertTests(unittest.TestCase):
+    def setUp(self):
+        self.smoke = read_smoke()
+        folder = tempfile.TemporaryDirectory(prefix="convert test ")
+        self.addCleanup(folder.cleanup)
+        root = Path(folder.name).resolve()
+        self.source = root / "llama.cpp"
+        self.source.mkdir()
+        self.converter = self.source / "convert_lora_to_gguf.py"
+        self.converter.touch()
+        self.python = root / "convert env" / "python.exe"
+        self.base, self.adapter = root / "source model", root / "run adapter"
+        self.output = root / "result file.gguf"
+        self.paths = self.python, self.source, self.base, self.adapter, self.output
+
+    def test_converter_uses_only_the_second_interpreter_and_explicit_local_paths(self):
+        def run(args, *, timeout):
+            self.output.write_bytes(b"GGUF")
+            return smoke_result([])
+
+        invoke = Mock(side_effect=run)
+        self.smoke.convert(*self.paths, invoke)
+        self.assertEqual(invoke.mock_calls, [call([
+            str(self.python), str(self.converter), "--base", str(self.base),
+            "--outfile", str(self.output), str(self.adapter),
+        ], timeout=300)])
+
+    def test_nonzero_converter_exit_fails_even_with_a_new_file(self):
+        def failed(args, *, timeout):
+            self.output.write_bytes(b"GGUF")
+            return SimpleNamespace(returncode=1, stdout="success", stderr="")
+
+        with self.assertRaises(ValueError):
+            self.smoke.convert(*self.paths, failed)
+        self.assertTrue(self.output.is_file())
+
+    def test_converter_must_make_a_new_nonempty_file_at_the_requested_path(self):
+        convert = self.smoke.convert
+        invoke = Mock(return_value=SimpleNamespace(returncode=0, stdout="success", stderr=""))
+        with self.assertRaises(ValueError):
+            convert(*self.paths, invoke)
+
+        def empty(args, *, timeout):
+            self.output.touch()
+            return smoke_result([])
+
+        invoke.side_effect = empty
+        with self.assertRaises(ValueError):
+            convert(*self.paths, invoke)
+        self.output.write_bytes(b"old")
+        with self.assertRaises(ValueError):
+            convert(*self.paths, invoke)
+        self.assertEqual(invoke.call_count, 2)
+        self.assertEqual(self.output.read_bytes(), b"old")
+
+
+def smoke_gguf_values(factors, order=(0, 4, 1, 5, 2, 6, 3, 7)):
+    # Explicit row order from the pinned Llama conversion, per head.
+    values = {}
+    for block in (0, 1):
+        for site, target, _, _ in SMOKE_SITES:
+            for part in ("A", "B"):
+                name = f"base_model.model.model.layers.{block}.{site}.lora_{part}.weight"
+                rows = [row.copy() for row in factors[name]]
+                if part == "B" and target in ("attn_q", "attn_k"):
+                    rows = [rows[i + j] for i in (0, 8, 16, 24) for j in order]
+                values[f"blk.{block}.{target}.weight.lora_{part.lower()}"] = rows
+    return values
+
+
+class SmokeReader:
+    def __init__(self, test, source, output, matrices):
+        self.test = test
+        self.output = output
+        self.folder = source / "gguf-py"
+        self.calls = []
+        self.mapping = Mock(spec_set=["close"])
+        kind = SimpleNamespace(UINT32="u32", UINT64="u64", STRING="str", FLOAT32="f32")
+        self.gguf = SimpleNamespace(
+            __file__=str(self.folder / "gguf" / "__init__.py"), GGUFValueType=kind,
+            GGMLQuantizationType=SimpleNamespace(F32="F32"),
+            Keys=SimpleNamespace(Adapter=SimpleNamespace(
+                ALORA_INVOCATION_TOKENS="adapter.alora.invocation_tokens")),
+        )
+        self.module = SimpleNamespace(__file__=str(self.folder / "gguf" / "gguf_reader.py"),
+                                      GGUFReader=self.open)
+        self.fields = {
+            key: SimpleNamespace(types=[field_type], contents=lambda v=value: v)
+            for key, field_type, value in (
+                ("GGUF.version", "u32", 3), ("GGUF.tensor_count", "u64", 28),
+                ("general.type", "str", "adapter"), ("general.architecture", "str", "llama"),
+                ("adapter.type", "str", "lora"), ("adapter.lora.alpha", "f32", 8.0),
+            )
+        }
+        self.data = SimpleNamespace(_mmap=self.mapping)
+        self.data_offset, self.alignment = 256, 32
+        self.tensors = []
+        offset = self.data_offset
+        for name, rows in matrices.items():
+            height, width = len(rows), len(rows[0])
+            data = SimpleNamespace(shape=(height, width), tolist=lambda r=rows: r)
+            size = height * width
+            self.tensors.append(SimpleNamespace(
+                name=name, shape=(width, height), data=data, tensor_type="F32",
+                n_bytes=size * 4, n_elements=size, data_offset=offset,
+            ))
+            offset += size * 4
+        self.tensors.reverse()
+
+    def load(self, name):
+        self.test.assertEqual(sys.path[0], str(self.folder))
+        self.calls.append(name)
+        return {"gguf": self.gguf, "gguf.gguf_reader": self.module}[name]
+
+    def open(self, path, *, mode):
+        self.test.assertEqual((path, mode), (self.output, "r"))
+        self.calls.append("open")
+        return self
+
+
+class SmokeGgufTests(unittest.TestCase):
+    def setUp(self):
+        self.smoke = read_smoke()
+        folder = tempfile.TemporaryDirectory(prefix="reader test ")
+        self.addCleanup(folder.cleanup)
+        root = Path(folder.name).resolve()
+        self.source, self.output = root / "local source", root / "result file.gguf"
+        self.output.write_bytes(b"GGUF" + bytes(252 + 17408))
+        self.factors = {k: t.values for k, t in smoke_factors().items()}
+        self.matrices = smoke_gguf_values(self.factors)
+        self.reader = SmokeReader(self, self.source, self.output, self.matrices)
+
+    def read(self):
+        before = sys.path.copy()
+        self.reader.mapping.reset_mock()
+        self.reader.calls.clear()
+        try:
+            return self.smoke.read_gguf(self.source, self.output, self.reader.load)
+        finally:
+            self.assertEqual(sys.path, before)
+            if "open" in self.reader.calls:
+                self.assertEqual(self.reader.mapping.mock_calls, [call.close()])
+
+    def test_reads_pinned_source_in_read_only_mode_and_checks_every_factor(self):
+        values = self.read()
+        self.assertEqual(self.reader.calls, ["gguf", "gguf.gguf_reader", "open"])
+        self.assertEqual(len(values), 28)
+        self.assertEqual(sum(len(row) for matrix in values.values() for row in matrix), 4352)
+        self.assertEqual(values, self.matrices)
+        self.assertTrue(self.smoke.matches(values, self.factors))
+
+    def test_wrong_magic_or_a_reader_from_another_tree_fails(self):
+        read = self.smoke.read_gguf
+        for module in (self.reader.gguf, self.reader.module):
+            with patch.object(module, "__file__", str(self.source / "other.py")):
+                with self.assertRaises(ValueError):
+                    self.read()
+            self.assertNotIn("open", self.reader.calls)
+        self.output.write_bytes(b"wrong" + bytes(18000))
+        with self.assertRaises(ValueError):
+            read(self.source, self.output, self.reader.load)
+
+    def test_missing_wrong_or_mistyped_metadata_and_invocation_tokens_fail(self):
+        fields = self.reader.fields
+        for key, field in list(fields.items()):
+            for bad in ("missing", "type", "value"):
+                with self.subTest(key=key, bad=bad), patch.dict(fields):
+                    if bad == "missing":
+                        del fields[key]
+                    else:
+                        fields[key] = SimpleNamespace(
+                            types=["wrong"] if bad == "type" else field.types,
+                            contents=field.contents if bad == "type" else lambda: 0,
+                        )
+                    with self.assertRaises(ValueError):
+                        self.read()
+        fields["adapter.alora.invocation_tokens"] = SimpleNamespace(contents=lambda: [1])
+        with self.assertRaises(ValueError):
+            self.read()
+        self.reader.mapping.close.assert_called_once_with()
+
+    def test_duplicate_missing_extra_and_unexpected_names_fail(self):
+        tensors = self.reader.tensors
+        for bad in (tensors[1:], tensors + tensors[:1], tensors[1:] + tensors[1:2]):
+            with patch.object(self.reader, "tensors", bad), self.assertRaises(ValueError):
+                self.read()
+        with patch.object(tensors[0], "name", "other"), self.assertRaises(ValueError):
+            self.read()
+
+    def test_type_shape_alignment_bounds_overlap_and_payload_sizes_are_checked(self):
+        tensor, other = self.reader.tensors[:2]
+        for attr, bad in (
+            ("tensor_type", "F16"), ("shape", tensor.data.shape), ("n_elements", 1),
+            ("n_bytes", tensor.n_bytes - 4), ("data_offset", other.data_offset),
+            ("data_offset", 224), ("data_offset", tensor.data_offset - 1),
+            ("data_offset", tensor.data_offset + 32),
+        ):
+            with self.subTest(attr=attr, bad=bad), patch.object(tensor, attr, bad):
+                with self.assertRaises(ValueError):
+                    self.read()
+        with patch.object(tensor.data, "shape", tensor.shape), self.assertRaises(ValueError):
+            self.read()
+        for attr, bad in (("alignment", 0), ("alignment", 3), ("data_offset", 255)):
+            with patch.object(self.reader, attr, bad), self.assertRaises(ValueError):
+                self.read()
+
+    def test_nonfinite_values_and_read_or_close_errors_cannot_pass(self):
+        for value in (math.nan, math.inf, -math.inf):
+            self.matrices["blk.0.ffn_gate.weight.lora_a"][3][30] = value
+            with self.assertRaises(ValueError):
+                self.read()
+        self.matrices["blk.0.ffn_gate.weight.lora_a"][3][30] = 1.0
+        with patch.object(self.reader.tensors[0].data, "tolist", side_effect=OSError()):
+            with self.assertRaises(OSError):
+                self.read()
+        self.reader.mapping.close.side_effect = OSError()
+        with self.assertRaises(OSError):
+            self.read()
+
+    def test_one_changed_finite_value_in_any_of_the_28_factors_fails(self):
+        matches = self.smoke.matches
+        for name, rows in self.matrices.items():
+            saved = rows[-1][-1]
+            rows[-1][-1] = -0.5
+            with self.subTest(name=name):
+                self.assertFalse(matches(self.matrices, self.factors))
+            rows[-1][-1] = saved
+        for bad in ({}, dict(self.matrices, extra=[])):
+            self.assertFalse(matches(bad, self.factors))
+
+    def test_missing_or_inverse_query_and_key_permutations_fail(self):
+        matches = self.smoke.matches
+        for order in (range(8), (0, 2, 4, 6, 1, 3, 5, 7)):
+            wrong = smoke_gguf_values(self.factors, order)
+            self.assertFalse(matches(wrong, self.factors))
+            for name, rows in wrong.items():
+                if rows != self.matrices[name]:
+                    with self.subTest(name=name), patch.dict(self.matrices, {name: rows}):
+                        self.assertFalse(matches(self.matrices, self.factors))
+
+
+class SmokeWrapperTests(unittest.TestCase):
+    def test_one_ps7_process_receives_the_literal_and_separate_arguments(self):
+        source = SMOKE_TOOL.read_text(encoding="ascii")
+        before, body = source.split("$program = @'\n")
+        program, after = body.split("\n'@\n")
+        self.assertTrue(before.startswith("#Requires -Version 7.4\n"), "Missing PS 7 wrapper")
+        self.assertEqual(source.count("\n$program = @'\n"), 1)
+        self.assertEqual(source.count("\n'@\n"), 1)
+        self.assertIn("[switch]$Cpu", before)
+        self.assertIn("[Parameter(Mandatory)][string]$Source", before)
+        self.assertIn(r'[string]$TrainPython = "$env:LOCALAPPDATA\Forge\train\env\Scripts\python.exe"',
+                      before)
+        self.assertIn(r'[string]$ConvertPython = "$env:LOCALAPPDATA\Forge\train\convert\Scripts\python.exe"',
+                      before)
+        self.assertIn("$ErrorActionPreference = 'Stop'", before)
+        self.assertIn("$mode = if ($Cpu) { 'cpu' } else { 'gpu' }", after)
+        self.assertIn("$info.FileName = $TrainPython", after)
+        self.assertIn("$info.UseShellExecute = $false", after)
+        self.assertIn("$info.Environment.Clear()", after)
+        for key in ("HF_HUB_OFFLINE", "HF_HUB_DISABLE_IMPLICIT_TOKEN", "HF_HUB_DISABLE_TELEMETRY",
+                    "PYTHONUTF8", "PYTHONNOUSERSITE"):
+            self.assertIn("'" + key + "'", after)
+        self.assertIn("'-I', '-B', '-X', 'utf8', '-',", after)
+        self.assertIn("$PSCommandPath, $Source, $TrainPython, $ConvertPython, $mode", after)
+        self.assertIn("$info.ArgumentList.Add($value)", after)
+        self.assertIn("$process.StartInfo = $info", after)
+        self.assertEqual(after.count("$process.Start()"), 1)
+        self.assertIn("if (-not $process.Start())", after)
+        self.assertIn("$process.StandardInput.WriteAsync($program).Wait(30000)", after)
+        self.assertIn("$process.StandardInput.Close()", after)
+        self.assertIn("$process.StandardOutput.ReadToEndAsync()", after)
+        self.assertIn("$process.StandardError.ReadToEndAsync()", after)
+        self.assertIn("$process.WaitForExit(1500000)", after)
+        self.assertIn("$process.Kill($true)", after)
+        self.assertIn("$code = $process.ExitCode", after)
+        self.assertIn("catch {", after)
+        self.assertIn("$code = 1", after)
+        self.assertTrue(after.rstrip().endswith("exit $code"))
+        self.assertNotRegex(before + after, r"(?i)Start-Process|Invoke-Expression|"
+                            r"\.Arguments\s*=|\$env:\w+\s*=|Set-Content|Out-File|\.ps1\b")
+        self.assertIn('if __name__ == "__main__":', program)
+        self.assertIn("sys.argv[1:]", program)
+        self.assertIn("raise SystemExit(code)", program)
+        self.assertNotRegex(program, r"(?m)^\s*assert\b")
+
+
+class SmokeJob:
+    """Supply every external operation. Never follow a recorded command."""
+
+    def __init__(self, test, cpu=True, fault=""):
+        self.test = test
+        self.smoke = test.smoke
+        self.cpu, self.fault = cpu, fault
+        self.events, self.commands, self.caches = [], [], []
+        self.env = {"SYSTEMROOT": "system", "WINDIR": "windows"}
+        self.versions = dict(torch="2.11.0+cpu" if cpu else "2.11.0+cu128", peft="0.22.0",
+                             transformers="5.27.1", tokenizers="0.23.3", safetensors="0.8.0",
+                             pyarrow="26.0.1")
+        self.args = [str(SMOKE_TOOL), str(test.source), str(test.train), str(test.convert),
+                     "cpu" if cpu else "gpu"]
+
+    @contextmanager
+    def temporary(self, *, prefix):
+        self.events.append("create")
+        with tempfile.TemporaryDirectory(prefix=prefix, dir=self.test.root) as folder:
+            self.root = Path(folder)
+            self.test.assertIn(" ", self.root.name)
+            self.base = self.root / "base model"
+            self.data = self.root / "pairs.jsonl"
+            self.adapter = self.root / "adapter"
+            self.output = self.root / "adapter.gguf"
+            self.packages = SmokePackages(self.test, self.base, self.adapter)
+            try:
+                yield folder
+            finally:
+                self.events.append("cleanup")
+        if self.fault == "cleanup":
+            raise OSError("private detail")
+
+    def check_env(self, env, hide_gpu):
+        required = {"HF_HUB_OFFLINE", "HF_HUB_DISABLE_IMPLICIT_TOKEN", "HF_HUB_DISABLE_TELEMETRY",
+                    "DO_NOT_TRACK", "PYTHONUTF8", "PYTHONNOUSERSITE", "PYTHONDONTWRITEBYTECODE"}
+        self.test.assertTrue(all(env[key] == "1" for key in required))
+        keys = required | {"SYSTEMROOT", "WINDIR", "HF_HOME", "HF_HUB_CACHE",
+                           "TMP", "TEMP", "USERPROFILE", "HOME"}
+        if hide_gpu:
+            keys.add("CUDA_VISIBLE_DEVICES")
+            self.test.assertEqual(env["CUDA_VISIBLE_DEVICES"], "-1")
+        self.test.assertEqual(set(env), keys)
+        self.test.assertEqual((env["SYSTEMROOT"], env["WINDIR"]), ("system", "windows"))
+        for key in ("TMP", "TEMP", "USERPROFILE", "HOME", "HF_HOME", "HF_HUB_CACHE"):
+            self.test.assertIn(self.root, Path(env[key]).parents)
+        cache = Path(env["HF_HUB_CACHE"])
+        self.test.assertNotIn(cache, self.caches)
+        self.test.assertEqual(list(cache.iterdir()), [])
+        self.caches.append(cache)
+        (cache / "used").touch()
+
+    def load(self, name):
+        if not self.packages.loads:
+            self.check_env(self.env, True)
+            self.events.append("fixture")
+            if self.fault == "fixture":
+                raise RuntimeError("private detail")
+        return self.packages.load(name)
+
+    def version(self, name):
+        if self.fault == "version":
+            return "private detail"
+        return self.versions[name]
+
+    def run(self, command, *, cwd, env, timeout, input, capture_output, encoding, shell, check):
+        self.test.assertEqual(cwd, self.root)
+        self.test.assertIs(capture_output, True)
+        self.test.assertIs(shell, False)
+        self.test.assertIs(check, False)
+        self.test.assertEqual(encoding, "utf-8")
+        step = len(self.commands)
+        self.commands.append(command)
+        self.test.assertEqual(timeout, (600, 300, 120)[step])
+        self.check_env(env, step != 0 or self.cpu)
+        if step == 0:
+            self.events.append("training")
+            self.test.assertEqual(input, "")
+            trainer = SMOKE_TOOL.parents[1] / "train" / "forge_train.py"
+            self.test.assertEqual(command, self.smoke.trainer_command(
+                self.test.train, trainer, self.base, self.data, self.adapter, self.cpu))
+            self.test.assertTrue(self.data.is_file())
+            self.test.assertFalse(self.adapter.exists())
+            if self.fault == "start":
+                raise OSError("private detail")
+            if self.fault == "timeout":
+                raise TimeoutError("private detail")
+            if self.fault != "missing adapter":
+                write_smoke_adapter(self.adapter)
+            if self.fault == "bad adapter":
+                self.packages.factors.popitem()
+            events = smoke_events(self.adapter, self.cpu)
+            if self.fault == "events":
+                events.pop()
+            return smoke_result(events, code=int(self.fault == "trainer exit"),
+                                stderr="private detail")
+        if step == 1:
+            self.events.append("conversion")
+            self.test.assertEqual(input, "")
+            self.test.assertEqual(self.packages.actions[-1], "read adapter")
+            self.test.assertEqual(command, [
+                str(self.test.convert), str(self.test.source / "convert_lora_to_gguf.py"),
+                "--base", str(self.base), "--outfile", str(self.output), str(self.adapter),
+            ])
+            if self.fault != "missing result":
+                self.output.write_bytes(b"GGUF" + bytes(252 + 17408))
+            return smoke_result([], code=int(self.fault == "converter exit"))
+        self.events.append("inspection")
+        self.test.assertEqual(command, [str(self.test.convert), "-I", "-B", "-X", "utf8", "-",
+                                        "inspect", str(self.test.source), str(self.output)])
+        literal = SMOKE_TOOL.read_text(encoding="ascii").split("$program = @'\n")[1].split("\n'@\n")[0]
+        self.test.assertEqual(input, literal)
+        factors = {k: t.values for k, t in self.packages.factors.items()}
+        matrices = smoke_gguf_values(factors)
+        if self.fault == "changed":
+            matrices["blk.0.ffn_up.weight.lora_a"][0][0] = 9.0
+        reader = SmokeReader(self.test, self.test.source, self.output, matrices)
+        if self.fault == "bad metadata":
+            del reader.fields["adapter.type"]
+        denied = Mock(side_effect=AssertionError("Unexpected operation during inspection"))
+        code, text = self.smoke.entry(command[6:], reader.load, denied, denied, denied, env)
+        denied.assert_not_called()
+        reader.mapping.close.assert_called_once_with()
+        if self.fault == "inspection exit":
+            code = 1
+        if self.fault == "malformed":
+            text = "private detail"
+        return SimpleNamespace(stdout=text, stderr="private detail", returncode=code)
+
+    def execute(self):
+        out, err = io.StringIO(), io.StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            result = self.smoke.entry(self.args, self.load, self.run, self.temporary,
+                                      self.version, self.env)
+        self.test.assertEqual((out.getvalue(), err.getvalue()), ("", ""))
+        if self.events:
+            self.test.assertFalse(self.root.exists())
+        return result
+
+
+class SmokeControllerTests(unittest.TestCase):
+    def setUp(self):
+        self.smoke = read_smoke()
+        if not hasattr(self.smoke, "entry"):
+            self.fail("Missing in-memory smoke entry")
+        folder = tempfile.TemporaryDirectory(prefix="job test ")
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name).resolve()
+        self.train = self.root / "train python.exe"
+        self.convert = self.root / "convert python.exe"
+        self.train.touch()
+        self.convert.touch()
+        self.source = self.root / "sparse source"
+        self.pins = {}
+        self.paths = []
+        for name in ("convert_lora_to_gguf.py", "conversion/llama.py", "gguf-py/gguf/gguf_reader.py",
+                     "conversion/__init__.py", "gguf-py/gguf/__init__.py"):
+            path = self.source / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            # Non-script markers in place of the three source blobs and package files.
+            marker = b"\0" + name.encode("ascii")
+            path.write_bytes(marker + b"\r\n")
+            self.paths.append(path)
+            if path.name != "__init__.py":
+                self.pins[name] = hashlib.sha256(marker + b"\n").hexdigest()
+        self.sentinel = self.root / "caller file"
+        self.sentinel.write_bytes(b"keep")
+
+    def test_three_source_files_are_pinned_before_loading_any_package(self):
+        self.assertEqual(self.smoke.PINS, {
+            "convert_lora_to_gguf.py": "9d278b02b1a7a848372f893015c078d150b5c0590859310c1a133440e772ff95",
+            "conversion/llama.py": "9bfa155bc5439619813202130757dc07623dd6f21928a59f129ff295e2355a3d",
+            "gguf-py/gguf/gguf_reader.py": "d665e1b9f909688a8cea7a78e1012df6ed253ceb9c068241ce498ba646806e34",
+        })
+        job = SmokeJob(self)
+        self.assertEqual(job.execute(), (1, "setup failed - source pin mismatch"))
+        self.assertEqual(job.events, [])
+        for name in self.pins:
+            with self.subTest(file=name), patch.dict(self.smoke.PINS, self.pins):
+                self.smoke.PINS[name] = "0" * 64
+                job = SmokeJob(self)
+                self.assertEqual(job.execute(), (1, "setup failed - source pin mismatch"))
+                self.assertEqual(job.events, [])
+
+    def test_requires_the_fixed_trainer_distinct_files_and_local_source(self):
+        with patch.dict(self.smoke.PINS, self.pins):
+            for index, bad in ((0, self.root / "tools" / SMOKE_TOOL.name), (1, self.root),
+                               (2, self.root), (3, self.train), (3, self.root / "missing"),
+                               (4, "unknown")):
+                job = SmokeJob(self)
+                job.args[index] = str(bad)
+                with self.subTest(index=index, value=bad):
+                    code, text = job.execute()
+                    self.assertEqual(code, 1)
+                    self.assertTrue(text.startswith("setup failed - "))
+                    self.assertEqual(job.events, [])
+            for path in self.paths:
+                content = path.read_bytes()
+                path.unlink()
+                try:
+                    job = SmokeJob(self)
+                    with self.subTest(file=path.name):
+                        self.assertEqual(job.execute()[0], 1)
+                        self.assertEqual(job.events, [])
+                finally:
+                    path.write_bytes(content)
+
+    def test_runs_both_modes_with_isolated_caches_and_a_small_summary(self):
+        roots = []
+        for cpu in (True, False):
+            job = SmokeJob(self, cpu)
+            with patch.dict(self.smoke.PINS, self.pins):
+                code, text = job.execute()
+            self.assertEqual((code, job.events), (0, [
+                "create", "fixture", "training", "conversion", "inspection", "cleanup",
+            ]), text)
+            self.assertEqual(len(job.commands), 3)
+            self.assertEqual(len(job.caches), 4)
+            self.assertEqual(job.commands[0][-1] == "--cpu", cpu)
+            self.assertNotIn(job.root, roots)
+            roots.append(job.root)
+            for part in (["CPU" if cpu else "GPU", "Python", "steps=3", "losses=2,1.2345,3.5",
+                          "adapter=28", "nonzero B", "GGUF=28", "4352", "17408", "F32"]
+                         + list(job.versions.values())):
+                self.assertIn(part, text)
+            self.assertLess(len(text), 400)
+            self.assertNotRegex(text, r"private|question|[/\\\r\n]|SYSTEMROOT|HF_HOME")
+            self.assertEqual(self.sentinel.read_bytes(), b"keep")
+
+    def test_first_failure_aborts_later_stages_and_never_exposes_raw_output(self):
+        stages = ["create", "fixture", "training", "conversion", "inspection"]
+        for fault, stage, count in (
+            ("fixture", "fixture", 0), ("version", "fixture", 0),
+            ("start", "training", 1), ("timeout", "training", 1),
+            ("trainer exit", "training", 1), ("events", "training", 1),
+            ("missing adapter", "adapter", 1), ("bad adapter", "adapter", 1),
+            ("converter exit", "conversion", 2), ("missing result", "conversion", 2),
+            ("bad metadata", "inspection", 3), ("malformed", "inspection", 3),
+            ("changed", "inspection", 3), ("cleanup", "cleanup", 3),
+        ):
+            with self.subTest(fault=fault), patch.dict(self.smoke.PINS, self.pins):
+                job = SmokeJob(self, cpu=False, fault=fault)
+                code, text = job.execute()
+                self.assertEqual(code, 1)
+                self.assertTrue(text.startswith(stage + " failed - "), text)
+                self.assertNotRegex(text, r"private|question|steps=|[/\\\r\n]|SYSTEMROOT|HF_HOME")
+                self.assertLess(len(text), 100)
+                self.assertEqual(job.events, stages[:count + 2] + ["cleanup"])
+                self.assertEqual(len(job.commands), count)
+                self.assertEqual(self.sentinel.read_bytes(), b"keep")
+
+    def test_inspection_exit_overrides_a_complete_matching_result(self):
+        job = SmokeJob(self, fault="inspection exit")
+        with patch.dict(self.smoke.PINS, self.pins):
+            self.assertEqual(job.execute(), (1, "inspection failed - reader exit"))
+        self.assertEqual(job.events[-2:], ["inspection", "cleanup"])
+
+    def test_keeps_only_known_failure_reasons_and_hides_child_text(self):
+        for fault, expected in (
+            ("timeout", "training failed - timeout"),
+            ("start", "training failed - system error"),
+            ("malformed", "inspection failed - invalid JSON"),
+            ("bad metadata", "inspection failed - wrong GGUF metadata"),
+            ("inspection exit", "inspection failed - reader exit"),
+        ):
+            job = SmokeJob(self, fault=fault)
+            run = job.run
+
+            def invoke(*args, **kwargs):
+                result = run(*args, **kwargs)
+                if fault == "inspection exit" and len(job.commands) == 3:
+                    result.stdout = "inspection failed - private detail"
+                return result
+
+            job.run = invoke
+            with self.subTest(fault=fault), patch.dict(self.smoke.PINS, self.pins):
+                self.assertEqual(job.execute(), (1, expected))
+
+    def test_false_from_the_inspector_cannot_stand_for_a_zero_factor(self):
+        job = SmokeJob(self)
+        run = job.run
+
+        def invoke(*args, **kwargs):
+            result = run(*args, **kwargs)
+            if len(job.commands) == 1:
+                key = "base_model.model.model.layers.0.self_attn.q_proj.lora_A.weight"
+                job.packages.factors[key].values[0][0] = 0.0
+            if len(job.commands) == 3:
+                matrices = json.loads(result.stdout)
+                matrices["blk.0.attn_q.weight.lora_a"][0][0] = False
+                result.stdout = json.dumps(matrices)
+            return result
+
+        job.run = invoke
+        with patch.dict(self.smoke.PINS, self.pins):
+            self.assertEqual(job.execute(), (1, "inspection failed - GGUF values differ"))
