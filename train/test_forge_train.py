@@ -3229,7 +3229,9 @@ class SmokeJob:
         if hide_gpu:
             keys.add("CUDA_VISIBLE_DEVICES")
             self.test.assertEqual(env["CUDA_VISIBLE_DEVICES"], "-1")
+        keys.add("USERNAME")
         self.test.assertEqual(set(env), keys)
+        self.test.assertTrue(env["USERNAME"] == "smoke")
         self.test.assertEqual((env["SYSTEMROOT"], env["WINDIR"]), ("system", "windows"))
         for key in ("TMP", "TEMP", "USERPROFILE", "HOME", "HF_HOME", "HF_HUB_CACHE"):
             self.test.assertIn(self.root, Path(env[key]).parents)
@@ -3588,3 +3590,49 @@ class SmokeControllerTests(unittest.TestCase):
                                     "GGUF=28 4352 F32 values matched 17408 bytes")
                         self.assertTrue(text == expected)
                         self.assertEqual(len(job.commands), 3)
+
+    def test_smoke_cache_name_in_offline_environments(self):
+        sparse = dict(SYSTEMROOT="system", WINDIR="windows", TMP="prior", TEMP="prior",
+                      HF_HUB_OFFLINE="1", HF_HUB_DISABLE_IMPLICIT_TOKEN="1", HF_HUB_DISABLE_TELEMETRY="1",
+                      DO_NOT_TRACK="1", PYTHONUTF8="1", PYTHONNOUSERSITE="1", PYTHONDONTWRITEBYTECODE="1",
+                      CUDA_VISIBLE_DEVICES="-1")
+        supplied = dict(sparse, LOGNAME="first", USER="second", LNAME="third", USERNAME="fourth",
+                        TORCHINDUCTOR_CACHE_DIR="other", TRITON_CACHE_DIR="other", XDG_CACHE_HOME="other",
+                        HF_HOME="other", HF_HUB_CACHE="other", HOME="other", USERPROFILE="other",
+                        CUDA_VISIBLE_DEVICES="7", UNRELATED="other")
+        for case, source in (("sparse", sparse), ("supplied", supplied)):
+            with tempfile.TemporaryDirectory(dir=self.root) as folder:
+                job = SmokeJob(self, cpu=False)
+                job.root = Path(folder)
+                for stage in ("fixture", "training", "conversion", "inspection"):
+                    with self.subTest(case=case, stage=stage):
+                        hide_gpu = stage != "training"
+                        parent = source.copy()
+                        child = self.smoke.offline(job.root, stage, parent, hide_gpu)
+                        self.assertTrue(parent == source)
+                        job.check_env(child, hide_gpu)
+                        home = job.root / stage
+                        self.assertTrue(all(Path(child[k]) == home for k in
+                                            ("HF_HOME", "HOME", "USERPROFILE", "TMP", "TEMP")))
+                        self.assertTrue(Path(child["HF_HUB_CACHE"]) == home / "hub")
+                        self.assertTrue("USERNAME" in child, "Missing USERNAME in offline environment")
+                        order = ("LOGNAME", "USER", "LNAME", "USERNAME")
+                        name = next((child[k] for k in order if child.get(k)), None)
+                        self.assertTrue(name == "smoke")
+
+    def test_smoke_cache_name_before_imports_and_child_calls(self):
+        for cpu in (True, False):
+            job = SmokeJob(self, cpu)
+            seen = []
+
+            def observe(env, hide_gpu):
+                seen.append((Path(env["HF_HOME"]).name, hide_gpu, env.get("USERNAME") == "smoke"))
+                SmokeJob.check_env(job, env, hide_gpu)
+
+            with self.subTest(cpu=cpu), patch.dict(self.smoke.PINS, self.pins):
+                with patch.object(job, "check_env", observe):
+                    code, _ = job.execute()
+                self.assertEqual(seen, [("fixture", True, True), ("training", cpu, True),
+                                        ("conversion", True, True), ("inspection", True, True)])
+                self.assertEqual(len(job.commands), 3)
+                self.assertEqual(code, 0)
