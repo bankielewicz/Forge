@@ -1,14 +1,18 @@
+import argparse
+import builtins
 import hashlib
 import io
 import json
 import math
 import os
 import re
+import sys
 import tempfile
 import unittest
 from contextlib import chdir, redirect_stderr, redirect_stdout
 from decimal import Decimal
 from pathlib import Path
+from types import ModuleType
 from unittest.mock import Mock, call, patch
 
 import forge_train
@@ -1941,6 +1945,252 @@ class AdapterTests(unittest.TestCase):
         self.assertEqual(self.save_run(error=error), {
             "forge": 1, "event": "error", "kind": "disk", "text": str(error),
         })
+
+    def entry_args(self, *, cpu=True, parquet=False):
+        row = {"--cpu": "First question?", "my reply": "First answer."}
+        self.tokenizer.ids["rendered chat"] = [11, 12, 13]
+        self.parquet_file = Mock(side_effect=AssertionError("Unexpected Parquet read."))
+        if parquet:
+            self.data = self.data.with_name("my pairs.parquet")
+            self.data.touch()
+            self.reader = parquet_reader(parquet_batch(row))
+            self.parquet_file.side_effect = [self.reader]
+        else:
+            self.data = self.data.with_name("my pairs.jsonl")
+            self.data.write_text(json.dumps(row) + "\n", encoding="utf-8")
+
+        def save(folder, **options):
+            self.assertEqual(folder, self.adapter)
+            for name in (self.config_name, self.weights_name):
+                (folder / name).write_text("marker", encoding="ascii")
+
+        self.wrapped.save_pretrained.side_effect = save
+        argv = [
+            "--model", str(self.folder), "--data", str(self.data), "--out", str(self.adapter),
+            "--kind", "pairs", "--ask=--cpu", "--answer", "my reply", "--rows", "1",
+            "--passes", "1", "--tokens", "2", "--accumulate", "1", "--rank", "8",
+            "--rate", "2E-04", "--steps", "1",
+        ]
+        if cpu:
+            self.cpu_base()
+            argv.append("--cpu")
+        return argv
+
+    def run_source(self, argv, code, *, broken=None):
+        path = Path(__file__).with_name("forge_train.py")
+        source = compile(path.read_bytes(), str(path), "exec")
+        name = "forge_train" if code is None else "__main__"
+        module = ModuleType(name)
+        self.out, self.err = Output(), io.StringIO()
+        self.clock = Mock(side_effect=[10, 13.18])
+        self.environment = {"PYTHONUTF8": "1"}
+        packages = {
+            "torch": self.torch,
+            "pyarrow.parquet": Mock(spec_set=["ParquetFile"], ParquetFile=self.parquet_file),
+            "transformers": self.transformers,
+            "peft": self.peft,
+        }
+        self.requests = []
+
+        def request(name, globals=None, locals=None, fromlist=(), level=0):
+            if name == "time":
+                return Mock(spec_set=["monotonic"], monotonic=self.clock)
+            if not level and name in sys.stdlib_module_names:
+                return builtins.__import__(name, globals, locals, fromlist, level)
+            self.assertTrue(os.environ is self.environment)
+            self.requests.append((
+                name, tuple(fromlist or ()), level, os.environ.get("HF_HUB_OFFLINE") == "1",
+                os.environ.get("HF_HUB_DISABLE_IMPLICIT_TOKEN") == "1",
+            ))
+            if name not in packages or level:
+                raise AssertionError(f"Unexpected package {name}.")
+            if name == broken:
+                raise ImportError(f"Cannot load {name}.")
+            return packages[name]
+
+        # Only this copy of the trainer sees the stand-ins.
+        module.__builtins__ = dict(vars(builtins), __import__=request)
+        with (
+            patch.dict(sys.modules, {name: module}),
+            patch.object(sys, "argv", [str(path), *argv]),
+            patch.object(os, "environ", self.environment),
+            redirect_stdout(self.out), redirect_stderr(self.err),
+            patch.object(argparse.ArgumentParser, "parse_args", autospec=True,
+                         side_effect=argparse.ArgumentParser.parse_args) as parse,
+        ):
+            if code is None:
+                exec(source, module.__dict__)
+                parse.assert_not_called()
+            else:
+                with self.assertRaises(SystemExit) as stopped:
+                    exec(source, module.__dict__)
+                parse.assert_called_once()
+                self.assertEqual(parse.call_args.args[1:], (argv,))
+                self.assertEqual(stopped.exception.code, code, self.out.getvalue())
+
+        expected = [] if code in (None, 2) else list(packages)
+        if broken:
+            expected = expected[:expected.index(broken) + 1]
+        self.assertEqual(self.requests, [
+            (key, ("ParquetFile",) if key == "pyarrow.parquet" else (), 0, True, True)
+            for key in expected
+        ])
+        return module
+
+    def check_streams(self, *events, stderr=""):
+        text = ""
+        flushes = []
+        for event in events:
+            if isinstance(event, str):
+                text += event + "\n"
+            else:
+                text += json.dumps({"forge": 1, **event}) + "\n"
+                flushes.append(text)
+        self.assertEqual(self.out.getvalue(), text)
+        self.assertEqual(self.out.flushes, flushes)
+        self.assertEqual(self.err.getvalue(), stderr)
+
+    def check_entry_step(self, *, cpu, error=None):
+        self.check_load(8, 0.0002, self.torch.float32 if cpu else self.torch.bfloat16, cpu=cpu)
+        self.assertEqual(self.tokenizer.calls, [
+            ("template", [{"role": "user", "content": "First question?"},
+                          {"role": "assistant", "content": "First answer."}], False, False),
+            ("encode", "rendered chat", False),
+        ])
+        self.torch.tensor.assert_called_once_with([[11, 12]], dtype=self.torch.long, device=self.device)
+        tokens = self.torch.tensor.return_value
+        self.wrapped.assert_called_once_with(input_ids=tokens, labels=tokens)
+        self.loss.backward.assert_called_once_with(2.5)
+        self.assertEqual(self.optimizer.mock_calls, [call.step(), call.zero_grad(set_to_none=True)])
+        self.assertEqual(self.clock.call_args_list, [call(), call()])
+        self.wrapped.save_pretrained.assert_called_once_with(
+            self.adapter, safe_serialization=True, save_embedding_layers=False,
+            selected_adapters=["default"],
+        )
+        self.check_streams(
+            {"event": "phase", "phase": "load"},
+            {"event": "phase", "phase": "train"},
+            {"event": "step", "step": 1, "of": 1, "loss": 2.5,
+             "gpuMiB": 0 if cpu else 3, "seconds": 3.2},
+            {"event": "phase", "phase": "save"},
+            error or {"event": "done", "adapter": str(self.adapter), "loss": 2.5},
+        )
+        if error:
+            self.assertEqual(list(self.adapter.iterdir()), [])
+        else:
+            for name in (self.config_name, self.weights_name):
+                self.assertEqual((self.adapter / name).stat().st_size, 6)
+
+    def check_no_training(self):
+        self.parquet_file.assert_not_called()
+        self.assertEqual(self.tokenizer.calls, [])
+        self.clock.assert_not_called()
+        self.wrapped.assert_not_called()
+        self.torch.optim.AdamW.assert_not_called()
+        self.wrapped.save_pretrained.assert_not_called()
+        self.assertFalse(self.adapter.exists())
+
+    def test_import_has_no_entry_or_package_requests(self):
+        self.run_source(self.entry_args(), None)
+        self.check_streams()
+        self.assertEqual(self.environment, {"PYTHONUTF8": "1"})
+        self.assertEqual(self.torch.mock_calls, [])
+        self.assertEqual(self.transformers.mock_calls, [])
+        self.check_no_training()
+
+    def test_explicit_parts_keep_only_the_existing_offline_setting(self):
+        argv = self.entry_args(cpu=False)
+        module = self.run_source(argv, None)
+        self.torch.cuda.is_available.return_value = False
+        with patch.object(os, "environ", self.environment):
+            result = module.main(argv, self.parts, self.out, self.clock)
+        self.assertEqual(result, 1)
+        self.assertEqual(self.environment, {"PYTHONUTF8": "1", "HF_HUB_OFFLINE": "1"})
+        self.assertEqual(self.requests, [])
+        self.check_streams({"event": "error", "kind": "no-gpu", "text": "No CUDA GPU was found."})
+        self.check_no_training()
+
+    def test_cpu_entry_forwards_the_joined_column_and_trains_a_pair(self):
+        self.run_source(self.entry_args(), 0)
+        self.parquet_file.assert_not_called()
+        self.check_entry_step(cpu=True)
+
+    def test_gpu_entry_uses_parquet_and_reports_reserved_memory(self):
+        self.run_source(self.entry_args(cpu=False, parquet=True), 0)
+        self.torch.cuda.is_available.assert_called_once_with()
+        self.parquet_file.assert_called_once_with(self.data)
+        self.assertEqual(self.reader.mock_calls, [call.iter_batches(batch_size=1), call.close()])
+        self.torch.cuda.max_memory_reserved.assert_called_once_with(0)
+        self.check_entry_step(cpu=False)
+
+    def test_entry_without_cuda_stops_before_loading(self):
+        argv = self.entry_args(cpu=False)
+        self.cpu_base()
+        self.torch.cuda.is_available.return_value = False
+        self.run_source(argv, 1)
+        self.check_streams({"event": "error", "kind": "no-gpu", "text": "No CUDA GPU was found."})
+        self.assertEqual(self.torch.cuda.mock_calls, [call.is_available()])
+        self.assertEqual(self.transformers.mock_calls, [])
+        self.check_no_training()
+
+    def test_bad_entry_arguments_stop_before_packages_and_hardware(self):
+        argv = self.entry_args(cpu=False)
+        argv[argv.index("--rate") + 1] = "0"
+        self.run_source(argv, 2)
+        self.assertEqual(self.out.getvalue(), "")
+        self.assertEqual(self.out.flushes, [])
+        self.assertTrue(self.err.getvalue().strip().endswith("--rate must be a finite number over 0."))
+        self.assertNotIn("Traceback", self.err.getvalue())
+        self.assertEqual(self.environment, {"PYTHONUTF8": "1"})
+        self.assertEqual(self.torch.mock_calls, [])
+        self.assertEqual(self.transformers.mock_calls, [])
+        self.check_no_training()
+
+    def check_broken_import(self, name):
+        self.run_source(self.entry_args(cpu=False), 1, broken=name)
+        self.check_streams({"event": "error", "kind": "other",
+                            "text": f"ImportError: Cannot load {name}."})
+        self.assertEqual(self.torch.mock_calls, [])
+        self.assertEqual(self.transformers.mock_calls, [])
+        self.assertEqual(self.peft.mock_calls, [])
+        self.check_no_training()
+
+    def test_broken_torch_import_stops_the_entry(self):
+        self.check_broken_import("torch")
+
+    def test_broken_parquet_import_stops_the_entry(self):
+        self.check_broken_import("pyarrow.parquet")
+
+    def test_broken_transformers_import_stops_the_entry(self):
+        self.check_broken_import("transformers")
+
+    def test_broken_peft_import_stops_the_entry(self):
+        self.check_broken_import("peft")
+
+    def test_entry_keeps_loader_logs_separate_from_the_terminal_error(self):
+        def fail(folder, **options):
+            print("Loader notice.")
+            print("Loader detail.", file=sys.stderr)
+            raise FileNotFoundError("Missing shard.")
+
+        self.load_model.side_effect = fail
+        self.run_source(self.entry_args(), 1)
+        self.check_streams(
+            {"event": "phase", "phase": "load"},
+            "Loader notice.",
+            {"event": "error", "kind": "missing-file", "text": "Missing shard."},
+            stderr="Loader detail.\n",
+        )
+        self.load_model.assert_called_once()
+        self.assertEqual(self.peft.mock_calls, [])
+        self.check_no_training()
+
+    def test_entry_save_failure_returns_one_without_done(self):
+        argv = self.entry_args()
+        error = OSError(28, "Disk full.")
+        self.wrapped.save_pretrained.side_effect = error
+        self.run_source(argv, 1)
+        self.check_entry_step(cpu=True, error={"event": "error", "kind": "disk", "text": str(error)})
 
 
 TRAINER_VERSIONS = {

@@ -385,6 +385,16 @@ class TorchParts:
 
 def run(args, parts, out, clock):
     os.environ["HF_HUB_OFFLINE"] = "1"
+    if parts is None:
+        # Set both Hub options before any training package can read them.
+        os.environ["HF_HUB_DISABLE_IMPLICIT_TOKEN"] = "1"
+        import torch
+        from pyarrow.parquet import ParquetFile
+        import transformers
+        import peft
+
+        parts = TorchParts(torch, ParquetFile, transformers=transformers, peft=peft)
+
     if not args.cpu and not parts.has_gpu():
         raise NoGpuError("No CUDA GPU was found.")
 
@@ -455,3 +465,10 @@ def main(argv, parts, out, clock):
         say(out, "error", kind=error_kind(error), text=error_text(error))
         return 1
     return 0
+
+
+if __name__ == "__main__":
+    import sys
+    import time
+
+    raise SystemExit(main(sys.argv[1:], None, sys.stdout, time.monotonic))
