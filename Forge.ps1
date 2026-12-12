@@ -6108,6 +6108,14 @@ function Test-DatasetRowVisible($item) {
         (-not $ui.DatasetsReadyChk.IsChecked -or (Get-DatasetInfo $item).Shape.Mark -eq 'Ready'))
 }
 
+# Even a refused save can read new choices. A filtered card has nowhere to show its warning.
+function Update-DatasetChoices($view, [string]$warning) {
+    Update-DatasetsView
+    if ($warning -and -not [object]::ReferenceEquals($view, $script:dSelected) -and -not $script:dStatus.Contains($warning)) {
+        Set-DatasetsStatus ("$script:dStatus $warning".Trim())
+    }
+}
+
 function Switch-DatasetFavorite($button) {
     $view = $script:dSelected
     if (-not $view -or -not [object]::ReferenceEquals($button, $view.Favorite) -or
@@ -6121,7 +6129,7 @@ function Switch-DatasetFavorite($button) {
         if ($known) { $script:dKnown[$view.Repo] = @{ Item = $known.Item } }
         if ($view.Item.Offline) { Open-DatasetsTab 'Favorites'; return }
     }
-    Show-DatasetDetail
+    Update-DatasetChoices $view $view.FavoriteProblem
 }
 
 # Only an explicit selection can retry a failed part. A redraw must leave both jobs alone.
@@ -6392,8 +6400,8 @@ function Save-DatasetSelection($sender) {
     $view.MapProblem = ''
     if (-not (Set-DatasetMapping $view.Item $info.Config $ask $answer)) {
         $view.MapProblem = 'Forge could not save the column choice.'
-        Set-DatasetBoxValues $view $info
-        Show-DatasetDetail
+        Set-DatasetBoxValues $view (Get-DatasetInfo $view.Item $view.dfiles.Result)
+        Update-DatasetChoices $view $view.MapProblem
     }
 }
 
@@ -12831,6 +12839,151 @@ if ($SelfTest) {
         $pair = Test-CheckDatasetExample 'upper sample' 'reply sample'
         Assert-Check ($row -clike 'plain text *' -and $back.Pair -ceq 'Count,count' -and $pair -and $back.Ready -and
             $back.Warning -ceq $dsViewWarn -and $bytes.Equals((Get-CheckIndexDisk)) -and $script:dsCalls.Count -eq 4) "restoring the choice gives the question and answer again (C3a-view-text-return, row [$row], pair $pair, calls $($script:dsCalls.Count))"
+    }
+
+    $dsViewChoice = '{"favorites":["d/keep"],"mappings":[{"repo":"d/x","config":"main","ask":"Ticket","answer":"-reply"}]}'
+    $dsViewOpposite = $dsViewChoice.Replace('"ask":"Ticket","answer":"-reply"', '"ask":"-reply","answer":"Ticket"')
+    $dsViewQuestions = "questions $([char]0xB7) $('{0:N1}' -f 1.8)M downloads"
+    function Test-CheckViewTicket($seen, [switch]$Reverse) {
+        $ordered = @($seen.Boxes | Where-Object { ($_.Items -join ',') -ceq 'Ticket,-reply,ticket' }).Count
+        if (-not $seen.Ready -or $ordered -ne 2 -or $seen.Lines -cnotcontains 'Forge does not use the column ticket.') { return $false }
+        if ($Reverse) { return ($seen.Pair -ceq '-reply,Ticket' -and (Test-CheckDatasetExample 'reply sample' 'upper sample')) }
+        return ($seen.Pair -ceq 'Ticket,-reply' -and (Test-CheckDatasetExample 'upper sample' 'reply sample'))
+    }
+    function Test-CheckViewPublic($seen) {
+        return ($seen.Names -ceq 'd/x' -and $seen.Marks -ceq 'ready' -and $seen.Notes -ceq $dsViewQuestions -and $seen.Status -ceq $dsViewCount)
+    }
+    function Test-CheckViewKept($before, $after) {
+        return ([object]::ReferenceEquals($before.View, $after.View) -and $after.Boxes.Count -eq 2 -and
+            [object]::ReferenceEquals($before.Boxes[0], $after.Boxes[0]) -and [object]::ReferenceEquals($before.Boxes[1], $after.Boxes[1]))
+    }
+
+    & {
+        foreach ($listCase in 'list', 'list-success') {
+            Invoke-WithDatasetIndex {
+                $file = $script:datasetsFile
+                Open-CheckViewCard
+                $before = Get-CheckView
+                $waiting = $before.Waiting -and $before.Marks -ceq 'needs mapping' -and $before.Notes -ceq 'three text columns' -and
+                    $before.Pair -ceq ',' -and $before.Status -ceq $dsCoreHint
+                $focus = [Windows.Input.Keyboard]::FocusedElement
+                Write-CheckIndexBytes $file $dsViewChoice
+                $bytes = Get-CheckIndexDisk
+                if ($listCase -eq 'list') {
+                    $now = Invoke-CheckViewClick
+                    $saved = $bytes.Equals((Get-CheckIndexDisk)) -and $now.Warning -ceq $dsViewWarn -and $now.Button -ceq 'Favorite'
+                } else {
+                    & $dsClick (Get-CheckFavoriteButton)
+                    $now = Get-CheckView
+                    $disk = [IO.File]::ReadAllText($file) | ConvertFrom-Json -AsHashtable
+                    $saved = ($disk.favorites -join ',') -ceq 'd/x,d/keep' -and $disk.mappings.Count -eq 1 -and
+                        $disk.mappings[0].ask -ceq 'Ticket' -and $disk.mappings[0].answer -ceq '-reply' -and
+                        -not $now.Warning -and $now.Button -ceq '* Favorite: on'
+                }
+                $exact = (Test-CheckViewPublic $now) -and (Test-CheckViewTicket $now)
+                $kept = (Test-CheckViewKept $before $now) -and [object]::ReferenceEquals($focus, [Windows.Input.Keyboard]::FocusedElement)
+                Assert-Check ($waiting -and $saved -and $kept -and $exact -and $script:dsCalls.Count -eq 4) "Favorite updates the row, count and two splits with the saved pair (C3a-view-$listCase, waiting $waiting, saved $saved, kept $kept, pair [$($now.Pair)], row [$($now.Marks)], status [$($now.Status)], warning [$($now.Warning)])"
+                Update-DatasetsView; Update-HfJobs
+                $again = Get-CheckView
+                $stable = (Test-CheckViewPublic $again) -and (Test-CheckViewTicket $again) -and (Test-CheckViewKept $now $again) -and
+                    $now.Warning -ceq $again.Warning -and $now.Button -ceq $again.Button -and $script:dsCalls.Count -eq 4
+                Open-CheckViewCard
+                $fresh = Get-CheckView
+                $reopened = (Test-CheckViewPublic $fresh) -and (Test-CheckViewTicket $fresh) -and -not $fresh.Warning -and $fresh.Button -ceq $now.Button
+                Assert-Check ($stable -and $reopened -and $script:dsCalls.Count -eq 7 -and -not $script:hfJobs.Count) "the same choice survives a redraw and a fresh selection (C3a-view-$listCase-reopen, stable $stable, reopened $reopened, calls $($script:dsCalls.Count))"
+            }
+        }
+    }
+
+    Invoke-WithDatasetIndex {
+        Write-CheckIndexBytes $script:datasetsFile $dsIndexOld
+        Open-CheckViewCard $dsViewChat $dsViewReply
+        $initial = Get-CheckView
+        Write-CheckIndexBytes $script:datasetsFile $dsViewEmpty
+        $bytes = Get-CheckIndexDisk
+        $now = Invoke-CheckViewClick
+        $chat = Test-CheckViewChat $now
+        Update-DatasetsView
+        $again = Get-CheckView
+        Assert-Check ($initial.Notes -ceq $dsViewQuestions -and $chat -and $now.Notes -clike 'chat *' -and $now.Notes -ceq $again.Notes -and
+            $now.Warning -ceq $dsViewWarn -and $bytes.Equals((Get-CheckIndexDisk))) "the row stops saying questions when the example returns to chat (C3a-view-list-kind, chat $chat, first [$($initial.Notes)], now [$($now.Notes)], redraw [$($again.Notes)])"
+    }
+
+    & {
+        foreach ($lastSide in 'question', 'answer', 'same') {
+            Invoke-WithDatasetIndex {
+                $file = $script:datasetsFile
+                if ($lastSide -eq 'same') { Write-CheckIndexBytes $file $dsViewChoice }
+                Open-CheckViewCard
+                $before = Get-CheckView
+                $boxes = $before.Boxes
+                $side = if ($lastSide -eq 'question') { 0 } else { 1 }
+                $expected = if ($side -eq 0) { ',-reply' } else { 'Ticket,' }
+                if ($lastSide -eq 'same') { $expected = 'Ticket,-reply' }
+                $other = if ($side -eq 0) { '-reply' } else { 'Ticket' }
+                $first = Invoke-CheckViewGuard { $boxes[1 - $side].SelectedItem = $other }
+                $focus = [Windows.Input.Keyboard]::FocusedElement
+                Update-DatasetsView; Update-HfJobs
+                $again = Get-CheckView
+                $partial = $first.Blocks -eq 0 -and $first.Pair -ceq $expected -and $again.Pair -ceq $expected -and
+                    (Test-CheckViewKept $before $again) -and [object]::ReferenceEquals($focus, [Windows.Input.Keyboard]::FocusedElement)
+                $changed = $lastSide -ne 'same'
+                if ($changed) {
+                    $partial = $partial -and $again.Waiting -and $again.Marks -ceq 'needs mapping' -and $again.Status -ceq $dsCoreHint
+                    Write-CheckIndexBytes $file $dsViewOpposite
+                }
+                $bytes = Get-CheckIndexDisk
+                $now = Invoke-CheckViewGuard { $boxes[$side].SelectedItem = 'ticket' }
+                $card = (Test-CheckViewTicket $now -Reverse:$changed) -and (Test-CheckViewKept $before $now)
+                $saved = $now.Blocks -eq 1 -and $now.Warning -ceq $dsViewMapWarn -and $bytes.Equals((Get-CheckIndexDisk))
+                Assert-Check ($partial -and $card -and $saved -and (Test-CheckViewPublic $now)) "a refused column change shows the committed order, roles and count (C3a-view-list-$lastSide, partial $partial, card $card, attempts $($now.Blocks), pair [$($now.Pair)], row [$($now.Marks)], status [$($now.Status)], warning [$($now.Warning)])"
+                Update-DatasetsView; Update-HfJobs
+                $again = Get-CheckView
+                $stable = (Test-CheckViewPublic $again) -and (Test-CheckViewTicket $again -Reverse:$changed) -and
+                    (Test-CheckViewKept $now $again) -and $again.Warning -ceq $dsViewMapWarn -and $script:dsCalls.Count -eq 4
+                Open-CheckViewCard
+                $fresh = Get-CheckView
+                $reopened = (Test-CheckViewPublic $fresh) -and (Test-CheckViewTicket $fresh -Reverse:$changed) -and -not $fresh.Warning
+                Assert-Check ($stable -and $reopened -and $bytes.Equals((Get-CheckIndexDisk)) -and $script:dsCalls.Count -eq 7) "a failed edit cannot outlive the saved roles (C3a-view-list-$lastSide-redraw, stable $stable, fresh $reopened, calls $($script:dsCalls.Count))"
+            }
+        }
+
+        foreach ($lost in 'favorite', 'mapping') {
+            Invoke-WithDatasetIndex {
+                $file = $script:datasetsFile
+                Write-CheckIndexBytes $file $dsViewChoice
+                Open-CheckViewCard
+                $ui.DatasetsReadyChk.IsChecked = $true
+                & $dsClick $ui.DatasetsReadyChk
+                $before = Get-CheckView
+                $initial = (Test-CheckViewPublic $before) -and (Test-CheckViewTicket $before)
+                $boxes = $before.Boxes; $button = Get-CheckFavoriteButton
+                Write-CheckIndexBytes $file $dsViewEmpty
+                $bytes = Get-CheckIndexDisk
+                if ($lost -eq 'favorite') {
+                    $now = Invoke-CheckViewClick
+                    $warn = $now.Status.Contains($dsViewWarn)
+                } else {
+                    Set-DatasetsStatus 'Keep this list message.'
+                    $now = Invoke-CheckViewGuard { $boxes[1].SelectedItem = 'ticket' }
+                    $warn = $now.Blocks -eq 1 -and $now.Status.Contains($dsViewMapWarn) -and $now.Status.Contains('Keep this list message.')
+                }
+                $empty = -not $now.Names -and -not $now.Marks -and $now.Closed -and -not $now.Boxes.Count -and -not $now.Lines.Count
+                Assert-Check ($initial -and $empty -and $warn -and $bytes.Equals((Get-CheckIndexDisk)) -and
+                    $ui.ModelsText.Text -ceq 'Keep the Models status') "Ready only drops both row and card but keeps the failure (C3a-view-list-filter-$lost, initial $initial, row [$($now.Names)], closed $($now.Closed), status [$($now.Status)])"
+                Update-DatasetsView; Update-HfJobs
+                $late = Invoke-CheckViewGuard { & $dsClick $button; $boxes[0].SelectedItem = 'ticket' }
+                $quiet = -not $late.Names -and $late.Closed -and $late.Blocks -eq 0 -and $late.Status -ceq $now.Status -and
+                    $script:dsCalls.Count -eq 4 -and -not $script:hfJobs.Count
+                $ui.DatasetsReadyChk.IsChecked = $false
+                & $dsClick $ui.DatasetsReadyChk
+                Open-CheckViewCard
+                $fresh = Get-CheckView
+                $waiting = $fresh.Waiting -and $fresh.Marks -ceq 'needs mapping' -and $fresh.Status -ceq $dsCoreHint -and $fresh.Pair -ceq ',' -and
+                    -not ($fresh.Lines -cmatch '^One example|^User$|^Assistant$') -and -not $fresh.Warning
+                Assert-Check ($quiet -and $waiting -and $bytes.Equals((Get-CheckIndexDisk)) -and $script:dsCalls.Count -eq 7) "old controls do nothing after filtering and a new card waits for choices (C3a-view-list-filter-$lost-reopen, quiet $quiet, attempts $($late.Blocks), waiting $waiting, calls $($script:dsCalls.Count))"
+            }
+        }
     }
 
     $script:mTab = 'Search'; $script:mSelected = 'a/coder-GGUF'
