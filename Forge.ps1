@@ -5098,16 +5098,26 @@ function Update-DatasetsView {
         $shown++
         $row = Get-DatasetRow $item $info
         $color = if ($row.State -in 'needs mapping', 'needs your token') { Get-FitColor 'partly' } else { Get-FitColor $row.State }
-        $top = [Windows.Controls.DockPanel]::new()
+        # Give the whole first line to the name. Keep the mark beside its note below.
+        $lines = [Windows.Controls.Grid]::new()
+        foreach ($width in [Windows.GridLength]::Auto, [Windows.GridLength]::new(1, 'Star')) {
+            $col = [Windows.Controls.ColumnDefinition]::new(); $col.Width = $width
+            $lines.ColumnDefinitions.Add($col)
+            $line = [Windows.Controls.RowDefinition]::new(); $line.Height = [Windows.GridLength]::Auto
+            $lines.RowDefinitions.Add($line)
+        }
+        $title = New-ModelsLine $item.Repo '' 13.5 'Medium'
+        $title.TextWrapping = 'Wrap'; $title.TextTrimming = 'None'
+        $title.Margin = [Windows.Thickness]::new(0, 0, 0, 3)
+        [Windows.Controls.Grid]::SetColumnSpan($title, 2)
+        [void]$lines.Children.Add($title)
         $mark = New-ModelsLine $row.State $color 12 'SemiBold'
-        $mark.Margin = [Windows.Thickness]::new(10, 0, 0, 0)
-        [Windows.Controls.DockPanel]::SetDock($mark, 'Right')
-        [void]$top.Children.Add($mark)
-        [void]$top.Children.Add((New-ModelsLine $item.Repo '' 13.5 'Medium'))
-        $lines = [Windows.Controls.StackPanel]::new()
-        [void]$lines.Children.Add($top)
+        if ($row.State) { $mark.Margin = [Windows.Thickness]::new(0, 0, 8, 0) }
+        [Windows.Controls.Grid]::SetRow($mark, 1)
+        [void]$lines.Children.Add($mark)
         $note = New-ModelsLine $row.Sub '#A3A9B5' 12 ''
-        $note.Margin = [Windows.Thickness]::new(0, 3, 0, 0)
+        $note.TextWrapping = 'Wrap'; $note.TextTrimming = 'None'
+        [Windows.Controls.Grid]::SetRow($note, 1); [Windows.Controls.Grid]::SetColumn($note, 1)
         [void]$lines.Children.Add($note)
         $b = [Windows.Controls.Button]::new()
         $b.Content = $lines; $b.Style = $win.FindResource('Row'); $b.Margin = [Windows.Thickness]::new(0)
@@ -7678,6 +7688,10 @@ if ($SelfTest) {
                 $top = $b.Content.Children[0].Children
                 [pscustomobject]@{ Title = $top[1]; Mark = $top[0]; Note = $b.Content.Children[1] }
             }
+            if ($b.Content -is [Windows.Controls.Grid]) {
+                $cells = $b.Content.Children
+                [pscustomobject]@{ Title = $cells[0]; Mark = $cells[1]; Note = $cells[2] }
+            }
         }
     }
     $dsListText = @'
@@ -7956,6 +7970,33 @@ if ($SelfTest) {
         $dsOneItem = & $dsReviewInfo $dsConversations
         $dsSequence = & $dsReviewInfo $dsOther
         Assert-Check ($dsOneItem.Shape.Kind -ceq 'chat' -and ($dsOneItem.Columns.ItemFields -join ',') -ceq 'from,value' -and ($dsSequence.Columns.Type -join ',') -ceq 'other,other,other,other,other') "a chat item needs one object and a Sequence stays other in a reply (C1R-chat, fields [$($dsOneItem.Columns.ItemFields)], others [$($dsSequence.Columns.Type)])"
+
+        # Inspect the actual control tree, apart from the reader used by the other checks.
+        $dsLongName = ('a' * 96) + '/' + ('b' * 96)
+        & $dsReviewList ('[{"id":"' + $dsLongName + '","tags":["modality:text"],"downloads":42},{"id":"d/map","tags":["modality:text"]},{"id":"d/lock","gated":"auto"},{"id":"d/photo","tags":["modality:image"]}]') ''
+        Update-HfJobs; & $dsFinish 'dinfo' (& $ans $true 200 $dsPlain)
+        Update-HfJobs; & $dsFinish 'dinfo' (& $ans $true 200 $dsMapping)
+        $dsButton = $ui.DatasetsList.Children[0]
+        $dsTree = $dsButton.Content
+        $dsPositions = @(); $dsContentOk = $false; $dsWrapOk = $false
+        $dsLayout = "$($dsTree.GetType().Name) with $($dsTree.Children.Count) children"
+        if ($dsTree -is [Windows.Controls.Grid] -and $dsTree.Children.Count -eq 3) {
+            foreach ($dsCell in $dsTree.Children) {
+                $dsPositions += "$([Windows.Controls.Grid]::GetRow($dsCell))/$([Windows.Controls.Grid]::GetColumn($dsCell))/$([Windows.Controls.Grid]::GetColumnSpan($dsCell))"
+            }
+            $dsNameBlock, $dsMarkBlock, $dsNoteBlock = $dsTree.Children
+            $dsContentOk = $dsTree.RowDefinitions.Count -eq 2 -and $dsTree.ColumnDefinitions.Count -eq 2 -and $dsNameBlock.Text -ceq $dsLongName
+            $dsContentOk = $dsContentOk -and $dsMarkBlock.Text -ceq 'ready' -and $dsNoteBlock.Text -ceq "plain text $dsDot 42 downloads"
+            $dsTree.Measure([Windows.Size]::new(240, [double]::PositiveInfinity))
+            $dsWrapOk = $dsNameBlock.TextWrapping -eq 'Wrap' -and $dsNameBlock.TextTrimming -eq 'None' -and $dsNameBlock.DesiredSize.Height -gt 2 * $dsNameBlock.FontSize
+            $dsLayout += ", name length $($dsNameBlock.Text.Length), wrap $($dsNameBlock.TextWrapping), trim $($dsNameBlock.TextTrimming), mark [$($dsMarkBlock.Text)]"
+        } elseif ($dsTree -is [Windows.Controls.StackPanel]) {
+            $dsTop = $dsTree.Children[0].Children
+            $dsLayout += ", top mark [$($dsTop[0].Text)], name length $($dsTop[1].Text.Length), wrap $($dsTop[1].TextWrapping)"
+        }
+        Assert-Check (($dsPositions -join ',') -ceq '0/0/2,1/0/1,1/1/1' -and $dsContentOk -and $dsWrapOk) "the full name wraps above the mark and its note (C1R-board, $dsLayout, row/column/span [$dsPositions], content $dsContentOk, wrapped $dsWrapOk)"
+        $dsColors = (@(& $dsReadRows) | ForEach-Object { "$($_.Mark.Text)=$($_.Mark.Foreground.Color)" }) -join ','
+        Assert-Check ($dsColors -ceq 'ready=#FF5FD39A,needs mapping=#FFF2C14E,needs your token=#FFF2C14E,not for training=#FFA3A9B5' -and $dsButton.Style -eq $win.FindResource('Row') -and -not $dsButton.IsHitTestVisible -and -not $dsButton.Focusable) "the list keeps the row style and mark colors with no selection (C1R-colors, marks [$dsColors], focus $($dsButton.Focusable), clicks $($dsButton.IsHitTestVisible))"
     } finally {
         ${function:Start-HfJob} = $dsKeepJob; $script:hfJobs = $dsKeepJobs
         $script:dItems = $dsKeepItems; $script:dQueue = $dsKeepQueue; $script:dCache = $dsKeepCache; $script:dSlowUntil = $dsKeepSlow
