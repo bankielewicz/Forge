@@ -4804,6 +4804,8 @@ $script:dTab = ''; $script:dQuery = ''; $script:dCursor = ''; $script:dStatus = 
 $script:dItems = @()
 $script:dByName = @{}    # one row per name in this list, including names to keep private
 $script:dCache = @{}     # only final viewer answers, by owner/name
+$script:datasetsFile = Join-Path $dataDir 'datasets.json'
+$script:dRecords = $null    # Read the choices only when needed. Keep them out of the viewer cache.
 $script:dQueue = [System.Collections.Generic.Queue[object]]::new()
 $script:dSlowUntil = [datetime]::MinValue
 
@@ -4942,7 +4944,10 @@ function Test-DatasetViewer($item, $info) {
     if (-not (Test-DatasetRepo $item.Repo) -or $item.Private -or $item.Gated -or
         $item.HasText -isnot [bool] -or -not $item.HasText) { return $false }
     $listed = $script:dByName[$item.Repo]
-    if ($listed.Private -or $listed.Gated -or $script:dCache[$item.Repo].Shape.Mark -eq 'NeedsToken') { return $false }
+    $cached = $script:dCache[$item.Repo]
+    if ($listed.Private -or $listed.Gated -or ($listed -and -not $listed.HasText) -or
+        $cached.NoParquet -or $cached.Shape.Mark -eq 'NeedsToken') { return $false }
+    if ($info.Repo -and -not $item.Repo.Equals($info.Repo)) { return $false }
     return (-not $info.NoParquet -and $info.Shape.Mark -ne 'NeedsToken' -and
         (Test-DatasetName $info.Config) -and (Test-DatasetName $info.PreviewSplit))
 }
@@ -5008,11 +5013,11 @@ function Convert-DatasetParquet($a, $item, $info) {
         foreach ($part in $splits) {
             if ($hasFiles -and -not $part.Files.Count) { return $null }
         }
-        return [pscustomobject]@{
+        $result = [pscustomobject]@{
             Repo = $item.Repo; Config = $info.Config; Columns = $info.Columns
             Splits = $splits; PreviewSplit = $info.PreviewSplit; NoParquet = -not $hasFiles
-            Shape = [DatasetShape]::Read($info.Columns, $item.HasText, $hasFiles, $item.Gated, $false)
         }
+        return (Get-DatasetInfo $item $result)
     } catch { return $null }
     finally { if ($doc) { $doc.Dispose() } }
 }
@@ -5126,6 +5131,110 @@ function Convert-DatasetPreview($a, $item, $info, [DatasetShape]$shape = $info.S
     finally { if ($doc) { $doc.Dispose() } }
 }
 
+function Get-DatasetTextNames($columns) {
+    $seen = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+    foreach ($column in $columns) {
+        if ('string'.Equals($column.Type) -and (Test-DatasetName $column.Name) -and $seen.Add($column.Name)) { $column.Name }
+    }
+}
+
+function Test-DatasetPair($config, $ask, $answer) {
+    return ((Test-DatasetName $config) -and (Test-DatasetName $ask) -and
+        (Test-DatasetName $answer) -and -not $ask.Equals($answer))
+}
+
+# A favorite is just a name for the offline list. Only a choice has a config and columns.
+function ConvertFrom-DatasetsData([string]$json) {
+    $doc = $null
+    try {
+        $doc = [System.Text.Json.JsonDocument]::Parse($json)
+        $root = Get-DatasetJsonFields $doc.RootElement
+        if ($root.psbase.Count -ne 2) { return $null }
+        $names = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+        $favorites = @(foreach ($value in $root['favorites'].EnumerateArray()) {
+            $repo = $value.GetString()
+            if (-not (Test-DatasetRepo $repo) -or -not $names.Add($repo)) { return $null }
+            $repo
+        })
+        $choices = [System.Collections.Generic.HashSet[object]]::new()
+        $mappings = @(foreach ($entry in $root['mappings'].EnumerateArray()) {
+            $fields = Get-DatasetJsonFields $entry
+            if ($fields.psbase.Count -ne 4) { return $null }
+            $repo = $fields['repo'].GetString(); $config = $fields['config'].GetString()
+            $ask = $fields['ask'].GetString(); $answer = $fields['answer'].GetString()
+            if (-not (Test-DatasetRepo $repo) -or -not (Test-DatasetPair $config $ask $answer) -or
+                -not $choices.Add([Tuple]::Create($repo, $config))) { return $null }
+            @{ repo = $repo; config = $config; ask = $ask; answer = $answer }
+        })
+        return @{ favorites = $favorites; mappings = $mappings }
+    } catch { return $null }
+    finally { if ($doc) { $doc.Dispose() } }
+}
+
+# A missing file is empty. A broken or unreadable file must not be replaced.
+# Each writer works on a fresh copy and leaves the current choices alone until the move succeeds.
+function Get-DatasetsData([switch]$Fresh) {
+    if (Test-UserFileBlocked $script:datasetsFile) { return $null }
+    if (-not $Fresh -and $script:dRecords) { return $script:dRecords }
+    try {
+        $json = [IO.File]::ReadAllText($script:datasetsFile, [Text.UTF8Encoding]::new($false, $true))
+        $record = ConvertFrom-DatasetsData $json
+    } catch [IO.FileNotFoundException] {
+        $record = @{ favorites = @(); mappings = @() }
+    } catch { return $null }
+    if (-not $Fresh) { $script:dRecords = $record }
+    return $record
+}
+
+function Save-DatasetsData($data) {
+    $path = $script:datasetsFile
+    $temp = $path + '.' + [guid]::NewGuid().ToString('N') + '.tmp'
+    if ((Test-UserFileBlocked $path) -or (Test-UserFileBlocked $temp)) { return $false }
+    $created = $false
+    try {
+        $json = ConvertTo-Json -InputObject $data -Depth 4 -Compress -WarningAction Stop
+        $record = ConvertFrom-DatasetsData $json
+        if (-not $record) { return $false }
+        $bytes = [Text.UTF8Encoding]::new($false, $true).GetBytes($json)
+        $stream = [IO.File]::Open($temp, 'CreateNew', 'Write', 'None')
+        $created = $true
+        try { $stream.Write($bytes, 0, $bytes.Length) } finally { $stream.Dispose() }
+        [IO.File]::Move($temp, $path, $true)
+        $created = $false
+        $script:dRecords = $record
+        return $true
+    } catch { return $false }
+    finally {
+        if ($created -and -not (Test-UserFileBlocked $temp)) {
+            try { [IO.File]::Delete($temp) } catch { }
+        }
+    }
+}
+
+function Set-DatasetFavorite($repo, $on) {
+    if (-not (Test-DatasetRepo $repo) -or $on -isnot [bool]) { return $false }
+    $data = Get-DatasetsData -Fresh
+    if (-not $data) { return $false }
+    $data.favorites = @($data.favorites | Where-Object { -not $_.Equals($repo) })
+    if ($on) { $data.favorites = @($repo) + $data.favorites }
+    return (Save-DatasetsData $data)
+}
+
+function Set-DatasetMapping($item, $config, $ask, $answer) {
+    if (-not (Test-DatasetRepo $item.Repo) -or -not (Test-DatasetPair $config $ask $answer)) { return $false }
+    $info = Get-DatasetInfo $item
+    if (-not $info -or $info.NoParquet -or -not $config.Equals($info.Config)) { return $false }
+    $shape = [DatasetShape]::Read($info.Columns, $true, $true, $false, $false, $ask, $answer)
+    if ($shape.Kind -cne 'pairs' -or -not $ask.Equals($shape.Ask) -or -not $answer.Equals($shape.Answer)) { return $false }
+    $data = Get-DatasetsData -Fresh
+    if (-not $data) { return $false }
+    $data.mappings = @($data.mappings | Where-Object { -not ($_.repo.Equals($item.Repo) -and $_.config.Equals($config)) })
+    $data.mappings += @{ repo = $item.Repo; config = $config; ask = $ask; answer = $answer }
+    if (-not (Save-DatasetsData $data)) { return $false }
+    if ($script:dByName[$item.Repo]) { Update-DatasetsView }
+    return $true
+}
+
 function Get-DatasetRow($item, $info) {
     $shape = $info.Shape
     $downloads = (Format-Count $item.Downloads).Replace(' ', '')
@@ -5141,7 +5250,7 @@ function Get-DatasetRow($item, $info) {
         }
         'NeedsMapping' {
             $state = 'needs mapping'
-            $count = @($info.Columns | Where-Object { $_.Name -and $_.Type -eq 'string' }).Count
+            $count = @(Get-DatasetTextNames $info.Columns).Count
             $words = 'zero', 'one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine', 'ten'
             if ($count -le 10) { $count = $words[$count] }
             $sub = "$count text columns"
@@ -5155,11 +5264,30 @@ function Get-DatasetRow($item, $info) {
     return [pscustomobject]@{ State = $state; Sub = $sub }
 }
 
-# A gate or a lack of text takes precedence over columns saved from an earlier list.
-function Get-DatasetInfo($item) {
-    if ($item.Gated) { return @{ Shape = [DatasetShape]::Read($null, $true, $true, $true, $false) } }
-    if (-not $item.HasText) { return @{ Shape = [DatasetShape]::Read($null, $false, $true, $false, $false) } }
-    return $script:dCache[$item.Repo]
+# Check the current list even for a row from an earlier request. Never put a choice in the schema cache.
+function Get-DatasetInfo($item, $info = $null) {
+    if (-not (Test-DatasetRepo $item.Repo)) { return $null }
+    $listed = $script:dByName[$item.Repo]
+    if ($item.Private -or $listed.Private) { return $null }
+    if (-not $info) { $info = $script:dCache[$item.Repo] }
+    if ($item.Gated -or $listed.Gated -or $info.Shape.Mark -eq 'NeedsToken') {
+        return @{ Shape = [DatasetShape]::Read($null, $true, $true, $true, $false) }
+    }
+    if (-not $item.HasText -or ($listed -and -not $listed.HasText)) {
+        return @{ Shape = [DatasetShape]::Read($null, $false, $true, $false, $false) }
+    }
+    if (-not $info -or -not (Test-DatasetName $info.Config)) { return $info }
+    $pair = $null
+    if (-not $info.NoParquet) {
+        foreach ($choice in (Get-DatasetsData).mappings) {
+            if ($choice.repo.Equals($item.Repo) -and $choice.config.Equals($info.Config)) { $pair = $choice; break }
+        }
+    }
+    $shape = [DatasetShape]::Read($info.Columns, $true, (-not $info.NoParquet), $false, $false, $pair.ask, $pair.answer)
+    return [pscustomobject]@{
+        Repo = $item.Repo; Config = $info.Config; Columns = $info.Columns; Shape = $shape
+        Splits = $info.Splits; PreviewSplit = $info.PreviewSplit; NoParquet = [bool]$info.NoParquet
+    }
 }
 
 function Reset-DatasetList {
@@ -8531,6 +8659,177 @@ if ($SelfTest) {
         $longChat = & $read $chat.Replace('"ask"',('"' + ('x' * 250) + '"')).Replace('"answer"','"ok"') $chatInfo.Shape
         $tail = "`nassistant: ok"
         Assert-Check ($longChat -and $longChat.Rows[1].Cells[0] -ceq ('user: ' + ('x' * (193 - $tail.Length)) + $mark + $tail)) 'a long user message leaves room for the assistant inside 200 characters (C2a-chat-limit)'
+    }
+
+    Invoke-WithDatasetSample 'options' {
+        $spaces = @(9..13) + @(28..31) + @(32,133,160,5760) + @(8192..8202) + @(8232,8233,8239,8287,12288)
+        $wrong = @($spaces | Where-Object { Test-DatasetName ([string][char]$_) })
+        $blank = -not (Test-DatasetName $null) -and -not (Test-DatasetName '') -and -not (Test-DatasetName " `t$([char]28)$([char]160)`r`n")
+        Assert-Check ($spaces.Count -eq 29 -and -not $wrong.Count -and $blank -and (Test-DatasetName ([string][char]27)) -and (Test-DatasetName ([string][char]8203))) "blank names follow the trainer for all 29 characters and their neighbors (C2a-blank, wrong [$wrong])"
+        $item = Select-DatasetList @{ id = 'd/choose'; tags = @('modality:text') }
+        $info = Convert-DatasetInfo ('{"dataset_info":{"main":{"features":{"Count":{"dtype":"large_string","_type":"Value"},"\u001c":{"dtype":"string","_type":"Value"},"count":{"dtype":"string","_type":"Value"},"id":{"dtype":"int32","_type":"Value"}}}}}' | ConvertFrom-Json -AsHashtable -NoEnumerate)
+        $note = (Get-DatasetRow $item $info).Sub
+        Assert-Check ($note -ceq 'two text columns') "the list ignores a blank name beside two usable columns (C2a-count, note [$note])"
+        $options = if (-not (Get-MissingFunctions 'Get-DatasetTextNames')) { Get-DatasetTextNames $info.Columns }
+        Assert-Check (($options -join '|') -ceq 'Count|count') "only distinct text names are options in viewer order (C2a-options, names [$($options -join '|')])"
+    }
+
+    Invoke-WithDatasetSample 'record' {
+        $dir = Join-Path ([IO.Path]::GetTempPath()) ('forge-dataset-test-' + [guid]::NewGuid().ToString('N'))
+        $file = Join-Path $dir 'datasets.json'
+        $oldFile = $script:datasetsFile; $oldData = $script:dRecords
+        $oldStatus = $script:dStatus; $oldCursor = $script:dCursor; $oldText = $ui.DatasetsText.Text
+        $oldReady = $ui.DatasetsReadyChk.IsChecked; $oldChildren = @($ui.DatasetsList.Children)
+        $missing = Get-MissingFunctions 'Get-DatasetsData', 'Save-DatasetsData', 'Set-DatasetMapping', 'Set-DatasetFavorite'
+        $checks = @{}; $created = $false
+        try {
+            if ((Test-UserFileBlocked $dir) -or (Test-UserFileBlocked $file) -or (Test-Path -LiteralPath $dir)) { throw 'No test folder.' }
+            New-Item -ItemType Directory -Path $dir -ErrorAction Stop | Out-Null
+            $created = $true
+            $script:datasetsFile = $file; $script:dRecords = $null
+            $script:dStatus = ''; $script:dCursor = ''; $ui.DatasetsReadyChk.IsChecked = $false
+            $first = '{"dataset_info":{"main":{"features":{"Count":{"_type":"Value","dtype":"large_string"},"count":{"_type":"Value","dtype":"string"},"id":{"_type":"Value","dtype":"int32"},"\u001c":{"_type":"Value","dtype":"string"}},"splits":{"train":{"num_examples":9}}}}}'
+            $other = '{"dataset_info":{"Main":{"features":{"messages":[{"role":{"_type":"Value","dtype":"string"},"content":{"_type":"Value","dtype":"string"}}],"-q":{"_type":"Value","dtype":"string"}," reply text ":{"_type":"Value","dtype":"large_string"}},"splits":{"train":{}}}}}'
+            $repo = 'd/choose'
+            $schema = Convert-DatasetInfo ($first | ConvertFrom-Json -AsHashtable -NoEnumerate)
+            $chat = Convert-DatasetInfo ($other | ConvertFrom-Json -AsHashtable -NoEnumerate)
+            $schema | Add-Member NoteProperty Preview 'Never save this example.'
+            $script:dCache[$repo] = $schema
+            Add-DatasetEntries @(@{ id = $repo; tags = @('modality:text') }, @{ id = 'd/photo'; tags = @('modality:image') })
+            $item = $script:dByName[$repo]
+            Update-DatasetsView
+            $before = $ui.DatasetsText.Text
+            $initial = @(& $dsReadRows)
+            Assert-Check ($initial[0].Mark.Text -ceq 'needs mapping' -and $before -ceq '2 datasets in this list. 0 are ready for a training run.') "an unchosen pair stays out of the ready count (C2a-before, status [$before])"
+            if (-not $missing) {
+                $data = Get-DatasetsData
+                $checks.empty = $oldFile -ceq (Join-Path $dataDir 'datasets.json') -and $data -and -not $data.favorites.Count -and -not $data.mappings.Count -and -not (Test-Path -LiteralPath $file)
+                $saved = Set-DatasetMapping $item 'main' 'count' 'Count'
+                $script:dRecords = $null
+                $data = Get-DatasetsData
+                $chosen = (Get-DatasetInfo $item).Shape
+                $checks.reload = $saved -and $data.mappings.Count -eq 1 -and -not $data.favorites.Count -and $chosen.Kind -ceq 'pairs' -and $chosen.Ask -ceq 'count' -and $chosen.Answer -ceq 'Count'
+                $raw = [IO.File]::ReadAllText($file)
+                $disk = $raw | ConvertFrom-Json -AsHashtable -NoEnumerate
+                $checks.minimal = $disk.Count -eq 2 -and $disk.mappings.Count -eq 1 -and $disk.mappings[0].Count -eq 4 -and $raw -notmatch 'example|preview|rows|url|https:|shape|mark|error|gated|private'
+            }
+            Assert-Check ($checks.empty -eq $true) "a missing dataset file reads as empty and stays absent (C2a-empty, missing [$missing])"
+            Assert-Check ($checks.reload -eq $true) "a mapping reloads both names in order without making a favorite (C2a-reload, kind [$($chosen.Kind)], pair [$($chosen.Ask)|$($chosen.Answer)])"
+            Assert-Check ($checks.minimal -eq $true) 'only the dataset, config and two names reach the mapping on disk (C2a-minimal)'
+            $after = $ui.DatasetsText.Text; $shown = @(& $dsReadRows)
+            $ui.DatasetsReadyChk.IsChecked = $true; & $dsClick $ui.DatasetsReadyChk
+            $filtered = @(& $dsReadRows); $status = $ui.DatasetsText.Text
+            $checks.ready = $after -ceq '2 datasets in this list. 1 is ready for a training run.' -and $shown[0].Mark.Text -ceq 'ready' -and $shown[0].Note.Text -like 'questions *'
+            Assert-Check ($checks.ready -and $filtered.Count -eq 1 -and $filtered[0].Title.Text -ceq $repo -and $filtered[0].Mark.Text -ceq 'ready' -and $status -ceq '1 dataset in this list. 1 is ready for a training run.') "saving the pair updates the real list and Ready only (C2a-ready, after [$after], filtered [$status])"
+            $ui.DatasetsReadyChk.IsChecked = $false; & $dsClick $ui.DatasetsReadyChk
+            if (-not $missing) {
+                $checks.separate = $schema.Shape.Mark -eq 'NeedsMapping' -and (Get-DatasetInfo $item).Shape.Kind -ceq 'pairs'
+                $script:dCache[$repo] = $chat
+                $checks.auto = (Get-DatasetInfo $item).Shape.Kind -ceq 'chat'
+                $saveChat = Set-DatasetMapping $item 'Main' '-q' ' reply text '
+                $second = Select-DatasetList @{ id = 'd/second'; tags = @('modality:text') }
+                $script:dCache[$second.Repo] = $schema
+                $saveSecond = Set-DatasetMapping $second 'main' 'count' 'Count'
+                $script:dCache[$repo] = $schema
+                $replace = Set-DatasetMapping $item 'main' 'Count' 'count'
+                $script:dRecords = $null
+                $data = Get-DatasetsData
+                $now = (Get-DatasetInfo $item).Shape; $kept = (Get-DatasetInfo $second).Shape
+                $checks.replace = $saveSecond -and $replace -and $data.mappings.Count -eq 3 -and $now.Ask -ceq 'Count' -and $now.Answer -ceq 'count' -and $kept.Ask -ceq 'count' -and $kept.Answer -ceq 'Count'
+                $script:dCache[$repo] = $chat
+                $mapped = (Get-DatasetInfo $item).Shape
+                $checks.config = $checks.auto -and $saveChat -and $mapped.Kind -ceq 'pairs' -and $mapped.Ask -ceq '-q' -and $mapped.Answer -ceq ' reply text ' -and $chat.Shape.Kind -ceq 'chat'
+                $on = Set-DatasetFavorite $repo $true
+                $script:dRecords = $null
+                $fav = Get-DatasetsData
+                $off = Set-DatasetFavorite $repo $false
+                $script:dRecords = $null
+                $plain = Get-DatasetsData
+                $checks.favorite = $on -and $off -and ($fav.favorites -join ',') -ceq $repo -and $plain -and -not $plain.favorites.Count -and $plain.mappings.Count -eq 3 -and (Get-DatasetInfo $item).Shape.Answer -ceq ' reply text '
+                $changed = foreach ($json in $other.Replace(' reply text ','reply text'), $other.Replace('large_string','int64')) {
+                    $script:dCache[$repo] = Convert-DatasetInfo ($json | ConvertFrom-Json -AsHashtable -NoEnumerate)
+                    (Get-DatasetInfo $item).Shape.Kind
+                }
+                $checks.stale = ($changed -join ',') -ceq 'chat,chat'
+                $script:dCache[$repo] = $schema
+                $invalid = @(
+                    (Set-DatasetMapping $item 'main' 'Count' 'Count'), (Set-DatasetMapping $item 'main' 'id' 'Count'),
+                    (Set-DatasetMapping $item 'main' 'Count' 'gone'), (Set-DatasetMapping $item 'main' ([string][char]28) 'count'),
+                    (Set-DatasetMapping $item 'main' @('count') 'Count'), (Set-DatasetMapping $item 'Main' 'count' 'Count'),
+                    (Set-DatasetMapping $item 'main' 'Count' $null), (Set-DatasetFavorite 'd/../x' $true),
+                    (Set-DatasetFavorite @('d/one') $true), (Set-DatasetFavorite $repo 'true')
+                )
+                $checks.invalid = $invalid.Count -eq 10 -and -not ($invalid -ne $false) -and (Get-DatasetInfo $item).Shape.Ask -ceq 'Count'
+                $good = [IO.File]::ReadAllText($file)
+                $guard = ${function:Test-UserFileBlocked}
+                $blocked = [System.Collections.Generic.List[string]]::new()
+                try {
+                    ${function:Test-UserFileBlocked} = {
+                        param($path)
+                        if (& $guard $path) { return $true }
+                        if (($path -ceq $file) -eq $blockFile) { $blocked.Add($path); return $true }
+                        return $false
+                    }
+                    $blockFile = $true
+                    $blockMain = Save-DatasetsData $fav
+                    $blockFile = $false
+                    $blockTemp = Save-DatasetsData $fav
+                } finally { ${function:Test-UserFileBlocked} = $guard }
+                $checks.block = $blockMain -eq $false -and $blockTemp -eq $false -and $blocked.Contains($file) -and $blocked.Count -ge 2 -and [IO.File]::ReadAllText($file) -ceq $good
+                # Permit reads of this test file, but hold it against a replacement.
+                $lock = [IO.File]::Open($file, 'Open', 'Read', 'Read')
+                try { $failed = Set-DatasetMapping $item 'main' 'count' 'Count' } finally { $lock.Dispose() }
+                $checks.failure = $failed -eq $false -and (Get-DatasetInfo $item).Shape.Ask -ceq 'Count' -and [IO.File]::ReadAllText($file) -ceq $good -and @(Get-ChildItem -LiteralPath $dir -Force).Count -eq 1
+                $script:dRecords = $null
+                $checks.failure = $checks.failure -and (Get-DatasetInfo $item).Shape.Ask -ceq 'Count'
+            }
+            Assert-Check ($checks.separate -eq $true) 'a choice never changes the cached columns or their automatic mark (C2a-cache)'
+            Assert-Check ($checks.replace -eq $true) 'a new pair replaces only the choice for this dataset and config (C2a-replace)'
+            Assert-Check ($checks.config -eq $true) 'a second config keeps its own pair with a dash and spaces beside a chat list (C2a-config)'
+            Assert-Check ($checks.favorite -eq $true) 'adding and removing a favorite leaves all choices in place (C2a-favorite)'
+            Assert-Check ($checks.stale -eq $true) 'a changed type or name restores the automatic chat mark (C2a-stale)'
+            Assert-Check ($checks.invalid -eq $true) 'a choice requires two different current text columns and each input has its own type (C2a-invalid)'
+            Assert-Check ($checks.block -eq $true) 'the guard can block either the test file or its temporary sibling (C2a-block)'
+            Assert-Check ($checks.failure -eq $true) 'a failed replacement keeps the earlier file and choice and leaves no extra file (C2a-failure)'
+
+            $noFiles = '{"parquet_files":[],"pending":[],"failed":[],"partial":false}'
+            $empty = Convert-DatasetParquet (& $ans $true 200 $noFiles) $item $schema
+            $script:dCache[$repo] = $empty
+            $absence = Get-DatasetInfo $item
+            Receive-DatasetInfo (& $ans $false 403 '') $item
+            $denied = Get-DatasetInfo $item
+            Assert-Check ($absence.NoParquet -and $absence.Shape.Mark -eq 'NotForTraining' -and $denied.Shape.Mark -eq 'NeedsToken') 'no files and a viewer refusal take precedence over a choice (C2a-access)'
+            $script:dCache[$repo] = $schema
+            $old = Select-DatasetList @{ id = $repo; tags = @('modality:text') }
+            Add-DatasetEntries @{ id = $repo; gated = 'manual' }
+            $gate = (Get-DatasetInfo $old).Shape.Mark
+            $gateUri = Get-DatasetPreviewUri $old $schema
+            Add-DatasetEntries @{ id = $repo; private = $true }
+            $private = Get-DatasetInfo $old
+            Update-DatasetsView
+            $remaining = @(& $dsReadRows)
+            Assert-Check ($gate -eq 'NeedsToken' -and -not $gateUri -and $null -eq $private -and -not (Get-DatasetParquetUri $old $schema) -and $remaining.Count -eq 1 -and $remaining[0].Title.Text -ceq 'd/photo') "an older row cannot undo a newer gate or private flag (C2a-repeat, gate [$gate], rows [$($remaining.Count)])"
+
+            $badCount = 0
+            if (-not $missing) {
+                $badPair = '{"favorites":[],"mappings":[{"repo":"d/choose","config":"main","ask":"Count","answer":"count"}]}'
+                foreach ($bad in '{', '[]', '{"favorites":[["d/a"]],"mappings":[]}', '{"favorites":["d/../a"],"mappings":[]}',
+                    $badPair.Replace('"main"','12'), $badPair.Replace('"Count"','["Count"]'), $badPair.Replace('"Count"','"count"'),
+                    $badPair.Replace('"count"','"\u001f"'), $badPair.Replace(',"answer":"count"','')) {
+                    if (Test-UserFileBlocked $file) { throw 'The test path is blocked.' }
+                    [IO.File]::WriteAllText($file, $bad)
+                    $script:dRecords = $null
+                    if ($null -eq (Get-DatasetsData) -and (Set-DatasetFavorite 'd/a' $true) -eq $false -and [IO.File]::ReadAllText($file) -ceq $bad) { $badCount++ }
+                }
+            }
+            Assert-Check ($badCount -eq 9) "a broken record cannot supply a choice or be overwritten (C2a-broken, refused [$badCount])"
+        } finally {
+            $script:datasetsFile = $oldFile; $script:dRecords = $oldData
+            $script:dStatus = $oldStatus; $script:dCursor = $oldCursor; $ui.DatasetsText.Text = $oldText
+            $ui.DatasetsReadyChk.IsChecked = $oldReady; $ui.DatasetsList.Children.Clear()
+            foreach ($child in $oldChildren) { [void]$ui.DatasetsList.Children.Add($child) }
+            if ($created -and -not (Test-UserFileBlocked $dir)) { Remove-Item -LiteralPath $dir -Recurse -Force -ErrorAction Stop }
+        }
     }
 
     $script:mTab = 'Search'; $script:mSelected = 'a/coder-GGUF'
