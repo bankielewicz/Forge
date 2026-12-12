@@ -43,8 +43,7 @@ def read_arguments(argv):
 
 def event_line(event, **fields):
     if event in ("step", "done") and not math.isfinite(fields["loss"]):
-        event = "error"
-        fields = {"kind": "other", "text": "The loss is not a number."}
+        raise LossError()
 
     line = {"forge": 1, "event": event}
     if event == "phase":
@@ -80,6 +79,16 @@ def done_loss(losses):
     return round(mean(losses[-10:]), 4)
 
 
+class LossError(Exception):
+    def __init__(self):
+        super().__init__("The loss is not a number.")
+
+
+class NoChatTemplateError(Exception):
+    def __init__(self):
+        super().__init__("The model has no chat template.")
+
+
 class NoGpuError(Exception):
     """There is no CUDA GPU for this run."""
 
@@ -105,6 +114,8 @@ def error_kind(error):
 
 
 def error_text(error):
+    if isinstance(error, (LossError, NoChatTemplateError)):
+        return str(error)
     if error_kind(error) == "other":
         return f"{type(error).__name__}: {error}"
     return str(error)
@@ -123,7 +134,7 @@ def read_rows(path, count, read_parquet):
     elif not path.is_file():
         raise FileNotFoundError(f"Data file or folder not found: {path}")
     elif path.name.endswith(".jsonl"):
-        with path.open(encoding="utf-8") as stream:
+        with path.open(encoding="utf-8-sig") as stream:
             for number, line in enumerate(stream, start=1):
                 if not line.strip():
                     continue
@@ -143,7 +154,8 @@ def read_rows(path, count, read_parquet):
         raise ValueError("Use a .jsonl file, a .parquet file or a folder of .parquet files.")
 
     for file in files:
-        rows.extend(read_parquet(file)[:count - len(rows)])
+        remaining = count - len(rows)
+        rows.extend(read_parquet(file, remaining)[:remaining])
         if len(rows) == count:
             break
     return rows
@@ -201,6 +213,9 @@ def make_messages(row, kind, column, ask, answer):
 
 
 def make_examples(rows, tokenizer, tokens, kind, column, ask, answer):
+    if kind in ("chat", "pairs") and not getattr(tokenizer, "chat_template", None):
+        raise NoChatTemplateError()
+
     examples = []
     skipped = 0
     for row in rows:
@@ -211,9 +226,13 @@ def make_examples(rows, tokenizer, tokens, kind, column, ask, answer):
         if kind == "text":
             text = value
         else:
-            text = tokenizer.apply_chat_template(
-                value, tokenize=False, add_generation_prompt=False
-            )
-        ids = tokenizer.encode(text, add_special_tokens=False)
+            try:
+                text = tokenizer.apply_chat_template(
+                    value, tokenize=False, add_generation_prompt=False
+                )
+            except Exception:
+                skipped += 1
+                continue
+        ids = tokenizer.encode(text, add_special_tokens=(kind == "text"))
         examples.append(ids[:tokens])
     return examples, skipped

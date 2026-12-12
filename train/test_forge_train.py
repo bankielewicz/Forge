@@ -5,6 +5,7 @@ import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
+from unittest.mock import Mock
 
 import forge_train
 
@@ -168,12 +169,19 @@ class EventTests(unittest.TestCase):
             '{"forge": 1, "event": "step", "step": 1, "of": 2, "loss": 0.5}',
         )
 
-    def test_a_non_finite_loss_gives_only_the_error_line(self):
+    def test_a_non_finite_loss_raises_before_a_line_can_be_written(self):
         for loss in (math.nan, math.inf, -math.inf):
             for event, fields in (("step", {"step": 1, "of": 2}), ("done", {"adapter": OUT})):
                 with self.subTest(event=event, loss=loss):
+                    with self.assertRaises(Exception) as caught:
+                        forge_train.event_line(event, loss=loss, **fields)
+                    error = caught.exception
+                    self.assertIsInstance(error, forge_train.LossError)
+                    self.assertEqual(str(error), "The loss is not a number.")
+                    kind = forge_train.error_kind(error)
+                    text = forge_train.error_text(error)
                     self.assertEqual(
-                        forge_train.event_line(event, loss=loss, **fields),
+                        forge_train.event_line("error", kind=kind, text=text),
                         '{"forge": 1, "event": "error", "kind": "other", "text": "The loss is not a number."}',
                     )
 
@@ -239,9 +247,9 @@ class RowTests(unittest.TestCase):
         self.files[path] = rows
         return path
 
-    def read_parquet(self, file):
-        self.opened.append(file)
-        return self.files[file]
+    def read_parquet(self, file, limit):
+        self.opened.append((file, limit))
+        return self.files[file][:limit]
 
     def test_jsonl_skips_blank_lines_and_keeps_the_first_rows_in_order(self):
         path = self.root / "my data.jsonl"
@@ -251,6 +259,12 @@ class RowTests(unittest.TestCase):
         self.assertEqual(forge_train.read_rows(str(path), 2, self.read_parquet), first)
         self.assertEqual(forge_train.read_rows(path, 9, self.read_parquet), first + [{"text": "last"}])
         self.assertEqual(self.opened, [])
+
+    def test_jsonl_accepts_a_byte_order_mark_at_the_start(self):
+        path = self.root / "rows.jsonl"
+        path.write_text('{"text":"caf\u00e9"}\n{"text":"two"}\n', encoding="utf-8-sig")
+        rows = forge_train.read_rows(path, 2, self.read_parquet)
+        self.assertEqual(rows, [{"text": "caf\u00e9"}, {"text": "two"}])
 
     def test_jsonl_stops_before_a_bad_line_after_the_limit(self):
         path = self.root / "rows.jsonl"
@@ -275,7 +289,7 @@ class RowTests(unittest.TestCase):
     def test_one_parquet_file_stops_at_the_count(self):
         path = self.add_parquet("rows.parquet", [{"n": 1}, {"n": 2}, {"n": 3}])
         self.assertEqual(forge_train.read_rows(str(path), 2, self.read_parquet), [{"n": 1}, {"n": 2}])
-        self.assertEqual(self.opened, [path])
+        self.assertEqual(self.opened, [(path, 2)])
 
     def test_folder_uses_name_order_and_stops_in_the_second_file(self):
         self.add_parquet("a.parquet", [{"n": 4}])
@@ -285,13 +299,13 @@ class RowTests(unittest.TestCase):
         (self.root / "0.parquet").mkdir()
         rows = forge_train.read_rows(self.root, 2, self.read_parquet)
         self.assertEqual(rows, [{"n": 1}, {"n": 2}])
-        self.assertEqual(self.opened, [first, second])
+        self.assertEqual(self.opened, [(first, 2), (second, 1)])
 
     def test_full_file_at_the_limit_does_not_open_the_next_file(self):
         first = self.add_parquet("10.parquet", [{"n": 1}])
         self.add_parquet("2.parquet", [{"n": 2}])
         self.assertEqual(forge_train.read_rows(self.root, 1, self.read_parquet), [{"n": 1}])
-        self.assertEqual(self.opened, [first])
+        self.assertEqual(self.opened, [(first, 1)])
 
     def test_folder_reads_past_an_empty_file_and_can_end_before_the_count(self):
         last = self.add_parquet("three.parquet", [{"n": 3}])
@@ -299,7 +313,7 @@ class RowTests(unittest.TestCase):
         middle = self.add_parquet("other.parquet", [])
         rows = forge_train.read_rows(self.root, 9, self.read_parquet)
         self.assertEqual(rows, [{"n": 1}, {"n": 2}, {"n": 3}])
-        self.assertEqual(self.opened, [first, middle, last])
+        self.assertEqual(self.opened, [(first, 9), (middle, 7), (last, 7)])
 
     def test_absent_path_and_folder_without_parquet_give_missing_file(self):
         (self.root / "data.jsonl").touch()
@@ -405,6 +419,7 @@ class MessageTests(unittest.TestCase):
 class Tokenizer:
     def __init__(self, ids):
         self.ids = ids
+        self.chat_template = "a template"
         self.calls = []
 
     def apply_chat_template(self, messages, *, tokenize, add_generation_prompt):
@@ -450,10 +465,49 @@ class ExampleTests(unittest.TestCase):
 
     def test_text_goes_in_as_it_is_and_only_tokens_are_cut(self):
         tokenizer = Tokenizer({" first\n": [100], "x": [11, 4, 7]})
+        del tokenizer.chat_template
         rows = [{"t": " first\n"}, {}, {"t": "  "}, {"t": "x"}, {"t": 8}]
         result = forge_train.make_examples(rows, tokenizer, 2, "text", "t", None, None)
         self.assertEqual(result, ([[100], [11, 4]], 3))
-        self.assertEqual(tokenizer.calls, [("encode", " first\n", False), ("encode", "x", False)])
+        self.assertEqual(tokenizer.calls, [("encode", " first\n", True), ("encode", "x", True)])
+
+    def test_a_template_can_refuse_one_row_and_accept_the_next(self):
+        tokenizer = Tokenizer({"rendered chat": [8, 3]})
+        tokenizer.apply_chat_template = Mock(side_effect=[ValueError("bad order"), "rendered chat"])
+        user = {"role": "user", "content": "One?"}
+        answer = {"role": "assistant", "content": "1"}
+        rows = [{"chat": [user, user, answer]}, {"chat": [user, answer]}]
+        result = forge_train.make_examples(rows, tokenizer, 4, "chat", "chat", None, None)
+        self.assertEqual(result, ([[8, 3]], 1))
+        self.assertEqual(tokenizer.apply_chat_template.call_count, 2)
+        self.assertEqual(tokenizer.calls, [("encode", "rendered chat", False)])
+
+    def test_an_encode_error_is_not_a_refused_row(self):
+        tokenizer = Tokenizer({})
+        tokenizer.encode = Mock(side_effect=ValueError("cannot encode"))
+        with self.assertRaisesRegex(ValueError, "cannot encode"):
+            forge_train.make_examples([{"q": "One?", "a": "1"}], tokenizer, 4, "pairs", None, "q", "a")
+
+    def test_chat_and_pairs_need_a_template_even_before_the_first_row(self):
+        for kind in ("chat", "pairs"):
+            for template in (None, ""):
+                with self.subTest(kind=kind, template=template):
+                    tokenizer = Tokenizer({})
+                    tokenizer.chat_template = template
+                    with self.assertRaises(Exception) as caught:
+                        forge_train.make_examples([], tokenizer, 4, kind, "chat", "q", "a")
+                    error = caught.exception
+                    self.assertIsInstance(error, forge_train.NoChatTemplateError)
+                    self.assertEqual(forge_train.error_kind(error), "other")
+                    self.assertEqual(forge_train.error_text(error), "The model has no chat template.")
+                    self.assertEqual(tokenizer.calls, [])
+
+    def test_a_tokenizer_can_lack_the_template_attribute(self):
+        tokenizer = Tokenizer({})
+        del tokenizer.chat_template
+        with self.assertRaises(Exception) as caught:
+            forge_train.make_examples([], tokenizer, 4, "chat", "chat", None, None)
+        self.assertIsInstance(caught.exception, forge_train.NoChatTemplateError)
 
     def test_no_usable_rows_make_no_calls(self):
         tokenizer = Tokenizer({})
