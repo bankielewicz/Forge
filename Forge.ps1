@@ -5431,9 +5431,15 @@ function Test-DatasetFile($entry, $name) {
     return ($entry -is [IO.FileInfo] -and $entry.Name.Equals($name) -and -not ($entry.Attributes -band [IO.FileAttributes]::ReparsePoint))
 }
 
-# Inspect only. A matching folder name alone proves neither ownership nor an installed file.
-function Get-DatasetFileState($manifest) {
-    $bad = @{ State = 'Unavailable'; Reason = 'The file list is invalid.'; Owned = $false; Installed = $false }
+# These facts let a redraw reuse the earlier digest. A later full check still needs the bytes.
+function Test-DatasetWritten($entry, $file) {
+    if (-not $entry) { return $false }
+    return ((Test-DatasetFile $entry $file.name) -and $entry.Length -eq $file.size -and $entry.LastWriteTimeUtc.Ticks -eq $file.written)
+}
+
+# Inspect the same files before publication and on each local read. A matching folder name alone proves nothing.
+function Measure-DatasetFiles($manifest, $record) {
+    $bad = @{ State = 'Unavailable'; Reason = 'The file list is invalid.'; Owned = $false; Installed = $false; Ready = $false }
     try {
         $id = Get-DatasetIdentity $manifest
         if (-not $id) { return $bad }
@@ -5443,9 +5449,6 @@ function Get-DatasetFileState($manifest) {
         $parts = [IO.Path]::Combine($dir, 'parts')
         $marker = [IO.Path]::Combine($parts, '.forge-owner')
         if (-not (Test-DatasetFolders $parts)) { return $bad }
-        $bad.Reason = 'Forge could not read the saved datasets.'
-        $data = Get-DatasetsData -Fresh
-        if (-not $data) { return $bad }
         $bad.Reason = 'Forge could not read the files of this split.'
         $exists = [IO.Directory]::Exists($dir)
         $finals = Get-DatasetEntries $dir
@@ -5453,16 +5456,26 @@ function Get-DatasetFileState($manifest) {
         $proof = $staged['.forge-owner']
         $owned = (Test-DatasetFile $proof '.forge-owner') -and $proof.Length -eq 64 -and $id.Equals([IO.File]::ReadAllText($marker))
         $state = 'Incomplete'; $reason = 'This split still needs checked files.'
-        if ($exists -and -not $owned) {
-            $state = 'Unavailable'; $reason = 'Forge cannot prove that this folder belongs to this split.'
+        $expected = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+        foreach ($f in $manifest.Files) { [void]$expected.Add($f.Name) }
+        foreach ($actual in $finals.psbase.Values) {
+            if ($actual -isnot [IO.FileInfo] -or -not $actual.Name.EndsWith('.parquet', [StringComparison]::Ordinal)) { continue }
+            if (-not $expected.Contains($actual.Name)) {
+                $state = 'Unavailable'; $reason = 'The folder contains an extra Parquet file.'
+                break
+            }
         }
+        $same = $owned -and $record -and $id.Equals($record.id)
+        $verified = 0; $index = 0
         $rows = @(foreach ($f in $manifest.Files) {
             $path = [IO.Path]::Combine($dir, $f.Name)
             $leaf = $f.Name + '.part'
             $part = [IO.Path]::Combine($parts, $leaf)
             $final = $finals[$f.Name]; $piece = $staged[$leaf]
             $have = 0L; $status = 'missing'; $action = 'download'
-            if ($final -or ($exists -and -not $owned) -or ($piece -and -not (Test-DatasetFile $piece $leaf))) {
+            if ($same -and (Test-DatasetWritten $final $record.files[$index])) {
+                $status = 'verified'; $action = 'skip'; $verified++
+            } elseif ($final -or ($exists -and -not $owned) -or ($piece -and -not (Test-DatasetFile $piece $leaf))) {
                 $status = 'unknown'; $action = 'hold'
                 $state = 'Unavailable'; $reason = 'A file or folder has no matching proof. Forge will leave it alone.'
             } elseif ($piece) {
@@ -5470,18 +5483,100 @@ function Get-DatasetFileState($manifest) {
                 $action = Get-PartAction $have $f.Size
                 $status = if ($action -eq 'download') { 'part' } else { $action }
             }
+            $index++
             [pscustomobject]@{
                 Name = $f.Name; Size = $f.Size; Sha = $f.Sha; Path = $path; Part = $part
                 Have = $have; State = $status; Action = $action
             }
         })
         $need = Get-DownloadNeed $rows
+        $complete = $state -ne 'Unavailable' -and $verified -eq $manifest.Files.Count
         return [pscustomobject]@{
             State = $state; Reason = $reason; Installed = $false; Owned = $owned; Id = $id
+            Complete = $complete; Record = $null; Shape = $null; Ready = $false
             Dir = $dir; Parts = $parts; Marker = $marker; Rows = $rows
             Bytes = $manifest.Bytes; Need = $need; Have = $manifest.Bytes - $need
         }
     } catch { return $bad }
+}
+
+function Test-DatasetKey($set, $repo, $config, $split) {
+    return ($set.repo.Equals($repo) -and $set.config.Equals($config) -and $set.split.Equals($split))
+}
+
+# A name asks for the installed version. A manifest asks only about that exact version.
+# Never cache this status. Both the root and the membership may change between reads.
+function Get-DatasetInstallation($repo, $config, $split, $manifest = $null) {
+    $bad = @{ State = 'Unavailable'; Reason = 'The split name is invalid.'; Installed = $false; Ready = $false; Owned = $false }
+    if (-not (Test-DatasetTarget $repo $config $split)) { return $bad }
+    $data = Get-DatasetsData -Fresh
+    if (-not $data) { $bad.Reason = 'Forge could not read the saved datasets.'; return $bad }
+    $record = $null
+    foreach ($entry in $data.installed) {
+        if (Test-DatasetKey $entry $repo $config $split) { $record = $entry; break }
+    }
+    $lookup = $null -eq $manifest
+    if ($lookup) {
+        if (-not $record) { $bad.Reason = 'There is no saved installation of this split.'; return $bad }
+        $manifest = $record
+    } elseif (-not (Test-DatasetKey $manifest $repo $config $split)) { return $bad }
+    $state = Measure-DatasetFiles $manifest $record
+    if (-not $state.Complete) {
+        if ($lookup -and $state.State -eq 'Incomplete') {
+            $state.State = 'Unavailable'; $state.Reason = 'A checked file is missing from this split.'
+        }
+        return $state
+    }
+    $pair = $null
+    foreach ($choice in $data.mappings) {
+        if ($choice.repo.Equals($repo) -and $choice.config.Equals($config)) { $pair = $choice; break }
+    }
+    $state.Record = $record
+    $state.Shape = [DatasetShape]::Read($record.columns, $true, $true, $false, $false, $pair.ask, $pair.answer)
+    $state.Installed = $true; $state.State = 'Installed'; $state.Reason = ''
+    $state.Ready = $state.Shape.Mark -eq 'Ready'
+    return $state
+}
+
+function Get-DatasetFileState($manifest) {
+    return (Get-DatasetInstallation $manifest.Repo $manifest.Config $manifest.Split $manifest)
+}
+
+# The caller supplies one successful check per final, including the time seen at that check.
+# A failed publication must leave the earlier entry and the choices on disk intact.
+function Save-DatasetInstallation($manifest, $checked) {
+    try {
+        $id = Get-DatasetIdentity $manifest
+        if (-not $id -or $checked -isnot [array] -or $checked.Count -ne $manifest.Files.Count -or
+            $manifest.Columns -isnot [Column[]] -or ($null -ne $manifest.Rows -and $manifest.Rows -isnot [long])) { return $false }
+        $byName = [Collections.Generic.Dictionary[string,object]]::new([StringComparer]::Ordinal)
+        foreach ($proof in $checked) {
+            if ($proof.Name -isnot [string] -or -not $id.Equals($proof.Id)) { return $false }
+            $byName.Add($proof.Name, $proof)
+        }
+        $files = [Collections.Generic.List[object]]::new()
+        foreach ($f in $manifest.Files) {
+            $proof = $byName[$f.Name]
+            if (-not $proof -or $proof.Size -isnot [long] -or $proof.Size -ne $f.Size -or
+                -not $f.Sha.Equals($proof.Sha) -or $proof.Written -isnot [long]) { return $false }
+            $files.Add([ordered]@{ name = $f.Name; size = $f.Size; sha = $f.Sha; written = $proof.Written })
+        }
+        $record = [ordered]@{
+            id = $id; root = $manifest.Root; repo = $manifest.Repo; config = $manifest.Config; split = $manifest.Split
+            rows = $manifest.Rows; license = $manifest.License; columns = $manifest.Columns; bytes = $manifest.Bytes; files = $files.ToArray()
+        }
+        $state = Measure-DatasetFiles $manifest $record
+        if (-not $state.Complete) { return $false }
+        foreach ($row in $state.Rows) {
+            if (-not $row.Path.Equals($byName[$row.Name].Path)) { return $false }
+        }
+        $data = Get-DatasetsData -Fresh
+        if (-not $data) { return $false }
+        $data.installed = @(foreach ($entry in $data.installed) {
+            if (-not (Test-DatasetKey $entry $record.repo $record.config $record.split)) { $entry }
+        }) + @($record)
+        return (Save-DatasetsData $data)
+    } catch { return $false }
 }
 
 # Publish the owner mark with a new empty folder. Never add a mark to an existing folder.
@@ -5519,13 +5614,69 @@ function New-DatasetStage($manifest) {
     }
 }
 
+# Parse the typed columns before asking DatasetShape about the current choice.
+function ConvertFrom-DatasetColumns($array) {
+    $names = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+    foreach ($element in $array.EnumerateArray()) {
+        $fields = Get-DatasetJsonFields $element
+        $name = $fields['Name'].GetString(); $type = $fields['Type'].GetString()
+        if ($fields.psbase.Count -ne 3 -or $name -isnot [string] -or -not $names.Add($name) -or
+            $type -isnot [string] -or -not ($type.Equals('string') -or $type.Equals('other') -or $type.Equals('list'))) {
+            throw 'Invalid saved column.'
+        }
+        $column = [Column]::new()
+        $column.Name = $name; $column.Type = $type
+        if ($type -ceq 'list') {
+            $items = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+            $column.ItemFields = @(foreach ($field in $fields['ItemFields'].EnumerateArray()) {
+                $key = $field.GetString()
+                if ($key -isnot [string] -or -not $items.Add($key)) { throw 'Invalid saved list field.' }
+                $key
+            })
+        } elseif ($fields['ItemFields'].ValueKind -ne 'Null') { throw 'Unexpected list fields.' }
+        $column
+    }
+}
+
+# Check the record itself even when its drive is offline. No path on disk supplies a missing field.
+function ConvertFrom-DatasetInstallations($array) {
+    $seen = [Collections.Generic.HashSet[object]]::new()
+    foreach ($entry in $array.EnumerateArray()) {
+        $fields = Get-DatasetJsonFields $entry
+        if ($fields.psbase.Count -ne 10) { throw 'Invalid saved split.' }
+        $rows = $null
+        if ($fields['rows'].ValueKind -ne 'Null') {
+            $rows = $fields['rows'].GetInt64()
+            if ($rows -lt 0) { throw 'Invalid saved row count.' }
+        }
+        $columns = [Column[]]@(ConvertFrom-DatasetColumns $fields['columns'])
+        $files = @(foreach ($part in $fields['files'].EnumerateArray()) {
+            $file = Get-DatasetJsonFields $part
+            $written = $file['written'].GetInt64()
+            if ($file.psbase.Count -ne 4 -or $written -le 0 -or $written -gt [datetime]::MaxValue.Ticks) { throw 'Invalid saved file.' }
+            [ordered]@{ name = $file['name'].GetString(); size = $file['size'].GetInt64(); sha = $file['sha'].GetString(); written = $written }
+        })
+        $record = [ordered]@{
+            id = $fields['id'].GetString(); root = $fields['root'].GetString(); repo = $fields['repo'].GetString()
+            config = $fields['config'].GetString(); split = $fields['split'].GetString(); rows = $rows
+            license = $fields['license'].GetString(); columns = $columns; bytes = $fields['bytes'].GetInt64(); files = $files
+        }
+        if (-not $columns.Count -or $record.license -isnot [string] -or $record.license -cnotmatch '^[A-Za-z0-9._+-]{0,40}\z' -or
+            -not $record.id -or -not $record.id.Equals((Get-DatasetIdentity $record)) -or
+            -not $seen.Add([Tuple]::Create($record.repo, $record.config, $record.split))) { throw 'Invalid or repeated saved split.' }
+        $record
+    }
+}
+
 # A favorite is just a name for the offline list. Only a choice has a config and columns.
 function ConvertFrom-DatasetsData([string]$json) {
     $doc = $null
     try {
-        $doc = [System.Text.Json.JsonDocument]::Parse($json)
+        $options = [Text.Json.JsonDocumentOptions]::new()
+        $options.MaxDepth = 12
+        $doc = [System.Text.Json.JsonDocument]::Parse($json, $options)
         $root = Get-DatasetJsonFields $doc.RootElement
-        if ($root.psbase.Count -ne 2) { return $null }
+        if ($root.psbase.Count -notin 2, 3) { return $null }
         $names = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
         $favorites = @(foreach ($value in $root['favorites'].EnumerateArray()) {
             $repo = $value.GetString()
@@ -5542,7 +5693,12 @@ function ConvertFrom-DatasetsData([string]$json) {
                 -not $choices.Add([Tuple]::Create($repo, $config))) { return $null }
             @{ repo = $repo; config = $config; ask = $ask; answer = $answer }
         })
-        return @{ favorites = $favorites; mappings = $mappings }
+        $data = @{ favorites = $favorites; mappings = $mappings }
+        if ($root.psbase.Count -eq 3) {
+            $data.installed = @(ConvertFrom-DatasetInstallations $root['installed'])
+            if (-not $data.installed.Count) { return $null }
+        }
+        return $data
     } catch { return $null }
     finally { if ($doc) { $doc.Dispose() } }
 }
@@ -5550,14 +5706,16 @@ function ConvertFrom-DatasetsData([string]$json) {
 # A missing file is empty. A broken or unreadable file must not be replaced.
 # Each writer works on a fresh copy and leaves the current choices alone until the move succeeds.
 function Get-DatasetsData([switch]$Fresh) {
-    if (Test-UserFileBlocked $script:datasetsFile) { return $null }
+    if (Test-UserFileBlocked $script:datasetsFile) { $script:dRecords = $null; return $null }
     if (-not $Fresh -and $script:dRecords) { return $script:dRecords }
     try {
         $json = [IO.File]::ReadAllText($script:datasetsFile, [Text.UTF8Encoding]::new($false, $true))
         $record = ConvertFrom-DatasetsData $json
     } catch [IO.FileNotFoundException] {
+        $script:dRecords = $null
         $record = @{ favorites = @(); mappings = @() }
-    } catch { return $null }
+    } catch { $record = $null }
+    if (-not $record) { $script:dRecords = $null; return $null }
     if (-not $Fresh) { $script:dRecords = $record }
     return $record
 }
@@ -5568,7 +5726,7 @@ function Save-DatasetsData($data) {
     if ((Test-UserFileBlocked $path) -or (Test-UserFileBlocked $temp)) { return $false }
     $created = $false
     try {
-        $json = ConvertTo-Json -InputObject $data -Depth 4 -Compress -WarningAction Stop
+        $json = ConvertTo-Json -InputObject $data -Depth 12 -Compress -WarningAction Stop
         $record = ConvertFrom-DatasetsData $json
         if (-not $record) { return $false }
         $bytes = [Text.UTF8Encoding]::new($false, $true).GetBytes($json)
@@ -11759,6 +11917,345 @@ if ($SelfTest) {
         $invalid = Get-CheckIndexState $m
         Assert-Check ($invalid.State -ceq 'Unavailable' -and -not $invalid.Dir -and (New-CheckIndexStage $m) -eq $false -and
             [IO.Directory]::GetFileSystemEntries($testRoot).Length -eq 0 -and $script:dsCalls.Count -eq $calls) "state and staging recheck the target before any write (C3a-index-stage-path, state [$($invalid.State)])"
+    }
+
+    # The synthetic files stand in for finals after their checks. No file is downloaded or hashed here.
+    $dsIndexChat = '{"Count":{"_type":"Value","dtype":"string"},"count":{"_type":"Value","dtype":"string"},"messages":[{"role":{"dtype":"string","_type":"Value"},"content":{"dtype":"string","_type":"Value"}}],"cost":{"dtype":"float64","_type":"Value"}}'
+    $dsIndexOld = '{"favorites":["d/keep"],"mappings":[{"repo":"d/x","config":"main","ask":"Count","answer":"count"}]}'
+    function New-CheckIndexFiles($manifest) {
+        if (-not (New-DatasetStage $manifest)) { throw 'The synthetic set could not be prepared.' }
+        $state = Get-DatasetFileState $manifest
+        foreach ($row in $state.Rows) {
+            $value = if ($row.Name -ceq 'x.parquet') { 'abcdefg' } else { '1234567' }
+            $sha = if ($row.Name -ceq 'x.parquet') { $dsIndexX } else { $dsIndexY }
+            Write-CheckIndexBytes $row.Path $value
+            $it = [IO.FileInfo]::new($row.Path)
+            [pscustomobject]@{ Id = $state.Id; Name = $row.Name; Path = $row.Path; Size = $it.Length; Sha = $sha; Written = $it.LastWriteTimeUtc.Ticks }
+        }
+    }
+    function Save-CheckIndexSet($manifest, $proof) {
+        if (-not (Get-MissingFunctions 'Save-DatasetInstallation')) { return (Save-DatasetInstallation $manifest $proof) }
+    }
+    function Get-CheckIndexSet($manifest) {
+        if (-not (Get-MissingFunctions 'Get-DatasetInstallation')) {
+            return (Get-DatasetInstallation $manifest.Repo $manifest.Config $manifest.Split)
+        }
+    }
+    function Test-CheckIndexUnavailable($status) {
+        return ($status.State -ceq 'Unavailable' -and $status.Reason -is [string] -and $status.Reason.Length -gt 0 -and
+            -not $status.Ready -and -not $status.Installed)
+    }
+    function Get-CheckIndexDisk {
+        return [Convert]::ToBase64String([IO.File]::ReadAllBytes($script:datasetsFile))
+    }
+
+    Invoke-WithDatasetIndex {
+        $file = $script:datasetsFile
+        Write-CheckIndexBytes $file $dsIndexOld
+        $old = Get-DatasetsData
+        $legacy = $old.psbase.Count -eq 2 -and $old.favorites[0] -ceq 'd/keep' -and $old.mappings[0].ask -ceq 'Count' -and
+            (Save-DatasetsData $old) -and ([IO.File]::ReadAllText($file) | ConvertFrom-Json -AsHashtable).psbase.Count -eq 2
+        Assert-Check $legacy "favorites and choices alone keep the two field file (C3a-index-legacy, exact $legacy)"
+        Open-CheckIndexSplit -features $dsIndexChat -rows ([long]::MaxValue - 2L)
+        $m = Get-CheckIndexManifest
+        $checks = @(New-CheckIndexFiles $m)
+        $calls = $script:dsCalls.Count
+        # A second writer changes both choices on disk while the earlier copy is still in memory.
+        $newer = '{"favorites":["e/added","d/keep"],"mappings":[{"repo":"d/x","config":"main","ask":"count","answer":"Count"}]}'
+        Write-CheckIndexBytes $file $newer
+        $stale = (Get-DatasetsData).favorites.Count -eq 1
+        $writes = [Collections.Generic.List[int]]::new()
+        $saveBefore = ${function:Save-DatasetsData}
+        try {
+            ${function:Save-DatasetsData} = { param($data) $writes.Add($data.installed.Count); & $saveBefore $data }
+            $ok = Save-CheckIndexSet $m @($checks[1], $checks[0])
+        } finally { ${function:Save-DatasetsData} = $saveBefore }
+        $script:dRecords = $null
+        $read = Get-DatasetsData -Fresh
+        $set = Get-CheckIndexSet $m
+        $merged = $stale -and $ok -eq $true -and $writes.Count -eq 1 -and $writes[0] -eq 1 -and
+            ($read.favorites -join ',') -ceq 'e/added,d/keep' -and $read.mappings[0].ask -ceq 'count' -and $read.mappings[0].answer -ceq 'Count'
+        Assert-Check $merged "one publish keeps the intervening favorite and mapping (C3a-index-merge, earlier copy $stale, saves $($writes.Count), kept $merged)"
+        $record = $set.Record
+        $preserved = $read.installed.Count -eq 1 -and $record.Id -ceq $checks[0].Id -and $record.Root -ceq $testRoot -and
+            $record.Repo -ceq 'd/x' -and $record.Config -ceq 'main' -and $record.Split -ceq 'train' -and $record.License -ceq 'mit' -and
+            $record.Rows -is [long] -and $record.Rows -eq ([long]::MaxValue - 2L) -and $record.Bytes -eq 14 -and
+            ($record.Files.Name -join ',') -ceq 'x.parquet,y.parquet' -and ($record.Files.Sha -join ',') -ceq "$dsIndexX,$dsIndexY" -and
+            ($record.Files.Size -join ',') -ceq '7,7' -and ($record.Files.Written -join ',') -ceq ($checks.Written -join ',')
+        Assert-Check $preserved "a fresh record keeps the split, count, licence and both checked files (C3a-index-roundtrip, entries $($read.installed.Count))"
+        $typed = $record.Columns -is [Column[]] -and ($record.Columns.Name -join ',') -ceq 'Count,count,messages,cost' -and
+            ($record.Columns.Type -join ',') -ceq 'string,string,list,other' -and ($record.Columns[2].ItemFields -join ',') -ceq 'role,content'
+        Assert-Check ($typed -and $set.Shape.Kind -ceq 'pairs' -and $set.Shape.Ask -ceq 'count' -and $set.Shape.Answer -ceq 'Count') "typed chat and text columns survive beside a live pair (C3a-index-typed, columns $($record.Columns.Count))"
+        $fs = Get-DatasetFileState $m
+        $installed = $set.Installed -and $set.Ready -and $set.State -ceq 'Installed' -and $fs.Installed -and $fs.Dir -ceq $set.Dir -and
+            $fs.Need -eq 0 -and $fs.Have -eq 14 -and ($fs.Rows.State -join ',') -ceq 'verified,verified' -and ($fs.Rows.Action -join ',') -ceq 'skip,skip'
+        Assert-Check $installed "the same verified rows need no more bytes (C3a-index-verified, state [$($set.State)], need [$($fs.Need)])"
+        $savedFiles = ConvertTo-Json -InputObject $read.installed -Depth 12 -Compress
+        $shelf = Join-Path $homeDir 'offline'
+        [IO.Directory]::Move($testRoot, $shelf)
+        try {
+            $absent = Get-CheckIndexSet $m
+            $fav = (Set-DatasetFavorite 'd/x' $true) -and (Set-DatasetFavorite 'd/x' $false)
+            $mapped = Set-DatasetMapping $script:dSelected.Item 'main' 'Count' 'count'
+            $unavailable = Get-DatasetsData -Fresh
+        } finally { [IO.Directory]::Move($shelf, $testRoot) }
+        $back = Get-CheckIndexSet $m
+        $kept = $fav -and $mapped -and (Test-CheckIndexUnavailable $absent) -and $back.Installed -and
+            $back.Shape.Ask -ceq 'Count' -and $back.Shape.Answer -ceq 'count' -and ($unavailable.favorites -join ',') -ceq 'e/added,d/keep' -and
+            $savedFiles.Equals((ConvertTo-Json -InputObject $unavailable.installed -Depth 12 -Compress))
+        Assert-Check $kept "both choice writers keep the offline set and the new case of the pair takes effect (C3a-index-offline-save, kept $kept)"
+        $unavailable.mappings[0].ask = 'gone'
+        $saved = Save-DatasetsData $unavailable
+        $auto = Get-CheckIndexSet $m
+        Assert-Check ($saved -and $auto.Installed -and $auto.Ready -and $auto.Shape.Kind -ceq 'chat' -and $auto.Shape.Column -ceq 'messages' -and
+            $script:dsCalls.Count -eq $calls) "a stale pair falls back to the typed chat list without a request (C3a-index-effective, kind [$($auto.Shape.Kind)])"
+    }
+
+    Invoke-WithDatasetIndex {
+        $modelsBefore = [Convert]::ToBase64String([IO.File]::ReadAllBytes($script:modelsFile))
+        $settingsBefore = [Convert]::ToBase64String([IO.File]::ReadAllBytes($script:settingsFile))
+        [void](Set-DatasetFavorite 'd/x' $true)
+        Open-CheckIndexSplit -rows $null
+        $train = Get-CheckIndexManifest
+        $one = Save-CheckIndexSet $train @(New-CheckIndexFiles $train)
+        $unmapped = Get-CheckIndexSet $train
+        $chosen = Set-DatasetMapping $script:dSelected.Item 'main' 'Count' 'count'
+        $mapped = Get-CheckIndexSet $train
+        Assert-Check ($one -and $unmapped.Installed -and -not $unmapped.Ready -and $unmapped.Shape.Mark -eq 'NeedsMapping' -and
+            $chosen -and $mapped.Ready -and $mapped.Shape.Ask -ceq 'Count' -and $mapped.Id -ceq $unmapped.Id) "a verified split can still need a choice (C3a-index-eligibility, mark [$($unmapped.Shape.Mark)])"
+        Open-CheckIndexSplit -split 'Test' -rows 0L
+        $testSet = Get-CheckIndexManifest
+        $testSet.License = ''
+        $two = Save-CheckIndexSet $testSet @(New-CheckIndexFiles $testSet)
+        Open-CheckIndexSplit -config 'Main'
+        $configSet = Get-CheckIndexManifest
+        $three = Save-CheckIndexSet $configSet @(New-CheckIndexFiles $configSet)
+        Open-CheckIndexSplit -repo 'e/x'
+        $other = Get-CheckIndexManifest
+        $four = Save-CheckIndexSet $other @(New-CheckIndexFiles $other)
+        $calls = $script:dsCalls.Count
+        $script:dRecords = $null
+        $all = Get-DatasetsData
+        $a = Get-CheckIndexSet $train; $b = Get-CheckIndexSet $testSet
+        $c = Get-CheckIndexSet $configSet; $d = Get-CheckIndexSet $other
+        $names = @($a.Id, $b.Id, $c.Id, $d.Id | Sort-Object -Unique)
+        $distinct = $two -and $three -and $four -and $all.installed.Count -eq 4 -and $names.Count -eq 4 -and
+            $a.Ready -and $b.Ready -and $c.Installed -and $d.Installed -and -not $c.Ready -and -not $d.Ready
+        Assert-Check $distinct "two splits, a second config and another owner keep four sets and separate choices (C3a-index-four, sets $($all.installed.Count))"
+        $wrong = $testSet.PSObject.Copy(); $wrong.Split = 'test'
+        Assert-Check ($a.Installed -and $null -eq $a.Record.Rows -and $b.Record.Split -ceq 'Test' -and $b.Record.Rows -is [long] -and $b.Record.Rows -eq 0 -and
+            $b.Record.License -ceq '' -and (Test-CheckIndexUnavailable (Get-CheckIndexSet $wrong))) "unknown and zero counts and the exact split case survive (C3a-index-counts, zero [$($b.Record.Rows)])"
+        Open-DatasetsTab 'Favorites'
+        Select-CheckDataset
+        $fav = Get-CheckIndexSet $train
+        Assert-Check ($fav.Installed -and $script:dSelected.Item.Offline -and $script:dsCalls.Count -eq $calls -and $script:hfJobs.Count -eq 0 -and
+            $modelsBefore.Equals([Convert]::ToBase64String([IO.File]::ReadAllBytes($script:modelsFile))) -and
+            $settingsBefore.Equals([Convert]::ToBase64String([IO.File]::ReadAllBytes($script:settingsFile)))) "local and favorite reads leave jobs, models and settings alone (C3a-index-local, extra calls $($script:dsCalls.Count - $calls))"
+        $script:ModelsDir = $homeDir
+        $elsewhere = Get-CheckIndexSet $train
+        $script:ModelsDir = $testRoot
+        Assert-Check ((Test-CheckIndexUnavailable $elsewhere) -and (Get-CheckIndexSet $train).Installed) "no installed state follows a change of root (C3a-index-alternate, state [$($elsewhere.State)])"
+    }
+
+    Invoke-WithDatasetIndex {
+        $file = $script:datasetsFile
+        Write-CheckIndexBytes $file $dsIndexOld
+        Open-CheckIndexSplit
+        $m = Get-CheckIndexManifest
+        $checks = @(New-CheckIndexFiles $m)
+        $original = Get-CheckIndexDisk
+        $before = Get-CheckIndexSet $m
+        $denied = 0
+        foreach ($part in 'missing', 'repeat', 'size', 'digest', 'name', 'path', 'version', 'time', 'type') {
+            $other = $checks[1].PSObject.Copy()
+            $proof = @($checks[0], $other)
+            switch ($part) {
+                'missing' { $proof = @($checks[0]) }
+                'repeat'  { $proof[1] = $checks[0] }
+                'size'    { $other.Size = 6L }
+                'digest'  { $other.Sha = $dsIndexX }
+                'name'    { $other.Name = 'Y.parquet' }
+                'path'    { $other.Path += '.part' }
+                'version' { $other.Id = '0' * 64 }
+                'time'    { $other.Written -= 10000000L }
+                'type'    { $other.Size = '7' }
+            }
+            if ((Save-CheckIndexSet $m $proof) -eq $false -and $original.Equals((Get-CheckIndexDisk))) { $denied++ }
+        }
+        Assert-Check ((Test-CheckIndexUnavailable $before) -and $denied -eq 9 -and (Test-CheckIndexUnavailable (Get-CheckIndexSet $m))) "the proof must bind each checked file once to this exact manifest (C3a-index-bind, refused $denied of 9)"
+        $second = $checks[1].Path
+        [IO.File]::Delete($second)
+        $missing = Save-CheckIndexSet $m $checks
+        $intact = $original.Equals((Get-CheckIndexDisk))
+        Write-CheckIndexBytes $second '1234567'
+        [IO.File]::SetLastWriteTimeUtc($second, [datetime]::new($checks[1].Written, [DateTimeKind]::Utc))
+        $extra = [IO.Path]::Combine([IO.Path]::GetDirectoryName($second), 'old.parquet')
+        Write-CheckIndexBytes $extra 'old'
+        $withOld = Save-CheckIndexSet $m $checks
+        [IO.File]::Delete($extra)
+        Assert-Check ($missing -eq $false -and $withOld -eq $false -and $intact -and $original.Equals((Get-CheckIndexDisk))) "publication needs the whole set in both directions (C3a-index-publish-set, absent [$missing], extra [$withOld])"
+        $saved = Save-CheckIndexSet $m $checks
+        $oldSet = Get-CheckIndexSet $m
+        $prior = Get-CheckIndexDisk
+        Open-CheckIndexSplit -names @('x.parquet') -sizes @(7L)
+        $smaller = Get-CheckIndexManifest @($dsIndexX)
+        $fresh = Get-DatasetFileState $smaller
+        $replacement = @(New-CheckIndexFiles $smaller)
+        Assert-Check ($saved -and $oldSet.Installed -and $fresh.Dir -cne $oldSet.Dir -and -not $fresh.Installed -and $fresh.Need -eq 7 -and
+            (Get-CheckIndexSet $m).Id -ceq $oldSet.Id -and -not (Get-DatasetFileState $smaller).Installed) "a smaller version starts elsewhere and cannot borrow the old record (C3a-index-version, need [$($fresh.Need)])"
+        $lock = [IO.File]::Open($file, 'Open', 'Read', 'Read')
+        try { $failed = Save-CheckIndexSet $smaller $replacement } finally { $lock.Dispose() }
+        $script:dRecords = $null
+        $reopened = Get-CheckIndexSet $m
+        $retained = $failed -eq $false -and $reopened.Installed -and $reopened.Id -ceq $oldSet.Id -and $prior.Equals((Get-CheckIndexDisk)) -and
+            [IO.File]::ReadAllText($second) -ceq '1234567' -and [IO.File]::ReadAllText($replacement[0].Path) -ceq 'abcdefg' -and
+            [IO.Directory]::GetFiles($homeDir, '*.tmp').Count -eq 0
+        Assert-Check $retained "a failed record move leaves the earlier set and bytes intact after a fresh read (C3a-index-save-failure, kept $retained)"
+        $guardBefore = ${function:Test-UserFileBlocked}
+        $blocks = [Collections.Generic.List[string]]::new()
+        try {
+            ${function:Test-UserFileBlocked} = {
+                param($path)
+                if (& $guardBefore $path) { return $true }
+                if ($path.StartsWith($file + '.', [StringComparison]::Ordinal) -and $path.EndsWith('.tmp')) { $blocks.Add($path); return $true }
+                return $false
+            }
+            $blocked = Save-CheckIndexSet $smaller $replacement
+        } finally { ${function:Test-UserFileBlocked} = $guardBefore }
+        Assert-Check ($blocked -eq $false -and $blocks.Count -eq 1 -and $prior.Equals((Get-CheckIndexDisk)) -and
+            (Get-CheckIndexSet $m).Id -ceq $oldSet.Id -and [IO.Directory]::GetFiles($homeDir, '*.tmp').Count -eq 0) "a blocked temporary record cannot commit a new version (C3a-index-temp, blocked $($blocks.Count))"
+        $swapped = Save-CheckIndexSet $smaller $replacement
+        $current = Get-CheckIndexSet $smaller
+        $disk = Get-DatasetsData -Fresh
+        $isolated = $swapped -and $current.Installed -and $current.Id -ceq $fresh.Id -and $current.Record.Files.Count -eq 1 -and
+            $disk.installed.Count -eq 1 -and $disk.favorites[0] -ceq 'd/keep' -and $disk.mappings[0].ask -ceq 'Count' -and
+            -not (Get-DatasetFileState $m).Installed -and [IO.File]::ReadAllText($second) -ceq '1234567' -and
+            [IO.Directory]::GetFiles($current.Dir).Count -eq 1 -and [IO.File]::ReadAllText($current.Rows[0].Path) -ceq 'abcdefg'
+        Assert-Check $isolated "a successful replacement changes just the one entry and keeps the old shard outside the input (C3a-index-replace, isolated $isolated)"
+    }
+
+    Invoke-WithDatasetIndex {
+        $file = $script:datasetsFile
+        Write-CheckIndexBytes $file $dsIndexOld
+        Open-CheckIndexSplit -features $dsIndexChat
+        $m = Get-CheckIndexManifest
+        $proof = @(New-CheckIndexFiles $m)
+        $saved = Save-CheckIndexSet $m $proof
+        $good = [IO.File]::ReadAllText($file); $bytes = Get-CheckIndexDisk
+        $rejected = 0; $unchanged = 0
+        $cases = 'entry', 'file', 'hash', 'bytes', 'time', 'rows', 'column', 'items', 'root', 'name', 'license', 'id', 'unknown', 'empty'
+        if ($saved) {
+            foreach ($case in $cases) {
+                $bad = $good | ConvertFrom-Json -AsHashtable
+                $set = $bad.installed[0]
+                switch ($case) {
+                    'entry'   { $bad.installed += @($set) }
+                    'file'    { $set.files += @($set.files[0]) }
+                    'hash'    { $set.files[1].sha = $dsIndexX }
+                    'bytes'   { $set.files[1].size = '7' }
+                    'time'    { $set.files[0].written = $true }
+                    'rows'    { $set.rows = 1.25 }
+                    'column'  { $set.columns[0].Type = 'String' }
+                    'items'   { $set.columns[2].ItemFields = @('role', 8) }
+                    'root'    { $set.root = '..' }
+                    'name'    { $set.files[0].name = 'X.PARQUET' }
+                    'license' { $set.license = @('mit') }
+                    'id'      { $set.id = 'a' * 64 }
+                    'unknown' { $set['shape'] = 'Ready' }
+                    'empty'   { $bad.installed = @() }
+                }
+                $json = ConvertTo-Json -InputObject $bad -Depth 12 -Compress
+                if ($null -eq (ConvertFrom-DatasetsData $json)) { $rejected++ }
+                if ((Save-DatasetsData $bad) -eq $false -and $bytes.Equals((Get-CheckIndexDisk))) { $unchanged++ }
+            }
+        }
+        Assert-Check ($rejected -eq $cases.Count -and $unchanged -eq $cases.Count) "a malformed or repeated record fails the reader and writer before replacement (C3a-index-strict, refused $rejected, preserved $unchanged)"
+        $script:dRecords = Get-DatasetsData -Fresh
+        $lock = [IO.File]::Open($file, 'Open', 'Read', 'None')
+        try {
+            $locked = Get-CheckIndexSet $m
+            $blocked = Save-CheckIndexSet $m $proof
+            $empty = $null -eq $script:dRecords
+        } finally { $lock.Dispose() }
+        Assert-Check ((Test-CheckIndexUnavailable $locked) -and $empty -and $blocked -eq $false -and $bytes.Equals((Get-CheckIndexDisk)) -and
+            (Get-CheckIndexSet $m).Installed) "a locked record clears local proof and cannot be replaced (C3a-index-lock, cache clear $empty)"
+        $script:dRecords = Get-DatasetsData
+        Write-CheckIndexBytes ($file + '.waiting.tmp') $good
+        [IO.File]::Delete($file)
+        $absent = Get-CheckIndexSet $m
+        Assert-Check ((Test-CheckIndexUnavailable $absent) -and -not (Get-DatasetFileState $m).Installed -and
+            -not (Get-DatasetsData).installed -and -not [IO.File]::Exists($file)) "no cached or temporary record fills a missing file (C3a-index-no-record, state [$($absent.State)])"
+        Write-CheckIndexBytes $file $good
+        $script:dRecords = Get-DatasetsData -Fresh
+        $other = Get-CheckIndexManifest @($dsIndexX, ('b' * 64))
+        $stage = Get-DatasetFileState $other
+        if (New-DatasetStage $other) { Write-CheckIndexBytes $stage.Rows[0].Part 'abc' }
+        Write-CheckIndexBytes $file '{'
+        $broken = Get-CheckIndexSet $m
+        $noCredit = Get-DatasetFileState $other
+        $failed = Save-CheckIndexSet $m $proof
+        Assert-Check ((Test-CheckIndexUnavailable $broken) -and (Test-CheckIndexUnavailable $noCredit) -and -not $noCredit.Have -and
+            -not $script:dRecords -and $failed -eq $false -and [IO.File]::ReadAllText($file) -ceq '{' -and
+            [IO.File]::ReadAllText($stage.Rows[0].Part) -ceq 'abc') "a corrupt record cannot authorize a resume, replacement or training (C3a-index-corrupt, state [$($broken.State)])"
+    }
+
+    Invoke-WithDatasetIndex {
+        $file = $script:datasetsFile
+        Write-CheckIndexBytes $file $dsIndexOld
+        Open-CheckIndexSplit
+        $m = Get-CheckIndexManifest
+        $state = Get-DatasetFileState $m
+        $proof = @(New-CheckIndexFiles $m)
+        $saved = Save-CheckIndexSet $m $proof
+        $bytes = Get-CheckIndexDisk
+        $calls = $script:dsCalls.Count
+        $path = $proof[1].Path
+        $time = [datetime]::new($proof[1].Written, [DateTimeKind]::Utc)
+        $nested = [IO.Path]::Combine($state.Dir, 'folder.parquet')
+        [void][IO.Directory]::CreateDirectory($nested)
+        Write-CheckIndexBytes ([IO.Path]::Combine($nested, 'inside.parquet')) 'nested'
+        Write-CheckIndexBytes ($path + '.forge-old') 'backup'
+        Write-CheckIndexBytes ($path + '.part') '1234567'
+        Write-CheckIndexBytes $state.Rows[1].Part '1234567'
+        Write-CheckIndexBytes ([IO.Path]::Combine($state.Dir, 'ignored.PARQUET')) 'extra'
+        $local = Get-CheckIndexSet $m
+        Assert-Check ($saved -and $local.Installed -and $local.Ready -and $local.Rows.Count -eq 2 -and $local.Need -eq 0 -and
+            ($local.Rows.Name -join ',') -ceq 'x.parquet,y.parquet') "a directory, nested file, backup, uppercase extension and old full parts stay out (C3a-index-inputs, rows $($local.Rows.Count))"
+        $extra = [IO.Path]::Combine($state.Dir, 'hidden.parquet')
+        Write-CheckIndexBytes $extra 'other'
+        [IO.File]::SetAttributes($extra, [IO.FileAttributes]::Hidden)
+        try {
+            $unexpected = Get-CheckIndexSet $m
+            $hidden = [IO.File]::GetAttributes($extra) -band [IO.FileAttributes]::Hidden
+            Assert-Check ($hidden -and (Test-CheckIndexUnavailable $unexpected) -and -not (Get-DatasetFileState $m).Installed -and
+                [IO.File]::ReadAllText($extra) -ceq 'other') "a hidden extra input makes the whole set unavailable (C3a-index-extra, state [$($unexpected.State)])"
+        } finally {
+            [IO.File]::SetAttributes($extra, [IO.FileAttributes]::Normal)
+            [IO.File]::Delete($extra)
+        }
+        $hold = $path + '.held'; $caps = [IO.Path]::Combine($state.Dir, 'y.PARQUET')
+        [IO.File]::Move($path, $hold)
+        $missing = Get-CheckIndexSet $m
+        Assert-Check ((Test-CheckIndexUnavailable $missing) -and -not (Get-DatasetFileState $m).Installed -and
+            [IO.File]::ReadAllText($state.Rows[1].Part) -ceq '1234567') "a missing member stays missing even beside a full part (C3a-index-disappeared, state [$($missing.State)])"
+        [IO.File]::Move($hold, $caps)
+        $case = Get-CheckIndexSet $m
+        Assert-Check ((Test-CheckIndexUnavailable $case) -and [IO.File]::Exists($caps)) "the actual lowercase extension matters even on Windows (C3a-index-case, state [$($case.State)])"
+        [IO.File]::Move($caps, $hold)
+        [IO.File]::Move($hold, $path)
+        Write-CheckIndexBytes $path '12'
+        [IO.File]::SetLastWriteTimeUtc($path, $time)
+        $small = Get-CheckIndexSet $m
+        Write-CheckIndexBytes $path '7654321'
+        [IO.File]::SetLastWriteTimeUtc($path, $time.AddMinutes(1))
+        $changed = Get-CheckIndexSet $m
+        Assert-Check ((Test-CheckIndexUnavailable $small) -and (Test-CheckIndexUnavailable $changed) -and
+            (Save-CheckIndexSet $m $proof) -eq $false) "a changed length or write time breaks the proof (C3a-index-changed, resized [$($small.State)], changed [$($changed.State)])"
+        Write-CheckIndexBytes $path '1234567'
+        [IO.File]::SetLastWriteTimeUtc($path, $time)
+        $restored = Get-CheckIndexSet $m
+        Assert-Check ($restored.Installed -and $bytes.Equals((Get-CheckIndexDisk)) -and (Get-DatasetsData -Fresh).favorites[0] -ceq 'd/keep' -and
+            $script:dsCalls.Count -eq $calls) "local checks leave the record and favorites intact and send no requests (C3a-index-restored, extra calls $($script:dsCalls.Count - $calls))"
     }
 
     $script:mTab = 'Search'; $script:mSelected = 'a/coder-GGUF'
