@@ -1,8 +1,10 @@
 import io
 import json
 import math
+import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
+from pathlib import Path
 
 import forge_train
 
@@ -221,3 +223,241 @@ class ErrorTests(unittest.TestCase):
     def test_only_other_errors_add_the_type_name_to_the_text(self):
         self.assertEqual(forge_train.error_text(ValueError("bad input")), "ValueError: bad input")
         self.assertEqual(forge_train.error_text(RuntimeError("CUDA out of memory.")), "CUDA out of memory.")
+
+
+class RowTests(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name)
+        self.files = {}
+        self.opened = []
+
+    def add_parquet(self, name, rows):
+        path = self.root / name
+        path.touch()
+        self.files[path] = rows
+        return path
+
+    def read_parquet(self, file):
+        self.opened.append(file)
+        return self.files[file]
+
+    def test_jsonl_skips_blank_lines_and_keeps_the_first_rows_in_order(self):
+        path = self.root / "my data.jsonl"
+        path.write_text('\n{"text":"caf\u00e9"}\n  \t\n{"text":""}\n{"text":"last"}\n',
+                        encoding="utf-8")
+        first = [{"text": "caf\u00e9"}, {"text": ""}]
+        self.assertEqual(forge_train.read_rows(str(path), 2, self.read_parquet), first)
+        self.assertEqual(forge_train.read_rows(path, 9, self.read_parquet), first + [{"text": "last"}])
+        self.assertEqual(self.opened, [])
+
+    def test_jsonl_stops_before_a_bad_line_after_the_limit(self):
+        path = self.root / "rows.jsonl"
+        path.write_text('{"text":"first"}\nnot json\n', encoding="utf-8")
+        self.assertEqual(forge_train.read_rows(path, 1, self.read_parquet), [{"text": "first"}])
+
+    def test_bad_json_names_the_line_in_the_file_including_blank_lines(self):
+        path = self.root / "rows.jsonl"
+        path.write_text('{"text":"first"}\n\nbad data\n', encoding="utf-8")
+        with self.assertRaises(ValueError) as caught:
+            forge_train.read_rows(path, 2, self.read_parquet)
+        self.assertEqual(forge_train.error_kind(caught.exception), "other")
+        self.assertIn("line 3", forge_train.error_text(caught.exception))
+        self.assertNotIn("bad data", forge_train.error_text(caught.exception))
+
+    def test_jsonl_needs_one_object_on_each_nonblank_line(self):
+        path = self.root / "rows.jsonl"
+        path.write_text('\n["text"]\n', encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "line 2"):
+            forge_train.read_rows(path, 1, self.read_parquet)
+
+    def test_one_parquet_file_stops_at_the_count(self):
+        path = self.add_parquet("rows.parquet", [{"n": 1}, {"n": 2}, {"n": 3}])
+        self.assertEqual(forge_train.read_rows(str(path), 2, self.read_parquet), [{"n": 1}, {"n": 2}])
+        self.assertEqual(self.opened, [path])
+
+    def test_folder_uses_name_order_and_stops_in_the_second_file(self):
+        self.add_parquet("a.parquet", [{"n": 4}])
+        second = self.add_parquet("Z.parquet", [{"n": 2}, {"n": 3}])
+        first = self.add_parquet("B.parquet", [{"n": 1}])
+        (self.root / "A.jsonl").touch()
+        (self.root / "0.parquet").mkdir()
+        rows = forge_train.read_rows(self.root, 2, self.read_parquet)
+        self.assertEqual(rows, [{"n": 1}, {"n": 2}])
+        self.assertEqual(self.opened, [first, second])
+
+    def test_full_file_at_the_limit_does_not_open_the_next_file(self):
+        first = self.add_parquet("10.parquet", [{"n": 1}])
+        self.add_parquet("2.parquet", [{"n": 2}])
+        self.assertEqual(forge_train.read_rows(self.root, 1, self.read_parquet), [{"n": 1}])
+        self.assertEqual(self.opened, [first])
+
+    def test_folder_reads_past_an_empty_file_and_can_end_before_the_count(self):
+        last = self.add_parquet("three.parquet", [{"n": 3}])
+        first = self.add_parquet("one.parquet", [{"n": 1}, {"n": 2}])
+        middle = self.add_parquet("other.parquet", [])
+        rows = forge_train.read_rows(self.root, 9, self.read_parquet)
+        self.assertEqual(rows, [{"n": 1}, {"n": 2}, {"n": 3}])
+        self.assertEqual(self.opened, [first, middle, last])
+
+    def test_absent_path_and_folder_without_parquet_give_missing_file(self):
+        (self.root / "data.jsonl").touch()
+        (self.root / "nested").mkdir()
+        (self.root / "nested" / "data.parquet").touch()
+        for path in (self.root, self.root / "absent", self.root / "x.jsonl", self.root / "x.parquet"):
+            with self.subTest(path=path):
+                with self.assertRaises(FileNotFoundError) as caught:
+                    forge_train.read_rows(path, 1, self.read_parquet)
+                self.assertEqual(forge_train.error_kind(caught.exception), "missing-file")
+        self.assertEqual(self.opened, [])
+
+    def test_another_file_type_does_not_go_to_the_parquet_reader(self):
+        path = self.root / "rows.csv"
+        path.touch()
+        with self.assertRaises(ValueError):
+            forge_train.read_rows(path, 1, self.read_parquet)
+        self.assertEqual(self.opened, [])
+
+
+class MessageTests(unittest.TestCase):
+    def test_chat_keeps_role_content_and_order(self):
+        messages = [
+            {"role": "system", "content": "Be brief."},
+            {"role": "user", "content": " One? "},
+            {"role": "assistant", "content": "1"},
+            {"role": "user", "content": "Two?"},
+            {"role": "assistant", "content": "2"},
+        ]
+        row = {"messages": messages}
+        self.assertEqual(forge_train.make_messages(row, "chat", "messages", None, None), messages)
+
+    def test_chat_maps_from_and_value_to_role_and_content(self):
+        row = {"conversations": [
+            {"from": "system", "value": "Be brief."},
+            {"from": "human", "value": "One?"},
+            {"from": "gpt", "value": "1"},
+        ]}
+        result = forge_train.make_messages(row, "chat", "conversations", None, None)
+        self.assertEqual(result, [
+            {"role": "system", "content": "Be brief."},
+            {"role": "user", "content": "One?"},
+            {"role": "assistant", "content": "1"},
+        ])
+        self.assertEqual(row["conversations"][1], {"from": "human", "value": "One?"})
+
+    def test_chat_needs_a_list_with_both_user_and_assistant(self):
+        user = {"role": "user", "content": "One?"}
+        answer = {"role": "assistant", "content": "1"}
+        for chat in (None, "chat", {}, [], [user], [answer], [user, user]):
+            with self.subTest(chat=chat):
+                row = {"messages": chat}
+                self.assertIsNone(forge_train.make_messages(row, "chat", "messages", None, None))
+
+    def test_one_bad_item_makes_the_whole_chat_unusable(self):
+        items = [
+            None, "bad", {}, {"role": "user"}, {"content": "hello"},
+            {"role": "tool", "content": "reply"}, {"role": [], "content": "bad"},
+            {"role": "system", "content": " \t"}, {"role": "assistant", "content": 3},
+            {"from": "human", "content": "wrong keys"}, {"from": "gpt", "value": None},
+        ]
+        for item in items:
+            with self.subTest(item=item):
+                row = {"messages": [
+                    {"role": "user", "content": "One?"}, item,
+                    {"role": "assistant", "content": "1"},
+                ]}
+                self.assertIsNone(forge_train.make_messages(row, "chat", "messages", None, None))
+
+    def test_a_pair_uses_the_chosen_names_and_keeps_the_words(self):
+        row = {"q": " one? ", "a": "1\n", "other": "ignore"}
+        result = forge_train.make_messages(row, "pairs", None, "q", "a")
+        self.assertEqual(result, [
+            {"role": "user", "content": " one? "},
+            {"role": "assistant", "content": "1\n"},
+        ])
+
+    def test_each_part_of_a_pair_needs_text(self):
+        for name in ("q", "a"):
+            for value in ("", " \n", 5, None, ["answer"]):
+                with self.subTest(name=name, value=value):
+                    row = {"q": "One?", "a": "1"}
+                    row[name] = value
+                    self.assertIsNone(forge_train.make_messages(row, "pairs", None, "q", "a"))
+
+    def test_text_keeps_spaces_and_line_ends(self):
+        text = "  hello\nthere \t"
+        self.assertEqual(forge_train.make_messages({"body": text}, "text", "body", None, None), text)
+
+    def test_blank_or_non_text_values_are_unusable(self):
+        for value in ("   ", "", 7, None, [], {}):
+            with self.subTest(value=value):
+                row = {"body": value}
+                self.assertIsNone(forge_train.make_messages(row, "text", "body", None, None))
+
+    def test_missing_columns_are_unusable(self):
+        self.assertIsNone(forge_train.make_messages({}, "chat", "messages", None, None))
+        self.assertIsNone(forge_train.make_messages({}, "text", "text", None, None))
+        self.assertIsNone(forge_train.make_messages({"q": "One?"}, "pairs", None, "q", "a"))
+        self.assertIsNone(forge_train.make_messages({"a": "1"}, "pairs", None, "q", "a"))
+
+
+class Tokenizer:
+    def __init__(self, ids):
+        self.ids = ids
+        self.calls = []
+
+    def apply_chat_template(self, messages, *, tokenize, add_generation_prompt):
+        self.calls.append(("template", messages, tokenize, add_generation_prompt))
+        return "rendered chat"
+
+    def encode(self, text, *, add_special_tokens):
+        self.calls.append(("encode", text, add_special_tokens))
+        return self.ids[text]
+
+
+class ExampleTests(unittest.TestCase):
+    def test_a_pair_goes_to_the_template_as_two_messages(self):
+        tokenizer = Tokenizer({"rendered chat": [7, 11, 5, 9]})
+        rows = [{"q": "One?", "a": "1"}, {"q": "Two?", "a": ""}]
+        result = forge_train.make_examples(rows, tokenizer, 3, "pairs", None, "q", "a")
+        self.assertEqual(result, ([[7, 11, 5]], 1))
+        self.assertEqual(tokenizer.calls, [
+            ("template", [
+                {"role": "user", "content": "One?"},
+                {"role": "assistant", "content": "1"},
+            ], False, False),
+            ("encode", "rendered chat", False),
+        ])
+
+    def test_chat_uses_the_template_after_changing_the_role_names(self):
+        tokenizer = Tokenizer({"rendered chat": [8, 3]})
+        rows = [{"chat": [
+            {"from": "system", "value": "Be brief."},
+            {"from": "human", "value": "One?"},
+            {"from": "gpt", "value": "1"},
+        ]}]
+        result = forge_train.make_examples(rows, tokenizer, 4, "chat", "chat", None, None)
+        self.assertEqual(result, ([[8, 3]], 0))
+        self.assertEqual(tokenizer.calls, [
+            ("template", [
+                {"role": "system", "content": "Be brief."},
+                {"role": "user", "content": "One?"},
+                {"role": "assistant", "content": "1"},
+            ], False, False),
+            ("encode", "rendered chat", False),
+        ])
+
+    def test_text_goes_in_as_it_is_and_only_tokens_are_cut(self):
+        tokenizer = Tokenizer({" first\n": [100], "x": [11, 4, 7]})
+        rows = [{"t": " first\n"}, {}, {"t": "  "}, {"t": "x"}, {"t": 8}]
+        result = forge_train.make_examples(rows, tokenizer, 2, "text", "t", None, None)
+        self.assertEqual(result, ([[100], [11, 4]], 3))
+        self.assertEqual(tokenizer.calls, [("encode", " first\n", False), ("encode", "x", False)])
+
+    def test_no_usable_rows_make_no_calls(self):
+        tokenizer = Tokenizer({})
+        rows = [{}, {"messages": []}, {"messages": [{"role": "assistant", "content": "1"}]}]
+        result = forge_train.make_examples(rows, tokenizer, 3, "chat", "messages", None, None)
+        self.assertEqual(result, ([], 3))
+        self.assertEqual(tokenizer.calls, [])

@@ -4,6 +4,7 @@ import argparse
 import errno
 import json
 import math
+from pathlib import Path
 from statistics import mean
 
 
@@ -107,3 +108,112 @@ def error_text(error):
     if error_kind(error) == "other":
         return f"{type(error).__name__}: {error}"
     return str(error)
+
+
+def read_rows(path, count, read_parquet):
+    path = Path(path)
+    rows = []
+    if path.is_dir():
+        files = sorted(
+            (p for p in path.iterdir() if p.name.endswith(".parquet") and p.is_file()),
+            key=lambda p: p.name,
+        )
+        if not files:
+            raise FileNotFoundError(f"No .parquet files in {path}")
+    elif not path.is_file():
+        raise FileNotFoundError(f"Data file or folder not found: {path}")
+    elif path.name.endswith(".jsonl"):
+        with path.open(encoding="utf-8") as stream:
+            for number, line in enumerate(stream, start=1):
+                if not line.strip():
+                    continue
+                try:
+                    row = json.loads(line)
+                except json.JSONDecodeError:
+                    raise ValueError(f"Invalid JSON on line {number}.") from None
+                if not isinstance(row, dict):
+                    raise ValueError(f"Expected a JSON object on line {number}.")
+                rows.append(row)
+                if len(rows) == count:
+                    break
+        return rows
+    elif path.name.endswith(".parquet"):
+        files = [path]
+    else:
+        raise ValueError("Use a .jsonl file, a .parquet file or a folder of .parquet files.")
+
+    for file in files:
+        rows.extend(read_parquet(file)[:count - len(rows)])
+        if len(rows) == count:
+            break
+    return rows
+
+
+ROLES = {
+    "system": "system",
+    "user": "user",
+    "human": "user",
+    "assistant": "assistant",
+    "gpt": "assistant",
+}
+
+
+def make_messages(row, kind, column, ask, answer):
+    def has_text(value):
+        return isinstance(value, str) and bool(value.strip())
+
+    if kind == "text":
+        text = row.get(column)
+        return text if has_text(text) else None
+
+    if kind == "pairs":
+        question = row.get(ask)
+        reply = row.get(answer)
+        if not has_text(question) or not has_text(reply):
+            return None
+        return [
+            {"role": "user", "content": question},
+            {"role": "assistant", "content": reply},
+        ]
+
+    chat = row.get(column)
+    if kind != "chat" or not isinstance(chat, list):
+        return None
+    messages = []
+    seen = set()
+    for item in chat:
+        if not isinstance(item, dict):
+            return None
+        if "role" in item and "content" in item:
+            role, content = item["role"], item["content"]
+        elif "from" in item and "value" in item:
+            role, content = item["from"], item["value"]
+        else:
+            return None
+        if not isinstance(role, str) or role not in ROLES or not has_text(content):
+            return None
+        role = ROLES[role]
+        seen.add(role)
+        messages.append({"role": role, "content": content})
+    if "user" not in seen or "assistant" not in seen:
+        return None
+    return messages
+
+
+def make_examples(rows, tokenizer, tokens, kind, column, ask, answer):
+    examples = []
+    skipped = 0
+    for row in rows:
+        value = make_messages(row, kind, column, ask, answer)
+        if value is None:
+            skipped += 1
+            continue
+        if kind == "text":
+            text = value
+        else:
+            text = tokenizer.apply_chat_template(
+                value, tokenize=False, add_generation_prompt=False
+            )
+        ids = tokenizer.encode(text, add_special_tokens=False)
+        examples.append(ids[:tokens])
+    return examples, skipped
