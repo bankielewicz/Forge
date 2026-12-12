@@ -5178,7 +5178,8 @@ function Convert-DatasetPreview($a, $item, $info, [DatasetShape]$shape = $info.S
 function Get-DatasetTextNames($columns) {
     $seen = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
     foreach ($column in $columns) {
-        if ('string'.Equals($column.Type) -and (Test-DatasetName $column.Name) -and $seen.Add($column.Name)) { $column.Name }
+        if ('string'.Equals($column.Type) -and $column.Name -is [string] -and
+            [TrainPlan]::CanPassName($column.Name) -and $seen.Add($column.Name)) { $column.Name }
     }
 }
 
@@ -9130,6 +9131,47 @@ if ($SelfTest) {
             $done = $result.Shape.Kind -ceq 'pairs' -and (& $dsInfoCalls) -ceq 'd/x,d/x' -and -not $script:hfJobs.Count -and -not $script:dQueue.Count
             Assert-Check ($held -and $waited -and $clean -and $next -and $done) "only the current row can supply its answer after a late $code (C2aR-late-$code, held $held, pause $paused, mark [$($row[0].Mark.Text)], next $next, calls [$(& $dsInfoCalls)], kind [$($result.Shape.Kind)])"
         }
+    }
+
+    # The column test is stricter than the test for message text.
+    Invoke-WithDatasetReviewList {
+        $bad = 'si' + [char]0 + 'de'
+        $schema = '{"dataset_info":{"main":{"features":{"Side":{"_type":"Value","dtype":"string"},"si\u0000de":{"_type":"Value","dtype":"string"},"-side":{"_type":"Value","dtype":"large_string"}},"splits":{"train":{}}}}}'
+        $old = '{"favorites":["d/other","d/x"],"mappings":[{"repo":"d/x","config":"main","ask":"si\u0000de","answer":"-side"},{"repo":"d/other","config":"main","ask":"left","answer":"right"}]}'
+        [IO.File]::WriteAllText($script:datasetsFile, $old)
+        $script:dCache.Clear()
+        Open-DatasetsTab 'Chat'
+        & $dsFinish 'dlist' (& $ans $true 200 $dsPublic)
+        Update-HfJobs
+        & $dsFinish 'dinfo' (& $ans $true 200 $schema)
+        $item = $script:dItems[0]
+        $info = Get-DatasetInfo $item
+        $options = @(Get-DatasetTextNames $info.Columns)
+        $note = @(& $dsReadRows)[0].Note.Text
+        $correct = $options.Count -eq 2 -and $options[0].Equals('Side') -and $options[1].Equals('-side')
+        Assert-Check ($correct -and $note -ceq 'two text columns') "only usable column names count in viewer order (C2b-core-names, options $($options.Count), exact $correct, note [$note])"
+        $mixed = @(Get-DatasetTextNames (@($info.Columns[0], $info.Columns[2], $info.Columns[0]) + @(
+            @{ Name = 'side'; Type = 'string' }, @{ Name = 42; Type = 'string' }, @{ Name = ' '; Type = 'string' },
+            @{ Name = 'other'; Type = 'String' }, @{ Name = @('also'); Type = 'string' }
+        )))
+        $exact = $mixed.Count -eq 3 -and 'Side,-side,side'.Equals(($mixed -join ','))
+        Assert-Check $exact "only distinct string names of text columns keep their case (C2b-core-types, count $($mixed.Count), exact $exact)"
+        $data = Get-DatasetsData
+        $kept = $data.mappings.Count -eq 2 -and $bad.Equals($data.mappings[0].ask) -and ($data.favorites -join ',') -ceq 'd/other,d/x'
+        Assert-Check ($kept -and $info.Shape.Mark -eq 'NeedsMapping' -and $info.Columns.Count -eq 3 -and $bad.Equals($info.Columns[1].Name)) "an old choice can be read but cannot make a pair ready (C2b-core-legacy, kept $kept, mark [$($info.Shape.Mark)], columns $($info.Columns.Count))"
+        $ask = Set-DatasetMapping $item 'main' $bad '-side'
+        $answer = Set-DatasetMapping $item 'main' 'Side' $bad
+        $same = [object]::ReferenceEquals($script:dRecords, $data) -and $old.Equals([IO.File]::ReadAllText($script:datasetsFile))
+        Assert-Check (-not $ask -and -not $answer -and $same) "neither side can save an unusable name (C2b-core-refuse, question $ask, answer $answer, unchanged $same)"
+        $saved = Set-DatasetMapping $item 'main' 'Side' '-side'
+        $fresh = Get-DatasetsData -Fresh
+        $other = $fresh.mappings[0]
+        $intact = ($fresh.favorites -join ',') -ceq 'd/other,d/x' -and $fresh.mappings.Count -eq 2 -and $other.repo -ceq 'd/other' -and $other.ask -ceq 'left' -and $other.answer -ceq 'right'
+        Assert-Check ($saved -and $intact -and $fresh.mappings[1].ask -ceq 'Side' -and $fresh.mappings[1].answer -ceq '-side') "a replacement keeps other choices and favorites (C2b-core-replace, saved $saved, others $intact)"
+        $doc = [System.Text.Json.JsonDocument]::Parse('[{"role":"user","content":"si\u0000de"},{"role":"assistant","content":"done"}]')
+        try { $chat = Get-DatasetChatText $doc.RootElement } finally { $doc.Dispose() }
+        $whole = ('user: ' + $bad + "`nassistant: done").Equals($chat)
+        Assert-Check ($whole -and (Test-DatasetName $bad) -and -not (Test-DatasetName ([string][char]28))) "the name rule leaves message text and blanks alone (C2b-core-message, intact $whole)"
     }
 
     $script:mTab = 'Search'; $script:mSelected = 'a/coder-GGUF'
