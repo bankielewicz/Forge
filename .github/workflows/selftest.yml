@@ -35,3 +35,17 @@ jobs:
           dotnet --list-sdks
           pwsh -NoProfile -ExecutionPolicy Bypass -File ./tools/Test-Native.ps1 -Threshold 95
           exit $LASTEXITCODE
+  # The tests of the trainer (train\). They use the standard library only, so the job installs no package.
+  trainer-tests:
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+      - name: Tests of the trainer
+        shell: pwsh
+        run: |
+          python -B -m unittest discover -s train -p "test_*.py"
+          exit $LASTEXITCODE
