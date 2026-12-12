@@ -88,8 +88,8 @@ jobs:
           Write-Host "PowerShell $($PSVersionTable.PSVersion) Windows $([Environment]::OSVersion.Version) image $env:ImageOS $env:ImageVersion"
           $setup = $env:SETUP_PYTHON
           if (-not [IO.Path]::IsPathFullyQualified($setup) -or $setup -ne (Join-Path $env:pythonLocation 'python.exe')) { throw 'Expected the setup Python' }
-          $git = (Get-Command git.exe -CommandType Application).Source
-          $uv = (Get-Command uv.exe -CommandType Application).Source
+          $git = (Get-Command git.exe -CommandType Application -TotalCount 1).Path
+          $uv = (Get-Command uv.exe -CommandType Application -TotalCount 1).Path
           $pwsh = Join-Path $PSHOME 'pwsh.exe'
           $workspace = (Get-Item -LiteralPath $env:GITHUB_WORKSPACE).FullName
           $temp = (Get-Item -LiteralPath $env:RUNNER_TEMP).FullName
