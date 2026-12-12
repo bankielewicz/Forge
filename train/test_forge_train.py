@@ -5,6 +5,7 @@ import os
 import tempfile
 import unittest
 from contextlib import chdir, redirect_stderr, redirect_stdout
+from decimal import Decimal
 from pathlib import Path
 from unittest.mock import Mock, call, patch
 
@@ -169,6 +170,39 @@ class EventTests(unittest.TestCase):
             forge_train.event_line("step", step=1, of=2, loss=0.5),
             '{"forge": 1, "event": "step", "step": 1, "of": 2, "loss": 0.5}',
         )
+
+    def test_gpu_memory_drops_the_fraction_and_keeps_whole_numbers(self):
+        for reading, expected in ((1.9, 1), (1.0, 1), (0.5, 0), (2**53 + 1, 2**53 + 1)):
+            with self.subTest(reading=reading):
+                line = forge_train.event_line("step", step=1, of=2, loss=1.5, gpuMiB=reading)
+                value = json.loads(line)["gpuMiB"]
+                self.assertIs(type(value), int)
+                self.assertEqual(value, expected)
+
+    def test_step_omits_a_bad_gpu_memory_reading(self):
+        for reading in (-1, -0.1, math.nan, math.inf, -math.inf, None, "5", False, []):
+            with self.subTest(reading=reading):
+                line = forge_train.event_line("step", step=1, of=2, loss=1.5, gpuMiB=reading)
+                self.assertNotIn("gpuMiB", json.loads(line))
+
+    def test_loss_and_seconds_become_floats_before_rounding(self):
+        loss = Decimal("1.00005")
+        step = forge_train.event_line("step", step=1, of=1, loss=loss, seconds=Decimal("2.55"))
+        done = forge_train.event_line("done", adapter=OUT, loss=loss)
+        self.assertEqual(json.loads(step)["seconds"], 2.5)
+        self.assertEqual(json.loads(step)["loss"], 1.0001)
+        self.assertEqual(json.loads(done)["loss"], 1.0001)
+        self.assertEqual(forge_train.done_loss([loss]), 1.0001)
+
+    def test_large_integer_loss_has_the_same_precision_as_a_float(self):
+        loss = 2**53 + 1
+        step = forge_train.event_line("step", step=1, of=1, loss=loss, seconds=1)
+        done = forge_train.event_line("done", adapter=OUT, loss=loss)
+        for line in (step, done):
+            value = json.loads(line)["loss"]
+            self.assertIs(type(value), float)
+            self.assertEqual(value, 9007199254740992.0)
+        self.assertIs(type(json.loads(step)["seconds"]), float)
 
     def test_a_non_finite_loss_raises_before_a_line_can_be_written(self):
         for loss in (math.nan, math.inf, -math.inf):
@@ -699,6 +733,85 @@ class RunTests(unittest.TestCase):
             call.save(self.model, self.adapter),
         ])
 
+    def check_adapter_path(self, name, expected):
+        argv = self.argv()
+        argv[argv.index("--out") + 1] = str(name)
+        with chdir(self.root):
+            events = self.invoke(argv, 0)
+        self.assertTrue(self.folder_ready)
+        self.parts.save.assert_called_once_with(self.model, expected)
+        self.assertEqual(events[-1]["event"], "done")
+        self.assertEqual(events[-1]["adapter"], str(expected))
+
+    def test_a_relative_output_gives_a_full_save_path(self):
+        self.check_adapter_path(Path("run") / "adapter", self.adapter)
+
+    def test_the_save_path_drops_parent_steps(self):
+        self.check_adapter_path(self.root / "old" / ".." / "run" / "adapter", self.adapter)
+
+    def test_the_save_path_keeps_a_directory_link(self):
+        target = self.root / "target"
+        target.mkdir()
+        link = self.root / "link"
+        try:
+            link.symlink_to(target, target_is_directory=True)
+        except (NotImplementedError, OSError) as error:
+            self.skipTest(f"Cannot make a directory link: {error}")
+        self.check_adapter_path(Path("link") / "adapter", link / "adapter")
+        self.assertTrue((target / "adapter").is_dir())
+
+    def test_the_largest_step_total_stays_a_whole_number(self):
+        events = self.invoke(self.argv(steps=2147483647), 0)
+        step = events[2]
+        self.assertEqual((step["step"], step["of"]), (1, 2147483647))
+        self.assertIs(type(step["step"]), int)
+        self.assertIs(type(step["of"]), int)
+
+    def test_a_step_total_over_the_limit_gives_no_event(self):
+        err = io.StringIO()
+        with redirect_stderr(err):
+            events = self.invoke(self.argv(steps=2147483648), 2)
+        self.assertEqual(events, [])
+        self.assertTrue(err.getvalue())
+        self.assertEqual(self.parts.mock_calls, [])
+
+    def test_a_gpu_read_error_leaves_only_that_reading_out(self):
+        self.parts.gpu_mib.side_effect = [RuntimeError("read failed"), 1.9]
+        events = self.invoke(self.argv(), 0)
+        steps = [e for e in events if e["event"] == "step"]
+        self.assertEqual(len(steps), 2)
+        self.assertNotIn("gpuMiB", steps[0])
+        self.assertEqual(steps[1]["gpuMiB"], 1)
+        self.parts.save.assert_called_once_with(self.model, self.adapter)
+        self.assertEqual(events[-1]["event"], "done")
+
+    def test_a_failed_gpu_number_conversion_does_not_stop_the_run(self):
+        class BadReading(float):
+            def __int__(self):
+                raise RuntimeError("Cannot read the whole number.")
+
+        self.parts.gpu_mib.return_value = BadReading(1.9)
+        events = self.invoke(self.argv(steps=1), 0)
+        self.assertEqual(events[2]["event"], "step")
+        self.assertNotIn("gpuMiB", events[2])
+        self.assertEqual(events[-1]["event"], "done")
+
+    def test_a_bad_gpu_value_does_not_stop_the_run(self):
+        self.parts.gpu_mib.side_effect = [None, -0.1, math.nan, 0]
+        events = self.invoke(self.argv(accumulate=1, steps=4), 0)
+        steps = [e for e in events if e["event"] == "step"]
+        self.assertEqual(len(steps), 4)
+        for step in steps[:3]:
+            self.assertNotIn("gpuMiB", step)
+        self.assertEqual(steps[3]["gpuMiB"], 0)
+        self.assertEqual(events[-1]["event"], "done")
+
+    def test_the_run_uses_float_loss_before_rounding_the_step(self):
+        self.parts.train_example.side_effect = [Decimal("1.00005")] * 4
+        events = self.invoke(self.argv(), 0)
+        self.assertEqual([e["loss"] for e in events if e["event"] == "step"], [1.0001, 1.0001])
+        self.assertEqual(events[-1]["loss"], 1.0001)
+
     def test_a_group_can_span_passes_and_the_last_two_examples_stay_out(self):
         self.write_rows("1", "2", "3", "4", "5", "6", "7")
         events = self.invoke(self.argv(rows=7, passes=2, accumulate=4, steps=3), 0)
@@ -808,8 +921,7 @@ class RunTests(unittest.TestCase):
         self.adapter = self.root / "run\ud800"
         self.parts.save.side_effect = None
         # Some file systems cannot store this name.
-        with patch.object(Path, "resolve", autospec=True, side_effect=lambda path: path), \
-                patch.object(Path, "mkdir", autospec=True) as mkdir:
+        with patch.object(Path, "mkdir", autospec=True) as mkdir:
             events = self.invoke(self.argv(), 0)
         mkdir.assert_called_once_with(self.adapter, parents=True, exist_ok=True)
         self.parts.save.assert_called_once_with(self.model, self.adapter)

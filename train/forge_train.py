@@ -5,6 +5,7 @@ import errno
 import json
 import math
 import os
+from numbers import Number
 from pathlib import Path
 from statistics import mean
 
@@ -37,29 +38,48 @@ def read_arguments(argv):
             parser.error("For pairs give --ask and --answer only as columns.")
     elif args.column is None or args.ask is not None or args.answer is not None:
         parser.error("For chat or text give only --column as a column.")
+    if args.steps > 2_147_483_647:
+        parser.error("--steps must be at most 2147483647.")
     if not math.isfinite(args.rate) or args.rate <= 0:
         parser.error("--rate must be a finite number over 0.")
     return args
 
 
-def event_line(event, **fields):
-    if event in ("step", "done") and not math.isfinite(fields["loss"]):
+def _rounded_loss(value):
+    loss = float(value)
+    if not math.isfinite(loss):
         raise LossError()
+    return round(loss, 4)
 
+
+def _whole_mib(value):
+    if not isinstance(value, Number) or isinstance(value, bool):
+        return None
+    try:
+        if not math.isfinite(value) or value < 0:
+            return None
+        return int(value)
+    except Exception:
+        # The reading can fail when it is converted to a number.
+        return None
+
+
+def event_line(event, **fields):
     line = {"forge": 1, "event": event}
     if event == "phase":
         line["phase"] = fields["phase"]
     elif event == "step":
         line["step"] = fields["step"]
         line["of"] = fields["of"]
-        line["loss"] = round(fields["loss"], 4)
-        if "gpuMiB" in fields:
-            line["gpuMiB"] = fields["gpuMiB"]
+        line["loss"] = _rounded_loss(fields["loss"])
+        memory = _whole_mib(fields.get("gpuMiB"))
+        if memory is not None:
+            line["gpuMiB"] = memory
         if "seconds" in fields:
-            line["seconds"] = round(fields["seconds"], 1)
+            line["seconds"] = round(float(fields["seconds"]), 1)
     elif event == "done":
         line["adapter"] = fields["adapter"]
-        line["loss"] = round(fields["loss"], 4)
+        line["loss"] = _rounded_loss(fields["loss"])
     elif event == "error":
         line["kind"] = fields["kind"]
         line["text"] = fields["text"]
@@ -84,7 +104,7 @@ def say(out, event, **fields):
 
 
 def done_loss(losses):
-    return round(mean(losses[-10:]), 4)
+    return _rounded_loss(mean(losses[-10:]))
 
 
 class LossError(Exception):
@@ -285,13 +305,18 @@ def run(args, parts, out, clock):
             group.append(loss)
         parts.step(optimizer)
         now = clock()
-        losses.append(round(mean(group), 4))
+        losses.append(_rounded_loss(mean(group)))
+        try:
+            memory = 0 if args.cpu else parts.gpu_mib()
+        except Exception:
+            # A failed memory check leaves this step without a reading.
+            memory = None
         say(out, "step", step=step, of=args.steps, loss=losses[-1],
-            gpuMiB=0 if args.cpu else parts.gpu_mib(), seconds=now - start)
+            gpuMiB=memory, seconds=now - start)
         start = now
 
     say(out, "phase", phase="save")
-    adapter = Path(args.out).resolve()
+    adapter = Path(os.path.abspath(args.out))
     adapter.mkdir(parents=True, exist_ok=True)
     parts.save(model, adapter)
     say(out, "done", adapter=str(adapter), loss=done_loss(losses))
