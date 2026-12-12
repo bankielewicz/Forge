@@ -5374,6 +5374,151 @@ function Add-DatasetTreePage($tree, $request, $answer) {
     }
 }
 
+# Hash only the manifest. BinaryWriter prefixes each string with its byte count.
+# The same identity must also be reproducible from a saved set without opening its folder.
+function Get-DatasetIdentity($manifest) {
+    $root = Get-DatasetRoot $manifest.Root
+    if (-not $root -or -not $root.Equals($manifest.Root) -or -not (Test-DatasetTarget $manifest.Repo $manifest.Config $manifest.Split) -or
+        $manifest.Files -isnot [array] -or -not $manifest.Files.Count -or $manifest.Bytes -isnot [long]) { return '' }
+    $names = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+    $buffer = [IO.MemoryStream]::new()
+    $writer = [IO.BinaryWriter]::new($buffer, [Text.UTF8Encoding]::new($false, $true))
+    try {
+        $writer.Write($root); $writer.Write($manifest.Repo); $writer.Write($manifest.Config); $writer.Write($manifest.Split)
+        $last = ''; $bytes = 0L
+        foreach ($f in $manifest.Files) {
+            if (-not (Test-DatasetLeaf $f.Name) -or -not $names.Add($f.Name) -or $f.Size -isnot [long] -or
+                $f.Size -le 0 -or $bytes -gt [long]::MaxValue - $f.Size -or
+                $f.Sha -isnot [string] -or $f.Sha -cnotmatch '^[0-9a-f]{64}\z') { return '' }
+            $key = Get-DatasetSortKey $f.Name
+            if ([string]::CompareOrdinal($last, $key) -ge 0) { return '' }
+            $last = $key
+            $bytes += $f.Size
+            $writer.Write($f.Name); $writer.Write([long]$f.Size)
+            $writer.Write($f.Sha)
+        }
+        if ($bytes -ne $manifest.Bytes) { return '' }
+        $writer.Flush()
+        return [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($buffer.ToArray())).ToLowerInvariant()
+    } catch { return '' }
+    finally { $writer.Dispose(); $buffer.Dispose() }
+}
+
+# Do not cross a link or junction. An absent child is different from an unreadable folder.
+function Test-DatasetFolders($folder) {
+    $dir = [IO.DirectoryInfo]::new($folder)
+    $ancestors = [Collections.Generic.Stack[string]]::new()
+    while ($dir) { $ancestors.Push($dir.FullName); $dir = $dir.Parent }
+    foreach ($path in $ancestors) {
+        try {
+            $attr = [IO.File]::GetAttributes($path)
+            if (-not ($attr -band [IO.FileAttributes]::Directory) -or ($attr -band [IO.FileAttributes]::ReparsePoint)) { return $false }
+        } catch [IO.DirectoryNotFoundException], [IO.FileNotFoundException] { }
+    }
+    return $true
+}
+
+# Include hidden entries and keep their actual spelling. Do not descend into another folder.
+function Get-DatasetEntries($dir) {
+    $entries = [Collections.Generic.Dictionary[string,object]]::new([StringComparer]::OrdinalIgnoreCase)
+    if ([IO.Directory]::Exists($dir)) {
+        foreach ($entry in [IO.DirectoryInfo]::new($dir).GetFileSystemInfos()) { $entries.Add($entry.Name, $entry) }
+    }
+    return $entries
+}
+
+function Test-DatasetFile($entry, $name) {
+    return ($entry -is [IO.FileInfo] -and $entry.Name.Equals($name) -and -not ($entry.Attributes -band [IO.FileAttributes]::ReparsePoint))
+}
+
+# Inspect only. A matching folder name alone proves neither ownership nor an installed file.
+function Get-DatasetFileState($manifest) {
+    $bad = @{ State = 'Unavailable'; Reason = 'The file list is invalid.'; Owned = $false; Installed = $false }
+    try {
+        $id = Get-DatasetIdentity $manifest
+        if (-not $id) { return $bad }
+        $bad.Reason = 'The models folder has changed or is unavailable.'
+        if (-not $manifest.Root.Equals((Get-DatasetRoot $script:ModelsDir)) -or -not [IO.Directory]::Exists($manifest.Root)) { return $bad }
+        $dir = [IO.Path]::Combine($manifest.Root, '_train', 'datasets', $id)
+        $parts = [IO.Path]::Combine($dir, 'parts')
+        $marker = [IO.Path]::Combine($parts, '.forge-owner')
+        if (-not (Test-DatasetFolders $parts)) { return $bad }
+        $bad.Reason = 'Forge could not read the saved datasets.'
+        $data = Get-DatasetsData -Fresh
+        if (-not $data) { return $bad }
+        $bad.Reason = 'Forge could not read the files of this split.'
+        $exists = [IO.Directory]::Exists($dir)
+        $finals = Get-DatasetEntries $dir
+        $staged = Get-DatasetEntries $parts
+        $proof = $staged['.forge-owner']
+        $owned = (Test-DatasetFile $proof '.forge-owner') -and $proof.Length -eq 64 -and $id.Equals([IO.File]::ReadAllText($marker))
+        $state = 'Incomplete'; $reason = 'This split still needs checked files.'
+        if ($exists -and -not $owned) {
+            $state = 'Unavailable'; $reason = 'Forge cannot prove that this folder belongs to this split.'
+        }
+        $rows = @(foreach ($f in $manifest.Files) {
+            $path = [IO.Path]::Combine($dir, $f.Name)
+            $leaf = $f.Name + '.part'
+            $part = [IO.Path]::Combine($parts, $leaf)
+            $final = $finals[$f.Name]; $piece = $staged[$leaf]
+            $have = 0L; $status = 'missing'; $action = 'download'
+            if ($final -or ($exists -and -not $owned) -or ($piece -and -not (Test-DatasetFile $piece $leaf))) {
+                $status = 'unknown'; $action = 'hold'
+                $state = 'Unavailable'; $reason = 'A file or folder has no matching proof. Forge will leave it alone.'
+            } elseif ($piece) {
+                $have = $piece.Length
+                $action = Get-PartAction $have $f.Size
+                $status = if ($action -eq 'download') { 'part' } else { $action }
+            }
+            [pscustomobject]@{
+                Name = $f.Name; Size = $f.Size; Sha = $f.Sha; Path = $path; Part = $part
+                Have = $have; State = $status; Action = $action
+            }
+        })
+        $need = Get-DownloadNeed $rows
+        return [pscustomobject]@{
+            State = $state; Reason = $reason; Installed = $false; Owned = $owned; Id = $id
+            Dir = $dir; Parts = $parts; Marker = $marker; Rows = $rows
+            Bytes = $manifest.Bytes; Need = $need; Have = $manifest.Bytes - $need
+        }
+    } catch { return $bad }
+}
+
+# Publish the owner mark with a new empty folder. Never add a mark to an existing folder.
+function New-DatasetStage($manifest) {
+    $state = Get-DatasetFileState $manifest
+    if ($state.State -eq 'Unavailable') { return $false }
+    if ($state.Owned) { return $true }
+    $base = [IO.Path]::GetDirectoryName($state.Dir)
+    $temp = [IO.Path]::Combine($base, [guid]::NewGuid().ToString('N'))
+    $parts = [IO.Path]::Combine($temp, 'parts')
+    $marker = [IO.Path]::Combine($parts, '.forge-owner')
+    foreach ($path in $base, $temp, $parts, $marker, $state.Dir, $state.Parts, $state.Marker) {
+        if (Test-UserFileBlocked $path) { return $false }
+    }
+    $created = $false; $marked = $false
+    try {
+        if ([IO.Directory]::Exists($temp) -or -not (Test-DatasetFolders $parts)) { return $false }
+        [void][IO.Directory]::CreateDirectory($parts)
+        $created = $true
+        $stream = [IO.File]::Open($marker, 'CreateNew', 'Write', 'None')
+        $marked = $true
+        try { $stream.Write([Text.Encoding]::ASCII.GetBytes($state.Id), 0, 64) } finally { $stream.Dispose() }
+        [IO.Directory]::Move($temp, $state.Dir)
+        $created = $false
+        return $true
+    } catch { return $false }
+    finally {
+        if ($created) {
+            try {
+                if ($marked -and -not (Test-UserFileBlocked $marker)) { [IO.File]::Delete($marker) }
+                if (-not (Test-UserFileBlocked $parts)) { [IO.Directory]::Delete($parts) }
+                if (-not (Test-UserFileBlocked $temp)) { [IO.Directory]::Delete($temp) }
+            } catch { }
+        }
+    }
+}
+
 # A favorite is just a name for the offline list. Only a choice has a config and columns.
 function ConvertFrom-DatasetsData([string]$json) {
     $doc = $null
@@ -11465,6 +11610,155 @@ if ($SelfTest) {
         Add-CheckIndexPage $t (Get-CheckIndexPage $script:dSelected.dfiles.Result.Splits[0].Files (@($dsIndexX) * 6))
         $expected = @('10.parquet', '2.parquet', 'Z.parquet', 'a.parquet', $early, $late) -join '|'
         Assert-Check ($t.State -ceq 'Ready' -and $expected.Equals(($t.Manifest.Files.Name -join '|'))) "trainer order uses code points even past the first Unicode plane (C3a-index-order, files $($t.Manifest.Files.Count))"
+    }
+
+    function Get-CheckIndexManifest($hashes = @($dsIndexX, $dsIndexY), [switch]$Reverse) {
+        $tree = New-DatasetTree $script:dSelected $script:dSelected.dfiles.Result.Splits[0]
+        $files = $script:dSelected.dfiles.Result.Splits[0].Files.ToArray()
+        if ($Reverse) {
+            $hashes = $hashes.Clone()
+            [array]::Reverse($files); [array]::Reverse($hashes)
+        }
+        Add-CheckIndexPage $tree (Get-CheckIndexPage $files $hashes)
+        return $tree.Manifest
+    }
+    function Get-CheckIndexState($manifest) {
+        if (-not (Get-MissingFunctions 'Get-DatasetFileState')) { return (Get-DatasetFileState $manifest) }
+    }
+    function New-CheckIndexStage($manifest) {
+        if (-not (Get-MissingFunctions 'New-DatasetStage')) { return (New-DatasetStage $manifest) }
+    }
+    function Write-CheckIndexBytes($path, [string]$value) {
+        $full = [IO.Path]::GetFullPath($path)
+        if (-not $full.StartsWith($homeDir + '\', [StringComparison]::Ordinal) -or (Test-UserFileBlocked $full)) { throw 'The test file is outside the index folder.' }
+        [IO.File]::WriteAllText($full, $value)
+    }
+
+    Invoke-WithDatasetIndex {
+        Open-CheckIndexSplit
+        $m = Get-CheckIndexManifest
+        $a = Get-CheckIndexState $m
+        $new = $a.State -ceq 'Incomplete' -and -not $a.Owned -and $a.Need -eq 14 -and $a.Have -eq 0 -and
+            $a.Rows.Count -eq 2 -and ($a.Rows.State -join ',') -ceq 'missing,missing' -and ($a.Rows.Action -join ',') -ceq 'download,download'
+        Assert-Check $new "a new split needs all bytes of both files (C3a-index-missing, need [$($a.Need)])"
+        $root = Join-Path $testRoot '_train\datasets'
+        $layout = $a.Id -cmatch '^[0-9a-f]{64}\z' -and $a.Dir -ceq (Join-Path $root $a.Id) -and
+            $a.Rows[0].Path -ceq (Join-Path $a.Dir 'x.parquet') -and $a.Rows[1].Part -ceq (Join-Path $a.Dir 'parts\y.parquet.part') -and
+            $a.Rows[0].Size -eq 7 -and $a.Rows[0].Sha -ceq $dsIndexX -and -not (Test-Path -LiteralPath $root)
+        Assert-Check $layout "decisions name both destinations and create nothing (C3a-index-layout, layout $layout)"
+        $made = New-CheckIndexStage $m
+        $owned = Get-CheckIndexState $m
+        $ready = $made -eq $true -and $owned.Owned -and $owned.Dir -ceq $a.Dir -and $owned.Need -eq 14 -and
+            [IO.File]::Exists($owned.Marker) -and -not [IO.File]::Exists($script:datasetsFile)
+        Assert-Check $ready "only explicit staging claims a new version without installing it (C3a-index-stage, owned [$($owned.Owned)])"
+        if ($ready) {
+            Write-CheckIndexBytes $a.Rows[0].Part 'abcdefg'
+            Write-CheckIndexBytes $a.Rows[1].Part '123'
+        }
+        $p = Get-CheckIndexState $m
+        $actions = $p.Owned -and ($p.Rows.State -join ',') -ceq 'check,part' -and ($p.Rows.Action -join ',') -ceq 'check,download' -and
+            ($p.Rows.Have -join ',') -ceq '7,3' -and -not $p.Installed -and $p.Bytes -eq 14
+        Assert-Check $actions "a full part still needs its digest and a short part can continue (C3a-index-actions, states [$($p.Rows.State -join ',')])"
+        Assert-Check ($p.Need -is [long] -and $p.Have -eq 10 -and $p.Need -eq 4 -and (Get-DownloadNeed $p.Rows) -eq 4) "ten bytes here leave four before the disk allowance (C3a-index-bytes, have [$($p.Have)], need [$($p.Need)])"
+        $script:dRecords = $null
+        Open-CheckIndexSplit
+        $fresh = Get-CheckIndexManifest -Reverse
+        $again = Get-CheckIndexState $fresh
+        Assert-Check ($again.Owned -and $again.Need -eq 4 -and $again.Dir -ceq $p.Dir -and (New-CheckIndexStage $fresh) -and
+            [IO.File]::ReadAllText($again.Rows[1].Part) -ceq '123') "a fresh read in reverse order keeps the owned parts (C3a-index-resume, need [$($again.Need)])"
+        $changed = Get-CheckIndexManifest @($dsIndexX, ('a' * 64))
+        $next = Get-CheckIndexState $changed
+        Assert-Check ($next.Id -and $next.Dir -cne $a.Dir -and $next.Marker -cne $a.Marker -and -not $next.Owned -and
+            $next.Have -eq 0 -and $next.Need -eq 14) "a different second hash starts a separate version at the same lengths (C3a-index-hash, need [$($next.Need)])"
+        $safe = $false
+        if ($ready -and $next.Dir -cne $a.Dir -and (New-CheckIndexStage $changed)) {
+            Write-CheckIndexBytes $next.Rows[1].Part '123'
+            Write-CheckIndexBytes $next.Marker ([IO.File]::ReadAllText($a.Marker))
+            $bad = Get-CheckIndexState $changed
+            $safe = $bad.State -ceq 'Unavailable' -and $bad.Reason -and -not $bad.Owned -and $bad.Need -eq 14 -and
+                -not (New-CheckIndexStage $changed) -and [IO.File]::ReadAllText($next.Rows[1].Part) -ceq '123'
+        }
+        Assert-Check $safe "a marker from an older version cannot prove a partial file (C3a-index-marker, held $safe)"
+        if ($ready) { Write-CheckIndexBytes $a.Rows[1].Part '12345678' }
+        $big = Get-CheckIndexState $m
+        Assert-Check ($big.Need -eq 7 -and $big.Have -eq 7 -and $big.Rows[1].State -ceq 'restart' -and $big.Rows[1].Action -ceq 'restart' -and
+            [IO.File]::ReadAllText($a.Rows[1].Part) -ceq '12345678') "an oversized part needs all its bytes and stays untouched (C3a-index-oversize, need [$($big.Need)])"
+        Open-CheckIndexSplit -repo 'e/x'
+        $peer = Get-CheckIndexManifest
+        $b = Get-CheckIndexState $peer
+        Assert-Check ($b.Dir -and $b.Dir -cne $a.Dir -and $b.Need -eq 14 -and -not $b.Owned) "a second owner of the same leaf has no credit (C3a-index-owner, need [$($b.Need)])"
+        if ($b.Dir) {
+            [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($b.Rows[0].Part))
+            Write-CheckIndexBytes $b.Rows[0].Path 'oldfile'
+            Write-CheckIndexBytes $b.Rows[0].Part 'abcdefg'
+            Write-CheckIndexBytes $b.Rows[1].Part '123'
+        }
+        $unknown = Get-CheckIndexState $peer
+        $held = $unknown.State -ceq 'Unavailable' -and $unknown.Reason -and -not $unknown.Owned -and
+            ($unknown.Rows.State -join ',') -ceq 'unknown,unknown' -and $unknown.Need -eq 14 -and $unknown.Have -eq 0 -and
+            (New-CheckIndexStage $peer) -eq $false -and -not [IO.File]::Exists($b.Marker) -and
+            [IO.File]::ReadAllText($b.Rows[0].Path) -ceq 'oldfile' -and [IO.File]::ReadAllText($b.Rows[0].Part) -ceq 'abcdefg'
+        Assert-Check $held "an existing folder and an old final grant no ownership or credit (C3a-index-unowned, held $held)"
+        $alt = Join-Path $homeDir 'second'
+        [void][IO.Directory]::CreateDirectory($alt)
+        $script:ModelsDir = $alt
+        $stale = Get-CheckIndexState $m
+        Open-CheckIndexSplit
+        $otherRoot = Get-CheckIndexState (Get-CheckIndexManifest)
+        Assert-Check ($stale.State -ceq 'Unavailable' -and $stale.Reason -and -not $stale.Owned -and -not (New-CheckIndexStage $m) -and
+            $otherRoot.Id -and $otherRoot.Id -cne $a.Id -and $otherRoot.Need -eq 14) "a changed models folder invalidates earlier staging (C3a-index-moved, need [$($otherRoot.Need)])"
+    }
+
+    Invoke-WithDatasetIndex {
+        Open-CheckIndexSplit -config 'ab' -split 'c'
+        $a = Get-CheckIndexState (Get-CheckIndexManifest)
+        Open-CheckIndexSplit -config 'a' -split 'bc'
+        $b = Get-CheckIndexState (Get-CheckIndexManifest)
+        Assert-Check ($a.Id -and $b.Id -and $a.Dir -cne $b.Dir) "adjacent names with the same joined text have different folders (C3a-index-boundary, distinct $($a.Dir -cne $b.Dir))"
+        $early = [string][char]0xe000 + '.parquet'; $late = [char]::ConvertFromUtf32(0x10000) + '.parquet'
+        Open-CheckIndexSplit -names @('a.parquet', '2.parquet', $late, '10.parquet', $early, 'Z.parquet') -sizes @(7L, 7L, 7L, 7L, 7L, 7L)
+        $hashes = @($dsIndexX, $dsIndexY) * 3
+        $normal = Get-CheckIndexState (Get-CheckIndexManifest $hashes)
+        $reverse = Get-CheckIndexState (Get-CheckIndexManifest $hashes -Reverse)
+        $order = @('10.parquet', '2.parquet', 'Z.parquet', 'a.parquet', $early, $late) -join '|'
+        Assert-Check ($normal.Id -and $normal.Dir -ceq $reverse.Dir -and $order.Equals(($reverse.Rows.Name -join '|'))) "page order never decides the directory or local input order (C3a-index-canonical, rows $($reverse.Rows.Count))"
+        Open-CheckIndexSplit -sizes @(7L, ([long]::MaxValue - 7L))
+        $huge = Get-CheckIndexManifest
+        $a = Get-CheckIndexState $huge
+        if (New-CheckIndexStage $huge) {
+            Write-CheckIndexBytes $a.Rows[0].Part 'abcdefg'
+            Write-CheckIndexBytes $a.Rows[1].Part '123'
+        }
+        $b = Get-CheckIndexState $huge
+        Assert-Check ($a.Need -is [long] -and $a.Need -eq [long]::MaxValue -and $b.Need -is [long] -and
+            $b.Need -eq ([long]::MaxValue - 10L) -and $b.Have -eq 10) "even the largest total keeps each byte (C3a-index-long, need [$($b.Need)])"
+    }
+
+    Invoke-WithDatasetIndex {
+        Open-CheckIndexSplit
+        $m = Get-CheckIndexManifest
+        $calls = $script:dsCalls.Count
+        $guardBefore = ${function:Test-UserFileBlocked}
+        $seenBlocks = [Collections.Generic.List[string]]::new()
+        try {
+            ${function:Test-UserFileBlocked} = {
+                param($path)
+                if (& $guardBefore $path) { return $true }
+                if ($path.StartsWith($testRoot + '\', [StringComparison]::Ordinal)) { $seenBlocks.Add($path); return $true }
+                return $false
+            }
+            $made = New-CheckIndexStage $m
+        } finally { ${function:Test-UserFileBlocked} = $guardBefore }
+        Assert-Check ($made -eq $false -and $seenBlocks.Count -gt 0 -and [IO.Directory]::GetFileSystemEntries($testRoot).Length -eq 0) "the file guard stops a staging write (C3a-index-stage-guard, blocks $($seenBlocks.Count))"
+        Write-CheckIndexBytes $script:datasetsFile '{'
+        $broken = Get-CheckIndexState $m
+        Assert-Check ($broken.State -ceq 'Unavailable' -and $broken.Reason -and (New-CheckIndexStage $m) -eq $false -and
+            [IO.Directory]::GetFileSystemEntries($testRoot).Length -eq 0 -and [IO.File]::ReadAllText($script:datasetsFile) -ceq '{') "a broken record cannot authorize a new stage (C3a-index-stage-record, state [$($broken.State)])"
+        Write-CheckIndexBytes $script:datasetsFile '{"favorites":[],"mappings":[]}'
+        $m.Files[0].Name = '..\x.parquet'
+        $invalid = Get-CheckIndexState $m
+        Assert-Check ($invalid.State -ceq 'Unavailable' -and -not $invalid.Dir -and (New-CheckIndexStage $m) -eq $false -and
+            [IO.Directory]::GetFileSystemEntries($testRoot).Length -eq 0 -and $script:dsCalls.Count -eq $calls) "state and staging recheck the target before any write (C3a-index-stage-path, state [$($invalid.State)])"
     }
 
     $script:mTab = 'Search'; $script:mSelected = 'a/coder-GGUF'
