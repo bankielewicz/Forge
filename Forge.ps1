@@ -1161,7 +1161,7 @@ $script:updBusy = 'checking', 'updating', 'building', 'cloning'
 # state of the Update tab. A click that starts work refuses then, and the buttons of that work are off (review:
 # Download, Continue and Check it were on during a build of llama.cpp, and each click failed).
 # (also the speed test of the Performance page, which loads the model in the test server)
-function Test-WorkRuns { return [bool]($script:setupBusy -or $script:step -or $script:upd -in $script:updBusy -or $script:speedTest) }
+function Test-WorkRuns { return [bool]($script:activeTransfer -or $script:setupBusy -or $script:step -or $script:upd -in $script:updBusy -or $script:speedTest) }
 
 # Setup's own work runs: a download or an install of Setup, a build that Setup follows, or the Setup test.
 # The Setup page is not drawn again then (Update-Setup), because that would redraw the buttons of that work.
@@ -3668,6 +3668,7 @@ function Remove-SetupTemp {
 }
 
 function Stop-SetupWork([string]$text) {
+    if ($script:activeTransfer) { return }
     $wasModel = [bool]($script:dl -and $script:dl.Backend -eq 'model')
     $script:dl = $null; $script:setupBusy = $false
     # the list and the details show the files as they are now (review: the details kept the buttons off)
@@ -3781,6 +3782,7 @@ $script:staleTicks = 0
 # Setup is busy only while something runs: a step, the test, or steps that wait to start. A flag that
 # stays on with nothing running is stale (for example after an error): clear it after 3 timer ticks.
 function Clear-StaleBusy {
+    if ($script:activeTransfer) { $script:staleTicks = 0; return }
     if ($script:setupBusy -and -not $script:step -and -not $script:test -and $script:steps.Count -eq 0) {
         $script:staleTicks++
         if ($script:staleTicks -ge 3) { $script:staleTicks = 0; Stop-SetupWork 'The last step ended without a result. Nothing runs now, so you can try again.' }
@@ -7623,8 +7625,12 @@ function Start-ToolInstall($row, [switch]$Confirmed) {
 
 # $noCancel: the step writes the source folder (git merge). It always runs to its end;
 # a kill in the middle can leave files half written and a lock file in .git.
-function New-Step([string]$show, [string]$exe, [string[]]$arguments, [string]$cwd, $env, [scriptblock]$ok, [switch]$noCancel) {
-    return [pscustomobject]@{ Show = $show; Exe = $exe; Args = $arguments; Cwd = $cwd; Env = $env; Ok = $ok; NoCancel = [bool]$noCancel }
+function New-Step([string]$show, [string]$exe, [string[]]$arguments, [string]$cwd, $env, [scriptblock]$ok, [switch]$noCancel,
+    $Transfer = $null, $Member = $null, [switch]$Writer) {
+    return [pscustomobject]@{
+        Show = $show; Exe = $exe; Args = $arguments; Cwd = $cwd; Env = $env; Ok = $ok; NoCancel = [bool]$noCancel
+        Transfer = $Transfer; Member = $Member; Writer = [bool]$Writer; Run = $null
+    }
 }
 
 # Runs a done, fail or cancel callback of the step runner. A callback that throws must not leave a
@@ -7650,7 +7656,195 @@ function Format-StepError {
     return $t
 }
 
+# A public download keeps one owner across the queue. Only its byte writers get private jobs.
+$script:activeTransfer = $null
+$script:newTransferRunner = { [LlamaProcRunner]::new() }
+$script:newTransferJob = { [LlamaKillJob]::new() }
+$script:transferClock = { [Environment]::TickCount64 }
+
+function New-TransferOperation($claims, [scriptblock]$gate, [scriptblock]$settle) {
+    return [pscustomobject]@{ Claims = $claims; Gate = $gate; Settle = $settle }
+}
+
+function Test-TransferStep($s) {
+    return ($s -and $s.Transfer -and [object]::ReferenceEquals($script:activeTransfer, $s.Transfer) -and
+        [object]::ReferenceEquals($script:step, $s))
+}
+
+function Close-TransferJob($run) {
+    $job = $run.Job
+    $run.Job = $null
+    if ($job) { try { $job.Close() } catch { } }
+}
+
+function Stop-TransferChild($s) {
+    if (-not (Test-TransferStep $s)) { return }
+    $run = $s.Run
+    if ($run.StopSent -or -not $run.Child -or -not [object]::ReferenceEquals($run.Child, $run.Runner.P)) { return }
+    $run.StopSent = $true
+    try { $run.Runner.Stop() } catch { }
+}
+
+function Complete-TransferQueue($s, [int]$code) {
+    if (-not (Test-TransferStep $s)) { return }
+    Close-TransferJob $s.Run
+    Close-TransferClaims $s.Transfer.Claims
+    $cancelled = $script:taskCancel
+    $script:step = $null; $script:steps.Clear(); $script:activeTransfer = $null
+    $script:taskCancel = $false
+    $done = $script:onDone; $fail = $script:onFail; $cancel = $script:onCancel
+    $script:onDone = $null; $script:onFail = $null; $script:onCancel = $null
+    if ($cancelled) {
+        Add-UpdLog 'Cancelled.'
+        if ($cancel) { Invoke-StepCallback $cancel @() }
+    } elseif ($code -ne 0) {
+        Add-UpdLog "Stopped with exit code $code."
+        if ($fail) { Invoke-StepCallback $fail @($s, $code) }
+    } elseif ($done) { Invoke-StepCallback $done @() }
+}
+
+# A stable part is eligible for another check even if a checksum program failed.
+function Get-TransferCheck($s) {
+    $p = $s.Member.Plan
+    $now = Get-TransferPlan $p.Target $s.Transfer.Claims
+    if ($now.Action -ne 'check' -or $now.Key -cne $p.Key) { throw 'The part changed. Check the files again.' }
+    return $now
+}
+
+# Only an observed exit or a known failure before launch can put a writer's bytes back.
+function Save-TransferPart($s) {
+    if (-not $s.Run.Attempt) { return }
+    if (-not (Complete-TransferPart $s.Run.Attempt)) { throw 'Forge could not restore the part. Check the files or choose another folder.' }
+    $s.Member.Plan = Get-TransferPlan $s.Run.Attempt.Target $s.Transfer.Claims
+    if ($s.Transfer.Settle) { & $s.Transfer.Settle $s }
+}
+
+function Start-TransferStep($s) {
+    $op = $s.Transfer
+    $script:step = $s
+    $run = $s.Run = [pscustomobject]@{
+        Runner = $null; Child = $null; Attempt = $null; Job = $null; Queue = $null
+        Starting = $true; Failed = $false; StopSent = $false; DrainAt = $null; Count = 0; Digest = ''
+    }
+    $called = $false
+    try {
+        if ($op.Gate) { & $op.Gate $s }
+        $r = $run.Runner = & $script:newTransferRunner
+        $r.SplitOnCr = $false
+        $run.Queue = $r.TaggedLines = [Collections.Concurrent.ConcurrentQueue[LlamaProcessLine]]::new()
+        if ($s.Writer) {
+            $index = [array]::IndexOf($s.Args, '--output')
+            if ($index -lt 0 -or $index + 1 -ge $s.Args.Length) { throw 'Missing output.' }
+            $run.Attempt = Start-TransferPart $s.Member.Plan $op.Claims
+            $s.Args[$index + 1] = $run.Attempt.Work
+            try {
+                $run.Job = & $script:newTransferJob
+                if ($run.Job.KillOnClose) { $r.OnStart = $run.Job.Hook }
+            } catch { }
+            if ($op.Gate) { & $op.Gate $s }
+        } else {
+            $p = Get-TransferCheck $s
+            if ($s.Args[1] -cne $p.Target.Part) { throw 'The file to check changed.' }
+        }
+        if (-not (Test-TransferStep $s) -or $script:taskCancel) { throw 'The download stopped.' }
+        $called = $true
+        try { $r.Start($s.Exe, [string[]]$s.Args, $s.Cwd, '', $s.Env) }
+        finally {
+            $run.Child = $r.P
+            if ($s.Writer -and (-not $r.OnStart -or $r.JobError)) {
+                Add-UpdLog 'The download may keep running if Forge closes unexpectedly.'
+            }
+            $r.OnStart = $null
+        }
+        if (-not $run.Child) {
+            $script:stepError = 'Forge could not confirm the start. Check the download again.'
+            Complete-TransferQueue $s -1
+        }
+    } catch {
+        if (-not $script:stepError) { $script:stepError = 'Forge could not start this step. Check the folder and free space.' }
+        $run.Failed = $true
+        # Start sets P before calling Process.Start. A new, unassociated Process has no Id.
+        # A failed read of HasExited, on the other hand, never proves that the child is gone.
+        if ($run.Child -is [Diagnostics.Process]) {
+            try { $null = [Diagnostics.Process].GetProperty('Id').GetValue($run.Child) }
+            catch { if ($_.Exception.GetBaseException().GetType() -eq [InvalidOperationException]) { $run.Child = $null } }
+        }
+        if ($run.Child) { Stop-TransferChild $s; return }
+        try { Save-TransferPart $s } catch { $script:stepError = 'Forge could not restore the part. Check the folder.' }
+        Complete-TransferQueue $s -1
+    } finally {
+        $run.Starting = $false
+        if ($called -and $script:taskCancel) { Stop-TransferChild $s }
+    }
+}
+
+function Read-TransferOutput($s) {
+    $run = $s.Run
+    $line = $null
+    while ($run.Queue.TryDequeue([ref]$line)) {
+        if (-not $s.Writer -and -not $line.StandardError -and $line.Text -cmatch '^\s*([0-9a-fA-F]{64})\s*$') {
+            $run.Count++
+            $run.Digest = $Matches[1].ToLowerInvariant()
+        }
+    }
+}
+
+function Update-TransferStep($s) {
+    if (-not (Test-TransferStep $s) -or $s.Run.Starting) { return }
+    $run = $s.Run
+    $r = $run.Runner
+    Read-TransferOutput $s
+    try { $exited = $run.Child.HasExited } catch { return }
+    if ($exited -isnot [bool] -or -not $exited) { return }
+    Close-TransferJob $run
+    $code = -1
+    if (-not $run.Failed -and [object]::ReferenceEquals($run.Child, $r.P) -and [object]::ReferenceEquals($run.Queue, $r.TaggedLines)) {
+        try { $exit = $run.Child.ExitCode; if ($exit -is [int]) { $code = $exit } } catch { }
+    }
+    try {
+        if ($s.Writer) { Save-TransferPart $s }
+        if ($script:taskCancel -or $code -ne 0) { Complete-TransferQueue $s $code; return }
+        if (-not $s.Writer) {
+            # Each reader must reach its end. Poll on the task timer and read the tail after both ends.
+            if (-not $r.TryWaitOutput(0)) {
+                $now = & $script:transferClock
+                if ($null -eq $run.DrainAt) { $run.DrainAt = $now }
+                if ($now - $run.DrainAt -lt 2000) { return }
+                throw 'Forge could not read the checksum. Check this part again.'
+            }
+            Read-TransferOutput $s
+            $p = Get-TransferCheck $s
+            if ($run.Count -ne 1) { throw 'Forge could not read one checksum. Check this part again.' }
+            if ($run.Digest -cne $p.Target.Sha) {
+                # Only a proved mismatch rejects the bytes. A later replacement can still pass.
+                $kept = [IO.Path]::Combine($p.Target.Dir, [guid]::NewGuid().ToString('N') + '.forge-kept')
+                Move-TransferFile $p.Target.Part $kept $p.Facts
+                Remove-TransferMark $p.Target $s.Transfer.Claims $p.Mark
+                if ($s.Transfer.Settle) { & $s.Transfer.Settle $s -Rejected }
+                throw 'The checksum does not match. Forge set this part aside.'
+            }
+        }
+        if (-not (Test-TransferStep $s)) { return }
+        if (-not $script:taskCancel -and $s.Ok) { & $s.Ok $s }
+    } catch {
+        $script:stepError = $_.Exception.Message
+        Complete-TransferQueue $s -1
+        return
+    }
+    if (-not (Test-TransferStep $s)) { return }
+    if ($script:taskCancel -or $script:steps.Count -eq 0) { Complete-TransferQueue $s 0 }
+    else { Start-NextStep }
+}
+
 function Start-Steps($list, [scriptblock]$done, [scriptblock]$fail, [scriptblock]$cancel) {
+    if ($script:activeTransfer) { return }
+    if ($list.Count -and $list[0].Transfer) {
+        $op = $list[0].Transfer
+        foreach ($x in $list) {
+            if (-not [object]::ReferenceEquals($x.Transfer, $op)) { throw 'The download changed.' }
+        }
+        $script:activeTransfer = $op
+    }
     $script:stepError = ''
     $script:steps.Clear()
     foreach ($x in $list) { $script:steps.Add($x) }
@@ -7669,6 +7863,7 @@ function Start-NextStep {
     }
     $s = $script:steps[0]; $script:steps.RemoveAt(0)
     Add-UpdLog ('> ' + $s.Show)
+    if ($script:activeTransfer) { Start-TransferStep $s; return }
     try {
         $task.Protected = [bool]$s.NoCancel
         $task.Start($s.Exe, [string[]]$s.Args, $s.Cwd, '', $s.Env)
@@ -7685,6 +7880,7 @@ function Start-NextStep {
 
 # runs on a timer: moves the task output to the log and starts the next step
 function Update-Tasks {
+    if ($script:activeTransfer) { Update-TransferStep $script:step; return }
     $line = $null
     while ($task.Lines.TryDequeue([ref]$line)) {
         Add-UpdLog $line
@@ -7729,6 +7925,11 @@ function Update-Tasks {
 
 function Stop-Task {
     if (-not $script:step) { return }
+    if ($script:activeTransfer) {
+        $script:taskCancel = $true
+        Stop-TransferChild $script:step
+        return
+    }
     if ($script:step.NoCancel) {
         $script:cancelAfter = $true
         Add-UpdLog 'Git writes the source files now. This step runs to its end, then the update stops.'
@@ -15476,6 +15677,274 @@ if ($SelfTest) {
             Assert-Check $false "the part cases run to the end (MQ-parts-error, phase $phase, line $($_.InvocationInfo.ScriptLineNumber), type $($_.Exception.GetType().Name))"
         } finally {
             foreach ($set in $claims, $peer, $probe) { if ($set) { Close-TransferClaims $set } }
+        }
+    }
+
+    # Stand in at both factories and at the old shared runner. No fake can leave these queues.
+    function New-CheckTransferRunner {
+        $fake = [pscustomobject]@{
+            OnStart = $null; HookSeen = $null; JobError = ''; SplitOnCr = $true; Protected = $false
+            P = $null; TaggedLines = $null; Lines = [Collections.Concurrent.ConcurrentQueue[string]]::new()
+            Stops = 0; Waits = 0; Polls = 0; Drain = $true; Tail = ''; Output = ''; Argv = @()
+            Registered = $false; SeenCancel = $false; SawHook = $false
+        }
+        $fake | Add-Member ScriptProperty Running { return ($this.P -and -not $this.P.HasExited) }
+        $fake | Add-Member ScriptProperty ExitCode { return [int]$this.P.ExitCode }
+        $fake | Add-Member ScriptMethod Start {
+            param($exe, $argv)
+            $log = $script:transferTest
+            $log.Starts.Add($this)
+            $this.Argv = @($argv)
+            $this.HookSeen = $this.OnStart
+            $index = [array]::IndexOf($argv, '--output')
+            if ($index -ge 0) {
+                $this.Output = $argv[$index + 1]
+                if ($this.Output -and -not $this.Output.StartsWith(($log.Root + '\'), [StringComparison]::OrdinalIgnoreCase)) { throw 'Unexpected writer folder.' }
+                $a = $script:step.Run.Attempt
+                $this.Registered = $a -and $a.Work -ceq $this.Output -and
+                    (Read-TransferMark $a.Target.Root $a.Target.Path).Id -ceq $a.Id -and (Test-TransferClaim $a.Target $a.Claims)
+            }
+            if ($log.Fault -eq 'unstarted') {
+                $log.Passive = [Diagnostics.Process]::new()
+                $this.P = $log.Passive
+                throw 'No child was associated.'
+            }
+            if ($log.Fault -eq 'unreadable') {
+                $this.P = [pscustomobject]@{ Id = 23; HasExited = $null; ExitCode = 0 }
+                throw 'The child has started.'
+            }
+            if ($log.Fault -eq 'before') { throw 'Before a child.' }
+            if ($log.Fault -eq 'missing') { return }
+            $child = [pscustomobject]@{ Id = $log.Starts.Count; HasExited = $false; ExitCode = 0 }
+            $child | Add-Member ScriptMethod WaitForExit { $script:transferTest.Waits++; return $this.HasExited }
+            $this.P = $child
+            if ($this.OnStart) {
+                $this.SawHook = $true
+                try { $this.JobError = [string](& $this.OnStart $child) } catch { $this.JobError = 'private hook failure' }
+            }
+            if ($log.Fault -eq 'after') { throw 'After a child.' }
+        }
+        $fake | Add-Member ScriptMethod TryWaitOutput {
+            param($ms)
+            $this.Polls++
+            if ($ms -ne 0) { $script:transferTest.Waits++ }
+            if ($this.Tail) { $this.TaggedLines.Enqueue([LlamaProcessLine]::new($this.Tail, $false)); $this.Tail = '' }
+            return $this.Drain
+        }
+        $fake | Add-Member ScriptMethod WaitOutput { $this.Waits++ }
+        $fake | Add-Member ScriptMethod Stop {
+            $this.Stops++
+            $this.SeenCancel = [bool]$script:taskCancel
+            if ($script:transferTest.StopThrows) { throw 'Cannot stop yet.' }
+            if ($script:transferTest.Immediate) { $this.P.HasExited = $true }
+        }
+        return $fake
+    }
+
+    function Invoke-WithTransferRunner([scriptblock]$casesForRunner) {
+        Invoke-WithTransferFiles {
+            $saved = @{}
+            foreach ($n in 'activeTransfer', 'newTransferRunner', 'newTransferJob', 'transferClock', 'staleTicks', 'killJob') {
+                $saved[$n] = Get-Variable $n -Scope Script -ValueOnly -ErrorAction Ignore
+            }
+            $log = $script:transferTest; $log.Root = $root
+            $log.Starts = [Collections.Generic.List[object]]::new()
+            $log.Jobs = [Collections.Generic.List[object]]::new()
+            $log.Now = 100L; $log.Waits = 0; $log.Done = 0; $log.Failed = 0; $log.Cancel = 0; $log.Accepted = 0
+            $log.Main = [pscustomobject]@{ Closes = 0 }
+            $log.Main | Add-Member ScriptMethod Close { $this.Closes++ }
+            try {
+                $script:activeTransfer = $null
+                $script:killJob = $log.Main
+                $script:task = New-CheckTransferRunner
+                $script:transferClock = { return $script:transferTest.Now }
+                $script:newTransferRunner = { New-CheckTransferRunner }
+                $script:newTransferJob = {
+                    $record = $script:transferTest
+                    if ($record.Fault -eq 'create') { throw 'No job.' }
+                    $job = [pscustomobject]@{ Closes = 0; Child = $null; KillOnClose = $record.Fault -ne 'refuse'; Hook = {
+                        param($p)
+                        $record = $script:transferTest
+                        $record.Jobs[-1].Child = $p
+                        if ($record.Fault -eq 'hook') { throw 'Hook threw.' }
+                        if ($record.Fault -eq 'assign') { return 'private job failure' }
+                        return ''
+                    } }
+                    $job | Add-Member ScriptMethod Close { $this.Closes++ }
+                    $record.Jobs.Add($job)
+                    return $job
+                }
+                & $casesForRunner
+            } catch {
+                Assert-Check $false "the download case reaches its end (MQ-launch-error, phase $($log.Phase), line $($_.InvocationInfo.ScriptLineNumber), type $($_.Exception.GetType().Name))"
+            } finally {
+                foreach ($owned in $script:activeTransfer, $log.Owned) {
+                    if ($owned -and $owned.Claims) { Close-TransferClaims $owned.Claims }
+                }
+                foreach ($n in $saved.Keys) { Set-Variable -Name $n -Scope Script -Value $saved[$n] }
+            }
+        }
+    }
+
+    function Add-CheckDigest($r, [string]$line, [bool]$standardError = $false) {
+        if ($null -ne $r.TaggedLines) { $r.TaggedLines.Enqueue([LlamaProcessLine]::new($line, $standardError)) }
+        else { $r.Lines.Enqueue($line) }
+    }
+
+    function Start-CheckTransfer([switch]$CheckOnly) {
+        $t = New-TransferTarget $root $final $repo $item.Rel 40 $sha 'small'
+        if ($CheckOnly) { [IO.File]::WriteAllBytes($t.Part, [byte[]]::new(40)) }
+        $claims = Open-TransferClaims @($t)
+        $op = if (Get-MissingFunctions 'New-TransferOperation') { @{ Claims = $claims } } else { New-TransferOperation $claims }
+        $log.Owned = $op
+        $member = [pscustomobject]@{ Plan = Get-TransferPlan $t $claims }
+        $script:dl = [pscustomobject]@{ Backend = 'model'; Transfer = $op }
+        $script:setupBusy = $true
+        $list = @()
+        if (-not $CheckOnly) {
+            $list += New-Step 'first' 'stand-in' @('--output', '') $dir $null { } -Transfer $op -Member $member -Writer
+        }
+        $list += New-Step 'second' 'stand-in' @('-hashfile', $part, 'SHA256') $dir $null { $script:transferTest.Accepted++ } -Transfer $op -Member $member
+        Start-Steps $list { $script:transferTest.Done++ } { $script:transferTest.Failed++ } { $script:transferTest.Cancel++ }
+    }
+
+    Invoke-WithTransferRunner {
+        $log.Phase = 'hook'
+        Start-CheckTransfer
+        $r = $log.Starts[0]
+        $job = if ($log.Jobs.Count) { $log.Jobs[0] }
+        $own = $job -and $r.SawHook -and [object]::ReferenceEquals($job.Hook, $r.HookSeen) -and
+            [object]::ReferenceEquals($job.Child, $r.P) -and -not $job.Closes -and -not $task.OnStart -and
+            -not [object]::ReferenceEquals($task, $r)
+        Assert-Check ($own -and $r.Registered) "the writer starts with its private job and a checked record (MQ-launch-hook, own $own, registered $($r.Registered))"
+        if ($r.Registered) {
+            $log.Phase = 'next'
+            [IO.File]::WriteAllBytes($r.Output, [byte[]]::new(40))
+            $old = $script:step
+            $r.P.HasExited = $true
+            Update-Tasks
+            $h = $log.Starts[1]
+            Add-CheckDigest $r ('b' * 64)
+            Update-TransferStep $old
+            $fresh = $log.Starts.Count -eq 2 -and -not [object]::ReferenceEquals($h, $r) -and
+                -not [object]::ReferenceEquals($h.TaggedLines, $r.TaggedLines) -and -not $h.HookSeen -and -not $h.SplitOnCr -and
+                $h.TaggedLines -is [Collections.Concurrent.ConcurrentQueue[LlamaProcessLine]] -and $job.Closes -eq 1 -and -not $h.Stops
+            Assert-Check ($fresh -and $log.Jobs.Count -eq 1 -and $log.Main.Closes -eq 0 -and $h.P.Id -eq 2 -and -not $log.Done) "the checksum has a new child and queue and ignores the old step (MQ-launch-next, fresh $fresh, jobs $($log.Jobs.Count))"
+            Add-CheckDigest $h 'SHA256 hash of small.gguf.part:'
+            Add-CheckDigest $h ('b' * 64) $true
+            $h.Tail = $sha; $h.P.HasExited = $true
+            Update-Tasks
+            Assert-Check ($log.Done -eq 1 -and $log.Accepted -eq 1 -and $h.Polls -eq 1 -and -not $log.Waits -and -not $script:activeTransfer -and -not $log.Owned.Claims.Count) "the final stdout line after both readers end can finish a checksum (MQ-launch-tail, done $($log.Done), polls $($h.Polls))"
+        }
+    }
+
+    foreach ($outputCase in 'clean', 'drain', 'missing', 'stderr', 'twice', 'stale', 'wrong', 'exit', 'changed', 'late') {
+        Invoke-WithTransferRunner {
+            $log.Phase = $outputCase
+            Start-CheckTransfer -CheckOnly
+            $h = $log.Starts[0]
+            Add-UpdLog $sha
+            Add-CheckDigest $h 'SHA256 hash of small.gguf.part:'
+            if ($outputCase -ne 'stale') {
+                $value = if ($outputCase -eq 'wrong') { 'd' * 64 } else { $sha }
+                Add-CheckDigest $h $value ($outputCase -eq 'stderr')
+            }
+            if ($outputCase -eq 'twice') { Add-CheckDigest $h $sha }
+            Add-CheckDigest $h 'CertUtil: -hashfile command completed successfully.'
+            $h.Drain = $outputCase -notin 'drain', 'late'
+            if ($outputCase -eq 'exit') { $h.P.ExitCode = 1 }
+            if ($outputCase -eq 'changed') { [IO.File]::WriteAllBytes($part, [byte[]]::new(39)) }
+            $h.P.HasExited = $true
+            if ($outputCase -eq 'missing') { $h.P = $null }
+            $errorOnPoll = $false
+            try { Update-Tasks } catch { $errorOnPoll = $true }
+            $pending = [bool]($script:step -and -not $log.Accepted -and -not $log.Failed)
+            if ($outputCase -eq 'late') { $h.Drain = $true }
+            $log.Now += 2001
+            if (-not $errorOnPoll) { Update-Tasks }
+            $good = $outputCase -in 'clean', 'late'
+            $result = $log.Done -eq [int]$good -and $log.Accepted -eq [int]$good -and $log.Failed -eq [int](-not $good)
+            $wait = $outputCase -notin 'late', 'drain' -or ($pending -and $h.Polls -eq 2)
+            $kept = $outputCase -eq 'wrong' -or [IO.File]::Exists($part)
+            Assert-Check ($result -and $wait -and $kept -and -not $errorOnPoll -and -not $log.Jobs.Count -and -not $h.SawHook -and -not $log.Waits) "a checksum needs this child, one stdout value, a clean drain and stable bytes (MQ-launch-$outputCase, accepted $($log.Accepted), failed $($log.Failed), pending $pending, kept $kept)"
+        }
+    }
+
+    if (-not (Get-MissingFunctions 'New-TransferOperation')) {
+        foreach ($jobCase in 'create', 'refuse', 'hook', 'assign') {
+            Invoke-WithTransferRunner {
+                $log.Fault = $jobCase; $log.Phase = $jobCase
+                $start = $ui.UpdLog.Text.Length
+                Start-CheckTransfer
+                $r = $log.Starts[0]
+                $line = $ui.UpdLog.Text.Substring($start)
+                $attempted = $r.SawHook -eq ($jobCase -in 'hook', 'assign')
+                Stop-Task
+                $r.P.HasExited = $true
+                Update-Tasks
+                $closed = $log.Jobs.Count -eq [int]($jobCase -ne 'create') -and @($log.Jobs | Where-Object { $_.Closes -ne 1 }).Count -eq 0
+                Assert-Check ($r.Registered -and $attempted -and $line.Contains('The download may keep running if Forge closes unexpectedly.') -and $line -notmatch 'private|Hook threw|No job' -and $closed -and -not $log.Main.Closes -and -not $task.OnStart -and $log.Cancel -eq 1) "a job problem warns without exposing its error and keeps Stop (MQ-launch-$jobCase, hook $($r.SawHook), closed $closed, cancelled $($log.Cancel))"
+            }
+        }
+        foreach ($startCase in 'before', 'after', 'missing', 'cancel', 'replace') {
+            Invoke-WithTransferRunner {
+                $log.Phase = "start $startCase"; $log.Fault = $startCase; $log.StopThrows = $true
+                Start-CheckTransfer
+                $r = $log.Starts[0]; $job = $log.Jobs[0]; $child = $r.P
+                $held = $true
+                if ($child) {
+                    [IO.File]::WriteAllBytes($r.Output, [byte[]]::new(35))
+                    if ($startCase -eq 'replace') { $r.P = [pscustomobject]@{ Id = 99; HasExited = $true; ExitCode = 0 } }
+                    if ($startCase -ne 'after') { Stop-Task; Stop-Task }
+                    Update-Tasks
+                    Clear-StaleBusy; Clear-StaleBusy; Clear-StaleBusy
+                    Stop-SetupWork 'Too soon'
+                    $held = $script:activeTransfer -and $script:step -and $script:setupBusy -and $script:dl.Transfer -and
+                        -not $log.Cancel -and -not $log.Failed -and -not $job.Closes -and -not [IO.File]::Exists($part)
+                    $child.HasExited = $true
+                }
+                Update-Tasks
+                $finish = if ($startCase -in 'before', 'after', 'missing') { $log.Failed -eq 1 } else { $log.Cancel -eq 1 }
+                $stops = if ($startCase -in 'before', 'missing', 'replace') { $r.Stops -eq 0 } else { $r.Stops -eq 1 }
+                $safe = -not $child -or [IO.FileInfo]::new($part).Length -eq 35
+                Assert-Check ($held -and $finish -and $stops -and $safe -and $log.Starts.Count -eq 1 -and $job.Closes -eq 1 -and -not $log.Main.Closes -and -not $log.Waits -and -not $log.Done -and -not $script:activeTransfer -and -not $script:step -and -not $log.Owned.Claims.Count) "only the actual child can release the writer after a launch or Stop problem (MQ-launch-start-$startCase, held $held, stops $($r.Stops), closed $($job.Closes), safe $safe, finish $finish)"
+            }
+        }
+        Invoke-WithTransferRunner {
+            $log.Phase = 'ordinary'
+            $script:setupBusy = $true; $script:dl = @{ Backend = 'model' }
+            $ordinary = New-Step 'download small.gguf' 'stand-in' @('read') $dir $null { } -NoCancel
+            Start-Steps @($ordinary) { } { } { $script:transferTest.Cancel++ }
+            Stop-Task
+            $protected = $task.Protected -and $script:cancelAfter -and -not $task.Stops
+            $task.P.HasExited = $true
+            Update-Tasks
+            Assert-Check ($protected -and $log.Cancel -eq 1 -and -not $task.OnStart -and -not $task.Protected -and -not $log.Jobs.Count -and [object]::ReferenceEquals($task, $log.Starts[0])) "an ordinary protected step with the same label keeps its runner and cancellation rule (MQ-launch-ordinary, protected $protected, jobs $($log.Jobs.Count))"
+        }
+    }
+
+    foreach ($processCase in 'unstarted', 'unreadable') {
+        Invoke-WithTransferRunner {
+            $log.Phase = $processCase; $log.Fault = $processCase
+            [IO.File]::WriteAllBytes($part, [byte[]]::new(35))
+            try {
+                Start-CheckTransfer
+                $r = $log.Starts[0]
+                $initial = $log.Failed
+                $kept = $false
+                if ($processCase -eq 'unreadable') {
+                    Update-Tasks
+                    $kept = $script:activeTransfer -and $script:step -and $script:setupBusy -and $log.Owned.Claims.Count -eq 1 -and
+                        -not $log.Failed -and -not $log.Jobs[0].Closes -and -not [IO.File]::Exists($part)
+                    $r.P.HasExited = $true
+                    Update-Tasks
+                } else {
+                    $kept = $r.P -is [Diagnostics.Process] -and $initial -eq 1 -and $r.Stops -eq 0
+                }
+                $free = -not $script:step -and -not $script:activeTransfer -and -not $log.Owned.Claims.Count
+                $prefix = [IO.File]::Exists($part) -and [IO.FileInfo]::new($part).Length -eq 35
+                Assert-Check ($kept -and $free -and $prefix -and $log.Failed -eq 1 -and -not $log.Done -and $log.Jobs[0].Closes -eq 1 -and -not $log.Waits) "a failed launch distinguishes an empty process from an unknown exit (MQ-launch-process-$processCase, early failures $initial, held or refused $kept, released $free, kept $prefix)"
+            } finally { if ($log.Passive) { $log.Passive.Dispose() } }
         }
     }
 
