@@ -151,6 +151,26 @@ def error_text(error):
     return str(error)
 
 
+def read_parquet_rows(file, limit, open_parquet):
+    """Read at most limit rows from one file before filtering examples."""
+    if limit <= 0:
+        return []
+
+    rows = []
+    reader = open_parquet(file)
+    try:
+        for batch in reader.iter_batches(batch_size=min(limit, 1024)):
+            remaining = limit - len(rows)
+            if batch.num_rows > remaining:
+                batch = batch.slice(0, remaining)
+            rows.extend(batch.to_pylist())
+            if len(rows) == limit:
+                break
+    finally:
+        reader.close()
+    return rows
+
+
 def read_rows(path, count, read_parquet):
     path = Path(path)
     rows = []

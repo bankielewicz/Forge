@@ -421,6 +421,154 @@ class RowTests(unittest.TestCase):
         self.assertEqual(self.opened, [])
 
 
+def parquet_batch(*rows):
+    batch = Mock(spec_set=["num_rows", "slice", "to_pylist"])
+    batch.num_rows = len(rows)
+    batch.to_pylist.side_effect = [list(rows)]
+    batch.slice.side_effect = AssertionError("Unexpected slice.")
+    return batch
+
+
+def parquet_reader(*batches):
+    def iterate(*, batch_size):
+        for batch in batches:
+            if isinstance(batch, Exception):
+                raise batch
+            yield batch
+
+    reader = Mock(spec_set=["iter_batches", "close"])
+    reader.iter_batches.side_effect = iterate
+    return reader
+
+
+class ParquetTests(unittest.TestCase):
+    path = Path("data folder") / "caf\u00e9 rows.parquet"
+
+    def read(self, limit, *batches, expected_size=None):
+        reader = parquet_reader(*batches)
+        factory = Mock(side_effect=[reader])
+        rows = forge_train.read_parquet_rows(self.path, limit, factory)
+        factory.assert_called_once_with(self.path)
+        size = limit if expected_size is None else expected_size
+        self.assertEqual(reader.mock_calls, [call.iter_batches(batch_size=size), call.close()])
+        return rows
+
+    def test_zero_limit_does_not_open_the_file(self):
+        factory = Mock(side_effect=AssertionError("Unexpected open."))
+        self.assertEqual(forge_train.read_parquet_rows(self.path, 0, factory), [])
+        factory.assert_not_called()
+
+    def test_short_file_keeps_the_path_and_closes_once(self):
+        batch = parquet_batch({"n": 1}, {"n": 2})
+        self.assertEqual(self.read(5, batch), [{"n": 1}, {"n": 2}])
+        batch.to_pylist.assert_called_once_with()
+
+    def test_file_without_batches_closes_and_returns_an_empty_list(self):
+        self.assertEqual(self.read(2), [])
+
+    def test_an_empty_batch_does_not_end_the_file(self):
+        rows = self.read(2, parquet_batch(), parquet_batch({"n": 1}))
+        self.assertEqual(rows, [{"n": 1}])
+
+    def test_exact_limit_does_not_request_another_batch(self):
+        extra = AssertionError("Requested another batch after reaching the limit.")
+        rows = self.read(2, parquet_batch({"n": 1}, {"n": 2}), extra)
+        self.assertEqual(rows, [{"n": 1}, {"n": 2}])
+
+    def test_last_batch_is_sliced_before_conversion(self):
+        last = parquet_batch({"n": 4}, {"n": 5}, {"n": 6})
+        last.to_pylist.side_effect = AssertionError("Converted the unused tail.")
+        prefix = parquet_batch({"n": 4})
+        last.slice.side_effect = [prefix]
+        first = parquet_batch({"n": 1}, {"n": 2})
+        extra = AssertionError("Requested another batch after a slice.")
+        rows = self.read(4, first, parquet_batch({"n": 3}), last, extra)
+        self.assertEqual(rows, [{"n": 1}, {"n": 2}, {"n": 3}, {"n": 4}])
+        last.slice.assert_called_once_with(0, 1)
+        last.to_pylist.assert_not_called()
+        prefix.to_pylist.assert_called_once_with()
+
+    def test_large_limit_caps_the_batch_size_at_1024(self):
+        rows = self.read(1_000_000, parquet_batch({"n": 1}), expected_size=1024)
+        self.assertEqual(rows, [{"n": 1}])
+
+    def test_open_error_has_no_file_to_close(self):
+        error = OSError("Cannot open the file.")
+        reader = parquet_reader()
+        factory = Mock(return_value=reader, side_effect=error)
+        with self.assertRaises(OSError) as caught:
+            forge_train.read_parquet_rows(self.path, 2, factory)
+        self.assertIs(caught.exception, error)
+        factory.assert_called_once_with(self.path)
+        self.assertEqual(reader.mock_calls, [])
+
+    def check_read_error(self, failure, error):
+        first = parquet_batch({"n": 1})
+        reader = parquet_reader(first, failure)
+        factory = Mock(side_effect=[reader])
+        with self.assertRaises(type(error)) as caught:
+            forge_train.read_parquet_rows(self.path, 3, factory)
+        self.assertIs(caught.exception, error)
+        first.to_pylist.assert_called_once_with()
+        factory.assert_called_once_with(self.path)
+        reader.iter_batches.assert_called_once_with(batch_size=3)
+        self.assertEqual(reader.close.call_count, 1, "A failed read must close the file once.")
+
+    def test_iteration_error_closes_without_returning_partial_rows(self):
+        error = OSError("Cannot read the next batch.")
+        self.check_read_error(error, error)
+
+    def test_conversion_error_closes_without_returning_partial_rows(self):
+        error = ValueError("Cannot convert this batch.")
+        batch = parquet_batch({"n": 2})
+        batch.to_pylist.side_effect = error
+        self.check_read_error(batch, error)
+        batch.to_pylist.assert_called_once_with()
+
+    def test_folder_counts_rows_before_rejecting_a_chat(self):
+        chat = {"text": "lower", "Text": "upper", "messages": [
+            {"from": "human", "value": "One?", "weight": 0.5},
+            {"from": "gpt", "value": "1"},
+        ]}
+        bad = {"messages": [
+            {"role": "user", "content": "Two?"},
+            {"role": "assistant", "content": [{"text": "2", "flag": False, "extra": None}]},
+        ]}
+        readers = [parquet_reader(), parquet_reader(parquet_batch(chat, bad)),
+                   parquet_reader(parquet_batch({"text": "last"}))]
+        factory = Mock(side_effect=readers)
+
+        def read_file(file, limit):
+            return forge_train.read_parquet_rows(file, limit, factory)
+
+        read = Mock(side_effect=read_file)
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            empty, short, last, unused = [root / name for name in (
+                "B.parquet", "Z caf\u00e9.parquet", "a.parquet", "beyond.parquet",
+            )]
+            for path in (unused, last, short, empty):
+                path.touch()
+            rows = forge_train.read_rows(root, 3, read)
+
+        self.assertEqual(read.call_args_list, [call(empty, 3), call(short, 3), call(last, 1)])
+        self.assertEqual(factory.call_args_list, [call(empty), call(short), call(last)])
+        for reader, size in zip(readers, (3, 3, 1)):
+            self.assertEqual(reader.mock_calls, [call.iter_batches(batch_size=size), call.close()])
+        self.assertEqual(len(rows), 3)
+        self.assertEqual((rows[0]["text"], rows[0]["Text"]), ("lower", "upper"))
+        self.assertEqual(rows[0]["messages"][0]["weight"], 0.5)
+        self.assertEqual(rows[1]["messages"][1]["content"], [
+            {"text": "2", "flag": False, "extra": None},
+        ])
+        self.assertEqual(rows[2], {"text": "last"})
+        self.assertEqual(forge_train.make_messages(rows[0], "chat", "messages", None, None), [
+            {"role": "user", "content": "One?"},
+            {"role": "assistant", "content": "1"},
+        ])
+        self.assertIsNone(forge_train.make_messages(rows[1], "chat", "messages", None, None))
+
+
 class MessageTests(unittest.TestCase):
     def test_chat_keeps_role_content_and_order(self):
         messages = [
@@ -924,6 +1072,25 @@ class RunTests(unittest.TestCase):
             call.read_parquet(self.data, 2),
         ])
         self.assertEqual(events[-1]["event"], "done")
+
+    def test_parquet_error_ends_the_run_after_load_without_saving(self):
+        self.data = self.root / "rows.parquet"
+        self.data.touch()
+        reader = parquet_reader(parquet_batch({"text": "1"}, {"text": "2"}), ValueError("Bad batch."))
+        factory = Mock(side_effect=[reader])
+        self.parts.read_parquet.side_effect = lambda file, limit: forge_train.read_parquet_rows(
+            file, limit, factory
+        )
+        events = self.check_error(self.argv(), "other")
+        self.assertEqual(events, [
+            {"forge": 1, "event": "phase", "phase": "load"},
+            {"forge": 1, "event": "error", "kind": "other", "text": "ValueError: Bad batch."},
+        ])
+        self.assertEqual(self.parts.mock_calls, [
+            call.has_gpu(), call.load(self.model_dir, 8, 0.0002, False), call.read_parquet(self.data, 4),
+        ])
+        factory.assert_called_once_with(self.data)
+        self.assertEqual(reader.mock_calls, [call.iter_batches(batch_size=4), call.close()])
 
     def test_cpu_skips_gpu_queries_and_reports_zero(self):
         self.parts.has_gpu.return_value = False
