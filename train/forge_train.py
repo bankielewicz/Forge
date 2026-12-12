@@ -62,12 +62,19 @@ def event_line(event, **fields):
         line["loss"] = round(fields["loss"], 4)
     elif event == "error":
         line["kind"] = fields["kind"]
-        text = fields["text"].replace("\r\n", " ").replace("\r", " ").replace("\n", " ")
-        line["text"] = text[:300]
+        line["text"] = fields["text"]
     else:
         raise ValueError(f"Unknown event {event}")
-    if any(isinstance(value, (list, tuple, dict)) for value in line.values()):
-        raise TypeError("An event cannot hold a list or an object.")
+
+    for key, value in line.items():
+        if isinstance(value, (list, tuple, dict)):
+            raise TypeError("An event cannot hold a list or an object.")
+        if isinstance(value, str) and not value.isascii():
+            # Keep pairs as one character and replace each lone surrogate.
+            line[key] = value.encode("utf-16-le", "surrogatepass").decode("utf-16-le", "replace")
+    if event == "error":
+        text = line["text"].replace("\r\n", " ").replace("\r", " ").replace("\n", " ")
+        line["text"] = text[:300]
     return json.dumps(line, allow_nan=False)
 
 

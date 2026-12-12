@@ -6,7 +6,7 @@ import tempfile
 import unittest
 from contextlib import chdir, redirect_stderr, redirect_stdout
 from pathlib import Path
-from unittest.mock import Mock, call
+from unittest.mock import Mock, call, patch
 
 import forge_train
 
@@ -193,6 +193,21 @@ class EventTests(unittest.TestCase):
     def test_error_text_keeps_300_characters_before_json_escapes(self):
         line = forge_train.event_line("error", kind="other", text="\u00e9" * 1000)
         self.assertEqual(json.loads(line)["text"], "\u00e9" * 300)
+
+    def test_error_replaces_each_lone_surrogate_and_keeps_valid_pairs(self):
+        text = "\udc00a\ud800b\udfff\U0001f680\ud83d\ude80"
+        line = forge_train.event_line("error", kind="other", text=text)
+        self.assertEqual(json.loads(line)["text"], "\ufffda\ufffdb\ufffd\U0001f680\U0001f680")
+
+    def test_error_counts_pairs_and_line_ends_before_the_cut(self):
+        text = "x" * 297 + "\ud800\r\n\ud83d\ude80extra"
+        line = forge_train.event_line("error", kind="disk", text=text)
+        self.assertEqual(json.loads(line)["text"], "x" * 297 + "\ufffd \U0001f680")
+
+    def test_done_replaces_only_lone_surrogates_in_the_adapter(self):
+        path = OUT + "\ud800a\udc00\U0001f680"
+        line = forge_train.event_line("done", adapter=path, loss=1.25)
+        self.assertEqual(json.loads(line)["adapter"], OUT + "\ufffda\ufffd\U0001f680")
 
     def test_say_flushes_each_line_after_the_line_end(self):
         out = Output()
@@ -772,6 +787,34 @@ class RunTests(unittest.TestCase):
         self.assertIn("absent", events[-1]["text"])
         self.assertEqual(len(events), 1)
         self.parts.load.assert_not_called()
+
+    def test_lone_surrogate_keeps_the_missing_model_error(self):
+        self.model_dir = self.root / "missing\ud800"
+        events = self.check_error(self.argv(), "missing-file")
+        self.assertEqual(events[-1]["text"], f"Model folder not found: {self.root / 'missing'}\ufffd")
+
+    def test_lone_surrogate_keeps_the_missing_data_error(self):
+        self.data = self.root / "missing\udc00.parquet"
+        events = self.check_error(self.argv(), "missing-file")
+        expected = self.root / "missing\ufffd.parquet"
+        self.assertEqual(events[-1]["text"], f"Data file or folder not found: {expected}")
+
+    def test_lone_surrogate_keeps_the_gpu_memory_error(self):
+        self.parts.load.side_effect = RuntimeError("CUDA out of memory \ud800")
+        events = self.check_error(self.argv(), "gpu-memory")
+        self.assertEqual(events[-1]["text"], "CUDA out of memory \ufffd")
+
+    def test_only_the_done_line_replaces_the_surrogate_in_the_save_path(self):
+        self.adapter = self.root / "run\ud800"
+        self.parts.save.side_effect = None
+        # Some file systems cannot store this name.
+        with patch.object(Path, "resolve", autospec=True, side_effect=lambda path: path), \
+                patch.object(Path, "mkdir", autospec=True) as mkdir:
+            events = self.invoke(self.argv(), 0)
+        mkdir.assert_called_once_with(self.adapter, parents=True, exist_ok=True)
+        self.parts.save.assert_called_once_with(self.model, self.adapter)
+        self.assertEqual(events[-1]["event"], "done")
+        self.assertEqual(events[-1]["adapter"], str(self.root / "run\ufffd"))
 
     def test_config_must_be_a_file(self):
         self.model_dir = self.root / "no config"
