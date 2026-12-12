@@ -1,5 +1,6 @@
 // TR-3.5. The page and the trainer use one step count.
 using System;
+using System.Collections.Generic;
 using System.Globalization;
 using Xunit;
 
@@ -111,11 +112,76 @@ namespace Forge.Native.Tests {
         [InlineData("image", "name", null)]
         [InlineData("chat", null, null)]
         [InlineData("pairs", "question", "")]
-        [InlineData("pairs", "--cpu", "answer")]
-        [InlineData("pairs", "question", "--cpu")]
-        [InlineData("text", "--cpu", null)]
         public void InvalidColumnsOrKind_GiveNoCall(string kind, string column, string answer) {
             Assert.Null(TrainPlan.Arguments(Model, Data, Output, kind, column, answer, TrainPlan.QuickTry, 200));
+        }
+
+        static IEnumerable<string> BlankValues() {
+            yield return null;
+            yield return "";
+            yield return " \t\u001c\u00a0\r\n";
+            const string spaces = "\t\n\v\f\r\u001c\u001d\u001e\u001f \u0085\u00a0\u1680"
+                + "\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a"
+                + "\u2028\u2029\u202f\u205f\u3000";
+            foreach (char c in spaces) yield return c.ToString();
+        }
+
+        static void CheckBadPath(string path) {
+            var recipe = TrainPlan.QuickTry;
+            Assert.Null(TrainPlan.Arguments(path, Data, Output, "text", "text", null, recipe, 200));
+            Assert.Null(TrainPlan.Arguments(Model, path, Output, "text", "text", null, recipe, 200));
+            Assert.Null(TrainPlan.Arguments(Model, Data, path, "text", "text", null, recipe, 200));
+        }
+
+        [Fact]
+        public void BlankPath_GivesNoCall() {
+            Assert.All(BlankValues(), CheckBadPath);
+        }
+
+        [Theory]
+        [InlineData("-")]
+        [InlineData("-train.jsonl")]
+        [InlineData("--cpu")]
+        public void PathStartingWithADash_GivesNoCall(string path) {
+            CheckBadPath(path);
+        }
+
+        [Fact]
+        public void BlankRequiredColumn_GivesNoCall() {
+            var recipe = TrainPlan.QuickTry;
+            Assert.All(BlankValues(), name => {
+                Assert.Null(TrainPlan.Arguments(Model, Data, Output, "chat", name, null, recipe, 200));
+                Assert.Null(TrainPlan.Arguments(Model, Data, Output, "text", name, null, recipe, 200));
+                Assert.Null(TrainPlan.Arguments(Model, Data, Output, "pairs", name, "reply", recipe, 200));
+                Assert.Null(TrainPlan.Arguments(Model, Data, Output, "pairs", "ask", name, recipe, 200));
+            });
+        }
+
+        [Theory]
+        [InlineData("pairs", "--cpu", "answer", "--ask=--cpu", "--answer", "answer")]
+        [InlineData("pairs", "question", "--cpu", "--ask", "question", "--answer=--cpu")]
+        [InlineData("text", "--cpu", null, "--column=--cpu")]
+        [InlineData("chat", "--cpu", null, "--column=--cpu")]
+        [InlineData("chat", "-q", null, "--column=-q")]
+        [InlineData("text", "--", null, "--column=--")]
+        [InlineData("pairs", "-q", "--", "--ask=-q", "--answer=--")]
+        [InlineData("pairs", "--cpu=x y", "-a=b", "--ask=--cpu=x y", "--answer=-a=b")]
+        [InlineData("pairs", "=lead", "two words", "--ask", "=lead", "--answer", "two words")]
+        [InlineData("pairs", " -q ", " reply ", "--ask", " -q ", "--answer", " reply ")]
+        [InlineData("text", "\u001c=\u001f", null, "--column", "\u001c=\u001f")]
+        [InlineData("text", "\u001b", null, "--column", "\u001b")]
+        [InlineData("text", "\u200b", null, "--column", "\u200b")]
+        public void ColumnNames_JoinOnlyThoseStartingWithADash(string kind, string column, string answer,
+                                                              params string[] columns) {
+            var expected = new List<string> { "--model", Model, "--data", Data, "--out", Output, "--kind", kind };
+            expected.AddRange(columns);
+            expected.AddRange(new[] {
+                "--rows", "200", "--passes", "1", "--tokens", "512", "--accumulate", "4",
+                "--rank", "8", "--rate", "0.0002", "--steps", "50"
+            });
+            var args = TrainPlan.Arguments(Model, Data, Output, kind, column, answer, TrainPlan.QuickTry, 200);
+            Assert.Equal(expected.ToArray(), args);
+            Assert.DoesNotContain("--cpu", args);
         }
     }
 }

@@ -30,22 +30,43 @@ public static class TrainPlan {
     public static readonly Recipe Standard = new Recipe("Standard",   2000, 2, 1024, 8, 16, 0.0002);
     public static readonly Recipe Thorough = new Recipe("Thorough",  20000, 3, 2048, 8, 16, 0.0001);
 
-    // One element per name or value. For pairs, column is the question. Null means no run.
+    // Python also counts the four separators U+001C to U+001F as white space.
+    internal static bool IsBlank(string value) {
+        if (value == null) return true;
+        foreach (char c in value) {
+            if (!char.IsWhiteSpace(c) && (c < '\u001c' || c > '\u001f')) return false;
+        }
+        return true;
+    }
+
+    static bool BadPath(string path) {
+        return IsBlank(path) || path[0] == '-';
+    }
+
+    // Join a name like --cpu to its option so the trainer never reads it as a switch.
+    static void AddColumn(List<string> args, string option, string name) {
+        if (name[0] == '-') args.Add(option + "=" + name);
+        else {
+            args.Add(option);
+            args.Add(name);
+        }
+    }
+
+    // For pairs, column is the question. Null means no run.
     public static string[] Arguments(string model, string data, string output, string kind,
                                      string column, string answer, Recipe recipe, int rowsOfData) {
         int steps = recipe.Steps(rowsOfData);
-        if (steps == 0 || string.IsNullOrEmpty(column)) return null;
+        if (steps == 0 || BadPath(model) || BadPath(data) || BadPath(output) || IsBlank(column)) return null;
         var args = new List<string>();
         args.AddRange(new string[] { "--model", model, "--data", data, "--out", output, "--kind", kind });
         if (kind == "pairs") {
-            if (string.IsNullOrEmpty(answer)) return null;
-            args.AddRange(new string[] { "--ask", column, "--answer", answer });
+            if (IsBlank(answer)) return null;
+            AddColumn(args, "--ask", column);
+            AddColumn(args, "--answer", answer);
         } else if (kind == "chat" || kind == "text") {
-            args.AddRange(new string[] { "--column", column });
+            AddColumn(args, "--column", column);
         } else return null;
 
-        // Even a column name from the data must not give the switch of the smoke test.
-        if (args.Contains("--cpu")) return null;
         var culture = CultureInfo.InvariantCulture;
         args.AddRange(new string[] {
             "--rows", recipe.Rows.ToString(culture),
