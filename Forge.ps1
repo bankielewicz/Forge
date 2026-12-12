@@ -5174,16 +5174,19 @@ function Convert-DatasetPreview($a, $item, $info, [DatasetShape]$shape = $info.S
             if ($rows.Count -eq 3 -or -not $fields.Count) { break }
             $row = Get-DatasetJsonFields $entry
             $values = Get-DatasetJsonFields $row['row']
+            $skipPair = $false
             if ($shape.Kind -eq 'chat') {
                 $cells = [string[]]@(Get-DatasetChatText $values[$shape.Column])
             } elseif ($shape.Kind -eq 'pairs') {
                 $ask = Get-DatasetJsonText $values[$shape.Ask]
                 $answer = Get-DatasetJsonText $values[$shape.Answer]
+                # Check the full text. The only nonblank character may be past the cut.
+                $skipPair = -not (Test-DatasetName $ask) -or -not (Test-DatasetName $answer)
                 $cells = Limit-DatasetCells @($ask, $answer)
             } else {
                 $cells = Limit-DatasetCells @((Get-DatasetJsonText $values[$shape.Column]))
             }
-            $rows += [pscustomobject]@{ Cells = $cells }
+            $rows += [pscustomobject]@{ Cells = $cells; SkipPair = $skipPair }
         }
         return [pscustomobject]@{ Columns = $columns; Fields = $fields; Rows = $rows }
     } catch { return $null }
@@ -5832,6 +5835,9 @@ function Add-DatasetPreview($panel, $info, $part) {
             [void]$lines.Children.Add((New-DatasetCell $preview.Rows[0].Cells[$i] $false))
             $box.Child = $lines
             [void]$panel.Children.Add($box)
+        }
+        if ($preview.Rows[0].SkipPair) {
+            [void]$panel.Children.Add((New-DetailText 'Training skips rows that do not have text in both columns.' '#A9B1C0'))
         }
         return
     }
@@ -10922,6 +10928,102 @@ if ($SelfTest) {
             Update-HfJobs; Update-DatasetsView
             $calls = Get-CheckDatasetCalls
             Assert-Check ($held -and $safe -and $calls -ceq 'dfiles,drows,drows' -and -not $script:hfJobs.Count) "a retry respects a later $dsFixChange (C2b-fix-preview-$dsFixChange, held $held, safe $safe, calls [$calls])"
+        }
+    }
+
+    # Check the first example in the card. Keep sample values out of the log.
+    $dsFixNote = 'Training skips rows that do not have text in both columns.'
+    function Test-CheckDatasetCells([string]$question, [string]$answer) {
+        $parts = $script:dSelected.Parts.Children
+        if ($parts.Count -lt 3 -or $parts[0] -isnot [Windows.Controls.TextBlock] -or
+            $parts[0].Text -cne 'One example, as the model gets it' -or $parts[0].Visibility -ne 'Visible') { return $false }
+        foreach ($i in 1, 2) {
+            $box = $parts[$i]
+            if ($box -isnot [Windows.Controls.Border] -or $box.Visibility -ne 'Visible' -or $box.Child.Children.Count -ne 2) { return $false }
+            foreach ($cell in $box.Child.Children) {
+                if ($cell -isnot [Windows.Controls.TextBlock] -or $cell.Visibility -ne 'Visible' -or $cell.TextWrapping -ne 'Wrap') { return $false }
+            }
+        }
+        return (Test-CheckDatasetExample $question $answer)
+    }
+
+    function Test-CheckDatasetSkipNote {
+        $parts = $script:dSelected.Parts.Children
+        return ($parts.Count -gt 3 -and $parts[3] -is [Windows.Controls.TextBlock] -and
+            $parts[3].Visibility -eq 'Visible' -and $parts[3].TextWrapping -eq 'Wrap' -and
+            $parts[3].Text -ceq $dsFixNote -and @(@(Get-CheckDatasetText) -ceq $dsFixNote).Count -eq 1)
+    }
+
+    Invoke-WithDatasetDetail {
+        Open-CheckDatasetList
+        Complete-CheckDatasetJob 'dinfo' $dsCoreChoose
+        Select-CheckDataset
+        Complete-CheckDatasetJob 'drows' '' 503
+        Complete-CheckDatasetJob 'dfiles' $dsCoreFiles
+        $files = $script:dSelected.dfiles.Result
+        $boxes = @(Get-CheckDatasetBoxes)
+        $boxes[0].SelectedItem = 'Ticket'; $boxes[1].SelectedItem = '-reply'
+        Select-CheckDataset
+        $missingKey = $dsCoreExample.Replace('"Ticket":"upper sample",', '').Replace(',"Ticket":"upper sample"', '')
+        Complete-CheckDatasetJob 'drows' $missingKey
+        $cells = (Test-CheckDatasetCells '' 'reply sample') -and -not (@(Get-CheckDatasetText) -cmatch 'lower sample|next row|next reply')
+        $saved = Test-CheckDatasetPairCard $files 'Ticket' '-reply'
+        Assert-Check ($cells -and $saved) "the first pair keeps the blank User side and the exact Assistant side (C2b-fix-note-blank, cells $cells, saved $saved)"
+        $note = Test-CheckDatasetSkipNote
+        Assert-Check ($cells -and $note) "the card explains a missing chosen name after both cells (C2b-fix-note-missing, cells $cells, note $note)"
+        $boxes[0].SelectedItem = 'ticket'
+        $good = (Test-CheckDatasetCells 'lower sample' 'reply sample') -and (Test-CheckDatasetPairCard $files 'ticket' '-reply')
+        $clean = @(Get-CheckDatasetText) -cnotcontains $dsFixNote
+        Assert-Check ($good -and $clean) "a valid choice shows its own pair without the note (C2b-fix-note-choice, pair $good, clean $clean)"
+        $boxes[0].SelectedItem = 'Ticket'
+        Update-DatasetsView
+        $back = (Test-CheckDatasetCells '' 'reply sample') -and (Test-CheckDatasetSkipNote)
+        Assert-Check ($back -and $script:dsCalls.Count -eq 5) "switching back restores one note with no request (C2b-fix-note-return, back $back, calls $($script:dsCalls.Count))"
+        Open-CheckDatasetList
+        Select-CheckDataset
+        Complete-CheckDatasetJob 'dfiles' $dsCoreFiles
+        Complete-CheckDatasetJob 'drows' $dsCoreExample
+        $good = (Test-CheckDatasetCells 'upper sample' 'reply sample') -and (Test-CheckDatasetPairCard $script:dSelected.dfiles.Result 'Ticket' '-reply')
+        $clean = @(Get-CheckDatasetText) -cnotcontains $dsFixNote
+        Assert-Check ($good -and $clean) "a fresh reply with both values shows no old note (C2b-fix-note-reply, pair $good, clean $clean)"
+    }
+
+    foreach ($dsFixSide in 'question', 'answer') {
+        Invoke-WithDatasetDetail {
+            $values = [ordered]@{ missing = $null; nullValue = 'null'; number = '42'; list = '["unused"]' }
+            $spaces = ' ' * 220
+            $texts = [ordered]@{
+                empty = ''; white = " `t`n" + [char]0xA0 + [char]0x2003 + [char]0x3000
+                sep28 = [string][char]28; sep29 = [string][char]29; sep30 = [string][char]30; sep31 = [string][char]31
+                blank = $spaces; long = $spaces + 'x'; zero = [string][char]0; digit = '0'; literal = '<Run>{0} $value & text</Run>'
+            }
+            foreach ($name in $texts.Keys) { $values[$name] = ConvertTo-Json -InputObject $texts[$name] -Compress }
+            $valid = 'long', 'zero', 'digit', 'literal'
+            $exact = 0; $kept = 0; $explained = 0; $clean = 0
+            foreach ($name in $values.Keys) {
+                Open-CheckDatasetList
+                if ($script:hfJobs.ContainsKey('dinfo')) { Complete-CheckDatasetJob 'dinfo' $dsCoreChoose }
+                Select-CheckDataset
+                Complete-CheckDatasetJob 'dfiles' $dsCoreFiles
+                $boxes = @(Get-CheckDatasetBoxes)
+                $boxes[0].SelectedItem = 'Ticket'; $boxes[1].SelectedItem = '-reply'
+                $left = $dsFixSide -eq 'question'
+                $field = if ($left) { ',"Ticket":"upper sample"' } else { ',"-reply":"reply sample"' }
+                $replacement = if ($name -eq 'missing') { '' } else { $field.Substring(0, $field.IndexOf(':') + 1) + $values[$name] }
+                Complete-CheckDatasetJob 'drows' $dsCoreExample.Replace($field, $replacement)
+                $expected = [string]$texts[$name]
+                # The two long values have the same visible prefix and the same cut mark.
+                if ($name -in 'blank', 'long') { $expected = (' ' * 187) + [char]0x2026 }
+                $cells = if ($left) { Test-CheckDatasetCells $expected 'reply sample' } else { Test-CheckDatasetCells 'upper sample' $expected }
+                if ($cells) { $exact++ }
+                if (Test-CheckDatasetPairCard $script:dSelected.dfiles.Result 'Ticket' '-reply') { $kept++ }
+                if ($name -in $valid) {
+                    if ($cells -and @(Get-CheckDatasetText) -cnotcontains $dsFixNote) { $clean++ }
+                } elseif ($cells -and (Test-CheckDatasetSkipNote)) { $explained++ }
+            }
+            Assert-Check ($exact -eq 15 -and $kept -eq 15) "the $dsFixSide stays literal and bounded without changing the pair or marks (C2b-fix-note-cells-$dsFixSide, exact $exact, kept $kept)"
+            Assert-Check ($explained -eq 11) "a missing, non-text or blank $dsFixSide has one note below the cells (C2b-fix-note-skips-$dsFixSide, explained $explained of 11)"
+            Assert-Check ($clean -eq 4) "real text in the $dsFixSide needs no note even past the cut (C2b-fix-note-valid-$dsFixSide, clean $clean of 4)"
         }
     }
 
