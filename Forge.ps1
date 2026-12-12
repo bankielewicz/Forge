@@ -5505,8 +5505,9 @@ function Measure-DatasetFiles($manifest, $record) {
     } catch { return $bad }
 }
 
-function Test-DatasetKey($set, $repo, $config, $split) {
-    return ($set.repo.Equals($repo) -and $set.config.Equals($config) -and $set.split.Equals($split))
+# One version of a split can be active in each models folder. Match the spelling used by its identity.
+function Test-DatasetKey($set, $repo, $config, $split, $root) {
+    return ($root.Equals($set.root) -and $set.repo.Equals($repo) -and $set.config.Equals($config) -and $set.split.Equals($split))
 }
 
 # A name asks for the installed version. A manifest asks only about that exact version.
@@ -5516,15 +5517,20 @@ function Get-DatasetInstallation($repo, $config, $split, $manifest = $null) {
     if (-not (Test-DatasetTarget $repo $config $split)) { return $bad }
     $data = Get-DatasetsData -Fresh
     if (-not $data) { $bad.Reason = 'Forge could not read the saved datasets.'; return $bad }
+    $root = Get-DatasetRoot $script:ModelsDir
+    if (-not $root) { $bad.Reason = 'The models folder has changed or is unavailable.'; return $bad }
     $record = $null
     foreach ($entry in $data.installed) {
-        if (Test-DatasetKey $entry $repo $config $split) { $record = $entry; break }
+        if (Test-DatasetKey $entry $repo $config $split $root) { $record = $entry; break }
     }
     $lookup = $null -eq $manifest
     if ($lookup) {
         if (-not $record) { $bad.Reason = 'There is no saved installation of this split.'; return $bad }
         $manifest = $record
-    } elseif (-not (Test-DatasetKey $manifest $repo $config $split)) { return $bad }
+    } elseif (-not (Test-DatasetKey $manifest $repo $config $split $root)) {
+        $bad.Reason = 'The split or models folder has changed.'
+        return $bad
+    }
     $state = Measure-DatasetFiles $manifest $record
     if (-not $state.Complete) {
         if ($lookup -and $state.State -eq 'Incomplete') {
@@ -5578,7 +5584,7 @@ function Save-DatasetInstallation($manifest, $checked) {
         $data = Get-DatasetsData -Fresh
         if (-not $data) { return $false }
         $data.installed = @(foreach ($entry in $data.installed) {
-            if (-not (Test-DatasetKey $entry $record.repo $record.config $record.split)) { $entry }
+            if (-not (Test-DatasetKey $entry $record.repo $record.config $record.split $record.root)) { $entry }
         }) + @($record)
         return (Save-DatasetsData $data)
     } catch { return $false }
@@ -5668,7 +5674,7 @@ function ConvertFrom-DatasetInstallations($array) {
         }
         if (-not $columns.Count -or $record.license -isnot [string] -or $record.license -cnotmatch '^[A-Za-z0-9._+-]{0,40}\z' -or
             -not $record.id -or -not $record.id.Equals((Get-DatasetIdentity $record)) -or
-            -not $seen.Add([Tuple]::Create($record.repo, $record.config, $record.split))) { throw 'Invalid or repeated saved split.' }
+            -not $seen.Add([Tuple]::Create($record.repo, $record.config, $record.split, $record.root))) { throw 'Invalid or repeated saved split.' }
         $record
     }
 }
@@ -12495,6 +12501,117 @@ if ($SelfTest) {
         $intact = $set.Installed -and $set.Ready -and $id.Equals($set.Id) -and $set.Shape.Ask -ceq 'Count' -and
             $set.Shape.Answer -ceq 'count' -and $script:dsCalls.Count -eq 4 -and [IO.Directory]::GetFiles($homeDir, '*.tmp').Count -eq 0
         Assert-Check $intact "both failures leave the checked installation and no temporary file (C3a-fix-choices-set, intact $intact, installed $($set.Installed), calls $($script:dsCalls.Count))"
+    }
+
+    function Test-CheckDatasetAtRoot($state, $manifest, $id) {
+        return ($state.Installed -and $state.Ready -and $state.Need -eq 0 -and $state.Have -eq $manifest.Bytes -and
+            $id -and $id.Equals($state.Id) -and $id.Equals($state.Record.id) -and $manifest.Root.Equals($state.Record.root) -and
+            ($state.Rows.Name -join ',') -ceq ($manifest.Files.Name -join ',') -and -not @($state.Rows | Where-Object { $_.State -cne 'verified' }).Count)
+    }
+
+    Invoke-WithDatasetIndex {
+        $second = Join-Path $homeDir 'second'
+        $third = Join-Path $homeDir 'third'
+        $shelf = Join-Path $homeDir 'away'
+        foreach ($dir in $second, $third, $shelf) {
+            if (Test-UserFileBlocked $dir) { throw 'A test folder is blocked.' }
+        }
+        [void][IO.Directory]::CreateDirectory($second)
+        [void][IO.Directory]::CreateDirectory($third)
+        $file = $script:datasetsFile
+        Write-CheckIndexBytes $file $dsIndexOld
+        try {
+            Open-CheckIndexSplit -names @('x.parquet') -sizes @(7L)
+            $a = Get-CheckIndexManifest @($dsIndexX)
+            $idA = Get-DatasetIdentity $a
+            $proofA = @(New-CheckIndexFiles $a)
+            $one = Save-DatasetInstallation $a $proofA
+            $original = Get-CheckIndexSet $a
+            $script:ModelsDir = $second
+            Open-CheckIndexSplit -names @('y.parquet') -sizes @(7L)
+            $other = Get-CheckIndexManifest @($dsIndexY)
+            $idOther = Get-DatasetIdentity $other
+            $empty = Get-DatasetFileState $other
+            $two = Save-DatasetInstallation $other @(New-CheckIndexFiles $other)
+            $away = Get-DatasetFileState $a
+            $right = Get-CheckIndexSet $other
+            $correct = (Test-CheckDatasetAtRoot $right $other $idOther) -and (Test-CheckDatasetAtRoot (Get-DatasetFileState $other) $other $idOther)
+            Assert-Check ($one -and $two -and $correct -and (Test-CheckDatasetAtRoot $original $a $idA) -and $idA -cne $idOther -and
+                $empty.Have -eq 0 -and $empty.Need -eq 7 -and (Test-CheckIndexUnavailable $away) -and -not $away.Have) "the second folder starts empty and verifies only its own set (C3a-fix-roots-second, saves $one and $two, exact $correct, wrong [$($away.State)])"
+
+            $script:ModelsDir = $testRoot
+            $left = Get-CheckIndexSet $a
+            $exact = Get-DatasetFileState $a
+            $wrong = Get-DatasetFileState $other
+            $back = (Test-CheckDatasetAtRoot $left $a $idA) -and (Test-CheckDatasetAtRoot $exact $a $idA)
+            Assert-Check ($back -and (Test-CheckIndexUnavailable $wrong) -and -not $wrong.Have) "the first folder still has its own checked version by name and manifest (C3a-fix-roots, name [$($left.State)], exact [$($exact.State)], right id and root $back, wrong [$($wrong.State)])"
+            $disk = Get-DatasetsData -Fresh
+            $both = $disk.installed.Count -eq 2 -and
+                @($disk.installed | Where-Object { $testRoot.Equals($_.root) -and $idA.Equals($_.id) }).Count -eq 1 -and
+                @($disk.installed | Where-Object { $second.Equals($_.root) -and $idOther.Equals($_.id) }).Count -eq 1
+            Assert-Check $both "a strict read keeps the two roots and their exact identities (C3a-fix-roots-disk, records $($disk.installed.Count), both $both)"
+            $script:ModelsDir = $third
+            $none = Get-CheckIndexSet $a
+            $script:ModelsDir = Join-Path $homeDir 'Models'
+            $case = Get-CheckIndexSet $a
+            Assert-Check ((Test-CheckIndexUnavailable $none) -and (Test-CheckIndexUnavailable $case)) "a third folder or a different spelling cannot select either version (C3a-fix-roots-third, third [$($none.State)], case [$($case.State)])"
+
+            [IO.Directory]::Move($second, $shelf)
+            try {
+                $script:ModelsDir = $second
+                $missing = Get-CheckIndexSet $other
+                $absent = Get-DatasetFileState $other
+                $script:ModelsDir = $testRoot
+                $choices = (Set-DatasetFavorite 'd/x' $true) -and (Set-DatasetMapping $script:dSelected.Item 'main' 'count' 'Count')
+                $here = Get-CheckIndexSet $a
+                $only = (Test-CheckDatasetAtRoot $here $a $idA) -and (Test-CheckDatasetAtRoot (Get-DatasetFileState $a) $a $idA)
+                Assert-Check ($only -and (Test-CheckIndexUnavailable $missing) -and (Test-CheckIndexUnavailable $absent)) "an absent second folder leaves only the first usable (C3a-fix-roots-absent, first $only, missing [$($missing.State),$($absent.State)])"
+            } finally { [IO.Directory]::Move($shelf, $second) }
+            $script:ModelsDir = $second
+            $right = Get-CheckIndexSet $other
+            $returned = (Test-CheckDatasetAtRoot $right $other $idOther) -and (Test-CheckDatasetAtRoot (Get-DatasetFileState $other) $other $idOther)
+            $shared = $choices -and $here.Shape.Ask -ceq 'count' -and $here.Shape.Answer -ceq 'Count' -and
+                $right.Shape.Ask -ceq 'count' -and $right.Shape.Answer -ceq 'Count' -and ((Get-DatasetsData).favorites -join ',') -ceq 'd/x,d/keep'
+            Assert-Check ($returned -and $shared) "both folders use the same favorite and reversed pair after return (C3a-fix-roots-choices, second $returned, shared $shared)"
+
+            $script:ModelsDir = $testRoot
+            Open-CheckIndexSplit
+            $b = Get-CheckIndexManifest
+            $idB = Get-DatasetIdentity $b
+            $proofB = @(New-CheckIndexFiles $b)
+            $before = Get-CheckIndexDisk
+            $lock = [IO.File]::Open($file, 'Open', 'Read', 'Read')
+            try { $failed = Save-DatasetInstallation $b $proofB } finally { $lock.Dispose() }
+            $still = Get-CheckIndexSet $a
+            $kept = $before.Equals((Get-CheckIndexDisk)) -and (Test-CheckDatasetAtRoot $still $a $idA) -and -not (Get-DatasetFileState $b).Installed
+            Assert-Check ($failed -eq $false -and $kept) "a denied replacement leaves the first version active (C3a-fix-roots-failure, saved $failed, retained $kept, name [$($still.State)])"
+
+            $replaced = Save-DatasetInstallation $b $proofB
+            $active = Get-CheckIndexSet $a
+            $current = (Test-CheckDatasetAtRoot $active $b $idB) -and (Test-CheckDatasetAtRoot (Get-DatasetFileState $b) $b $idB)
+            $prior = Get-CheckIndexDisk
+            $old = Get-DatasetFileState $a
+            $held = (Test-CheckIndexUnavailable $old) -and $old.Have -eq 0 -and $old.Need -eq 7 -and
+                $old.Rows[0].State -ceq 'unknown' -and $old.Rows[0].Action -ceq 'hold' -and -not (New-DatasetStage $a) -and
+                $prior.Equals((Get-CheckIndexDisk)) -and [IO.File]::ReadAllText($proofA[0].Path) -ceq 'abcdefg' -and
+                [IO.File]::GetLastWriteTimeUtc($proofA[0].Path).Ticks -eq $proofA[0].Written
+            Assert-Check ($replaced -and $current -and $held) "only B is active and the old file of A stays untouched without credit (C3a-fix-roots-displaced, B $current, held $held, credit [$($old.Have)])"
+            $script:ModelsDir = $second
+            $otherName = Get-CheckIndexSet $other
+            $otherExact = Get-DatasetFileState $other
+            $disk = Get-DatasetsData -Fresh
+            $preserved = (Test-CheckDatasetAtRoot $otherName $other $idOther) -and (Test-CheckDatasetAtRoot $otherExact $other $idOther) -and
+                $disk.installed.Count -eq 2 -and $disk.installed.id -ccontains $idB -and $disk.installed.id -ccontains $idOther -and
+                $disk.installed.id -cnotcontains $idA -and $script:dsCalls.Count -eq 12
+            Assert-Check $preserved "the second installation survives replacement in the first folder (C3a-fix-roots-replace, records $($disk.installed.Count), other $preserved, calls $($script:dsCalls.Count))"
+
+            # Build a separate invalid input from the two real versions. Do not change either record.
+            $duplicate = @{ favorites = @(); mappings = @(); installed = @($original.Record, $active.Record) }
+            $json = ConvertTo-Json -InputObject $duplicate -Depth 12 -Compress
+            $invalid = $idA -cne $idB -and $idA.Equals((Get-DatasetIdentity $original.Record)) -and $idB.Equals((Get-DatasetIdentity $active.Record)) -and
+                $null -eq (ConvertFrom-DatasetsData $json) -and $prior.Equals((Get-CheckIndexDisk))
+            Assert-Check $invalid "two valid versions for one root and split still fail a strict read (C3a-fix-roots-duplicate, different $($idA -cne $idB), refused $invalid)"
+        } finally { $script:ModelsDir = $testRoot }
     }
 
     $script:mTab = 'Search'; $script:mSelected = 'a/coder-GGUF'
