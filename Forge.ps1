@@ -4782,6 +4782,11 @@ function Get-HfModels([string]$repo) {
 
 # ---- the list of datasets ----
 
+$script:dItems = @()
+$script:dCache = @{}     # only final viewer answers, by owner/name
+$script:dQueue = [System.Collections.Generic.Queue[object]]::new()
+$script:dSlowUntil = [datetime]::MinValue
+
 # Each tab asks a fixed question. Only Search uses the words in the box.
 function Get-DatasetListUri([string]$tab, [string]$query, [string]$cursor) {
     $search = ''
@@ -4826,6 +4831,7 @@ function Select-DatasetList($entries) {
         [pscustomobject]@{
             Repo = $entry.id; Downloads = $downloads; Likes = $likes; Gated = $gated
             HasText = $hasText; Other = $other; License = $license
+            Failures = 0; RetryAt = [datetime]::MinValue
         }
     }
 }
@@ -4861,7 +4867,10 @@ function Convert-DatasetInfo($answer) {
         if (-not $config) { $config = $part }
         if ($part.Name -ceq 'default') { $config = $part; break }
     }
-    if (-not $config) { return $null }
+    if (-not $config) {
+        if ($answer.pending.Count) { return $null }
+        return @{ Shape = [DatasetShape]::Read($null, $true, $false, $false, $false) }
+    }
     $columns = [Column[]]@(Convert-DatasetFeatures $config.Value.features)
     $splits = @(foreach ($split in $config.Value.splits.PSObject.Properties) {
         [pscustomobject]@{ Name = $split.Name; Rows = $split.Value.num_examples }
@@ -4874,6 +4883,10 @@ function Convert-DatasetInfo($answer) {
 
 function Get-DatasetRow($item, $info) {
     $shape = $info.Shape
+    if (-not $shape) {
+        if ($item.Failures -ge 3) { return @{ State = ''; Sub = 'Hugging Face did not answer for this dataset.' } }
+        return @{ State = '...'; Sub = "$((Format-Count $item.Downloads).Replace(' ', '')) downloads" }
+    }
     switch ($shape.Mark) {
         'Ready' {
             $state = 'ready'
@@ -4888,12 +4901,73 @@ function Get-DatasetRow($item, $info) {
             if ($count -le 10) { $count = $words[$count] }
             $sub = "$count text columns"
         }
+        'NeedsToken' { $state = 'needs your token'; $sub = 'gated' }
         'NotForTraining' {
             $state = 'not for training'
             $sub = if ($item.Other) { $item.Other } else { $shape.Why }
         }
     }
     return [pscustomobject]@{ State = $state; Sub = $sub }
+}
+
+# A gate or a lack of text takes precedence over columns saved from an earlier list.
+function Get-DatasetInfo($item) {
+    if ($item.Gated) { return @{ Shape = [DatasetShape]::Read($null, $true, $true, $true, $false) } }
+    if (-not $item.HasText) { return @{ Shape = [DatasetShape]::Read($null, $false, $true, $false, $false) } }
+    return $script:dCache[$item.Repo]
+}
+
+function Reset-DatasetList {
+    $script:dItems = @()
+    $script:dQueue.Clear()
+    # Let an open viewer request finish. A tab change must not start a second one.
+    [void]$script:hfJobs.Remove('dlist')
+}
+
+function Add-DatasetEntries($entries) {
+    foreach ($item in (Select-DatasetList $entries)) {
+        if ($item.Repo -in $script:dItems.Repo) { continue }
+        $script:dItems += $item
+        if (-not (Get-DatasetInfo $item)) { $script:dQueue.Enqueue($item) }
+    }
+}
+
+function Receive-DatasetInfo($a, $item) {
+    $info = $null
+    if ($a.Ok) {
+        try { $info = Convert-DatasetInfo ($a.Text | ConvertFrom-Json) } catch { }
+    } elseif ($a.Code -in 501, 404) {
+        $info = @{ Shape = [DatasetShape]::Read($null, $true, $false, $false, $false) }
+    } elseif ($a.Code -in 401, 403) {
+        $info = @{ Shape = [DatasetShape]::Read($null, $true, $true, $true, $false) }
+    }
+    if ($info) { $script:dCache[$item.Repo] = $info; return }
+
+    # A 429 pauses the whole viewer queue. Other failures belong to this row of this list.
+    if ($a.Code -eq 429) {
+        $script:dSlowUntil = (Get-Date).AddMinutes(1)
+    } else {
+        $item.Failures++
+        if ($item.Failures -ge 3) { return }
+        $item.RetryAt = (Get-Date).AddMinutes(2)
+    }
+    if ($item -in $script:dItems) { $script:dQueue.Enqueue($item) }
+}
+
+function Start-NextDatasetInfo {
+    if (-not $script:dQueue.Count -or $script:hfJobs.ContainsKey('dinfo') -or (Get-Date) -lt $script:dSlowUntil) { return }
+    # Look at each row at most once on this tick. Let another row go first during a wait.
+    $now = Get-Date
+    for ($left = $script:dQueue.Count; $left -gt 0; $left--) {
+        $item = $script:dQueue.Dequeue()
+        if ((Get-DatasetInfo $item) -or -not (Test-HfName $item.Repo)) { continue }
+        if ($now -lt $item.RetryAt) { $script:dQueue.Enqueue($item); continue }
+        Start-HfJob 'dinfo' "$($script:hfDataSite)/info?dataset=$($item.Repo)" {
+            param($a, $row)
+            Receive-DatasetInfo $a $row
+        } $item
+        break
+    }
 }
 
 # ---- the background requests ----
@@ -4956,6 +5030,7 @@ function Update-HfJobs {
             break
         }
     }
+    Start-NextDatasetInfo
 }
 
 # Keeps the details of a model, or why they could not be read. A failure never goes into hfCache:
@@ -7303,6 +7378,124 @@ if ($SelfTest) {
         }
     }
     Assert-Check (($dsCounts -join ',') -ceq 'two text columns,ten text columns,11 text columns') "the mapping note uses words up to ten columns (C1-c, notes [$($dsCounts -join ', ')])"
+
+    # Keep each job open until the check supplies its answer. A second start is visible in the call list.
+    $dsStartJob = {
+        param($kind, $uri, $done, $state)
+        $script:dsCalls += "$kind $uri"
+        $script:hfJobs[$kind] = [pscustomobject]@{ Task = @{ IsCompleted = $false }; Done = $done; State = $state }
+    }
+    $dsFinish = {
+        param($kind, $a)
+        $job = $script:hfJobs[$kind]
+        if ($job) { $script:hfJobs.Remove($kind); & $job.Done $a $job.State }
+    }
+    $dsEntry = { param($name) [pscustomobject]@{ id = $name; tags = @('modality:text') } }
+    $dsKeepJob = ${function:Start-HfJob}; $dsKeepJobs = $script:hfJobs
+    $dsKeepItems = $script:dItems; $dsKeepQueue = $script:dQueue; $dsKeepCache = $script:dCache; $dsKeepSlow = $script:dSlowUntil
+    $dsMissing = Get-MissingFunctions 'Add-DatasetEntries', 'Get-DatasetInfo', 'Receive-DatasetInfo', 'Reset-DatasetList'
+    $dsLocal = @(); $dsFirst = ''; $dsPause = $false; $dsAfter = ''; $dsFinal = @(); $dsRetries = @(); $dsNext = ''
+    try {
+        ${function:Start-HfJob} = $dsStartJob
+        $script:hfJobs = @{}; $script:dsCalls = @()
+        $script:dCache = @{ 'd/gate' = $dsAnswers[0] }
+        $script:dQueue = [System.Collections.Generic.Queue[object]]::new()
+        $script:dSlowUntil = [datetime]::MinValue
+        if (-not $dsMissing) {
+            Reset-DatasetList
+            Add-DatasetEntries @(
+                @{ id = 'd/gate'; tags = @('modality:text'); gated = 'auto' }
+                @{ id = 'd/locked'; tags = @('modality:text'); gated = 'manual' }
+                @{ id = 'd/photo'; tags = @('modality:image') }
+            )
+            Update-HfJobs
+            foreach ($dsItem in $script:dItems) {
+                $dsLine = Get-DatasetRow $dsItem (Get-DatasetInfo $dsItem)
+                $dsLocal += "$($dsLine.State)/$($dsLine.Sub)"
+            }
+        }
+        Assert-Check (($dsLocal -join ',') -ceq 'needs your token/gated,needs your token/gated,not for training/images' -and $script:dsCalls.Count -eq 0) "gates beat cached columns and neither gated data nor images ask the viewer (C1-d, marks [$($dsLocal -join ', ')], calls [$($script:dsCalls)], missing [$dsMissing])"
+
+        $dsInfoUri = "dinfo $($script:hfDataSite)/info?dataset="
+        if (-not $dsMissing) {
+            $script:hfJobs.Clear(); $script:dsCalls = @()
+            Reset-DatasetList
+            $dsTwo = @((& $dsEntry 'd/one'), (& $dsEntry 'd/two'))
+            Add-DatasetEntries $dsTwo
+            Update-HfJobs; Update-HfJobs
+            $dsFirst = $script:dsCalls -join ','
+        }
+        Assert-Check ($dsFirst -ceq ($dsInfoUri + 'd/one')) "two ticks start just one viewer request while it is open (C1-e, calls [$dsFirst])"
+        if (-not $dsMissing) {
+            & $dsFinish 'dinfo' (& $ans $false 429 '')
+            Update-HfJobs
+            $dsWait = ($script:dSlowUntil - (Get-Date)).TotalSeconds
+            $dsPause = $dsWait -gt 55 -and $dsWait -le 60 -and $script:dsCalls.Count -eq 1
+            $script:dSlowUntil = [datetime]::MinValue
+            Update-HfJobs; & $dsFinish 'dinfo' (& $ans $true 200 $dsPlain)
+            Update-HfJobs; & $dsFinish 'dinfo' (& $ans $true 200 $dsPairs)
+            Reset-DatasetList; Add-DatasetEntries $dsTwo; Update-HfJobs
+            $dsAfter = ($script:dsCalls -replace '^.*dataset=', '') -join ','
+        }
+        Assert-Check ($dsPause -and $dsAfter -ceq 'd/one,d/two,d/one' -and $script:dCache['d/one'].Shape.Kind -eq 'pairs' -and $script:dCache['d/two'].Shape.Kind -eq 'text') "a 429 pauses the queue for a minute, then both answers are kept (C1-e, pause $dsPause, calls [$dsAfter])"
+
+        # A final answer stays in the cache even on a new list.
+        if (-not $dsMissing) {
+            foreach ($dsCode in 501, 404, 401, 403, 200) {
+                $script:dsCalls = @(); $script:hfJobs.Clear()
+                $dsOne = & $dsEntry "d/c$dsCode"
+                Reset-DatasetList; Add-DatasetEntries $dsOne; Update-HfJobs
+                $dsBody = if ($dsCode -eq 200) { '{"dataset_info":{},"pending":[]}' } else { '{"error":"not available"}' }
+                & $dsFinish 'dinfo' (& $ans ($dsCode -eq 200) $dsCode $dsBody)
+                Reset-DatasetList; Add-DatasetEntries $dsOne; Update-HfJobs
+                $dsItem = $script:dItems[0]
+                $dsLine = Get-DatasetRow $dsItem (Get-DatasetInfo $dsItem)
+                $dsFinal += "$dsCode $($script:dsCalls.Count) $($dsLine.State) $($dsLine.Sub)"
+            }
+        }
+        $dsNoFiles = '1 not for training Hugging Face has no Parquet files for it.'
+        $dsGate = '1 needs your token gated'
+        Assert-Check (($dsFinal -join ',') -ceq "501 $dsNoFiles,404 $dsNoFiles,401 $dsGate,403 $dsGate,200 $dsNoFiles") "a viewer with no files or no access gives a final mark (C1-e, code, calls and row [$($dsFinal -join ', ')])"
+
+        # Advance the time of the next try instead of waiting two minutes.
+        if (-not $dsMissing) {
+            foreach ($dsCode in 0, 503, 200) {
+                $script:dsCalls = @(); $script:hfJobs.Clear()
+                $dsOne = & $dsEntry "d/retry$dsCode"
+                Reset-DatasetList; Add-DatasetEntries $dsOne
+                $dsItem = $script:dItems[0]
+                $dsWaits = 0
+                foreach ($dsTry in 1..3) {
+                    Update-HfJobs
+                    & $dsFinish 'dinfo' (& $ans ($dsCode -eq 200) $dsCode '{"dataset_info":{},"pending":[{"config":"main"}]}')
+                    Update-HfJobs
+                    $dsInfo = Get-DatasetInfo $dsItem
+                    $dsLine = Get-DatasetRow $dsItem $dsInfo
+                    $dsWait = ($dsItem.RetryAt - (Get-Date)).TotalSeconds
+                    if (-not $dsInfo -and $dsLine.State -eq '...' -and $dsWait -gt 115 -and $dsWait -le 120 -and $script:dsCalls.Count -eq $dsTry) { $dsWaits++ }
+                    $dsItem.RetryAt = [datetime]::MinValue
+                }
+                Update-HfJobs
+                $dsTries = $script:dsCalls.Count
+                $dsEnd = -not $dsInfo -and -not $dsLine.State -and $dsLine.Sub -ceq 'Hugging Face did not answer for this dataset.'
+                Reset-DatasetList; Add-DatasetEntries $dsOne; Update-HfJobs
+                $dsRetries += "$dsCode/$dsWaits/$dsTries/$dsEnd/$($script:dsCalls.Count)"
+                & $dsFinish 'dinfo' (& $ans $true 200 $dsPairs)
+            }
+        }
+        Assert-Check (($dsRetries -join ',') -ceq '0/2/3/True/4,503/2/3/True/4,200/2/3/True/4') "network, server and pending answers wait two minutes and stop after three tries until a new list (C1-e, code/waits/tries/end/after reload [$($dsRetries -join ', ')])"
+        if (-not $dsMissing) {
+            $script:dsCalls = @(); $script:hfJobs.Clear()
+            Reset-DatasetList; Add-DatasetEntries @((& $dsEntry 'd/slow'), (& $dsEntry 'd/next'))
+            Update-HfJobs; & $dsFinish 'dinfo' (& $ans $false 503 '')
+            Update-HfJobs; & $dsFinish 'dinfo' (& $ans $true 200 $dsPairs); Update-HfJobs
+            $dsNext = ($script:dsCalls -replace '^.*dataset=', '') -join ','
+        }
+        Assert-Check ($dsNext -ceq 'd/slow,d/next') "another row can get its mark while one waits (C1-e, calls [$dsNext])"
+    } finally {
+        ${function:Start-HfJob} = $dsKeepJob; $script:hfJobs = $dsKeepJobs
+        $script:dItems = $dsKeepItems; $script:dQueue = $dsKeepQueue; $script:dCache = $dsKeepCache; $script:dSlowUntil = $dsKeepSlow
+    }
 
     $script:mTab = 'Search'; $script:mSelected = 'a/coder-GGUF'
     [void]$script:hfCache.Remove('a/coder-GGUF'); [void]$script:hfReadme.Remove('a/coder-GGUF')
