@@ -5792,15 +5792,24 @@ function New-DatasetCell([string]$text, [bool]$heading) {
     return $cell
 }
 
+# Read the new pair before drawing the messages. A valid reply can have zero rows.
+function Update-DatasetPreviewPair($view, $info) {
+    $part = $view.drows
+    if (-not $part.Reply -or $part.Problem) { return }
+    $fields = $part.Result.Fields
+    if ($fields.Count -eq 2 -and $info.Shape.Ask.Equals($fields[0]) -and $info.Shape.Answer.Equals($fields[1])) { return }
+
+    $part.Result = Convert-DatasetPreview $part.Reply $view.Item $info
+    if (-not $part.Result -and -not $view.Item.Offline) {
+        # A retry must wait for its own answer, even if the choice changes again.
+        $part.Reply = $null
+        $part.Problem = 'Forge could not read the preview. Select the dataset to try again.'
+    }
+}
+
 function Add-DatasetPreview($panel, $info, $part) {
     if ($part.Problem) { return }
     $preview = $part.Result
-    if ($info.Mapped -and $part.Reply -and ($preview.Fields.Count -ne 2 -or
-        -not $info.Shape.Ask.Equals($preview.Fields[0]) -or -not $info.Shape.Answer.Equals($preview.Fields[1]))) {
-        # A new pair may reverse the fields or use a column that was not displayed.
-        $preview = Convert-DatasetPreview $part.Reply $script:dSelected.Item $info
-        $part.Result = $preview
-    }
     if (-not $preview.Rows.Count) {
         $waiting = $script:dTab -ne 'Favorites' -and ($part.Pending -or $script:hfJobs.ContainsKey('drows'))
         $note = if ($waiting) { 'Waiting for the preview.' } else { 'No preview is available.' }
@@ -5975,6 +5984,7 @@ function Show-DatasetDetail {
         [void]$p.Children.Add((New-DetailText $note '#A9B1C0'))
         return
     }
+    if ($info.Mapped) { Update-DatasetPreviewPair $view $info }
     foreach ($part in $view.drows, $view.dfiles) {
         if ($part.Problem) { [void]$p.Children.Add((New-DetailText $part.Problem '#F2C14E')) }
     }
@@ -10762,6 +10772,157 @@ if ($SelfTest) {
         $gone = -not $script:dSelected -and -not @(Get-CheckDatasetText).Count -and $script:dCache['d/x'].NoParquet -and
             $ui.DatasetsText.Text -ceq '0 datasets in this list. 0 are ready for a training run.'
         Assert-Check ($shown -and $hidden -and $gone -and $script:dsCalls.Count -eq 4 -and -not $script:hfJobs.Count) "Ready only removes the card as soon as the files are absent (C2b-fix-filter, shown $shown, hidden $hidden, gone $gone, calls $($script:dsCalls.Count))"
+    }
+
+    # Check the saved choice and both rendered splits while only the preview changes.
+    function Test-CheckDatasetPairCard($files, [string]$ask, [string]$answer) {
+        $boxes = @(Get-CheckDatasetBoxes)
+        $pair = (Get-DatasetsData -Fresh).mappings
+        $lines = @(Get-CheckDatasetText)
+        $dot = [char]0xB7
+        $parts = ($lines -cmatch '^(ready$|main |[0-9,]+ rows )') -join '/'
+        return ($boxes.Count -eq 2 -and $ask.Equals($boxes[0].SelectedItem) -and $answer.Equals($boxes[1].SelectedItem) -and
+            $pair.Count -eq 1 -and $pair[0].repo -ceq 'd/x' -and $pair[0].config -ceq 'main' -and
+            $ask.Equals($pair[0].ask) -and $answer.Equals($pair[0].answer) -and
+            $files.Splits.Count -eq 2 -and [object]::ReferenceEquals($files, $script:dSelected.dfiles.Result) -and
+            $parts -ceq "ready/main $dot train/7,473 rows   2.2 MB/ready/main $dot test/1,319 rows   0.4 MB" -and
+            @(& $dsReadRows)[0].Mark.Text -ceq 'ready' -and $ui.DatasetsText.Text -ceq '1 dataset in this list. 1 is ready for a training run.')
+    }
+
+    foreach ($dsFixWhen in 'rows-first', 'choice-first', 'revision') {
+        Invoke-WithDatasetDetail {
+            Open-CheckDatasetList
+            Complete-CheckDatasetJob 'dinfo' $dsCoreChoose
+            Select-CheckDataset
+            Complete-CheckDatasetJob 'dfiles' $dsCoreFiles
+            $files = $script:dSelected.dfiles.Result
+            $boxes = @(Get-CheckDatasetBoxes)
+            $ask = 'Ticket'
+            $errorText = 'Forge could not read the preview. Select the dataset to try again.'
+            if ($dsFixWhen -eq 'rows-first') { Complete-CheckDatasetJob 'drows' $dsCoreRows }
+            if ($dsFixWhen -eq 'revision') {
+                $old = $dsCoreExample.Replace('"ticket"', '"other"').Replace('upper sample', 'old question').Replace('reply sample', 'old answer')
+                Complete-CheckDatasetJob 'drows' $old
+            }
+            $boxes[0].SelectedItem = $ask
+            $boxes[1].SelectedItem = '-reply'
+            if ($dsFixWhen -eq 'choice-first') { Complete-CheckDatasetJob 'drows' $dsCoreRows }
+            if ($dsFixWhen -eq 'revision') {
+                $shown = Test-CheckDatasetExample 'old question' 'old answer'
+                Assert-Check ($shown -and (Test-CheckDatasetPairCard $files $ask '-reply')) "the first choice has a real example before the change (C2b-fix-preview-before, shown $shown, calls $($script:dsCalls.Count))"
+                $ask = 'ticket'
+                $boxes[0].SelectedItem = $ask
+            }
+            $lines = @(Get-CheckDatasetText)
+            $errorNow = @($lines -ceq $errorText).Count -eq 1
+            $missing = $lines -ccontains 'No preview is available.'
+            $clear = -not ($lines -cmatch 'sample|old question|old answer|^User$|^Assistant$|^One example|^Waiting') -and -not $script:dSelected.drows.Result
+            $saved = Test-CheckDatasetPairCard $files $ask '-reply'
+            Assert-Check ($clear -and $saved) "a mismatched preview shows no other text and keeps both splits and the choice (C2b-fix-preview-kept-$dsFixWhen, clear $clear, saved $saved)"
+            Assert-Check ($errorNow -and -not $missing) "a mismatched preview gives a retry message on the first draw (C2b-fix-preview-error-$dsFixWhen, error $errorNow, missing $missing)"
+            Update-DatasetsView; Update-HfJobs; Update-HfJobs
+            $quiet = $script:dsCalls.Count -eq 4 -and -not $script:hfJobs.Count -and (Get-CheckDatasetCalls) -ceq 'dfiles,drows'
+            $still = @(Get-CheckDatasetText) -ccontains $errorText
+            Select-CheckDataset
+            $retry = $script:hfJobs['drows']
+            Update-DatasetsView; Select-CheckDataset; Update-HfJobs
+            $waiting = @(Get-CheckDatasetText) -ccontains 'Waiting for the preview.'
+            $held = $script:hfJobs.Count -eq 1 -and [object]::ReferenceEquals($retry, $script:hfJobs['drows'])
+            $calls = Get-CheckDatasetCalls
+            $one = $calls -ceq 'dfiles,drows,drows' -and $script:dsCalls.Count -eq 5 -and $script:dsCalls[3] -ceq $script:dsCalls[4]
+            Assert-Check ($quiet -and $still -and $waiting -and $one -and $held -and (Test-CheckDatasetPairCard $files $ask '-reply')) "only a new selection retries the preview once (C2b-fix-preview-retry-$dsFixWhen, quiet $quiet, error $still, waiting $waiting, held $held, calls [$calls])"
+            if ($dsFixWhen -eq 'revision') {
+                $boxes[0].SelectedItem = 'Ticket'
+                $lines = @(Get-CheckDatasetText)
+                $oldGone = $lines -ccontains 'Waiting for the preview.' -and -not ($lines -cmatch '^User$|old question|old answer|try again')
+                $boxes[0].SelectedItem = $ask
+                Assert-Check ($oldGone -and $held -and [object]::ReferenceEquals($retry, $script:hfJobs['drows'])) "revisiting the first choice cannot substitute an old reply during a retry (C2b-fix-preview-held, old gone $oldGone, held $held)"
+            }
+            Complete-CheckDatasetJob 'drows' $dsCoreExample
+            $expected = if ($ask -ceq 'Ticket') { 'upper sample' } else { 'lower sample' }
+            $pair = Test-CheckDatasetExample $expected 'reply sample'
+            $saved = Test-CheckDatasetPairCard $files $ask '-reply'
+            $next = if ($ask -ceq 'Ticket') { 'ticket' } else { 'Ticket' }
+            $boxes[0].SelectedItem = $next
+            Update-HfJobs; Update-DatasetsView; Select-CheckDataset
+            $expected = if ($next -ceq 'Ticket') { 'upper sample' } else { 'lower sample' }
+            $changed = (Test-CheckDatasetExample $expected 'reply sample') -and (Test-CheckDatasetPairCard $files $next '-reply')
+            $clean = -not (@(Get-CheckDatasetText) -cmatch 'try again|old question|old answer|first sample|^Waiting|^No preview')
+            $calls = Get-CheckDatasetCalls
+            Assert-Check ($pair -and $saved -and $changed -and $clean -and $calls -ceq 'dfiles,drows,drows' -and -not $script:hfJobs.Count) "the new reply supplies both roles and the next choice (C2b-fix-preview-recover-$dsFixWhen, pair $pair, saved $saved, changed $changed, clean $clean, calls [$calls])"
+        }
+    }
+
+    Invoke-WithDatasetDetail {
+        Open-CheckDatasetList
+        Complete-CheckDatasetJob 'dinfo' $dsCoreChoose
+        Select-CheckDataset
+        Complete-CheckDatasetJob 'dfiles' $dsCoreFiles
+        $files = $script:dSelected.dfiles.Result
+        $zero = $dsCoreExample.Substring(0, $dsCoreExample.IndexOf('"rows":')) + '"rows":[],"truncated":false}'
+        Complete-CheckDatasetJob 'drows' $zero
+        $boxes = @(Get-CheckDatasetBoxes)
+        $boxes[0].SelectedItem = 'Ticket'; $boxes[1].SelectedItem = '-reply'
+        Select-CheckDataset; Update-DatasetsView; Update-HfJobs
+        $part = $script:dSelected.drows
+        $valid = $part.Result.Fields.Count -eq 2 -and $part.Result.Rows.Count -eq 0 -and -not $part.Problem
+        $lines = @(Get-CheckDatasetText)
+        $empty = $lines -ccontains 'No preview is available.' -and -not ($lines -match 'try again|^Waiting|^User$')
+        Assert-Check ($valid -and $empty -and (Test-CheckDatasetPairCard $files 'Ticket' '-reply') -and $script:dsCalls.Count -eq 4 -and -not $script:hfJobs.Count) "a valid empty preview needs no retry (C2b-fix-preview-zero, valid $valid, empty $empty, calls $($script:dsCalls.Count))"
+    }
+
+    Invoke-WithDatasetDetail {
+        Open-CheckDatasetList
+        Complete-CheckDatasetJob 'dinfo' $dsCoreChoose
+        Select-CheckDataset
+        Complete-CheckDatasetJob 'dfiles' $dsCoreFiles
+        Complete-CheckDatasetJob 'drows' $dsCoreRows
+        $files = $script:dSelected.dfiles.Result
+        & $dsClick (Get-CheckFavoriteButton)
+        $before = $script:dsCalls.Count
+        Open-DatasetsTab 'Favorites'
+        Select-CheckDataset
+        $boxes = @(Get-CheckDatasetBoxes)
+        $boxes[0].SelectedItem = 'Ticket'; $boxes[1].SelectedItem = '-reply'
+        $first = @(Get-CheckDatasetText)
+        $offline = $first -ccontains 'No preview is available.' -and -not ($first -match 'try again|^Waiting|^User$|sample')
+        Select-CheckDataset; Update-DatasetsView; Update-HfJobs
+        Open-DatasetsTab 'Favorites'
+        Select-CheckDataset; Update-HfJobs
+        $lines = @(Get-CheckDatasetText)
+        $again = $lines -ccontains 'No preview is available.' -and -not ($lines -match 'try again|^Waiting|^User$|sample')
+        $saved = Test-CheckDatasetPairCard $files 'Ticket' '-reply'
+        $extra = $script:dsCalls.Count - $before
+        Assert-Check ($offline -and $again -and $saved -and -not $script:hfJobs.Count -and $extra -eq 0) "a favorite with the wrong fields offers no retry and makes no call (C2b-fix-preview-offline, first $offline, again $again, saved $saved, extra $extra)"
+    }
+
+    foreach ($dsFixChange in 'refusal', 'selection') {
+        Invoke-WithDatasetDetail {
+            if ($dsFixChange -eq 'refusal') { Open-CheckDatasetList }
+            else { Open-CheckDatasetList $dsCoreTwo }
+            Complete-CheckDatasetJob 'dinfo' $dsCoreChoose
+            if ($dsFixChange -eq 'selection') { Complete-CheckDatasetJob 'dinfo' $dsMapping }
+            Select-CheckDataset
+            Complete-CheckDatasetJob 'dfiles' $dsCoreFiles
+            $boxes = @(Get-CheckDatasetBoxes)
+            $boxes[0].SelectedItem = 'Ticket'; $boxes[1].SelectedItem = '-reply'
+            Complete-CheckDatasetJob 'drows' $dsCoreRows
+            Select-CheckDataset
+            $held = $script:hfJobs.ContainsKey('drows')
+            if ($dsFixChange -eq 'refusal') {
+                Complete-CheckDatasetJob 'drows' 'never echo' 403
+                Select-CheckDataset
+                $safe = Test-CheckDatasetBlocked 'needs your token'
+            } else {
+                Select-CheckDataset $script:dItems[1]
+                Complete-CheckDatasetJob 'drows' $dsCoreExample
+                $lines = @(Get-CheckDatasetText)
+                $safe = $lines -ccontains 'd/y' -and -not ($lines -match 'd/x|try again|sample|7,473|^User$')
+            }
+            Update-HfJobs; Update-DatasetsView
+            $calls = Get-CheckDatasetCalls
+            Assert-Check ($held -and $safe -and $calls -ceq 'dfiles,drows,drows' -and -not $script:hfJobs.Count) "a retry respects a later $dsFixChange (C2b-fix-preview-$dsFixChange, held $held, safe $safe, calls [$calls])"
+        }
     }
 
     $script:mTab = 'Search'; $script:mSelected = 'a/coder-GGUF'
