@@ -7175,7 +7175,10 @@ function Update-HfJobs {
 # a new selection asks again, and after a 429 the background requests wait one minute.
 function Receive-Detail($a, [string]$repo, [switch]$Background) {
     # A fit job starts only for an uncached model. A foreground reply has already won.
-    if ($Background -and $script:hfCache.ContainsKey($repo)) { return }
+    if ($Background -and $script:hfCache.ContainsKey($repo)) {
+        if ($a.Code -eq 429) { $script:hfSlowUntil = (Get-Date).AddMinutes(1) }
+        return
+    }
     $d = $null
     if ($a.Ok) { try { $d = Convert-HfDetail ($a.Text | ConvertFrom-Json) } catch { } }
     if ($d -and $d.Repo -ne $repo) { $d = $null }
@@ -7746,8 +7749,10 @@ function Assert-ModelPublication($dl, $catalog, $moved) {
         # During a swap the final has new facts and its backup deliberately blocks a new plan.
         $target = New-TransferTarget $ModelsDir $now.Path $view.Repo $now.Rel $now.Size $now.Sha $view.Model.Name
         $identity = "$($target.Source)|$($row.Installed.Key)|$($record.repo)|$($record.sha256)|$($record.size)|$($record.written)"
+        # The part has moved. Its checked plan still tells us whether it had a mark.
+        $legacy = $row.Plan.Facts -and -not $row.Plan.Mark
         if ($identity -cne $row.Identity -or $row.Path -cne $now.Path -or $now.Hint -cne $row.Hint -or
-            -not (Test-TransferClaim $t $claims) -or -not (Test-ModelOwner $catalog $row.Path $view.Repo $false)) { throw $changed }
+            -not (Test-TransferClaim $t $claims) -or -not (Test-ModelOwner $catalog $row.Path $view.Repo $legacy)) { throw $changed }
         if ($row.State -eq 'verified') {
             if ($now.State -ne 'verified' -or $now.Installed.Key -cne $row.Installed.Key -or
                 $now.Plan.Key -cne $row.Plan.Key -or $now.Plan.Action -ne $row.Plan.Action) { throw $changed }
@@ -7823,8 +7828,14 @@ function Complete-ModelSwap($dl) {
             try {
                 if (-not (Test-TransferClaim $c.Target $dl.Transfer.Claims)) { throw 'The file claim changed.' }
                 if ($m.New) { Move-TransferFile $c.Final $c.Part $c.Facts }
-                if ($m.Old) { Move-TransferFile $c.Old $c.Final $c.Installed }
             } catch { $lost++ }
+            # A missing new file still leaves room to restore the old one.
+            if ($m.Old) {
+                try {
+                    if (-not (Test-TransferClaim $c.Target $dl.Transfer.Claims) -or (Get-TransferFacts $c.Final)) { throw 'Check the destination.' }
+                    Move-TransferFile $c.Old $c.Final $c.Installed
+                } catch { $lost++ }
+            }
         }
         foreach ($row in $dl.View.Rows) {
             try { if ((Get-TransferFacts $row.Path).Key -cne $row.Installed.Key) { $lost++ } } catch { $lost++ }
@@ -18027,6 +18038,97 @@ if ($SelfTest) {
                 Assert-Check ($immediate -and $localOk -and $isolated -and $again -and $verified -and $safe) "unsaved results guide this member only (MQ-view-advice-$adviceCase, immediate $immediate, Local $localOk, isolated $isolated, again $again, verified $verified, safe $safe)"
             } finally { $script:unsavedChecks = $previous }
         }
+    }
+
+    foreach ($recoverCase in 'legacy', 'vacant') {
+        Invoke-WithModelTransfer {
+            $detail.Mmproj = $pic; $detail.Mmprojs = @($pic)
+            $y = Join-Path $dir $pic.Name
+            [IO.File]::WriteAllBytes("$y.part", [byte[]]::new(40))
+            [IO.File]::WriteAllBytes($final, [byte[]](6, 7))
+            Set-FileRecord $final $repo ('e' * 64) 2
+            Show-ModelDetail $detail
+            Invoke-CheckClick (Get-CheckAction)
+            $writer = $log.Starts[0]
+            [IO.File]::WriteAllBytes($writer.Output, [byte[]]::new(40))
+            Complete-CheckRun $writer
+            Complete-CheckRun $log.Starts[1] $sha
+            $mark = Read-TransferMark $root $final
+            $log.First = $final; $log.Second = $y; $log.Mode = $recoverCase
+            $log.Foreign = Join-Path (Join-Path $box 'former') ([IO.Path]::GetRelativePath($root, "$y.part"))
+            $log.Displaced = Join-Path $dir ([guid]::NewGuid().ToString('N') + '.saved')
+            $before = [IO.File]::ReadAllText($script:modelsFile)
+            $move = $script:moveFile
+            try {
+                $script:moveFile = {
+                    param($from, $to)
+                    [IO.File]::Move($from, $to)
+                    $ev = $script:transferTest
+                    if ($to -cne $ev.Second) { return }
+                    if ($ev.Mode -eq 'legacy') { Set-PartSource $ev.Foreign 'other/Small-GGUF' }
+                    else { [IO.File]::Move($ev.First, $ev.Displaced) }
+                }
+                Complete-CheckRun $log.Starts[2] $sha
+            } finally { $script:moveFile = $move }
+            $data = Get-ModelsData
+            $old = [IO.File]::Exists($final) -and [Convert]::ToHexString([IO.File]::ReadAllBytes($final)) -ceq '0607'
+            $safe = -not $script:activeTransfer -and -not [IO.Directory]::GetFiles($dir, '*.forge-lock').Length -and
+                -not $log.Requests -and $log.Starts.Count -eq 3 -and $ui.ModelsText.Text -notmatch 'is ready' -and
+                $data.files[$final].sha256 -ceq ('e' * 64) -and -not $data.files[$y] -and -not [IO.File]::Exists($y) -and
+                [Convert]::ToHexString([IO.File]::ReadAllBytes("$y.part")) -ceq ('00' * 40)
+            $proof = if ($recoverCase -eq 'legacy') {
+                $data.parts[$log.Foreign] -ceq 'other/Small-GGUF' -and (Read-TransferMark $root $final).Seal -ceq $mark.Seal -and
+                    [Convert]::ToHexString([IO.File]::ReadAllBytes($part)) -ceq ('00' * 40) -and (Get-ModelFileState $model $repo).Blocked
+            } else {
+                [IO.File]::ReadAllText($script:modelsFile) -ceq $before -and $ui.ModelsText.Text -match 'could not restore' -and
+                    [Convert]::ToHexString([IO.File]::ReadAllBytes($log.Displaced)) -ceq ('00' * 40) -and -not [IO.File]::Exists($part)
+            }
+            Assert-Check ($old -and $safe -and $proof) "a late change keeps the old set and outside evidence (MQ-recover-$recoverCase, original $old, safe $safe, proof $proof)"
+        }
+    }
+
+    Invoke-WithModelTransfer {
+        $prior = @{}
+        foreach ($n in 'hfSlowUntil', 'dSelected', 'dTab') { $prior[$n] = Get-Variable $n -Scope Script -ValueOnly -ErrorAction Ignore }
+        try {
+            $script:dSelected = $null; $script:dTab = 'Favorites'; $script:hfSlowUntil = [datetime]::MinValue
+            $script:hfCache.Clear()
+            $script:hfReadme[$repo] = 'Loaded description'
+            $log.Fits = [Collections.Generic.List[string]]::new()
+            function Start-HfJob($kind, $uri, $done, $state) {
+                if ($kind -notin 'fit', 'detail' -or $uri -notlike 'http://127.0.0.1:9/*') { throw 'Unexpected request.' }
+                if ($kind -eq 'fit') { $script:transferTest.Fits.Add($state) }
+                $script:hfJobs[$kind] = @{ Task = @{ IsCompleted = $false }; Done = $done; State = $state }
+            }
+            function Send-CheckReply($kind, $code, $text) {
+                $response = [Net.Http.HttpResponseMessage]::new([Net.HttpStatusCode]$code)
+                try {
+                    $response.Content = [Net.Http.StringContent]::new($text)
+                    $script:hfJobs[$kind].Task = @{ IsCompleted = $true; Result = $response }
+                    Update-HfJobs
+                } finally { $response.Dispose() }
+            }
+            $script:fitQueue.Enqueue($repo)
+            $script:fitQueue.Enqueue('else/Other')
+            Update-HfJobs
+            Select-Model $repo
+            $body = @{ id = $repo; siblings = @(@{ rfilename = $item.Rel; size = 40; lfs = @{ sha256 = $sha } }) }
+            Send-CheckReply 'detail' 200 (ConvertTo-Json -InputObject $body -Depth 6)
+            $owner = $script:hfCache[$repo]
+            $status = $ui.ModelsText.Text
+            $before = Get-Date
+            Send-CheckReply 'fit' 429 ''
+            Update-HfJobs
+            $pause = $script:hfSlowUntil -ge $before.AddMinutes(1) -and $log.Fits.Count -eq 1 -and
+                $script:fitQueue.Count -eq 1 -and $script:fitQueue.Peek() -ceq 'else/Other' -and -not $script:hfJobs.Count
+            $kept = $owner -and [object]::ReferenceEquals($owner, $script:hfCache[$repo]) -and
+                -not $script:hfFail.ContainsKey($repo) -and $ui.ModelsText.Text -ceq $status -and (Get-CheckAction).IsEnabled
+            $script:hfSlowUntil = (Get-Date).AddSeconds(-1)
+            Update-HfJobs
+            Update-HfJobs
+            $after = ($log.Fits -join '|') -ceq "$repo|else/Other" -and -not $script:fitQueue.Count
+            Assert-Check ($pause -and $kept -and $after -and -not $log.Requests) "a late rate limit pauses the next fit (MQ-recover-fit-429, pause $pause, kept $kept, after $after)"
+        } finally { foreach ($n in $prior.Keys) { Set-Variable $n $prior[$n] -Scope Script } }
     }
 
     $pumpHf = { param($max) for ($i = 0; $i -lt $max -and ($script:hfJobs.Count -or $script:fitQueue.Count); $i++) { Start-Sleep -Milliseconds 100; Update-HfJobs } }
