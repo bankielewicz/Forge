@@ -4991,15 +4991,43 @@ function Complete-TransferPart($attempt) {
     } catch { return $false }
 }
 
+# Derive both spellings from the selected folder. Never open a name from the list.
+# An old root spelling can raise a doubt about an unmarked part, but cannot prove ownership.
+function Test-ModelOwner($data, [string]$path, [string]$repo, [bool]$legacy) {
+    if ($data.Unreadable) { return $false }
+    try {
+        $relative = [IO.Path]::GetRelativePath($ModelsDir, $path)
+        $actual = [IO.Path]::Combine((Get-CanonicalDir $ModelsDir), $relative)
+        $suffix = '\' + $relative
+        # Local can name a publisher only from the selected path. Other names can veto it.
+        $selected = $repo
+        foreach ($key in @($data.Invalid.psbase.Keys) + @($data.parts.psbase.Keys) + @($data.files.psbase.Keys)) {
+            $name = $key.Replace('/', '\')
+            $exact = $name -in $path, "$path.part", $actual, "$actual.part"
+            if (-not $exact -and (-not $legacy -or
+                (-not $name.EndsWith($suffix, [StringComparison]::OrdinalIgnoreCase) -and
+                 -not $name.EndsWith("$suffix.part", [StringComparison]::OrdinalIgnoreCase)))) { continue }
+            if ($data.Invalid[$key]) { return $false }
+            foreach ($owner in $data.parts[$key], $data.files[$key].repo) {
+                if (-not $owner) { continue }
+                if ($repo -and $repo -cne $owner) { return $false }
+                if (-not $selected -and $name -notin $path, "$path.part") { return $false }
+                if ($name -in $path, "$path.part") { $repo = $owner }
+            }
+        }
+        return $true
+    } catch { return $false }
+}
+
 # One row for each file that a model needs: its parts and, for a vision model with no picture file in
 # its folder, the picture file (mmproj) of the repository. The details, the download, the disk check and
 # Check it read these rows (review findings 2, 4 and 5). State: verified (a record fits), unknown (a file
 # with no record), part, check (a full part: only certutil is left), restart (a part too large) or missing.
 # Dir is <models>\owner\name, or the old <models>\name when Check it found every part of the model there.
 # Other: files with these names in the old folder that no record ties to this model.
-function Get-ModelFileState($model, [string]$repo, $claims = $null) {
+function Get-ModelFileState($model, [string]$repo, $claims = $null, $catalog = $null) {
     $new = Get-ModelDir $repo; $old = Get-LegacyModelDir $repo
-    try { $data = Read-ModelOwners }
+    try { $data = if ($catalog) { $catalog } else { Read-ModelOwners } }
     catch { $data = @{ Unreadable = $true; files = @{}; parts = @{} } }
     $rec = $data.files
     $oldOk = @($model.Files).Count -gt 0 -and @($model.Files | Where-Object { $p = Join-Path $old $_.name; -not (Test-FileRecord $rec[$p] $repo $_ $p) }).Count -eq 0
@@ -5026,6 +5054,7 @@ function Get-ModelFileState($model, [string]$repo, $claims = $null) {
                 -not (Test-FileRecord $record $repo $f $final)) { throw 'Unknown picture in the shared folder.' }
             if (($record -and $record.repo -cne $repo) -or ($hint -and $hint -cne $repo)) { throw 'Different source.' }
             $plan = Get-TransferPlan $target $claims
+            if (-not (Test-ModelOwner $data $final $repo ($plan.Facts -and -not $plan.Mark))) { throw 'Uncertain source.' }
         } catch {
             $plan = [pscustomobject]@{ Action = 'blocked'; Have = 0L; Reason = 'Check the files or choose another folder.' }
         }
@@ -7353,9 +7382,7 @@ function Get-LocalModels {
                     default { if ($plan.Mark.Phase -eq 'rejected') { 'check files' } else { 'stopped' } }
                 }
                 $note = $plan.Reason
-                if ($data.Unreadable -or $data.Invalid[$t.Part] -or $data.Invalid[$path] -or
-                    ($data.parts[$t.Part] -and $data.parts[$t.Part] -cne $t.Repo) -or
-                    ($data.files[$path] -and $data.files[$path].repo -cne $t.Repo)) {
+                if (-not (Test-ModelOwner $data $path $t.Repo $false)) {
                     $state = 'check files'; $note = 'Check the files or choose another folder.'
                 }
                 $out += [pscustomobject]@{ Path = $key; Title = $leaf; State = $state; Sub = $t.Repo; Part = $true; Repo = $t.Repo; Note = $note }
@@ -7366,10 +7393,11 @@ function Get-LocalModels {
             $path = $f.FullName.Substring(0, $f.FullName.Length - 5)
             try { $base = Get-TransferBase $path } catch { continue }
             $state = if ([IO.File]::Exists("$base.forge-lock")) { 'busy' }
-                elseif ($data.Unreadable -or $data.Invalid[$f.FullName] -or $data.Invalid[$path] -or
+                elseif (-not (Test-ModelOwner $data $path $data.parts[$f.FullName] $true) -or
                     [IO.File]::Exists("$base.forge-part") -or [IO.File]::Exists("$base.forge-old")) { 'check files' }
                 else { 'stopped' }
-            $out += [pscustomobject]@{ Path = $f.FullName; Title = [IO.Path]::GetFileName($path); State = $state
+            $note = if ($state -eq 'check files') { 'Forge cannot confirm the source. Check the files or choose another folder.' } else { '' }
+            $out += [pscustomobject]@{ Path = $f.FullName; Title = [IO.Path]::GetFileName($path); State = $state; Note = $note
                 Sub = ('{0:N1} GB on the disk' -f ($f.Length / 1GB)); Part = $true; Repo = $data.parts[$f.FullName] }
         }
     }
@@ -7641,6 +7669,7 @@ function Set-ModelPartHint($s, [switch]$Rejected) {
     $t = $row.Plan.Target
     if (-not (Test-TransferStep $s) -or -not (Test-TransferClaim $t $s.Transfer.Claims)) { throw 'The download changed.' }
     try { $data = Read-ModelOwners } catch { throw 'Check the saved model list.' }
+    Assert-ModelMember $s -Settling -Catalog $data
     if ($data.Invalid[$t.Part] -or $data.Invalid[$t.Path] -or [string]$data.parts[$t.Part] -cne $row.Hint) { throw 'Check the source of the part.' }
     if ($Rejected) {
         if ($row.Hint -ceq $t.Repo) { Set-PartSource $t.Part '' $data }
@@ -8088,6 +8117,7 @@ function Get-TransferCheck($s) {
 # Only an observed exit or a known failure before launch can put a writer's bytes back.
 function Save-TransferPart($s) {
     if (-not $s.Run.Attempt) { return }
+    if ($s.Transfer.Settle) { Assert-ModelMember $s -Settling -Writing }
     if (-not (Complete-TransferPart $s.Run.Attempt)) { throw 'Forge could not restore the part. Check the files or choose another folder.' }
     $s.Member.Plan = Get-TransferPlan $s.Run.Attempt.Target $s.Transfer.Claims
     if ($s.Transfer.Settle) { & $s.Transfer.Settle $s }
@@ -8165,18 +8195,35 @@ function Read-TransferOutput($s) {
 
 # A problem with a sibling stops the set, but does not erase this file's result.
 function Assert-CheckedMember($s) {
-    if (-not (Test-TransferStep $s) -or $script:taskCancel) { throw 'The check stopped.' }
+    Assert-ModelMember $s
+}
+
+function Assert-ModelMember($s, [switch]$Settling, [switch]$Writing, $catalog = $null) {
+    if (-not (Test-TransferStep $s) -or ($script:taskCancel -and -not $Settling)) { throw 'The check stopped.' }
     $view = $script:dl.View
-    if (-not $view) { return }
+    if (-not $view) {
+        if ($Settling) { throw 'Check the download source.' }
+        return
+    }
     $detail = $script:hfCache[$view.Repo]
     if ($view.Epoch -ne $script:modelsEpoch -or $view.Root -cne $ModelsDir -or
         -not [object]::ReferenceEquals($detail, $view.Detail) -or $detail.Repo -cne $view.Repo -or
         $detail.Flags.Gated -or -not [object]::ReferenceEquals($s.Transfer, $script:dl.Transfer)) { throw 'The source changed.' }
-    $fresh = Get-ModelFileState $view.Model $view.Repo $s.Transfer.Claims
+    $fresh = Get-ModelFileState $view.Model $view.Repo $s.Transfer.Claims $catalog
     $member = $s.Member
     $rows = @($fresh.Rows | Where-Object { $_.Path -ceq $member.Path })
-    if ($rows.Count -ne 1 -or $rows[0].Identity -cne $member.Identity -or $rows[0].Hint -cne $member.Hint -or
-        $rows[0].Plan.Action -ne 'check' -or $rows[0].Plan.Key -cne $member.Plan.Key) { throw 'Check the source of the part.' }
+    if ($fresh.Dir -cne $view.Dir -or $rows.Count -ne 1 -or $rows[0].Identity -cne $member.Identity -or
+        $rows[0].Hint -cne $member.Hint -or $rows[0].Plan.Action -in 'blocked', 'busy' -or
+        -not @($detail.Models | Where-Object { [object]::ReferenceEquals($_, $view.Model) }).Count) { throw 'Check the source of the part.' }
+    $plan = $rows[0].Plan
+    if ($Writing) {
+        # Stop permits growth of the isolated attempt, never a change of destination.
+        $attempt = $s.Run.Attempt
+        if (-not [object]::ReferenceEquals($member.Plan.Target, $attempt.Target) -or
+            -not [object]::ReferenceEquals($attempt.Claims, $s.Transfer.Claims) -or
+            $plan.Action -ne 'restart' -or $plan.Mark.Seal -cne $attempt.Mark.Seal) { throw 'Check the download record.' }
+    } elseif ($plan.Key -cne $member.Plan.Key -or $plan.Action -ne $member.Plan.Action -or
+        (-not $Settling -and $plan.Action -ne 'check')) { throw 'Check the source of the part.' }
 }
 
 function Update-TransferStep($s) {
@@ -8235,6 +8282,7 @@ function Update-TransferStep($s) {
                 if ($next.Action -ne 'restart' -or $next.Mark.Seal -cne $rejected.Seal) {
                     throw 'The download record or part changed. Check the files again.'
                 }
+                $s.Member.Plan = $next
                 if ($s.Transfer.Settle) { & $s.Transfer.Settle $s -Rejected }
                 throw 'The checksum does not match. Forge set this part aside.'
             }
@@ -17263,6 +17311,115 @@ if ($SelfTest) {
         $refused = $false
         try { Save-ModelsData $stale } catch { $refused = $true }
         Assert-Check ($refused -and [IO.File]::ReadAllText($file) -ceq $later -and 'other/Small-GGUF' -cin @(Get-Favorites)) "a stale catalog cannot replace a later edit (MQ-catalog-stale, refused $refused)"
+    }
+
+    foreach ($exitCase in 'locked', 'owner', 'hint', 'transport', 'complete', 'final', 'full') {
+        Invoke-WithModelTransfer {
+            Set-Favorite 'other/Small-GGUF' $true
+            Show-ModelDetail $detail
+            Invoke-CheckClick (Get-CheckAction)
+            $r = $log.Starts[0]
+            if (-not $r.Registered) { Assert-Check $false "writer registered (MQ-settle-$exitCase)"; return }
+            $writing = Read-TransferMark $root $final
+            $length = if ($exitCase -in 'complete', 'full') { 40 } else { 35 }
+            [IO.File]::WriteAllBytes($r.Output, [byte[]]::new($length))
+            if ($exitCase -in 'owner', 'transport') {
+                $change = @{}
+                $change[$final] = @{ repo = 'other/Small-GGUF'; size = 40; written = 20; sha256 = $sha }
+                Save-ModelsData (Read-ModelOwners) -Files $change
+            }
+            if ($exitCase -in 'hint', 'complete') { Set-PartSource $part 'other/Small-GGUF' }
+            if ($exitCase -eq 'final') { [IO.File]::WriteAllBytes($final, [byte[]](6, 7)) }
+            $file = $script:modelsFile
+            $before = [IO.File]::ReadAllText($file)
+            $held = $null
+            try {
+                if ($exitCase -eq 'locked') { $held = [IO.File]::Open($file, 'Open', 'Read', 'None') }
+                if ($exitCase -notin 'transport', 'complete') { Invoke-CheckClick $ui.ModelsCancelBtn }
+                Complete-CheckRun $r '' $(if ($exitCase -eq 'transport') { 18 } else { 0 })
+                $reason = $ui.ModelsText.Text
+            } finally { if ($held) { $held.Dispose() } }
+            $mark = Read-TransferMark $root $final
+            $state = Get-ModelFileState $model $repo
+            Show-ModelDetail $detail
+            $free = -not $script:activeTransfer -and -not [IO.File]::Exists("$final.forge-lock") -and $log.Jobs[0].Closes -eq 1
+            $safe = if ($exitCase -eq 'full') {
+                $mark.Phase -ceq 'stable' -and $state.Rows[0].Plan.Action -eq 'check' -and
+                    [IO.FileInfo]::new($part).Length -eq 40 -and (Get-ModelsData).parts[$part] -ceq $repo
+            } else {
+                $mark.Seal -ceq $writing.Seal -and $mark.Phase -eq 'writing' -and
+                    [IO.FileInfo]::new($r.Output).Length -eq $length -and -not [IO.File]::Exists($part) -and
+                    [IO.File]::ReadAllText($file) -ceq $before -and -not $state.Resume -and (Get-CheckAction).Content -ne 'Continue' -and
+                    $reason -match 'check|choose another folder|start again' -and
+                    ($exitCase -ne 'final' -or [Convert]::ToHexString([IO.File]::ReadAllBytes($final)) -ceq '0607')
+            }
+            Assert-Check ($safe -and $free -and $log.Starts.Count -eq 1 -and -not $log.Requests) "a writer restores only a file it still owns (MQ-settle-$exitCase, phase $($mark.Phase), free $free, safe $safe)"
+        }
+    }
+
+    foreach ($aliasCase in 'opposite', 'physical', 'reverse', 'invalid', 'during', 'distinct', 'exact', 'absent') {
+        Invoke-WithModelTransfer {
+            $shared = Get-LegacyModelDir $repo
+            [void][IO.Directory]::CreateDirectory($shared)
+            $weights = Join-Path $shared $leaf
+            $image = Join-Path $shared $pic.Name
+            $prefix = "$image.part"
+            $detail.Mmproj = $pic; $detail.Mmprojs = @($pic)
+            [IO.File]::WriteAllBytes($weights, [byte[]]::new(40))
+            [IO.File]::WriteAllBytes($prefix, [byte[]]::new(35))
+            Set-FileRecord $weights $repo $sha 40
+            $log.Alias = Join-Path $box 'alias'
+            $log.Key = Join-Path $log.Alias ([IO.Path]::GetRelativePath($root, $prefix))
+            $originalPath = (Get-Item function:Get-CanonicalDir).ScriptBlock
+            $log.OriginalPath = $originalPath
+            try {
+                if ($aliasCase -eq 'physical') {
+                    Set-Item function:script:Get-CanonicalDir {
+                        param($dir)
+                        $ev = $script:transferTest
+                        if ($dir -eq $ev.Root) { return $ev.Alias }
+                        & $ev.OriginalPath $dir
+                    }
+                }
+                switch ($aliasCase) {
+                    'opposite' {
+                        [IO.File]::WriteAllBytes($image, [byte[]](7, 6))
+                        Set-FileRecord $image 'other/Small-GGUF' $sha 2
+                        Set-PartSource $prefix $repo
+                    }
+                    'invalid' { Set-PartSource $log.Key '../wrong' }
+                    'distinct' { Set-PartSource (Join-Path $log.Alias "NotSmall-GGUF\$($pic.Name).part") 'other/Small-GGUF' }
+                    'exact' { Set-PartSource $prefix $repo }
+                    'absent' { }
+                    'during' { $log.During = { Set-PartSource $script:transferTest.Key 'other/Small-GGUF' } }
+                    default { Set-PartSource $log.Key 'other/Small-GGUF' }
+                }
+                $healthy = $aliasCase -in 'distinct', 'exact', 'absent'
+                $log.Answer = $aliasCase -eq 'during'
+                Show-ModelDetail $detail
+                $button = Get-CheckAction
+                $initial = Get-DownloadNeed (Get-ModelFileState $model $repo).Rows
+                if ($button.IsEnabled) { Invoke-CheckClick $button }
+                if ($script:activeTransfer) {
+                    Invoke-CheckClick $ui.ModelsCancelBtn
+                    Complete-CheckRun $log.Starts[-1]
+                }
+                $local = Get-LocalModels | Where-Object Path -eq $prefix | Select-Object -First 1
+                $opened = Open-CheckLocal $prefix
+                $note = Get-CheckDetail
+                Show-ModelDetail $detail
+                $fs = Get-ModelFileState $model $repo
+                $ok = if ($healthy) {
+                    $initial -eq 5 -and $fs.Resume -and $local.State -eq 'stopped' -and $log.Questions -eq 1 -and $button.Content -eq 'Continue'
+                } else {
+                    $fs.Blocked -and (Get-DownloadNeed $fs.Rows) -eq 40 -and $local.State -eq 'check files' -and
+                        $note -match 'choose another folder' -and (Get-CheckDetail) -match 'choose another folder' -and
+                        ($aliasCase -ne 'during' -or ($initial -eq 5 -and $log.Questions -eq 1))
+                }
+                $safe = $opened -and -not $log.Requests -and -not $log.Starts.Count -and [IO.FileInfo]::new($prefix).Length -eq 35
+                Assert-Check ($safe -and $ok) "Local and detail agree on the whole picture path (MQ-settle-path-$aliasCase, local $($local.State), first $initial, safe $safe)"
+            } finally { Set-Item function:script:Get-CanonicalDir $originalPath }
+        }
     }
 
     $pumpHf = { param($max) for ($i = 0; $i -lt $max -and ($script:hfJobs.Count -or $script:fitQueue.Count); $i++) { Start-Sleep -Milliseconds 100; Update-HfJobs } }
