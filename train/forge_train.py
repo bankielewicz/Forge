@@ -437,7 +437,7 @@ def _system_memory():
         if used is not None and limit is not None and used <= limit:
             remaining = limit - used
         available = None
-        if info.PhysicalAvailable <= info.PhysicalTotal:
+        if info.PhysicalTotal > 0 and info.PhysicalAvailable <= info.PhysicalTotal:
             available = _byte_count(info.PhysicalAvailable * info.PageSize)
         return used, limit, remaining, available
     except Exception:

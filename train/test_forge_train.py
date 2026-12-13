@@ -5255,3 +5255,70 @@ class MemoryPathTests(unittest.TestCase):
         self.assertEqual(neighbor.read_bytes(), b"earlier log")
         self.assertEqual(run.data.read_bytes(), self.original)
         self.assertEqual(set(self.base.iterdir()), {run.data, neighbor, run.adapter, expected})
+
+
+class PhysicalMemoryTests(unittest.TestCase):
+    def use_counters(self, total=0, available=0, limit=5):
+        import ctypes
+
+        def read(pointer, size):
+            info = ctypes.cast(pointer, function.argtypes[0]).contents
+            info.PageSize = 8192
+            info.CommitTotal = 4
+            info.CommitLimit = limit
+            if total:
+                info.PhysicalTotal = total
+                info.PhysicalAvailable = available
+            return 1
+
+        api = MemoryCounterTests()
+        self.addCleanup(api.doCleanups)
+        function = api.kernel(read)
+        return function
+
+    def cpu_samples(self):
+        case = RunTests()
+        self.addCleanup(case.doCleanups)
+        case.setUp()
+        events = case.invoke(case.argv() + ["--cpu"], 0)
+        self.assertEqual(events[-1]["event"], "done")
+        case.parts.has_gpu.assert_not_called()
+        case.parts.gpu_mib.assert_not_called()
+        path, = case.adapter.parent.glob("memory-*.jsonl")
+        rows = [json.loads(line) for line in path.read_bytes().splitlines()]
+        self.assertTrue(rows and all(row["mode"] == "cpu" for row in rows))
+        self.assertEqual(rows[0]["phase"], "baseline")
+        self.assertEqual(rows[-1]["phase"], "done")
+        return [(row["commitBytes"], row["commitLimitBytes"], row["commitRemainingBytes"],
+                 row["physicalAvailableBytes"]) for row in rows]
+
+    def test_zero_physical_total_leaves_available_ram_unknown(self):
+        api = self.use_counters()
+        self.assertEqual(forge_train._system_memory(), (32768, 40960, 8192, None))
+        self.assertEqual(api.call_count, 1)
+
+    def test_missing_physical_counts_are_null_in_the_cpu_log(self):
+        self.use_counters()
+        for counts in self.cpu_samples():
+            self.assertEqual(counts, (32768, 40960, 8192, None))
+
+    def test_positive_total_keeps_a_real_zero_in_the_cpu_log(self):
+        self.use_counters(total=10)
+        for counts in self.cpu_samples():
+            self.assertEqual(counts, (32768, 40960, 8192, 0))
+
+    def test_missing_commit_limit_keeps_available_ram_in_the_cpu_log(self):
+        self.use_counters(total=10, available=2, limit=0)
+        for counts in self.cpu_samples():
+            self.assertEqual(counts, (32768, None, None, 16384))
+
+    def test_cpu_log_uses_the_system_reader_on_this_platform(self):
+        for counts in self.cpu_samples():
+            if sys.platform != "win32":
+                self.assertTrue(all(value is None for value in counts), "Unexpected Windows readings.")
+                continue
+            self.assertTrue(all(type(value) is int and value >= 0 for value in counts),
+                            "Expected whole byte counts from Windows.")
+            used, limit, remaining, available = counts
+            self.assertTrue(0 < used <= limit and remaining == limit - used,
+                            "Expected consistent commit counts in the same sample.")
