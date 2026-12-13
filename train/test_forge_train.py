@@ -4081,3 +4081,300 @@ class JsonRunTests(JsonFileCase):
             with self.subTest(case=case):
                 self.path.write_bytes(first + tail)
                 self.invoke(1)
+
+
+class MemoryCounterTests(unittest.TestCase):
+    def kernel(self, read):
+        import ctypes
+
+        function = Mock(side_effect=read)
+        kernel = SimpleNamespace(K32GetPerformanceInfo=function)
+        self.enterContext(patch.object(sys, "platform", "win32"))
+        self.enterContext(patch.object(ctypes, "windll", SimpleNamespace(kernel32=kernel), create=True))
+        return function
+
+    def test_windows_binding_uses_the_native_layout_and_current_page_counts(self):
+        import ctypes
+
+        seen = []
+        entries = [(2**32 + 3 if ctypes.sizeof(ctypes.c_size_t) == 8 else 800000, 7), (5, 19)]
+
+        def read(pointer, size):
+            info = ctypes.cast(pointer, function.argtypes[0]).contents
+            seen.append((size, info.cb))
+            pages, extra = entries[len(seen) - 1]
+            info.PageSize = 16384
+            info.CommitTotal = pages
+            info.CommitLimit = pages + extra
+            info.CommitPeak = pages + 1
+            info.PhysicalTotal = 900000
+            info.PhysicalAvailable = 600000
+            return 1
+
+        function = self.kernel(read)
+        for pages, extra in entries:
+            self.assertEqual(forge_train._system_memory(), (
+                pages * 16384, (pages + extra) * 16384, extra * 16384, 600000 * 16384,
+            ))
+        size = 104 if ctypes.sizeof(ctypes.c_void_p) == 8 else 56
+        self.assertEqual(seen, [(size, size)] * 2)
+        self.assertIs(function.restype, ctypes.c_int32)
+        pointer, count = function.argtypes
+        self.assertIs(count, ctypes.c_uint32)
+        layout = pointer._type_
+        self.assertIs(pointer, ctypes.POINTER(layout))
+        fields = [
+            "CommitTotal", "CommitLimit", "CommitPeak", "PhysicalTotal", "PhysicalAvailable",
+            "SystemCache", "KernelTotal", "KernelPaged", "KernelNonpaged", "PageSize",
+        ]
+        tail = ["HandleCount", "ProcessCount", "ThreadCount"]
+        self.assertEqual(layout._fields_, [
+            ("cb", ctypes.c_uint32), *((key, ctypes.c_size_t) for key in fields),
+            *((key, ctypes.c_uint32) for key in tail),
+        ])
+        self.assertEqual(ctypes.sizeof(layout), size)
+        width = ctypes.sizeof(ctypes.c_size_t)
+        for index, field in enumerate(fields, 1):
+            self.assertEqual(getattr(layout, field).offset, index * width)
+        self.assertEqual(layout.HandleCount.offset, 11 * width)
+
+    def test_windows_failure_does_not_turn_stale_pages_into_bytes(self):
+        import ctypes
+
+        def read(pointer, size):
+            info = ctypes.cast(pointer, function.argtypes[0]).contents
+            info.PageSize = 8192
+            info.CommitTotal = 17
+            info.CommitLimit = 25
+            return 0
+
+        function = self.kernel(read)
+        self.assertEqual(forge_train._system_memory(), (None,) * 4)
+        function.side_effect = OSError("Counter missing.")
+        self.assertEqual(forge_train._system_memory(), (None,) * 4)
+        self.assertEqual(function.call_count, 2)
+
+    def test_zero_and_inconsistent_page_counts(self):
+        import ctypes
+
+        def read(pointer, size):
+            info = ctypes.cast(pointer, function.argtypes[0]).contents
+            info.PageSize, info.CommitTotal, info.CommitLimit, info.PhysicalAvailable = counts
+            info.PhysicalTotal = 10
+            return 1
+
+        function = self.kernel(read)
+        cases = [
+            ((0, 4, 5, 1), (None,) * 4),
+            ((8192, 0, 4, 0), (0, 32768, 32768, 0)),
+            ((8192, 4, 4, 11), (32768, 32768, 0, None)),
+            ((8192, 4, 0, 1), (32768, None, None, 8192)),
+            ((8192, 5, 4, 1), (40960, 32768, None, 8192)),
+        ]
+        for counts, expected in cases:
+            with self.subTest(counts=counts):
+                self.assertEqual(forge_train._system_memory(), expected)
+
+    def test_other_systems_do_not_call_windows(self):
+        function = self.kernel(AssertionError("Unexpected system call."))
+        with patch.object(sys, "platform", "linux"):
+            self.assertEqual(forge_train._system_memory(), (None,) * 4)
+        function.assert_not_called()
+
+    def test_gpu_reads_only_current_bytes_on_device_zero(self):
+        cuda = Mock()
+        cuda.is_initialized.return_value = True
+        cuda.mem_get_info.return_value = (2**33, 2**34)
+        cuda.memory_reserved.return_value = 2**32 + 3
+        self.assertEqual(forge_train._gpu_memory(False, SimpleNamespace(cuda=cuda)),
+                         (2**33, 2**34, 2**32 + 3))
+        self.assertEqual(cuda.mock_calls, [
+            call.is_initialized(), call.mem_get_info(0), call.memory_reserved(0),
+        ])
+
+    def test_no_cuda_access_on_cpu_or_before_initialization(self):
+        cuda = Mock()
+        torch = SimpleNamespace(cuda=cuda)
+        self.assertEqual(forge_train._gpu_memory(True, torch), (None,) * 3)
+        self.assertEqual(cuda.mock_calls, [])
+        self.assertEqual(forge_train._gpu_memory(False, None), (None,) * 3)
+        cuda.is_initialized.side_effect = [False, RuntimeError("Unavailable."), None]
+        for _ in range(3):
+            self.assertEqual(forge_train._gpu_memory(False, torch), (None,) * 3)
+        self.assertEqual(cuda.mock_calls, [call.is_initialized()] * 3)
+
+    def test_gpu_readings_fail_independently_and_keep_real_zero(self):
+        cuda = Mock()
+        cuda.is_initialized.return_value = True
+        cases = [
+            (OSError("No free count."), 5, (None, None, 5)),
+            ((0, 16), RuntimeError("No reservation."), (0, 16, None)),
+            ((1, 2), 0, (1, 2, 0)),
+            ((-1, 2), True, (None, 2, None)),
+            ((5, 4), -2, (None, 4, None)),
+            ((None, 0), 2**64, (None, None, None)),
+            ((False, 4), "3", (None, 4, None)),
+            ((1, math.inf), math.nan, (1, None, None)),
+            ((2, 4, 6), 1, (None, None, 1)),
+        ]
+        for index, (info, reserved, expected) in enumerate(cases):
+            with self.subTest(case=index):
+                cuda.mem_get_info.side_effect = [info]
+                cuda.memory_reserved.side_effect = [reserved]
+                self.assertEqual(forge_train._gpu_memory(False, SimpleNamespace(cuda=cuda)), expected)
+        self.assertEqual(cuda.mem_get_info.call_args_list, [call(0)] * len(cases))
+        self.assertEqual(cuda.memory_reserved.call_args_list, [call(0)] * len(cases))
+
+
+class MemoryFileTests(unittest.TestCase):
+    def setUp(self):
+        from datetime import datetime, timezone
+
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.adapter = self.root / "adapter"
+        self.system = self.enterContext(patch.object(forge_train, "_system_memory"))
+        self.system.return_value = (123, 456, 333, 789)
+        self.wall = self.enterContext(patch.object(forge_train, "datetime"))
+        self.wall.now.return_value = datetime(2026, 12, 13, 1, 2, 3, 456000, timezone.utc)
+        self.time = self.enterContext(patch.object(forge_train, "time"))
+        self.time.monotonic_ns.return_value = 5000000000
+
+    def open_log(self, output, cpu=True):
+        log = forge_train._MemoryLog(output, cpu)
+        self.addCleanup(log.close)
+        return log
+
+    def test_each_line_is_readable_before_close_and_contains_only_measurements(self):
+        from datetime import timezone
+
+        cuda = Mock()
+        cuda.is_initialized.return_value = True
+        cuda.mem_get_info.return_value = (700, 900)
+        cuda.memory_reserved.return_value = 123
+        log = self.open_log(self.adapter, cpu=False)
+        self.time.monotonic_ns.side_effect = [5001000000, 6250000000]
+        log.sample("baseline")
+        path, = self.root.glob("memory-*.jsonl")
+        self.assertRegex(path.name, r"^memory-20261213T010203456000Z-[0-9a-f]{16}\.jsonl$")
+        first = {
+            "version": 1, "utc": "2026-12-13T01:02:03.456Z", "elapsedMs": 1, "mode": "gpu",
+            "phase": "baseline", "step": None,
+            "commitBytes": 123, "commitLimitBytes": 456, "commitRemainingBytes": 333,
+            "physicalAvailableBytes": 789, "gpuFreeBytes": None, "gpuTotalBytes": None,
+            "torchReservedBytes": None,
+        }
+        self.assertTrue(path.read_bytes().endswith(b"\n"), "The first line must be flushed.")
+        self.assertEqual(json.loads(path.read_bytes()), first)
+        log.sample("step", 1, SimpleNamespace(cuda=cuda))
+        expected = dict(first, elapsedMs=1250, phase="step", step=1, gpuFreeBytes=700,
+                        gpuTotalBytes=900, torchReservedBytes=123)
+        raw = path.read_bytes()
+        self.assertTrue(raw.endswith(b"\n"))
+        self.assertNotIn(b"\r", raw)
+        self.assertEqual([json.loads(line) for line in raw.decode("utf-8").splitlines()],
+                         [first, expected])
+        self.assertEqual(self.wall.now.call_args_list, [call(timezone.utc)] * 3)
+        log.close()
+        log.sample("done")
+        self.assertEqual(path.read_bytes(), raw)
+        self.assertEqual(self.system.call_count, 2)
+
+    def test_cpu_keeps_missing_values_null_and_never_calls_cuda(self):
+        self.system.return_value = (None,) * 4
+        cuda = Mock()
+        log = self.open_log(self.adapter)
+        log.sample("train", torch=SimpleNamespace(cuda=cuda))
+        path, = self.root.iterdir()
+        row = json.loads(path.read_bytes())
+        self.assertEqual(row["mode"], "cpu")
+        self.assertEqual([value for key, value in row.items() if key.endswith("Bytes")], [None] * 7)
+        self.assertEqual(cuda.mock_calls, [])
+
+    def test_forge_log_stays_outside_the_run_and_preserves_neighbors_on_collision(self):
+        runs = self.root / "_train" / "runs"
+        runs.mkdir(parents=True)
+        output = runs / "private label" / "adapter"
+        neighbor = runs / "existing.txt"
+        neighbor.write_bytes(b"original")
+        with patch.object(os, "urandom", side_effect=[b"a" * 8, b"a" * 8, b"b" * 8]) as suffix:
+            first = self.open_log(output)
+            first.sample("baseline")
+            first.close()
+            old, = runs.glob("memory-*.jsonl")
+            original = old.read_bytes()
+            second = self.open_log(output)
+            second.sample("done")
+            second.close()
+        self.assertEqual(suffix.call_args_list, [call(8)] * 3)
+        self.assertFalse(output.parent.exists())
+        self.assertEqual(neighbor.read_bytes(), b"original")
+        self.assertEqual(old.read_bytes(), original)
+        other, = set(runs.iterdir()) - {old, neighbor}
+        self.assertEqual(json.loads(other.read_bytes())["phase"], "done")
+        self.assertNotIn("private", other.name)
+        self.assertNotIn(b"private", other.read_bytes())
+
+    def test_direct_output_and_similar_paths_use_the_lexical_parent(self):
+        paths = [
+            "adapter", "sub/run/out", "other/runs/name/adapter", "_train/runs/adapter",
+            "_train/runs/run/model", "_train/runs/run/extra/adapter", "old/../sub/new/adapter",
+        ]
+        with chdir(self.root):
+            for name in paths:
+                with self.subTest(name=name):
+                    output = Path(os.path.abspath(name))
+                    with patch.object(Path, "resolve", side_effect=AssertionError("Followed a link.")):
+                        log = self.open_log(name)
+                        log.sample("save")
+                        log.close()
+                    self.assertFalse(output.exists())
+                    log_path, = output.parent.glob("memory-*.jsonl")
+                    self.assertEqual(json.loads(log_path.read_bytes())["phase"], "save")
+                    self.assertEqual(Path.cwd(), self.root.resolve())
+
+    def test_forge_uses_the_given_run_parent_even_if_the_run_points_elsewhere(self):
+        runs = self.root / "_train" / "runs"
+        runs.mkdir(parents=True)
+        adapter = runs / "link" / "adapter"
+        with patch.object(Path, "resolve", return_value=self.root / "other" / "adapter") as resolve:
+            log = self.open_log(adapter)
+            log.sample("baseline")
+            log.close()
+        resolve.assert_not_called()
+        path, = runs.iterdir()
+        self.assertEqual(json.loads(path.read_bytes())["phase"], "baseline")
+
+    def test_open_write_flush_and_close_errors_are_quiet_and_disable_bad_files(self):
+        for fault in ("open", "write", "flush", "close"):
+            with self.subTest(fault=fault):
+                handle = Mock(spec_set=["write", "flush", "close"])
+                error = OSError("Private error.")
+                with patch.object(Path, "open", autospec=True, return_value=handle) as opened:
+                    if fault == "open":
+                        opened.side_effect = error
+                    else:
+                        getattr(handle, fault).side_effect = error
+                    log = self.open_log(self.adapter)
+                    log.sample("baseline")
+                    log.close()
+                    log.sample("done")
+                    log.close()
+                self.assertEqual(opened.call_count, 1)
+                self.assertEqual(opened.call_args.args[0].parent, self.root)
+                self.assertEqual(opened.call_args.args[1], "x")
+                self.assertEqual(opened.call_args.kwargs, {"encoding": "utf-8", "newline": "\n"})
+                expected = int(fault != "open")
+                self.assertEqual(handle.write.call_count, expected)
+                self.assertEqual(handle.flush.call_count, int(fault in ("flush", "close")))
+                self.assertEqual(handle.close.call_count, expected)
+
+    def test_clock_errors_do_not_hide_other_counts(self):
+        self.time.monotonic_ns.side_effect = OSError("No clock.")
+        log = self.open_log(self.adapter)
+        self.wall.now.side_effect = OverflowError("No time.")
+        log.sample("load-start")
+        path, = self.root.iterdir()
+        row = json.loads(path.read_bytes())
+        self.assertIsNone(row["elapsedMs"])
+        self.assertIsNone(row["utc"])
+        self.assertEqual(row["physicalAvailableBytes"], 789)

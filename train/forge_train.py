@@ -7,6 +7,10 @@ import math
 import os
 import re
 import stat
+import sys
+import time
+from datetime import datetime, timezone
+from functools import cache
 from numbers import Number
 from pathlib import Path
 from statistics import mean
@@ -377,6 +381,165 @@ def make_examples(rows, tokenizer, tokens, kind, column, ask, answer):
     return examples, skipped
 
 
+@cache
+def _performance_layout():
+    # Build the native layout only when Windows counters are requested.
+    import ctypes
+
+    class _PerformanceInformation(ctypes.Structure):
+        # Windows uses DWORD for the counts at each end and SIZE_T for pages.
+        _fields_ = [
+            ("cb", ctypes.c_uint32),
+            ("CommitTotal", ctypes.c_size_t),
+            ("CommitLimit", ctypes.c_size_t),
+            ("CommitPeak", ctypes.c_size_t),
+            ("PhysicalTotal", ctypes.c_size_t),
+            ("PhysicalAvailable", ctypes.c_size_t),
+            ("SystemCache", ctypes.c_size_t),
+            ("KernelTotal", ctypes.c_size_t),
+            ("KernelPaged", ctypes.c_size_t),
+            ("KernelNonpaged", ctypes.c_size_t),
+            ("PageSize", ctypes.c_size_t),
+            ("HandleCount", ctypes.c_uint32),
+            ("ProcessCount", ctypes.c_uint32),
+            ("ThreadCount", ctypes.c_uint32),
+        ]
+
+    return _PerformanceInformation
+
+
+def _byte_count(value):
+    if type(value) is int and 0 <= value < 2**64:
+        return value
+    return None
+
+
+def _system_memory():
+    """Return current commit, limit, headroom and free physical RAM in bytes."""
+    missing = (None, None, None, None)
+    if sys.platform != "win32":
+        return missing
+    try:
+        import ctypes
+
+        layout = _performance_layout()
+        read = ctypes.windll.kernel32.K32GetPerformanceInfo
+        read.argtypes = [ctypes.POINTER(layout), ctypes.c_uint32]
+        read.restype = ctypes.c_int32
+        size = ctypes.sizeof(layout)
+        info = layout(cb=size)
+        if not read(ctypes.byref(info), size) or info.cb != size or not info.PageSize:
+            return missing
+        used = _byte_count(info.CommitTotal * info.PageSize)
+        limit = _byte_count(info.CommitLimit * info.PageSize) or None
+        remaining = None
+        if used is not None and limit is not None and used <= limit:
+            remaining = limit - used
+        available = None
+        if info.PhysicalAvailable <= info.PhysicalTotal:
+            available = _byte_count(info.PhysicalAvailable * info.PageSize)
+        return used, limit, remaining, available
+    except Exception:
+        return missing
+
+
+def _gpu_memory(cpu, torch):
+    """Read device 0 and the current reservation without starting CUDA."""
+    if cpu or torch is None:
+        return None, None, None
+    try:
+        cuda = torch.cuda
+        if cuda.is_initialized() is not True:
+            return None, None, None
+    except Exception:
+        return None, None, None
+    try:
+        free, total = cuda.mem_get_info(0)
+        free = _byte_count(free)
+        total = _byte_count(total) or None
+        if free is not None and total is not None and free > total:
+            free = None
+    except Exception:
+        free = total = None
+    try:
+        reserved = _byte_count(cuda.memory_reserved(0))
+    except Exception:
+        reserved = None
+    return free, total, reserved
+
+
+def _open_memory_file(output):
+    # Stop removes _train/runs/<run>. Keep the log in runs for that layout.
+    # For a direct run, keep it beside the output folder. Preserve links.
+    adapter = Path(os.path.abspath(output))
+    folder = adapter.parent
+    if adapter.name == "adapter" and folder.parent.name == "runs" and folder.parent.parent.name == "_train":
+        folder = folder.parent
+    elif not folder.is_dir():
+        folder.mkdir(parents=True, exist_ok=True)
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
+    for _ in range(4):
+        path = folder / f"memory-{stamp}-{os.urandom(8).hex()}.jsonl"
+        try:
+            return path.open("x", encoding="utf-8", newline="\n")
+        except FileExistsError:
+            continue
+    return None
+
+
+def _memory_time():
+    try:
+        return time.monotonic_ns()
+    except Exception:
+        return None
+
+
+class _MemoryLog:
+    """Stream one private JSON line per sample. Missing counts stay null."""
+
+    def __init__(self, output, cpu):
+        self.cpu = cpu
+        self._start = _memory_time()
+        try:
+            self._file = _open_memory_file(output)
+        except Exception:
+            self._file = None
+
+    def sample(self, phase, step=None, torch=None):
+        if self._file is None:
+            return
+        try:
+            utc = datetime.now(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+        except Exception:
+            utc = None
+        try:
+            now = _memory_time()
+            elapsed = None
+            if self._start is not None and now is not None:
+                elapsed = (now - self._start) // 1000000
+            used, limit, remaining, available = _system_memory()
+            free, total, reserved = _gpu_memory(self.cpu, torch)
+            row = {
+                "version": 1, "utc": utc, "elapsedMs": elapsed, "mode": "cpu" if self.cpu else "gpu",
+                "phase": phase, "step": step,
+                "commitBytes": used, "commitLimitBytes": limit, "commitRemainingBytes": remaining,
+                "physicalAvailableBytes": available, "gpuFreeBytes": free, "gpuTotalBytes": total,
+                "torchReservedBytes": reserved,
+            }
+            self._file.write(json.dumps(row, allow_nan=False) + "\n")
+            self._file.flush()
+        except Exception:
+            self.close()
+
+    def close(self):
+        stream, self._file = self._file, None
+        if stream is not None:
+            try:
+                stream.close()
+            except Exception:
+                pass
+
+
 class TorchParts:
     # Causal loss needs a token and its successor.
     minimum_tokens = 2
@@ -558,7 +721,4 @@ def main(argv, parts, out, clock):
 
 
 if __name__ == "__main__":
-    import sys
-    import time
-
     raise SystemExit(main(sys.argv[1:], None, sys.stdout, time.monotonic))
