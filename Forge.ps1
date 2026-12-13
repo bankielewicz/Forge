@@ -4538,6 +4538,50 @@ function Set-PartSource([string]$partPath, [string]$repo) {
     Save-ModelsData $d
 }
 
+# The normal settings reader can skip a damaged entry. A download must know
+# whether the part or the installed file belongs to a different publisher.
+function Get-ModelFields($element) {
+    $fields = @{}
+    foreach ($property in $element.EnumerateObject()) {
+        if ($fields.ContainsKey($property.Name)) { throw 'Duplicate model entry.' }
+        $fields[$property.Name] = $property.Value
+    }
+    return $fields
+}
+
+function Read-ModelOwners {
+    $data = @{ parts = @{}; files = @{}; Invalid = @{}; Text = $null }
+    if (-not (Get-TransferFacts $script:modelsFile)) { return $data }
+    $data.Text = [IO.File]::ReadAllText($script:modelsFile, [Text.UTF8Encoding]::new($false, $true))
+    $doc = [Text.Json.JsonDocument]::Parse($data.Text)
+    try {
+        $root = Get-ModelFields $doc.RootElement
+        foreach ($section in 'parts', 'files') {
+            if (-not $root.ContainsKey($section)) { continue }
+            $entries = Get-ModelFields $root[$section]
+            foreach ($path in $entries.psbase.Keys) {
+                try {
+                    if ($section -eq 'parts') {
+                        $owner = $entries[$path].GetString()
+                    } else {
+                        $fields = Get-ModelFields $entries[$path]
+                        $owner = $fields['repo'].GetString()
+                        $sha = $fields['sha256'].GetString()
+                        $size = $fields['size'].GetInt64()
+                        $written = $fields['written'].GetInt64()
+                        if ($sha -cnotmatch '^[a-f0-9]{64}\z' -or $size -le 0 -or $written -le 0 -or
+                            $written -gt [datetime]::MaxValue.Ticks) { throw 'Invalid record.' }
+                    }
+                    if (-not (Test-HfName $owner) -or $owner -cmatch '[^a-zA-Z0-9_./-]') { throw 'Invalid source.' }
+                    if ($section -eq 'parts') { $data.parts[$path] = $owner }
+                    else { $data.files[$path] = @{ repo = $owner; sha256 = $sha; size = $size; written = $written } }
+                } catch { $data.Invalid[$path] = $true }
+            }
+        }
+    } finally { $doc.Dispose() }
+    return $data
+}
+
 # The folder of a model: <models folder>\<owner>\<name>, as on huggingface.co/<owner>/<name>. Two
 # publishers can use one repository name and one file name, so the owner is a part of the folder.
 function Get-ModelDir([string]$repo) {
@@ -4852,7 +4896,8 @@ function Complete-TransferPart($attempt) {
 # Other: files with these names in the old folder that no record ties to this model.
 function Get-ModelFileState($model, [string]$repo, $claims = $null) {
     $new = Get-ModelDir $repo; $old = Get-LegacyModelDir $repo
-    $data = Get-ModelsData
+    try { $data = Read-ModelOwners }
+    catch { $data = @{ Unreadable = $true; files = @{}; parts = @{} } }
     $rec = $data.files
     $oldOk = @($model.Files).Count -gt 0 -and @($model.Files | Where-Object { $p = Join-Path $old $_.name; -not (Test-FileRecord $rec[$p] $repo $_ $p) }).Count -eq 0
     $dir = if ($oldOk) { $old } else { $new }
@@ -4871,8 +4916,11 @@ function Get-ModelFileState($model, [string]$repo, $claims = $null) {
         $hint = [string]$data.parts[$part]
         $plan = $null; $installed = $null
         try {
+            if ($data.Unreadable -or $data.Invalid[$final] -or $data.Invalid[$part]) { throw 'Unknown owner.' }
             $target = New-TransferTarget $ModelsDir $final $repo $f.rel $f.size $f.sha $model.Name
             $installed = Get-TransferFacts $final
+            if ($oldOk -and $installed -and $f.name -like 'mmproj*' -and
+                -not (Test-FileRecord $record $repo $f $final)) { throw 'Unknown picture in the shared folder.' }
             if (($record -and $record.repo -cne $repo) -or ($hint -and $hint -cne $repo)) { throw 'Different source.' }
             $plan = Get-TransferPlan $target $claims
         } catch {
@@ -7183,7 +7231,8 @@ function Get-LocalModels {
     $out = @()
     foreach ($m in @(Get-Models $ModelsDir)) { $out += [pscustomobject]@{ Path = [string]$m.Path; Title = [string]$m.Label; State = 'ready'; Sub = (Split-Path (Split-Path $m.Path) -Leaf); Part = $false } }
     if (Test-Path -LiteralPath $ModelsDir) {
-        $data = Get-ModelsData
+        try { $data = Read-ModelOwners }
+        catch { $data = @{ Unreadable = $true; files = @{}; parts = @{} } }
         $marked = @{}
         foreach ($f in @(Get-ChildItem -LiteralPath $ModelsDir -Recurse -Filter '*.forge-part' -File -ErrorAction Ignore)) {
             try {
@@ -7201,7 +7250,8 @@ function Get-LocalModels {
                     default { if ($plan.Mark.Phase -eq 'rejected') { 'check files' } else { 'stopped' } }
                 }
                 $note = $plan.Reason
-                if (($data.parts[$t.Part] -and $data.parts[$t.Part] -cne $t.Repo) -or
+                if ($data.Unreadable -or $data.Invalid[$t.Part] -or $data.Invalid[$path] -or
+                    ($data.parts[$t.Part] -and $data.parts[$t.Part] -cne $t.Repo) -or
                     ($data.files[$path] -and $data.files[$path].repo -cne $t.Repo)) {
                     $state = 'check files'; $note = 'Check the files or choose another folder.'
                 }
@@ -7213,7 +7263,8 @@ function Get-LocalModels {
             $path = $f.FullName.Substring(0, $f.FullName.Length - 5)
             try { $base = Get-TransferBase $path } catch { continue }
             $state = if ([IO.File]::Exists("$base.forge-lock")) { 'busy' }
-                elseif ([IO.File]::Exists("$base.forge-part") -or [IO.File]::Exists("$base.forge-old")) { 'check files' }
+                elseif ($data.Unreadable -or $data.Invalid[$f.FullName] -or $data.Invalid[$path] -or
+                    [IO.File]::Exists("$base.forge-part") -or [IO.File]::Exists("$base.forge-old")) { 'check files' }
                 else { 'stopped' }
             $out += [pscustomobject]@{ Path = $f.FullName; Title = [IO.Path]::GetFileName($path); State = $state
                 Sub = ('{0:N1} GB on the disk' -f ($f.Length / 1GB)); Part = $true; Repo = $data.parts[$f.FullName] }
@@ -7328,7 +7379,8 @@ function Show-ModelDetail($d) {
             # a file with one of these names that no record ties to this model: Check it reads it
             if ($checks.Count) {
                 $differs = @($checks | Where-Object { $script:otherSource[$_.Path] -eq $d.Repo })
-                $text = if ($differs.Count) { 'The file {0} is not a file of this model: its SHA-256 is different. A download of this model goes into {1}.' -f $differs[0].Path, (Get-ModelDir $d.Repo) }
+                $text = if ($fs.Blocked -and $differs.Count) { 'This file does not match. Choose another folder to download the model.' }
+                        elseif ($differs.Count) { 'The file {0} is not a file of this model: its SHA-256 is different. A download of this model goes into {1}.' -f $differs[0].Path, (Get-ModelDir $d.Repo) }
                         else { 'A file with this name is in {0}. Forge cannot tell if it came from this publisher.' -f (Split-Path $checks[0].Path) }
                 $p.Children.Add((New-DetailText $text '#F2C14E')) | Out-Null
                 if (-not $differs.Count) {
@@ -7484,8 +7536,8 @@ function Set-ModelPartHint($s, [switch]$Rejected) {
     $row = $s.Member
     $t = $row.Plan.Target
     if (-not (Test-TransferStep $s) -or -not (Test-TransferClaim $t $s.Transfer.Claims)) { throw 'The download changed.' }
-    $data = Get-ModelsData
-    if ([string]$data.parts[$t.Part] -cne $row.Hint) { throw 'Check the source of the part.' }
+    try { $data = Read-ModelOwners } catch { throw 'Check the saved model list.' }
+    if ($data.Invalid[$t.Part] -or $data.Invalid[$t.Path] -or [string]$data.parts[$t.Part] -cne $row.Hint) { throw 'Check the source of the part.' }
     if ($Rejected) {
         if ($row.Hint -ceq $t.Repo) { Set-PartSource $t.Part '' }
         return
@@ -16776,6 +16828,77 @@ if ($SelfTest) {
             try { [IO.File]::Open($path, 'Open', 'ReadWrite', 'None').Dispose(); $free = $true } catch { }
             $retry = $end -notin 'timeout', 'empty' -or (Get-DownloadNeed (Get-ModelFileState $model $repo).Rows) -eq 0
             Assert-Check ($denied -and $free -and $retry -and $installed -eq ($end -eq 'complete') -and -not $script:setupBusy) "a delayed checksum holds its input only through the wait (MQ-reject-drain-$end, denied $denied, free $free, installed $installed)"
+        }
+    }
+
+    foreach ($sourceCase in 'locked', 'during', 'invalid', 'duplicate', 'empty') {
+        Invoke-WithModelTransfer {
+            $log.Phase = "source $sourceCase"
+            [IO.File]::WriteAllBytes($part, [byte[]]::new(35))
+            $file = $script:modelsFile
+            $map = @{}
+            if ($sourceCase -eq 'locked') { $map[$part] = 'first/Small-GGUF' }
+            if ($sourceCase -eq 'invalid') { $map[$part] = '../wrong' }
+            $json = ConvertTo-Json -InputObject @{ parts = $map; files = @{}; modelsDir = $root } -Compress
+            if ($sourceCase -eq 'duplicate') {
+                $key = ConvertTo-Json -InputObject $part -Compress
+                $json = '{"parts":{' + $key + ':"first/Small-GGUF",' + $key + ':"' + $repo + '"}}'
+            }
+            [IO.File]::WriteAllText($file, $json)
+            $log.File = $file; $log.Part = $part
+            try {
+                if ($sourceCase -eq 'locked') { $log.Lock = [IO.File]::Open($file, 'Open', 'Read', 'None') }
+                Show-ModelDetail $detail
+                $button = Get-CheckAction
+                $initial = Get-DownloadNeed (Get-ModelFileState $model $repo).Rows
+                if ($sourceCase -eq 'during') {
+                    $log.During = {
+                        $ev = $script:transferTest
+                        Set-PartSource $ev.Part 'first/Small-GGUF'
+                        $ev.Saved = [IO.File]::ReadAllText($ev.File)
+                        $ev.Lock = [IO.File]::Open($ev.File, 'Open', 'Read', 'None')
+                    }
+                    Invoke-CheckClick $button
+                }
+                if ($sourceCase -ne 'empty') { Start-ModelDownload $model $repo -Confirmed }
+                $cost = Get-DownloadNeed (Get-ModelFileState $model $repo).Rows
+            } finally { if ($log.Lock) { $log.Lock.Dispose() } }
+            $expectedText = if ($sourceCase -eq 'during') { $log.Saved } else { $json }
+            $intact = [IO.File]::ReadAllText($file) -ceq $expectedText -and [IO.File]::Exists($part) -and
+                [Convert]::ToHexString([IO.File]::ReadAllBytes($part)) -ceq ('00' * 35) -and [IO.Directory]::GetFiles($dir).Length -eq 1
+            $offer = if ($sourceCase -eq 'empty') { $cost -eq 5 -and $button.IsEnabled -and $button.Content -eq 'Continue' }
+                elseif ($sourceCase -eq 'during') { $initial -eq 5 -and $log.Questions -eq 1 -and $cost -eq 40 }
+                else { $initial -eq 40 -and $cost -eq 40 -and -not $button.IsEnabled -and $button.Content -ne 'Continue' }
+            Assert-Check ($offer -and $intact -and -not $log.Starts.Count -and -not $log.Requests) "only a readable owner map can grant credit (MQ-owner-$sourceCase, need $cost, kept $intact, starts $($log.Starts.Count))"
+        }
+    }
+
+    foreach ($checkPicture in $false, $true) {
+        Invoke-WithModelTransfer {
+            $log.Phase = "shared picture $checkPicture"
+            $shared = Get-LegacyModelDir $repo
+            [void][IO.Directory]::CreateDirectory($shared)
+            $weights = Join-Path $shared $leaf
+            $image = Join-Path $shared $pic.Name
+            [IO.File]::WriteAllBytes($weights, [byte[]]::new(40))
+            [IO.File]::WriteAllBytes($image, [byte[]](6, 7))
+            $detail.Mmproj = $pic; $detail.Mmprojs = @($pic)
+            Start-ModelCheck $model $repo
+            Complete-CheckRun $log.Starts[-1] $sha
+            if ($checkPicture) {
+                Start-ModelCheck $model $repo
+                Complete-CheckRun $log.Starts[-1] ('f' * 64)
+            }
+            $before = [IO.File]::ReadAllText($script:modelsFile)
+            Show-ModelDetail $detail
+            $fs = Get-ModelFileState $model $repo
+            $button = Get-CheckAction
+            Start-ModelDownload $model $repo -Confirmed
+            $safe = $log.Starts.Count -eq (1 + [int]$checkPicture) -and -not $button.IsEnabled -and
+                $button.Content -ne 'Continue' -and (Get-CheckDetail) -match 'choose another folder' -and
+                (Get-DownloadNeed $fs.Rows) -eq 40 -and [IO.File]::ReadAllText($script:modelsFile) -ceq $before -and
+                [Convert]::ToHexString([IO.File]::ReadAllBytes($image)) -ceq '0607' -and [IO.Directory]::GetFiles($shared).Length -eq 2
+            Assert-Check ($safe -and (Get-ModelsData).files[$weights].repo -ceq $repo -and -not $log.Requests) "an unknown picture stays safe beside shared weights (MQ-owner-shared-$checkPicture, safe $safe)"
         }
     }
 
