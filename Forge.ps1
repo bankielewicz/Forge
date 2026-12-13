@@ -7677,12 +7677,22 @@ function Set-ModelPartHint($s, [switch]$Rejected) {
     }
     if ($row.Plan.Action -notin 'download', 'check') { throw 'Check the files before continuing.' }
     $row.Have = $row.Plan.Have
-    if (-not $row.Hint) { Set-PartSource $t.Part $t.Repo $data }
+    if (-not $row.Hint) {
+        try { Set-PartSource $t.Part $t.Repo $data }
+        catch {
+            $s.Transfer.HintFailed = $true
+            throw 'Forge could not update the model list. Check the saved model list and folder permissions.'
+        }
+    }
     $row.Hint = $t.Repo
 }
 
 function Stop-ModelDownload([string]$reason) {
     $view = $script:dl.View
+    if ($script:dl.Transfer.UnsavedMismatch) {
+        Stop-SetupWork $reason
+        return
+    }
     try {
         $fs = Get-ModelFileState $view.Model $view.Repo
         if ($fs.Notice) { $reason += " $($fs.Notice)" }
@@ -7841,7 +7851,13 @@ function Start-ModelDownload($model, [string]$repo, [switch]$Confirmed, $View = 
                 elseif ($s.Writer) { "The download stopped (curl code $code). Check the network connection." }
                 else { "Forge could not compute the checksum (certutil code $code)." }
             Stop-ModelDownload $why
-        } { Stop-ModelDownload 'The download was stopped.' }
+        } {
+            $reason = 'The download was stopped.'
+            if ($script:dl.Transfer.HintFailed) {
+                $reason += ' Forge could not update the model list. Check the saved model list and folder permissions.'
+            }
+            Stop-ModelDownload $reason
+        }
     } catch {
         if (-not $script:activeTransfer) {
             Close-TransferClaims $claims
@@ -8058,7 +8074,7 @@ $script:newTransferJob = { [LlamaKillJob]::new() }
 $script:transferClock = { [Environment]::TickCount64 }
 
 function New-TransferOperation($claims, [scriptblock]$gate, [scriptblock]$settle) {
-    return [pscustomobject]@{ Claims = $claims; Gate = $gate; Settle = $settle }
+    return [pscustomobject]@{ Claims = $claims; Gate = $gate; Settle = $settle; HintFailed = $false; UnsavedMismatch = $false }
 }
 
 function Test-TransferStep($s) {
@@ -8263,9 +8279,24 @@ function Update-TransferStep($s) {
                 # Only a proved mismatch rejects the bytes. A later replacement can still pass.
                 Assert-CheckedMember $s
                 $kept = [IO.Path]::Combine($p.Target.Dir, [guid]::NewGuid().ToString('N') + '.forge-kept')
+                $rejected = $null
                 try {
                     $rejected = Set-TransferMark $p.Target $s.Transfer.Claims $p.Mark ([guid]::NewGuid().ToString('N')) 'rejected' $p.Facts
                 } catch {
+                    # Without a previous record, moving the part alone loses the restart notice.
+                    # Try creation once more only after proving the same unmarked input.
+                    if (-not $p.Mark) {
+                        try {
+                            Assert-CheckedMember $s
+                            $fresh = Get-TransferCheck $s
+                            if (-not $fresh.Mark) {
+                                $rejected = Set-TransferMark $p.Target $s.Transfer.Claims $null ([guid]::NewGuid().ToString('N')) 'rejected' $p.Facts
+                            }
+                        } catch { $rejected = $null }
+                    }
+                }
+                if (-not $rejected) {
+                    $s.Transfer.UnsavedMismatch = $true
                     # A reader can allow a check but prevent replacement of the record.
                     # Move only if the old record and the checked input are still ours.
                     try {
@@ -8273,7 +8304,7 @@ function Update-TransferStep($s) {
                         $null = Get-TransferCheck $s
                         Move-TransferFile $p.Target.Part $kept $p.Facts
                     } catch { throw 'Forge could not save the wrong checksum result. Close programs using these files and check again.' }
-                    throw 'The checksum is wrong. Forge set the part aside. Close programs using the record and download again.'
+                    throw 'The checksum is wrong. Forge set the part aside but could not save the result. Close programs using the record and download the file again.'
                 }
                 try { Move-TransferFile $p.Target.Part $kept $p.Facts }
                 catch { throw 'The checksum is wrong. Close any program using this part and check it again.' }
@@ -17419,6 +17450,159 @@ if ($SelfTest) {
                 $safe = $opened -and -not $log.Requests -and -not $log.Starts.Count -and [IO.FileInfo]::new($prefix).Length -eq 35
                 Assert-Check ($safe -and $ok) "Local and detail agree on the whole picture path (MQ-settle-path-$aliasCase, local $($local.State), first $initial, safe $safe)"
             } finally { Set-Item function:script:Get-CanonicalDir $originalPath }
+        }
+    }
+
+    Invoke-WithModelTransfer {
+        Set-Favorite 'else/Other' $true
+        $file = $script:modelsFile
+        $before = [IO.File]::ReadAllText($file)
+        Show-ModelDetail $detail
+        Invoke-CheckClick (Get-CheckAction)
+        $r = $log.Starts[0]
+        [IO.File]::WriteAllBytes($r.Output, [byte[]]::new(35))
+        $held = [IO.File]::Open($file, 'Open', 'Read', 'Read')
+        try {
+            Invoke-CheckClick $ui.ModelsCancelBtn
+            Complete-CheckRun $r
+        } finally { $held.Dispose() }
+        $message = $ui.ModelsText.Text
+        $state = Get-ModelFileState $model $repo
+        $kept = [IO.File]::ReadAllText($file) -ceq $before -and 'else/Other' -cin @(Get-Favorites) -and
+            -not (Get-ModelsData).parts[$part] -and [Convert]::ToHexString([IO.File]::ReadAllBytes($part)) -ceq ('00' * 35) -and
+            (Read-TransferMark $root $final).Phase -eq 'stable' -and (Get-DownloadNeed $state.Rows) -eq 5 -and $state.Resume -and
+            -not $script:activeTransfer -and -not [IO.File]::Exists("$final.forge-lock") -and $log.Starts.Count -eq 1
+        $warned = $message -match 'could not save|could not update' -and $message -match 'model list' -and
+            $message -match 'check|close' -and -not $message.Contains($file)
+        Show-ModelDetail $detail
+        Invoke-CheckClick (Get-CheckAction)
+        $resumed = $log.Starts.Count -eq 2 -and $log.Starts[-1].Registered -and [IO.FileInfo]::new($log.Starts[-1].Output).Length -eq 35
+        if ($resumed) {
+            Invoke-CheckClick $ui.ModelsCancelBtn
+            Complete-CheckRun $log.Starts[-1]
+        }
+        $normal = $ui.ModelsText.Text -match 'Continue' -and $ui.ModelsText.Text -notmatch 'could not save|could not update'
+        Assert-Check ($kept -and $warned -and $resumed -and $normal -and -not $log.Requests) "Stop reports a denied hint save and keeps valid credit (MQ-notice-stop-save, kept $kept, warned $warned, resumed $resumed, normal $normal)"
+    }
+
+    foreach ($noticeCase in 'once', 'always', 'changed', 'locks', 'replacement') {
+        Invoke-WithModelTransfer {
+            $log.Phase = "notice $noticeCase"
+            Set-Favorite 'else/Other' $true
+            $detail.Mmproj = $pic; $detail.Mmprojs = @($pic)
+            $y = Join-Path $dir $pic.Name
+            $yBytes = [byte[]]::new(40); $yBytes[0] = 5
+            $pic.Sha = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($yBytes)).ToLowerInvariant()
+            [IO.File]::WriteAllBytes("$y.part", $yBytes)
+            [IO.File]::WriteAllBytes($final, [byte[]](6, 7))
+            $bad = [byte[]]::new(40); $bad[0] = 8
+            $wrong = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($bad))
+            if ($noticeCase -ne 'locks') { [IO.File]::WriteAllBytes($part, $bad) }
+            Start-ModelDownload $model $repo -Confirmed
+            if ($noticeCase -eq 'locks') {
+                $r = $log.Starts[0]
+                [IO.File]::WriteAllBytes($r.Output, $bad)
+                Complete-CheckRun $r
+            }
+            $stamp = [IO.File]::GetLastWriteTimeUtc($part)
+            $original = (Get-Item function:Write-TransferMark).ScriptBlock
+            $log.SaveMark = $original; $log.Mode = $noticeCase; $log.Saves = 0
+            $held = $null; $reader = $null
+            try {
+                if ($noticeCase -in 'once', 'always', 'changed') {
+                    Set-Item function:script:Write-TransferMark {
+                        param($t, $claims, $before, $text)
+                        $ev = $script:transferTest
+                        $ev.Saves++
+                        if ($ev.Mode -eq 'changed' -and $ev.Saves -eq 1) {
+                            [IO.File]::WriteAllText($t.Marker, 'unrelated')
+                        }
+                        if ($ev.Saves -eq 1 -or $ev.Mode -eq 'always') { throw 'Record unavailable.' }
+                        & $ev.SaveMark $t $claims $before $text
+                    }
+                }
+                if ($noticeCase -eq 'locks') { $reader = [IO.File]::Open("$final.forge-part", 'Open', 'Read', 'Read') }
+                if ($noticeCase -in 'locks', 'replacement') { $held = [IO.File]::Open($part, 'Open', 'Read', 'Read') }
+                Complete-CheckRun $log.Starts[-1] $wrong
+            } finally {
+                Set-Item function:script:Write-TransferMark $original
+                if ($held) { $held.Dispose() }
+                if ($reader) { $reader.Dispose() }
+            }
+            $message = $ui.ModelsText.Text
+            $starts = $log.Starts.Count
+            $safe = -not $script:activeTransfer -and -not [IO.File]::Exists("$final.forge-lock") -and
+                -not [IO.File]::Exists("$y.forge-lock") -and $starts -eq (1 + [int]($noticeCase -eq 'locks')) -and
+                $log.Starts[-1].Argv[1] -ceq $part -and 'else/Other' -cin @(Get-Favorites)
+            if ($noticeCase -eq 'changed') {
+                $result = $log.Saves -eq 1 -and [IO.File]::ReadAllText("$final.forge-part") -ceq 'unrelated' -and
+                    [Convert]::ToHexString([IO.File]::ReadAllBytes($part)) -ceq [Convert]::ToHexString($bad)
+            } elseif ($noticeCase -eq 'replacement') {
+                [IO.File]::WriteAllBytes($part, [byte[]]::new(40))
+                [IO.File]::SetLastWriteTimeUtc($part, $stamp)
+                Show-ModelDetail $detail
+                Invoke-CheckClick (Get-CheckAction)
+                if ($log.Starts.Count -eq 2) { Complete-CheckRun $log.Starts[-1] $sha }
+                if ($log.Starts.Count -eq 3) { Complete-CheckRun $log.Starts[-1] }
+                $log.Space = 0
+                $safe = $safe -and (Get-DownloadNeed (Get-ModelFileState $model $repo).Rows) -eq 0 -and
+                    [IO.File]::ReadAllBytes($final)[0] -eq 6 -and -not [IO.File]::Exists($y)
+                Show-ModelDetail $detail
+                Invoke-CheckClick (Get-CheckAction)
+                if ($log.Starts.Count -eq 4) { Complete-CheckRun $log.Starts[-1] $sha }
+                $result = $log.Starts.Count -eq 5 -and -not $log.Jobs.Count
+                foreach ($i in 1, 2, 3, 4) {
+                    $path = if ($i % 2) { $part } else { "$y.part" }
+                    $result = $result -and ($log.Starts[$i].Argv -join '|') -ceq "-hashfile|$path|SHA256"
+                }
+                if ($log.Starts.Count -eq 5) { Complete-CheckRun $log.Starts[-1] $pic.Sha }
+                $result = $result -and [IO.File]::Exists($y) -and [IO.FileInfo]::new($final).Length -eq 40 -and
+                    [Convert]::ToHexString([IO.File]::ReadAllBytes($y)) -ceq [Convert]::ToHexString($yBytes)
+            } else {
+                if ($noticeCase -eq 'locks') {
+                    $safe = $safe -and $message -match 'could not save' -and $message -notmatch 'Continue' -and
+                        [IO.File]::ReadAllBytes($part)[0] -eq 8
+                    Show-ModelDetail $detail
+                    Invoke-CheckClick (Get-CheckAction)
+                    $checked = $log.Starts.Count -eq 3 -and $log.Starts[-1].Argv[1] -ceq $part -and $log.Jobs.Count -eq 1
+                    if ($checked) { Complete-CheckRun $log.Starts[-1] $wrong }
+                    $safe = $safe -and $checked
+                }
+                $kept = [IO.Directory]::GetFiles($dir, '*.forge-kept')
+                $cost = Get-DownloadNeed (Get-ModelFileState $model $repo).Rows
+                $result = $cost -eq 40 -and $kept.Length -eq 1 -and
+                    [Convert]::ToHexString([IO.File]::ReadAllBytes($kept[0])) -ceq [Convert]::ToHexString($bad)
+                if ($noticeCase -eq 'always') {
+                    $result = $result -and $log.Saves -le 2 -and $message -match 'could not save' -and $message -notmatch 'Continue'
+                } else {
+                    $local = Open-CheckLocal "$final.forge-part"
+                    $show = $ui.ModelsDetail.Children | Where-Object { $_ -is [Windows.Controls.StackPanel] } |
+                        ForEach-Object { $_.Children } | Where-Object { $_.Content -like 'Show*model*' } | Select-Object -First 1
+                    Invoke-CheckClick $show
+                    $result = $result -and $local -and $show -and (Get-CheckAction).Content -eq 'Download' -and
+                        (Get-CheckDetail) -match 'start again' -and ($noticeCase -ne 'once' -or $log.Saves -eq 2)
+                    Show-ModelDetail $detail
+                    $seen = $log.Starts.Count
+                    $log.Space = 40
+                    Invoke-CheckClick (Get-CheckAction)
+                    $result = $result -and $ui.ModelsText.Text -match 'disk space' -and $log.Starts.Count -eq $seen
+                    $log.Space = 41; $log.Answer = $false
+                    Invoke-CheckClick (Get-CheckAction)
+                    $result = $result -and $log.Text.Contains('40 bytes to download') -and $log.Starts.Count -eq $seen
+                    $log.Answer = $true
+                    Invoke-CheckClick (Get-CheckAction)
+                    $result = $result -and $log.Starts.Count -eq ($seen + 1) -and $log.Starts[-1].Registered
+                    if ($script:activeTransfer) {
+                        Invoke-CheckClick $ui.ModelsCancelBtn
+                        Complete-CheckRun $log.Starts[-1]
+                    }
+                }
+            }
+            if ($noticeCase -ne 'replacement') {
+                $safe = $safe -and [Convert]::ToHexString([IO.File]::ReadAllBytes($final)) -ceq '0607' -and
+                    [Convert]::ToHexString([IO.File]::ReadAllBytes("$y.part")) -ceq [Convert]::ToHexString($yBytes)
+            }
+            Assert-Check ($safe -and $result -and -not $log.Requests) "the retry notice follows the proven result (MQ-notice-$noticeCase, safe $safe, result $result, saves $($log.Saves), starts $($log.Starts.Count))"
         }
     }
 
