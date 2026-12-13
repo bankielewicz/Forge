@@ -4517,25 +4517,121 @@ function Get-ModelsData {
     return $d
 }
 
-function Save-ModelsData($d) {
-    if (Test-UserFileBlocked $script:modelsFile) { return }     # a test run does not write the file of the user
-    $d | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $script:modelsFile -Encoding utf8
+function Get-ModelCatalogBytes([string]$path) {
+    if (Test-UserFileBlocked $path) { throw 'Check the saved model list.' }
+    if (Get-TransferFacts $path) {
+        $bytes = [IO.File]::ReadAllBytes($path)
+        if (-not $bytes.Length) { throw 'Empty model list.' }
+        return [Convert]::ToBase64String($bytes)
+    }
+    return ''
+}
+
+# Keep untouched values as JSON, including dates, large integers and damaged records.
+function Assert-ModelKeys($value) {
+    if ($value.ValueKind -eq 'Object') {
+        $fields = Get-ModelFields $value
+        foreach ($child in $fields.psbase.Values) { Assert-ModelKeys $child }
+    } elseif ($value.ValueKind -eq 'Array') {
+        foreach ($child in $value.EnumerateArray()) { Assert-ModelKeys $child }
+    }
+}
+
+function ConvertTo-ModelObject($fields) {
+    $pairs = foreach ($key in $fields.psbase.Keys) {
+        $value = $fields[$key]
+        $raw = if ($value -is [Text.Json.JsonElement]) { $value.GetRawText() } else { $value }
+        (ConvertTo-Json -InputObject ([string]$key) -Compress -ErrorAction Stop) + ':' + $raw
+    }
+    return '{' + ($pairs -join ',') + '}'
+}
+
+function Save-ModelsData($d, $parts, $files, [string]$favorite, [bool]$on, [string]$folder, [scriptblock]$validate) {
+    $path = $script:modelsFile
+    if (Test-UserFileBlocked $path) {
+        if ($d.Path) { throw 'Check the saved model list.' }
+        return
+    }
+    $ErrorActionPreference = 'Stop'
+    $temp = $null; $created = $false; $moving = $false
+    try {
+        if ($path -cne $d.Path) { throw 'Changed catalog.' }
+        $doc = [Text.Json.JsonDocument]::Parse($(if ($d.Text) { $d.Text } else { '{}' }))
+        try {
+            Assert-ModelKeys $doc.RootElement
+            $root = Get-ModelFields $doc.RootElement
+            foreach ($name in 'parts', 'files') {
+                $changes = if ($name -eq 'parts') { $parts } else { $files }
+                if (-not $changes) { continue }
+                $entries = if ($root.ContainsKey($name)) { Get-ModelFields $root[$name] } else { @{} }
+                foreach ($key in $changes.psbase.Keys) {
+                    if ($d.Invalid[$key]) { throw 'Unknown owner.' }
+                    if ($null -eq $changes[$key]) { $entries.Remove($key) }
+                    else { $entries[$key] = ConvertTo-Json -InputObject $changes[$key] -Compress }
+                }
+                $root[$name] = ConvertTo-ModelObject $entries
+            }
+            if ($favorite) {
+                $items = [Collections.Generic.List[string]]::new()
+                if ($on) { $items.Add((ConvertTo-Json -InputObject @{ repo = $favorite; saved = (Get-Date -Format 'yyyy-MM-dd') } -Compress)) }
+                if ($root.ContainsKey('favorites')) {
+                    foreach ($entry in $root['favorites'].EnumerateArray()) {
+                        if ($entry.ValueKind -eq 'Object') {
+                            $fields = Get-ModelFields $entry
+                            if ($fields['repo'].ValueKind -eq 'String' -and $fields['repo'].GetString() -eq $favorite) { continue }
+                        }
+                        $items.Add($entry.GetRawText())
+                    }
+                }
+                $root['favorites'] = '[' + ($items -join ',') + ']'
+            }
+            if ($folder) { $root['modelsDir'] = ConvertTo-Json -InputObject $folder -Compress }
+            $text = ConvertTo-ModelObject $root
+            [Text.Json.JsonDocument]::Parse($text).Dispose()
+        } finally { $doc.Dispose() }
+        $temp = [IO.Path]::Combine([IO.Path]::GetDirectoryName($path), [guid]::NewGuid().ToString('N') + '.tmp')
+        if (Test-UserFileBlocked $temp) { throw 'Blocked file.' }
+        $bytes = [Text.UTF8Encoding]::new($false, $true).GetBytes($text)
+        $want = [Convert]::ToBase64String($bytes)
+        $stream = [IO.File]::Open($temp, 'CreateNew', 'Write', 'None')
+        $created = $true
+        try { $stream.Write($bytes, 0, $bytes.Length); $stream.Flush($true) } finally { $stream.Dispose() }
+        if ($validate) { & $validate }
+        if ($script:modelsFile -cne $path -or (Get-ModelCatalogBytes $temp) -cne $want -or
+            (Get-ModelCatalogBytes $path) -cne $d.Original) { throw 'The list changed.' }
+        $moving = $true
+        [IO.File]::Move($temp, $path, [bool]$d.Original)
+        $created = $false
+        if ((Get-ModelCatalogBytes $path) -cne $want) { throw 'Unconfirmed save.' }
+    } catch {
+        if ($moving) {
+            $actual = try { Get-ModelCatalogBytes $path } catch { $null }
+            if ($actual -ceq $want) { return }
+            if ($null -eq $actual -or $actual -cne $d.Original) {
+                $d.Uncertain = $true
+                throw 'Forge could not confirm the save. Check the saved model list.'
+            }
+        }
+        throw 'Forge could not save the model list. Check the file and folder permissions.'
+    } finally {
+        if ($created) {
+            try { if ((Get-ModelCatalogBytes $temp) -ceq $want) { [IO.File]::Delete($temp) } } catch { }
+        }
+    }
 }
 
 function Get-Favorites { return @((Get-ModelsData).favorites | ForEach-Object { $_.repo }) }
 
 function Set-Favorite([string]$repo, [bool]$on) {
     if (-not (Test-HfName $repo)) { return }
-    $d = Get-ModelsData
-    $d.favorites = @($d.favorites | Where-Object { $_.repo -ne $repo })
-    if ($on) { $d.favorites = @(@{ repo = $repo; saved = (Get-Date -Format 'yyyy-MM-dd') }) + $d.favorites }
-    Save-ModelsData $d
+    try { Save-ModelsData (Read-ModelOwners) -Favorite $repo -On $on }
+    catch { throw 'Forge could not save the favorite. Check the saved model list.' }
 }
 
-function Set-PartSource([string]$partPath, [string]$repo) {
-    $d = Get-ModelsData
-    if ($repo) { $d.parts[$partPath] = $repo } else { $d.parts.Remove($partPath) }
-    Save-ModelsData $d
+function Set-PartSource([string]$partPath, [string]$repo, $data = (Read-ModelOwners)) {
+    $change = @{}
+    $change[$partPath] = if ($repo) { $repo } else { $null }
+    Save-ModelsData $data -Parts $change
 }
 
 # The normal settings reader can skip a damaged entry. A download must know
@@ -4550,9 +4646,11 @@ function Get-ModelFields($element) {
 }
 
 function Read-ModelOwners {
-    $data = @{ parts = @{}; files = @{}; Invalid = @{}; Text = $null }
-    if (-not (Get-TransferFacts $script:modelsFile)) { return $data }
-    $data.Text = [IO.File]::ReadAllText($script:modelsFile, [Text.UTF8Encoding]::new($false, $true))
+    $data = @{ parts = @{}; files = @{}; Invalid = @{}; Text = $null; Path = $script:modelsFile; Original = '' }
+    $data.Original = Get-ModelCatalogBytes $data.Path
+    if (-not $data.Original) { return $data }
+    $data.Text = [Text.UTF8Encoding]::new($false, $true).GetString([Convert]::FromBase64String($data.Original))
+    if ($data.Text[0] -eq [char]0xfeff) { $data.Text = $data.Text.Substring(1) }
     $doc = [Text.Json.JsonDocument]::Parse($data.Text)
     try {
         $root = Get-ModelFields $doc.RootElement
@@ -4597,9 +4695,9 @@ function Get-LegacyModelDir([string]$repo) { return (Join-Path $ModelsDir ($repo
 # counts as a file of a model only with a record of that model, and only while it stays as it was.
 function Set-FileRecord([string]$path, [string]$repo, [string]$sha, [long]$size) {
     $it = Get-Item -LiteralPath $path -ErrorAction Stop
-    $d = Get-ModelsData
-    $d.files[$path] = @{ repo = $repo; sha256 = $sha.ToLowerInvariant(); size = $size; written = $it.LastWriteTimeUtc.Ticks }
-    Save-ModelsData $d
+    $change = @{}
+    $change[$path] = @{ repo = $repo; sha256 = $sha.ToLowerInvariant(); size = $size; written = $it.LastWriteTimeUtc.Ticks }
+    Save-ModelsData (Read-ModelOwners) -Files $change
 }
 
 function Test-FileRecord($rec, [string]$repo, $f, [string]$path) {
@@ -7486,9 +7584,10 @@ function Select-ModelsDir {
 # box, the list, the details, and the Setup page, which counts the models and names the folder (review).
 function Set-ModelsDir([string]$dir) {
     if ($script:setupBusy) { Set-ModelsStatus 'A download runs now. Change the folder when it is complete.'; return }
+    try { Save-ModelsData (Read-ModelOwners) -Folder $dir }
+    catch { Set-ModelsStatus 'Forge could not save the folder. Check the saved model list.'; return }
     $script:modelsEpoch = [long]$script:modelsEpoch + 1
     $script:ModelsDir = $dir
-    $d = Get-ModelsData; $d.modelsDir = $script:ModelsDir; Save-ModelsData $d
     $ui.ModelsDirText.Text = "Models folder: $ModelsDir"
     Update-Models
     Update-ModelsView
@@ -7544,12 +7643,12 @@ function Set-ModelPartHint($s, [switch]$Rejected) {
     try { $data = Read-ModelOwners } catch { throw 'Check the saved model list.' }
     if ($data.Invalid[$t.Part] -or $data.Invalid[$t.Path] -or [string]$data.parts[$t.Part] -cne $row.Hint) { throw 'Check the source of the part.' }
     if ($Rejected) {
-        if ($row.Hint -ceq $t.Repo) { Set-PartSource $t.Part '' }
+        if ($row.Hint -ceq $t.Repo) { Set-PartSource $t.Part '' $data }
         return
     }
     if ($row.Plan.Action -notin 'download', 'check') { throw 'Check the files before continuing.' }
     $row.Have = $row.Plan.Have
-    if (-not $row.Hint) { Set-PartSource $t.Part $t.Repo }
+    if (-not $row.Hint) { Set-PartSource $t.Part $t.Repo $data }
     $row.Hint = $t.Repo
 }
 
@@ -7743,7 +7842,8 @@ function Start-ModelCheck($model, [string]$repo) {
             $list.Add((New-Step "check $($it.Name)" $cert ([string[]]@('-hashfile', $it.Path, 'SHA256')) (Split-Path $it.Path) $null {
                 $c = $script:dl.Assets[$script:dl.Index]
                 if ($script:lastHash -and $script:lastHash -ceq ([string]$c.Sha).ToLowerInvariant()) {
-                    Set-FileRecord $c.Path $script:dl.Tag $c.Sha $c.Size
+                    try { Set-FileRecord $c.Path $script:dl.Tag $c.Sha $c.Size }
+                    catch { throw 'Forge could not save the check. Check the saved model list.' }
                     [void]$script:otherSource.Remove($c.Path)
                     Add-UpdLog "$($c.Name): the SHA-256 is the one of $($script:dl.Tag)."
                 } else {
@@ -7762,7 +7862,11 @@ function Start-ModelCheck($model, [string]$repo) {
             Update-Models
             try { Update-ModelsView } catch { }; try { Update-ShownDetail } catch { }
             Set-ModelsStatus 'The check is complete. The details show the result.'
-        } { param($s, $code) Stop-SetupWork "Forge could not compute the checksum of the file (certutil code $code)." } { Stop-SetupWork 'The check was stopped.' }
+        } {
+            param($s, $code)
+            if ($script:stepError -eq 'Forge could not save the check. Check the saved model list.') { Stop-SetupWork $script:stepError }
+            else { Stop-SetupWork "Forge could not compute the checksum of the file (certutil code $code)." }
+        } { Stop-SetupWork 'The check was stopped.' }
     } catch { Stop-SetupWork "The check could not start: $($_.Exception.Message)" }
 }
 
@@ -17067,6 +17171,98 @@ if ($SelfTest) {
         $free = $false
         try { [IO.File]::Open($part, 'Open', 'ReadWrite', 'None').Dispose(); $free = $true } catch { }
         Assert-Check ($ended -and $free -and -not [IO.File]::Exists($final)) "an open writer prevents waiting for late proof (MQ-retry-drain, ended $ended, free $free)"
+    }
+
+    foreach ($catalogCase in 'stop', 'reject', 'favorite', 'folder') {
+        Invoke-WithModelTransfer {
+            $file = $script:modelsFile
+            $y = Join-Path $dir 'other.gguf'
+            $other = @{ Name = 'other'; Files = @(@{ Name = 'other.gguf'; Rel = 'other.gguf'; Sha = $sha; Size = 40L }) }
+            [IO.File]::WriteAllBytes("$y.part", [byte[]]::new(35))
+            $badRecord = $catalogCase -in 'reject', 'folder'
+            $raw = @{ files = @{}; parts = @{}; modelsDir = $root; extra = @{ ticks = 638000000000000001L; text = '2025-01-01T00:00:00Z' } }
+            if ($badRecord) { $raw.files[$y] = @{ repo = 'other/Small-GGUF'; sha256 = 'damaged'; size = 40; written = 10 } }
+            else { $raw.parts["$y.part"] = '../wrong' }
+            if ($catalogCase -eq 'reject') {
+                $raw.parts[$part] = $repo
+                [IO.File]::WriteAllBytes($part, [byte[]]::new(40))
+            }
+            [IO.File]::WriteAllText($file, (ConvertTo-Json -InputObject $raw -Depth 5))
+            $blocked = (Get-ModelFileState $other $repo).Rows[0].Plan.Action -eq 'blocked'
+            Show-ModelDetail $detail
+            switch ($catalogCase) {
+                'favorite' {
+                    Invoke-CheckClick $ui.ModelsDetail.Children[0].Children[0]
+                    $changed = $repo -cin @(Get-Favorites)
+                }
+                'folder' {
+                    $newDir = Join-Path $box 'another'
+                    [void][IO.Directory]::CreateDirectory($newDir)
+                    Set-ModelsDir $newDir
+                    $changed = (Get-ModelsData).modelsDir -ceq $newDir
+                    Set-ModelsDir $root
+                }
+                'stop' {
+                    Invoke-CheckClick (Get-CheckAction)
+                    $r = $log.Starts[0]
+                    if ($r.Registered) {
+                        [IO.File]::WriteAllBytes($r.Output, [byte[]]::new(35))
+                        Invoke-CheckClick $ui.ModelsCancelBtn
+                        Complete-CheckRun $r
+                    }
+                    $changed = $r.Registered -and (Get-ModelsData).parts[$part] -ceq $repo
+                }
+                'reject' {
+                    Invoke-CheckClick (Get-CheckAction)
+                    if ($log.Starts.Count) { Complete-CheckRun $log.Starts[0] ('f' * 64) }
+                    $changed = $log.Starts.Count -eq 1 -and -not (Get-ModelsData).parts[$part] -and -not [IO.File]::Exists($part)
+                }
+            }
+            $text = [IO.File]::ReadAllText($file)
+            $kept = (Get-ModelFileState $other $repo).Rows[0].Plan.Action -eq 'blocked' -and
+                $text.Contains('638000000000000001') -and $text.Contains('2025-01-01T00:00:00Z') -and
+                [Convert]::ToHexString([IO.File]::ReadAllBytes("$y.part")) -ceq ('00' * 35) -and
+                $text.Contains($(if ($badRecord) { 'damaged' } else { '../wrong' }))
+            Assert-Check ($blocked -and $changed -and $kept -and -not $log.Requests) "a catalog change keeps unrelated evidence (MQ-catalog-$catalogCase, blocked $blocked, changed $changed, kept $kept)"
+        }
+    }
+
+    foreach ($catalogCase in 'duplicate', 'alias', 'locked', 'denied', 'healthy') {
+        Invoke-WithModelTransfer {
+            $file = $script:modelsFile
+            [IO.File]::WriteAllBytes($final, [byte[]]::new(40))
+            $key = Join-Path $dir 'other.gguf.part'
+            $a = ConvertTo-Json -InputObject $key -Compress
+            $b = if ($catalogCase -eq 'alias') { ConvertTo-Json -InputObject $key.ToUpperInvariant() -Compress } else { $a }
+            $json = if ($catalogCase -in 'alias', 'duplicate') {
+                '{"parts":{' + $a + ':"other/Small-GGUF",' + $b + ':"' + $repo + '"}}'
+            } else { '{"files":{},"parts":{}}' }
+            [IO.File]::WriteAllText($file, $json)
+            Show-ModelDetail $detail
+            Invoke-CheckClick ($script:mActionBtns | Where-Object Content -eq 'Check it' | Select-Object -First 1)
+            $held = $null
+            try {
+                if ($catalogCase -eq 'locked') { $held = [IO.File]::Open($file, 'Open', 'Read', 'None') }
+                if ($catalogCase -eq 'denied') { $held = [IO.File]::Open($file, 'Open', 'Read', 'Read') }
+                if ($log.Starts.Count) { Complete-CheckRun $log.Starts[0] $sha 2>$null }
+            } finally { if ($held) { $held.Dispose() } }
+            $saved = (Get-ModelsData).files[$final].repo -ceq $repo
+            $ok = if ($catalogCase -eq 'healthy') { $saved -and $ui.ModelsText.Text -match 'check is complete' }
+                else { -not $saved -and [IO.File]::ReadAllText($file) -ceq $json -and $ui.ModelsText.Text -match 'could not save|check the saved model list' }
+            Assert-Check ($ok -and $log.Starts.Count -eq 1 -and -not $log.Requests -and -not $script:setupBusy) "Check it reports whether the record was saved (MQ-catalog-$catalogCase, saved $saved, starts $($log.Starts.Count))"
+        }
+    }
+
+    Invoke-WithModelTransfer {
+        $file = $script:modelsFile
+        [IO.File]::WriteAllText($file, '{"parts":{}}')
+        $stale = Read-ModelOwners
+        $stale.parts[$part] = $repo
+        Set-Favorite 'other/Small-GGUF' $true
+        $later = [IO.File]::ReadAllText($file)
+        $refused = $false
+        try { Save-ModelsData $stale } catch { $refused = $true }
+        Assert-Check ($refused -and [IO.File]::ReadAllText($file) -ceq $later -and 'other/Small-GGUF' -cin @(Get-Favorites)) "a stale catalog cannot replace a later edit (MQ-catalog-stale, refused $refused)"
     }
 
     $pumpHf = { param($max) for ($i = 0; $i -lt $max -and ($script:hfJobs.Count -or $script:fitQueue.Count); $i++) { Start-Sleep -Milliseconds 100; Update-HfJobs } }
