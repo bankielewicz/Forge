@@ -2325,7 +2325,7 @@ function Get-LaunchFacts([string]$For, [string]$modelPath = '') {
     $f = [LaunchFacts]::new()
     $f.For = $For
     $f.SpeedTestRuns = [bool]$script:speedTest; $f.SetupTestRuns = [bool]$script:test
-    $f.DownloadRuns = [bool]($script:dl -and $script:dl.Backend -ne 'model'); $f.UpdateRuns = [bool]($script:upd -in $script:updBusy)
+    $f.DownloadRuns = [bool]($script:dl -and $script:dl.Backend -notin 'model','dataset'); $f.UpdateRuns = [bool]($script:upd -in $script:updBusy)
     $f.WorkRuns = Test-WorkRuns; $f.RestoreNeeded = [bool](Test-RestoreNeeded); $f.ServerRuns = $script:state -in 'Loading', 'Ready'
     $f.RestoreText = $script:restoreRefusal; $f.DamagedText = $script:damagedText
     $f.PortValid = [bool](Get-PortNumber)
@@ -3686,6 +3686,11 @@ function Remove-SetupTemp {
 
 function Stop-SetupWork([string]$text) {
     if ($script:activeTransfer) { return }
+    if ($script:dl.Backend -eq 'dataset') {
+        $script:dl = $null; $script:setupBusy = $false
+        Set-DatasetsStatus $text
+        return
+    }
     $wasModel = [bool]($script:dl -and $script:dl.Backend -eq 'model')
     $script:dl = $null; $script:setupBusy = $false
     # the list and the details show the files as they are now (review: the details kept the buttons off)
@@ -3834,6 +3839,7 @@ function Update-SetupNext {
 
 # runs on the task timer: the size of the file that curl writes, and the state of a clone or build that Setup started
 function Update-SetupProgress {
+    if ($script:dl.Backend -eq 'dataset') { Update-DatasetProgress; return }
     if ($script:dl -and $script:setupBusy -and $script:step -and $script:step.Show -like 'download*') {
         $a = $script:dl.Assets[[math]::Min($script:dl.Index, $script:dl.Assets.Count - 1)]
         $onDisk = if ($script:dl.Backend -eq 'model') { $a.name + '.part' } else { $a.name }
@@ -6074,7 +6080,208 @@ function Test-DatasetWritten($entry, $file) {
 }
 
 # Inspect the same files before publication and on each local read. A matching folder name alone proves nothing.
-function Measure-DatasetFiles($manifest, $record) {
+# Keep the directory proof open from admission through settlement. Check its bytes on that handle.
+function Test-DatasetHandle($handle, $marker, $id) {
+    if (-not $handle.CanRead -or -not $handle.Name.Equals($marker) -or $handle.Length -ne 64 -or
+        -not $handle.OwnerProof -or -not $handle.OwnerProof.MatchesHandle($handle.SafeFileHandle) -or
+        -not $handle.OwnerProof.Matches($marker)) { return $false }
+    $handle.Position = 0
+    $bytes = [byte[]]::new(64)
+    $offset = 0
+    while ($offset -lt 64) {
+        $n = $handle.Read($bytes, $offset, 64 - $offset)
+        if (-not $n) { return $false }
+        $offset += $n
+    }
+    return $id.Equals([Text.Encoding]::ASCII.GetString($bytes))
+}
+
+function Close-DatasetHandle($plan) {
+    if ($plan.Handle) { $plan.Handle.Dispose(); $plan.Handle = $null }
+}
+
+function Open-DatasetHandle($plan) {
+    $marker = $plan.State.Marker
+    $share = if ($plan.ReadOnly) { 'Read' } else { 'None' }
+    $h = [IO.File]::Open($marker, 'Open', 'Read', $share)
+    try {
+        $f = Get-TransferFacts $marker
+        $identity = [LlamaGui.MoveProof]::Capture($h.SafeFileHandle, $f.Size, $f.Written, $f.Created)
+        if (-not $identity -or ($plan.Owner -and -not $plan.Owner.MatchesHandle($h.SafeFileHandle))) { throw 'The owner changed.' }
+        $h | Add-Member NoteProperty OwnerProof $identity
+        if (-not (Test-DatasetHandle $h $marker $plan.Id)) { throw 'The folder changed.' }
+        $plan.Handle = $h
+    } catch { $h.Dispose(); throw }
+}
+
+function Assert-DatasetOwner($plan) {
+    $m = $plan.Manifest
+    if (-not $plan.Store.Equals($script:datasetsFile) -or -not $m.Root.Equals((Get-DatasetRoot $script:ModelsDir)) -or
+        -not $plan.Id.Equals((Get-DatasetIdentity $m)) -or
+        -not $plan.Dir.Equals([IO.Path]::Combine($m.Root, '_train', 'datasets', $plan.Id)) -or
+        -not (Test-DatasetFolders $plan.State.Parts) -or
+        -not (Test-DatasetHandle $plan.Handle ([IO.Path]::Combine($plan.Dir, 'parts', '.forge-owner')) $plan.Id)) {
+        throw 'The folder of this split changed. Check the files again.'
+    }
+}
+
+function Assert-DatasetCatalog($plan) {
+    $data = Get-DatasetsData -Fresh
+    $exists = [IO.File]::Exists($plan.Store)
+    if (-not $data -or ($plan.Catalog -and -not $exists) -or
+        -not $plan.Entry.Equals((Get-DatasetEntryKey $data $plan.Manifest))) { throw 'The saved split changed. Select it again.' }
+    $plan.Catalog = $exists
+}
+
+function Assert-DatasetMember($op, $member, $attempt = $null) {
+    $plan = $op.Dataset; $t = $member.Target
+    $file = $plan.Manifest.Files[$member.Index]
+    $dir = [IO.Path]::Combine($plan.Dir, 'parts')
+    $stem = Get-TransferHash $file.Name
+    if (-not [object]::ReferenceEquals($member, $plan.Members[$member.Index]) -or
+        -not [object]::ReferenceEquals($member.Plan.Target, $t) -or
+        -not $file.Name.Equals($member.Row.Name) -or $t.Size -ne $file.Size -or -not $t.Sha.Equals($file.Sha) -or
+        -not $plan.Id.Equals($t.Group) -or -not $plan.Manifest.Repo.Equals($t.Repo) -or
+        -not $t.Root.Equals($plan.Manifest.Root) -or -not $stem.Equals($t.Rel) -or -not $dir.Equals($t.Dir) -or
+        -not $t.Path.Equals([IO.Path]::Combine($dir, $stem)) -or -not $t.Marker.Equals($t.Path + '.forge-part') -or
+        -not $t.Lock.Equals($t.Path + '.forge-lock') -or -not $t.Old.Equals($t.Path + '.forge-old') -or
+        -not $t.Part.Equals([IO.Path]::Combine($dir, $file.Name + '.part')) -or
+        -not $t.Final.Equals([IO.Path]::Combine($plan.Dir, $file.Name)) -or
+        -not $t.Part.Equals($member.Row.Part) -or -not $t.Final.Equals($member.Row.Path) -or
+        (Test-UserFileBlocked $t.Part) -or (Test-UserFileBlocked $t.Final)) { throw 'The split changed.' }
+    Assert-ModelFiles $t
+    $current = Get-TransferPlan $t $op.Claims
+    if ($current.Action -in 'blocked','busy') { throw $current.Reason }
+    if ($attempt) {
+        if (-not [object]::ReferenceEquals($t, $attempt.Target) -or -not [object]::ReferenceEquals($attempt.Claims, $op.Claims) -or
+            $current.Action -ne 'restart' -or $current.Mark.Seal -cne $attempt.Mark.Seal) { throw 'The writer changed.' }
+    } elseif ($current.Key -cne $member.Plan.Key -or $current.Action -ne $member.Plan.Action) { throw 'The part changed.' }
+}
+
+function Assert-DatasetResult($s, [switch]$Writing) {
+    if (-not (Test-TransferStep $s) -or -not [object]::ReferenceEquals($s.Transfer, $script:dl.Transfer) -or
+        $s.Writer -ne [bool]$Writing -or ($script:taskCancel -and -not $Writing)) { throw 'The split stopped.' }
+    Assert-DatasetOwner $s.Transfer.Dataset
+    Assert-DatasetMember $s.Transfer $s.Member $s.Run.Attempt
+}
+
+function Assert-DatasetBatch($op, $stepNow = $null) {
+    $plan = $op.Dataset
+    Assert-DatasetOwner $plan
+    Assert-DatasetCatalog $plan
+    $state = Measure-DatasetFiles $plan.Manifest $plan.Record $plan.Handle
+    if (-not $state.Owned -or $state.State -eq 'Unavailable' -or $state.Rows.Count -ne $plan.Members.Count) {
+        throw 'The split folder changed. Check the files again.'
+    }
+    foreach ($member in $plan.Members) {
+        $attempt = if ([object]::ReferenceEquals($member, $stepNow.Member)) { $stepNow.Run.Attempt }
+        Assert-DatasetMember $op $member $attempt
+        if ($member.Final -ne ($state.Rows[$member.Index].State -eq 'verified')) { throw 'A saved file changed.' }
+    }
+    Assert-DatasetSpace $plan
+}
+
+function Get-SplitChecksumPath($s) {
+    if ($s.Transfer.Dataset -and $s.Member.Final) { return $s.Member.Target.Final }
+    return $s.Member.Plan.Target.Part
+}
+
+function Update-DatasetProgress {
+    $plan = $script:dl.Transfer.Dataset
+    $have = $plan.Have
+    $attempt = $script:step.Run.Attempt
+    if ($attempt) {
+        try { $have += [Math]::Max(0L, (Get-TransferFacts $attempt.Work).Size - $attempt.Offset) } catch { }
+    }
+    $total = $plan.Manifest.Bytes
+    $verb = if ($script:taskCancel) { 'Stopping' } elseif ($script:step.Writer) { 'Downloading' } else { 'Checking' }
+    Set-DatasetsStatus "$verb $($plan.Manifest.Split). $have of $total bytes."
+}
+
+function Start-DatasetTransfer($plan) {
+    if ((Test-WorkRuns) -or -not $plan -or $plan.Started) { return }
+    $plan.Started = $true
+    $claims = $null; $op = $null
+    try {
+        Assert-DatasetConsent $plan
+        $m = $plan.Manifest
+        $curl = Join-Path $env:SystemRoot 'System32\curl.exe'
+        $cert = Join-Path $env:SystemRoot 'System32\certutil.exe'
+        if (-not (Test-Path -LiteralPath $cert) -or ($plan.Need -and -not (Test-Path -LiteralPath $curl))) {
+            throw 'Check the Windows download tools.'
+        }
+        if (Test-WorkRuns) { return }
+        if (-not $plan.Owner -and -not (New-DatasetStage $m -Absent)) { throw 'The folder changed.' }
+        Open-DatasetHandle $plan
+        Assert-DatasetOwner $plan
+        Assert-DatasetCatalog $plan
+        if (Test-WorkRuns) { return }
+        if (-not $plan.ReadOnly) { $claims = Open-TransferClaims @($plan.Members.Target) }
+        $op = New-TransferOperation $claims {
+            param($s)
+            if (-not (Test-TransferStep $s) -or $script:taskCancel -or
+                -not [object]::ReferenceEquals($s.Transfer, $script:dl.Transfer)) { throw 'This download stopped.' }
+            Assert-DatasetBatch $s.Transfer $s
+        } {
+            param($s, [switch]$Rejected)
+            if ($Rejected) { return }
+            $member = $s.Member
+            $member.Row.Have = $member.Plan.Have
+            $planNow = $s.Transfer.Dataset
+            $planNow.Need = Get-DownloadNeed $planNow.State.Rows
+            $planNow.Have = $planNow.Manifest.Bytes - $planNow.Need
+        }
+        $op | Add-Member NoteProperty Dataset $plan
+        $plan.Checked = [Collections.Generic.List[object]]::new()
+        $list = [Collections.Generic.List[object]]::new()
+        foreach ($member in $plan.Members) {
+            $file = $m.Files[$member.Index]
+            $inputPath = if ($member.Final) { $member.Target.Final } else { $member.Target.Part }
+            if (-not $member.Final -and $member.Plan.Action -ne 'check') {
+                $arguments = @('--location', '--fail', '--silent', '--show-error', '--proto', '=https',
+                    '--proto-redir', '=https', '--continue-at', '-', '--output', '', $file.Address)
+                $list.Add((New-Step "download $($file.Name)" $curl $arguments $plan.State.Parts $null {
+                    param($s)
+                    if ($s.Member.Plan.Action -ne 'check') { throw 'The downloaded file has the wrong size.' }
+                } -Transfer $op -Member $member -Writer))
+            }
+            $list.Add((New-Step "checksum of $($file.Name)" $cert @('-hashfile', $inputPath, 'SHA256') $plan.Dir $null {
+                param($s)
+                $batch = $s.Transfer.Dataset
+                $proof = Get-TransferCheck $s
+                $s.Member.Checked = @{ Proof = $s.Run.InputProof; Facts = $proof.Facts; Sha = $s.Run.Digest }
+                $batch.Checked.Add($s.Member)
+                Assert-DatasetBatch $s.Transfer $s
+            } -Transfer $op -Member $member))
+        }
+        Assert-DatasetBatch $op
+        if (Test-WorkRuns) { return }
+        $script:dl = @{ Backend = 'dataset'; Transfer = $op; Release = $m.Split; Dir = $plan.Dir }
+        $script:setupBusy = $true
+        Start-Steps $list {
+            Stop-SetupWork 'The files passed their checks.'
+        } {
+            param($s, $code)
+            $why = if ($script:stepError) { Format-StepError } else { "The download stopped with code $code. Check the connection." }
+            Stop-SetupWork $why
+        } {
+            Stop-SetupWork 'Stopped. Select the split again to check the remaining bytes.'
+        }
+        if ([object]::ReferenceEquals($script:dl.Transfer, $op) -and -not $script:activeTransfer) {
+            Stop-SetupWork 'Forge could not start this split. Try again.'
+        }
+    } catch {
+        if ($op -and [object]::ReferenceEquals($script:dl.Transfer, $op)) { Stop-SetupWork 'Check the files and try again.' }
+        else { Set-DatasetsStatus 'Forge could not start the split. Check the folder and free space, then try again.' }
+    } finally {
+        if ($plan.Handle -and (-not $op -or -not [object]::ReferenceEquals($script:activeTransfer, $op))) {
+            Close-TransferClaims $claims
+            Close-DatasetHandle $plan
+        }
+    }
+}
+
+function Measure-DatasetFiles($manifest, $record, $handle = $null) {
     $bad = @{ State = 'Unavailable'; Reason = 'The file list is invalid.'; Owned = $false; Installed = $false; Ready = $false }
     try {
         $id = Get-DatasetIdentity $manifest
@@ -6090,7 +6297,11 @@ function Measure-DatasetFiles($manifest, $record) {
         $finals = Get-DatasetEntries $dir
         $staged = Get-DatasetEntries $parts
         $proof = $staged['.forge-owner']
-        $owned = (Test-DatasetFile $proof '.forge-owner') -and $proof.Length -eq 64 -and $id.Equals([IO.File]::ReadAllText($marker))
+        $owned = (Test-DatasetFile $proof '.forge-owner') -and $proof.Length -eq 64
+        if ($owned) {
+            $owned = if ($null -ne $handle) { Test-DatasetHandle $handle $marker $id }
+                else { $id.Equals([IO.File]::ReadAllText($marker)) }
+        }
         $state = 'Incomplete'; $reason = 'This split still needs checked files.'
         $expected = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
         foreach ($f in $manifest.Files) { [void]$expected.Add($f.Name) }
@@ -6222,10 +6433,10 @@ function Save-DatasetInstallation($manifest, $checked) {
 }
 
 # Publish the owner mark with a new empty folder. Never add a mark to an existing folder.
-function New-DatasetStage($manifest) {
+function New-DatasetStage($manifest, [switch]$Absent) {
     $state = Get-DatasetFileState $manifest
     if ($state.State -eq 'Unavailable') { return $false }
-    if ($state.Owned) { return $true }
+    if ($state.Owned) { return (-not $Absent) }
     $base = [IO.Path]::GetDirectoryName($state.Dir)
     $temp = [IO.Path]::Combine($base, [guid]::NewGuid().ToString('N'))
     $parts = [IO.Path]::Combine($temp, 'parts')
@@ -7280,6 +7491,7 @@ function Get-DatasetPlan($manifest) {
     $data = Get-DatasetsData -Fresh
     if (-not $data) { throw 'Forge could not read the saved datasets. Check the file and try again.' }
     $key = Get-DatasetEntryKey $data $manifest
+    $record = if ($key) { $key | ConvertFrom-Json -AsHashtable }
     $state = Get-DatasetFileState $manifest
     if ($state.Installed) { throw 'This split is already installed.' }
     if (-not $state.Id) { throw 'Forge could not check this folder. Close other downloads and try again.' }
@@ -7294,12 +7506,13 @@ function Get-DatasetPlan($manifest) {
             if (-not $facts -or $facts.Size -ne $row.Size) { throw 'Forge will leave this incomplete version alone.' }
             @{ name = $row.Name; written = $facts.Written; size = $row.Size }
         })
-        $state = Measure-DatasetFiles $manifest @{ id = $state.Id; files = $files }
+        $record = @{ id = $state.Id; files = $files }
+        $state = Measure-DatasetFiles $manifest $record
         if (-not $state.Complete) { throw 'Forge will leave this folder alone. Check the files of the split.' }
         $readOnly = $true
     }
     $plan = @{
-        Id = $state.Id; Manifest = $manifest; State = $state; Dir = $state.Dir; ReadOnly = $readOnly
+        Id = $state.Id; Manifest = $manifest; State = $state; Dir = $state.Dir; ReadOnly = $readOnly; Record = $record
         Catalog = [IO.File]::Exists($script:datasetsFile); Entry = $key; Store = $script:datasetsFile
         Owner = Get-ModelFileProof $state.Marker (Get-TransferFacts $state.Marker)
         Members = [Collections.Generic.List[object]]::new(); Notice = ''; Action = 'Download'
@@ -7328,7 +7541,7 @@ function Get-DatasetPlan($manifest) {
             if ($advice) { $plan.Notice += "`n$($row.Name) - $advice" }
             if ($row.Have -gt 0) { $resume = $true }
         }
-        $plan.Members.Add(@{ Row = $row; Target = $target; Plan = $part; Final = $final })
+        $plan.Members.Add(@{ Index = $plan.Members.Count; Row = $row; Target = $target; Plan = $part; Final = $final; Have = $row.Have })
     }
     $plan.Need = Get-DownloadNeed $state.Rows
     $plan.Have = $manifest.Bytes - $plan.Need
@@ -8015,7 +8228,8 @@ function Test-ModelFileProof($proof, $path) {
 
 function Assert-ModelFiles($t) {
     $accepted = $t.Accepted
-    if ($accepted -and (-not (Test-ModelFileProof $accepted.Installed $t.Path) -or
+    $destination = if ($t.Final) { $t.Final } else { $t.Path }
+    if ($accepted -and (-not (Test-ModelFileProof $accepted.Installed $destination) -or
         -not (Test-ModelFileProof $accepted.Part $t.Part) -or
         -not (Test-ModelFileProof $accepted.Record $t.Marker))) { throw 'The files changed. Check the model again.' }
 }
@@ -8640,6 +8854,7 @@ function Complete-TransferQueue($s, [int]$code) {
     Close-TransferRead $s.Run
     Close-TransferJob $s.Run
     Close-TransferClaims $s.Transfer.Claims
+    if ($s.Transfer.Dataset) { Close-DatasetHandle $s.Transfer.Dataset }
     $cancelled = $script:taskCancel
     $script:step = $null; $script:steps.Clear(); $script:activeTransfer = $null
     $script:taskCancel = $false
@@ -8657,6 +8872,16 @@ function Complete-TransferQueue($s, [int]$code) {
 # A stable part is eligible for another check even if a checksum program failed.
 function Get-TransferCheck($s) {
     $p = $s.Member.Plan
+    if ($s.Transfer.Dataset) {
+        Assert-DatasetResult $s
+        if ($s.Member.Final) {
+            $f = Get-TransferFacts $p.Target.Final
+            if ($f.Size -ne $p.Target.Size -or ($s.Run.InputProof -and -not $s.Run.InputProof.Matches($p.Target.Final))) {
+                throw 'The saved file changed.'
+            }
+            return @{ Target = $p.Target; Facts = $f }
+        }
+    }
     $now = Get-TransferPlan $p.Target $s.Transfer.Claims
     Assert-ModelFiles $p.Target
     if ($now.Action -ne 'check' -or $now.Key -cne $p.Key -or
@@ -8667,7 +8892,8 @@ function Get-TransferCheck($s) {
 # Only an observed exit or a known failure before launch can put a writer's bytes back.
 function Save-TransferPart($s, [switch]$BeforeStart) {
     if (-not $s.Run.Attempt) { return }
-    if ($s.Transfer.Settle) { Assert-ModelMember $s -Settling -Writing }
+    if ($s.Transfer.Dataset) { Assert-DatasetResult $s -Writing }
+    elseif ($s.Transfer.Settle) { Assert-ModelMember $s -Settling -Writing }
     if (-not (Complete-TransferPart $s.Run.Attempt -BeforeStart:$BeforeStart)) { throw 'Forge could not restore the part. Check the files or choose another folder.' }
     $s.Member.Plan = Get-TransferPlan $s.Run.Attempt.Target $s.Transfer.Claims
     if ($s.Transfer.Settle) { & $s.Transfer.Settle $s }
@@ -8698,12 +8924,14 @@ function Start-TransferStep($s) {
             if ($op.Gate) { & $op.Gate $s }
         } else {
             $p = Get-TransferCheck $s
-            if ($s.Args[1] -cne $p.Target.Part) { throw 'The file to check changed.' }
+            $checkPath = Get-SplitChecksumPath $s
+            if (-not $checkPath.Equals($s.Args[1])) { throw 'The file to check changed.' }
             # Bind the checksum to this file without holding a lock across the check.
-            $inputFile = [IO.File]::Open($p.Target.Part, 'Open', 'Read', 'Read')
+            $inputFile = [IO.File]::Open($checkPath, 'Open', 'Read', 'Read')
             try {
                 $f = $p.Facts
-                if ($p.Target.Accepted -and -not $p.Target.Accepted.Part.MatchesHandle($inputFile.SafeFileHandle)) {
+                $prior = if ($s.Transfer.Dataset -and $s.Member.Final) { $p.Target.Accepted.Installed } else { $p.Target.Accepted.Part }
+                if ($p.Target.Accepted -and -not $prior.MatchesHandle($inputFile.SafeFileHandle)) {
                     throw 'The part changed before the check.'
                 }
                 $run.InputProof = [LlamaGui.MoveProof]::Capture($inputFile.SafeFileHandle, $f.Size, $f.Written, $f.Created)
@@ -8756,7 +8984,8 @@ function Read-TransferOutput($s) {
 
 # A problem with a sibling stops the set, but does not erase this file's result.
 function Assert-CheckedMember($s) {
-    Assert-ModelMember $s
+    if ($s.Transfer.Dataset) { Assert-DatasetResult $s }
+    else { Assert-ModelMember $s }
     if (-not $s.Run.InputProof.Matches($s.Member.Plan.Target.Part)) { throw 'The checked part changed.' }
 }
 
@@ -8811,7 +9040,7 @@ function Update-TransferStep($s) {
                 if ($null -eq $run.DrainAt) {
                     $run.DrainAt = $now
                     try {
-                        $run.ReadHold = [IO.File]::Open($s.Member.Plan.Target.Part, 'Open', 'Read', 'Read')
+                        $run.ReadHold = [IO.File]::Open((Get-SplitChecksumPath $s), 'Open', 'Read', 'Read')
                         if (-not $run.InputProof.MatchesHandle($run.ReadHold.SafeFileHandle)) { throw 'The part changed.' }
                         $null = Get-TransferCheck $s
                     } catch { throw 'Forge could not hold the part for the checksum. Check the file again.' }
@@ -8824,6 +9053,7 @@ function Update-TransferStep($s) {
             Close-TransferRead $run
             if ($run.Count -ne 1) { throw 'Forge could not read one checksum. Check this part again.' }
             if ($run.Digest -cne $p.Target.Sha) {
+                if ($s.Transfer.Dataset -and $s.Member.Final) { throw "The checksum of $($s.Member.Row.Name) is wrong. Forge left this file alone." }
                 # Only a proved mismatch rejects the bytes. A later replacement can still pass.
                 Assert-CheckedMember $s
                 $kept = [IO.Path]::Combine($p.Target.Dir, [guid]::NewGuid().ToString('N') + '.forge-kept')
@@ -8869,7 +9099,7 @@ function Update-TransferStep($s) {
                 if ($s.Transfer.Settle) { & $s.Transfer.Settle $s -Rejected }
                 throw 'The checksum does not match. Forge set this part aside.'
             }
-            [void]$script:unsavedChecks.Remove($p.Target.Source)
+            if (-not ($s.Transfer.Dataset -and $s.Member.Final)) { [void]$script:unsavedChecks.Remove($p.Target.Source) }
             if ($p.Mark.Phase -ceq 'rejected') {
                 Assert-CheckedMember $s
                 $mark = Set-TransferMark $p.Target $s.Transfer.Claims $p.Mark ([guid]::NewGuid().ToString('N')) 'stable' $p.Facts
@@ -17346,6 +17576,229 @@ if ($SelfTest) {
                 Assert-Check ($kept -and $free -and $prefix -and $log.Failed -eq 1 -and -not $log.Done -and $log.Jobs[0].Closes -eq 1 -and -not $log.Waits) "a failed launch distinguishes an empty process from an unknown exit (MQ-launch-process-$processCase, early failures $initial, held or refused $kept, released $free, kept $prefix)"
             } finally { if ($log.Passive) { $log.Passive.Dispose() } }
         }
+    }
+
+    # Only the runner, jobs, clock, questions, disk space and HTTP are synthetic.
+    function Invoke-WithSplitRunner([string]$label, [scriptblock]$exercise) {
+        $actualSteps = ${function:Start-Steps}
+        Invoke-WithTransferRunner {
+            Invoke-WithSplitRequest $label {
+                $log.Root = $testRoot
+                $log.Cleanup = 0
+                $oldSteps = ${function:Start-Steps}
+                $history = $script:unsavedChecks
+                $script:unsavedChecks = @{}
+                function Remove-SetupTemp { $script:transferTest.Cleanup++ }
+                try {
+                    ${function:Start-Steps} = $actualSteps
+                    $x = $state.Rows[0]; $y = $state.Rows[1]
+                    $disk = Get-CheckIndexDisk
+                    & $exercise
+                } finally {
+                    if ($script:step -and $script:activeTransfer) {
+                        Close-TransferRead $script:step.Run
+                        Close-TransferJob $script:step.Run
+                        Close-TransferClaims $script:activeTransfer.Claims
+                        if ($script:activeTransfer.Dataset.Handle) { $script:activeTransfer.Dataset.Handle.Dispose() }
+                        $script:activeTransfer = $null
+                    }
+                    ${function:Start-Steps} = $oldSteps
+                    $script:unsavedChecks = $history
+                }
+            }
+        }
+    }
+
+    function Start-CheckSplitRunner {
+        $lookup = Start-CheckSplit
+        Send-CheckSplit
+        $log.Plan = $lookup.Approved
+        if ($log.Plan -and -not (Get-MissingFunctions 'Start-DatasetTransfer')) { Start-DatasetTransfer $log.Plan }
+    }
+
+    function Complete-CheckSplitStep([string]$tail = '', [int]$code = 0) {
+        $current = $script:step.Run.Runner
+        if (-not $current.P) { return }
+        $current.Tail = $tail; $current.P.ExitCode = $code; $current.P.HasExited = $true
+        Update-Tasks
+    }
+
+    function Test-CheckSplitReleased {
+        if ((Test-WorkRuns) -or $script:dl -or $log.Cleanup -or $log.Plain -or $log.Plan.Handle -or
+            $ui.ModelsText.Text -cne 'Keep the Models status') { return $false }
+        foreach ($m in $log.Plan.Members) { if ([IO.File]::Exists($m.Target.Lock)) { return $false } }
+        try { [IO.File]::Open($state.Marker, 'Open', 'Read', 'None').Dispose(); return $true } catch { return $false }
+    }
+
+    function Set-CheckSplitParts($left = 'abcdefg', $right = '123') {
+        if (-not (New-DatasetStage $manifest)) { throw 'No synthetic folder.' }
+        if ($left) { Write-CheckIndexBytes $x.Part $left }
+        if ($right) { Write-CheckIndexBytes $y.Part $right }
+    }
+
+    Invoke-WithSplitRunner 'writer' {
+        Set-CheckSplitParts
+        $q.Space = 5
+        Start-CheckSplitRunner
+        $first = $script:step.Run.Runner
+        Update-SetupProgress
+        $own = $first -and ($first.Argv -join '|') -ceq "-hashfile|$($x.Part)|SHA256" -and -not $first.HookSeen -and
+            $ui.DatasetsText.Text -match '10 of 14' -and (Test-WorkRuns) -and -not (Get-DatasetFileState $manifest).Owned -and
+            (Measure-DatasetFiles $manifest $null $log.Plan.Handle).Owned
+        Complete-CheckSplitStep $dsIndexX
+        $writer = $script:step.Run.Runner
+        $url = 'http://127.0.0.1:9/datasets/d/x/resolve/refs%2Fconvert%2Fparquet/main/train/y.parquet'
+        $argsWanted = "--location|--fail|--silent|--show-error|--proto|=https|--proto-redir|=https|--continue-at|-|--output|$($writer.Output)|$url"
+        $ready = $writer.Registered -and $writer.SawHook -and ($writer.Argv -join '|') -ceq $argsWanted -and
+            $writer.Output -cne $y.Part -and -not [IO.File]::Exists($y.Part) -and [IO.File]::ReadAllText($writer.Output) -ceq '123'
+        if ($ready) { Write-CheckIndexBytes $writer.Output '12345' }
+        Update-SetupProgress
+        $growth = $ui.DatasetsText.Text -match '12 of 14'
+        Stop-Task
+        Complete-CheckSplitStep
+        $stop = $writer.Stops -eq 1 -and $writer.SeenCancel -and (Test-CheckSplitReleased) -and [IO.File]::ReadAllText($y.Part) -ceq '12345'
+        Start-CheckSplitRunner
+        Complete-CheckSplitStep $dsIndexX
+        $next = $script:step.Run.Runner
+        $resume = $next.Registered -and $next.Output -cne $writer.Output -and [IO.File]::ReadAllText($next.Output) -ceq '12345' -and $log.Plan.Need -eq 2
+        if ($resume) { Write-CheckIndexBytes $next.Output '1234567' }
+        Complete-CheckSplitStep
+        $last = $script:step.Run.Runner
+        $hash = $last -and -not $last.HookSeen -and -not $last.SplitOnCr -and ($last.Argv -join '|') -ceq "-hashfile|$($y.Part)|SHA256" -and
+            -not [IO.File]::Exists($x.Path) -and -not [IO.File]::Exists($y.Path) -and $disk -ceq (Get-CheckIndexDisk)
+        Complete-CheckSplitStep $dsIndexY
+        Assert-Check ($own -and $ready -and $growth -and $stop -and $resume -and $hash -and (Test-CheckSplitReleased) -and
+            $log.Plan.Checked.Count -eq 2 -and $last.Polls -eq 1 -and $log.Starts.Count -eq 5 -and $log.Jobs.Count -eq 2) "Stop keeps growth and retry checks both real paths (C3a-transfer-writer, own $own, ready $ready, growth $growth, stop $stop, resume $resume, hash $hash, starts $($log.Starts.Count), status [$script:dStatus])"
+    }
+
+    foreach ($mode in 'stale','stderr','conflict','pending','interrupted','changed','hold') {
+        Invoke-WithSplitRunner "digest-$mode" {
+            Set-CheckSplitParts 'abcdefg' '1234567'
+            Start-CheckSplitRunner
+            $r = $script:step.Run.Runner
+            $blocked = $true
+            if ($r) {
+                $script:lastHash = $dsIndexX
+                if ($mode -eq 'stderr') { Add-CheckDigest $r $dsIndexX $true }
+                if ($mode -in 'conflict','pending','interrupted','hold') { Add-CheckDigest $r $dsIndexX; Update-Tasks }
+                if ($mode -in 'pending','hold') { $r.Drain = $false }
+                if ($mode -eq 'interrupted') { $r | Add-Member ScriptMethod TryWaitOutput { throw 'Incomplete stream.' } -Force }
+                if ($mode -eq 'changed') { [IO.File]::SetLastWriteTimeUtc($x.Part, [datetime]::UtcNow.AddSeconds(10)) }
+                $lock = if ($mode -eq 'hold') { [IO.File]::Open($x.Part, 'Open', 'ReadWrite', 'ReadWrite') }
+                try {
+                    $tail = switch ($mode) { 'conflict' { $dsIndexY } 'changed' { $dsIndexX } default { '' } }
+                    Complete-CheckSplitStep $tail
+                    if ($mode -eq 'pending') {
+                        try { [IO.File]::Open($x.Part, 'Open', 'Write', 'ReadWrite').Dispose(); $blocked = $false } catch { }
+                        $log.Now += 1999; Update-Tasks; $blocked = $blocked -and $script:step.Run.ReadHold.CanRead
+                        $log.Now++; Update-Tasks
+                    }
+                } finally { if ($lock) { $lock.Dispose() } }
+            }
+            Assert-Check ($r -and $blocked -and $log.Starts.Count -eq 1 -and -not $log.Plan.Checked.Count -and (Test-CheckSplitReleased) -and
+                $disk -ceq (Get-CheckIndexDisk) -and [IO.File]::Exists($x.Part) -and -not [IO.File]::Exists($x.Path) -and
+                (Get-DatasetPlan $manifest).Need -eq 0) "an unproved result never installs or rejects bytes (C3a-transfer-digest-$mode, starts $($log.Starts.Count), blocked $blocked, status [$script:dStatus])"
+        }
+    }
+
+    foreach ($mode in 'before','missing','after','assign','refuse','hook','create','reader') {
+        Invoke-WithSplitRunner "launch-$mode" {
+            Set-CheckSplitParts 'abc' '1234567'
+            $log.Fault = $mode
+            $reader = if ($mode -eq 'reader') { [IO.File]::Open($x.Part, 'Open', 'Read', 'Read') }
+            try { Start-CheckSplitRunner } finally { if ($reader) { $reader.Dispose() } }
+            $r = if ($log.Starts.Count) { $log.Starts[0] }
+            $ok = switch ($mode) {
+                'reader' { -not $r -and [IO.File]::ReadAllText($x.Part) -ceq 'abc' }
+                'before' { $r.Registered -and -not $script:step -and [IO.File]::ReadAllText($x.Part) -ceq 'abc' }
+                'missing' { $r.Registered -and -not $script:step -and [IO.File]::ReadAllText($r.Output) -ceq 'abc' -and -not [IO.File]::Exists($x.Part) }
+                'after' { $r.Registered -and $r.Stops -eq 1 -and (Test-WorkRuns) }
+                default { $r.Registered -and (Test-WorkRuns) -and $ui.UpdLog.Text -match 'may keep running' }
+            }
+            if ($script:step) { Stop-Task; Complete-CheckSplitStep }
+            $wanted = if ($mode -eq 'missing') { 7 } else { 4 }
+            $cost = if ($log.Plan) { (Get-DatasetPlan $manifest).Need }
+            $free = Test-CheckSplitReleased
+            $log.Fault = ''
+            Start-CheckSplitRunner
+            $retry = $script:step.Run.Runner
+            $again = $retry.Registered -and $retry.Output -cne $r.Output -and (Get-TransferFacts $retry.Output).Size -eq (7 - $wanted)
+            Stop-Task; Complete-CheckSplitStep
+            Assert-Check ($ok -and $free -and $cost -eq $wanted -and $again -and (Test-CheckSplitReleased) -and
+                $disk -ceq (Get-CheckIndexDisk) -and [IO.File]::ReadAllText($y.Part) -ceq '1234567') "a writer keeps only proved credit (C3a-transfer-launch-$mode, first $ok, released $free, cost $cost, retry $again, status [$script:dStatus])"
+        }
+    }
+
+    Invoke-WithSplitRunner 'unknown' {
+        Open-CheckIndexSplit -names @('x.parquet') -sizes @(40L) -features $textFeature
+        $v = $script:dSelected; $split = $v.dfiles.Result.Splits[0]
+        $page = Get-CheckIndexPage $split.Files @($sha)
+        $manifest = Get-CheckIndexManifest @($sha)
+        $state = Get-DatasetFileState $manifest; $x = $state.Rows[0]
+        Set-CheckSplitParts ('a' * 35) ''
+        $log.Fault = 'missing'
+        Start-CheckSplitRunner
+        $r = if ($log.Starts.Count) { $log.Starts[0] }
+        $fresh = if ($log.Plan) { Get-DatasetPlan $manifest }
+        Assert-Check ($r.Registered -and [IO.File]::ReadAllText($r.Output) -ceq ('a' * 35) -and -not [IO.File]::Exists($x.Part) -and
+            $fresh.Members[0].Plan.Mark.Phase -ceq 'writing' -and $fresh.Action -ceq 'Download' -and $fresh.Need -eq 40 -and
+            (Test-CheckSplitReleased)) "no child after a normal start leaves 35 bytes isolated (C3a-transfer-unknown, registered $($r.Registered), need $($fresh.Need))"
+    }
+
+    foreach ($mode in 'normal','sibling','locked','unsaved') {
+        Invoke-WithSplitRunner "reject-$mode" {
+            Set-CheckSplitParts '1234567' '1234567'
+            Start-CheckSplitRunner
+            $r = $script:step.Run.Runner
+            if ($r) {
+                $tx = $log.Plan.Members[0].Target; $ty = $log.Plan.Members[1].Target
+                if ($mode -eq 'sibling') { Write-CheckIndexBytes $ty.Old 'other' }
+                $reader = if ($mode -in 'locked','unsaved') { [IO.File]::Open($x.Part, 'Open', 'Read', 'Read') }
+                $write = ${function:Write-TransferMark}
+                try {
+                    if ($mode -eq 'unsaved') { ${function:Write-TransferMark} = { throw 'Record refused.' } }
+                    Complete-CheckSplitStep $dsIndexY
+                } finally {
+                    ${function:Write-TransferMark} = $write
+                    if ($reader) { $reader.Dispose() }
+                }
+                if ($mode -eq 'sibling' -and [IO.File]::ReadAllText($ty.Old) -ceq 'other') { [IO.File]::Delete($ty.Old) }
+            }
+            $fresh = if ($r) { Get-DatasetPlan $manifest }
+            $held = $mode -in 'locked','unsaved'
+            $cost = if ($held) { 0 } else { 7 }
+            Assert-Check ($r -and (Test-CheckSplitReleased) -and $fresh.Action -ceq 'Download' -and $fresh.Need -eq $cost -and
+                $fresh.Notice -match 'wrong|again' -and [IO.File]::Exists($x.Part) -eq $held -and [IO.File]::ReadAllText($y.Part) -ceq '1234567' -and
+                $disk -ceq (Get-CheckIndexDisk) -and $log.Starts.Count -eq 1) "only the rejected member loses credit (C3a-transfer-reject-$mode, action $($fresh.Action), cost $($fresh.Need), status [$script:dStatus])"
+        }
+    }
+
+    Invoke-WithSplitRunner 'retained' {
+        $proof = @(New-CheckIndexFiles $manifest)
+        if (-not (Save-DatasetInstallation $manifest $proof)) { throw 'No original set.' }
+        $disk = Get-CheckIndexDisk
+        [IO.File]::Delete($y.Path)
+        Write-CheckIndexBytes $x.Path '1234567'
+        [IO.File]::SetLastWriteTimeUtc($x.Path, [datetime]::new($proof[0].Written, 'Utc'))
+        Start-CheckSplitRunner
+        $r = $script:step.Run.Runner
+        Complete-CheckSplitStep (Get-TransferHash ([IO.File]::ReadAllText($x.Path)))
+        Assert-Check ($r -and $log.Plan.Need -eq 7 -and $log.Starts.Count -eq 1 -and ($r.Argv -join '|') -ceq "-hashfile|$($x.Path)|SHA256" -and
+            [IO.File]::ReadAllText($x.Path) -ceq '1234567' -and -not [IO.File]::Exists($log.Plan.Members[0].Target.Marker) -and
+            $disk -ceq (Get-CheckIndexDisk) -and (Test-CheckSplitReleased)) "a repair checks a retained final without rejecting it as a part (C3a-transfer-retained, starts $($log.Starts.Count), status [$script:dStatus])"
+    }
+
+    Invoke-WithSplitRunner 'empty' {
+        Start-CheckSplitRunner
+        $r = $script:step.Run.Runner
+        $exclusive = $false
+        if ($r) {
+            try { [IO.File]::Open($state.Marker, 'Open', 'Read', 'Read').Dispose() } catch { $exclusive = $true }
+            Write-CheckIndexBytes $r.Output 'abc'
+            Complete-CheckSplitStep '' 18
+        }
+        Assert-Check ($r.Registered -and $exclusive -and (Test-CheckSplitReleased) -and [IO.File]::ReadAllText($x.Part) -ceq 'abc' -and
+            (Get-DatasetPlan $manifest).Need -eq 11 -and $disk -ceq (Get-CheckIndexDisk)) "a fresh stage keeps the received prefix after transport failure (C3a-transfer-empty, exclusive $exclusive, starts $($log.Starts.Count), status [$script:dStatus])"
     }
 
     # Use the actual list, details and Stop button. Keep the test selection off the Server page.
