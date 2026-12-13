@@ -4874,6 +4874,16 @@ function Remove-TransferMark($t, $claims, $mark) {
     if ($mark) { [IO.File]::Delete($t.Marker) }
 }
 
+# A warning is history for this window only. It cannot supply credit or authorize a move.
+$script:unsavedChecks = @{}
+function Get-CheckAdvice($plan) {
+    if (-not $plan.Target -or $plan.Action -notin 'check', 'download') { return '' }
+    $last = $script:unsavedChecks[$plan.Target.Source]
+    if (-not $last -or $last -cne $plan.Key) { return '' }
+    if ($plan.Facts) { return 'The last checksum was wrong. Download will check this file again first.' }
+    return 'Forge set the file aside after a wrong checksum. This file must start again at its full size.'
+}
+
 # This read never makes a claim, writes a mark or changes a part. The key pins the answer for consent.
 function Get-TransferPlan($t, $claims = $null) {
     $p = [pscustomobject]@{ Target = $t; Action = 'blocked'; Have = 0L; Key = ''; Facts = $null; Mark = $null
@@ -5082,10 +5092,14 @@ function Get-ModelFileState($model, [string]$repo, $claims = $null, $catalog = $
         })
     }
     $blocked = @($rows | Where-Object { $_.Plan.Action -in 'blocked', 'busy' })
-    $restart = @($rows | Where-Object { $_.State -ne 'verified' -and ($_.Plan.Action -eq 'restart' -or $_.Plan.Mark.Phase -eq 'rejected') })
+    $restart = @($rows | Where-Object { $_.State -ne 'verified' -and ($_.Plan.Action -eq 'restart' -or $_.Plan.Mark.Phase -eq 'rejected' -or (Get-CheckAdvice $_.Plan)) })
     $resume = -not $blocked.Count -and -not $restart.Count -and @($rows | Where-Object { $_.State -eq 'verified' -or $_.Have -gt 0 }).Count -gt 0
     $notice = if ($blocked.Count) { $blocked[0].Plan.Reason }
-        else { ($restart | ForEach-Object { "$($_.Name) - $($_.Plan.Reason)" }) -join ' ' }
+        else { ($restart | ForEach-Object {
+            $why = Get-CheckAdvice $_.Plan
+            if (-not $why) { $why = $_.Plan.Reason }
+            "$($_.Name) - $why"
+        }) -join ' ' }
     return [pscustomobject]@{
         Dir = $dir; Rows = @($rows); Other = @($other); Blocked = [bool]$blocked.Count; Resume = $resume; Notice = $notice
         Detail = $hd; Epoch = $script:modelsEpoch; Root = $ModelsDir; Model = $model; Repo = $repo
@@ -7160,6 +7174,8 @@ function Update-HfJobs {
 # Keeps the details of a model, or why they could not be read. A failure never goes into hfCache:
 # a new selection asks again, and after a 429 the background requests wait one minute.
 function Receive-Detail($a, [string]$repo, [switch]$Background) {
+    # A fit job starts only for an uncached model. A foreground reply has already won.
+    if ($Background -and $script:hfCache.ContainsKey($repo)) { return }
     $d = $null
     if ($a.Ok) { try { $d = Convert-HfDetail ($a.Text | ConvertFrom-Json) } catch { } }
     if ($d -and $d.Repo -ne $repo) { $d = $null }
@@ -7186,7 +7202,8 @@ function Receive-Readme($a, [string]$repo) {
 function Get-ExcerptText([string]$repo) {
     if ($script:hfReadme.ContainsKey($repo)) { if ($script:hfReadme[$repo]) { return $script:hfReadme[$repo] } else { return 'This model page has no description.' } }
     if ($script:hfReadmeFail.ContainsKey($repo)) { return 'The description could not be read. Select the model again to try again.' }
-    return 'Reading the description...'
+    if ($script:hfJobs['readme'].State -ceq $repo) { return 'Reading the description...' }
+    return 'The description is not available. Select the model again to read it.'
 }
 
 # what the list shows for a model: its fit, 'not readable', or '...' while Forge reads it
@@ -7382,6 +7399,8 @@ function Get-LocalModels {
                     default { if ($plan.Mark.Phase -eq 'rejected') { 'check files' } else { 'stopped' } }
                 }
                 $note = $plan.Reason
+                $advice = Get-CheckAdvice $plan
+                if ($advice) { $state = 'check files'; $note = $advice }
                 if (-not (Test-ModelOwner $data $path $t.Repo $false)) {
                     $state = 'check files'; $note = 'Check the files or choose another folder.'
                 }
@@ -7433,6 +7452,9 @@ function New-DetailRule {
 }
 
 # the right side: one model of Hugging Face
+# Remember what a model object represented even after Local clears the button list.
+# The binding expires with the model and does not keep an old page alive.
+$script:shownModels = [Runtime.CompilerServices.ConditionalWeakTable[object,object]]::new()
 function Show-ModelDetail($d) {
     $p = $ui.ModelsDetail; $p.Children.Clear(); $script:mExcerpt = $null; $script:mExcerptRepo = ''; $script:mShown = $d.Repo; $script:mActionBtns.Clear()
     $head = [Windows.Controls.DockPanel]::new(); $head.Margin = [Windows.Thickness]::new(18, 14, 18, 4)
@@ -7469,6 +7491,8 @@ function Show-ModelDetail($d) {
             $fit = Get-ModelFit $m.Bytes $hw.VramMiB $hw.RamGB ([bool]$hw.Shared)
             # one answer for the details, the download, the disk check and Check it (Get-ModelFileState)
             $fs = Get-ModelFileState $m $d.Repo
+            [void]$script:shownModels.Remove($m)
+            $script:shownModels.Add($m, $fs)
             if (-not [object]::ReferenceEquals($fs.Detail, $d)) { $fs.Blocked = $true; $fs.Resume = $false }
             $here = @($fs.Rows | Where-Object { $_.State -ne 'verified' }).Count -eq 0
             $part = $fs.Resume
@@ -7830,12 +7854,12 @@ function Start-ModelDownload($model, [string]$repo, [switch]$Confirmed, $View = 
     if (-not (Test-HfName $repo)) { return }
     $curl = Join-Path $env:SystemRoot 'System32\curl.exe'; $cert = Join-Path $env:SystemRoot 'System32\certutil.exe'
     if (-not (Test-Path -LiteralPath $curl) -or -not (Test-Path -LiteralPath $cert)) { Set-ModelsStatus 'This Windows has no curl.exe or certutil.exe. Download the file in a browser, and put it in the models folder.'; return }
-    foreach ($button in $script:mActionBtns) {
-        if ([object]::ReferenceEquals($button.Tag.Model, $model) -and $button.Tag.Detail -and
-            -not [object]::ReferenceEquals($button.Tag.Detail, $script:hfCache[$repo])) {
-            Set-ModelsStatus 'Select the model again to see its current files.'
-            return
-        }
+    $shown = $null
+    if ($script:shownModels.TryGetValue($model, [ref]$shown) -and
+        ($shown.Root -cne $ModelsDir -or $shown.Epoch -ne $script:modelsEpoch -or $shown.Repo -cne $repo -or
+         -not [object]::ReferenceEquals($shown.Detail, $script:hfCache[$repo]))) {
+        Set-ModelsStatus 'Select the model again to see its current files.'
+        return
     }
     if ($View) {
         try { Assert-ModelPlan $View } catch { Set-ModelsStatus 'Select the model again to see its current files.'; return }
@@ -7854,7 +7878,13 @@ function Start-ModelDownload($model, [string]$repo, [switch]$Confirmed, $View = 
     $question += ("`nSize: {0:N2} GB   {1:N2} GB are here   {2:N2} GB to download" -f ($total / 1GB), (($total - $need) / 1GB), ($need / 1GB))
     $question += "`n$need bytes to download"
     if ($fs.Notice) { $question += "`n$($fs.Notice)" }
+    $selected = $script:mSelected; $tab = $script:mTab
     if (-not $Confirmed -and -not (Confirm-User $question 'Models')) { return }
+    if ($View -and ($selected -cne $script:mSelected -or $tab -cne $script:mTab -or $repo -cne $script:mShown -or
+        -not @($script:mActionBtns | Where-Object { [object]::ReferenceEquals($_.Tag, $View) }).Count)) {
+        Set-ModelsStatus 'Select the model again to see its current files.'
+        return
+    }
     if (Test-WorkRuns) { Set-ModelsStatus 'Another task runs now. Try again when it is complete.'; return }
     $claims = $null
     try {
@@ -8375,7 +8405,9 @@ function Update-TransferStep($s) {
                     try {
                         Assert-CheckedMember $s
                         $null = Get-TransferCheck $s
+                        $script:unsavedChecks[$p.Target.Source] = $p.Key
                         Move-TransferFile $p.Target.Part $kept $p.Facts
+                        $script:unsavedChecks[$p.Target.Source] = "$($p.Target.Source)|$($p.Mark.Seal)|"
                     } catch { throw 'Forge could not save the wrong checksum result. Close programs using these files and check again.' }
                     throw 'The checksum is wrong. Forge set the part aside but could not save the result. Close programs using the record and download the file again.'
                 }
@@ -8390,6 +8422,7 @@ function Update-TransferStep($s) {
                 if ($s.Transfer.Settle) { & $s.Transfer.Settle $s -Rejected }
                 throw 'The checksum does not match. Forge set this part aside.'
             }
+            [void]$script:unsavedChecks.Remove($p.Target.Source)
             if ($p.Mark.Phase -ceq 'rejected') {
                 Assert-CheckedMember $s
                 $mark = Set-TransferMark $p.Target $s.Transfer.Claims $p.Mark ([guid]::NewGuid().ToString('N')) 'stable' $p.Facts
@@ -17771,6 +17804,228 @@ if ($SelfTest) {
                 }
             }
             Assert-Check ($result -and $safe -and -not $script:activeTransfer) "the catalog commits the whole checked set (MQ-publish-$swapCase, safe $safe, result $result, ready $ready, moves $($log.Moves), starts $($log.Starts.Count))"
+        }
+    }
+
+    foreach ($fitCase in 'same', 'running', 'owner', 'relative', 'picture', 'gated') {
+        Invoke-WithModelTransfer {
+            $log.Phase = "late fit $fitCase"
+            $prior = @{}
+            foreach ($n in 'hfSlowUntil', 'dSelected', 'dTab') { $prior[$n] = Get-Variable $n -Scope Script -ValueOnly -ErrorAction Ignore }
+            try {
+                $script:dSelected = $null; $script:dTab = 'Favorites'; $script:hfSlowUntil = [datetime]::MinValue
+                $script:hfCache.Clear()
+                $script:hfReadme[$repo] = 'Loaded description'
+                function Start-HfJob($kind, $uri, $done, $state) {
+                    if ($kind -notin 'fit', 'detail' -or $uri -notlike 'http://127.0.0.1:9/*') { throw 'Unexpected request.' }
+                    $script:hfJobs[$kind] = @{ Task = @{ IsCompleted = $false }; Done = $done; State = $state }
+                }
+                function Send-CheckDetail($kind, $body) {
+                    $response = [Net.Http.HttpResponseMessage]::new()
+                    try {
+                        $response.Content = [Net.Http.StringContent]::new((ConvertTo-Json -InputObject $body -Depth 6))
+                        $script:hfJobs[$kind].Task = @{ IsCompleted = $true; Result = $response }
+                        Update-HfJobs
+                    } finally { $response.Dispose() }
+                }
+                $script:fitQueue.Enqueue($repo)
+                Update-HfJobs
+                Select-Model $repo
+                $body = @{ id = $repo; siblings = @(@{ rfilename = $item.Rel; size = 40; lfs = @{ sha256 = $sha } }) }
+                Send-CheckDetail 'detail' $body
+                $owner = $script:hfCache[$repo]
+                $button = Get-CheckAction
+                if ($fitCase -eq 'running') { Invoke-CheckClick $button }
+                switch ($fitCase) {
+                    'owner' { $body.id = $repo.ToUpperInvariant() }
+                    'relative' { $body.siblings[0].rfilename = "two/$leaf" }
+                    'picture' { $body.siblings += @{ rfilename = $pic.Rel; size = 40; lfs = @{ sha256 = $sha } } }
+                    'gated' { $body.gated = $true }
+                }
+                Send-CheckDetail 'fit' $body
+                Update-DetailButtons
+                $kept = $owner -and [object]::ReferenceEquals($owner, $script:hfCache[$repo]) -and
+                    $script:mSelected -ceq $repo -and $script:mExcerpt.Text -ceq 'Loaded description'
+                if ($fitCase -ne 'running') { Invoke-CheckClick $button }
+                if ($log.Starts.Count -eq 1) {
+                    [IO.File]::WriteAllBytes($log.Starts[0].Output, [byte[]]::new(40))
+                    Complete-CheckRun $log.Starts[0]
+                }
+                if ($log.Starts.Count -eq 2) { Complete-CheckRun $log.Starts[1] $sha }
+                $done = $log.Starts.Count -eq 2 -and $log.Questions -eq 1 -and (Get-ModelsData).files[$final].sha256 -ceq $sha
+                Assert-Check ($kept -and $done -and -not $log.Requests) "foreground detail survives a late fit (MQ-view-fit-$fitCase, kept $kept, done $done)"
+            } finally { foreach ($n in $prior.Keys) { Set-Variable $n $prior[$n] -Scope Script } }
+        }
+    }
+
+    foreach ($navigation in 'selection', 'tab', 'accepted', 'picture', 'root') {
+        Invoke-WithModelTransfer {
+            $script:hfReadme[$repo] = 'Loaded'
+            $script:hfCache['else/Other'] = @{ Repo = 'else/Other'; Models = @(); Flags = @{} }
+            $script:hfReadme['else/Other'] = 'Other'
+            $log.Navigation = $navigation; $log.Repo = $repo
+            Show-ModelDetail $detail
+            if ($navigation -in 'picture', 'root') {
+                [IO.File]::WriteAllBytes($part, [byte[]]::new(35))
+                $row = Open-CheckLocal $part
+                if ($navigation -eq 'root') {
+                    $different = Join-Path $root 'second'
+                    [void][IO.Directory]::CreateDirectory($different)
+                    Set-ModelsDir $different
+                } else {
+                    $script:hfCache[$repo] = @{ Repo = $repo; Models = @($model); Mmproj = $pic; Mmprojs = @($pic); Flags = @{} }
+                }
+                Start-ModelDownload $model $repo -Confirmed
+                $ok = $row -and -not $log.Starts.Count -and -not $log.Questions
+            } elseif ($navigation -eq 'accepted') {
+                Invoke-CheckClick (Get-CheckAction)
+                Open-ModelsTab 'Local'
+                $r = $log.Starts[0]
+                [IO.File]::WriteAllBytes($r.Output, [byte[]]::new(40))
+                Complete-CheckRun $r
+                if ($log.Starts.Count -eq 2) { Complete-CheckRun $log.Starts[1] $sha }
+                $ok = $log.Starts.Count -eq 2 -and (Get-ModelsData).files[$final].sha256 -ceq $sha
+            } else {
+                $log.During = {
+                    if ($script:transferTest.Navigation -eq 'selection') { Select-Model 'else/Other' }
+                    else { Open-ModelsTab 'Local'; Open-ModelsTab 'Favorites' }
+                    Select-Model $script:transferTest.Repo
+                }
+                Invoke-CheckClick (Get-CheckAction)
+                $ok = $log.Questions -eq 1 -and -not $log.Starts.Count -and $script:mSelected -ceq $repo
+            }
+            Assert-Check ($ok -and -not $log.Requests) "the selected action owns its answer until acceptance (MQ-view-$navigation, starts $($log.Starts.Count), questions $($log.Questions))"
+        }
+    }
+
+    foreach ($sourceCase in 'physical', 'before', 'description') {
+        Invoke-WithModelTransfer {
+            $log.OriginalPath = (Get-Item function:Get-CanonicalDir).ScriptBlock
+            $log.Alias = Join-Path $box 'alias'
+            try {
+                if ($sourceCase -eq 'physical') {
+                    Set-Item function:script:Get-CanonicalDir {
+                        param($dir)
+                        $ev = $script:transferTest
+                        if ($dir -eq $ev.Root) { return $ev.Alias }
+                        & $ev.OriginalPath $dir
+                    }
+                }
+                $t = New-TransferTarget $root $final $repo $item.Rel 40 $sha $model.Name
+                $claims = Open-TransferClaims @($t)
+                try {
+                    [IO.File]::WriteAllBytes($part, [byte[]]::new(35))
+                    $mark = Set-TransferMark $t $claims $null ([guid]::NewGuid().ToString('N')) 'stable' (Get-TransferFacts $part)
+                } finally { Close-TransferClaims $claims }
+                Show-ModelDetail $detail
+                $healthy = (Get-DownloadNeed (Get-ModelFileState $model $repo).Rows) -eq 5 -and (Get-CheckAction).Content -eq 'Continue'
+                if ($sourceCase -eq 'physical') {
+                    $key = Join-Path $log.Alias ([IO.Path]::GetRelativePath($root, $part))
+                    Set-PartSource $key 'other/Small-GGUF'
+                    $local = Get-LocalModels | Where-Object Path -eq $part
+                    Show-ModelDetail $detail
+                    Invoke-CheckClick (Get-CheckAction)
+                    $ok = $local.State -eq 'check files' -and (Get-CheckDetail) -match 'choose another folder' -and
+                        (Get-DownloadNeed (Get-ModelFileState $model $repo).Rows) -eq 40 -and -not $log.Starts.Count -and
+                        (Get-ModelsData).parts[$key] -ceq 'other/Small-GGUF' -and (Read-TransferMark $root $final).Seal -ceq $mark.Seal
+                } elseif ($sourceCase -eq 'before') {
+                    $log.Fault = 'before'
+                    Invoke-CheckClick (Get-CheckAction)
+                    $ok = $log.Questions -eq 1 -and $log.Text.Contains('5 bytes to download') -and $log.Starts.Count -eq 1 -and
+                        -not $log.Starts[0].P -and $log.Jobs[0].Closes -eq 1 -and -not $script:activeTransfer -and
+                        -not [IO.File]::Exists($t.Lock) -and (Read-TransferMark $root $final).Phase -eq 'stable' -and
+                        (Get-DownloadNeed (Get-ModelFileState $model $repo).Rows) -eq 5
+                } else {
+                    $local = Open-CheckLocal $part
+                    $show = $ui.ModelsDetail.Children | Where-Object { $_ -is [Windows.Controls.StackPanel] } |
+                        ForEach-Object { $_.Children } | Where-Object { $_.Content -like 'Show*model*' } | Select-Object -First 1
+                    Invoke-CheckClick $show
+                    $ok = $local -and $show -and $script:mExcerpt.Text -match 'not available|unavailable|could not be read' -and -not $script:hfJobs.Count
+                    $script:hfJobs['readme'] = @{ State = $repo; Task = @{ IsCompleted = $false } }
+                    Show-ModelDetail $detail
+                    $ok = $ok -and $script:mExcerpt.Text -match 'Reading the description'
+                }
+                Assert-Check ($ok -and $healthy -and -not $log.Requests -and [Convert]::ToHexString([IO.File]::ReadAllBytes($part)) -ceq ('00' * 35)) "a marked prefix keeps its identity and honest status (MQ-view-$sourceCase, healthy $healthy, ok $ok)"
+            } finally { Set-Item function:script:Get-CanonicalDir $log.OriginalPath }
+        }
+    }
+
+    foreach ($adviceCase in 'held', 'moved') {
+        Invoke-WithModelTransfer {
+            $previous = Get-Variable unsavedChecks -Scope Script -ValueOnly -ErrorAction Ignore
+            $script:unsavedChecks = @{}
+            try {
+                $original = (Get-Item function:Write-TransferMark).ScriptBlock
+                $reader = $null; $held = $null
+                try {
+                    $detail.Mmproj = $pic; $detail.Mmprojs = @($pic)
+                    $y = Join-Path $dir $pic.Name
+                    [IO.File]::WriteAllBytes("$y.part", [byte[]]::new(40))
+                    $bad = [byte[]]::new(40); $bad[0] = 8
+                    $wrong = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($bad))
+                    if ($adviceCase -eq 'moved') { [IO.File]::WriteAllBytes($part, $bad) }
+                    Show-ModelDetail $detail
+                    Invoke-CheckClick (Get-CheckAction)
+                    if ($adviceCase -eq 'held') {
+                        $r = $log.Starts[0]
+                        [IO.File]::WriteAllBytes($r.Output, $bad)
+                        Complete-CheckRun $r
+                        $reader = [IO.File]::Open("$final.forge-part", 'Open', 'Read', 'Read')
+                        $held = [IO.File]::Open($part, 'Open', 'Read', 'Read')
+                        $stamp = [IO.File]::GetLastWriteTimeUtc($part)
+                        $pattern = 'checksum was wrong.*check.*again'
+                        $cost = 0
+                    } else {
+                        Set-Item function:script:Write-TransferMark { throw 'Record unavailable.' }
+                        $pattern = 'start again'
+                        $cost = 40
+                    }
+                    Complete-CheckRun $log.Starts[-1] $wrong
+                    $immediate = (Get-CheckAction).Content -eq 'Download' -and (Get-CheckDetail) -match $pattern
+                    $seen = $log.Starts.Count
+                    $log.Answer = $false
+                    Invoke-CheckClick (Get-CheckAction)
+                    $immediate = $immediate -and $log.Text -match $pattern -and $log.Text.Contains("$cost bytes to download")
+                    $local = Open-CheckLocal $part
+                    $localOk = if ($adviceCase -eq 'held') {
+                        $local -and (Get-CheckDetail) -match $pattern -and (Get-LocalModels | Where-Object Path -eq $part).State -eq 'check files'
+                    } else { -not $local -and -not [IO.File]::Exists($part) }
+                } finally {
+                    if ($reader) { $reader.Dispose() }
+                    if ($held) { $held.Dispose() }
+                    Set-Item function:script:Write-TransferMark $original
+                }
+                $script:mSelected = $repo
+                $alternate = Join-Path $root 'other'
+                [void][IO.Directory]::CreateDirectory($alternate)
+                Set-ModelsDir $alternate
+                Show-ModelDetail $detail
+                $isolated = (Get-CheckDetail) -notmatch $pattern
+                Set-ModelsDir $root
+                $item.Rel = "other/$leaf"
+                Show-ModelDetail $detail
+                $isolated = $isolated -and (Get-CheckDetail) -notmatch $pattern
+                $item.Rel = "one/$leaf"
+                Show-ModelDetail $detail
+                $again = (Get-CheckAction).Content -eq 'Download' -and (Get-CheckDetail) -match $pattern
+                Invoke-CheckClick (Get-CheckAction)
+                $again = $again -and $log.Text -match $pattern -and $log.Text -notmatch 'Continue' -and
+                    $log.Text.Contains("$cost bytes to download") -and $log.Starts.Count -eq $seen -and $log.Questions -eq 3
+                $verified = $true
+                if ($adviceCase -eq 'held') {
+                    [IO.File]::WriteAllBytes($part, [byte[]]::new(40))
+                    [IO.File]::SetLastWriteTimeUtc($part, $stamp)
+                    $log.Answer = $true
+                    Invoke-CheckClick (Get-CheckAction)
+                    $verified = $log.Starts.Count -eq 3 -and $log.Starts[-1].Argv[1] -ceq $part
+                    if ($verified) { Complete-CheckRun $log.Starts[-1] $sha }
+                    if ($log.Starts.Count -eq 4) { Complete-CheckRun $log.Starts[-1] }
+                    $verified = $verified -and $log.Starts.Count -eq 4 -and $log.Starts[-1].Argv[1] -ceq "$y.part" -and
+                        (Get-CheckDetail) -notmatch $pattern -and (Get-CheckAction).Content -eq 'Continue'
+                }
+                $safe = -not $log.Requests -and -not [IO.File]::Exists($final) -and [IO.FileInfo]::new("$y.part").Length -eq 40
+                Assert-Check ($immediate -and $localOk -and $isolated -and $again -and $verified -and $safe) "unsaved results guide this member only (MQ-view-advice-$adviceCase, immediate $immediate, Local $localOk, isolated $isolated, again $again, verified $verified, safe $safe)"
+            } finally { $script:unsavedChecks = $previous }
         }
     }
 
