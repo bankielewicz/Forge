@@ -4812,6 +4812,11 @@ function Get-TransferPlan($t, $claims = $null) {
             }
             return $p
         }
+        if ($m.Phase -ceq 'stable' -and -not $f -and $m.Offset -eq $m.Size) {
+            $p.Action = 'restart'
+            $p.Reason = 'The full part is no longer here. Download it again.'
+            return $p
+        }
         if ($m -and (-not $f -or $m.Offset -ne $f.Size -or $m.Written -ne $f.Written -or $m.Created -ne $f.Created)) { return $p }
         if (($m -and ($m.Sha -cne $t.Sha -or $m.Size -ne $t.Size)) -or ($f -and $f.Size -gt $t.Size)) {
             $p.Action = 'restart'
@@ -8054,6 +8059,22 @@ function Read-TransferOutput($s) {
     }
 }
 
+# A problem with a sibling stops the set, but does not erase this file's result.
+function Assert-CheckedMember($s) {
+    if (-not (Test-TransferStep $s) -or $script:taskCancel) { throw 'The check stopped.' }
+    $view = $script:dl.View
+    if (-not $view) { return }
+    $detail = $script:hfCache[$view.Repo]
+    if ($view.Epoch -ne $script:modelsEpoch -or $view.Root -cne $ModelsDir -or
+        -not [object]::ReferenceEquals($detail, $view.Detail) -or $detail.Repo -cne $view.Repo -or
+        $detail.Flags.Gated -or -not [object]::ReferenceEquals($s.Transfer, $script:dl.Transfer)) { throw 'The source changed.' }
+    $fresh = Get-ModelFileState $view.Model $view.Repo $s.Transfer.Claims
+    $member = $s.Member
+    $rows = @($fresh.Rows | Where-Object { $_.Path -ceq $member.Path })
+    if ($rows.Count -ne 1 -or $rows[0].Identity -cne $member.Identity -or $rows[0].Hint -cne $member.Hint -or
+        $rows[0].Plan.Action -ne 'check' -or $rows[0].Plan.Key -cne $member.Plan.Key) { throw 'Check the source of the part.' }
+}
+
 function Update-TransferStep($s) {
     if (-not (Test-TransferStep $s) -or $s.Run.Starting) { return }
     $run = $s.Run
@@ -8089,14 +8110,39 @@ function Update-TransferStep($s) {
             if ($run.Count -ne 1) { throw 'Forge could not read one checksum. Check this part again.' }
             if ($run.Digest -cne $p.Target.Sha) {
                 # Only a proved mismatch rejects the bytes. A later replacement can still pass.
-                if ($script:dl.View -and (Test-TransferStep $s)) { Assert-ModelPlan $script:dl.View $s.Transfer.Claims $s }
+                Assert-CheckedMember $s
                 $kept = [IO.Path]::Combine($p.Target.Dir, [guid]::NewGuid().ToString('N') + '.forge-kept')
-                $rejected = Set-TransferMark $p.Target $s.Transfer.Claims $p.Mark ([guid]::NewGuid().ToString('N')) 'rejected' $p.Facts
+                try {
+                    $rejected = Set-TransferMark $p.Target $s.Transfer.Claims $p.Mark ([guid]::NewGuid().ToString('N')) 'rejected' $p.Facts
+                } catch {
+                    # A reader can allow a check but prevent replacement of the record.
+                    # Move only if the old record and the checked input are still ours.
+                    try {
+                        Assert-CheckedMember $s
+                        $null = Get-TransferCheck $s
+                        Move-TransferFile $p.Target.Part $kept $p.Facts
+                    } catch { throw 'Forge could not save the wrong checksum result. Close programs using these files and check again.' }
+                    throw 'The checksum is wrong. Forge set the part aside. Close programs using the record and download again.'
+                }
                 try { Move-TransferFile $p.Target.Part $kept $p.Facts }
                 catch { throw 'The checksum is wrong. Close any program using this part and check it again.' }
-                Remove-TransferMark $p.Target $s.Transfer.Claims $rejected
+                # Keep the rejection so another part cannot turn this restart into Continue.
+                $next = Get-TransferPlan $p.Target $s.Transfer.Claims
+                if ($next.Action -ne 'restart' -or $next.Mark.Seal -cne $rejected.Seal) {
+                    throw 'The download record or part changed. Check the files again.'
+                }
                 if ($s.Transfer.Settle) { & $s.Transfer.Settle $s -Rejected }
                 throw 'The checksum does not match. Forge set this part aside.'
+            }
+            if ($p.Mark.Phase -ceq 'rejected') {
+                Assert-CheckedMember $s
+                $mark = Set-TransferMark $p.Target $s.Transfer.Claims $p.Mark ([guid]::NewGuid().ToString('N')) 'stable' $p.Facts
+                $next = Get-TransferPlan $p.Target $s.Transfer.Claims
+                if ($next.Action -ne 'check' -or $next.Mark.Seal -cne $mark.Seal -or $next.Facts.Key -cne $p.Facts.Key) {
+                    throw 'The replacement changed. Check the files again.'
+                }
+                $s.Member.Plan = $next
+                $s.Member.Have = $next.Have
             }
         }
         if (-not (Test-TransferStep $s)) { return }
@@ -16900,6 +16946,127 @@ if ($SelfTest) {
                 [Convert]::ToHexString([IO.File]::ReadAllBytes($image)) -ceq '0607' -and [IO.Directory]::GetFiles($shared).Length -eq 2
             Assert-Check ($safe -and (Get-ModelsData).files[$weights].repo -ceq $repo -and -not $log.Requests) "an unknown picture stays safe beside shared weights (MQ-owner-shared-$checkPicture, safe $safe)"
         }
+    }
+
+    foreach ($fault in 'marker', 'sibling', 'owner', 'both') {
+        Invoke-WithModelTransfer {
+            $log.Phase = "retry $fault"
+            $detail.Mmproj = $pic; $detail.Mmprojs = @($pic)
+            $y = Join-Path $dir $pic.Name
+            [IO.File]::WriteAllBytes("$y.part", [byte[]]::new(40))
+            [IO.File]::WriteAllBytes($final, [byte[]](6, 7))
+            $bad = [byte[]]::new(40); $bad[0] = 8
+            $wrong = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($bad))
+            Start-ModelDownload $model $repo -Confirmed
+            $writer = $log.Starts[0]
+            [IO.File]::WriteAllBytes($writer.Output, $bad)
+            Complete-CheckRun $writer
+            $mark = Read-TransferMark $root $final
+            $lockMark = $null; $lockPart = $null
+            try {
+                if ($fault -in 'marker', 'both') { $lockMark = [IO.File]::Open("$final.forge-part", 'Open', 'Read', 'Read') }
+                if ($fault -eq 'both') { $lockPart = [IO.File]::Open($part, 'Open', 'Read', 'Read') }
+                if ($fault -eq 'sibling') { [IO.File]::WriteAllBytes("$y.forge-old", [byte[]](9)) }
+                if ($fault -eq 'owner') { Set-PartSource $part 'other/Small-GGUF' }
+                Complete-CheckRun $log.Starts[1] $wrong
+            } finally {
+                if ($lockPart) { $lockPart.Dispose() }
+                if ($lockMark) { $lockMark.Dispose() }
+            }
+            $message = $ui.ModelsText.Text
+            $safe = $mark.Phase -ceq 'stable' -and $log.Starts.Count -eq 2 -and -not $script:activeTransfer -and
+                -not [IO.File]::Exists("$final.forge-lock") -and -not [IO.File]::Exists("$y.forge-lock") -and
+                [Convert]::ToHexString([IO.File]::ReadAllBytes($final)) -ceq '0607' -and
+                [Convert]::ToHexString([IO.File]::ReadAllBytes("$y.part")) -ceq ('00' * 40)
+            if ($fault -eq 'sibling') {
+                $safe = $safe -and [IO.File]::ReadAllBytes("$y.forge-old")[0] -eq 9
+                [IO.File]::Delete("$y.forge-old")
+            }
+            $script:otherSource = @{}
+            Show-ModelDetail $detail
+            $cost = Get-DownloadNeed (Get-ModelFileState $model $repo).Rows
+            if ($fault -in 'owner', 'both') {
+                $result = [IO.File]::Exists($part) -and [IO.File]::ReadAllBytes($part)[0] -eq 8 -and
+                    (Read-TransferMark $root $final).Seal -ceq $mark.Seal -and
+                    $(if ($fault -eq 'both') { $message -match 'could not save' } else { (Get-ModelsData).parts[$part] -ceq 'other/Small-GGUF' })
+            } else {
+                $kept = [IO.Directory]::GetFiles($dir, '*.forge-kept')
+                $result = $cost -eq 40 -and (Get-CheckAction).Content -eq 'Download' -and $kept.Length -eq 1 -and
+                    [Convert]::ToHexString([IO.File]::ReadAllBytes($kept[0])) -ceq [Convert]::ToHexString($bad)
+                $log.Answer = $false
+                Invoke-CheckClick (Get-CheckAction)
+                $result = $result -and $log.Questions -eq 1 -and $log.Text.Contains('40 bytes to download') -and $log.Starts.Count -eq 2
+                $log.Answer = $true
+                Invoke-CheckClick (Get-CheckAction)
+                $result = $result -and $log.Starts.Count -eq 3 -and $log.Starts[-1].Registered
+            }
+            Assert-Check ($safe -and $result -and -not $log.Requests) "a mismatch depends on the checked file and its own claim (MQ-retry-$fault, safe $safe, cost $cost, result $result)"
+        }
+    }
+
+    foreach ($retryCase in 'good', 'bad', 'missing') {
+        Invoke-WithModelTransfer {
+            $log.Phase = "retry $retryCase"
+            $detail.Mmproj = $pic; $detail.Mmprojs = @($pic)
+            $y = Join-Path $dir $pic.Name
+            [IO.File]::WriteAllBytes("$y.part", [byte[]]::new(40))
+            [IO.File]::WriteAllBytes($final, [byte[]](6, 7))
+            $bad = [byte[]]::new(40); $bad[0] = 8
+            $wrong = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($bad))
+            [IO.File]::WriteAllBytes($part, $bad)
+            $stamp = [IO.File]::GetLastWriteTimeUtc($part)
+            Set-Favorite 'else/Other' $true
+            $held = [IO.File]::Open($part, 'Open', 'Read', 'Read')
+            try {
+                Start-ModelDownload $model $repo -Confirmed
+                Complete-CheckRun $log.Starts[0] $wrong
+            } finally { $held.Dispose() }
+            if ($retryCase -eq 'good') {
+                [IO.File]::WriteAllBytes($part, [byte[]]::new(40))
+                [IO.File]::SetLastWriteTimeUtc($part, $stamp)
+            }
+            $local = Open-CheckLocal $part
+            $show = $ui.ModelsDetail.Children | Where-Object { $_ -is [Windows.Controls.StackPanel] } |
+                ForEach-Object { $_.Children } | Where-Object { $_.Content -like 'Show*model*' } | Select-Object -First 1
+            Invoke-CheckClick $show
+            Invoke-CheckClick (Get-CheckAction)
+            $second = $log.Starts.Count -eq 2 -and $log.Starts[-1].Argv[1] -ceq $part -and $log.Questions -eq 1
+            if ($second) { Complete-CheckRun $log.Starts[-1] $(switch ($retryCase) { 'good' { $sha } 'bad' { $wrong } default { '' } }) }
+            if ($log.Starts.Count -eq 3) { Complete-CheckRun $log.Starts[-1] }
+            $cost = Get-DownloadNeed (Get-ModelFileState $model $repo).Rows
+            $safe = $local -and $show -and $second -and [IO.File]::ReadAllBytes($final)[0] -eq 6 -and
+                -not [IO.File]::Exists($y) -and -not $log.Jobs.Count -and 'else/Other' -in @(Get-Favorites)
+            if ($retryCase -eq 'good') {
+                $log.Space = 0
+                $row = Open-CheckLocal $part
+                $credit = $row -and (Get-CheckDetail) -notmatch 'wrong' -and $cost -eq 0 -and $log.Starts.Count -eq 3
+                Start-ModelDownload $model $repo -Confirmed
+                if ($log.Starts.Count -eq 4) { Complete-CheckRun $log.Starts[-1] $sha }
+                if ($log.Starts.Count -eq 5) { Complete-CheckRun $log.Starts[-1] $sha }
+                $result = $credit -and $log.Starts.Count -eq 5 -and -not $log.Jobs.Count -and
+                    [IO.FileInfo]::new($final).Length -eq 40 -and [IO.File]::Exists($y)
+            } elseif ($retryCase -eq 'bad') {
+                $log.Answer = $false
+                Invoke-CheckClick (Get-CheckAction)
+                $result = $cost -eq 40 -and -not [IO.File]::Exists($part) -and $log.Starts.Count -eq 2 -and $log.Questions -eq 2
+            } else { $result = $cost -eq 40 -and (Read-TransferMark $root $final).Phase -eq 'rejected' }
+            Assert-Check ($result -and $safe -and -not $log.Requests) "the next check keeps its own result when another file fails (MQ-retry-$retryCase, safe $safe, cost $cost, starts $($log.Starts.Count))"
+        }
+    }
+
+    Invoke-WithModelTransfer {
+        $log.Phase = 'held before drain'
+        [IO.File]::WriteAllBytes($part, [byte[]]::new(40))
+        Start-ModelDownload $model $repo -Confirmed
+        $r = $log.Starts[0]; $r.Drain = $false
+        $held = [IO.File]::Open($part, 'Open', 'Write', 'ReadWrite')
+        try { Complete-CheckRun $r $sha } finally { $held.Dispose() }
+        $ended = -not $script:step -and -not $script:setupBusy
+        $r.Drain = $true
+        Update-Tasks
+        $free = $false
+        try { [IO.File]::Open($part, 'Open', 'ReadWrite', 'None').Dispose(); $free = $true } catch { }
+        Assert-Check ($ended -and $free -and -not [IO.File]::Exists($final)) "an open writer prevents waiting for late proof (MQ-retry-drain, ended $ended, free $free)"
     }
 
     $pumpHf = { param($max) for ($i = 0; $i -lt $max -and ($script:hfJobs.Count -or $script:fitQueue.Count); $i++) { Start-Sleep -Milliseconds 100; Update-HfJobs } }
