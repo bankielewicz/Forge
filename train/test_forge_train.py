@@ -3636,3 +3636,448 @@ class SmokeControllerTests(unittest.TestCase):
                                         ("conversion", True, True), ("inspection", True, True)])
                 self.assertEqual(len(job.commands), 3)
                 self.assertEqual(code, 0)
+
+
+class JsonBlocks(io.RawIOBase):
+    """Give one block per read. Refuse any read after the last one supplied."""
+
+    def __init__(self, blocks):
+        super().__init__()
+        self.blocks = iter(blocks)
+        self.requests = []
+
+    def readable(self):
+        return True
+
+    def read(self, size=-1):
+        self.requests.append(size)
+        block = next(self.blocks, None)
+        if self.closed or size <= 0 or block is None:
+            raise AssertionError("Unexpected read")
+        if isinstance(block, OSError):
+            raise block
+        if len(block) > size:
+            raise AssertionError("Requested fewer bytes than the supplied block")
+        return block
+
+
+class JsonFileCase(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.path = Path(folder.name) / "my rows.jsonl"
+        self.parquet = Mock(side_effect=AssertionError("Unexpected Parquet read"))
+        self.addCleanup(self.parquet.assert_not_called)
+
+    def read(self, count):
+        return forge_train.read_rows(str(self.path), count, self.parquet)
+
+    def accepted(self, data, count):
+        self.path.write_bytes(data)
+        try:
+            rows = self.read(count)
+        except (ValueError, RecursionError):
+            raise self.failureException("Rejected a valid prefix") from None
+        self.assertIs(type(rows), list)
+        return rows
+
+    def rejected(self, data, count, reason):
+        self.path.write_bytes(data)
+        with self.assertRaises(ValueError) as caught:
+            self.read(count)
+        error = caught.exception
+        self.assertTrue(type(error) is ValueError and str(error) == reason, "Expected " + reason)
+
+
+class JsonLineTests(JsonFileCase):
+    @contextmanager
+    def source(self, *blocks):
+        self.path.touch()
+        stream = JsonBlocks(blocks)
+
+        def open_input(path, mode="r", *, encoding=None):
+            self.assertTrue(path == self.path and not stream.closed)
+            if mode == "rb" and encoding is None:
+                return stream
+            self.assertTrue(mode == "r" and encoding == "utf-8-sig")
+            return io.TextIOWrapper(stream, encoding=encoding)
+
+        with patch.object(Path, "open", autospec=True, side_effect=open_input) as opened:
+            yield
+        self.assertEqual(opened.call_count, 1)
+        self.assertTrue(stream.closed)
+        self.assertEqual(len(stream.requests), len(blocks))
+
+    def test_invalid_utf8_in_the_same_block_only_matters_inside_the_limit(self):
+        for case, end in enumerate((b"\n", b"\r", b"\r\n"), 1):
+            data = b"{}" + end + b'{"unused":"\xff"}'
+            with self.subTest(case=case, count=1):
+                self.assertTrue(self.accepted(data, 1) == [{}])
+            with self.subTest(case=case, count=2):
+                self.rejected(data, 2, "Invalid UTF-8 on line 2.")
+
+    def test_encoding_errors_name_the_physical_line(self):
+        for case, tail in enumerate((b"\xfe", b'{"x":"\xc0\x80"}', b'{"x":"\xed\xa0\x80"}',
+                                     b'{"x":"\xf0\x9f\x98'), 1):
+            with self.subTest(case=case):
+                self.rejected(b'\r\n{}\r \n' + tail, 2, "Invalid UTF-8 on line 4.")
+        utf16 = b"\xff\xfe{\x00}\x00"
+        self.rejected(utf16, 1, "Invalid UTF-8 on line 1.")
+
+    def test_one_bom_only_at_byte_zero_and_no_trim_or_encoding_guess(self):
+        bom = b"\xef\xbb\xbf"
+        for case, data in enumerate((bom + bom + b"{}", b"{\x00}\x00", b"\x1c{}", b"{}\xc2\xa0"), 1):
+            with self.subTest(case=case):
+                self.rejected(data, 1, "Invalid JSON on line 1.")
+        self.rejected(bom + b"{}\r" + bom + b"{}", 2, "Invalid JSON on line 2.")
+        self.rejected(b"{}\n\n{", 2, "Invalid JSON on line 3.")
+
+    def test_python_blank_lines_and_unicode_inside_an_unterminated_object(self):
+        blanks = "\t\v\f\x1c\x1d\x1e\x1f \x85\xa0\u1680\u2000\u200a\u2028\u2029\u202f\u205f\u3000"
+        value = " \u00e9\ufeff\x85\u2028\u2029\U0001f600 "
+        data = '\ufeff\r' + blanks + '\r\n\n \t{"text":"' + value + '"} \t'
+        self.assertTrue(self.accepted(data.encode("utf-8"), 9) == [{"text": value}])
+        self.rejected(data.encode("utf-8") + b"\r[", 9, "Invalid JSON on line 5.")
+
+    def test_short_reads_split_bom_character_and_crlf(self):
+        head = '\ufeff{"text":"\U0001f600"}\r'.encode("utf-8")
+        with self.source(*(head[i:i + 1] for i in range(len(head))), b"\n\r", b"\n\n{}", b""):
+            self.assertTrue(self.read(3) == [{"text": "\U0001f600"}, {}])
+        with self.source(b"{}\r", b"\n\n\r", b"x\n"):
+            with self.assertRaises(ValueError) as caught:
+                self.read(2)
+            self.assertTrue(str(caught.exception) == "Invalid JSON on line 4.")
+
+    def test_stop_on_cr_without_reading_again_even_at_the_maximum(self):
+        with self.source(b"{}\r"):
+            self.assertTrue(self.read(1) == [{}])
+        with self.source(*([b"{}\n" * 1000] * 19), b"{}\n" * 999 + b"{}\r"):
+            self.assertEqual(len(self.read(30000)), 20000)
+
+    def test_input_error_before_the_limit_propagates_and_closes_the_stream(self):
+        fault = OSError("Read failed")
+        with self.source(b"{}\n{", fault):
+            with self.assertRaises(OSError) as caught:
+                self.read(2)
+            self.assertIs(caught.exception, fault)
+
+    def test_long_row_and_short_file_end(self):
+        value = "  " + "abcd\u00e9" * 50000 + "  "
+        data = ('{"text":"' + value + '"}\r{}').encode("utf-8")
+        self.assertTrue(self.accepted(data, 200) == [{"text": value}, {}])
+        self.assertTrue(self.accepted(b"\xef\xbb\xbf \n\r\n", 1) == [])
+
+    def test_recipes_count_unusable_objects_without_replacement(self):
+        for count in (1, 200, 2000, 20000):
+            data = b"{}\n" * (count - 1) + b"\n{}\n"
+            with self.subTest(count=count):
+                rows = self.accepted(data + b'{"text":"next"}\n', count)
+                self.assertEqual(len(rows), count)
+                tokenizer = Tokenizer({})
+                examples, skipped = forge_train.make_examples(rows, tokenizer, 2, "text", "text", None, None)
+                self.assertTrue(not examples and skipped == count and not tokenizer.calls)
+            with self.subTest(count=count, case=2):
+                self.assertEqual(len(self.accepted(data + b"\xff", count)), count)
+
+    def test_bad_object_on_line_20001_inside_and_outside_the_limit(self):
+        prefix = b"{}\n" * 19999 + b"\n"
+        bad = b'{"text":"ok",}'
+        self.rejected(prefix + bad, 20000, "Invalid JSON on line 20001.")
+        checked = prefix + b'{"text":"last"}\r'
+        for case, tail in enumerate((bad, b"\n" + bad, b"\xff", b"\n\xff"), 1):
+            with self.subTest(case=case):
+                rows = self.accepted(checked + tail, 20000)
+                self.assertTrue(len(rows) == 20000 and rows[-1] == {"text": "last"})
+
+    def test_oversized_request_caps_only_json_lines(self):
+        data = b"{}\n" * 20000
+        self.assertEqual(len(self.accepted(data + b"{}", 20001)), 20000)
+        self.assertEqual(len(self.accepted(data + b"{", 30000)), 20000)
+        path = self.path.with_suffix(".parquet")
+        path.touch()
+        reader = Mock(return_value=[{}])
+        self.assertTrue(forge_train.read_rows(path, 30000, reader) == [{}])
+        reader.assert_called_once_with(path, 30000)
+
+    def test_reopen_the_path_after_equal_size_and_date_edits(self):
+        original = b'{"text":"a"}\n'
+        self.assertTrue(self.accepted(original, 1) == [{"text": "a"}])
+        facts = self.path.stat()
+        for case, key in enumerate(("text", "next"), 1):
+            with self.subTest(case=case):
+                self.path.write_bytes(('{"' + key + '":"b"}\n').encode("ascii"))
+                os.utime(self.path, ns=(facts.st_atime_ns, facts.st_mtime_ns))
+                now = self.path.stat()
+                self.assertTrue((now.st_size, now.st_mtime_ns) == (facts.st_size, facts.st_mtime_ns))
+                self.assertTrue(self.read(1) == [{key: "b"}])
+
+
+# Shared JSON Lines cases. Each line follows the first object and a blank line.
+JSON_PREFIX = b'\xef\xbb\xbf{"text":"first"}\r\n\x1c\r'
+JSON_CASES = (
+    r'{"text":"\ud83d\ude00","unused":["\u0000"]}',
+    r'{"text":"\\ud83d","unused":"\"}][{\\","copy":"ok"}',
+    r'{"text":"first","\u0074ext":"last","Text":"other"}',
+    r'{"text":"ok","unused":-42,"n":1.5e-3}',
+    r'{"text":"\ud83d"}',
+    r'{"text":"ok","unused":{"bad":["\ude00"]}}',
+    r'{"text":"ok","unused":{"\ud83d":0}}',
+    r'{"text":"ok","unused":["\ud83d"],"unused":1}',
+    r'{"text":"ok","unused":"\ud83dX\ude00"}',
+    r'{"text":"ok","unused":NaN}',
+    r'{"text":"ok","unused":Infinity}',
+    r'{"text":"ok","unused":-Infinity}',
+    r'{"text":"ok",}',
+    r'["text"]',
+    r'{"text":"ok"} {"text":"more"}',
+    r'{"text":"ok","unused":{"x":"\udc00","x":0}}',
+)
+DEPTH_ERROR = "Line 3 has more than 64 levels of objects and lists."
+INTEGER_ERROR = "Line 3 has a whole number with more than 4,300 digits."
+PAIR_ERROR = "Line 3 has an incomplete Unicode escape pair. Replace it with the full character."
+SYNTAX_ERROR = "Invalid JSON on line 3."
+OBJECT_ERROR = "Expected a JSON object on line 3."
+
+
+def long_json_cases():
+    digits = "7" * 4301
+    middle = (
+        "[" * 63 + "0" + "]" * 63, "[" * 64 + "0" + "]" * 64,
+        "-" + digits[:-1], "-" + digits, '"' + digits + '"',
+        "-" + digits + ".0", "-" + digits + "e0",
+    )
+    return tuple('{"text":"ok","unused":' + item + ',"unused":0}' for item in middle)
+
+
+class JsonObjectTests(JsonFileCase):
+    def row(self, line):
+        rows = self.accepted(JSON_PREFIX + line.encode("ascii"), 2)
+        self.assertTrue(len(rows) == 2 and rows[0] == {"text": "first"})
+        self.assertIs(type(rows[1]), dict)
+        return rows[1]
+
+    def invalid(self, line, reason):
+        self.rejected(JSON_PREFIX + line.encode("ascii"), 2, reason)
+
+    def test_shared_line_counts_lengths_and_digests(self):
+        for lines, count, size, digest in (
+            (JSON_CASES, 16, 554, "caf76633e38f61e2b0f3a3dbbe6037920fdcee59969e467e114c08792453debf"),
+            (long_json_cases(), 7, 22015, "fb8050d2a4d398943c850e05b875c7545eeab4240301a45a25eb305ec139d2ed"),
+        ):
+            data = ("\n".join(lines) + "\n").encode("ascii")
+            self.assertEqual((len(lines), len(data), hashlib.sha256(data).hexdigest()), (count, size, digest))
+
+    def test_shared_literal_lines(self):
+        results = (
+            {"text": "\U0001f600", "unused": ["\x00"]},
+            {"text": r"\ud83d", "unused": '"}][{\\', "copy": "ok"},
+            {"text": "last", "Text": "other"},
+            {"text": "ok", "unused": -42, "n": 0.0015},
+            PAIR_ERROR, PAIR_ERROR, PAIR_ERROR, PAIR_ERROR, PAIR_ERROR,
+            SYNTAX_ERROR, SYNTAX_ERROR, SYNTAX_ERROR, SYNTAX_ERROR, OBJECT_ERROR, SYNTAX_ERROR, PAIR_ERROR,
+        )
+        for case, (line, expected) in enumerate(zip(JSON_CASES, results, strict=True), 1):
+            with self.subTest(case=case):
+                if isinstance(expected, str):
+                    self.invalid(line, expected)
+                else:
+                    self.assertTrue(list(self.row(line).items()) == list(expected.items()))
+
+    def test_shared_long_lines_before_duplicate_removal(self):
+        failures = {2: DEPTH_ERROR, 4: INTEGER_ERROR}
+        for case, line in enumerate(long_json_cases(), 1):
+            with self.subTest(case=case):
+                if case in failures:
+                    self.invalid(line, failures[case])
+                else:
+                    row = self.row(line)
+                    self.assertTrue(list(row.items()) == [("text", "ok"), ("unused", 0)])
+                    self.assertIs(type(row["unused"]), int)
+
+    def test_nested_objects_count_the_root_and_ignore_quoted_delimiters(self):
+        value = '"\\' + "[{" * 100 + '\\"' + "}]" * 100 + "\\"
+        inside = json.dumps(value)
+        line = '{"x":' * 64 + inside + "}" * 64
+        node = self.row(line)
+        for _ in range(64):
+            self.assertTrue(type(node) is dict and list(node) == ["x"])
+            node = node["x"]
+        self.assertTrue(node == value)
+        too_deep = '{"x":' + line + "}"
+        self.invalid(too_deep, DEPTH_ERROR)
+
+    def test_mixed_containers_are_checked_before_python_recursion(self):
+        for case, levels in enumerate((32, 1200), 1):
+            with self.subTest(case=case):
+                line = '{"x":[' * levels + "{}" + "]}" * levels
+                try:
+                    self.invalid(line, DEPTH_ERROR)
+                except RecursionError:
+                    raise self.failureException("Nesting reached the runtime limit") from None
+
+    def test_integer_tokens_keep_their_type_and_count_digits_without_sign(self):
+        digits = "7" * 4300
+        magnitude = (10 ** 4300 - 1) // 9 * 7
+        for case, (sign, expected) in enumerate((("", magnitude), ("-", -magnitude)), 1):
+            with self.subTest(case=case):
+                token = sign + digits
+                row = self.row('{"text":' + token + "}")
+                self.assertTrue(type(row["text"]) is int and row["text"] == expected)
+                self.assertTrue(forge_train.make_messages(row, "text", "text", None, None) is None)
+                too_long = '{"unused":[' + token + "7]}"
+                self.invalid(too_long, INTEGER_ERROR)
+
+    def test_digit_limit_excludes_text_fractions_and_exponents(self):
+        digits = "9" * 4301
+        row = self.row('{"text":"' + digits + '","a":0.' + digits + ',"b":1e-' + digits +
+                       ',"c":' + digits + '.0,"d":' + digits + 'E0}')
+        self.assertTrue(row["text"] == digits)
+        self.assertTrue(all(type(row[k]) is float for k in "abcd"))
+        self.assertTrue(row["a"] == 1.0 and row["b"] == 0.0)
+        self.assertTrue(math.isinf(row["c"]) and math.isinf(row["d"]))
+
+    def test_lone_escape_in_a_key_or_nested_array(self):
+        for case, escape in enumerate((r"\ud800", r"\uDBFF", r"\udc00", r"\uDFFF"), 1):
+            for index, line in enumerate(('{"' + escape + '":0}', '{"x":[["' + escape + '"]]}',
+                                          '{"chat":[{"' + escape + '":"ok"}]}'), 1):
+                with self.subTest(case=case, index=index):
+                    self.invalid(line, PAIR_ERROR)
+        row = self.row(r'{"\ud800\udc00":"\udbff\udfff","x":"\\udc00"}')
+        self.assertTrue(row == {"\U00010000": "\U0010ffff", "x": r"\udc00"})
+
+    def test_invalid_values_hidden_by_decoded_duplicates_or_a_parent(self):
+        lines = (
+            r'{"x":"\ud800","\u0078":"ok"}',
+            r'{"a":{"v":[["\udc00"]]},"\u0061":{}}',
+            r'{"messages":[{"role":"\ud800","\u0072ole":"user"}]}',
+            r'{"messages":[{"\udfff":1}],"messages":[]}',
+            r'{"x":[{"v":"\ud800","v":"ok"}]}',
+            r'{"x":"\ud800\\udc00"}',
+        )
+        for case, line in enumerate(lines, 1):
+            with self.subTest(case=case):
+                self.invalid(line, PAIR_ERROR)
+
+    def test_bare_constants_are_invalid_json_even_in_unused_fields(self):
+        for case, token in enumerate(("NaN", "Infinity", "-Infinity"), 1):
+            with self.subTest(case=case):
+                self.invalid('{"x":' + token + ',"x":0}', SYNTAX_ERROR)
+
+    def test_strict_json_grammar_and_top_level(self):
+        for case, line in enumerate(('{"a":1,}', '{} // x', '{}{}', '{"x":01}', '{"x":"\t"}',
+                                     r'{"x":"\uDDD"}', '{"x":+1}', '/* x */ {}', '{"a":1.}'), 1):
+            with self.subTest(case=case):
+                self.invalid(line, SYNTAX_ERROR)
+        for case, line in enumerate(("[]", "true", "42", "null", '"s"'), 1):
+            with self.subTest(case=case):
+                self.invalid(line, OBJECT_ERROR)
+
+    def test_duplicate_chat_fields_keep_order_and_role_fallback(self):
+        row = self.row(r'{"chat":[{"role":"gpt","content":"old","\u0072ole":"human",'
+                       r'"Content":"other","\u0063ontent":" first "},'
+                       r'{"role":"user","content":"\u001c","from":"gpt","value":"next\u0000"}]}')
+        first = row["chat"][0]
+        fields = [("role", "human"), ("content", " first "), ("Content", "other")]
+        self.assertTrue(list(first.items()) == fields)
+        messages = forge_train.make_messages(row, "chat", "chat", None, None)
+        self.assertTrue(messages == [{"role": "user", "content": " first "},
+                                     {"role": "assistant", "content": "next\x00"}])
+        for case, (line, expected) in enumerate(((r'{"text":"\u001c"}', None),
+                                                 (r'{"text":" \u0000 "}', " \x00 ")), 1):
+            with self.subTest(case=case):
+                actual = forge_train.make_messages(self.row(line), "text", "text", None, None)
+                self.assertTrue(actual == expected)
+
+    def test_first_bad_line_wins_over_a_later_invalid_byte(self):
+        for case, (line, reason) in enumerate(((long_json_cases()[1], DEPTH_ERROR),
+                                               (long_json_cases()[3], INTEGER_ERROR),
+                                               (JSON_CASES[4], PAIR_ERROR)), 1):
+            with self.subTest(case=case):
+                data = b"\r\n\n{}\r\r" + line.encode("ascii") + b"\n\xff"
+                self.rejected(data, 3, reason.replace("Line 3", "Line 5"))
+
+
+class JsonRunTests(JsonFileCase):
+    def setUp(self):
+        super().setUp()
+        self.folder = self.path.parent / "stand-in"
+        self.folder.mkdir()
+        for name in ("config.json", "weights.safetensors"):
+            (self.folder / name).touch()
+        self.adapter = self.path.parent / "adapter"
+
+    def invoke(self, count, problem=None):
+        argv = [
+            "--model", str(self.folder), "--data", str(self.path), "--out", str(self.adapter),
+            "--kind", "text", "--column", "text", "--rows", str(count), "--passes", "1",
+            "--tokens", "8", "--accumulate", "1", "--rank", "8", "--rate", "0.0002",
+            "--steps", "1", "--cpu",
+        ]
+        output = Output()
+        tokenizer = Mock(spec=["encode"])
+        model, optimizer = object(), object()
+        parts = Mock(spec=["load", "read_parquet", "train_example", "step", "save"])
+        parts.load.return_value = (tokenizer, model, optimizer)
+        parts.read_parquet.side_effect = AssertionError("Unexpected Parquet read")
+        clock = Mock(side_effect=[1, 2])
+        if problem:
+            for action in (tokenizer.encode, parts.train_example, parts.step, parts.save, clock):
+                action.side_effect = AssertionError("Unexpected work after invalid input")
+        else:
+            tokenizer.encode.return_value = [7, 8]
+            parts.train_example.return_value = 2.25
+
+        with patch.dict(os.environ, {"HF_HUB_OFFLINE": "1"}), patch.object(
+                forge_train, "make_examples", wraps=forge_train.make_examples) as examples:
+            status = forge_train.main(argv, parts, output, clock)
+
+        calls = [call.load(self.folder, 8, 0.0002, True)]
+        expected = [{"forge": 1, "event": "phase", "phase": "load"}]
+        if problem:
+            expected.append({"forge": 1, "event": "error", "kind": "other", "text": "ValueError: " + problem})
+        else:
+            calls.extend([call.train_example(model, [7, 8], 1), call.step(optimizer),
+                          call.save(model, self.adapter)])
+            expected.extend([
+                {"forge": 1, "event": "phase", "phase": "train"},
+                {"forge": 1, "event": "step", "step": 1, "of": 1, "loss": 2.25, "gpuMiB": 0, "seconds": 1.0},
+                {"forge": 1, "event": "phase", "phase": "save"},
+                {"forge": 1, "event": "done", "adapter": str(self.adapter), "loss": 2.25},
+            ])
+        self.assertEqual(status, int(bool(problem)))
+        self.assertTrue(output.getvalue() == "".join(json.dumps(event) + "\n" for event in expected),
+                        "Expected only the exact events for this run")
+        self.assertEqual(len(output.flushes), len(expected))
+        self.assertTrue(parts.mock_calls == calls)
+        if problem:
+            self.assertFalse(examples.called or tokenizer.mock_calls or clock.called or self.adapter.exists())
+        else:
+            self.assertTrue(examples.call_count == 1 and clock.mock_calls == [call(), call()])
+            self.assertTrue(tokenizer.mock_calls == [call.encode(" \U0001f600 ", add_special_tokens=True)])
+
+    def test_replaced_file_reports_load_then_only_the_line_and_cause(self):
+        cases = (
+            (long_json_cases()[1].encode("ascii"), DEPTH_ERROR),
+            (long_json_cases()[3].encode("ascii"), INTEGER_ERROR),
+            (JSON_CASES[7].encode("ascii"), PAIR_ERROR),
+            (b'{"unused":"\xff"}', "Invalid UTF-8 on line 3."),
+        )
+        for case, (tail, reason) in enumerate(cases, 1):
+            with self.subTest(case=case):
+                original = JSON_PREFIX + b"{}".ljust(len(tail))
+                self.assertTrue(self.accepted(original, 2) == [{"text": "first"}, {}])
+                facts = self.path.stat()
+                replacement = self.path.with_suffix(".tmp")
+                replacement.write_bytes(JSON_PREFIX + tail)
+                os.utime(replacement, ns=(facts.st_atime_ns, facts.st_mtime_ns))
+                replacement.replace(self.path)
+                now = self.path.stat()
+                self.assertTrue((now.st_size, now.st_mtime_ns) == (facts.st_size, facts.st_mtime_ns))
+                self.invoke(2, reason)
+
+    def test_supplementary_text_succeeds_with_a_damaged_tail(self):
+        first = br'{"text":" \ud83d\ude00 "}' + b"\r"
+        for case, tail in enumerate((b"", b"\n\xff", JSON_CASES[4].encode("ascii")), 1):
+            with self.subTest(case=case):
+                self.path.write_bytes(first + tail)
+                self.invoke(1)

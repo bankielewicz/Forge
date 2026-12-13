@@ -5,6 +5,7 @@ import errno
 import json
 import math
 import os
+import re
 import stat
 from numbers import Number
 from pathlib import Path
@@ -172,6 +173,96 @@ def read_parquet_rows(file, limit, open_parquet):
     return rows
 
 
+def _json_lines(stream):
+    """Yield each physical line before decoding any of the following bytes."""
+    line = bytearray()
+    after_cr = False
+    while block := stream.read(64 * 1024):
+        start = 0
+        for end in re.finditer(rb"[\r\n]", block):
+            # A CR ends the line now. Its LF may be in the next block.
+            if not (after_cr and end.start() == start and end[0] == b"\n"):
+                line.extend(block[start:end.start()])
+                yield line
+                line = bytearray()
+            after_cr = end[0] == b"\r"
+            start = end.end()
+        if start < len(block):
+            line.extend(block[start:])
+            after_cr = False
+    if line:
+        yield line
+
+
+def _check_json_depth(line, number):
+    # Check before the decoder can reach its own recursion limit.
+    depth = 0
+    quoted = escaped = False
+    for char in line:
+        if escaped:
+            escaped = False
+        elif quoted and char == "\\":
+            escaped = True
+        elif char == '"':
+            quoted = not quoted
+        elif not quoted:
+            if char in "[{":
+                depth += 1
+                if depth > 64:
+                    raise ValueError(f"Line {number} has more than 64 levels of objects and lists.")
+            elif char in "]}":
+                depth -= 1
+
+
+def _check_json_strings(value, number):
+    # The object hook has already checked each nested dictionary.
+    if isinstance(value, str):
+        if re.search(r"[\ud800-\udfff]", value):
+            raise ValueError(
+                f"Line {number} has an incomplete Unicode escape pair. Replace it with the full character."
+            )
+    elif isinstance(value, list):
+        for item in value:
+            _check_json_strings(item, number)
+
+
+def _json_object(line, number):
+    def integer(token):
+        digits = token.removeprefix("-")
+        if len(digits) > 4300:
+            raise ValueError(f"Line {number} has a whole number with more than 4,300 digits.")
+        # Keep each conversion below even the smallest Python digit limit.
+        if len(digits) <= 512:
+            return int(token)
+        value = 0
+        for start in range(0, len(digits), 512):
+            group = digits[start:start + 512]
+            value = value * 10 ** len(group) + int(group)
+        return -value if token.startswith("-") else value
+
+    def reject_constant(token):
+        raise ValueError(f"Invalid JSON on line {number}.")
+
+    def checked_object(pairs):
+        # Check all occurrences before the last value wins.
+        for key, value in pairs:
+            _check_json_strings(key, number)
+            _check_json_strings(value, number)
+        return dict(pairs)
+
+    _check_json_depth(line, number)
+    try:
+        row = json.loads(
+            line, parse_int=integer, parse_constant=reject_constant, object_pairs_hook=checked_object
+        )
+    except json.JSONDecodeError:
+        raise ValueError(f"Invalid JSON on line {number}.") from None
+    if not isinstance(row, dict):
+        _check_json_strings(row, number)
+        raise ValueError(f"Expected a JSON object on line {number}.")
+    return row
+
+
 def read_rows(path, count, read_parquet):
     path = Path(path)
     rows = []
@@ -185,18 +276,17 @@ def read_rows(path, count, read_parquet):
     elif not path.is_file():
         raise FileNotFoundError(f"Data file or folder not found: {path}")
     elif path.name.endswith(".jsonl"):
-        with path.open(encoding="utf-8-sig") as stream:
-            for number, line in enumerate(stream, start=1):
+        limit = min(count, 20000)
+        with path.open("rb") as stream:
+            for number, raw in enumerate(_json_lines(stream), start=1):
+                try:
+                    line = raw.decode("utf-8-sig" if number == 1 else "utf-8")
+                except UnicodeDecodeError:
+                    raise ValueError(f"Invalid UTF-8 on line {number}.") from None
                 if not line.strip():
                     continue
-                try:
-                    row = json.loads(line)
-                except json.JSONDecodeError:
-                    raise ValueError(f"Invalid JSON on line {number}.") from None
-                if not isinstance(row, dict):
-                    raise ValueError(f"Expected a JSON object on line {number}.")
-                rows.append(row)
-                if len(rows) == count:
+                rows.append(_json_object(line, number))
+                if len(rows) == limit:
                     break
         return rows
     elif path.name.endswith(".parquet"):
