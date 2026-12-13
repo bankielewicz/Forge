@@ -22443,6 +22443,74 @@ if ($SelfTest) {
         } finally { ${function:Save-DatasetsData} = $log.CountSplitSave }
     }
 
+    Invoke-WithSplitControls 'mapped' {
+        $priorRecords = $script:dRecords
+        try {
+            Write-CheckIndexBytes $script:datasetsFile $dsViewChoice
+            $script:dRecords = $null
+            $cardNow = Open-CheckSaveCard
+            $manifest = Get-CheckIndexManifest
+            Set-CheckSplitParts
+            $disk = Get-CheckIndexDisk
+            $started = Start-CheckButtonTransfer
+            $firstPlan = $log.Plan
+            Complete-CheckSplitStep $dsIndexX
+            $writer = $script:step.Run.Runner
+            $owner = $script:activeTransfer
+            Invoke-CheckClick $stopButton
+            Update-DatasetButtons
+            $boxes = @(Get-CheckDatasetBoxes)
+            $locked = $boxes.Count -eq 2 -and [object]::ReferenceEquals($boxes[0], $cardNow.AskBox) -and
+                [object]::ReferenceEquals($boxes[1], $cardNow.AnswerBox) -and -not $boxes[0].IsEnabled -and
+                -not $boxes[1].IsEnabled -and $boxes[0].SelectedItem -ceq 'Ticket' -and $boxes[1].SelectedItem -ceq '-reply'
+            $waiting = $started -and $script:taskCancel -and (Test-WorkRuns) -and $writer.Registered -and $writer.SawHook -and
+                $writer.Stops -eq 1 -and $writer.SeenCancel -and -not $writer.P.HasExited -and $firstPlan.Handle.CanRead -and
+                [object]::ReferenceEquals($owner, $script:activeTransfer) -and $owner.Claims.Count -and
+                [object]::ReferenceEquals($writer, $script:step.Run.Runner) -and [IO.File]::ReadAllText($writer.Output) -ceq '123' -and
+                $firstPlan.Mapping -ceq '["Ticket","-reply"]' -and $disk -ceq (Get-CheckIndexDisk) -and
+                (Get-DatasetMappingKey (Get-DatasetsData -Fresh) $manifest) -ceq $firstPlan.Mapping -and
+                $q.Count -eq 1 -and $log.Admissions -eq 1 -and $log.Starts.Count -eq 2 -and -not $log.Saves
+            Complete-CheckSplitStep
+            $released = $writer.P.HasExited -and $writer.P.ExitCode -eq 0 -and (Test-CheckSplitLocks $firstPlan) -and
+                $boxes[0].IsEnabled -and $boxes[1].IsEnabled -and (Get-CheckSplitButton).Content -ceq 'Continue' -and
+                [IO.File]::ReadAllText($y.Part) -ceq '123' -and $disk -ceq (Get-CheckIndexDisk) -and -not $log.Saves
+            Assert-Check ($waiting -and $locked -and $released) "Stop keeps both column choices locked until the writer exits (C3a-transfer-mapped-wait, waiting $waiting, locked $locked, released $released)"
+
+            $q.Space = 5
+            $resumed = Start-CheckButtonTransfer
+            $planNow = $log.Plan
+            $cost = $resumed -and -not [object]::ReferenceEquals($firstPlan, $planNow) -and
+                $q.Count -eq 2 -and $log.Admissions -eq 2 -and $q.Text.StartsWith('Continue?') -and
+                $q.Text.Contains('10 bytes here. 4 bytes to download.') -and $q.Text.Contains($state.Dir) -and
+                $planNow.Need -eq 4 -and $planNow.Mapping -ceq $firstPlan.Mapping -and $planNow.Id -ceq $state.Id -and
+                ($script:step.Run.Runner.Argv -join '|') -ceq "-hashfile|$($x.Part)|SHA256"
+            Complete-CheckSplitStep (Get-CheckSplitDigest $x.Part)
+            $next = $script:step.Run.Runner
+            $offset = $next.Registered -and $next.SawHook -and $next.Output -cne $writer.Output -and
+                $script:step.Run.Attempt.Offset -eq 3 -and [IO.File]::ReadAllText($next.Output) -ceq '123' -and
+                ($next.Argv -join '|').Contains('--continue-at|-')
+            Write-CheckIndexBytes $next.Output '1234567'
+            Complete-CheckSplitStep
+            $hash = ($script:step.Run.Runner.Argv -join '|') -ceq "-hashfile|$($y.Part)|SHA256" -and
+                $planNow.Checked.Count -eq 1 -and -not $log.Saves -and -not $log.Commits -and $disk -ceq (Get-CheckIndexDisk)
+            Complete-CheckSplitStep (Get-CheckSplitDigest $y.Part)
+            $message = $ui.DatasetsText.Text
+            $script:dRecords = $null
+            $saved = Get-CheckIndexSet $manifest
+            $data = Get-DatasetsData -Fresh
+            $ready = $saved.Installed -and $saved.Ready -and $saved.Id -ceq $planNow.Id -and $saved.Record.Id -ceq $saved.Id -and
+                ($saved.Rows.State -join ',') -ceq 'verified,verified' -and ($saved.Record.Files.Sha -join ',') -ceq "$dsIndexX,$dsIndexY" -and
+                ($saved.Record.Columns.Name -join ',') -ceq 'Ticket,-reply,ticket' -and $saved.Shape.Ask -ceq 'Ticket' -and
+                $saved.Shape.Answer -ceq '-reply' -and $data.installed.Count -eq 1 -and $data.mappings.Count -eq 1 -and
+                (Get-DatasetMappingKey $data $manifest) -ceq '["Ticket","-reply"]' -and ($data.favorites -join ',') -ceq 'd/keep'
+            $done = $planNow.Committed -and $planNow.Confirmed -and $planNow.Checked.Count -eq 2 -and $log.Starts.Count -eq 5 -and
+                $log.Saves -eq 1 -and $log.Commits -eq 1 -and $log.ReadBack -eq 1 -and (Test-CheckSplitEnd) -and
+                (Test-CheckSplitLocks $planNow) -and $message -ceq 'Installed. All files passed their checks.' -and
+                [IO.File]::ReadAllText($x.Path) -ceq 'abcdefg' -and [IO.File]::ReadAllText($y.Path) -ceq '1234567'
+            Assert-Check ($cost -and $offset -and $hash -and $ready -and $done) "Continue saves the checked split once with the chosen columns (C3a-transfer-mapped-save, cost $cost, offset $offset, hash $hash, commits $($log.Commits), ready $ready, done $done, status [$message])"
+        } finally { $script:dRecords = $priorRecords }
+    }
+
     # Give the timer real queued work. A retry keeps the same card during its split question.
     function Add-CheckSplitMetadata([switch]$Retry) {
         $pause = $script:dSlowUntil
