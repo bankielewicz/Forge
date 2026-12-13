@@ -2200,7 +2200,9 @@ function Confirm-LaunchMemory([string]$For) {
     $f.Memory.LargestPrograms = Get-LargestPrograms
     $w = @([LaunchCheck]::Evaluate($f, 'memory'))[0]
     $text = Protect-LogText ($w.Lines -join ' ')
-    if (Confirm-User "$text Start anyway?" 'Forge') {
+    $question = "$text Start anyway?"
+    $yes = if ($For -eq 'SpeedTest') { Confirm-WorkStart $question 'Forge' } else { Confirm-User $question 'Forge' }
+    if ($yes) {
         if (Test-WorkBlocked) { return $false }
         if ($For -eq 'Start') { Add-Log "Forge: $text" }
         $script:launchProblems = @($w.Lines[0])
@@ -3718,6 +3720,11 @@ function Stop-SetupWork([string]$text) {
                     Record = $plan.Record; Entry = $plan.Entry; Id = $plan.Id }
             }
         }
+        # Only a list already in flight can cover this warning before the user sees it.
+        $page = $script:hfJobs.dlist.State
+        if ($page -and ($plan.Uncertain -or ($plan.Committed -and (-not $plan.Confirmed -or $plan.CleanupFailed)))) {
+            $page.SplitWarning = $text
+        }
         Set-DatasetsStatus $text
         Update-DatasetButtons
         if ($plan.Choice) { try { Update-DatasetsView } catch { } }
@@ -4284,13 +4291,13 @@ function Add-SpeedRow($set, [bool]$loaded, [string]$why, [double]$gen = 0, [doub
     $script:speedTest.Plan.Add($row.R); $script:speedTest.Rows.Add($row)
 }
 function Start-SpeedTest {
-    if (Test-WorkBlocked) { return }
+    if ((Test-WorkBlocked) -or $script:workQuestion) { return }
     $script:launchProblems = @()
     if (Test-LaunchRefused 'SpeedTest' 'work') { return }
     Set-ServerExe
     if (Test-LaunchRefused 'SpeedTest' 'model') { return }
     if (-not (Confirm-LaunchMemory 'SpeedTest')) { return }
-    if (Test-WorkBlocked) { return }
+    if ((Test-WorkBlocked) -or (Test-LaunchRefused 'SpeedTest' 'work')) { return }
     $model = [string]$ui.ModelBox.SelectedItem.Path
     $ctx = $ui.CtxBox.Text.Trim()
     # the arguments of Start, taken one time: a box that changes during the test does not change its loads
@@ -7195,7 +7202,7 @@ function Request-DatasetsPage {
         # A second search can have the same address. Its rows belong to a different list.
         Start-HfJob 'dlist' $uri {
             param($a, $page)
-            if ([object]::ReferenceEquals($script:dByName, $page.List)) { Receive-DatasetsPage $a $page.Address }
+            if ([object]::ReferenceEquals($script:dByName, $page.List)) { Receive-DatasetsPage $a $page.Address $page.SplitWarning }
         } @{ List = $script:dByName; Address = $uri }
     } catch {
         Set-DatasetsStatus 'Forge could not ask Hugging Face for datasets. Try again.'
@@ -7203,11 +7210,12 @@ function Request-DatasetsPage {
     Update-DatasetsView
 }
 
-function Receive-DatasetsPage($a, [string]$address) {
+function Receive-DatasetsPage($a, [string]$address, [string]$splitWarning = '') {
     # An old tab, search or cursor cannot add rows to the new list.
     if ($address -cne (Get-DatasetListUri $script:dTab $script:dQuery $script:dCursor)) { return }
+    $message = ''
     if (-not $a.Ok) {
-        Set-DatasetsStatus (Get-HfProblem $a 'dataset')
+        $message = Get-HfProblem $a 'dataset'
     } else {
         try {
             $entries = $a.Text | ConvertFrom-Json -NoEnumerate
@@ -7215,9 +7223,10 @@ function Receive-DatasetsPage($a, [string]$address) {
             Add-DatasetEntries $entries
             $next = Get-HfNextCursor $a.Link
             $script:dCursor = if (Test-DatasetCursor $next) { $next } else { '' }
-            Set-DatasetsStatus ''
-        } catch { Set-DatasetsStatus 'Hugging Face gave an answer that Forge cannot read.' }
+        } catch { $message = 'Hugging Face gave an answer that Forge cannot read.' }
     }
+    if ($splitWarning -and $splitWarning -ceq $script:dStatus) { $message = "$splitWarning $message".Trim() }
+    Set-DatasetsStatus $message
     Update-DatasetsView
 }
 
@@ -7408,7 +7417,7 @@ function Select-Dataset($item) {
 }
 
 function Start-DatasetDetailJobs {
-    if ($script:dTab -eq 'Favorites') { return }
+    if ($script:forgeEnded -or $script:dTab -eq 'Favorites') { return }
     $view = $script:dSelected
     if (-not $view.Schema -or (-not $view.dfiles.Pending -and -not $view.drows.Pending) -or
         (Get-Date) -lt $script:dSlowUntil -or -not (Test-DatasetRowVisible $view.Item)) { return }
@@ -7492,7 +7501,7 @@ function New-DatasetLine([string]$text, [string]$color = '#C9CFDB') {
 # A previous reply can suggest Continue only for its own parts. It cannot authorize a start.
 function Test-DatasetResume($view, $split, $choice) {
     $prior = $script:dResume
-    if (-not $prior -or $script:dl.Backend -eq 'dataset' -or -not $prior.Choice.Equals($choice) -or
+    if (-not $prior -or $prior.VersionChanged -or $script:dl.Backend -eq 'dataset' -or -not $prior.Choice.Equals($choice) -or
         -not $prior.Store.Equals($script:datasetsFile)) { return $false }
     try {
         $m = $prior.Manifest
@@ -8000,10 +8009,14 @@ function Assert-DatasetConsent($plan) {
 function Confirm-DatasetRequest($pending) {
     $manifest = $pending.Tree.Manifest
     $prior = $script:dResume
-    $changed = $pending.Download -and $prior -and $prior.Choice.Equals($pending.Choice) -and
-        (Test-DatasetKey $prior.Manifest $manifest.Repo $manifest.Config $manifest.Split $manifest.Root) -and
-        -not $prior.Id.Equals((Get-DatasetIdentity $manifest))
-    if ($changed) { $script:dResume = $null; Show-DatasetDetail }
+    # The file sizes can change. Keep the old version for the explanation even if space runs short.
+    $sameSplit = $pending.Download -and $prior -and $prior.Store.Equals($script:datasetsFile) -and
+        (Test-DatasetKey $prior.Manifest $manifest.Repo $manifest.Config $manifest.Split $manifest.Root)
+    $changed = $sameSplit -and -not $prior.Id.Equals((Get-DatasetIdentity $manifest))
+    if ($sameSplit -and $changed -ne [bool]$prior.VersionChanged) {
+        $prior.VersionChanged = $changed
+        Show-DatasetDetail
+    }
     $plan = Get-DatasetPlan $manifest
     Assert-DatasetSpace $plan
     $question = "$($plan.Action)?`n`n$($manifest.Config) / $($manifest.Split)`nFrom huggingface.co/datasets/$($manifest.Repo)`nTo $($plan.Dir)"
@@ -8086,6 +8099,7 @@ function Start-DatasetRequest($view, $split, $action = $null) {
 }
 
 function Start-HfJob([string]$kind, [string]$uri, [scriptblock]$done, $state) {
+    if ($script:forgeEnded) { return }
     if (-not $script:hfClient) {
         $script:hfHandler = [System.Net.Http.HttpClientHandler]::new()
         $script:hfHandler.UseCookies = $false
@@ -8140,6 +8154,8 @@ function Update-HfJobs {
             else { $ui.ModelsText.Text = "Failed: $_" }
         }
     }
+    # A completed reply can close the window. Finish the callbacks but start no more requests.
+    if ($script:forgeEnded) { return }
     # the file sizes of the models in the list, one request at a time; none for a minute after a 429
     if (-not $script:hfJobs.ContainsKey('fit') -and (Get-Date) -ge $script:hfSlowUntil) {
         while ($script:fitQueue.Count) {
@@ -22425,6 +22441,280 @@ if ($SelfTest) {
                 -not $log.Saves -and $log.Starts.Count -eq 4 -and (Test-CheckSplitEnd) -and (Test-CheckSplitLocks $log.Plan)
             Assert-Check ($cost -and $offset -and $released) "the next click asks for four bytes and resumes the same prefix before editing again (C3a-transfer-correct-save-retry, questions $($q.Count), need $($log.Plan.Need), cost $cost, offset $offset, editable $released)"
         } finally { ${function:Save-DatasetsData} = $log.CountSplitSave }
+    }
+
+    # Give the timer real queued work. A retry keeps the same card during its split question.
+    function Add-CheckSplitMetadata([switch]$Retry) {
+        $pause = $script:dSlowUntil
+        try {
+            $script:dSlowUntil = [datetime]::MaxValue
+            if (-not $Retry) { Clear-DatasetDetail }
+            Select-CheckDataset
+            Add-DatasetEntries @((& $dsEntry 'd/wait'))
+            $script:fitQueue.Enqueue('f/wait')
+        } finally { $script:dSlowUntil = $pause }
+        $card = $script:dSelected
+        $log.Queued = $card.drows.Pending -and ($Retry -or $card.dfiles.Pending) -and
+            $script:fitQueue.Count -eq 1 -and $script:dQueue.Count -eq 1 -and -not $script:hfJobs.Count
+        $log.BeforeCalls = $script:dsCalls.Count
+    }
+
+    foreach ($closePath in 'tick','nested','hide','no','refresh') {
+        Invoke-WithQuitCheck {
+            Invoke-WithSplitControls "correct-controls-$closePath" {
+                $priorWait = $script:hfSlowUntil
+                try {
+                    $script:hfSlowUntil = [datetime]::MinValue
+                    $script:trayOn = $closePath -eq 'hide'
+                    $closing = $closePath -in 'tick','nested'
+                    $ok = $false
+                    if ($closePath -eq 'nested') {
+                        $q.During = {
+                            Add-CheckSplitMetadata -Retry
+                            $frame.Close()
+                        }
+                        $request = Request-CheckButton
+                        Send-CheckSplit
+                        $ok = $request -and $q.Count -eq 1 -and -not $request.Approved -and -not $script:dPending -and
+                            -not $log.Admissions -and -not $log.Starts.Count -and -not [IO.Directory]::Exists($state.Dir)
+                    } else {
+                        if ($closePath -in 'tick','no') {
+                            Set-CheckSplitParts
+                            $started = Start-CheckButtonTransfer
+                            Complete-CheckSplitStep $dsIndexX
+                            $writer = $script:step.Run.Runner
+                        }
+                        Add-CheckSplitMetadata
+                        if ($closePath -in 'tick','no') {
+                            $log.Answer = $closing
+                            $frame.Close()
+                            $ok = $started -and $writer.Registered -and $log.Questions -eq 1 -and
+                                $writer.Stops -eq [int]$closing -and (Test-CheckEnds 0)
+                            if ($closing) {
+                                $ok = $ok -and $script:downloadQuit.Phase -eq 'waiting'
+                                # Update-Tasks sees the exit and closes the window before Update-HfJobs on this tick.
+                                Complete-CheckSplitStep
+                                $ok = $ok -and $writer.P.HasExited -and (Test-CheckSplitLocks $log.Plan)
+                            } else {
+                                $ok = $ok -and -not $script:downloadQuit -and [object]::ReferenceEquals($writer, $script:step.Run.Runner)
+                            }
+                        } elseif ($closePath -eq 'hide') {
+                            $frame.Close()
+                            [Windows.Threading.Dispatcher]::CurrentDispatcher.Invoke([Action]{}, [Windows.Threading.DispatcherPriority]::Background)
+                            $ok = $log.Hidden -eq 1 -and -not $log.Questions
+                        } else { $ok = -not $log.Hidden -and -not $log.Questions }
+                        Update-HfJobs
+                    }
+                    $calls = @($script:dsCalls | Select-Object -Skip $log.BeforeCalls | ForEach-Object { ($_ -split ' ', 2)[0] })
+                    $names = ($calls | Sort-Object) -join ','
+                    $expected = if ($closing) { '' } else { 'dfiles,dinfo,drows,fit' }
+                    $ended = (Test-CheckEnds ([int]$closing)) -and $script:forgeEnded -eq $closing
+                    if ($closePath -eq 'no') {
+                        Invoke-CheckClick $stopButton
+                        Complete-CheckSplitStep
+                        $ok = $ok -and (Test-CheckSplitEnd)
+                    }
+                    Assert-Check ($log.Queued -and $ok -and $ended -and $names -ceq $expected -and -not $log.Saves -and
+                        $disk -ceq (Get-CheckIndexDisk)) "queued requests respect the final close and still run in an open window (C3a-transfer-correct-controls-$closePath, queued $($log.Queued), path $ok, end $ended, attempts $($calls.Count) [$names])"
+                } finally { $script:hfSlowUntil = $priorWait }
+            }
+        }
+    }
+
+    # The page was requested while the last hash was running. Deliver it after the save.
+    foreach ($lateCase in 'readback','cleanup','list-error','success') {
+        Invoke-WithSplitControls "correct-controls-$lateCase" {
+            $log.Mode = if ($lateCase -eq 'list-error') { 'cleanup' } else { $lateCase }
+            Set-CheckSplitParts
+            $started = Start-CheckButtonTransfer
+            Complete-CheckSplitStep $dsIndexX
+            Write-CheckIndexBytes $script:step.Run.Runner.Output '1234567'
+            Complete-CheckSplitStep
+            $hash = $script:step.Run.Runner
+            Invoke-CheckClick (Get-CheckDatasetTabButton 'Questions')
+            $waiting = $started -and $script:hfJobs.dlist -and $script:dTab -eq 'Questions' -and
+                -not $script:dSelected -and $hash.Argv[1] -ceq $y.Part -and -not $hash.P.HasExited
+            try {
+                Complete-CheckSplitStep $dsIndexY
+                $first = $ui.DatasetsText.Text
+                if ($lateCase -eq 'list-error') { Complete-CheckDatasetJob 'dlist' '' 429 }
+                else { Complete-CheckDatasetJob 'dlist' $dsCoreTwo }
+                $after = $ui.DatasetsText.Text
+            } finally { if ($log.Reader) { $log.Reader.Dispose() } }
+            $script:dRecords = $null
+            $saved = Get-CheckIndexSet $manifest
+            $durable = $hash.P.HasExited -and $hash.Polls -eq 1 -and $saved.Ready -and $saved.Id -ceq $state.Id -and
+                $log.Plan.Committed -and $log.Saves -eq 1 -and $log.Commits -eq 1 -and $log.ReadBack -eq 1 -and
+                $log.Flow -ceq 'FFT' -and (Test-CheckSplitEnd) -and (Test-CheckSplitLocks $log.Plan) -and
+                [IO.File]::ReadAllText($x.Path) -ceq 'abcdefg' -and [IO.File]::ReadAllText($y.Path) -ceq '1234567'
+            $delivered = -not $script:hfJobs.dlist -and $script:dTab -eq 'Questions' -and
+                $(if ($lateCase -eq 'list-error') { $after -match 'slow down' } else { $script:dItems.Count -eq 2 })
+            $kept = $after.Contains($first) -and $after -ceq $script:dStatus
+            if ($lateCase -eq 'readback') {
+                $result = $log.Reader -and -not $log.Plan.Confirmed -and $first -match 'could not confirm' -and
+                    $first -match 'check the files' -and $after -notmatch '^Installed|passed their checks' -and $kept
+            } elseif ($lateCase -eq 'success') {
+                $result = $log.Plan.Confirmed -and -not $log.Plan.CleanupFailed -and -not [IO.File]::Exists($log.Retired) -and
+                    $first -match '^Installed.*passed their checks' -and $after -notmatch 'could not|retired record'
+            } else {
+                $result = $log.Plan.Confirmed -and $log.Plan.CleanupFailed -and (Test-CheckObjects) -and
+                    $first -match '^Installed.*parts folder.*retired record' -and $kept
+            }
+            Invoke-CheckClick (Get-CheckDatasetTabButton 'Chat')
+            $fresh = $script:hfJobs.dlist -and $script:dTab -eq 'Chat' -and $ui.DatasetsText.Text -match '^Asking'
+            Complete-CheckDatasetJob 'dlist' $dsCoreList
+            $fresh = $fresh -and $ui.DatasetsText.Text -match '^1 dataset in this list' -and -not $script:dStatus
+            Assert-Check ($waiting -and $durable -and $delivered -and $result -and $fresh) "a late list keeps the save warning until a fresh action (C3a-transfer-correct-controls-$lateCase, waiting $waiting, saved $durable, list $delivered, result $result, fresh $fresh, before [$first], after [$after])"
+        }
+    }
+
+    # A direct call keeps Datasets visible. Opening Performance first retires the pending tree.
+    foreach ($speedPath in 'direct','away','busy','reverse') {
+        Invoke-WithSplitControls "correct-controls-speed-$speedPath" {
+            $speedVars = @{}
+            foreach ($n in 'ServerExe','testRunner','speedTest','speedBest','launchProblems','modelSettings','startProbe','setupBusy') {
+                $speedVars[$n] = Get-Variable $n -Scope Script -ValueOnly -ErrorAction Ignore
+            }
+            $boxBefore = $ui.SpeedTestBox.Visibility; $useBefore = $ui.SpeedTestUseBtn.Visibility
+            $cancelBefore = $ui.SpeedTestCancelBtn.Visibility; $textBefore = $ui.SpeedTestText.Text
+            $buttonBefore = $ui.SpeedTestBtn.IsEnabled
+            $log.Route = $speedPath; $log.SpeedStarts = 0; $log.SpeedQuestions = 0; $log.Probes = 0
+            $log.Page = $page
+            $speedEdges = @{
+                'Get-LaunchFacts' = {
+                    param($For)
+                    $facts = [LaunchFacts]::new()
+                    $facts.For = $For; $facts.WorkRuns = Test-WorkRuns
+                    return $facts
+                }
+                'Set-ServerExe' = { $script:ServerExe = [IO.Path]::GetDirectoryName($script:datasetsFile) }
+                'Get-ServerArgs' = { param([switch]$NoExtra) '--ctx-size'; '1024' }
+                'Test-ServerOption' = { return $false }
+                'Start-NextSpeedLoad' = { $script:transferTest.SpeedStarts++ }
+                'Get-MemoryFacts' = {
+                    $facts = [MemoryFacts]::new()
+                    $facts.CommitFreeMiB = 1946; $facts.CommitLimitMiB = 127386
+                    return $facts
+                }
+                'Get-LargestPrograms' = { 'example 1 GB' }
+                'Confirm-User' = {
+                    param($text, $title)
+                    $ev = $script:transferTest
+                    if ($title -ceq 'Datasets') { return (& $ev.Ask $text $title) }
+                    if ($title -cne 'Forge' -or $text -notmatch 'Start anyway') { throw 'Unexpected warning.' }
+                    $ev.SpeedQuestions++
+                    if ($ev.Route -eq 'direct') {
+                        $ev.Pending = $script:dPending -and $ui.PageDatasets.Visibility -eq 'Visible'
+                        Send-CheckSplit $ev.Page
+                    } else {
+                        $ev.Retired = -not $script:dPending -and $ui.PagePerf.Visibility -eq 'Visible'
+                        Send-CheckOldTree $ev.Held $ev.Page
+                        if ($ev.Route -eq 'busy') { $script:setupBusy = $true }
+                    }
+                    return $true
+                }
+            }
+            $restoreSpeed = @{}
+            try {
+                $script:modelSettings = @{}
+                $script:startProbe = { $script:transferTest.Probes++; throw 'No probe in this check.' }
+                $script:testRunner = [pscustomobject]@{ Running = $false }
+                $script:testRunner | Add-Member ScriptMethod Start { $script:transferTest.Probes++; throw 'No load in this check.' }
+                foreach ($n in $speedEdges.Keys) {
+                    $restoreSpeed[$n] = (Get-Item "function:$n").ScriptBlock
+                    Set-Item "function:script:$n" $speedEdges[$n]
+                    Set-Item "function:$n" $speedEdges[$n]
+                }
+                $request = Request-CheckButton
+                $log.Held = $script:hfJobs.dtree
+                $ui.SpeedTestText.Text = ''
+                if ($speedPath -eq 'reverse') {
+                    $q.During = { Start-SpeedTest }
+                    $q.Yes = $false
+                    Send-CheckSplit
+                } elseif ($speedPath -eq 'direct') { Start-SpeedTest }
+                else {
+                    Show-Page 'Perf'
+                    Update-SpeedTestBtn
+                    Invoke-CheckClick $ui.SpeedTestBtn
+                }
+                $pathOK = switch ($speedPath) {
+                    'direct' { $log.Pending -and $script:dStatus -ceq $busyLine }
+                    'reverse' { $ui.SpeedTestText.Text -ceq $busyLine }
+                    'away' { $log.Retired -and $log.Replies -eq 1 -and $ui.SpeedTestBtn.IsEnabled }
+                    'busy' { $log.Retired -and $log.Replies -eq 1 -and $script:setupBusy }
+                }
+                $launch = $speedPath -in 'direct','away'
+                $speedOK = $log.SpeedQuestions -eq [int]($speedPath -ne 'reverse') -and $log.SpeedStarts -eq [int]$launch -and
+                    [bool]$script:speedTest -eq $launch -and -not $log.Probes -and $ui.SpeedTestText.Text -notmatch '^Failed'
+                $splitOK = $request -and $log.Held -and -not $request.Approved -and -not $script:dPending -and
+                    $q.Count -eq [int]($speedPath -eq 'reverse') -and -not $log.Admissions -and -not $log.Starts.Count -and
+                    -not $log.Saves -and -not [IO.Directory]::Exists($state.Dir) -and $disk -ceq (Get-CheckIndexDisk)
+                Assert-Check ($pathOK -and $speedOK -and $splitOK -and -not $script:dQuestion -and -not $script:workQuestion) "a speed warning admits only one task after a fresh check (C3a-transfer-correct-controls-speed-$speedPath, path $pathOK, speed $speedOK, split $splitOK, warnings $($log.SpeedQuestions), starts $($log.SpeedStarts), questions $($q.Count), admissions $($log.Admissions), probes $($log.Probes))"
+            } finally {
+                try {
+                    if ($script:activeTransfer) {
+                        $script:speedTest = $null
+                        Invoke-CheckClick $stopButton
+                        Complete-CheckSplitStep
+                    }
+                } finally {
+                    foreach ($n in $restoreSpeed.Keys) { Set-Item "function:script:$n" $restoreSpeed[$n] }
+                    foreach ($n in $speedVars.Keys) { Set-Variable $n $speedVars[$n] -Scope Script }
+                    $ui.SpeedTestBox.Visibility = $boxBefore; $ui.SpeedTestUseBtn.Visibility = $useBefore
+                    $ui.SpeedTestCancelBtn.Visibility = $cancelBefore; $ui.SpeedTestText.Text = $textBefore
+                    $ui.SpeedTestBtn.IsEnabled = $buttonBefore
+                }
+            }
+        }
+    }
+
+    # Keep the stopped version in this window. The new tree alone sets the price.
+    foreach ($change in 'size','hash','first','other','same') {
+        Invoke-WithSplitControls "correct-controls-version-$change" {
+            Set-CheckSplitParts
+            $started = Start-CheckButtonTransfer
+            Complete-CheckSplitStep $dsIndexX
+            $writer = $script:step.Run.Runner
+            Invoke-CheckClick $stopButton
+            Complete-CheckSplitStep
+            $stopped = $started -and $writer.Stops -eq 1 -and $writer.P.HasExited -and $q.Count -eq 1 -and
+                (Test-CheckSplitEnd) -and (Get-CheckSplitButton).Content -ceq 'Continue' -and
+                [IO.File]::ReadAllText($y.Part) -ceq '123' -and $script:dResume.Id -ceq $state.Id
+            $beforeFiles = Get-CheckSplitPrint $state.Dir
+            $which = if ($change -eq 'other') { 'test' } else { 'train' }
+            $bytes = if ($change -eq 'size') { 8L } else { 7L }
+            $digest = if ($change -eq 'same') { $dsIndexY } else { 'c' * 64 }
+            Open-CheckIndexSplit -split $which -sizes @(7L,$bytes) -features $textFeature
+            $files = $script:dSelected.dfiles.Result.Splits[0].Files
+            $reply = Get-CheckIndexPage $files @($dsIndexX,$digest)
+            $nextSet = Get-DatasetFileState (Get-CheckIndexManifest @($dsIndexX,$digest))
+            $total = 7 + $bytes
+            $have = if ($change -eq 'same') { 10 } else { 0 }
+            $due = $total - $have
+            $q.Yes = $false
+            $low = $true
+            if ($change -in 'size','hash') {
+                $q.Space = $due
+                $short = Request-CheckButton
+                Send-CheckSplit $reply
+                $low = $short -and -not $short.Approved -and -not $script:dPending -and $q.Count -eq 1 -and
+                    $ui.DatasetsText.Text.Contains("needs $due bytes plus 2 percent") -and
+                    (Get-CheckSplitButton).Content -ceq 'Download' -and -not [IO.Directory]::Exists($nextSet.Dir)
+            }
+            $q.Space = $due + 1
+            $again = Request-CheckButton
+            Send-CheckSplit $reply
+            $notice = $q.Text.Contains('This is a different version. Only files of this version count.')
+            $price = $again -and -not $again.Approved -and $q.Count -eq 2 -and $q.Title -ceq 'Datasets' -and
+                $q.Text.Contains("main / $which") -and $q.Text.Contains($nextSet.Dir) -and
+                $q.Text.Contains("$total bytes total. $have bytes here. $due bytes to download.") -and
+                $q.Text.StartsWith($(if ($have) { 'Continue?' } else { 'Download?' }))
+            $intact = $beforeFiles -ceq (Get-CheckSplitPrint $state.Dir) -and $disk -ceq (Get-CheckIndexDisk) -and
+                ($have -or -not [IO.Directory]::Exists($nextSet.Dir)) -and $log.Admissions -eq 1 -and $log.Starts.Count -eq 2 -and
+                -not $log.Saves -and -not $script:dPending -and (Test-CheckSplitLocks $log.Plan)
+            Assert-Check ($stopped -and $low -and $price -and $intact -and $notice -eq ($change -in 'size','hash','first')) "the question explains a new version of this split and counts only its bytes (C3a-transfer-correct-controls-version-$change, stopped $stopped, space $low, price $price, due $due, notice $notice, kept $intact)"
+        }
     }
 
     Invoke-WithQuitCheck {
