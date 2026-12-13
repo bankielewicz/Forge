@@ -8998,7 +8998,10 @@ function Start-Build([switch]$Checked) {
     if ($script:speedTest) { Add-UpdLog 'Another task runs now. Try again when it is complete.'; return }
     if ($script:setupBusy) { Add-UpdLog 'Setup installs a tool now. Try again when it is complete.'; return }
     if ($script:upd -in $script:updBusy -and -not $Checked) { return }
-    if (-not $Checked -and -not (Test-BuildReady)) { Update-Versions; return }
+    if (-not $Checked -and -not (Test-BuildReady)) {
+        if (-not (Test-WorkBlocked)) { Update-Versions }
+        return
+    }
     try { Backup-Programs } catch { Add-UpdLog "Not built: could not copy the programs first: $_"; Update-Versions; return }
     $cmake = Find-Tool 'cmake.exe'
     $dir = $script:RepoDir
@@ -9050,7 +9053,10 @@ function Start-Update {
         if ($s.RelPast -gt 0 -and -not (Confirm-User "Go back to release $($s.Release)?`n`nThe folder holds development code, $($s.RelPast) commits after that release. The switch leaves those changes out. None of your own files is deleted." 'Switch to the release')) { return }
     }
     if (Test-WorkBlocked) { return }
-    if (-not (Test-BuildReady)) { Update-Versions; return }
+    if (-not (Test-BuildReady)) {
+        if (-not (Test-WorkBlocked)) { Update-Versions }
+        return
+    }
     Set-Upd 'updating' 'Getting the source...'
     $back = { Update-Versions }
     $fetch = Get-FetchArgs
@@ -18747,6 +18753,71 @@ if ($SelfTest) {
             Invoke-CheckClick $ui.StartBtn
             Assert-Check ($log.Replies -eq 1 -and -not $log.Entered -and -not $log.Preflight -and -not $log.Effects -and
                 (Test-CheckEnds 1)) "a delayed queue and Start stay idle after shutdown (MQ-admission-final-$idleClose, entered $($log.Entered), preparation $($log.Preflight))"
+        }
+    }
+
+    foreach ($route in 'stale','behind') {
+        foreach ($closeFirst in $false,$true) {
+            Invoke-WithAdmissionCheck {
+                $log.Phase = "refresh $route $closeFirst"
+                $before = @{}; $labels = @{}; $oldEdges = @{}
+                $enabled = $ui.UpdBtn.IsEnabled
+                foreach ($n in 'RepoDir','built','source','state','buildCuda','buildVulkan') {
+                    $before[$n] = Get-Variable $n -Scope Script -ValueOnly -ErrorAction Ignore
+                }
+                foreach ($n in 'RepoBox','BuiltText','SourceText','VerText') { $labels[$n] = $ui[$n].Text }
+                try {
+                    $script:RepoDir = $box; $script:state = 'Stopped'
+                    $script:upd = $route; $script:trayOn = $route -eq 'stale'
+                    $log.Readers = 0; $log.SourceBefore = 0; $log.BuiltReads = 0; $log.SourceReads = 0
+                    $edges = @{
+                        'Set-Upd' = { }
+                        'Get-Prerequisites' = { return @{ Ok = $true; Required = $true } }
+                        'Show-Prerequisites' = { }
+                        'Find-Tool' = { return $null }
+                        'Get-Hardware' = { return @{ Maker = 'nvidia' } }
+                        'Get-Channel' = { return 'dev' }
+                        'Set-ServerExe' = { $script:transferTest.Readers++ }
+                        'Get-BuiltVersion' = { $script:transferTest.BuiltReads++ }
+                        'Get-SourceVersion' = {
+                            $q = $script:transferTest
+                            if (-not $q.Questions) {
+                                $q.SourceBefore++
+                                return @{ Default = 'origin/main'; Branch = 'main'; Dirty = @() }
+                            }
+                            $q.SourceReads++
+                        }
+                    }
+                    foreach ($n in 'Invoke-GitText','Get-FetchArgs','Backup-Programs','Get-BuildFolderUsers','Stop-Server') {
+                        $edges[$n] = { $script:transferTest.Effects++ }
+                    }
+                    foreach ($n in $edges.Keys) {
+                        $oldEdges[$n] = (Get-Item "function:$n").ScriptBlock
+                        Set-Item "function:script:$n" $edges[$n]
+                        Set-Item "function:$n" $edges[$n]
+                    }
+                    $log.Answer = $closeFirst
+                    $log.During = {
+                        if ($script:transferTest.Answer) {
+                            if ($script:trayOn) { Invoke-Quit $frame } else { $frame.Close() }
+                            $script:transferTest.Closed = Test-CheckEnds 1
+                        }
+                    }
+                    $ui.UpdBtn.IsEnabled = $true
+                    Invoke-CheckClick $ui.UpdBtn
+                    $asked = $log.Questions -eq 1 -and $log.Text.Contains('CUDA toolkit') -and $log.SourceBefore -eq [int]($route -eq 'behind')
+                    $ended = (Test-CheckEnds ([int]$closeFirst)) -and (-not $closeFirst -or $log.Closed) -and -not $frame.Shown
+                    $quiet = -not $log.Starts.Count -and -not $log.Effects -and -not $log.Requests -and -not $script:step -and -not $script:steps.Count
+                    $want = [int](-not $closeFirst)
+                    $reads = $log.Readers -eq $want -and $log.BuiltReads -eq $want -and $log.SourceReads -eq $want
+                    Assert-Check ($asked -and $ended -and $quiet -and $reads) "a refused build refreshes only while open (MQ-refresh-$route-$closeFirst, question $asked, window $ended, quiet $quiet, before $($log.SourceBefore), refresh $($log.Readers)/$($log.BuiltReads)/$($log.SourceReads))"
+                } finally {
+                    foreach ($n in $oldEdges.Keys) { Set-Item "function:script:$n" $oldEdges[$n] }
+                    foreach ($n in $before.Keys) { Set-Variable $n -Scope Script -Value $before[$n] }
+                    foreach ($n in $labels.Keys) { $ui[$n].Text = $labels[$n] }
+                    $ui.UpdBtn.IsEnabled = $enabled
+                }
+            }
         }
     }
 
