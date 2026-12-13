@@ -469,23 +469,51 @@ def _gpu_memory(cpu, torch):
     return free, total, reserved
 
 
-def _open_memory_file(output):
-    # Stop removes _train/runs/<run>. Keep the log in runs for that layout.
-    # For a direct run, keep it beside the output folder. Preserve links.
+def _memory_target(output):
+    # Keep the log beside the disposable run or beside a direct adapter.
+    # Preserve the spelling of links when choosing the folder.
     adapter = Path(os.path.abspath(output))
-    folder = adapter.parent
-    if adapter.name == "adapter" and folder.parent.name == "runs" and folder.parent.parent.name == "_train":
-        folder = folder.parent
-    elif not folder.is_dir():
+    run = adapter.parent
+    if adapter.name == "adapter" and run.parent.name == "runs" and run.parent.parent.name == "_train":
+        return run
+    return adapter
+
+
+def _open_memory_file(output, *, make_parents=True, reserved=()):
+    target = _memory_target(output)
+    folder = target.parent
+    if make_parents and not folder.is_dir():
         folder.mkdir(parents=True, exist_ok=True)
     stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
     for _ in range(4):
         path = folder / f"memory-{stamp}-{os.urandom(8).hex()}.jsonl"
+        name = path.name.casefold()
+        if name == target.name.casefold() or name in reserved:
+            continue
         try:
             return path.open("x", encoding="utf-8", newline="\n")
         except FileExistsError:
             continue
     return None
+
+
+def _open_run_log(output, inputs):
+    # Compare names only. The trainer checks the inputs later in their usual order.
+    folder = Path(str(_memory_target(output).parent).casefold())
+    make_parents = True
+    reserved = set()
+    for value in inputs:
+        source = Path(os.path.abspath(value).casefold())
+        if folder.is_relative_to(source):
+            # Use an existing folder only. Creating it could create the input.
+            make_parents = False
+        elif source.is_relative_to(folder):
+            name = source.relative_to(folder).parts[0]
+            if name.startswith("memory-") and name.endswith(".jsonl"):
+                reserved.add(name)
+    if make_parents and not reserved:
+        return _open_memory_file(output)
+    return _open_memory_file(output, make_parents=make_parents, reserved=reserved)
 
 
 def _memory_time():
@@ -498,11 +526,11 @@ def _memory_time():
 class _MemoryLog:
     """Stream one private JSON line per sample. Missing counts stay null."""
 
-    def __init__(self, output, cpu):
+    def __init__(self, output, cpu, inputs=()):
         self.cpu = cpu
         self._start = _memory_time()
         try:
-            self._file = _open_memory_file(output)
+            self._file = _open_run_log(output, inputs)
         except Exception:
             self._file = None
 
@@ -554,8 +582,8 @@ class _MemoryLog:
 class _RunMemory(_MemoryLog):
     """Sample during load and the first three steps. Keep only the active phase."""
 
-    def __init__(self, output, cpu):
-        super().__init__(output, cpu)
+    def __init__(self, args):
+        super().__init__(args.out, args.cpu, (args.model, args.data))
         self._torch = None
         self._thread = None
         self._lock = None
@@ -748,7 +776,7 @@ class TorchParts:
 
 
 def run(args, parts, out, clock):
-    log = _RunMemory(args.out, args.cpu)
+    log = _RunMemory(args)
     try:
         log.mark("baseline")
         _train(args, parts, out, clock, log)

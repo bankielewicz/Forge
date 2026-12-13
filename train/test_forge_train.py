@@ -5044,3 +5044,214 @@ class EntryMemoryTests(unittest.TestCase):
         self.assertEqual([json.loads(item.args[0])["phase"] for item in stream.write.call_args_list],
                          ["baseline", "load-start", "loading"])
         run.check_shutdown()
+
+
+class MemoryPathTests(unittest.TestCase):
+    def setUp(self):
+        self.case = RunMemoryTests()
+        self.addCleanup(self.case.doCleanups)
+        self.case.setUp()
+        self.base = self.case.root / "private destination"
+        self.original = self.case.data.read_bytes()
+        self.first = "memory-20261213T111213000000Z-6161616161616161.jsonl"
+        self.second = "memory-20261213T111213000000Z-6262626262626262.jsonl"
+
+    def check_missing(self, *, model=False):
+        run = self.case
+        source = run.model if model else run.data
+        self.assertFalse(source.exists())
+        expected = [] if model else [{"forge": 1, "event": "phase", "phase": "load"}]
+        reason = "Model folder not found" if model else "Data file or folder not found"
+        expected.append({"forge": 1, "event": "error", "kind": "missing-file", "text": f"{reason}: {source}"})
+        events = run.invoke(1, cpu=True)
+        self.assertEqual(events, expected)
+        self.assertEqual(run.output.getvalue(), "".join(json.dumps(row) + "\n" for row in expected))
+        self.assertFalse(source.exists(), "Logging created the missing input.")
+        self.assertFalse(run.adapter.exists())
+        if model:
+            run.parts.load.assert_not_called()
+        else:
+            run.parts.load.assert_called_once_with(run.model, 8, 0.0002, True)
+        run.parts.train_example.assert_not_called()
+        run.parts.save.assert_not_called()
+        run.clock.assert_not_called()
+
+    def check_no_log(self):
+        self.assertFalse(list(self.case.root.rglob("memory-*")))
+        self.case.system.assert_not_called()
+        self.case.threads.Thread.assert_not_called()
+
+    def check_file(self, path, phases):
+        self.assertTrue(path.is_file())
+        raw = path.read_bytes()
+        self.assertNotIn(b"private", raw)
+        self.assertNotIn(b"not found", raw)
+        self.assertNotIn(str(self.case.root).encode("utf-8"), raw)
+        rows = [json.loads(line) for line in raw.splitlines()]
+        self.assertEqual([row["phase"] for row in rows], phases)
+
+    def test_missing_model_cannot_become_the_log_folder(self):
+        run = self.case
+        run.model = self.base / "absent model"
+        run.adapter = run.model / "adapter"
+        self.check_missing(model=True)
+        self.assertFalse(self.base.exists())
+        self.check_no_log()
+
+    def test_missing_data_stays_absent_after_the_model_load(self):
+        run = self.case
+        run.data = self.base / "absent data"
+        run.adapter = run.data / "adapter"
+        self.check_missing()
+        self.assertFalse(self.base.exists())
+        self.check_no_log()
+
+    def test_deep_output_parent_cannot_create_a_missing_relative_input(self):
+        run = self.case
+        with chdir(run.root):
+            run.data = Path("missing rows")
+            run.adapter = run.root / "old" / ".." / run.data / "nested" / "child" / "adapter"
+            self.check_missing()
+        self.check_no_log()
+
+    def test_first_run_parent_cannot_create_a_missing_model(self):
+        run = self.case
+        run.model = self.base
+        run.adapter = self.base / "_train" / "runs" / "first" / "adapter"
+        self.check_missing(model=True)
+        self.check_no_log()
+
+    def test_disjoint_direct_parent_preserves_load_and_data_read_order(self):
+        run = self.case
+        run.adapter = self.base / "nested" / "adapter"
+        actions = []
+        original_open = Path.open
+
+        def opened(path, mode="r", *args, **kwargs):
+            actions.append((path, mode))
+            return original_open(path, mode, *args, **kwargs)
+
+        def load(*args):
+            actions.append(("load", run.adapter.exists()))
+            return run.loaded
+
+        run.parts.load.side_effect = load
+        with (
+            patch.object(os, "urandom", return_value=b"a" * 8),
+            patch.object(Path, "open", opened),
+            patch.object(Path, "resolve", side_effect=AssertionError("Unexpected link lookup.")) as resolve,
+        ):
+            events = run.invoke(0, cpu=True)
+        resolve.assert_not_called()
+        log = run.adapter.parent / self.first
+        self.assertEqual(actions, [(log, "x"), ("load", False), (run.data, "rb")])
+        self.assertEqual(run.data.read_bytes(), self.original)
+        self.assertEqual(events[-1]["adapter"], str(run.adapter))
+        self.assertTrue(run.adapter.is_dir())
+        self.check_file(log, [
+            "baseline", "load-start", "load-end", "train", "step-start", "step", "save", "done",
+        ])
+
+    def test_first_run_creates_only_runs_and_the_log_before_load(self):
+        run = self.case
+        run.runs = self.base / "_train" / "runs"
+        run.run_folder = run.runs / "first"
+        run.adapter = run.run_folder / "adapter"
+        seen = []
+
+        def load(*args):
+            seen.extend(run.runs.glob("memory-*.jsonl"))
+            self.assertFalse(run.run_folder.exists())
+            self.assertFalse(run.adapter.exists())
+            for path in seen:
+                self.check_file(path, ["baseline", "load-start"])
+            return run.loaded
+
+        self.assertFalse(run.runs.exists())
+        run.parts.load.side_effect = load
+        with patch.object(os, "urandom", return_value=b"a" * 8):
+            events = run.invoke(0, cpu=True)
+        self.assertEqual(seen, [run.runs / self.first])
+        self.assertEqual(set(run.runs.iterdir()), {run.run_folder, seen[0]})
+        self.assertEqual(list(run.run_folder.iterdir()), [run.adapter])
+        self.assertEqual(events[-1]["adapter"], str(run.adapter))
+        self.assertEqual(run.data.read_bytes(), self.original)
+        self.assertEqual(run.phases()[-1], ("done", None))
+
+    def check_output_collision(self, folder, *, forge=False, upper=False):
+        run = self.case
+        requested = folder / (self.first.upper() if upper else self.first)
+        run.adapter = requested / "adapter" if forge else requested
+        at_load = []
+
+        def load(*args):
+            at_load.append((requested.exists(), (folder / self.second).is_file()))
+            return run.loaded
+
+        run.parts.load.side_effect = load
+        with patch.object(os, "urandom", side_effect=[b"a" * 8, b"b" * 8]) as suffix:
+            events = run.invoke(0, cpu=True)
+        self.assertEqual(at_load, [(False, True)])
+        self.assertEqual(suffix.call_args_list, [call(8), call(8)])
+        self.assertEqual(events[-1]["adapter"], str(run.adapter))
+        self.assertTrue(run.adapter.is_dir())
+        self.assertEqual(run.data.read_bytes(), self.original)
+        self.assertEqual([path for path in folder.iterdir() if path.is_file()], [folder / self.second])
+
+    def test_generated_name_cannot_take_the_adapter(self):
+        self.check_output_collision(self.base)
+
+    def test_generated_name_cannot_take_the_disposable_run(self):
+        self.check_output_collision(self.case.runs, forge=True)
+
+    def test_case_only_output_collision_is_skipped_on_both_platforms(self):
+        self.check_output_collision(self.base, upper=True)
+
+    def check_input_collision(self, *, model):
+        run = self.case
+        if model:
+            run.model = self.base / self.first
+        else:
+            run.data = self.base / self.first
+        run.adapter = self.base / "adapter"
+        with patch.object(os, "urandom", side_effect=[b"a" * 8, b"b" * 8]) as suffix:
+            self.check_missing(model=model)
+        self.assertEqual(suffix.call_args_list, [call(8), call(8)])
+        self.assertEqual(list(self.base.iterdir()), [self.base / self.second])
+        phases = ["baseline", "error"] if model else ["baseline", "load-start", "load-end", "error"]
+        self.check_file(self.base / self.second, phases)
+
+    def test_generated_name_cannot_take_the_missing_model(self):
+        self.check_input_collision(model=True)
+
+    def test_generated_name_cannot_become_the_missing_data(self):
+        self.check_input_collision(model=False)
+
+    def test_no_fallback_after_four_reserved_names(self):
+        run = self.case
+        run.adapter = self.base / self.first
+        with patch.object(os, "urandom", return_value=b"a" * 8) as suffix:
+            events = run.invoke(0, cpu=True)
+        self.assertEqual(suffix.call_args_list, [call(8)] * 4)
+        self.assertEqual(events[-1]["event"], "done")
+        self.assertTrue(run.adapter.is_dir())
+        self.assertFalse([path for path in run.root.rglob("memory-*") if path.is_file()])
+        run.system.assert_not_called()
+
+    def test_existing_data_and_neighbor_are_untouched_on_collision(self):
+        run = self.case
+        self.base.mkdir()
+        run.data = self.base / self.first
+        run.data.write_bytes(self.original)
+        neighbor = self.base / self.second
+        neighbor.write_bytes(b"earlier log")
+        run.adapter = self.base / "adapter"
+        expected = self.base / "memory-20261213T111213000000Z-6363636363636363.jsonl"
+        with patch.object(os, "urandom", side_effect=[b"a" * 8, b"b" * 8, b"c" * 8]) as suffix:
+            events = run.invoke(0, cpu=True)
+        self.assertEqual(suffix.call_args_list, [call(8)] * 3)
+        self.assertEqual(events[-1]["event"], "done")
+        self.assertTrue(expected.is_file())
+        self.assertEqual(neighbor.read_bytes(), b"earlier log")
+        self.assertEqual(run.data.read_bytes(), self.original)
+        self.assertEqual(set(self.base.iterdir()), {run.data, neighbor, run.adapter, expected})
