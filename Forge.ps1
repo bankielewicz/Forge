@@ -4685,7 +4685,7 @@ function Read-TransferMark([string]$root, [string]$path, [string]$marker = '') {
         $m.Format -isnot [string] -or $m.Format -cne 'Forge1' -or $m.Place -isnot [string] -or $m.Place -cne (Get-TransferPlace $root $path) -or
         -not (Test-TransferSource $m.Repo $m.Rel $m.Group $m.Size $m.Sha) -or
         -not [IO.Path]::GetFileName($path).Equals($m.Rel.Split('/')[-1]) -or
-        $m.Id -isnot [string] -or $m.Id -cnotmatch '^[a-f0-9]{32}\z' -or $m.Phase -isnot [string] -or $m.Phase -cnotin 'writing', 'stable' -or
+        $m.Id -isnot [string] -or $m.Id -cnotmatch '^[a-f0-9]{32}\z' -or $m.Phase -isnot [string] -or $m.Phase -cnotin 'writing', 'stable', 'rejected' -or
         $m.Offset -isnot [long] -or $m.Offset -lt 0 -or $m.Offset -gt $m.Size -or $m.Written -isnot [long] -or $m.Created -isnot [long] -or
         $json -cne (ConvertTo-TransferJson $m $m.Id $m.Phase $m.Offset $m.Written $m.Created)) { throw 'Unknown download record.' }
     $m.Seal = $seal; $m.Text = $text
@@ -4755,6 +4755,17 @@ function Get-TransferPlan($t, $claims = $null) {
             if ($f) { return $p }
             $p.Action = 'restart'
             $p.Reason = 'Forge could not confirm the stop. This file must start again.'
+            return $p
+        }
+        if ($m.Phase -ceq 'rejected') {
+            # Give no credit. A replacement at this name needs a fresh check, even with the same dates.
+            if ($f -and $f.Size -eq $t.Size) {
+                $p.Action = 'check'
+                $p.Reason = 'The last checksum was wrong. Close any program using the part. Download will check it again before replacing it.'
+            } elseif (-not $f) {
+                $p.Action = 'restart'
+                $p.Reason = 'The rejected part is gone. Start again.'
+            }
             return $p
         }
         if ($m -and (-not $f -or $m.Offset -ne $f.Size -or $m.Written -ne $f.Written -or $m.Created -ne $f.Created)) { return $p }
@@ -4891,7 +4902,7 @@ function Get-ModelFileState($model, [string]$repo, $claims = $null) {
         })
     }
     $blocked = @($rows | Where-Object { $_.Plan.Action -in 'blocked', 'busy' })
-    $restart = @($rows | Where-Object { $_.State -ne 'verified' -and $_.Plan.Action -eq 'restart' })
+    $restart = @($rows | Where-Object { $_.State -ne 'verified' -and ($_.Plan.Action -eq 'restart' -or $_.Plan.Mark.Phase -eq 'rejected') })
     $resume = -not $blocked.Count -and -not $restart.Count -and @($rows | Where-Object { $_.State -eq 'verified' -or $_.Have -gt 0 }).Count -gt 0
     $notice = if ($blocked.Count) { $blocked[0].Plan.Reason }
         else { ($restart | ForEach-Object { "$($_.Name) - $($_.Plan.Reason)" }) -join ' ' }
@@ -7187,7 +7198,7 @@ function Get-LocalModels {
                     'busy' { 'busy' }
                     'blocked' { 'check files' }
                     'restart' { 'restart' }
-                    default { 'stopped' }
+                    default { if ($plan.Mark.Phase -eq 'rejected') { 'check files' } else { 'stopped' } }
                 }
                 $note = $plan.Reason
                 if (($data.parts[$t.Part] -and $data.parts[$t.Part] -cne $t.Repo) -or
@@ -7879,8 +7890,16 @@ function Stop-TransferChild($s) {
     try { $run.Runner.Stop() } catch { }
 }
 
+function Close-TransferRead($run) {
+    if ($run.ReadHold) {
+        $run.ReadHold.Dispose()
+        $run.ReadHold = $null
+    }
+}
+
 function Complete-TransferQueue($s, [int]$code) {
     if (-not (Test-TransferStep $s)) { return }
+    Close-TransferRead $s.Run
     Close-TransferJob $s.Run
     Close-TransferClaims $s.Transfer.Claims
     $cancelled = $script:taskCancel
@@ -7917,7 +7936,7 @@ function Start-TransferStep($s) {
     $op = $s.Transfer
     $script:step = $s
     $run = $s.Run = [pscustomobject]@{
-        Runner = $null; Child = $null; Attempt = $null; Job = $null; Queue = $null
+        Runner = $null; Child = $null; Attempt = $null; Job = $null; Queue = $null; ReadHold = $null
         Starting = $true; Failed = $false; StopSent = $false; DrainAt = $null; Count = 0; Digest = ''
     }
     $called = $false
@@ -8002,19 +8021,28 @@ function Update-TransferStep($s) {
             # Each reader must reach its end. Poll on the task timer and read the tail after both ends.
             if (-not $r.TryWaitOutput(0)) {
                 $now = & $script:transferClock
-                if ($null -eq $run.DrainAt) { $run.DrainAt = $now }
+                if ($null -eq $run.DrainAt) {
+                    $run.DrainAt = $now
+                    try {
+                        $run.ReadHold = [IO.File]::Open($s.Member.Plan.Target.Part, 'Open', 'Read', 'Read')
+                        $null = Get-TransferCheck $s
+                    } catch { throw 'Forge could not hold the part for the checksum. Check the file again.' }
+                }
                 if ($now - $run.DrainAt -lt 2000) { return }
                 throw 'Forge could not read the checksum. Check this part again.'
             }
             Read-TransferOutput $s
             $p = Get-TransferCheck $s
+            Close-TransferRead $run
             if ($run.Count -ne 1) { throw 'Forge could not read one checksum. Check this part again.' }
             if ($run.Digest -cne $p.Target.Sha) {
                 # Only a proved mismatch rejects the bytes. A later replacement can still pass.
                 if ($script:dl.View -and (Test-TransferStep $s)) { Assert-ModelPlan $script:dl.View $s.Transfer.Claims $s }
                 $kept = [IO.Path]::Combine($p.Target.Dir, [guid]::NewGuid().ToString('N') + '.forge-kept')
-                Move-TransferFile $p.Target.Part $kept $p.Facts
-                Remove-TransferMark $p.Target $s.Transfer.Claims $p.Mark
+                $rejected = Set-TransferMark $p.Target $s.Transfer.Claims $p.Mark ([guid]::NewGuid().ToString('N')) 'rejected' $p.Facts
+                try { Move-TransferFile $p.Target.Part $kept $p.Facts }
+                catch { throw 'The checksum is wrong. Close any program using this part and check it again.' }
+                Remove-TransferMark $p.Target $s.Transfer.Claims $rejected
                 if ($s.Transfer.Settle) { & $s.Transfer.Settle $s -Rejected }
                 throw 'The checksum does not match. Forge set this part aside.'
             }
@@ -8033,12 +8061,12 @@ function Update-TransferStep($s) {
 
 function Start-Steps($list, [scriptblock]$done, [scriptblock]$fail, [scriptblock]$cancel) {
     if ($script:activeTransfer) { return }
-    if ($list.Count -and $list[0].Transfer) {
+    if ($list.Count) {
         $op = $list[0].Transfer
         foreach ($x in $list) {
             if (-not [object]::ReferenceEquals($x.Transfer, $op)) { throw 'The download changed.' }
         }
-        $script:activeTransfer = $op
+        if ($op) { $script:activeTransfer = $op }
     }
     $script:stepError = ''
     $script:steps.Clear()
@@ -16669,6 +16697,86 @@ if ($SelfTest) {
         $isolated = $r.Registered -and [IO.FileInfo]::new($r.Output).Length -eq 0 -and
             @([IO.Directory]::GetFiles($dir, '*.forge-kept') | Where-Object { [IO.FileInfo]::new($_).Length -eq 41 }).Count -eq 1
         Assert-Check ($before -and $isolated -and $label -ceq 'Download' -and $log.Text.Contains('40 bytes to download')) "an oversize part waits for consent and is set aside intact (MQ-control-large, before $before, isolated $isolated, label $label)"
+    }
+
+    foreach ($mixed in 'ordinary', 'tagged') {
+        Invoke-WithTransferRunner {
+            $log.Phase = "mixed $mixed"
+            $op = New-TransferOperation @{}
+            $plainStep = New-Step 'ordinary' 'stand-in' @('read') $dir $null { } -NoCancel
+            $privateStep = New-Step 'private' 'stand-in' @('--output', '') $dir $null { } -Transfer $op -Writer
+            $queue = if ($mixed -eq 'ordinary') { @($plainStep, $privateStep) } else { @($privateStep, $plainStep) }
+            $denied = $false
+            try { Start-Steps $queue { } { } { } } catch { $denied = $true }
+            Assert-Check ($denied -and -not $log.Starts.Count -and -not $script:step -and -not $script:steps.Count -and -not $script:activeTransfer) "a mixed queue starts neither child (MQ-reject-mixed-$mixed, starts $($log.Starts.Count))"
+        }
+    }
+
+    foreach ($response in 'wrong', 'missing') {
+        Invoke-WithModelTransfer {
+            $log.Phase = "held $response"
+            $detail.Mmproj = $pic; $detail.Mmprojs = @($pic)
+            $image = Join-Path $dir $pic.Name
+            [IO.File]::WriteAllBytes($image, [byte[]]::new(40))
+            Set-FileRecord $image $repo $sha 40
+            [IO.File]::WriteAllBytes($final, [byte[]](7, 8))
+            $bad = [byte[]]::new(40); $bad[0] = 9
+            [IO.File]::WriteAllBytes($part, $bad)
+            Set-PartSource $part $repo
+            $facts = Get-TransferFacts $part
+            $actual = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($bad))
+            $held = [IO.File]::Open($part, 'Open', 'Read', 'Read')
+            try {
+                Start-ModelDownload $model $repo -Confirmed
+                Complete-CheckRun $log.Starts[0] $(if ($response -eq 'wrong') { $actual } else { '' })
+            } finally { $held.Dispose() }
+            $script:dl = $null; $script:otherSource = @{}
+            $script:hfCache = @{}; $script:hfCache[$repo] = $detail
+            Show-ModelDetail $detail
+            $cost = Get-DownloadNeed (Get-ModelFileState $model $repo).Rows
+            $button = Get-CheckAction
+            $offered = if ($response -eq 'wrong') {
+                $cost -eq 40 -and $button.Content -eq 'Download' -and (Get-CheckDetail) -match 'check|replace'
+            } else { $cost -eq 0 -and $button.Content -eq 'Continue' }
+            $safe = [IO.File]::ReadAllBytes($part)[0] -eq 9 -and [IO.File]::ReadAllBytes($final)[0] -eq 7 -and
+                [IO.FileInfo]::new($image).Length -eq 40 -and -not $log.Requests -and $log.Starts.Count -eq 1
+            Assert-Check ($safe -and $offered -and $button.IsEnabled) "a held part loses credit only on a proved mismatch (MQ-reject-held-$response, need $cost, kept $safe)"
+            [IO.File]::WriteAllBytes($part, [byte[]]::new(40))
+            [IO.File]::SetLastWriteTimeUtc($part, [datetime]::new($facts.Written, 'Utc'))
+            $same = (Get-TransferFacts $part).Key -ceq $facts.Key
+            Invoke-CheckClick $button
+            $read = $log.Starts.Count -eq 2 -and $log.Starts[-1].Argv[1] -ceq $part
+            if ($read) { Complete-CheckRun $log.Starts[-1] $sha }
+            $ok = [IO.FileInfo]::new($final).Length -eq 40 -and (Get-ModelsData).files[$final].sha256 -ceq $sha
+            Assert-Check ($same -and $read -and $ok -and -not [IO.File]::Exists("$final.forge-part") -and -not $log.Requests) "a fresh hash can prove a replacement with the same dates (MQ-reject-replace-$response, same $same, read $read, ready $ok)"
+        }
+    }
+
+    foreach ($end in 'complete', 'cancel', 'timeout', 'wrong', 'empty') {
+        Invoke-WithModelTransfer {
+            $log.Phase = "drain $end"
+            [IO.File]::WriteAllBytes($part, [byte[]]::new(40))
+            $stamp = [IO.File]::GetLastWriteTimeUtc($part)
+            Start-ModelDownload $model $repo -Confirmed
+            $r = $log.Starts[0]; $r.Drain = $false
+            $value = switch ($end) { 'wrong' { 'a' * 64 } 'empty' { '' } default { $sha } }
+            Complete-CheckRun $r $value
+            $denied = $false
+            try {
+                $edit = [byte[]]::new(40); $edit[0] = 1
+                [IO.File]::WriteAllBytes($part, $edit)
+                [IO.File]::SetLastWriteTimeUtc($part, $stamp)
+            } catch [IO.IOException] { $denied = $true }
+            if ($end -eq 'cancel') { Stop-Task }
+            if ($end -eq 'timeout') { $log.Now += 2001 } else { $r.Drain = $true }
+            Update-Tasks
+            $installed = [IO.File]::Exists($final)
+            $path = if ($installed) { $final } elseif ($end -eq 'wrong') { [IO.Directory]::GetFiles($dir, '*.forge-kept')[0] } else { $part }
+            $free = $false
+            try { [IO.File]::Open($path, 'Open', 'ReadWrite', 'None').Dispose(); $free = $true } catch { }
+            $retry = $end -notin 'timeout', 'empty' -or (Get-DownloadNeed (Get-ModelFileState $model $repo).Rows) -eq 0
+            Assert-Check ($denied -and $free -and $retry -and $installed -eq ($end -eq 'complete') -and -not $script:setupBusy) "a delayed checksum holds its input only through the wait (MQ-reject-drain-$end, denied $denied, free $free, installed $installed)"
+        }
     }
 
     $pumpHf = { param($max) for ($i = 0; $i -lt $max -and ($script:hfJobs.Count -or $script:fitQueue.Count); $i++) { Start-Sleep -Milliseconds 100; Update-HfJobs } }
