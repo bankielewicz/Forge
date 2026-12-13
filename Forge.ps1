@@ -1254,6 +1254,7 @@ function Show-Page([string]$name) {
         $ui["Nav$name"].IsChecked = $true
         return
     }
+    if ($name -ne 'Datasets' -and $script:dPending) { Clear-DatasetRequest }
     foreach ($k in $script:pages.Keys) { $ui[$script:pages[$k]].Visibility = if ($k -eq $name) { 'Visible' } else { 'Collapsed' } }
     # the tools list fills when the Update page opens for the first time (it takes a few seconds)
     if ($name -eq 'Update' -and -not $script:preShown) {
@@ -6773,6 +6774,7 @@ function Update-DatasetsView {
 
 # A detail lives only as long as the selected row. A held job can still report a viewer wait.
 function Clear-DatasetDetail {
+    Clear-DatasetRequest
     $view = $script:dSelected
     if ($view.IsFavorite -and -not $view.Item.Offline -and $view.Schema -and (Test-DatasetViewer $view.Item $view.Schema)) {
         # Only completed parts of a favorite are useful offline. The schema stays automatic.
@@ -7229,6 +7231,189 @@ function Show-DatasetDetail {
 # ---- the background requests ----
 
 # One open request for each kind. A new request of a kind replaces the old one: its answer is never read.
+# A tree lookup owns no step. A new selection retires its answer, even after a return.
+function Clear-DatasetRequest {
+    $script:dPending = $null
+    if ($script:hfJobs) { $script:hfJobs.Remove('dtree') }
+}
+
+function Get-DatasetChoice($view, $split) {
+    if ($ui.PageDatasets.Visibility -ne 'Visible' -or $ui.DatasetsCard.Visibility -ne 'Visible' -or
+        -not (Test-DatasetSource $view $split) -or -not (Get-DatasetsData -Fresh)) { return }
+    $info = Get-DatasetInfo $view.Item $view.dfiles.Result
+    if ($info.Shape.Mark -ne 'Ready' -or -not (Test-DatasetSchema $view.Schema $info)) { return }
+    return (ConvertTo-Json -Compress -Depth 8 -InputObject @($info.Mapped, $info.Shape.Kind, $info.Shape.Column,
+        $info.Shape.Ask, $info.Shape.Answer, $info.Columns, $split.Name, $split.Rows, $split.Bytes, $split.Files))
+}
+
+function Test-DatasetRequest($pending) {
+    if (-not $pending -or -not [object]::ReferenceEquals($script:dPending, $pending)) { return $false }
+    $tree = $pending.Tree
+    if ((Test-WorkBlocked) -or $script:dQuestion -or $pending.Epoch -ne $script:modelsEpoch -or
+        -not [object]::ReferenceEquals($tree.List, $tree.View.dfiles.Result) -or
+        -not $tree.Root.Equals((Get-DatasetRoot $script:ModelsDir)) -or
+        -not $pending.Choice.Equals((Get-DatasetChoice $tree.View $tree.Part))) { return $false }
+    if (Test-WorkRuns) { throw 'Another task runs now. Try again when it is complete.' }
+    return $true
+}
+
+# Use the short name only for the transfer protocol. The index gives both real paths.
+function New-DatasetTarget($manifest, $state, $row) {
+    $stem = Get-TransferHash $row.Name
+    $protocol = [IO.Path]::Combine($state.Parts, $stem)
+    $target = New-TransferTarget $manifest.Root $protocol $manifest.Repo $stem $row.Size $row.Sha $state.Id
+    $target.Part = $row.Part
+    $target | Add-Member NoteProperty Final $row.Path
+    return $target
+}
+
+function Get-DatasetEntryKey($data, $manifest) {
+    foreach ($entry in $data.installed) {
+        if (Test-DatasetKey $entry $manifest.Repo $manifest.Config $manifest.Split $manifest.Root) {
+            return (ConvertTo-Json -InputObject $entry -Depth 12 -Compress)
+        }
+    }
+    return ''
+}
+
+function Get-DatasetPlan($manifest) {
+    $data = Get-DatasetsData -Fresh
+    if (-not $data) { throw 'Forge could not read the saved datasets. Check the file and try again.' }
+    $key = Get-DatasetEntryKey $data $manifest
+    $state = Get-DatasetFileState $manifest
+    if ($state.Installed) { throw 'This split is already installed.' }
+    if (-not $state.Id) { throw 'Forge could not check this folder. Close other downloads and try again.' }
+    $readOnly = $false
+    if ($state.State -eq 'Unavailable') {
+        # Recheck only a complete earlier version displaced by a different saved version.
+        if (-not $key -or -not $state.Owned -or ($key | ConvertFrom-Json -AsHashtable).id -ceq $state.Id) {
+            throw 'Forge will leave these files alone. Check the saved split and its folder.'
+        }
+        $files = @(foreach ($row in $state.Rows) {
+            $facts = Get-TransferFacts $row.Path
+            if (-not $facts -or $facts.Size -ne $row.Size) { throw 'Forge will leave this incomplete version alone.' }
+            @{ name = $row.Name; written = $facts.Written; size = $row.Size }
+        })
+        $state = Measure-DatasetFiles $manifest @{ id = $state.Id; files = $files }
+        if (-not $state.Complete) { throw 'Forge will leave this folder alone. Check the files of the split.' }
+        $readOnly = $true
+    }
+    $plan = @{
+        Id = $state.Id; Manifest = $manifest; State = $state; Dir = $state.Dir; ReadOnly = $readOnly
+        Catalog = [IO.File]::Exists($script:datasetsFile); Entry = $key; Store = $script:datasetsFile
+        Owner = Get-ModelFileProof $state.Marker (Get-TransferFacts $state.Marker)
+        Members = [Collections.Generic.List[object]]::new(); Notice = ''; Action = 'Download'
+    }
+    if ([bool]$plan.Owner -ne $state.Owned) { throw 'Check the owner of this folder and try again.' }
+    $resume = $false
+    foreach ($row in $state.Rows) {
+        $target = New-DatasetTarget $manifest $state $row
+        $part = Get-TransferPlan $target
+        if ($part.Action -in 'blocked', 'busy') { throw $part.Reason }
+        $final = $row.State -eq 'verified'
+        $accepted = @{
+            Installed = Get-ModelFileProof $row.Path (Get-TransferFacts $row.Path)
+            Part = Get-ModelFileProof $row.Part $part.Facts
+            Record = Get-ModelFileProof $target.Marker (Get-TransferFacts $target.Marker)
+        }
+        if ([bool]$accepted.Installed -ne $final -or [bool]$accepted.Record -ne [bool]$part.Mark) {
+            throw 'The split changed. Select it again.'
+        }
+        $target | Add-Member NoteProperty Accepted $accepted
+        if (-not $final) {
+            $row.Have = if ($part.Action -eq 'check') { $row.Size } else { $part.Have }
+            $row.Action = $part.Action
+            $advice = Get-CheckAdvice $part
+            if (-not $advice) { $advice = $part.Reason }
+            if ($advice) { $plan.Notice += "`n$($row.Name) - $advice" }
+            if ($row.Have -gt 0) { $resume = $true }
+        }
+        $plan.Members.Add(@{ Row = $row; Target = $target; Plan = $part; Final = $final })
+    }
+    $plan.Need = Get-DownloadNeed $state.Rows
+    $plan.Have = $manifest.Bytes - $plan.Need
+    if ($readOnly) { $plan.Action = 'Check files' }
+    elseif ($resume -and -not $plan.Notice) { $plan.Action = 'Continue' }
+    return $plan
+}
+
+function Assert-DatasetSpace($plan) {
+    if ($plan.Need -and (Get-FreeGB $plan.Dir) * 1GB -lt $plan.Need * 1.02) {
+        throw "Not enough space on the drive of $($plan.Dir). The download needs $($plan.Need) bytes plus room for the files."
+    }
+}
+
+function Assert-DatasetConsent($plan) {
+    $fresh = Get-DatasetPlan $plan.Manifest
+    if (-not $plan.Id.Equals($fresh.Id) -or -not $plan.Store.Equals($fresh.Store) -or
+        ($plan.Catalog -and -not $fresh.Catalog) -or -not $plan.Entry.Equals($fresh.Entry) -or
+        $plan.ReadOnly -ne $fresh.ReadOnly -or $plan.Need -ne $fresh.Need -or
+        -not (Test-ModelFileProof $plan.Owner $plan.State.Marker)) { throw 'The saved split changed. Select it again.' }
+    for ($i = 0; $i -lt $plan.Members.Count; $i++) {
+        $member = $plan.Members[$i]; $t = $member.Target
+        if (-not $member.Plan.Key.Equals($fresh.Members[$i].Plan.Key) -or
+            -not (Test-ModelFileProof $t.Accepted.Installed $t.Final) -or
+            -not (Test-ModelFileProof $t.Accepted.Part $t.Part) -or
+            -not (Test-ModelFileProof $t.Accepted.Record $t.Marker)) { throw 'The files changed. Select the split again.' }
+    }
+    $plan.Catalog = $fresh.Catalog
+    Assert-DatasetSpace $plan
+}
+
+function Confirm-DatasetRequest($pending) {
+    $manifest = $pending.Tree.Manifest
+    $plan = Get-DatasetPlan $manifest
+    Assert-DatasetSpace $plan
+    $question = "$($plan.Action)?`n`n$($manifest.Config) / $($manifest.Split)`nFrom huggingface.co/datasets/$($manifest.Repo)`nTo $($plan.Dir)"
+    $question += "`n$($manifest.Bytes) bytes total. $($plan.Have) bytes here. $($plan.Need) bytes to download.$($plan.Notice)"
+    if ($plan.ReadOnly) { $question += "`nCheck all files and make this version current instead of the saved split? No data files will change." }
+    if (-not (Test-DatasetRequest $pending)) { return }
+    $script:dQuestion = $true
+    try { $yes = Confirm-User $question 'Datasets' } finally { $script:dQuestion = $false }
+    if (-not (Test-DatasetRequest $pending) -or -not $yes) { return }
+    Assert-DatasetConsent $plan
+    if (Test-DatasetRequest $pending) { $pending.Approved = $plan }
+}
+
+function Request-DatasetTree($pending) {
+    $request = $pending.Tree.Request
+    Start-HfJob 'dtree' $request.Address {
+        param($answer, $receipt)
+        Receive-DatasetTree $answer $receipt
+    } @{ Pending = $pending; Request = $request }
+}
+
+function Receive-DatasetTree($answer, $receipt) {
+    $pending = $receipt.Pending
+    if (-not [object]::ReferenceEquals($pending, $script:dPending) -or
+        -not [object]::ReferenceEquals($pending.Tree.Request, $receipt.Request)) { return }
+    $more = $false
+    try {
+        if (-not (Test-DatasetRequest $pending)) { return }
+        Add-DatasetTreePage $pending.Tree $receipt.Request $answer
+        if ($pending.Tree.State -eq 'Pending') {
+            if (Test-DatasetRequest $pending) { Request-DatasetTree $pending; $more = $true }
+        } elseif ($pending.Tree.State -eq 'Ready') { Confirm-DatasetRequest $pending }
+        else { Set-DatasetsStatus $pending.Tree.Reason }
+    } catch {
+        if ([object]::ReferenceEquals($pending, $script:dPending)) { Set-DatasetsStatus $_.Exception.Message }
+    } finally {
+        if (-not $more -and [object]::ReferenceEquals($pending, $script:dPending)) { Clear-DatasetRequest }
+    }
+}
+
+function Start-DatasetRequest($view, $split) {
+    if ((Test-WorkBlocked) -or $script:dPending -or $script:dQuestion) { return }
+    if (Test-WorkRuns) { Set-DatasetsStatus 'Another task runs now. Try again when it is complete.'; return }
+    $choice = Get-DatasetChoice $view $split
+    if (-not $choice) { return }
+    $tree = New-DatasetTree $view $split
+    if (-not $tree.Request) { Set-DatasetsStatus $tree.Reason; return }
+    $script:dPending = @{ Tree = $tree; Choice = $choice; Epoch = $script:modelsEpoch }
+    try { Request-DatasetTree $script:dPending }
+    catch { Clear-DatasetRequest; Set-DatasetsStatus 'Forge could not start the request. Try again.' }
+}
+
 function Start-HfJob([string]$kind, [string]$uri, [scriptblock]$done, $state) {
     if (-not $script:hfClient) {
         $script:hfHandler = [System.Net.Http.HttpClientHandler]::new()
@@ -7269,7 +7454,12 @@ function Update-HfJobs {
         if (-not $j.Task.IsCompleted) { continue }
         $script:hfJobs.Remove($kind)
         try { & $j.Done (Read-HfAnswer $j.Task) $j.State } catch {
-            if ($kind -in 'dfiles', 'drows') {
+            if ($kind -eq 'dtree') {
+                if ($script:dPending -and [object]::ReferenceEquals($j.State.Pending, $script:dPending)) {
+                    Clear-DatasetRequest
+                    Set-DatasetsStatus 'Forge could not read the split. Try again.'
+                }
+            } elseif ($kind -in 'dfiles', 'drows') {
                 if ($script:dSelected -and [object]::ReferenceEquals($j.State.View, $script:dSelected)) {
                     $part = $script:dSelected[$kind]
                     if (-not $part.Result) { $part.Problem = 'Select the dataset to try again.' }
@@ -7790,6 +7980,7 @@ function Set-ModelsDir([string]$dir) {
     if ($script:setupBusy) { Set-ModelsStatus 'A download runs now. Change the folder when it is complete.'; return }
     try { Save-ModelsData (Read-ModelOwners) -Folder $dir }
     catch { Set-ModelsStatus 'Forge could not save the folder. Check the saved model list.'; return }
+    Clear-DatasetRequest
     $script:modelsEpoch = [long]$script:modelsEpoch + 1
     $script:ModelsDir = $dir
     $ui.ModelsDirText.Text = "Models folder: $ModelsDir"
@@ -15119,6 +15310,217 @@ if ($SelfTest) {
         $returned = $chat -and $script:dTab -ceq 'Chat' -and $remote -and $script:dSelected.Repo -ceq 'd/x' -and
             $script:hfJobs.ContainsKey('dfiles') -and $script:hfJobs.ContainsKey('drows')
         Assert-Check $returned "the visible Chat control returns from Favorites and its current row selects again (C2b-connect-tabs-return, tab $([bool]$chat), row $([bool]$remote), selected [$($script:dSelected.Repo)], jobs $($script:hfJobs.Count))"
+    }
+
+    # Use the real tree callback and temporary index. Nothing leaves the test folder.
+    function Invoke-WithSplitRequest([string]$caseName, [scriptblock]$scenario) {
+        try {
+            Invoke-WithDatasetIndex {
+                $previous = @($script:pages.Keys | Where-Object { $ui["Nav$_"].IsChecked })
+                $before = @{}
+                foreach ($key in 'dPending','dQuestion','staleTicks','modelsEpoch','forgeEnded','downloadQuit','dRequestTest') {
+                    $before[$key] = Get-Variable $key -Scope Script -ValueOnly -ErrorAction Ignore
+                }
+                $q = @{ Count = 0; Space = 1GB; Yes = $true }
+                $script:dRequestTest = $q
+                $oldAsk = ${function:Confirm-User}; $oldSpace = ${function:Get-FreeGB}
+                try {
+                    ${function:Confirm-User} = {
+                        param($text, $title)
+                        $r = $script:dRequestTest
+                        $r.Count++; $r.Text = $text; $r.Title = $title
+                        if ($r.During) { & $r.During }
+                        return $r.Yes
+                    }
+                    ${function:Get-FreeGB} = { param($dir) $script:dRequestTest.Dir = $dir; return $script:dRequestTest.Space / 1GB }
+                    $script:dPending = $null; $script:dQuestion = $false
+                    $script:dTab = ''
+                    Write-CheckIndexBytes $script:datasetsFile '{"favorites":[],"mappings":[]}'
+                    Show-Page 'Datasets'
+                    $textFeature = '{"text":{"_type":"Value","dtype":"string"}}'
+                    Open-CheckIndexSplit -features $textFeature
+                    $v = $script:dSelected; $split = $v.dfiles.Result.Splits[0]
+                    $page = Get-CheckIndexPage $split.Files
+                    $manifest = Get-CheckIndexManifest
+                    $state = Get-DatasetFileState $manifest
+                    & $scenario
+                } finally {
+                    ${function:Confirm-User} = $oldAsk; ${function:Get-FreeGB} = $oldSpace
+                    Clear-DatasetDetail
+                    Show-Page $previous[0]
+                    foreach ($key in $before.Keys) { Set-Variable $key $before[$key] -Scope Script }
+                }
+            }
+        } catch {
+            Assert-Check $false "the split case completes (C3a-transfer-$caseName, line $($_.InvocationInfo.ScriptLineNumber), $($_.Exception.GetType().Name))"
+        }
+    }
+    function Start-CheckSplit($card = $v, $part = $split) {
+        if (-not (Get-MissingFunctions 'Start-DatasetRequest')) { Start-DatasetRequest $card $part }
+        return $script:dPending
+    }
+    function Send-CheckSplit($json = $page, $next = '') {
+        $job = $script:hfJobs['dtree']
+        if (-not $job) { return }
+        $response = [Net.Http.HttpResponseMessage]::new([Net.HttpStatusCode]::OK)
+        try {
+            $response.Content = [Net.Http.StringContent]::new($json)
+            if ($next) { [void]$response.Headers.TryAddWithoutValidation('Link', $next) }
+            $job.Task = @{ IsCompleted = $true; Result = $response }
+            Update-HfJobs
+        } finally { $response.Dispose() }
+    }
+
+    Invoke-WithSplitRequest 'pages' {
+        $base = 'http://127.0.0.1:9/api/datasets/d/x/tree/refs%2Fconvert%2Fparquet/main/train'
+        $start = $script:dsCalls.Count
+        $request = Start-CheckSplit
+        [void](Start-CheckSplit)
+        Clear-StaleBusy; Clear-StaleBusy; Clear-StaleBusy
+        $first = $request -and [object]::ReferenceEquals($script:dPending, $request) -and -not (Test-WorkRuns) -and
+            $script:dsCalls.Count -eq $start + 1 -and $script:dsCalls[-1] -ceq "dtree $base"
+        Send-CheckSplit (Get-CheckIndexPage @($split.Files[1]) @($dsIndexY)) ('<' + $base + '?cursor=more>; rel="next"')
+        $second = $script:dsCalls[-1] -ceq ('dtree ' + $base + '?cursor=more') -and -not $q.Count
+        Send-CheckSplit (Get-CheckIndexPage @($split.Files[0]) @($dsIndexX))
+        $plan = $request.Approved
+        Assert-Check ($first -and $second -and $q.Count -eq 1 -and -not $script:dPending -and $plan.Need -eq 14 -and
+            $plan.Id -ceq $state.Id -and $q.Dir -ceq $state.Dir -and $q.Text.Contains($state.Dir) -and $q.Text.Contains('d/x') -and
+            $q.Text.Contains('main') -and $q.Text.Contains('train') -and $q.Text.Contains('14') -and $q.Title -ceq 'Datasets' -and
+            $plan.Manifest.Files[0].Address -ceq 'http://127.0.0.1:9/datasets/d/x/resolve/refs%2Fconvert%2Fparquet/main/train/x.parquet' -and
+            -not [IO.Directory]::Exists($state.Dir)) "only both checked pages allow one decision (C3a-transfer-pages, first $first, second $second, questions $($q.Count), bytes $($plan.Need), status [$script:dStatus])"
+    }
+
+    Invoke-WithSplitRequest 'reply' {
+        $old = Start-CheckSplit
+        $job = $script:hfJobs['dtree']
+        Show-Page 'Server'; Show-Page 'Datasets'
+        $new = Start-CheckSplit
+        if ($job) { & $job.Done (& $ans $true 200 $page) $job.State }
+        $held = $new -and -not [object]::ReferenceEquals($old, $new) -and [object]::ReferenceEquals($new, $script:dPending) -and -not $q.Count
+        Send-CheckSplit ($page.Replace('main/train/', 'main/test/'))
+        $failed = -not $script:dPending -and -not $q.Count -and $script:dStatus -match 'match'
+        $retry = Start-CheckSplit
+        if ($script:hfJobs['dtree']) { $script:hfJobs['dtree'].Done = { throw 'Synthetic callback failure.' } }
+        Send-CheckSplit
+        $released = -not $script:dPending -and $script:dStatus -match 'try again'
+        $start = ${function:Start-HfJob}
+        try {
+            ${function:Start-HfJob} = { throw 'Synthetic request failure.' }
+            [void](Start-CheckSplit)
+        } finally { ${function:Start-HfJob} = $start }
+        Assert-Check ($held -and $failed -and $retry -and $released -and -not $script:dPending -and -not $q.Count -and
+            $ui.ModelsText.Text -ceq 'Keep the Models status' -and $script:dStatus -match 'try again') "late and failed replies release only their own request (C3a-transfer-reply, held $held, failed $failed, released $released, status [$script:dStatus])"
+    }
+
+    Invoke-WithSplitRequest 'work' {
+        $busy = 'Another task runs now. Try again when it is complete.'
+        $start = $script:dsCalls.Count
+        $script:setupBusy = $true
+        [void](Start-CheckSplit)
+        $blocked = $script:dsCalls.Count -eq $start -and $script:dStatus -ceq $busy
+        $script:setupBusy = $false
+        $pending = Start-CheckSplit
+        $script:setupBusy = $true
+        Send-CheckSplit
+        $late = $pending -and -not $script:dPending -and -not $q.Count -and $script:dStatus -ceq $busy -and $script:setupBusy
+        $script:setupBusy = $false
+        $q.During = { $script:setupBusy = $true }
+        $ask = Start-CheckSplit
+        Send-CheckSplit
+        Assert-Check ($blocked -and $late -and $ask -and $q.Count -eq 1 -and $script:setupBusy -and $script:dStatus -ceq $busy -and
+            -not $ask.Approved -and -not $script:dPending -and -not [IO.Directory]::Exists($state.Dir)) "work wins before and during the question (C3a-transfer-work, blocked $blocked, late $late, questions $($q.Count), status [$script:dStatus])"
+    }
+
+    Invoke-WithSplitRequest 'cost' {
+        if (-not (New-DatasetStage $manifest)) { throw 'No stage.' }
+        Write-CheckIndexBytes $state.Rows[0].Part 'abcdefg'
+        Write-CheckIndexBytes $state.Rows[1].Part '123'
+        Write-CheckIndexBytes ($state.Rows[1].Path + '.part') 'outside'
+        $q.Space = 4
+        $short = Start-CheckSplit
+        Send-CheckSplit
+        $low = $short -and -not $q.Count -and $script:dStatus -match 'space'
+        $q.Space = 5; $q.Yes = $false
+        $no = Start-CheckSplit
+        Send-CheckSplit
+        $asked = $q.Count -eq 1 -and -not $no.Approved -and $q.Text -match 'Continue' -and $q.Text -match '4 bytes'
+        $q.Yes = $true; $q.During = { $q.Space = 4 }
+        $less = Start-CheckSplit
+        Send-CheckSplit
+        $q.Space = 5; $q.During = $null
+        $yes = Start-CheckSplit
+        Send-CheckSplit
+        Assert-Check ($low -and $asked -and -not $less.Approved -and $q.Count -eq 3 -and $yes.Approved.Need -eq 4 -and
+            $yes.Approved.Have -eq 10 -and [IO.File]::ReadAllText($state.Rows[1].Part) -ceq '123' -and
+            [IO.File]::ReadAllText($state.Rows[1].Path + '.part') -ceq 'outside') "only the stable prefix counts on the target drive (C3a-transfer-cost, low $low, asked $asked, questions $($q.Count), bytes $($yes.Approved.Need), status [$script:dStatus])"
+    }
+
+    Invoke-WithSplitRequest 'identity' {
+        if (-not (New-DatasetStage $manifest)) { throw 'No stage.' }
+        $path = $state.Rows[0].Part
+        Write-CheckIndexBytes $path 'abc'
+        $q.During = {
+            $facts = Get-TransferFacts $path
+            [IO.File]::Move($path, "$path.kept")
+            Write-CheckIndexBytes $path 'xyz'
+            [IO.File]::SetCreationTimeUtc($path, [datetime]::new($facts.Created, 'Utc'))
+            [IO.File]::SetLastWriteTimeUtc($path, [datetime]::new($facts.Written, 'Utc'))
+            $q.Equal = (Get-TransferFacts $path).Key -ceq $facts.Key
+        }
+        $request = Start-CheckSplit
+        Send-CheckSplit
+        Assert-Check ($q.Equal -and -not $request.Approved -and -not $script:dPending -and $q.Count -eq 1 -and
+            [IO.File]::ReadAllText($path) -ceq 'xyz' -and [IO.File]::ReadAllText("$path.kept") -ceq 'abc') "a different prefix with the same dates needs a new answer (C3a-transfer-identity, equal $($q.Equal), questions $($q.Count), status [$script:dStatus])"
+    }
+
+    Invoke-WithSplitRequest 'choice' {
+        $start = $script:dsCalls.Count
+        $v.Item.Gated = $true
+        [void](Start-CheckSplit)
+        $v.Item.Gated = $false
+        $quiet = $start -eq $script:dsCalls.Count
+        $q.During = { $script:modelsEpoch++ }
+        $root = Start-CheckSplit
+        Send-CheckSplit
+        $q.During = { $script:forgeEnded = $true }
+        $closed = Start-CheckSplit
+        Send-CheckSplit
+        $script:forgeEnded = $false
+        $q.During = { $v.dfiles.Result = $null }
+        $changed = Start-CheckSplit
+        Send-CheckSplit
+        Assert-Check ($quiet -and $q.Count -eq 3 -and -not $root.Approved -and -not $closed.Approved -and -not $changed.Approved -and
+            -not [IO.Directory]::Exists($state.Dir) -and -not $script:dPending) "a stale or closed choice cannot approve a split (C3a-transfer-choice, quiet $quiet, questions $($q.Count))"
+    }
+
+    Invoke-WithSplitRequest 'held' {
+        $proof = @(New-CheckIndexFiles $manifest)
+        $absent = Start-CheckSplit
+        Send-CheckSplit
+        $held = $absent -and -not $q.Count -and -not $absent.Approved -and $script:dStatus -match 'leave|held'
+        if (-not (Save-DatasetInstallation $manifest $proof)) { throw 'No saved version.' }
+        $disk = Get-CheckIndexDisk
+        [IO.File]::SetLastWriteTimeUtc($proof[0].Path, [datetime]::new($proof[0].Written, 'Utc').AddSeconds(10))
+        $changed = Start-CheckSplit
+        Send-CheckSplit
+        Assert-Check ($held -and $changed -and -not $q.Count -and -not $changed.Approved -and (Get-CheckIndexDisk) -ceq $disk -and
+            $script:dStatus -match 'leave|held' -and -not (Get-CheckIndexSet $manifest).Installed) "a missing entry and changed dates stay held (C3a-transfer-held, absent $held, questions $($q.Count), status [$script:dStatus])"
+    }
+
+    Invoke-WithSplitRequest 'long' {
+        $leaf = ('x' * 240) + [char]::ConvertFromUtf32(65536) + '.parquet'
+        Open-CheckIndexSplit 'd/x' ('c' * 255) ('s' * 255) @($leaf) @(7L) $textFeature
+        $v = $script:dSelected; $split = $v.dfiles.Result.Splits[0]
+        $manifest = Get-CheckIndexManifest @($dsIndexX)
+        if (-not (New-DatasetStage $manifest)) { throw 'No long stage.' }
+        $state = Get-DatasetFileState $manifest
+        Write-CheckIndexBytes $state.Rows[0].Part 'ab'
+        $request = Start-CheckSplit $v $split
+        Send-CheckSplit (Get-CheckIndexPage $split.Files @($dsIndexX))
+        $target = if ($request.Approved) { $request.Approved.Members[0].Target }
+        Assert-Check ($q.Count -eq 1 -and $q.Text.Contains($split.Name) -and $request.Approved.Need -eq 5 -and
+            $state.Rows[0].Part.Equals($target.Part) -and $target.Marker.StartsWith($state.Parts + '\') -and
+            [IO.Path]::GetFileName($target.Marker).Length -lt 100 -and -not (Test-DatasetLeaf ('x' + $leaf))) "the longest accepted names keep their real part and short record (C3a-transfer-long, questions $($q.Count), bytes $($request.Approved.Need), status [$script:dStatus])"
     }
 
     # C2b-active. Run each case on the real page, with the window still closed.
