@@ -9360,7 +9360,12 @@ function Confirm-DownloadQuit($w) {
 # The questions of Close before item 4, in the same order and with the same answers. True: the window may close,
 # and each job that ran is stopped. False: the window stays.
 function Confirm-Quit($w = $win) {
-    if ($script:downloadQuit) { return $script:downloadQuit.Phase -eq 'closing' }
+    if ($script:downloadQuit) {
+        if (-not $script:trayOn -and $script:downloadQuit.Phase -eq 'waiting' -and $script:downloadQuit.Offered) {
+            Show-QuitNotice $script:downloadQuit
+        }
+        return $script:downloadQuit.Phase -eq 'closing'
+    }
     if ($script:activeTransfer) { return Confirm-DownloadQuit $w }
     if ($script:speedTest) {
         if (-not (Confirm-User "The speed test of the Performance page runs now.`n`nStop it and close the window?" 'Close')) { return $false }
@@ -18608,6 +18613,36 @@ if ($SelfTest) {
             }
             Assert-Check ($release -and $credit -and -not [IO.File]::Exists($final) -and $log.Starts.Count -eq 1) "only a confirmed exit restores credit before closing (MQ-quit-$finish, released $release, marker $($mark.Phase), have $($fresh.Have))"
         }
+    }
+
+    Invoke-WithQuitCheck {
+        $log.Phase = 'Close without a tray'
+        $script:trayOn = $false
+        Start-ModelDownload $model $repo -Confirmed
+        $r = $log.Starts[0]; $owner = $script:activeTransfer
+        [IO.File]::WriteAllBytes($r.Output, [byte[]]::new(35))
+        $frame.Close()
+        $first = $log.Questions -eq 1 -and $r.Stops -eq 1 -and $r.SeenCancel -and
+            $bar.Visibility -eq 'Collapsed' -and (Test-CheckEnds 0)
+        $log.Now += 30000
+        Update-Tasks
+        $offered = $bar.Visibility -eq 'Visible' -and $waitBtn.IsEnabled -and $forceBtn.IsEnabled
+        Invoke-CheckClick $waitBtn
+        foreach ($delay in 300, 30000) { $log.Now += $delay; Update-Tasks }
+        $quiet = $bar.Visibility -eq 'Collapsed' -and (Test-CheckEnds 0)
+        $frame.Close()
+        $again = $bar.Visibility -eq 'Visible' -and $waitBtn.Visibility -eq 'Visible' -and
+            $forceBtn.Visibility -eq 'Visible' -and $waitBtn.IsEnabled -and $forceBtn.IsEnabled
+        $same = [object]::ReferenceEquals($owner, $script:activeTransfer) -and $owner.Claims.Count -and
+            -not $log.Jobs[0].Closes -and $log.Questions -eq 1 -and $r.Stops -eq 1 -and
+            -not $frame.Shown -and -not $log.Hidden -and (Test-CheckEnds 0)
+        Assert-Check ($first -and $offered -and $quiet -and $again -and $same) "without a tray another Close brings back both choices (MQ-tray-choice, first $first, offered $offered, quiet $quiet, again $again, same $same)"
+        if (-not $again) { return }
+        Invoke-CheckClick $forceBtn
+        $fresh = Get-TransferPlan (New-TransferTarget $root $final $repo $item.Rel 40 $sha 'small')
+        Assert-Check ((Test-CheckEnds 1) -and $log.Jobs[0].Closes -eq 1 -and -not $owner.Claims.Count -and
+            $r.Stops -eq 1 -and $log.Questions -eq 1 -and -not $script:activeTransfer -and
+            $fresh.Action -eq 'restart' -and $fresh.Have -eq 0 -and [IO.File]::Exists($r.Output)) "only the button forces Close without a tray and the file must restart (MQ-tray-force, action $($fresh.Action), have $($fresh.Have))"
     }
 
     $pumpHf = { param($max) for ($i = 0; $i -lt $max -and ($script:hfJobs.Count -or $script:fitQueue.Count); $i++) { Start-Sleep -Milliseconds 100; Update-HfJobs } }
