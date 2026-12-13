@@ -22823,6 +22823,60 @@ if ($SelfTest) {
         }
     }
 
+    # Keep the current error with the save. Favorites replaces a failed list without a new request.
+    foreach ($resultPath in 'late','local','malformed-first','malformed-last') {
+        Invoke-WithSplitControls "result-cases-$resultPath" {
+            $malformed = $resultPath -in 'malformed-first','malformed-last'
+            $listFirst = $resultPath -in 'local','malformed-first'
+            $outcome = $resultSaved
+            $problem = $resultRetry
+            if ($malformed) {
+                $log.Mode = 'cleanup'
+                $outcome = 'Installed. Check the parts folder. Forge could not remove every retired record.'
+                $problem = 'Hugging Face gave an answer that Forge cannot read.'
+            }
+            $started = Start-CheckResultList
+            $last = $script:step.Run.Runner
+            $held = $script:hfJobs.dlist
+            $calls = $script:dsCalls.Count
+            $live = Test-CheckResultProgress $last
+            if (-not $listFirst) {
+                Complete-CheckSplitStep $dsIndexY
+                $live = $live -and [object]::ReferenceEquals($held, $script:hfJobs.dlist) -and
+                    $ui.DatasetsText.Text -ceq $outcome -and $script:dStatus -ceq $outcome -and (Test-CheckSplitEnd)
+            }
+            if ($malformed) { Complete-CheckDatasetJob 'dlist' '{"unexpected":"private detail"}' }
+            else { Complete-CheckDatasetJob 'dlist' '' 429 }
+            $list = $script:dTab -ceq 'Questions' -and [object]::ReferenceEquals($held.State.List, $script:dByName) -and
+                -not $script:hfJobs.dlist -and -not $script:dItems.Count -and -not @(Get-CheckDatasetRowButtons).Count
+            if ($listFirst) {
+                $live = $live -and (Test-CheckResultProgress $last)
+                if ($resultPath -eq 'local') {
+                    Invoke-CheckClick (Get-CheckDatasetTabButton 'Favorites')
+                    $list = $list -and $script:dTab -ceq 'Favorites' -and $ui.DatasetsTitle.Text -ceq 'Favorites' -and
+                        -not [object]::ReferenceEquals($held.State.List, $script:dByName) -and -not $script:hfJobs.dlist
+                    $live = $live -and (Test-CheckResultProgress $last)
+                    $problem = ''
+                }
+                Complete-CheckSplitStep $dsIndexY
+            }
+            $after = $ui.DatasetsText.Text
+            $shown = $after -ceq "$outcome $problem".Trim() -and $script:dStatus -ceq $after
+            $list = $list -and $script:dsCalls.Count -eq $calls -and -not $script:hfJobs.dlist -and
+                -not $script:dItems.Count -and -not @(Get-CheckDatasetRowButtons).Count
+            $saved = Get-CheckIndexSet $manifest
+            $files = $last.P.HasExited -and $last.Polls -eq 1 -and $log.Flow -ceq 'FFT' -and
+                $log.Saves -eq 1 -and $log.Commits -eq 1 -and $log.Plan.Committed -and $log.ReadBack -eq 1 -and
+                $log.Plan.Confirmed -and $saved.Installed -and $saved.Ready -and $saved.Id -ceq $state.Id -and
+                [IO.File]::ReadAllText($x.Path) -ceq 'abcdefg' -and [IO.File]::ReadAllText($y.Path) -ceq '1234567'
+            if ($malformed) { $files = $files -and $log.Plan.CleanupFailed -and (Test-CheckObjects) }
+            else { $files = $files -and -not $log.Plan.CleanupFailed -and -not [IO.File]::Exists($log.Retired) }
+            $fresh = (Test-CheckResultReset) -and $script:dTab -ceq 'Chat' -and
+                (@(Get-CheckDatasetRowButtons).Tag.Repo -join ',') -ceq 'd/x'
+            Assert-Check ($started -and $live -and $list -and $files -and $shown -and $fresh) "the saved split shows only the current list problem (C3a-transfer-result-cases-$resultPath, started $started, live $live, list $list, files $files, commits $($log.Commits), ready $($saved.Ready), shown $shown, fresh $fresh, after [$after])"
+        }
+    }
+
     # A direct call keeps Datasets visible. Opening Performance first retires the pending tree.
     foreach ($speedPath in 'direct','away','busy','reverse') {
         Invoke-WithSplitControls "correct-controls-speed-$speedPath" {
