@@ -4997,6 +4997,14 @@ function Move-TransferFile([string]$from, [string]$to, $facts, $receipt = @{}, $
         $proof = [LlamaGui.MoveProof]::Capture($handle, $facts.Size, $facts.Written, $facts.Created)
         if (-not $proof) { throw 'Forge could not identify the file.' }
         $receipt.Proof = $proof
+        if ($receipt.Pending) {
+            # Hold this same file across registration. A busy source keeps its old record.
+            if (-not $proof.Matches($from)) { throw 'The part changed.' }
+            Register-TransferWork $receipt.Pending
+            if (-not $proof.MatchesHandle($handle) -or -not $proof.Matches($from) -or (Get-TransferFacts $to)) {
+                throw 'The part changed.'
+            }
+        }
         try { $null = & $rename $from $to }
         catch {
             # A hook can throw after moving. Only a proved source counts as untouched.
@@ -5009,6 +5017,14 @@ function Move-TransferFile([string]$from, [string]$to, $facts, $receipt = @{}, $
     } finally { $h.Dispose() }
 }
 
+function Register-TransferWork($a) {
+    $t = $a.Target
+    $a.Mark = Set-TransferMark $t $a.Claims $a.Before $a.Id 'writing' $null
+    if (-not (Test-TransferClaim $t $a.Claims) -or (Read-TransferMark $t.Root $t.Path).Seal -cne $a.Mark.Seal) {
+        throw 'The claim changed.'
+    }
+}
+
 function Start-TransferPart($plan, $claims) {
     $t = $plan.Target
     $now = Get-TransferPlan $t $claims
@@ -5017,29 +5033,41 @@ function Start-TransferPart($plan, $claims) {
     $id = [guid]::NewGuid().ToString('N')
     $work = [IO.Path]::Combine($t.Dir, "$id.forge-work")
     if ((Test-UserFileBlocked $work) -or (Get-TransferFacts $work) -or $id -ceq $now.Mark.Id) { throw 'Choose another folder.' }
-    $mark = Set-TransferMark $t $claims $now.Mark $id 'writing' $null
+    $a = [pscustomobject]@{
+        Target = $t; Work = $work; Id = $id; Claims = $claims; Before = $now.Mark; Mark = $null
+        Offset = $now.Have; Prepared = $null; Facts = $null
+    }
     $saved = $null
-    $move = @{}
+    $move = @{ Pending = $a }
     try {
-        if (-not (Test-TransferClaim $t $claims) -or (Read-TransferMark $t.Root $t.Path).Seal -cne $mark.Seal) { throw 'The claim changed.' }
         if ($now.Facts -and $now.Action -eq 'download') {
             Move-TransferFile $t.Part $work $now.Facts $move
+            $a.Prepared = $move.Proof
+            $a.Facts = $now.Facts
         } else {
             if ($now.Facts) {
                 $saved = [IO.Path]::Combine($t.Dir, "$id.forge-kept")
                 Move-TransferFile $t.Part $saved $now.Facts $move
-            }
-            [IO.File]::Open($work, 'CreateNew', 'Write', 'None').Dispose()
+            } else { Register-TransferWork $a }
+            if (-not (Test-TransferClaim $t $claims) -or (Read-TransferMark $t.Root $t.Path).Seal -cne $a.Mark.Seal -or
+                (Get-TransferFacts $t.Part)) { throw 'The claim changed.' }
+            $empty = [IO.File]::Open($work, 'CreateNew', 'ReadWrite', 'None')
+            try {
+                $f = $a.Facts = Get-TransferFacts $work
+                $a.Prepared = [LlamaGui.MoveProof]::Capture($empty.SafeFileHandle, 0, $f.Written, $f.Created)
+                if (-not $a.Prepared) { throw 'Forge could not identify the new file.' }
+            } finally { $empty.Dispose() }
         }
     } catch {
+        $mark = $a.Mark
         try {
-            if (-not (Test-TransferClaim $t $claims) -or (Read-TransferMark $t.Root $t.Path).Seal -cne $mark.Seal) { throw 'The claim changed.' }
+            if (-not $mark -or -not (Test-TransferClaim $t $claims) -or (Read-TransferMark $t.Root $t.Path).Seal -cne $mark.Seal) { throw 'The claim changed.' }
             $restored = -not $move.Moved
             if ($saved -and $move.Confirmed -and -not (Get-TransferFacts $t.Part)) {
                 Move-TransferFile $saved $t.Part $now.Facts @{} $move.Proof
                 $restored = $true
             }
-            if ($restored -and (Get-TransferFacts $t.Part).Key -ceq $now.Facts.Key -and
+            if ($restored -and (Test-TransferClaim $t $claims) -and (Get-TransferFacts $t.Part).Key -ceq $now.Facts.Key -and
                 (-not $now.Facts -or ($move.Proof -and $move.Proof.Matches($t.Part)))) {
                 if ($now.Mark) { $null = Write-TransferMark $t $claims $mark $now.Mark.Text }
                 else { Remove-TransferMark $t $claims $mark }
@@ -5047,11 +5075,23 @@ function Start-TransferPart($plan, $claims) {
         } catch { }
         throw 'Forge could not prepare this part. Check for an open or changed file.'
     }
-    return [pscustomobject]@{ Target = $t; Work = $work; Id = $id; Claims = $claims; Mark = $mark; Offset = $now.Have }
+    return $a
+}
+
+function Assert-PreparedTransfer($s, $claims, $index) {
+    $a = $s.Run.Attempt
+    $t = $a.Target
+    $p = Get-TransferPlan $t $claims
+    if (-not [object]::ReferenceEquals($s.Member.Plan.Target, $t) -or
+        -not [object]::ReferenceEquals($a.Claims, $claims) -or -not (Test-TransferClaim $t $claims) -or
+        $p.Action -ne 'restart' -or $p.Mark.Phase -cne 'writing' -or $p.Mark.Id -cne $a.Id -or $p.Mark.Seal -cne $a.Mark.Seal -or
+        $a.Work -cne [IO.Path]::Combine($t.Dir, "$($a.Id).forge-work") -or $s.Args[$index + 1] -cne $a.Work -or
+        $a.Facts.Size -ne $a.Offset -or (Get-TransferFacts $a.Work).Key -cne $a.Facts.Key -or
+        -not $a.Prepared.Matches($a.Work)) { throw 'The prepared file changed.' }
 }
 
 # Call only before a launch or after the exact writer has exited. An uncertain end leaves the mark alone.
-function Complete-TransferPart($attempt) {
+function Complete-TransferPart($attempt, [switch]$BeforeStart) {
     try {
         $t = $attempt.Target
         if (-not (Test-TransferClaim $t $attempt.Claims) -or
@@ -5062,7 +5102,12 @@ function Complete-TransferPart($attempt) {
         $facts = Get-TransferFacts $attempt.Work
         if (-not $facts -or $facts.Size -gt $t.Size) { return $false }
         $receipt = @{}
-        Move-TransferFile $attempt.Work $t.Part $facts $receipt
+        $prior = $null
+        if ($BeforeStart) {
+            if (-not $attempt.Prepared -or $facts.Key -cne $attempt.Facts.Key) { return $false }
+            $prior = $attempt.Prepared
+        }
+        Move-TransferFile $attempt.Work $t.Part $facts $receipt $prior
         $after = Get-TransferFacts $t.Part
         if (-not $receipt.Confirmed -or $after.Key -cne $facts.Key -or -not $receipt.Proof.Matches($t.Part) -or
             -not (Test-TransferClaim $t $attempt.Claims) -or (Read-TransferMark $t.Root $t.Path).Seal -cne $attempt.Mark.Seal) { return $false }
@@ -8363,10 +8408,10 @@ function Get-TransferCheck($s) {
 }
 
 # Only an observed exit or a known failure before launch can put a writer's bytes back.
-function Save-TransferPart($s) {
+function Save-TransferPart($s, [switch]$BeforeStart) {
     if (-not $s.Run.Attempt) { return }
     if ($s.Transfer.Settle) { Assert-ModelMember $s -Settling -Writing }
-    if (-not (Complete-TransferPart $s.Run.Attempt)) { throw 'Forge could not restore the part. Check the files or choose another folder.' }
+    if (-not (Complete-TransferPart $s.Run.Attempt -BeforeStart:$BeforeStart)) { throw 'Forge could not restore the part. Check the files or choose another folder.' }
     $s.Member.Plan = Get-TransferPlan $s.Run.Attempt.Target $s.Transfer.Claims
     if ($s.Transfer.Settle) { & $s.Transfer.Settle $s }
 }
@@ -8406,6 +8451,7 @@ function Start-TransferStep($s) {
             } finally { $inputFile.Dispose() }
         }
         if (-not (Test-TransferStep $s) -or $script:taskCancel) { throw 'The download stopped.' }
+        if ($s.Writer) { Assert-PreparedTransfer $s $op.Claims $index }
         $called = $true
         try { $r.Start($s.Exe, [string[]]$s.Args, $s.Cwd, '', $s.Env) }
         finally {
@@ -8429,7 +8475,7 @@ function Start-TransferStep($s) {
             catch { if ($_.Exception.GetBaseException().GetType() -eq [InvalidOperationException]) { $run.Child = $null } }
         }
         if ($run.Child) { Stop-TransferChild $s; return }
-        try { Save-TransferPart $s } catch { $script:stepError = 'Forge could not restore the part. Check the folder.' }
+        try { Save-TransferPart $s -BeforeStart } catch { $script:stepError = 'Forge could not restore the part. Check the folder.' }
         Complete-TransferQueue $s -1
     } finally {
         $run.Starting = $false
@@ -16909,6 +16955,227 @@ if ($SelfTest) {
         [IO.File]::SetLastWriteTimeUtc($path, $written)
         $facts = Get-TransferFacts $path
         if ($facts.Created -ne $created.Ticks -or $facts.Written -ne $written.Ticks) { throw 'Unexpected test dates.' }
+    }
+
+    function Get-CheckIdentity($path) {
+        $f = Get-TransferFacts $path
+        $h = [IO.File]::OpenRead($path)
+        try {
+            $proof = [LlamaGui.MoveProof]::Capture($h.SafeFileHandle, $f.Size, $f.Written, $f.Created)
+            if (-not $proof) { throw 'No test identity.' }
+            return $proof
+        } finally { $h.Dispose() }
+    }
+
+    function Switch-CheckObject($path, [switch]$Identical) {
+        $ev = $script:transferTest
+        if ([IO.Path]::GetDirectoryName($path) -cne $ev.Folder) { throw 'Unexpected test folder.' }
+        $proof = Get-CheckIdentity $path
+        $f = Get-TransferFacts $path
+        $bytes = [IO.File]::ReadAllBytes($path)
+        $ev.BeforeBytes = [Convert]::ToHexString($bytes)
+        if ($bytes.Length -and -not $Identical) { $bytes[0] = 9 }
+        $ev.AfterBytes = [Convert]::ToHexString($bytes)
+        $ev.OriginalPath = Join-Path $ev.Folder 'original.data'
+        [IO.File]::Move($path, $ev.OriginalPath)
+        [IO.File]::WriteAllBytes($path, $bytes)
+        Set-CheckDates $path ([datetime]::new($f.Created, [DateTimeKind]::Utc)) ([datetime]::new($f.Written, [DateTimeKind]::Utc))
+        $ev.OtherPath = $path
+        $ev.Different = (Get-TransferFacts $path).Key -ceq $f.Key -and $proof.Matches($ev.OriginalPath) -and
+            -not $proof.Matches($path) -and ($Identical -or -not $bytes.Length -or $ev.BeforeBytes -cne $ev.AfterBytes)
+    }
+
+    function Test-CheckObjects {
+        $ev = $script:transferTest
+        return ($ev.Different -and [IO.File]::Exists($ev.OtherPath) -and [IO.File]::Exists($ev.OriginalPath) -and
+            [Convert]::ToHexString([IO.File]::ReadAllBytes($ev.OriginalPath)) -ceq $ev.BeforeBytes -and
+            [Convert]::ToHexString([IO.File]::ReadAllBytes($ev.OtherPath)) -ceq $ev.AfterBytes)
+    }
+
+    foreach ($busyCase in 'stable', 'legacy', 'large') {
+        Invoke-WithModelTransfer {
+            $log.Phase = "MoveCheck-prepare-$busyCase"
+            $t = New-TransferTarget $root $final $repo $item.Rel 40 $sha $model.Name
+            $length = if ($busyCase -eq 'large') { 41 } else { 35 }
+            $offset = if ($length -eq 35) { 35 } else { 0 }
+            $need = 40 - $offset
+            [IO.File]::WriteAllBytes($part, [byte[]]::new($length))
+            $original = Get-CheckIdentity $part
+            if ($busyCase -eq 'stable') {
+                $claims = Open-TransferClaims @($t)
+                try { $null = Set-TransferMark $t $claims $null ('a' * 32) 'stable' (Get-TransferFacts $part) }
+                finally { Close-TransferClaims $claims }
+            }
+            $log.Prepare = ${function:Start-TransferPart}
+            $reader = [IO.File]::OpenRead($part)
+            try {
+                Set-Item function:script:Start-TransferPart {
+                    param($plan, $claims)
+                    $ev = $script:transferTest
+                    $ev.Tried = Test-TransferClaim $plan.Target $claims
+                    & $ev.Prepare $plan $claims
+                }
+                $before = Get-TransferPlan $t
+                Show-ModelDetail $detail
+                Invoke-CheckClick (Get-CheckAction)
+            } finally {
+                $reader.Dispose()
+                Set-Item function:script:Start-TransferPart $log.Prepare
+            }
+            $after = Get-TransferPlan $t
+            $retained = $before.Have -eq $offset -and $before.Action -in 'download', 'restart' -and
+                $before.Key -ceq $after.Key -and $after.Action -ceq $before.Action -and $after.Have -eq $offset -and
+                $after.Mark.Text -ceq $before.Mark.Text -and [IO.File]::Exists($t.Marker) -eq ($busyCase -eq 'stable') -and
+                $original.Matches($part) -and [Convert]::ToHexString([IO.File]::ReadAllBytes($part)) -ceq ('00' * $length) -and
+                -not [IO.Directory]::GetFiles($dir, '*.forge-work').Length -and -not [IO.Directory]::GetFiles($dir, '*.forge-kept').Length -and
+                -not $script:setupBusy -and -not $script:activeTransfer -and -not [IO.File]::Exists($t.Lock)
+            $first = $log.Starts.Count
+            $retry = $false
+            if ($retained -and -not $first) {
+                $log.Space = $need
+                Start-ModelDownload $model $repo -Confirmed
+                $low = -not $log.Starts.Count -and $ui.ModelsText.Text -match 'disk space'
+                $log.Space++; $log.Answer = $false
+                Show-ModelDetail $detail
+                Invoke-CheckClick (Get-CheckAction)
+                $no = $log.Questions -eq 2 -and -not $log.Starts.Count
+                $log.Answer = $true
+                Invoke-CheckClick (Get-CheckAction)
+                $r = $log.Starts[0]
+                $retry = $low -and $no -and $log.Questions -eq 3 -and $log.Text.Contains("$need bytes to download") -and
+                    $log.Starts.Count -eq 1 -and $r.Registered -and $r.Output -like '*.forge-work' -and
+                    $script:step.Run.Attempt.Offset -eq $offset -and (Get-TransferFacts $r.Output).Size -eq $offset -and
+                    ($offset -eq 0 -or $original.Matches($r.Output))
+                if ($r) { Complete-CheckRun $r '' 22 }
+            }
+            Assert-Check ($log.Tried -and -not $first -and $retained -and $retry -and -not $log.Requests) "a reader leaves the prefix for fresh consent ($($log.Phase), tried $($log.Tried), starts $first then $($log.Starts.Count), have $($before.Have) to $($after.Have), kept $retained, retry $retry)"
+        }
+    }
+
+    foreach ($prepareCase in 'gate', 'before', 'unassociated', 'growth', 'empty', 'genuine', 'writer') {
+        Invoke-WithModelTransfer {
+            $log.Phase = "MoveCheck-prepare-$prepareCase"
+            $log.Mode = $prepareCase; $log.Folder = $dir
+            $t = New-TransferTarget $root $final $repo $item.Rel 40 $sha $model.Name
+            if ($prepareCase -ne 'empty') { [IO.File]::WriteAllBytes($part, [byte[]]::new(35)) }
+            $log.MakeJob = $script:newTransferJob
+            $script:newTransferJob = {
+                $ev = $script:transferTest
+                $a = $ev.Attempt = $script:step.Run.Attempt
+                $ev.Registered = (Test-TransferClaim $a.Target $a.Claims) -and
+                    (Read-TransferMark $a.Target.Root $a.Target.Path).Seal -ceq $a.Mark.Seal -and $a.Mark.Phase -ceq 'writing'
+                if ($ev.Mode -eq 'gate') { Switch-CheckObject $a.Work }
+                & $ev.MakeJob
+            }
+            if ($prepareCase -ne 'writer') {
+                $script:newTransferRunner = {
+                    $fake = New-CheckTransferRunner
+                    $fake | Add-Member -Force ScriptMethod Start {
+                        param($exe, $argv)
+                        $ev = $script:transferTest
+                        $ev.Starts.Add($this)
+                        $path = $ev.Attempt.Work
+                        $ev.Reached = $argv[([array]::IndexOf($argv, '--output') + 1)] -ceq $path
+                        if ($ev.Mode -in 'before', 'unassociated', 'empty') { Switch-CheckObject $path }
+                        if ($ev.Mode -eq 'growth') { [IO.File]::WriteAllBytes($path, [byte[]]::new(38)) }
+                        if ($ev.Mode -eq 'unassociated') { $this.P = $ev.Passive = [Diagnostics.Process]::new() }
+                        throw 'No child started.'
+                    }
+                    return $fake
+                }
+            }
+            try {
+                Show-ModelDetail $detail
+                Invoke-CheckClick (Get-CheckAction)
+                $a = $log.Attempt
+                if ($prepareCase -eq 'writer') {
+                    $r = $log.Starts[0]
+                    [IO.File]::WriteAllBytes($r.Output, [byte[]]::new(38))
+                    Invoke-CheckClick $ui.ModelsCancelBtn
+                    Complete-CheckRun $r
+                    $log.Reached = $r.Registered -and $r.SeenCancel
+                }
+                $now = Get-TransferPlan $t
+                $left = Get-DownloadNeed (Get-ModelFileState $model $repo).Rows
+                $starts = $log.Starts.Count
+                $called = if ($prepareCase -eq 'gate') { $starts -eq 0 } else { $starts -eq 1 -and $log.Reached }
+                $released = -not $script:setupBusy -and -not $script:activeTransfer -and -not $a.Claims.Count -and
+                    -not [IO.File]::Exists($t.Lock) -and -not [IO.File]::Exists($final) -and $log.Jobs.Count -eq 1 -and
+                    $log.Jobs[0].Closes -eq 1 -and ($prepareCase -ne 'unassociated' -or $log.Passive -is [Diagnostics.Process])
+                if ($prepareCase -in 'genuine', 'writer') {
+                    $expected = if ($prepareCase -eq 'writer') { 38 } else { 35 }
+                    $kept = $now.Mark.Phase -ceq 'stable' -and $now.Have -eq $expected -and $left -eq (40 - $expected) -and
+                        [Convert]::ToHexString([IO.File]::ReadAllBytes($part)) -ceq ('00' * $expected)
+                } else {
+                    $objects = if ($prepareCase -eq 'growth') { (Get-TransferFacts $a.Work).Size -eq 38 } else { Test-CheckObjects }
+                    $kept = $objects -and $now.Mark.Seal -ceq $a.Mark.Seal -and $now.Action -eq 'restart' -and
+                        -not $now.Have -and $left -eq 40 -and -not [IO.File]::Exists($part)
+                }
+                $log.Answer = $false
+                Show-ModelDetail $detail
+                Invoke-CheckClick (Get-CheckAction)
+                $asked = $log.Questions -eq 2 -and $log.Text.Contains("$left bytes to download") -and $log.Starts.Count -eq $starts
+                Assert-Check ($log.Registered -and $called -and $released -and $kept -and $asked -and -not $log.Requests) "only a writer can change the prepared file ($($log.Phase), starts $starts, have $($a.Offset) to $($now.Have), left $left, different $($log.Different), kept $kept, free $released, asked $asked)"
+            } finally { if ($log.Passive) { $log.Passive.Dispose() } }
+        }
+    }
+
+    foreach ($collisionCase in 'restore', 'unmarked', 'occupied', 'changed', 'claim') {
+        Invoke-WithModelTransfer {
+            $log.Phase = "MoveCheck-prepare-$collisionCase"
+            $log.Mode = $collisionCase; $log.Folder = $dir
+            $log.Target = New-TransferTarget $root $final $repo $item.Rel 40 $sha $model.Name
+            $t = $log.Target
+            [IO.File]::WriteAllBytes($part, [byte[]]::new(41))
+            $original = Get-CheckIdentity $part
+            $claims = Open-TransferClaims @($t)
+            $log.Move = ${function:Move-TransferFile}
+            $log.Register = ${function:Set-TransferMark}
+            try {
+                if ($collisionCase -ne 'unmarked') {
+                    $older = New-TransferTarget $root $final $repo $item.Rel 42 $sha $model.Name
+                    $null = Set-TransferMark $older $claims $null ('a' * 32) 'stable' (Get-TransferFacts $part)
+                }
+                $before = Get-TransferPlan $t $claims
+                if ($collisionCase -eq 'claim') {
+                    Set-Item function:script:Set-TransferMark {
+                        $ev = $script:transferTest
+                        $result = & $ev.Register @args
+                        $ev.Hit = $result.Phase -ceq 'writing'
+                        Close-TransferClaims $args[1]
+                        return $result
+                    }
+                }
+                Set-Item function:script:Move-TransferFile {
+                    $ev = $script:transferTest
+                    $dest = $args[1]
+                    & $ev.Move @args
+                    if ($dest -notlike '*.forge-kept') { return }
+                    $ev.Kept = $dest
+                    $ev.Work = [IO.Path]::ChangeExtension($dest, 'forge-work')
+                    [IO.File]::Open($ev.Work, 'CreateNew', 'Write', 'None').Dispose()
+                    $ev.Hit = $true
+                    if ($ev.Mode -eq 'occupied') { [IO.File]::WriteAllBytes($ev.Target.Part, [byte[]](7, 8)) }
+                    if ($ev.Mode -eq 'changed') { Switch-CheckObject $dest }
+                }
+                $refused = try { $null = Start-TransferPart $before $claims; $false } catch { $true }
+            } finally {
+                Set-Item function:script:Move-TransferFile $log.Move
+                Set-Item function:script:Set-TransferMark $log.Register
+                Close-TransferClaims $claims
+            }
+            $now = Get-TransferPlan $t
+            $safe = switch ($collisionCase) {
+                'claim' { $now.Action -eq 'blocked' -and $original.Matches($part) -and -not $log.Kept -and -not [IO.Directory]::GetFiles($dir, '*.forge-work').Length }
+                'occupied' { $now.Action -eq 'blocked' -and $original.Matches($log.Kept) -and [Convert]::ToHexString([IO.File]::ReadAllBytes($part)) -ceq '0708' }
+                'changed' { $now.Mark.Phase -ceq 'writing' -and -not [IO.File]::Exists($part) -and (Test-CheckObjects) }
+                default { $now.Key -ceq $before.Key -and $now.Action -eq 'restart' -and $original.Matches($part) -and
+                    $now.Mark.Text -ceq $before.Mark.Text -and -not [IO.File]::Exists($log.Kept) -and
+                    [Convert]::ToHexString([IO.File]::ReadAllBytes($part)) -ceq ('00' * 41) }
+            }
+            $collision = $collisionCase -eq 'claim' -or ([IO.File]::Exists($log.Work) -and (Get-TransferFacts $log.Work).Size -eq 0)
+            Assert-Check ($before.Action -eq 'restart' -and $log.Hit -and $collision -and $refused -and $safe -and -not $now.Have -and -not $log.Starts.Count -and -not [IO.File]::Exists($t.Lock)) "a failed restart restores only the proved original ($($log.Phase), hit $($log.Hit), starts $($log.Starts.Count), have $($before.Have) to $($now.Have), safe $safe, state $($now.Action))"
+        }
     }
 
     foreach ($returnCase in 'natural', 'forced', 'foreign', 'written', 'refused', 'startup', 'substitute') {
