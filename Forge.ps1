@@ -4986,7 +4986,7 @@ function Get-TransferPlan($t, $claims = $null) {
 $script:renameTransfer = { param($from, $to) [IO.File]::Move($from, $to) }
 
 # The caller keeps the receipt even when a rename succeeds and its check fails.
-function Move-TransferFile([string]$from, [string]$to, $facts, $receipt = @{}, $prior = $null) {
+function Move-TransferFile([string]$from, [string]$to, $facts, $receipt = @{}, $prior = $null, $rename = $script:renameTransfer) {
     if ((Test-UserFileBlocked $from) -or (Test-UserFileBlocked $to) -or
         [IO.Path]::GetDirectoryName($from) -cne [IO.Path]::GetDirectoryName($to) -or (Get-TransferFacts $to)) { throw 'The move is blocked.' }
     $h = [IO.File]::Open($from, 'Open', 'Read', 'Delete')
@@ -4997,7 +4997,12 @@ function Move-TransferFile([string]$from, [string]$to, $facts, $receipt = @{}, $
         $proof = [LlamaGui.MoveProof]::Capture($handle, $facts.Size, $facts.Written, $facts.Created)
         if (-not $proof) { throw 'Forge could not identify the file.' }
         $receipt.Proof = $proof
-        & $script:renameTransfer $from $to
+        try { $null = & $rename $from $to }
+        catch {
+            # A hook can throw after moving. Only a proved source counts as untouched.
+            $receipt.Moved = -not $proof.Matches($from)
+            throw
+        }
         $receipt.Moved = $true
         if (-not $proof.AfterMove($handle, $to)) { throw 'Forge could not confirm the move.' }
         $receipt.Confirmed = $true
@@ -7846,10 +7851,19 @@ function Assert-ModelPublication($dl, $catalog, $moved) {
     }
     foreach ($move in $moved) {
         $c = $move.C
-        if ((Get-TransferFacts $c.Final).Key -cne $c.Facts.Key -or (Get-TransferFacts $c.Part) -or
+        if (-not $move.New.Confirmed -or -not $move.New.Proof.Matches($c.Final) -or
+            ($c.Installed -and (-not $move.Old.Confirmed -or -not $move.Old.Proof.Matches($c.Old))) -or
+            (Get-TransferFacts $c.Final).Key -cne $c.Facts.Key -or (Get-TransferFacts $c.Part) -or
             (Get-TransferFacts $c.Old).Key -cne $c.Installed.Key -or (Get-TransferFacts $c.Target.Marker)) { throw $changed }
-        if ($move.Retired -and (Read-TransferMark $c.Target.Root $c.Final $move.Retired).Seal -cne $c.Mark.Seal) { throw $changed }
+        if ($move.Retired -and (-not $move.Record.Confirmed -or -not $move.Record.Proof.Matches($move.Retired) -or
+            (Read-TransferMark $c.Target.Root $c.Final $move.Retired).Seal -cne $c.Mark.Seal)) { throw $changed }
     }
+}
+
+function Restore-ModelMove($receipt, $from, $to, $facts) {
+    if (-not $receipt.Confirmed -or -not $receipt.Proof) { throw 'The move was not confirmed.' }
+    Move-TransferFile $from $to $facts @{} $receipt.Proof
+    if (-not $receipt.Proof.Matches($to)) { throw 'Check the restored file.' }
 }
 
 # Move the set only after every check. Keep the old files until the one catalog save.
@@ -7871,13 +7885,14 @@ function Complete-ModelSwap($dl) {
     $catalog = $null
     try {
         foreach ($c in $set) {
-            $m = [pscustomobject]@{ C = $c; Old = $false; New = $false; Retired = ''; Proof = $null }; $moved.Add($m)
+            $m = [pscustomobject]@{ C = $c; Old = @{}; New = @{}; Record = @{}; Retired = ''; Proof = $null }; $moved.Add($m)
             if (-not (Test-TransferClaim $c.Target $dl.Transfer.Claims) -or
                 (Get-TransferFacts $c.Final).Key -cne $c.Installed.Key -or (Get-TransferFacts $c.Old) -or
                 (Get-TransferFacts $c.Part).Key -cne $c.Facts.Key) { throw 'The files changed after the check.' }
-            if ($c.Installed) { & $script:moveFile $c.Final $c.Old; $m.Old = $true }
-            if ((Get-TransferFacts $c.Part).Key -cne $c.Facts.Key) { throw 'The part changed after its check.' }
-            & $script:moveFile $c.Part $c.Final; $m.New = $true
+            if ($c.Installed) { Move-TransferFile $c.Final $c.Old $c.Installed $m.Old -rename $script:moveFile }
+            if (-not (Test-TransferClaim $c.Target $dl.Transfer.Claims) -or -not $c.InputProof -or
+                (Get-TransferFacts $c.Part).Key -cne $c.Facts.Key) { throw 'The part changed after its check.' }
+            Move-TransferFile $c.Part $c.Final $c.Facts $m.New $c.InputProof $script:moveFile
         }
         $catalog = Read-ModelOwners
         $records = @{}; $hints = @{}
@@ -7888,8 +7903,8 @@ function Complete-ModelSwap($dl) {
                 $m.Proof = Get-TransferFacts $t.Marker
                 if ($c.Mark.Phase -cne 'stable' -or (Read-TransferMark $t.Root $c.Final).Seal -cne $c.Mark.Seal) { throw 'The record changed.' }
                 $retired = [IO.Path]::Combine($t.Dir, [guid]::NewGuid().ToString('N') + '.forge-retired')
-                Move-TransferFile $t.Marker $retired $m.Proof
                 $m.Retired = $retired
+                Move-TransferFile $t.Marker $retired $m.Proof $m.Record
             }
             if ($catalog.parts[$c.Part] -ceq $dl.Tag) { $hints[$c.Part] = $null }
             $records[$c.Final] = @{ repo = $dl.Tag; sha256 = $c.Sha.ToLowerInvariant(); size = $c.Size; written = $c.Written }
@@ -7902,26 +7917,32 @@ function Complete-ModelSwap($dl) {
         $lost = 0
         for ($i = $moved.Count - 1; $i -ge 0; $i--) {
             $m = $moved[$i]; $c = $m.C
-            if (-not $m.Retired) { continue }
+            if (-not $m.Record.Moved) { continue }
             try {
                 if (-not (Test-TransferClaim $c.Target $dl.Transfer.Claims) -or
                     (Read-TransferMark $c.Target.Root $c.Final $m.Retired).Seal -cne $c.Mark.Seal) { throw 'The record changed.' }
-                Move-TransferFile $m.Retired $c.Target.Marker $m.Proof
+                Restore-ModelMove $m.Record $m.Retired $c.Target.Marker $m.Proof
+                if ((Read-TransferMark $c.Target.Root $c.Final).Seal -cne $c.Mark.Seal) { throw 'Check the restored record.' }
             } catch { $lost++ }
         }
         for ($i = $moved.Count - 1; $i -ge 0; $i--) {
             $m = $moved[$i]; $c = $m.C
             try {
                 if (-not (Test-TransferClaim $c.Target $dl.Transfer.Claims)) { throw 'The file claim changed.' }
-                if ($m.New) { Move-TransferFile $c.Final $c.Part $c.Facts }
+                if ($m.New.Moved) { Restore-ModelMove $m.New $c.Final $c.Part $c.Facts }
             } catch { $lost++ }
             # A missing new file still leaves room to restore the old one.
-            if ($m.Old) {
+            if ($m.Old.Moved) {
                 try {
                     if (-not (Test-TransferClaim $c.Target $dl.Transfer.Claims) -or (Get-TransferFacts $c.Final)) { throw 'Check the destination.' }
-                    Move-TransferFile $c.Old $c.Final $c.Installed
+                    Restore-ModelMove $m.Old $c.Old $c.Final $c.Installed
                 } catch { $lost++ }
             }
+        }
+        foreach ($m in $moved) {
+            if (($m.Old.Moved -and -not $m.Old.Proof.Matches($m.C.Final)) -or
+                ($m.New.Moved -and -not $m.New.Proof.Matches($m.C.Part)) -or
+                ($m.Record.Moved -and -not $m.Record.Proof.Matches($m.C.Target.Marker))) { $lost++ }
         }
         foreach ($row in $dl.View.Rows) {
             try { if ((Get-TransferFacts $row.Path).Key -cne $row.Installed.Key) { $lost++ } } catch { $lost++ }
@@ -7932,14 +7953,18 @@ function Complete-ModelSwap($dl) {
     foreach ($m in $moved) {
         $c = $m.C
         foreach ($path in $c.Old, $m.Retired) {
-            if (-not $path -or ($path -ceq $c.Old -and -not $m.Old)) { continue }
+            if (-not $path -or ($path -ceq $c.Old -and -not $m.Old.Moved)) { continue }
             try {
                 if ((Test-UserFileBlocked $path) -or -not (Test-TransferClaim $c.Target $dl.Transfer.Claims)) { throw 'Check the folder.' }
                 if ($path -ceq $m.Retired) {
+                    $cleanup = $m.Record
                     if ((Get-TransferFacts $path).Key -cne $m.Proof.Key -or
                         (Read-TransferMark $c.Target.Root $c.Final $path).Seal -cne $c.Mark.Seal) { throw 'The record changed.' }
-                } elseif ((Get-TransferFacts $path).Key -cne $c.Installed.Key) { throw 'The backup changed.' }
-                [IO.File]::Delete($path)
+                } else {
+                    $cleanup = $m.Old
+                    if ((Get-TransferFacts $path).Key -cne $c.Installed.Key) { throw 'The backup changed.' }
+                }
+                if (-not $cleanup.Confirmed -or -not $cleanup.Proof.RemoveMovedFile($path)) { throw 'Check the backup.' }
             } catch { $dl.Transfer.CleanupFailed = $true }
         }
     }
@@ -8029,6 +8054,7 @@ function Start-ModelDownload($model, [string]$repo, [switch]$Confirmed, $View = 
                 $script:dl.Checked.Add([pscustomobject]@{
                     Name = $row.Name; Part = $t.Part; Final = $t.Path; Sha = $t.Sha; Size = $t.Size; Written = $proof.Facts.Written
                     Facts = $proof.Facts; Installed = $row.Installed; Target = $t; Mark = $proof.Mark; Old = $t.Old
+                    InputProof = $s.Run.InputProof
                 })
                 Add-UpdLog "$($row.Name): size and checksum are correct."
                 $script:dl.Index++
@@ -8331,7 +8357,8 @@ function Complete-TransferQueue($s, [int]$code) {
 function Get-TransferCheck($s) {
     $p = $s.Member.Plan
     $now = Get-TransferPlan $p.Target $s.Transfer.Claims
-    if ($now.Action -ne 'check' -or $now.Key -cne $p.Key) { throw 'The part changed. Check the files again.' }
+    if ($now.Action -ne 'check' -or $now.Key -cne $p.Key -or
+        ($s.Run.InputProof -and -not $s.Run.InputProof.Matches($p.Target.Part))) { throw 'The part changed. Check the files again.' }
     return $now
 }
 
@@ -8348,7 +8375,7 @@ function Start-TransferStep($s) {
     $op = $s.Transfer
     $script:step = $s
     $run = $s.Run = [pscustomobject]@{
-        Runner = $null; Child = $null; Attempt = $null; Job = $null; Queue = $null; ReadHold = $null
+        Runner = $null; Child = $null; Attempt = $null; Job = $null; Queue = $null; ReadHold = $null; InputProof = $null
         Starting = $true; Failed = $false; StopSent = $false; DrainAt = $null; Count = 0; Digest = ''
     }
     $called = $false
@@ -8370,6 +8397,13 @@ function Start-TransferStep($s) {
         } else {
             $p = Get-TransferCheck $s
             if ($s.Args[1] -cne $p.Target.Part) { throw 'The file to check changed.' }
+            # Bind the checksum to this file without holding a lock across the check.
+            $inputFile = [IO.File]::Open($p.Target.Part, 'Open', 'Read', 'Read')
+            try {
+                $f = $p.Facts
+                $run.InputProof = [LlamaGui.MoveProof]::Capture($inputFile.SafeFileHandle, $f.Size, $f.Written, $f.Created)
+                if (-not $run.InputProof) { throw 'Forge could not identify the part.' }
+            } finally { $inputFile.Dispose() }
         }
         if (-not (Test-TransferStep $s) -or $script:taskCancel) { throw 'The download stopped.' }
         $called = $true
@@ -8417,6 +8451,7 @@ function Read-TransferOutput($s) {
 # A problem with a sibling stops the set, but does not erase this file's result.
 function Assert-CheckedMember($s) {
     Assert-ModelMember $s
+    if (-not $s.Run.InputProof.Matches($s.Member.Plan.Target.Part)) { throw 'The checked part changed.' }
 }
 
 function Assert-ModelMember($s, [switch]$Settling, [switch]$Writing, $catalog = $null) {
@@ -8470,6 +8505,7 @@ function Update-TransferStep($s) {
                     $run.DrainAt = $now
                     try {
                         $run.ReadHold = [IO.File]::Open($s.Member.Plan.Target.Part, 'Open', 'Read', 'Read')
+                        if (-not $run.InputProof.MatchesHandle($run.ReadHold.SafeFileHandle)) { throw 'The part changed.' }
                         $null = Get-TransferCheck $s
                     } catch { throw 'Forge could not hold the part for the checksum. Check the file again.' }
                 }
@@ -8509,12 +8545,12 @@ function Update-TransferStep($s) {
                         $null = Get-TransferCheck $s
                         $history = @{ Target = $p.Target; Key = $p.Key }
                         $script:unsavedChecks[$p.Target.Source] = $history
-                        Move-TransferFile $p.Target.Part $kept $p.Facts
+                        Move-TransferFile $p.Target.Part $kept $p.Facts -prior $run.InputProof
                         $history.Key = "$($p.Target.Source)|$($p.Mark.Seal)|"
                     } catch { throw 'Forge could not save the wrong checksum result. Close programs using these files and check again.' }
                     throw 'The checksum is wrong. Forge set the part aside but could not save the result. Close programs using the record and download the file again.'
                 }
-                try { Move-TransferFile $p.Target.Part $kept $p.Facts }
+                try { Move-TransferFile $p.Target.Part $kept $p.Facts -prior $run.InputProof }
                 catch { throw 'The checksum is wrong. Close any program using this part and check it again.' }
                 # Keep the rejection so another part cannot turn this restart into Continue.
                 $next = Get-TransferPlan $p.Target $s.Transfer.Claims
@@ -18093,6 +18129,206 @@ if ($SelfTest) {
                     [Convert]::ToHexString([IO.File]::ReadAllBytes("$y.part")) -ceq [Convert]::ToHexString($yBytes)
             }
             Assert-Check ($safe -and $result -and -not $log.Requests) "the retry notice follows the proven result (MQ-notice-$noticeCase, safe $safe, result $result, saves $($log.Saves), starts $($log.Starts.Count))"
+        }
+    }
+
+    # Put another object at a checked name without changing any of its three fields.
+    function Set-CheckSubstitute($path) {
+        $ev = $script:transferTest
+        if (-not $path -or [IO.Path]::GetDirectoryName($path) -cne $ev.Folder) { throw 'Unexpected test name.' }
+        $facts = Get-TransferFacts $path
+        $bytes = [IO.File]::ReadAllBytes($path)
+        $ev.OriginalBytes = [Convert]::ToHexString($bytes)
+        if ($path -notlike '*.forge-retired') { $bytes[0] = 9 }
+        $ev.ForeignBytes = [Convert]::ToHexString($bytes)
+        [IO.File]::Move($path, $ev.Displaced)
+        [IO.File]::WriteAllBytes($path, $bytes)
+        Set-CheckDates $path ([datetime]::new($facts.Created, [DateTimeKind]::Utc)) ([datetime]::new($facts.Written, [DateTimeKind]::Utc))
+        $ev.Foreign = $path
+        $ev.SameKey = (Get-TransferFacts $path).Key -ceq $facts.Key -and [IO.File]::Exists($ev.Displaced)
+    }
+
+    foreach ($proofCase in 'natural', 'final', 'backup', 'reverse', 'later', 'post', 'throw', 'uncertain', 'skipped',
+        'before-final', 'before-old', 'before-mark', 'after-old', 'after-mark', 'checking', 'reject', 'checked') {
+        Invoke-WithModelTransfer {
+            $log.Phase = "MoveCheck-swap-$proofCase"
+            $log.Mode = $proofCase; $log.Folder = $dir
+            $log.Displaced = Join-Path $dir 'original.data'
+            $log.FirstDate = [datetime]::new(2020, 1, 2, 3, 4, 6, [System.DateTimeKind]::Utc)
+            $log.PartDate = $log.FirstDate.AddDays(2)
+            $log.BackDate = $log.FirstDate.AddDays(-2)
+            if ($proofCase -in 'backup', 'final') {
+                $item.Name = ('a' * 245) + '.gguf'; $item.Rel = $item.Name
+                $final = Join-Path $dir $item.Name
+                $part = "$final.part"
+            }
+            $t = New-TransferTarget $root $final $repo $item.Rel 40 $sha $model.Name
+            $log.Target = $t
+            $detail.Mmproj = $pic; $detail.Mmprojs = @($pic)
+            $y = Join-Path $dir $pic.Name
+            $log.Second = $y
+            $z = Join-Path $dir 'second.gguf'
+            $log.Sibling = $z
+            $model.Files += [pscustomobject]@{ Name = 'second.gguf'; Rel = 'second.gguf'; Size = 40L; Sha = $sha }
+            [IO.File]::WriteAllBytes($z, [byte[]]::new(40))
+            Set-FileRecord $z $repo $sha 40
+            [IO.File]::WriteAllBytes("$y.part", [byte[]]::new(40))
+            [IO.File]::WriteAllBytes($final, [byte[]](6, 7))
+            Set-CheckDates $final $log.FirstDate $log.FirstDate.AddDays(1)
+            $installed = Get-TransferFacts $final
+            Set-FileRecord $final $repo ('e' * 64) 2
+            Set-Favorite 'else/Other' $true
+            [IO.File]::WriteAllBytes($part, [byte[]]::new(40))
+            Set-CheckDates $part $log.PartDate $log.PartDate.AddDays(1)
+            $facts = Get-TransferFacts $part
+            $claims = Open-TransferClaims @($t)
+            try { $mark = Set-TransferMark $t $claims $null ([guid]::NewGuid().ToString('N')) 'stable' $facts }
+            finally { Close-TransferClaims $claims }
+            $unrelated = Join-Path $dir 'unrelated.data'
+            [IO.File]::WriteAllBytes($t.Old, [byte[]](5))
+            Set-CheckDates $t.Old $log.BackDate $log.BackDate.AddDays(1)
+            [IO.File]::Move($t.Old, $unrelated)
+            $log.Saves = 0; $log.Moves = 0; $log.Reversed = 0
+            $log.Save = ${function:Save-ModelsData}
+            $oldMove = $script:moveFile; $oldRename = $script:renameTransfer
+            try {
+                $script:moveFile = {
+                    param($from, $to)
+                    $ev = $script:transferTest
+                    $ev.Moves++
+                    if ($ev.Mode -eq 'later' -and $to -ceq $ev.Second) { throw 'The last move was refused.' }
+                    $was = Get-TransferFacts $from
+                    [IO.File]::Move($from, $to)
+                    $seen = Get-TransferFacts $to
+                    if ($to -ceq $ev.Target.Old) {
+                        $ev.OldSame = $seen.Created -eq $was.Created
+                        $ev.OldPrior = $seen.Created -eq $ev.BackDate.Ticks
+                    } elseif ($to -ceq $ev.Target.Path) {
+                        $ev.FinalSame = $seen.Created -eq $was.Created
+                        $ev.FinalPrior = $seen.Created -eq $ev.FirstDate.Ticks
+                        if ($ev.Mode -eq 'throw') { $ev.Threw = $true; throw 'A failure after the move.' }
+                        if ($ev.Mode -eq 'post') {
+                            [IO.File]::SetLastWriteTimeUtc($to, $ev.BackDate)
+                            $ev.Changed = (Get-TransferFacts $to).Written -eq $ev.BackDate.Ticks
+                        }
+                    } else {
+                        $ev.FreshSame = $seen.Created -eq $was.Created
+                        if ($ev.Mode -eq 'skipped') { [IO.File]::WriteAllBytes($ev.Sibling, [byte[]](9)) }
+                    }
+                    if (($ev.Mode -eq 'backup' -and $to -ceq $ev.Target.Old) -or
+                        ($ev.Mode -eq 'final' -and $to -ceq $ev.Target.Path)) {
+                        $date = if ($ev.Mode -eq 'backup') { $ev.BackDate } else { $ev.FirstDate }
+                        [IO.File]::SetCreationTimeUtc($to, $date)
+                        $live = Get-TransferFacts $to
+                        $ev.Forced = $live.Created -eq $date.Ticks -and $live.Created -ne $was.Created -and
+                            $live.Written -eq $was.Written -and $live.Size -eq $was.Size
+                    }
+                }
+                $script:renameTransfer = {
+                    param($from, $to)
+                    $ev = $script:transferTest
+                    $was = Get-TransferFacts $from
+                    [IO.File]::Move($from, $to)
+                    if ($to -like '*.forge-retired') { $ev.Retired = $to }
+                    if ($ev.Mode -in 'reverse', 'later' -and $to -in $ev.Target.Path, $ev.Target.Part, $ev.Target.Marker) {
+                        [IO.File]::SetCreationTimeUtc($to, $ev.BackDate)
+                        $live = Get-TransferFacts $to
+                        if ($live.Created -eq $ev.BackDate.Ticks -and $live.Created -ne $was.Created -and
+                            $live.Written -eq $was.Written -and $live.Size -eq $was.Size) { $ev.Reversed++ }
+                    }
+                }
+                Set-Item function:script:Save-ModelsData {
+                    param($d, $parts, $files, [string]$favorite, [bool]$on, [string]$folder, [scriptblock]$validate)
+                    $ev = $script:transferTest
+                    if ($validate) {
+                        $ev.Saves++
+                        switch ($ev.Mode) {
+                            'reverse' { throw 'The catalog refused the update.' }
+                            'uncertain' { $d.Uncertain = $true; throw 'Unknown save outcome.' }
+                            'before-final' { Set-CheckSubstitute $ev.Target.Path }
+                            'before-old' { Set-CheckSubstitute $ev.Target.Old }
+                            'before-mark' { Set-CheckSubstitute $ev.Retired }
+                        }
+                    }
+                    & $ev.Save @PSBoundParameters
+                    if ($validate) {
+                        if ($ev.Mode -eq 'after-old') { Set-CheckSubstitute $ev.Target.Old }
+                        if ($ev.Mode -eq 'after-mark') { Set-CheckSubstitute $ev.Retired }
+                    }
+                }
+                Show-ModelDetail $detail
+                Invoke-CheckClick (Get-CheckAction)
+                $first = $log.Starts[0]
+                $started = $first.Argv[1] -ceq $part -and $log.Questions -eq 1
+                if (-not $started) { Assert-Check $false "start the marked check (MoveCheck-swap-$proofCase, starts $($log.Starts.Count))"; return }
+                if ($proofCase -in 'checking', 'reject') { Set-CheckSubstitute $part }
+                Complete-CheckRun $first $(if ($proofCase -eq 'reject') { 'b' * 64 } else { $sha })
+                if ($log.Starts.Count -eq 2) {
+                    if ($proofCase -eq 'checked') { Set-CheckSubstitute $part }
+                    Complete-CheckRun $log.Starts[1] $sha
+                }
+                $message = $ui.ModelsText.Text
+                $data = Get-ModelsData
+                $ready = $message -match 'is ready'
+                $clean = -not $script:activeTransfer -and -not $script:setupBusy -and -not $log.Requests -and
+                    -not [IO.Directory]::GetFiles($dir, '*.forge-lock').Length -and [IO.File]::ReadAllBytes($unrelated)[0] -eq 5 -and
+                    'else/Other' -cin @(Get-Favorites) -and $data.files[$z].sha256 -ceq $sha -and
+                    [Convert]::ToHexString([IO.File]::ReadAllBytes($z)) -ceq $(if ($proofCase -eq 'skipped') { '09' } else { '00' * 40 })
+                $published = $ready -and $log.Saves -eq 1 -and $log.Moves -eq 3 -and $data.files[$final].sha256 -ceq $sha -and
+                    $data.files[$final].written -eq $facts.Written -and $data.files[$y].sha256 -ceq $sha -and
+                    (Get-TransferFacts $final).Key -ceq $facts.Key -and [Convert]::ToHexString([IO.File]::ReadAllBytes($final)) -ceq ('00' * 40) -and
+                    [Convert]::ToHexString([IO.File]::ReadAllBytes($y)) -ceq ('00' * 40) -and -not [IO.File]::Exists($part) -and
+                    -not [IO.File]::Exists($t.Marker) -and -not [IO.File]::Exists("$y.part")
+                $unchanged = -not $ready -and $data.files[$final].sha256 -ceq ('e' * 64) -and -not $data.files[$y]
+                $kept = $log.SameKey -and [IO.File]::Exists($log.Foreign) -and
+                    [Convert]::ToHexString([IO.File]::ReadAllBytes($log.Foreign)) -ceq $log.ForeignBytes -and
+                    [Convert]::ToHexString([IO.File]::ReadAllBytes($log.Displaced)) -ceq $log.OriginalBytes
+                if ($kept -and $proofCase -like '*-mark') {
+                    $kept = (Read-TransferMark $root $final $log.Foreign).Seal -ceq $mark.Seal
+                }
+                $old = (Get-TransferFacts $final).Key -ceq $installed.Key -and [Convert]::ToHexString([IO.File]::ReadAllBytes($final)) -ceq '0607'
+                $result = switch ($proofCase) {
+                    { $_ -in 'natural', 'final', 'backup' } {
+                        $published -and ($proofCase -eq 'natural' -or ($log.Forced -and $final.Length -gt 260)) -and
+                            -not [IO.File]::Exists($t.Old) -and $log.Retired -and -not [IO.File]::Exists($log.Retired)
+                    }
+                    { $_ -in 'later', 'reverse' } {
+                        $restored = $unchanged -and $old -and $log.Reversed -eq $(if ($proofCase -eq 'later') { 2 } else { 3 }) -and
+                            (Get-TransferFacts $part).Key -ceq $facts.Key -and (Read-TransferMark $root $final).Seal -ceq $mark.Seal -and
+                            [Convert]::ToHexString([IO.File]::ReadAllBytes($part)) -ceq ('00' * 40) -and
+                            [Convert]::ToHexString([IO.File]::ReadAllBytes("$y.part")) -ceq ('00' * 40) -and -not [IO.File]::Exists($t.Old)
+                        $retry = $false
+                        if ($restored) {
+                            $log.Mode = 'retry'
+                            Start-ModelDownload $model $repo -Confirmed
+                            if ($log.Starts.Count -eq 3) { Complete-CheckRun $log.Starts[-1] $sha }
+                            if ($log.Starts.Count -eq 4) { Complete-CheckRun $log.Starts[-1] $sha }
+                            $retry = $ui.ModelsText.Text -match 'is ready' -and (Get-ModelsData).files[$final].sha256 -ceq $sha -and
+                                -not [IO.File]::Exists($t.Marker) -and -not [IO.File]::Exists($t.Old) -and -not $script:setupBusy
+                        }
+                        $restored -and $retry
+                    }
+                    { $_ -in 'post', 'throw' } {
+                        $unchanged -and ($log.Changed -or $log.Threw) -and $message -match 'could not restore' -and
+                            $message -notmatch 'No installed file changed' -and [IO.File]::Exists($t.Old) -and [IO.File]::Exists($final)
+                    }
+                    'skipped' { $unchanged -and $old -and (Get-TransferFacts $part).Key -ceq $facts.Key -and
+                        (Read-TransferMark $root $final).Seal -ceq $mark.Seal -and (Get-ModelFileState $model $repo).Rows[1].State -ne 'verified' }
+                    'uncertain' { $unchanged -and $log.Saves -eq 1 -and $message -match 'could not confirm' -and
+                        [IO.File]::Exists($t.Old) -and [IO.File]::Exists($log.Retired) -and [IO.File]::Exists($final) }
+                    { $_ -like 'before-*' } { $unchanged -and $kept -and $message -match 'could not restore' -and $log.Saves -eq 1 }
+                    { $_ -like 'after-*' } { $published -and $kept -and $message -match 'could not clean up' }
+                    { $_ -in 'checking', 'checked', 'reject' } {
+                        $unchanged -and $old -and $kept -and $log.Saves -eq 0 -and
+                            $log.Starts.Count -eq $(if ($proofCase -eq 'checked') { 2 } else { 1 }) -and
+                            (Read-TransferMark $root $final).Seal -ceq $mark.Seal
+                    }
+                }
+                Assert-Check ($clean -and $result) "check the same files through the catalog save (MoveCheck-swap-$proofCase, safe $clean, result $result, saved $($log.Saves), ready $ready, equal $($log.SameKey), kept $kept, forced $($log.Forced), reverse $($log.Reversed), old $($log.OldSame)/$($log.OldPrior), final $($log.FinalSame)/$($log.FinalPrior), fresh $($log.FreshSame))"
+            } finally {
+                $script:moveFile = $oldMove; $script:renameTransfer = $oldRename
+                Set-Item function:script:Save-ModelsData $log.Save
+            }
         }
     }
 
