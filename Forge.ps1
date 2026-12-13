@@ -4879,9 +4879,32 @@ $script:unsavedChecks = @{}
 function Get-CheckAdvice($plan) {
     if (-not $plan.Target -or $plan.Action -notin 'check', 'download') { return '' }
     $last = $script:unsavedChecks[$plan.Target.Source]
-    if (-not $last -or $last -cne $plan.Key) { return '' }
+    if (-not $last -or $last.Key -cne $plan.Key) { return '' }
     if ($plan.Facts) { return 'The last checksum was wrong. Download will check this file again first.' }
     return 'Forge set the file aside after a wrong checksum. This file must start again at its full size.'
+}
+
+# Only a matching saved hint and current cached choice can identify an unmarked Local row.
+function Get-LocalCheckAdvice([string]$path, [string]$repo) {
+    if (-not $repo -or -not $script:unsavedChecks.Count) { return '' }
+    $detail = $script:hfCache[$repo]
+    if ($detail.Repo -cne $repo -or $detail.Flags.Gated) { return '' }
+    foreach ($last in $script:unsavedChecks.Values) {
+        $t = $last.Target
+        if ($t.Repo -cne $repo -or $t.Path -ne $path) { continue }
+        foreach ($model in $detail.Models) {
+            if ($model.Name -cne $t.Group) { continue }
+            foreach ($file in @($model.Files) + @($detail.Mmproj)) {
+                if ($file.Rel -cne $t.Rel -or $file.Sha -cne $t.Sha -or $file.Size -ne $t.Size) { continue }
+                try {
+                    $current = New-TransferTarget $ModelsDir $path $repo $file.Rel $file.Size $file.Sha $model.Name
+                    $plan = Get-TransferPlan $current
+                    if (-not $plan.Mark -and $plan.Facts) { return Get-CheckAdvice $plan }
+                } catch { return '' }
+            }
+        }
+    }
+    return ''
 }
 
 # This read never makes a claim, writes a mark or changes a part. The key pins the answer for consent.
@@ -7171,6 +7194,15 @@ function Update-HfJobs {
     if ($script:dSelected) { Start-DatasetDetailJobs }
 }
 
+function Get-DetailSource($detail) {
+    # Convert-HfDetail keeps only the name, relative path, size and digest on each file.
+    $source = [ordered]@{
+        Repo = $detail.Repo; Gated = $detail.Flags.Gated; Models = $detail.Models
+        Picture = $detail.Mmproj; Pictures = $detail.Mmprojs
+    }
+    return ConvertTo-Json -InputObject $source -Depth 8 -Compress -ErrorAction Stop
+}
+
 # Keeps the details of a model, or why they could not be read. A failure never goes into hfCache:
 # a new selection asks again, and after a 429 the background requests wait one minute.
 function Receive-Detail($a, [string]$repo, [switch]$Background) {
@@ -7182,7 +7214,15 @@ function Receive-Detail($a, [string]$repo, [switch]$Background) {
     $d = $null
     if ($a.Ok) { try { $d = Convert-HfDetail ($a.Text | ConvertFrom-Json) } catch { } }
     if ($d -and $d.Repo -ne $repo) { $d = $null }
-    if ($d) { $script:hfCache[$repo] = $d; [void]$script:hfFail.Remove($repo); return }
+    if ($d) {
+        $first = $script:hfCache[$repo]
+        if ($first -and (Get-DetailSource $first) -ceq (Get-DetailSource $d)) {
+            # A fit reply can already own a running download. Refresh only display fields.
+            foreach ($field in 'Downloads', 'Likes', 'Updated', 'License', 'Base', 'Flags') { $first.$field = $d.$field }
+        } else { $script:hfCache[$repo] = $d }
+        [void]$script:hfFail.Remove($repo)
+        return
+    }
     if ($a.Code -eq 429) {
         # the queue waits one minute and then goes on; a background request goes back in the queue
         $script:hfSlowUntil = (Get-Date).AddMinutes(1)
@@ -7419,6 +7459,10 @@ function Get-LocalModels {
                     [IO.File]::Exists("$base.forge-part") -or [IO.File]::Exists("$base.forge-old")) { 'check files' }
                 else { 'stopped' }
             $note = if ($state -eq 'check files') { 'Forge cannot confirm the source. Check the files or choose another folder.' } else { '' }
+            if ($state -eq 'stopped') {
+                $advice = Get-LocalCheckAdvice $path $data.parts[$f.FullName]
+                if ($advice) { $state = 'check files'; $note = $advice }
+            }
             $out += [pscustomobject]@{ Path = $f.FullName; Title = [IO.Path]::GetFileName($path); State = $state; Note = $note
                 Sub = ('{0:N1} GB on the disk' -f ($f.Length / 1GB)); Part = $true; Repo = $data.parts[$f.FullName] }
         }
@@ -8416,9 +8460,10 @@ function Update-TransferStep($s) {
                     try {
                         Assert-CheckedMember $s
                         $null = Get-TransferCheck $s
-                        $script:unsavedChecks[$p.Target.Source] = $p.Key
+                        $history = @{ Target = $p.Target; Key = $p.Key }
+                        $script:unsavedChecks[$p.Target.Source] = $history
                         Move-TransferFile $p.Target.Part $kept $p.Facts
-                        $script:unsavedChecks[$p.Target.Source] = "$($p.Target.Source)|$($p.Mark.Seal)|"
+                        $history.Key = "$($p.Target.Source)|$($p.Mark.Seal)|"
                     } catch { throw 'Forge could not save the wrong checksum result. Close programs using these files and check again.' }
                     throw 'The checksum is wrong. Forge set the part aside but could not save the result. Close programs using the record and download the file again.'
                 }
@@ -18129,6 +18174,106 @@ if ($SelfTest) {
             $after = ($log.Fits -join '|') -ceq "$repo|else/Other" -and -not $script:fitQueue.Count
             Assert-Check ($pause -and $kept -and $after -and -not $log.Requests) "a late rate limit pauses the next fit (MQ-recover-fit-429, pause $pause, kept $kept, after $after)"
         } finally { foreach ($n in $prior.Keys) { Set-Variable $n $prior[$n] -Scope Script } }
+    }
+
+    foreach ($orderCase in 'same', 'popularity', 'relative', 'hash', 'picture', 'gated', 'case') {
+        Invoke-WithModelTransfer {
+            $log.Phase = "first fit $orderCase"
+            $prior = @{}
+            foreach ($n in 'hfSlowUntil', 'dSelected', 'dTab') { $prior[$n] = Get-Variable $n -Scope Script -ValueOnly -ErrorAction Ignore }
+            try {
+                $script:dSelected = $null; $script:dTab = 'Favorites'; $script:hfSlowUntil = [datetime]::MinValue
+                $script:hfCache.Clear()
+                $script:hfReadme[$repo] = 'Loaded description'
+                function Start-HfJob($kind, $uri, $done, $state) {
+                    if ($kind -notin 'fit', 'detail' -or $uri -notlike 'http://127.0.0.1:9/*') { throw 'Unexpected request.' }
+                    $script:hfJobs[$kind] = @{ Task = @{ IsCompleted = $false }; Done = $done; State = $state }
+                }
+                function Send-CheckDetail($kind, $body) {
+                    $response = [Net.Http.HttpResponseMessage]::new()
+                    try {
+                        $response.Content = [Net.Http.StringContent]::new((ConvertTo-Json -InputObject $body -Depth 6))
+                        $script:hfJobs[$kind].Task = @{ IsCompleted = $true; Result = $response }
+                        Update-HfJobs
+                    } finally { $response.Dispose() }
+                }
+                $script:fitQueue.Enqueue($repo)
+                Update-HfJobs
+                Select-Model $repo
+                $body = @{ id = $repo; siblings = @(@{ rfilename = $item.Rel; size = 40; lfs = @{ sha256 = $sha } }) }
+                Send-CheckDetail 'fit' $body
+                $first = $script:hfCache[$repo]
+                Invoke-CheckClick (Get-CheckAction)
+                $writer = $log.Starts | Select-Object -First 1
+                $started = $writer.Registered -and $log.Questions -eq 1
+                switch ($orderCase) {
+                    'popularity' { $body.downloads = 1234 }
+                    'case' { $body.id = $repo.ToUpperInvariant() }
+                    'relative' { $body.siblings[0].rfilename = "two/$leaf" }
+                    'hash' { $body.siblings[0].lfs.sha256 = 'e' * 64 }
+                    'picture' { $body.siblings += @{ rfilename = $pic.Rel; size = 40; lfs = @{ sha256 = $sha } } }
+                    'gated' { $body.gated = $true }
+                }
+                Send-CheckDetail 'detail' $body
+                $current = $script:hfCache[$repo]
+                if ($started) {
+                    [IO.File]::WriteAllBytes($writer.Output, [byte[]]::new(40))
+                    Complete-CheckRun $writer
+                }
+                if ($log.Starts.Count -eq 2) { Complete-CheckRun $log.Starts[-1] $sha }
+                $result = if ($orderCase -in 'same', 'popularity') {
+                    [object]::ReferenceEquals($first, $current) -and $log.Starts.Count -eq 2 -and
+                        ($orderCase -ne 'popularity' -or $current.Downloads -eq 1234) -and
+                        (Get-ModelsData).files[$final].sha256 -ceq $sha -and [IO.FileInfo]::new($final).Length -eq 40
+                } else {
+                    -not [object]::ReferenceEquals($first, $current) -and $log.Starts.Count -eq 1 -and
+                        -not [IO.File]::Exists($final) -and -not [IO.File]::Exists($part) -and
+                        [IO.FileInfo]::new($writer.Output).Length -eq 40 -and (Read-TransferMark $root $final).Phase -eq 'writing'
+                }
+                Assert-Check ($started -and $result -and -not $log.Requests -and -not $script:activeTransfer -and
+                    -not [IO.File]::Exists("$final.forge-lock")) "an earlier fit keeps consent only for the accepted source (MQ-order-$orderCase, started $started, result $result, starts $($log.Starts.Count))"
+            } finally { foreach ($n in $prior.Keys) { Set-Variable $n $prior[$n] -Scope Script } }
+        }
+    }
+
+    Invoke-WithModelTransfer {
+        $previous = $script:unsavedChecks; $script:unsavedChecks = @{}
+        $original = (Get-Item function:Write-TransferMark).ScriptBlock
+        try {
+            Set-PartSource $part $repo
+            Set-Favorite 'else/Other' $true
+            $before = [IO.File]::ReadAllText($script:modelsFile)
+            $bad = [byte[]]::new(40); $bad[0] = 8
+            $wrong = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($bad))
+            [IO.File]::WriteAllBytes($part, $bad)
+            $stamp = [IO.File]::GetLastWriteTimeUtc($part)
+            Show-ModelDetail $detail
+            Invoke-CheckClick (Get-CheckAction)
+            $held = [IO.File]::Open($part, 'Open', 'Read', 'Read')
+            try {
+                Set-Item function:script:Write-TransferMark { $script:transferTest.Denied++; throw 'Record unavailable.' }
+                Complete-CheckRun $log.Starts[0] $wrong
+                $row = Get-LocalModels | Where-Object Path -eq $part
+                $opened = Open-CheckLocal $part
+                $advice = $opened -and $row.State -eq 'check files' -and (Get-CheckDetail) -match 'checksum was wrong.*check.*again'
+            } finally { $held.Dispose(); Set-Item function:script:Write-TransferMark $original }
+            $safe = $log.Denied -eq 2 -and [IO.File]::ReadAllText($script:modelsFile) -ceq $before -and
+                [Convert]::ToHexString([IO.File]::ReadAllBytes($part)) -ceq [Convert]::ToHexString($bad) -and
+                -not [IO.File]::Exists("$final.forge-part") -and -not [IO.File]::Exists("$final.forge-lock")
+            $show = $ui.ModelsDetail.Children | Where-Object { $_ -is [Windows.Controls.StackPanel] } |
+                ForEach-Object { $_.Children } | Where-Object { $_.Content -like 'Show*model*' } | Select-Object -First 1
+            Invoke-CheckClick $show
+            $offer = $show -and (Get-CheckAction).Content -eq 'Download' -and (Get-CheckDetail) -match 'checksum was wrong.*check.*again'
+            [IO.File]::WriteAllBytes($part, [byte[]]::new(40))
+            [IO.File]::SetLastWriteTimeUtc($part, $stamp)
+            Invoke-CheckClick (Get-CheckAction)
+            $checked = $log.Starts.Count -eq 2 -and $log.Starts[-1].Argv[1] -ceq $part -and
+                $log.Text.Contains('0 bytes to download') -and $log.Text -notmatch 'Continue'
+            if ($checked) { Complete-CheckRun $log.Starts[-1] $sha }
+            $clear = -not $script:unsavedChecks.Count -and (Get-ModelsData).files[$final].sha256 -ceq $sha -and
+                'else/Other' -cin @(Get-Favorites) -and -not $log.Requests -and -not $log.Jobs.Count
+            Assert-Check ($advice -and $safe -and $offer -and $checked -and $clear) "Local rechecks an unmarked part with a known source (MQ-order-local, advice $advice, safe $safe, offer $offer, checked $checked, clear $clear)"
+        } finally { $script:unsavedChecks = $previous }
     }
 
     $pumpHf = { param($max) for ($i = 0; $i -lt $max -and ($script:hfJobs.Count -or $script:fitQueue.Count); $i++) { Start-Sleep -Milliseconds 100; Update-HfJobs } }
