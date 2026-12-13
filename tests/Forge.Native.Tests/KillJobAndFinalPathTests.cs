@@ -417,5 +417,219 @@ namespace Forge.Native.Tests {
                 Check(spare, Data, Previous, Written);
             });
         }
+
+        static LlamaGui.MoveProof Capture(FileStream file) {
+            var proof = LlamaGui.MoveProof.Capture(file.SafeFileHandle, Data.LongLength, Written.Ticks, Created.Ticks);
+            Assert.NotNull(proof);
+            return proof;
+        }
+
+        static LlamaGui.MoveProof Confirm(string source, string target) {
+            using (var file = Hold(source)) {
+                var proof = Capture(file);
+                File.Move(source, target);
+                Assert.True(proof.AfterMove(file.SafeFileHandle, target));
+                return proof;
+            }
+        }
+
+        // Model the final key check and deletion by name until the new operation is available.
+        static bool Cleanup(LlamaGui.MoveProof proof, string target, Action between = null) {
+            var api = typeof(LlamaGui.MoveProof);
+            var remove = api.GetMethod("RemoveMovedFile");
+            if (remove == null) {
+                if (!File.Exists(target) || Key(target) != (Data.LongLength, Written.Ticks, Created.Ticks)) return false;
+                between?.Invoke();
+                try { File.Delete(target); return true; }
+                catch (IOException) { return false; }
+                catch (UnauthorizedAccessException) { return false; }
+            }
+            if (between == null) return (bool)remove.Invoke(proof, new object[] { target });
+
+            // Pause between the same two private steps as the public operation.
+            const System.Reflection.BindingFlags flags = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
+            using (var held = (SafeFileHandle)api.GetMethod("OpenForCleanup", flags).Invoke(proof, new object[] { target })) {
+                Assert.NotNull(held);
+                Assert.True(proof.MatchesHandle(held));
+                between();
+                bool result = (bool)api.GetMethod("RequestRemoval", flags).Invoke(proof, new object[] { held, target });
+                Assert.False(held.IsClosed);
+                return result;
+            }
+        }
+
+        [Theory]
+        [InlineData(true)]
+        [InlineData(false)]
+        public void Cleanup_LeavesAnEqualKeyReplacementEvenWithIdenticalBytes(bool identical) {
+            InFolder((source, target, spare) => {
+                var proof = Confirm(source, target);
+                Assert.True(proof.Matches(target));
+                File.Move(target, spare);
+                var bytes = identical ? Data : Other;
+                Put(target, bytes, Created, Written);
+                Check(spare, Data, Created, Written);
+                Assert.True(proof.Matches(spare));
+                Assert.False(proof.Matches(target));
+                bool removed = Cleanup(proof, target);
+                Check(spare, Data, Created, Written);
+                Assert.True(File.Exists(target), "Cleanup deleted the equal-key replacement");
+                Assert.False(removed);
+                Check(target, bytes, Created, Written);
+            });
+        }
+
+        [Fact]
+        public void Cleanup_BlocksNameReplacementUntilDisposition() {
+            InFolder((source, target, spare) => {
+                var proof = Confirm(source, target);
+                Put(source, Other, Created, Written);
+                bool swapped = false;
+                bool removed = Cleanup(proof, target, () => {
+                    try { File.Move(target, spare); }
+                    catch (IOException error) when ((error.HResult & 0xffff) == 32) { return; }
+                    catch (UnauthorizedAccessException) { return; }
+                    File.Move(source, target);
+                    File.SetCreationTimeUtc(target, Created);
+                    Check(target, Other, Created, Written);
+                    Check(spare, Data, Created, Written);
+                    swapped = true;
+                });
+                Assert.False(swapped && !File.Exists(target), "The file put there after the check was deleted");
+                Assert.False(swapped);
+                Assert.True(removed);
+                Assert.False(File.Exists(target));
+                Check(source, Other, Created, Written);
+            });
+        }
+
+        [System.Runtime.InteropServices.DllImport("kernel32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
+        static extern SafeFileHandle CreateFileW(string path, uint access, uint share, IntPtr security, uint mode, uint flags, IntPtr template);
+
+        [System.Runtime.InteropServices.DllImport("kernel32.dll")]
+        static extern bool SetFileTime(SafeFileHandle file, IntPtr created, IntPtr accessed, ref long written);
+
+        [Fact]
+        public void Cleanup_RechecksDatesOnTheOpenHandle() {
+            InFolder((source, target, spare) => {
+                var proof = Confirm(source, target);
+                Assert.False(Cleanup(proof, target, () => {
+                    using (var writer = CreateFileW(target, 0x100, 7, IntPtr.Zero, 3, 0, IntPtr.Zero)) {
+                        Assert.False(writer.IsInvalid);
+                        long time = Previous.ToFileTimeUtc();
+                        Assert.True(SetFileTime(writer, IntPtr.Zero, IntPtr.Zero, ref time));
+                    }
+                    Assert.Equal((Data.LongLength, Previous.Ticks, Created.Ticks), Key(target));
+                }));
+                Check(target, Data, Created, Previous);
+            });
+        }
+
+        [Theory]
+        [InlineData("created")]
+        [InlineData("written")]
+        [InlineData("size")]
+        [InlineData("link")]
+        [InlineData("readonly")]
+        [InlineData("locked")]
+        public void Cleanup_LeavesChangedOrProtectedFilesAlone(string change) {
+            InFolder((source, target, spare) => {
+                var proof = Confirm(source, target);
+                var bytes = change == "size" ? new byte[] { 1, 2 } : Data;
+                var created = change == "created" ? Previous : Created;
+                var written = change == "written" ? Previous : Written;
+                if (change == "size") Put(target, bytes, created, written);
+                if (change == "created") File.SetCreationTimeUtc(target, created);
+                if (change == "written") File.SetLastWriteTimeUtc(target, written);
+                if (change == "link") Assert.True(CreateHardLinkW(spare, target, IntPtr.Zero));
+                Check(target, bytes, created, written);
+                var attributes = File.GetAttributes(target);
+                try {
+                    if (change == "readonly") File.SetAttributes(target, attributes | FileAttributes.ReadOnly);
+                    using (var reader = change == "locked" ? File.OpenRead(target) : null) {
+                        Assert.False(Cleanup(proof, target));
+                    }
+                    Assert.Equal(change == "readonly" ? attributes | FileAttributes.ReadOnly : attributes, File.GetAttributes(target));
+                    Check(target, bytes, created, written);
+                    if (change == "link") Check(spare, bytes, created, written);
+                } finally {
+                    if (change == "readonly" && File.Exists(target)) File.SetAttributes(target, attributes);
+                }
+            });
+        }
+
+        [Theory]
+        [InlineData("captured")]
+        [InlineData("denied")]
+        [InlineData("missing")]
+        [InlineData("other")]
+        [InlineData("renamed")]
+        public void Cleanup_RequiresTheConfirmedDestination(string state) {
+            InFolder((source, target, spare) => {
+                LlamaGui.MoveProof proof;
+                string path = target;
+                using (var file = Hold(source)) {
+                    proof = Capture(file);
+                    if (state == "captured") path = source;
+                    else {
+                        File.Move(source, target);
+                        if (state == "denied") Assert.False(proof.AfterMove(file.SafeFileHandle, spare));
+                        else Assert.True(proof.AfterMove(file.SafeFileHandle, target));
+                    }
+                }
+                if (state == "missing" || state == "renamed") File.Move(target, spare);
+                if (state == "other") Put(spare, Other, Created, Written);
+                if (state == "other" || state == "renamed") path = spare;
+                Assert.False(Cleanup(proof, path));
+                if (state == "other") Check(spare, Other, Created, Written);
+                Check(state == "captured" ? source : state == "missing" || state == "renamed" ? spare : target,
+                    Data, Created, Written);
+            });
+        }
+
+        [Fact]
+        public void Cleanup_ConsumesTheAttemptEvenIfTheFileIsBusy() {
+            InFolder((source, target, spare) => {
+                var proof = Confirm(source, target);
+                using (File.OpenRead(target)) Assert.False(Cleanup(proof, target));
+                Assert.False(Cleanup(proof, target));
+                Check(target, Data, Created, Written);
+            });
+        }
+
+        [Theory]
+        [InlineData(false)]
+        [InlineData(true)]
+        public void Cleanup_RemovesTheLongNameAfterTheLastReaderCloses(bool pending) {
+            InFolder((source, target, spare) => {
+                target += new string('x', 232);
+                Assert.True(target.Length > 260);
+                var proof = Confirm(source, target);
+                Check(target, Data, Created, Written);
+                using (var reader = pending ? File.Open(target, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete) : null) {
+                    Assert.True(Cleanup(proof, target));
+                    if (pending) Assert.Equal((int)Data[0], reader.ReadByte());
+                }
+                Assert.False(File.Exists(target));
+                Assert.Empty(Directory.GetFiles(Path.GetDirectoryName(target)));
+                Put(target, Other, Created, Written);
+                Assert.False(Cleanup(proof, target));
+                Check(target, Other, Created, Written);
+            });
+        }
+
+        [Fact]
+        public void AfterSuccess_AnotherConfirmationCannotRepairALaterChange() {
+            InFolder((source, target, spare) => {
+                using (var file = Hold(source)) {
+                    var proof = Capture(file);
+                    File.Move(source, target);
+                    Assert.True(proof.AfterMove(file.SafeFileHandle, target));
+                    File.SetCreationTimeUtc(target, Previous);
+                    Assert.False(proof.AfterMove(file.SafeFileHandle, target));
+                }
+                Check(target, Data, Previous, Written);
+            });
+        }
     }
 }

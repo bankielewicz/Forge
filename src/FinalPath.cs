@@ -109,7 +109,7 @@ namespace LlamaGui {
             return name.IndexOf(':', 6) < 0 ? name : null;
         }
 
-        static SafeFileHandle Open(string path, bool correct) {
+        static SafeFileHandle Open(string path, bool correct, bool cleanup = false) {
             if (string.IsNullOrEmpty(path) || path.IndexOf('\0') >= 0 || !System.IO.Path.IsPathFullyQualified(path)) return null;
             if (!path.StartsWith(@"\\?\", StringComparison.Ordinal)) {
                 if (path.StartsWith(@"\\", StringComparison.Ordinal)) path = @"\\?\UNC\" + path.Substring(2);
@@ -117,6 +117,10 @@ namespace LlamaGui {
             }
             // Read attributes only. For correction also request write attributes and block a rename.
             const uint read = 0x80, write = 0x100, existing = 3, openReparsePoint = 0x00200000;
+            if (cleanup) {
+                const uint delete = 0x10000, shareRead = 1;
+                return CreateFileW(path, read | delete, shareRead, IntPtr.Zero, existing, openReparsePoint, IntPtr.Zero);
+            }
             return CreateFileW(path, correct ? read | write : read, correct ? 1u : 7u,
                 IntPtr.Zero, existing, openReparsePoint, IntPtr.Zero);
         }
@@ -124,6 +128,8 @@ namespace LlamaGui {
         readonly Facts original;
         readonly string before;
         SafeFileHandle borrowed;
+        string confirmedPath, confirmedName;
+        int cleanupUsed;
 
         MoveProof(SafeFileHandle file, Facts facts, string name) {
             borrowed = file;
@@ -155,7 +161,7 @@ namespace LlamaGui {
                 if (!Pair(file, destination, out live)) return false;
                 string name = Name(destination);
                 if (name == null || string.Equals(before, name, StringComparison.OrdinalIgnoreCase)) return false;
-                if (live.Created == original.Created) return true;
+                if (live.Created == original.Created) return Confirm(path, name);
             }
             using (var writer = Open(path, true)) {
                 Facts current;
@@ -165,7 +171,7 @@ namespace LlamaGui {
                 long created = original.Created;
                 if (!SetFileTime(writer, ref created, IntPtr.Zero, IntPtr.Zero)) return false;
                 using (var fresh = Open(path, false)) {
-                    return Pair(file, fresh, out current) && current.Created == original.Created;
+                    return Pair(file, fresh, out current) && current.Created == original.Created && Confirm(path, name);
                 }
             }
         }
@@ -178,6 +184,45 @@ namespace LlamaGui {
 
         public bool Matches(string path) {
             using (var file = Open(path, false)) return MatchesHandle(file);
+        }
+
+        bool Confirm(string path, string name) {
+            confirmedName = name;
+            confirmedPath = path;
+            return true;
+        }
+
+        bool CanRemove(SafeFileHandle file, string path) {
+            Facts now;
+            return Read(file, out now) && original.Id.Same(now.Id) &&
+                original.Stable(now) && original.Created == now.Created &&
+                path == confirmedPath && confirmedName != null && Name(file) == confirmedName;
+        }
+
+        SafeFileHandle OpenForCleanup(string path) {
+            if (System.Threading.Interlocked.Exchange(ref cleanupUsed, 1) != 0) return null;
+            if (path == null || path != confirmedPath) return null;
+            var file = Open(path, false, true);
+            if (CanRemove(file, path)) return file;
+            if (file != null) file.Dispose();
+            return null;
+        }
+
+        [DllImport("kernel32.dll")]
+        static extern bool SetFileInformationByHandle(SafeFileHandle file, int kind, ref byte remove, int size);
+
+        bool RequestRemoval(SafeFileHandle file, string path) {
+            if (!CanRemove(file, path)) return false;
+            const int fileDispositionInfo = 4;
+            byte remove = 1;
+            return SetFileInformationByHandle(file, fileDispositionInfo, ref remove, 1);
+        }
+
+        // After a known save only. One attempt. A reader may keep removal pending.
+        public bool RemoveMovedFile(string path) {
+            using (var file = OpenForCleanup(path)) {
+                return file != null && RequestRemoval(file, path);
+            }
         }
     }
 }
