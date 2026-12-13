@@ -7,6 +7,11 @@ import math
 import os
 import re
 import stat
+import sys
+import threading
+import time
+from datetime import datetime, timezone
+from functools import cache
 from numbers import Number
 from pathlib import Path
 from statistics import mean
@@ -377,6 +382,303 @@ def make_examples(rows, tokenizer, tokens, kind, column, ask, answer):
     return examples, skipped
 
 
+@cache
+def _performance_layout():
+    # Build the native layout only when Windows counters are requested.
+    import ctypes
+
+    class _PerformanceInformation(ctypes.Structure):
+        # Windows uses DWORD for the counts at each end and SIZE_T for pages.
+        _fields_ = [
+            ("cb", ctypes.c_uint32),
+            ("CommitTotal", ctypes.c_size_t),
+            ("CommitLimit", ctypes.c_size_t),
+            ("CommitPeak", ctypes.c_size_t),
+            ("PhysicalTotal", ctypes.c_size_t),
+            ("PhysicalAvailable", ctypes.c_size_t),
+            ("SystemCache", ctypes.c_size_t),
+            ("KernelTotal", ctypes.c_size_t),
+            ("KernelPaged", ctypes.c_size_t),
+            ("KernelNonpaged", ctypes.c_size_t),
+            ("PageSize", ctypes.c_size_t),
+            ("HandleCount", ctypes.c_uint32),
+            ("ProcessCount", ctypes.c_uint32),
+            ("ThreadCount", ctypes.c_uint32),
+        ]
+
+    return _PerformanceInformation
+
+
+def _byte_count(value):
+    if type(value) is int and 0 <= value < 2**64:
+        return value
+    return None
+
+
+def _system_memory():
+    """Return current commit, limit, headroom and free physical RAM in bytes."""
+    missing = (None, None, None, None)
+    if sys.platform != "win32":
+        return missing
+    try:
+        import ctypes
+
+        layout = _performance_layout()
+        read = ctypes.windll.kernel32.K32GetPerformanceInfo
+        read.argtypes = [ctypes.POINTER(layout), ctypes.c_uint32]
+        read.restype = ctypes.c_int32
+        size = ctypes.sizeof(layout)
+        info = layout(cb=size)
+        if not read(ctypes.byref(info), size) or info.cb != size or not info.PageSize:
+            return missing
+        used = _byte_count(info.CommitTotal * info.PageSize)
+        limit = _byte_count(info.CommitLimit * info.PageSize) or None
+        remaining = None
+        if used is not None and limit is not None and used <= limit:
+            remaining = limit - used
+        available = None
+        if info.PhysicalTotal > 0 and info.PhysicalAvailable <= info.PhysicalTotal:
+            available = _byte_count(info.PhysicalAvailable * info.PageSize)
+        return used, limit, remaining, available
+    except Exception:
+        return missing
+
+
+def _gpu_memory(cpu, torch):
+    """Read device 0 and the current reservation without starting CUDA."""
+    if cpu or torch is None:
+        return None, None, None
+    try:
+        cuda = torch.cuda
+        if cuda.is_initialized() is not True:
+            return None, None, None
+    except Exception:
+        return None, None, None
+    try:
+        free, total = cuda.mem_get_info(0)
+        free = _byte_count(free)
+        total = _byte_count(total) or None
+        if free is not None and total is not None and free > total:
+            free = None
+    except Exception:
+        free = total = None
+    try:
+        reserved = _byte_count(cuda.memory_reserved(0))
+    except Exception:
+        reserved = None
+    return free, total, reserved
+
+
+def _memory_target(output):
+    # Keep the log beside the disposable run or beside a direct adapter.
+    # Preserve the spelling of links when choosing the folder.
+    adapter = Path(os.path.abspath(output))
+    run = adapter.parent
+    if adapter.name == "adapter" and run.parent.name == "runs" and run.parent.parent.name == "_train":
+        return run
+    return adapter
+
+
+def _open_memory_file(output, *, make_parents=True, reserved=()):
+    target = _memory_target(output)
+    folder = target.parent
+    if make_parents and not folder.is_dir():
+        folder.mkdir(parents=True, exist_ok=True)
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
+    for _ in range(4):
+        path = folder / f"memory-{stamp}-{os.urandom(8).hex()}.jsonl"
+        name = path.name.casefold()
+        if name == target.name.casefold() or name in reserved:
+            continue
+        try:
+            return path.open("x", encoding="utf-8", newline="\n")
+        except FileExistsError:
+            continue
+    return None
+
+
+def _open_run_log(output, inputs):
+    # Compare names only. The trainer checks the inputs later in their usual order.
+    folder = Path(str(_memory_target(output).parent).casefold())
+    make_parents = True
+    reserved = set()
+    for value in inputs:
+        source = Path(os.path.abspath(value).casefold())
+        if folder.is_relative_to(source):
+            # Use an existing folder only. Creating it could create the input.
+            make_parents = False
+        elif source.is_relative_to(folder):
+            name = source.relative_to(folder).parts[0]
+            if name.startswith("memory-") and name.endswith(".jsonl"):
+                reserved.add(name)
+    if make_parents and not reserved:
+        return _open_memory_file(output)
+    return _open_memory_file(output, make_parents=make_parents, reserved=reserved)
+
+
+def _memory_time():
+    try:
+        return time.monotonic_ns()
+    except Exception:
+        return None
+
+
+class _MemoryLog:
+    """Stream one private JSON line per sample. Missing counts stay null."""
+
+    def __init__(self, output, cpu, inputs=()):
+        self.cpu = cpu
+        self._start = _memory_time()
+        try:
+            self._file = _open_run_log(output, inputs)
+        except Exception:
+            self._file = None
+
+    def sample(self, phase, step=None, torch=None):
+        if self._file is not None:
+            self._write(self._line(phase, step, torch))
+
+    def _line(self, phase, step, torch):
+        try:
+            utc = datetime.now(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+        except Exception:
+            utc = None
+        try:
+            now = _memory_time()
+            elapsed = None
+            if self._start is not None and now is not None:
+                elapsed = (now - self._start) // 1000000
+            used, limit, remaining, available = _system_memory()
+            free, total, reserved = _gpu_memory(self.cpu, torch)
+            row = {
+                "version": 1, "utc": utc, "elapsedMs": elapsed, "mode": "cpu" if self.cpu else "gpu",
+                "phase": phase, "step": step,
+                "commitBytes": used, "commitLimitBytes": limit, "commitRemainingBytes": remaining,
+                "physicalAvailableBytes": available, "gpuFreeBytes": free, "gpuTotalBytes": total,
+                "torchReservedBytes": reserved,
+            }
+            return json.dumps(row, allow_nan=False) + "\n"
+        except Exception:
+            return None
+
+    def _write(self, line):
+        if line is None or self._file is None:
+            return
+        try:
+            self._file.write(line)
+            self._file.flush()
+        except Exception:
+            self.close()
+
+    def close(self):
+        stream, self._file = self._file, None
+        if stream is not None:
+            try:
+                stream.close()
+            except Exception:
+                pass
+
+
+class _RunMemory(_MemoryLog):
+    """Sample during load and the first three steps. Keep only the active phase."""
+
+    def __init__(self, args):
+        super().__init__(args.out, args.cpu, (args.model, args.data))
+        self._torch = None
+        self._thread = None
+        self._lock = None
+        self._finished = False
+        self._active = None
+        self._step = None
+
+    def watch(self, parts):
+        if self._file is None:
+            return
+        if not self.cpu:
+            try:
+                self._torch = getattr(parts, "torch", None)
+            except Exception:
+                pass
+        try:
+            self._lock = threading.Lock()
+            self._stop = threading.Event()
+            thread = threading.Thread(target=self._poll, daemon=True)
+            thread.start()
+            self._thread = thread
+        except Exception:
+            # Boundary samples still work without a timer.
+            pass
+
+    def _poll(self):
+        try:
+            while not self._stop.wait(1.0):
+                with self._lock:
+                    active = self._active
+                    if self._file is None or self._finished:
+                        return
+                if active is None:
+                    continue
+                # A slow counter must not hold up the next phase. Drop a late tick.
+                line = self._line(*active, self._torch)
+                with self._lock:
+                    if active is self._active and not self._finished and not self._stop.is_set():
+                        self._write(line)
+        except Exception:
+            # A diagnostic failure must stay off the event streams.
+            return
+        finally:
+            if self._finished:
+                # The trainer left a stalled write to finish on this thread.
+                with self._lock:
+                    self.close()
+
+    def mark(self, phase, step=None):
+        if self._finished or self._file is None:
+            return
+        if self._lock is not None and not self._lock.acquire(timeout=0.25):
+            self.finish()
+            return
+        try:
+            self._active = None
+            if phase == "error":
+                step = self._step
+            self._step = step if phase == "step-start" else None
+            if phase == "step-start" and step > 3:
+                return
+            self.sample(phase, step, self._torch)
+            if phase == "load-start":
+                self._active = ("loading", None)
+            elif phase == "step-start":
+                self._active = ("training", step)
+        finally:
+            if self._lock is not None:
+                self._lock.release()
+        if (phase == "step" and step == 3) or phase == "save":
+            self.stop_sampling()
+
+    def stop_sampling(self):
+        if self._thread is not None:
+            try:
+                self._stop.set()
+                self._thread.join(timeout=1.0)
+            except Exception:
+                pass
+            self._thread = None
+
+    def finish(self):
+        if self._finished:
+            return
+        self.stop_sampling()
+        self._finished = True
+        if self._lock is None:
+            self.close()
+        elif self._lock.acquire(blocking=False):
+            try:
+                self.close()
+            finally:
+                self._lock.release()
+
+
 class TorchParts:
     # Causal loss needs a token and its successor.
     minimum_tokens = 2
@@ -474,6 +776,20 @@ class TorchParts:
 
 
 def run(args, parts, out, clock):
+    log = _RunMemory(args)
+    try:
+        log.mark("baseline")
+        _train(args, parts, out, clock, log)
+    except Exception:
+        log.mark("error")
+        raise
+    else:
+        log.mark("done")
+    finally:
+        log.finish()
+
+
+def _train(args, parts, out, clock, log):
     os.environ["HF_HUB_OFFLINE"] = "1"
     if parts is None:
         # Set both Hub options before any training package can read them.
@@ -497,7 +813,10 @@ def run(args, parts, out, clock):
         raise FileNotFoundError(f"No .safetensors file in {folder}")
 
     say(out, "phase", phase="load")
+    log.watch(parts)
+    log.mark("load-start")
     tokenizer, model, optimizer = parts.load(folder, args.rank, args.rate, args.cpu)
+    log.mark("load-end")
     rows = read_rows(args.data, args.rows, parts.read_parquet)
     examples, _ = make_examples(
         rows, tokenizer, args.tokens, args.kind, args.column, args.ask, args.answer
@@ -511,11 +830,13 @@ def run(args, parts, out, clock):
     losses = []
     say(out, "phase", phase="train")
     start = clock()
+    log.mark("train")
     for step in range(1, args.steps + 1):
         end = step * args.accumulate
         if end > available:
             break
 
+        log.mark("step-start", step)
         # A group can end in the next pass. Keep only one copy of the examples.
         group = []
         for index in range(end - args.accumulate, end):
@@ -526,6 +847,7 @@ def run(args, parts, out, clock):
             group.append(loss)
         parts.step(optimizer)
         now = clock()
+        log.mark("step", step)
         losses.append(_rounded_loss(mean(group)))
         try:
             memory = 0 if args.cpu else parts.gpu_mib()
@@ -537,6 +859,7 @@ def run(args, parts, out, clock):
         start = now
 
     say(out, "phase", phase="save")
+    log.mark("save")
     adapter = Path(os.path.abspath(args.out))
     adapter.mkdir(parents=True, exist_ok=True)
     parts.save(model, adapter)
@@ -558,7 +881,4 @@ def main(argv, parts, out, clock):
 
 
 if __name__ == "__main__":
-    import sys
-    import time
-
     raise SystemExit(main(sys.argv[1:], None, sys.stdout, time.monotonic))
