@@ -6192,12 +6192,17 @@ function Get-DatasetMappingKey($data, $manifest) {
     return ''
 }
 
-function Assert-DatasetCatalog($plan, $data = (Get-DatasetsData -Fresh)) {
+# A new column choice blocks publication. It does not change which files belong to the prior installation.
+function Assert-DatasetEntry($plan, $data = (Get-DatasetsData -Fresh)) {
     $exists = [IO.File]::Exists($plan.Store)
     if (-not $data -or ($plan.Catalog -and -not $exists) -or
-        -not $plan.Mapping.Equals((Get-DatasetMappingKey $data $plan.Manifest)) -or
         -not $plan.Entry.Equals((Get-DatasetEntryKey $data $plan.Manifest))) { throw 'The saved split changed. Select it again.' }
     $plan.Catalog = $exists
+}
+
+function Assert-DatasetCatalog($plan, $data = (Get-DatasetsData -Fresh)) {
+    Assert-DatasetEntry $plan $data
+    if (-not $plan.Mapping.Equals((Get-DatasetMappingKey $data $plan.Manifest))) { throw 'The saved split changed. Select it again.' }
 }
 
 # A file ID alone does not prove the spelling used by the trainer.
@@ -6428,15 +6433,16 @@ function Assert-DatasetMove($op, $member, $from, $to, $facts, $prior) {
     $plan = $op.Dataset
     if ($plan.ReadOnly -or $plan.Committed -or $plan.Uncertain -or -not $member -or $member.Final -or
         -not $prior -or -not [object]::ReferenceEquals($facts, $member.Checked.Facts)) { throw 'The move is blocked.' }
-    Assert-DatasetCatalog $plan
     Assert-DatasetPaths $op $member
     $t = $member.Target
     if ($from.Equals($t.Part) -and $to.Equals($t.Final)) {
+        Assert-DatasetCatalog $plan
         if ($script:taskCancel -or $member.Move.Moved -or -not [object]::ReferenceEquals($prior, $member.Checked.Proof)) {
             throw 'The split changed.'
         }
         Assert-DatasetCheck $op $member
     } elseif ($from.Equals($t.Final) -and $to.Equals($t.Part)) {
+        Assert-DatasetEntry $plan
         if (-not $member.Move.Confirmed -or -not [object]::ReferenceEquals($prior, $member.Move.Proof) -or
             -not $prior.Matches($from)) { throw 'The installed file changed.' }
     } else { throw 'The move is blocked.' }
@@ -6461,6 +6467,7 @@ function Assert-DatasetPublication($op) {
 # Restore records first, then data, in reverse order. Keep an unknown file where it is.
 function Restore-DatasetMoves($op) {
     $plan = $op.Dataset
+    if ($plan.ReadOnly -or $plan.Committed -or $plan.Uncertain) { return $false }
     $ok = $true
     for ($i = $plan.Members.Count - 1; $i -ge 0; $i--) {
         $member = $plan.Members[$i]
@@ -6468,7 +6475,7 @@ function Restore-DatasetMoves($op) {
         try {
             $t = $member.Target
             Assert-DatasetQueue $op
-            Assert-DatasetCatalog $plan
+            Assert-DatasetEntry $plan
             Assert-DatasetPaths $op $member
             if ((Read-TransferMark $t.Root $t.Path $member.Retired).Seal -cne $member.Plan.Mark.Seal) { throw 'The record changed.' }
             Restore-ModelMove $member.Retirement $member.Retired $t.Marker $member.MarkerFacts
@@ -6918,8 +6925,15 @@ function Set-DatasetFavorite($repo, $on) {
     return (Save-DatasetsData $data)
 }
 
+function Test-DatasetMappingBusy($repo, $config) {
+    $plan = $script:activeTransfer.Dataset
+    return ($plan -and $plan.Store.Equals($script:datasetsFile) -and
+        $plan.Manifest.Repo.Equals($repo) -and $plan.Manifest.Config.Equals($config))
+}
+
 function Set-DatasetMapping($item, $config, $ask, $answer) {
     if (-not (Test-DatasetRepo $item.Repo) -or -not (Test-DatasetPair $config $ask $answer)) { return $false }
+    if (Test-DatasetMappingBusy $item.Repo $config) { return $false }
     $info = Get-DatasetInfo $item
     if (-not $info -or $info.NoParquet -or -not $config.Equals($info.Config)) { return $false }
     $shape = [DatasetShape]::Read($info.Columns, $true, $true, $false, $false, $ask, $answer)
@@ -7501,6 +7515,13 @@ function Update-DatasetButtons {
     foreach ($action in $script:dSelected.Actions) {
         if ($action.Button.IsEnabled -ne $on) { $action.Button.IsEnabled = $on }
     }
+    $view = $script:dSelected
+    if ($view.AskBox) {
+        $editable = -not (Test-DatasetMappingBusy $view.Repo $view.Schema.Config)
+        foreach ($selector in $view.AskBox, $view.AnswerBox) {
+            if ($selector.IsEnabled -ne $editable) { $selector.IsEnabled = $editable }
+        }
+    }
     $stop = $ui.DatasetsCancelBtn
     $owner = $script:activeTransfer
     if ($owner.Dataset -and [object]::ReferenceEquals($owner, $script:dl.Transfer)) {
@@ -7677,6 +7698,10 @@ function Save-DatasetSelection($sender) {
         -not (Test-DatasetRowVisible $view.Item)) { return }
     $info = Get-DatasetInfo $view.Item
     if (-not (Test-DatasetSchema $info $view.Schema)) { return }
+    if (Test-DatasetMappingBusy $view.Repo $info.Config) {
+        Set-DatasetBoxValues $view $info
+        return
+    }
     $ask = $view.AskBox.SelectedItem; $answer = $view.AnswerBox.SelectedItem
     # While the two names are being swapped, the last committed pair still applies.
     if (-not (Test-DatasetPair $info.Config $ask $answer)) { return }
@@ -22218,6 +22243,188 @@ if ($SelfTest) {
                 $both -ceq (Get-CheckIndexDisk) -and $aFiles -ceq (Get-CheckSplitPrint $a.Dir) -and
                 $bFiles -ceq (Get-CheckSplitPrint $b.Dir)) "Quit describes the check and releases a pending read without changing either version (C3a-transfer-controls-read, held $held, plain $plain, released $released, polls $($r.Polls), closes $($frame.Closed))"
         }
+    }
+
+    # Use real split actions and two small, distinct members on a mapped card.
+    function Open-CheckSaveCard($repo = 'd/x') {
+        $features = '{"Ticket":{"_type":"Value","dtype":"large_string"},"-reply":{"_type":"Value","dtype":"string"},"ticket":{"_type":"Value","dtype":"string"}}'
+        $null = Open-CheckIndexSplit -repo $repo -features $features
+        return $script:dSelected
+    }
+
+    # Change one fact at the actual boundary. Keep both retirement receipts for the reverse order check.
+    foreach ($saveCase in 'pair','absent','entry','rename') {
+        Invoke-WithSplitControls "correct-save-$saveCase" {
+            Write-CheckIndexBytes $script:datasetsFile $dsViewChoice
+            $script:dRecords = $null
+            $cardNow = Open-CheckSaveCard
+            $manifest = Get-CheckIndexManifest
+            $old = $null
+            if ($saveCase -ne 'absent') {
+                $old = New-CheckSplitVersion (Get-CheckIndexManifest @($dsIndexY,$dsIndexX))
+                $priorFiles = Get-CheckSplitPrint $old.Dir
+            }
+            Set-CheckSplitParts 'abcdefg' '1234567'
+            $targets = (Get-DatasetPlan $manifest).Members.Target
+            $claims = Open-TransferClaims $targets
+            try {
+                $id = 'a' * 32
+                foreach ($t in $targets) {
+                    $null = Set-TransferMark $t $claims $null $id 'stable' (Get-TransferFacts $t.Part)
+                    $id = 'b' * 32
+                }
+            } finally { Close-TransferClaims $claims }
+            $before = Get-CheckSplitPrint $state.Dir
+            $files = @(foreach ($t in $targets) { Get-CheckIdentity $t.Part })
+            $marks = @(foreach ($t in $targets) { Get-CheckIdentity $t.Marker })
+            $log.Mode = $saveCase; $log.Catalog = Get-CheckIndexDisk
+            $log.Publish = ${function:Save-DatasetInstallation}
+            $log.Physical = $log.Rename
+            try {
+                ${function:Save-DatasetInstallation} = {
+                    param($manifest, $checked, $publication)
+                    $ev = $script:transferTest
+                    $batch = $publication.Dataset
+                    $ev.RetiredBoth = $ev.Flow -ceq 'FFTT' -and $batch.Members[0].Retirement.Confirmed -and
+                        $batch.Members[1].Retirement.Confirmed -and -not $batch.Committed -and -not $batch.Uncertain
+                    $edit = Get-DatasetsData -Fresh
+                    if ($ev.Mode -eq 'entry') { $edit.installed[0].files[0].written += 10000000L }
+                    elseif ($ev.Mode -in 'pair','absent') { $edit.mappings[0].ask = 'ticket' }
+                    else { throw 'An edited file reached the save.' }
+                    if (-not (& $ev.SaveSplit $edit)) { throw 'No independent change.' }
+                    $ev.Catalog = Get-CheckIndexDisk
+                    return (& $ev.Publish $manifest $checked $publication)
+                }
+                $log.Rename = {
+                    param($from, $to)
+                    $ev = $script:transferTest
+                    & $ev.Physical $from $to
+                    if ($ev.Mode -eq 'rename' -and $ev.Flow -ceq 'FF' -and $to.Equals($ev.Plan.Members[1].Target.Final)) {
+                        $path = $ev.Plan.Members[0].Target.Final
+                        $stamp = (Get-TransferFacts $path).Written
+                        Write-CheckIndexBytes $path 'changed'
+                        [IO.File]::SetLastWriteTimeUtc($path, [datetime]::new($stamp, [DateTimeKind]::Utc).AddSeconds(5))
+                        $ev.Edited = (Get-TransferFacts $path).Written -ne $stamp
+                        $ev.ChangedFile = Get-CheckIdentity $path
+                    }
+                }
+                $started = Start-CheckButtonTransfer
+                Complete-CheckSplitStep $dsIndexX
+                Complete-CheckSplitStep $dsIndexY
+            } finally {
+                ${function:Save-DatasetInstallation} = $log.Publish
+                $log.Rename = $log.Physical
+            }
+            $status = $ui.DatasetsText.Text
+            $saved = Get-DatasetsData -Fresh
+            $planNow = $log.Plan
+            $prior = -not $old -or ($priorFiles -ceq (Get-CheckSplitPrint $old.Dir) -and $saved.installed[0].id -ceq $old.Id)
+            $intact = $started -and $cardNow.AskBox -and $log.Starts.Count -eq 2 -and $q.Count -eq 1 -and
+                $prior -and $saved.favorites[0] -ceq 'd/keep' -and (Get-CheckIndexDisk) -ceq $log.Catalog -and
+                -not $log.Saves -and -not $log.Commits -and -not $planNow.Committed -and -not $planNow.Uncertain -and
+                (Test-CheckSplitEnd) -and (Test-CheckSplitLocks $planNow) -and $status -notmatch '^Installed'
+            $mx = $planNow.Members[0]; $my = $planNow.Members[1]
+            $partial = $status -match 'could not restore' -and $status -match 'check the files'
+            if ($saveCase -eq 'rename') {
+                $ok = $log.Edited -and $log.Flow -ceq 'FFR' -and $partial -and
+                    $log.ChangedFile.Matches($x.Path) -and [IO.File]::ReadAllText($x.Path) -ceq 'changed' -and
+                    -not [IO.File]::Exists($x.Part) -and $files[1].Matches($y.Part) -and -not [IO.File]::Exists($y.Path) -and
+                    $marks[0].Matches($targets[0].Marker) -and $marks[1].Matches($targets[1].Marker)
+            } elseif ($saveCase -eq 'entry') {
+                $ok = $log.RetiredBoth -and $log.Flow -ceq 'FFTT' -and $partial -and
+                    $planNow.Entry -cne (Get-DatasetEntryKey $saved $manifest) -and $saved.mappings[0].ask -ceq 'Ticket' -and
+                    $files[0].Matches($x.Path) -and $files[1].Matches($y.Path) -and
+                    $marks[0].Matches($mx.Retired) -and $marks[1].Matches($my.Retired)
+            } else {
+                $ok = $log.RetiredBoth -and $log.Flow -ceq 'FFTTUURR' -and $status -match 'could not save' -and -not $partial -and
+                    $log.Moves[4] -ceq "$($my.Retired)|$($targets[1].Marker)" -and $log.Moves[5] -ceq "$($mx.Retired)|$($targets[0].Marker)" -and
+                    $log.Moves[6] -ceq "$($y.Path)|$($y.Part)" -and $log.Moves[7] -ceq "$($x.Path)|$($x.Part)" -and
+                    $files[0].Matches($x.Part) -and $files[1].Matches($y.Part) -and $before -ceq (Get-CheckSplitPrint $state.Dir) -and
+                    $marks[0].Matches($targets[0].Marker) -and $marks[1].Matches($targets[1].Marker) -and
+                    $planNow.Entry -ceq (Get-DatasetEntryKey $saved $manifest) -and $saved.mappings[0].ask -ceq 'ticket' -and
+                    ($old -or -not $saved.installed.Count)
+            }
+            Assert-Check ($intact -and $ok) "only an unchanged installation permits reversal after a stale save (C3a-transfer-correct-save-$saveCase, kept $intact, result $ok, retired $($log.RetiredBoth), edited $($log.Edited), flow [$($log.Flow)], saves $($log.Saves), status [$status])"
+        }
+    }
+
+    Invoke-WithSplitControls 'correct-save-mapped' {
+        Write-CheckIndexBytes $script:datasetsFile $dsViewChoice
+        $script:dRecords = $null
+        $cardNow = Open-CheckSaveCard
+        $manifest = Get-CheckIndexManifest
+        Set-CheckSplitParts
+        $log.CountSplitSave = ${function:Save-DatasetsData}
+        try {
+            # A normal choice or favorite save is independent of the installation.
+            ${function:Save-DatasetsData} = {
+                param($data, $publication)
+                $ev = $script:transferTest
+                if ($publication) { return (& $ev.CountSplitSave $data $publication) }
+                return (& $ev.SaveSplit $data)
+            }
+            $started = Start-CheckButtonTransfer
+            $planNow = $log.Plan
+            Complete-CheckSplitStep $dsIndexX
+            $writer = $script:step.Run.Runner
+            $writing = $started -and $writer.SawHook -and $writer.Registered -and $q.Count -eq 1 -and
+                [IO.File]::ReadAllText($writer.Output) -ceq '123' -and $planNow.Need -eq 4
+            $pair = $planNow.Mapping
+            $blocked = -not $cardNow.AskBox.IsEnabled -and -not $cardNow.AnswerBox.IsEnabled
+            $cardNow.AskBox.SelectedIndex = 2
+            Update-DatasetsView
+            $blocked = $blocked -and $cardNow.AskBox.SelectedIndex -eq 0 -and $cardNow.AnswerBox.SelectedIndex -eq 1 -and
+                $pair -ceq (Get-DatasetMappingKey (Get-DatasetsData -Fresh) $manifest)
+            Invoke-CheckClick $cardNow.Favorite
+            $elsewhere = Open-CheckSaveCard 'd/other'
+            $editable = $elsewhere.AskBox.IsEnabled -and $elsewhere.AnswerBox.IsEnabled
+            $elsewhere.AskBox.SelectedIndex = 2
+            $elsewhere.AnswerBox.SelectedIndex = 1
+            $again = Open-CheckSaveCard
+            Show-Page 'Server'; Show-Page 'Datasets'
+            Update-DatasetsView
+            $back = -not [object]::ReferenceEquals($again, $cardNow) -and -not $again.AskBox.IsEnabled -and
+                -not $again.AnswerBox.IsEnabled -and $again.AskBox.SelectedIndex -eq 0 -and $stopButton.IsEnabled
+            Invoke-CheckClick $stopButton
+            $again.AnswerBox.SelectedIndex = 2
+            $again.AskBox.SelectedIndex = 2
+            $direct = Set-DatasetMapping $again.Item 'main' 'ticket' '-reply'
+            $pending = Get-DatasetsData -Fresh
+            $other = $editable -and 'd/x' -cin $pending.favorites -and 'd/keep' -cin $pending.favorites -and
+                @($pending.mappings | Where-Object { $_.repo -ceq 'd/other' -and $_.ask -ceq 'ticket' -and $_.answer -ceq '-reply' }).Count -eq 1
+            $held = $writer.Stops -eq 1 -and $writer.SeenCancel -and (Test-WorkRuns) -and $planNow.Handle.CanRead -and
+                -not $direct -and $pair -ceq (Get-DatasetMappingKey $pending $manifest) -and
+                $again.AskBox.SelectedIndex -eq 0 -and $again.AnswerBox.SelectedIndex -eq 1
+            $during = Get-CheckIndexDisk
+            Complete-CheckSplitStep
+            $t = $planNow.Members[1].Target
+            $mark = Read-TransferMark $t.Root $t.Path
+            $settled = (Test-CheckSplitEnd) -and (Test-CheckSplitLocks $planNow) -and $writer.P.HasExited -and
+                $writer.P.ExitCode -eq 0 -and $mark.Phase -ceq 'stable' -and $mark.Offset -eq 3 -and
+                [IO.File]::Exists($y.Part) -and [IO.File]::ReadAllText($y.Part) -ceq '123' -and
+                -not [IO.File]::Exists($writer.Output) -and [IO.File]::ReadAllText($x.Part) -ceq 'abcdefg' -and
+                (Get-CheckSplitButton).Content -ceq 'Continue' -and $ui.DatasetsText.Text -match 'stopped' -and
+                $during -ceq (Get-CheckIndexDisk) -and $again.AskBox.IsEnabled -and $again.AnswerBox.IsEnabled
+            Assert-Check ($writing -and $blocked -and $other -and $back -and $held -and $settled) "the mapped writer keeps its columns through Stop and permits unrelated edits (C3a-transfer-correct-save-selectors, writer $writing, locked $blocked, other $other, reentry $back, held $held, settled $settled, mark [$($mark.Phase)], offset $($mark.Offset))"
+
+            $q.Space = 8
+            $resumed = Start-CheckButtonTransfer
+            $cost = $resumed -and $q.Count -eq 2 -and $q.Text.StartsWith('Continue?') -and
+                $q.Text.Contains('10 bytes here. 4 bytes to download.') -and $log.Plan.Need -eq 4 -and $script:step.Args[1] -ceq $x.Part
+            Complete-CheckSplitStep $dsIndexX
+            $next = $script:step.Run.Runner
+            $offset = $next.Registered -and $next.SawHook -and $next.Output -cne $writer.Output -and
+                [IO.File]::ReadAllText($next.Output) -ceq '123' -and ($next.Argv -join '|').Contains('--continue-at|-')
+            Invoke-CheckClick $stopButton
+            Complete-CheckSplitStep
+            $again.AskBox.SelectedIndex = 2
+            $latest = Get-DatasetsData -Fresh
+            $released = $again.AskBox.IsEnabled -and $again.AnswerBox.IsEnabled -and $again.AskBox.SelectedIndex -eq 2 -and
+                @($latest.mappings | Where-Object { $_.repo -ceq 'd/x' -and $_.ask -ceq 'ticket' }).Count -eq 1 -and
+                $latest.mappings.Count -eq 2 -and 'd/x' -cin $latest.favorites -and $log.Admissions -eq 2 -and
+                -not $log.Saves -and $log.Starts.Count -eq 4 -and (Test-CheckSplitEnd) -and (Test-CheckSplitLocks $log.Plan)
+            Assert-Check ($cost -and $offset -and $released) "the next click asks for four bytes and resumes the same prefix before editing again (C3a-transfer-correct-save-retry, questions $($q.Count), need $($log.Plan.Need), cost $cost, offset $offset, editable $released)"
+        } finally { ${function:Save-DatasetsData} = $log.CountSplitSave }
     }
 
     Invoke-WithQuitCheck {
