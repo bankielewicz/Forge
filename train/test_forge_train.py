@@ -4378,3 +4378,669 @@ class MemoryFileTests(unittest.TestCase):
         self.assertIsNone(row["elapsedMs"])
         self.assertIsNone(row["utc"])
         self.assertEqual(row["physicalAvailableBytes"], 789)
+
+
+class MemoryTicks:
+    """Allow a real sampling thread to take one tick at a time."""
+
+    def __init__(self):
+        import threading
+
+        self.condition = threading.Condition()
+        self.stopped = False
+        self.requests = 0
+        self.waits = []
+        self.threads = []
+        self.joins = []
+        self.late = False
+
+    def set(self):
+        with self.condition:
+            self.stopped = True
+            self.condition.notify_all()
+
+    def is_set(self):
+        with self.condition:
+            return self.stopped
+
+    def wait(self, timeout=None):
+        with self.condition:
+            self.waits.append(timeout)
+            self.condition.notify_all()
+            if not self.condition.wait_for(lambda: self.stopped or self.requests >= len(self.waits), 5):
+                self.late = True
+                return True
+            return self.stopped
+
+    def tick(self, *, block=True):
+        with self.condition:
+            self.requests += 1
+            self.condition.notify_all()
+            if block:
+                self.wait_until_idle()
+
+    def wait_until_idle(self):
+        with self.condition:
+            if not self.condition.wait_for(lambda: len(self.waits) > self.requests or self.stopped, 5):
+                raise AssertionError("The sampler did not finish the tick.")
+            if self.stopped:
+                raise AssertionError("The sampler stopped during a tick.")
+
+    def thread(self, *args, **kwargs):
+        import threading
+
+        thread = threading.Thread(*args, **kwargs)
+        join = thread.join
+
+        def bounded_join(timeout=None):
+            self.joins.append((self.is_set(), timeout))
+            join(timeout if timeout is not None else 5)
+
+        thread.join = bounded_join
+        self.threads.append(thread)
+        return thread
+
+
+class RunMemoryTests(unittest.TestCase):
+    def setUp(self):
+        import threading
+        from datetime import datetime, timezone
+
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        self.model = self.root / "private model"
+        self.model.mkdir()
+        (self.model / "config.json").touch()
+        (self.model / "weights.safetensors").touch()
+        self.data = self.root / "private input.jsonl"
+        self.data.write_text('{"text":"private sample"}' + "\n", encoding="utf-8")
+        self.runs = self.root / "_train" / "runs"
+        self.run_folder = self.runs / "private name"
+        self.run_folder.mkdir(parents=True)
+        self.adapter = self.run_folder / "adapter"
+        self.enterContext(patch.dict(os.environ, {"HF_HUB_OFFLINE": "0", "FORGE_TEST": "private setting"}))
+        self.system = self.enterContext(patch.object(forge_train, "_system_memory"))
+        self.system.return_value = (300, 800, 500, 125)
+        self.wall = self.enterContext(patch.object(forge_train, "datetime"))
+        self.epoch = datetime(2026, 12, 13, 11, 12, 13, tzinfo=timezone.utc)
+        self.wall.now.side_effect = lambda zone: self.epoch.replace(second=13 + self.seconds)
+        self.seconds = 0
+        self.timer = self.enterContext(patch.object(forge_train, "time"))
+        self.timer.monotonic_ns.side_effect = lambda: (100 + self.seconds) * 10**9
+        self.ticks = MemoryTicks()
+        self.threads = SimpleNamespace(Thread=Mock(side_effect=self.ticks.thread),
+                                       Event=Mock(return_value=self.ticks), Lock=threading.Lock)
+        self.enterContext(patch.object(forge_train, "threading", self.threads, create=True))
+        self.addCleanup(self.ticks.set)
+        self.cuda = Mock()
+        self.cuda.is_initialized.return_value = True
+        self.cuda.mem_get_info.return_value = (101, 256)
+        self.cuda.memory_reserved.return_value = 79
+        self.parts = Mock(spec_set=[
+            "torch", "has_gpu", "load", "read_parquet", "train_example", "step", "gpu_mib", "save",
+        ])
+        self.parts.torch = SimpleNamespace(cuda=self.cuda)
+        self.parts.has_gpu.return_value = True
+        self.parts.gpu_mib.return_value = 700
+        self.parts.read_parquet.side_effect = AssertionError("Unexpected Parquet read.")
+        self.tokenizer = Tokenizer({"private sample": [3, 1]})
+        self.loaded = (self.tokenizer, object(), object())
+        self.parts.load.return_value = self.loaded
+        self.parts.train_example.return_value = 2.75
+
+    def invoke(self, code, *, cpu=False, steps=1, passes=1):
+        argv = [
+            "--model", str(self.model), "--data", str(self.data), "--out", str(self.adapter),
+            "--kind", "text", "--column", "text", "--rows", "1", "--passes", str(passes),
+            "--tokens", "8", "--accumulate", "1", "--rank", "8", "--rate", "0.0002",
+            "--steps", str(steps),
+        ]
+        if cpu:
+            argv.append("--cpu")
+        self.clock = Mock(side_effect=range(10, 10 + min(steps, passes) + 1))
+        self.output = Output()
+        stdout, stderr = io.StringIO(), io.StringIO()
+        with redirect_stdout(stdout), redirect_stderr(stderr):
+            status = forge_train.main(argv, self.parts, self.output, self.clock)
+        self.assertEqual(status, code, self.output.getvalue())
+        self.assertEqual(stdout.getvalue(), "")
+        if code == 2:
+            self.assertIn("--steps", stderr.getvalue())
+        else:
+            self.assertEqual(stderr.getvalue(), "")
+        lines = self.output.getvalue().splitlines()
+        self.assertEqual(len(lines), len(self.output.flushes))
+        return [json.loads(line) for line in lines]
+
+    def rows(self):
+        files = list(self.runs.glob("memory-*.jsonl"))
+        self.assertEqual(len(files), 1, "Expected one memory file beside the run folder.")
+        data = files[0].read_bytes()
+        self.assertTrue(data.endswith(b"\n"), "A complete sample must be visible now.")
+        self.assertNotIn(b"private", data)
+        return [json.loads(line) for line in data.decode("utf-8").splitlines()]
+
+    def phases(self):
+        return [(row["phase"], row["step"]) for row in self.rows()]
+
+    def check_shutdown(self):
+        self.assertEqual(self.threads.Thread.call_count, 1)
+        self.assertEqual(self.threads.Event.call_count, 1)
+        thread, = self.ticks.threads
+        self.assertTrue(thread.daemon)
+        self.assertFalse(thread.is_alive())
+        self.assertTrue(self.ticks.stopped)
+        self.assertFalse(self.ticks.late)
+        self.assertTrue(all(value == 1.0 for value in self.ticks.waits))
+        (signaled, timeout), = self.ticks.joins
+        self.assertTrue(signaled)
+        self.assertTrue(0 < timeout <= 2)
+
+    def test_three_steps_flush_while_load_and_each_example_are_blocked(self):
+        from shutil import rmtree
+
+        self.cuda.is_initialized.return_value = False
+        observations = []
+
+        def tick():
+            self.seconds += 1
+            self.ticks.tick()
+            observations.append(self.phases()[-1])
+
+        def load(*args):
+            observations.extend(self.phases())
+            self.assertFalse(self.adapter.exists())
+            self.assertEqual(os.environ["HF_HUB_OFFLINE"], "1")
+            tick()
+            self.cuda.is_initialized.return_value = True
+            tick()
+            return self.loaded
+
+        read = forge_train.read_rows
+
+        def data(*args):
+            observations.append(self.phases()[-1])
+            tick()
+            return read(*args)
+
+        def example(*args):
+            observations.append(self.phases()[-1])
+            tick()
+            return 2.75
+
+        def save(model, folder):
+            self.assertTrue(folder.is_dir())
+            observations.append(self.phases()[-1])
+
+        self.parts.load.side_effect = load
+        self.parts.train_example.side_effect = example
+        self.parts.save.side_effect = save
+        with patch.object(forge_train, "read_rows", side_effect=data):
+            events = self.invoke(0, passes=3, steps=3)
+        self.assertEqual(observations, [
+            ("baseline", None), ("load-start", None), ("loading", None), ("loading", None),
+            ("load-end", None), ("load-end", None), ("step-start", 1), ("training", 1),
+            ("step-start", 2), ("training", 2), ("step-start", 3), ("training", 3), ("save", None),
+        ])
+        self.check_shutdown()
+        self.assertEqual(self.ticks.waits, [1.0] * 7)
+        self.assertEqual(self.clock.mock_calls, [call()] * 4)
+        self.assertEqual(self.parts.gpu_mib.mock_calls, [call()] * 3)
+        self.assertEqual(events, [
+            {"forge": 1, "event": "phase", "phase": "load"},
+            {"forge": 1, "event": "phase", "phase": "train"},
+            *({"forge": 1, "event": "step", "step": index, "of": 3, "loss": 2.75,
+               "gpuMiB": 700, "seconds": 1.0} for index in (1, 2, 3)),
+            {"forge": 1, "event": "phase", "phase": "save"},
+            {"forge": 1, "event": "done", "adapter": str(self.adapter), "loss": 2.75},
+        ])
+        expected = [
+            ("baseline", None, 0), ("load-start", None, 0), ("loading", None, 1),
+            ("loading", None, 2), ("load-end", None, 2), ("train", None, 3),
+            ("step-start", 1, 3), ("training", 1, 4), ("step", 1, 4),
+            ("step-start", 2, 4), ("training", 2, 5), ("step", 2, 5),
+            ("step-start", 3, 5), ("training", 3, 6), ("step", 3, 6),
+            ("save", None, 6), ("done", None, 6),
+        ]
+        rows = self.rows()
+        self.assertEqual(len(rows), len(expected))
+        for row, (phase, step, seconds) in zip(rows, expected):
+            self.assertEqual(row, {
+                "version": 1, "utc": f"2026-12-13T11:12:{13 + seconds}.000Z",
+                "elapsedMs": seconds * 1000, "mode": "gpu", "phase": phase, "step": step,
+                "commitBytes": 300, "commitLimitBytes": 800, "commitRemainingBytes": 500,
+                "physicalAvailableBytes": 125, "gpuFreeBytes": 101 if seconds >= 2 else None,
+                "gpuTotalBytes": 256 if seconds >= 2 else None,
+                "torchReservedBytes": 79 if seconds >= 2 else None,
+            })
+        self.assertEqual(self.system.call_count, len(expected))
+        self.assertEqual(self.cuda.mem_get_info.call_args_list, [call(0)] * (len(expected) - 3))
+        self.assertEqual(self.cuda.memory_reserved.call_args_list, self.cuda.mem_get_info.call_args_list)
+        self.cuda.max_memory_reserved.assert_not_called()
+        rmtree(self.run_folder)
+        self.assertEqual(self.rows(), rows)
+
+    def test_short_cpu_run_stops_at_the_last_real_step(self):
+        self.runs = self.root
+        self.adapter = self.root / "direct output"
+        accesses = []
+
+        class CpuOnly:
+            @property
+            def cuda(self):
+                accesses.append("cuda")
+                raise AssertionError("Unexpected hardware access.")
+
+        self.parts.torch = CpuOnly()
+        events = self.invoke(0, cpu=True, steps=5)
+        self.assertEqual(accesses, [])
+        self.assertEqual(self.phases(), [
+            ("baseline", None), ("load-start", None), ("load-end", None), ("train", None),
+            ("step-start", 1), ("step", 1), ("save", None), ("done", None),
+        ])
+        for row in self.rows():
+            self.assertEqual(row["mode"], "cpu")
+            for field in ("gpuFreeBytes", "gpuTotalBytes", "torchReservedBytes"):
+                self.assertIsNone(row[field])
+        self.assertEqual(events[2], {"forge": 1, "event": "step", "step": 1, "of": 5,
+                                     "loss": 2.75, "gpuMiB": 0, "seconds": 1.0})
+        self.assertEqual(self.clock.mock_calls, [call(), call()])
+        self.assertEqual(self.cuda.mock_calls, [])
+        self.parts.has_gpu.assert_not_called()
+        self.parts.gpu_mib.assert_not_called()
+        self.check_shutdown()
+
+    def test_each_completed_step_is_recorded_after_the_update(self):
+        observed = []
+
+        def update(optimizer):
+            observed.append(sum(phase == "step" for phase, step in self.phases()))
+
+        self.parts.step.side_effect = update
+        self.invoke(0, passes=5, steps=5)
+        self.assertEqual(observed, [0, 1, 2, 3, 4])
+        self.assertEqual([step for phase, step in self.phases() if phase == "step"], [1, 2, 3, 4, 5])
+        self.assertEqual(self.phases()[-2:], [("save", None), ("done", None)])
+        self.check_shutdown()
+
+    def test_bad_arguments_have_no_log_or_sampler(self):
+        with patch.object(forge_train, "_open_memory_file") as opened:
+            self.assertEqual(self.invoke(2, steps=0), [])
+        self.assertEqual(self.parts.mock_calls, [])
+        self.system.assert_not_called()
+        opened.assert_not_called()
+        self.threads.Thread.assert_not_called()
+        self.assertFalse(list(self.root.rglob("memory-*")))
+
+    def test_no_gpu_keeps_the_baseline_and_failure(self):
+        self.parts.has_gpu.return_value = False
+        self.assertEqual(self.invoke(1), [
+            {"forge": 1, "event": "error", "kind": "no-gpu", "text": "No CUDA GPU was found."},
+        ])
+        self.assertEqual(self.phases(), [("baseline", None), ("error", None)])
+        self.assertEqual(self.cuda.mock_calls, [])
+        self.threads.Thread.assert_not_called()
+        self.parts.load.assert_not_called()
+
+    def test_load_oom_keeps_a_during_load_tick_and_the_original_error(self):
+        self.cuda.is_initialized.return_value = False
+
+        def fail(*args):
+            if self.ticks.threads:
+                self.ticks.tick()
+            raise RuntimeError("CUDA out of memory in private layer.")
+
+        self.parts.load.side_effect = fail
+        self.assertEqual(self.invoke(1), [
+            {"forge": 1, "event": "phase", "phase": "load"},
+            {"forge": 1, "event": "error", "kind": "gpu-memory",
+             "text": "CUDA out of memory in private layer."},
+        ])
+        self.assertEqual(self.phases(), [
+            ("baseline", None), ("load-start", None), ("loading", None), ("error", None),
+        ])
+        self.assertTrue(all(row["commitBytes"] == 300 and row["gpuTotalBytes"] is None
+                            for row in self.rows()))
+        self.assertFalse(self.adapter.exists())
+        self.clock.assert_not_called()
+        self.check_shutdown()
+
+    def test_load_end_is_visible_when_the_first_data_read_fails(self):
+        self.data.unlink()
+        events = self.invoke(1, cpu=True)
+        self.assertEqual(events[-1]["kind"], "missing-file")
+        self.assertEqual(self.phases(), [
+            ("baseline", None), ("load-start", None), ("load-end", None), ("error", None),
+        ])
+        self.clock.assert_not_called()
+        self.parts.train_example.assert_not_called()
+        self.assertFalse(self.adapter.exists())
+        self.check_shutdown()
+
+    def test_failed_step_reports_the_step_in_progress_and_no_completion(self):
+        self.parts.step.side_effect = RuntimeError("Private update failed.")
+        events = self.invoke(1)
+        self.assertEqual(events[-1], {"forge": 1, "event": "error", "kind": "other",
+                                      "text": "RuntimeError: Private update failed."})
+        self.assertEqual(self.phases()[-3:], [("train", None), ("step-start", 1), ("error", 1)])
+        self.assertNotIn(b"Private", next(self.runs.glob("memory-*.jsonl")).read_bytes())
+        self.assertFalse(self.adapter.exists())
+        self.parts.gpu_mib.assert_not_called()
+        self.check_shutdown()
+
+    def test_interruption_in_the_first_example_has_no_false_final_line(self):
+        self.parts.train_example.side_effect = KeyboardInterrupt()
+        with self.assertRaises(KeyboardInterrupt):
+            self.invoke(1, cpu=True)
+        self.assertEqual(self.phases()[-2:], [("train", None), ("step-start", 1)])
+        self.assertFalse(self.adapter.exists())
+        self.check_shutdown()
+
+    def test_failed_save_keeps_the_step_and_has_no_done_line(self):
+        self.parts.save.side_effect = OSError(28, "Disk full.")
+        events = self.invoke(1)
+        self.assertEqual(events[-1]["kind"], "disk")
+        self.assertEqual(self.phases()[-3:], [("step", 1), ("save", None), ("error", None)])
+        self.check_shutdown()
+
+    def test_unavailable_log_folder_does_not_change_success(self):
+        with patch.object(forge_train, "_open_memory_file", side_effect=PermissionError()) as opened:
+            events = self.invoke(0)
+        opened.assert_called_once_with(str(self.adapter))
+        self.assertEqual(events[-1]["event"], "done")
+        self.assertFalse(list(self.runs.glob("memory-*")))
+        self.system.assert_not_called()
+        self.threads.Thread.assert_not_called()
+        self.assertEqual(self.parts.step.call_count, 1)
+        self.assertEqual(self.parts.save.call_count, 1)
+
+    def test_failed_clock_and_cuda_counters_leave_the_step_and_system_counts(self):
+        self.timer.monotonic_ns.side_effect = OSError("Private clock trouble.")
+        self.cuda.mem_get_info.side_effect = RuntimeError("Private counter trouble.")
+        self.cuda.memory_reserved.side_effect = ValueError("Bad reading.")
+        events = self.invoke(0)
+        self.assertEqual((events[2]["gpuMiB"], events[2]["seconds"]), (700, 1.0))
+        self.assertEqual(events[-1]["event"], "done")
+        self.assertEqual(self.clock.call_count, 2)
+        self.assertGreater(self.cuda.mem_get_info.call_count, 0)
+        for row in self.rows():
+            self.assertIsNone(row["elapsedMs"])
+            self.assertIsNone(row["gpuFreeBytes"])
+            self.assertIsNone(row["torchReservedBytes"])
+            self.assertEqual(row["commitBytes"], 300)
+        self.check_shutdown()
+
+    def test_failed_start_still_records_boundaries_and_the_real_training_error(self):
+        self.threads.Thread.side_effect = None
+        thread = self.threads.Thread.return_value
+        thread.start.side_effect = RuntimeError("No thread.")
+        self.parts.train_example.side_effect = ValueError("Bad private example.")
+        events = self.invoke(1)
+        self.assertEqual(events[-1], {"forge": 1, "event": "error", "kind": "other",
+                                      "text": "ValueError: Bad private example."})
+        self.assertEqual(self.phases(), [
+            ("baseline", None), ("load-start", None), ("load-end", None),
+            ("train", None), ("step-start", 1), ("error", 1),
+        ])
+        self.assertEqual(self.threads.Thread.call_count, 1)
+        thread.start.assert_called_once_with()
+        self.assertFalse(self.adapter.exists())
+
+    def test_fault_in_the_sampler_keeps_the_boundary_samples(self):
+        self.ticks.wait = Mock(side_effect=RuntimeError("Wait failure."))
+        events = self.invoke(0)
+        self.assertEqual(events[-1]["event"], "done")
+        self.assertEqual(self.phases()[-3:], [("step", 1), ("save", None), ("done", None)])
+        self.assertEqual(self.ticks.wait.call_count, 1)
+        self.check_shutdown()
+
+    def test_log_close_error_cannot_hide_the_model_load_failure(self):
+        stream = Mock(spec_set=["write", "flush", "close"])
+        stream.close.side_effect = OSError(28, "Log full.")
+        self.parts.load.side_effect = RuntimeError("Out of memory in private layer.")
+        with patch.object(forge_train, "_open_memory_file", return_value=stream):
+            events = self.invoke(1)
+        self.assertEqual(events[-1], {"forge": 1, "event": "error", "kind": "gpu-memory",
+                                      "text": "Out of memory in private layer."})
+        self.assertEqual([json.loads(item.args[0])["phase"] for item in stream.write.call_args_list],
+                         ["baseline", "load-start", "error"])
+        stream.close.assert_called_once_with()
+        self.check_shutdown()
+
+    def test_write_failure_mid_run_closes_the_log_and_keeps_the_step(self):
+        stream = Mock(spec_set=["write", "flush", "close"])
+        stream.flush.side_effect = [None, OSError("Write failed.")]
+        with patch.object(forge_train, "_open_memory_file", return_value=stream):
+            events = self.invoke(0, cpu=True)
+        self.assertEqual(events[-1]["event"], "done")
+        self.assertEqual(len(stream.write.mock_calls), 2)
+        self.assertEqual(stream.flush.call_count, 2)
+        stream.close.assert_called_once_with()
+        self.assertEqual(self.parts.step.call_count, 1)
+        self.assertEqual(self.clock.call_count, 2)
+        self.check_shutdown()
+
+    def test_tick_that_finishes_after_load_is_discarded(self):
+        import threading
+
+        entered = threading.Event()
+        release = threading.Event()
+        reader = forge_train.read_rows
+        delayed = []
+        self.addCleanup(release.set)
+
+        def measure():
+            if threading.current_thread() in self.ticks.threads:
+                entered.set()
+                delayed.append(release.wait(5))
+                return 400, 900, 500, 222
+            return 300, 800, 500, 125
+
+        def load(*args):
+            if self.ticks.threads:
+                self.ticks.tick(block=False)
+                self.assertTrue(entered.wait(5))
+            return self.loaded
+
+        def read(*args):
+            release.set()
+            if self.ticks.threads:
+                self.ticks.wait_until_idle()
+            return reader(*args)
+
+        self.system.side_effect = measure
+        self.parts.load.side_effect = load
+        with patch.object(forge_train, "read_rows", side_effect=read):
+            self.invoke(0)
+        self.assertEqual(delayed, [True])
+        self.assertEqual(self.phases()[:3], [("baseline", None), ("load-start", None), ("load-end", None)])
+        self.assertNotIn(222, [row["physicalAvailableBytes"] for row in self.rows()])
+        self.check_shutdown()
+
+    def test_a_late_counter_cannot_write_after_the_run_ends(self):
+        import threading
+
+        entered = threading.Event()
+        release = threading.Event()
+        self.addCleanup(release.set)
+
+        def counter():
+            if threading.current_thread() in self.ticks.threads:
+                entered.set()
+                release.wait(5)
+            return 11, 20, 9, 1
+
+        def load(*args):
+            if self.ticks.threads:
+                thread, = self.ticks.threads
+                # Model a timeout without waiting for wall time to pass.
+                thread.join = lambda timeout=None: self.ticks.joins.append((self.ticks.is_set(), timeout))
+                self.ticks.tick(block=False)
+                self.assertTrue(entered.wait(5))
+            return self.loaded
+
+        self.system.side_effect = counter
+        self.parts.load.side_effect = load
+        try:
+            self.invoke(0, cpu=True)
+            before = self.rows()
+            self.assertEqual(before[-1]["phase"], "done")
+            self.assertTrue(self.ticks.stopped)
+        finally:
+            release.set()
+            for thread in self.ticks.threads:
+                threading.Thread.join(thread, 5)
+        self.check_shutdown()
+        self.assertEqual(self.rows(), before)
+
+    def test_consecutive_runs_have_separate_files_clocks_and_samplers(self):
+        first = self.ticks
+        self.invoke(0)
+        self.check_shutdown()
+        path, = self.runs.glob("memory-*.jsonl")
+        original = path.read_bytes()
+        self.assertEqual(self.phases()[-1], ("done", None))
+        self.ticks = MemoryTicks()
+        self.addCleanup(self.ticks.set)
+        self.threads.Event.reset_mock()
+        self.threads.Event.return_value = self.ticks
+        self.threads.Thread.reset_mock()
+        self.threads.Thread.side_effect = self.ticks.thread
+        self.seconds = 9
+        self.adapter = self.runs / "another run" / "adapter"
+        self.parts.load.side_effect = ValueError("Private cause.")
+        self.invoke(1, cpu=True)
+        self.check_shutdown()
+        self.assertTrue(first.stopped)
+        self.assertIsNot(first.threads[0], self.ticks.threads[0])
+        self.assertEqual(path.read_bytes(), original)
+        other, = set(self.runs.glob("memory-*.jsonl")) - {path}
+        rows = [json.loads(line) for line in other.read_bytes().splitlines()]
+        self.assertEqual([row["phase"] for row in rows], ["baseline", "load-start", "error"])
+        self.assertTrue(all(row["elapsedMs"] == 0 and row["mode"] == "cpu" for row in rows))
+        self.assertNotIn(b"Private", other.read_bytes())
+
+
+class EntryMemoryTests(unittest.TestCase):
+    def script(self, code, *, broken=None):
+        import ctypes
+        import threading
+
+        entry = AdapterTests()
+        self.addCleanup(entry.doCleanups)
+        entry.setUp()
+        argv = entry.entry_args(cpu=False)
+        snapshots = []
+        closed = []
+        open_path = Path.open
+
+        def watch(path, *args, **kwargs):
+            handle = open_path(path, *args, **kwargs)
+            if path.name.startswith("memory-") and path.suffix == ".jsonl":
+                flush = handle.flush
+
+                def remember():
+                    flush()
+                    snapshots.append([row[0] for row in entry.requests])
+
+                handle.flush = remember
+                closed.append(handle)
+            return handle
+
+        kernel = SimpleNamespace(K32GetPerformanceInfo=Mock(return_value=0))
+        with (
+            patch.object(ctypes, "windll", SimpleNamespace(kernel32=kernel), create=True),
+            patch.object(Path, "open", watch),
+            patch.object(threading, "Thread", side_effect=RuntimeError("No sampler.")),
+        ):
+            entry.run_source(argv, code, broken=broken)
+        paths = list(entry.adapter.parent.glob("memory-*.jsonl"))
+        self.assertEqual(len(paths), 1, "The script must log each valid invocation.")
+        self.assertEqual(len(closed), 1)
+        self.assertTrue(closed[0].closed)
+        rows = [json.loads(line) for line in paths[0].read_bytes().splitlines()]
+        self.assertEqual(snapshots[0], [])
+        self.assertEqual(snapshots[1], [row[0] for row in entry.requests])
+        self.assertEqual(rows[0]["phase"], "baseline")
+        self.assertEqual(rows[0]["mode"], "gpu")
+        return entry, [row["phase"] for row in rows]
+
+    def test_script_flushes_baseline_before_torch_and_keeps_import_failure(self):
+        entry, phases = self.script(1, broken="torch")
+        self.assertEqual(phases, ["baseline", "error"])
+        entry.check_streams({"event": "error", "kind": "other", "text": "ImportError: Cannot load torch."})
+        entry.check_no_training()
+        self.assertEqual(entry.torch.mock_calls, [])
+
+    def test_script_records_the_gpu_run_without_changing_step_time_or_peak(self):
+        entry, phases = self.script(0)
+        self.assertEqual(phases, [
+            "baseline", "load-start", "load-end", "train", "step-start", "step", "save", "done",
+        ])
+        entry.torch.cuda.max_memory_reserved.assert_called_once_with(0)
+        entry.check_entry_step(cpu=False)
+
+    def test_stalled_tick_flush_cannot_hold_the_trainer_or_race_close(self):
+        import threading
+
+        run = RunMemoryTests()
+        self.addCleanup(run.doCleanups)
+        run.setUp()
+        lock = threading.Lock()
+        entered = threading.Event()
+        release = threading.Event()
+        attempts = []
+        closed = []
+
+        class BusyLock:
+            def acquire(self, blocking=True, timeout=-1):
+                if entered.is_set() and not release.is_set() and lock.locked():
+                    attempts.append((blocking, timeout))
+                    if not blocking or timeout >= 0:
+                        # The writer still holds the handle after the deadline.
+                        return False
+                    release.set()
+                return lock.acquire(blocking, timeout)
+
+            def release(self):
+                lock.release()
+
+            def __enter__(self):
+                return self.acquire()
+
+            def __exit__(self, *args):
+                self.release()
+
+        def flush():
+            if threading.current_thread() in run.ticks.threads:
+                entered.set()
+                release.wait(5)
+
+        def load(*args):
+            thread, = run.ticks.threads
+            thread.join = lambda timeout=None: run.ticks.joins.append((run.ticks.is_set(), timeout))
+            run.ticks.tick(block=False)
+            self.assertTrue(entered.wait(5))
+            return run.loaded
+
+        run.threads.Lock = BusyLock
+        run.parts.load.side_effect = load
+        stream = Mock(spec_set=["write", "flush", "close"])
+        stream.flush.side_effect = flush
+        stream.close.side_effect = lambda: closed.append(release.is_set())
+        try:
+            with patch.object(forge_train, "_open_memory_file", return_value=stream):
+                events = run.invoke(0, cpu=True)
+            self.assertEqual(events[-1]["event"], "done")
+            self.assertTrue(attempts)
+            self.assertTrue(all(not block or 0 <= delay <= 1 for block, delay in attempts),
+                            "The trainer must bound the wait for a busy writer.")
+            self.assertFalse(release.is_set())
+            self.assertEqual(closed, [])
+        finally:
+            release.set()
+            for thread in run.ticks.threads:
+                threading.Thread.join(thread, 5)
+        self.assertEqual(closed, [True])
+        self.assertEqual([json.loads(item.args[0])["phase"] for item in stream.write.call_args_list],
+                         ["baseline", "load-start", "loading"])
+        run.check_shutdown()

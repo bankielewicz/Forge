@@ -8,6 +8,7 @@ import os
 import re
 import stat
 import sys
+import threading
 import time
 from datetime import datetime, timezone
 from functools import cache
@@ -506,8 +507,10 @@ class _MemoryLog:
             self._file = None
 
     def sample(self, phase, step=None, torch=None):
-        if self._file is None:
-            return
+        if self._file is not None:
+            self._write(self._line(phase, step, torch))
+
+    def _line(self, phase, step, torch):
         try:
             utc = datetime.now(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
         except Exception:
@@ -526,7 +529,15 @@ class _MemoryLog:
                 "physicalAvailableBytes": available, "gpuFreeBytes": free, "gpuTotalBytes": total,
                 "torchReservedBytes": reserved,
             }
-            self._file.write(json.dumps(row, allow_nan=False) + "\n")
+            return json.dumps(row, allow_nan=False) + "\n"
+        except Exception:
+            return None
+
+    def _write(self, line):
+        if line is None or self._file is None:
+            return
+        try:
+            self._file.write(line)
             self._file.flush()
         except Exception:
             self.close()
@@ -538,6 +549,106 @@ class _MemoryLog:
                 stream.close()
             except Exception:
                 pass
+
+
+class _RunMemory(_MemoryLog):
+    """Sample during load and the first three steps. Keep only the active phase."""
+
+    def __init__(self, output, cpu):
+        super().__init__(output, cpu)
+        self._torch = None
+        self._thread = None
+        self._lock = None
+        self._finished = False
+        self._active = None
+        self._step = None
+
+    def watch(self, parts):
+        if self._file is None:
+            return
+        if not self.cpu:
+            try:
+                self._torch = getattr(parts, "torch", None)
+            except Exception:
+                pass
+        try:
+            self._lock = threading.Lock()
+            self._stop = threading.Event()
+            thread = threading.Thread(target=self._poll, daemon=True)
+            thread.start()
+            self._thread = thread
+        except Exception:
+            # Boundary samples still work without a timer.
+            pass
+
+    def _poll(self):
+        try:
+            while not self._stop.wait(1.0):
+                with self._lock:
+                    active = self._active
+                    if self._file is None or self._finished:
+                        return
+                if active is None:
+                    continue
+                # A slow counter must not hold up the next phase. Drop a late tick.
+                line = self._line(*active, self._torch)
+                with self._lock:
+                    if active is self._active and not self._finished and not self._stop.is_set():
+                        self._write(line)
+        except Exception:
+            # A diagnostic failure must stay off the event streams.
+            return
+        finally:
+            if self._finished:
+                # The trainer left a stalled write to finish on this thread.
+                with self._lock:
+                    self.close()
+
+    def mark(self, phase, step=None):
+        if self._finished or self._file is None:
+            return
+        if self._lock is not None and not self._lock.acquire(timeout=0.25):
+            self.finish()
+            return
+        try:
+            self._active = None
+            if phase == "error":
+                step = self._step
+            self._step = step if phase == "step-start" else None
+            if phase == "step-start" and step > 3:
+                return
+            self.sample(phase, step, self._torch)
+            if phase == "load-start":
+                self._active = ("loading", None)
+            elif phase == "step-start":
+                self._active = ("training", step)
+        finally:
+            if self._lock is not None:
+                self._lock.release()
+        if (phase == "step" and step == 3) or phase == "save":
+            self.stop_sampling()
+
+    def stop_sampling(self):
+        if self._thread is not None:
+            try:
+                self._stop.set()
+                self._thread.join(timeout=1.0)
+            except Exception:
+                pass
+            self._thread = None
+
+    def finish(self):
+        if self._finished:
+            return
+        self.stop_sampling()
+        self._finished = True
+        if self._lock is None:
+            self.close()
+        elif self._lock.acquire(blocking=False):
+            try:
+                self.close()
+            finally:
+                self._lock.release()
 
 
 class TorchParts:
@@ -637,6 +748,20 @@ class TorchParts:
 
 
 def run(args, parts, out, clock):
+    log = _RunMemory(args.out, args.cpu)
+    try:
+        log.mark("baseline")
+        _train(args, parts, out, clock, log)
+    except Exception:
+        log.mark("error")
+        raise
+    else:
+        log.mark("done")
+    finally:
+        log.finish()
+
+
+def _train(args, parts, out, clock, log):
     os.environ["HF_HUB_OFFLINE"] = "1"
     if parts is None:
         # Set both Hub options before any training package can read them.
@@ -660,7 +785,10 @@ def run(args, parts, out, clock):
         raise FileNotFoundError(f"No .safetensors file in {folder}")
 
     say(out, "phase", phase="load")
+    log.watch(parts)
+    log.mark("load-start")
     tokenizer, model, optimizer = parts.load(folder, args.rank, args.rate, args.cpu)
+    log.mark("load-end")
     rows = read_rows(args.data, args.rows, parts.read_parquet)
     examples, _ = make_examples(
         rows, tokenizer, args.tokens, args.kind, args.column, args.ask, args.answer
@@ -674,11 +802,13 @@ def run(args, parts, out, clock):
     losses = []
     say(out, "phase", phase="train")
     start = clock()
+    log.mark("train")
     for step in range(1, args.steps + 1):
         end = step * args.accumulate
         if end > available:
             break
 
+        log.mark("step-start", step)
         # A group can end in the next pass. Keep only one copy of the examples.
         group = []
         for index in range(end - args.accumulate, end):
@@ -689,6 +819,7 @@ def run(args, parts, out, clock):
             group.append(loss)
         parts.step(optimizer)
         now = clock()
+        log.mark("step", step)
         losses.append(_rounded_loss(mean(group)))
         try:
             memory = 0 if args.cpu else parts.gpu_mib()
@@ -700,6 +831,7 @@ def run(args, parts, out, clock):
         start = now
 
     say(out, "phase", phase="save")
+    log.mark("save")
     adapter = Path(os.path.abspath(args.out))
     adapter.mkdir(parents=True, exist_ok=True)
     parts.save(model, adapter)
