@@ -990,7 +990,10 @@ function Get-Models([string]$dir) {
           <WrapPanel x:Name="DatasetsTabs"/>
         </DockPanel>
         <Border Grid.Row="2" Background="#2A2F38" BorderBrush="{StaticResource Line}" BorderThickness="1" CornerRadius="12" Padding="18,11" Margin="0,0,0,12">
-          <TextBlock x:Name="DatasetsText" FontWeight="SemiBold" FontSize="14.5" TextWrapping="Wrap"/>
+          <DockPanel>
+            <Button x:Name="DatasetsCancelBtn" DockPanel.Dock="Right" Content="Stop" AutomationProperties.Name="Stop" Visibility="Collapsed" MinHeight="44" VerticalAlignment="Center" Margin="14,0,0,0"/>
+            <TextBlock x:Name="DatasetsText" FontWeight="SemiBold" FontSize="14.5" TextWrapping="Wrap" VerticalAlignment="Center"/>
+          </DockPanel>
         </Border>
         <Grid Grid.Row="3">
           <Grid.ColumnDefinitions><ColumnDefinition Width="5*"/><ColumnDefinition Width="14"/><ColumnDefinition Width="7*"/></Grid.ColumnDefinitions>
@@ -1173,8 +1176,13 @@ $script:updBusy = 'checking', 'updating', 'building', 'cloning'
 # (also the speed test of the Performance page, which loads the model in the test server)
 # Tray intent alone is not a close. A declined question opens admission again.
 $script:forgeEnded = $false
+$script:workQuestion = $false
+$script:dQuestion = $false
 function Test-WorkBlocked { return [bool]($script:forgeEnded -or $script:downloadQuit) }
-function Test-WorkRuns { return [bool]((Test-WorkBlocked) -or $script:activeTransfer -or $script:setupBusy -or $script:step -or $script:upd -in $script:updBusy -or $script:speedTest) }
+function Test-WorkRuns([switch]$Closing) {
+    return [bool]((Test-WorkBlocked) -or ($script:dQuestion -and -not $Closing) -or $script:activeTransfer -or
+        $script:setupBusy -or $script:step -or $script:upd -in $script:updBusy -or $script:speedTest)
+}
 
 # Setup's own work runs: a download or an install of Setup, a build that Setup follows, or the Setup test.
 # The Setup page is not drawn again then (Update-Setup), because that would redraw the buttons of that work.
@@ -1281,7 +1289,9 @@ function Show-Page([string]$name) {
     }
     # Open the first tab only when the Datasets page opens for the first time.
     if ($name -eq 'Datasets' -and -not $script:dTab) {
-        try { Open-DatasetsTab 'Chat' } catch { $ui.DatasetsText.Text = "Failed: $_" }
+        try { Open-DatasetsTab 'Chat' } catch { Set-DatasetsStatus 'Forge could not open the list. Try again.' }
+    } elseif ($name -eq 'Datasets') {
+        Update-DatasetButtons
     }
     # Read the state each time the Train page opens.
     if ($name -eq 'Train') {
@@ -2912,6 +2922,18 @@ function Confirm-User([string]$text, [string]$title) {
     return ([Windows.MessageBox]::Show($win, $text, $title, 'YesNo', 'Question') -eq 'Yes')
 }
 
+# A modal question can run the timer that delivers a split reply.
+function Confirm-WorkStart([string]$text, [string]$title) {
+    if ($script:dQuestion) { return $false }
+    $before = $script:workQuestion
+    $script:workQuestion = $true
+    try { return (Confirm-User $text $title) }
+    finally {
+        $script:workQuestion = $before
+        if ($script:dSelected) { Update-DatasetButtons }
+    }
+}
+
 # Arguments for every git call. Windows git sees mode-bit changes in a clone made by WSL git;
 # core.filemode=false turns that check off for the call and leaves the repository config alone.
 # core.autocrlf=input keeps the line ends as they are in the repository, so files that an update
@@ -3687,8 +3709,18 @@ function Remove-SetupTemp {
 function Stop-SetupWork([string]$text) {
     if ($script:activeTransfer) { return }
     if ($script:dl.Backend -eq 'dataset') {
+        $plan = $script:dl.Transfer.Dataset
         $script:dl = $null; $script:setupBusy = $false
+        if ($plan.Choice) {
+            $script:dResume = $null
+            if (-not $plan.ReadOnly -and -not $plan.Confirmed) {
+                $script:dResume = @{ Manifest = $plan.Manifest; Choice = $plan.Choice; Store = $plan.Store
+                    Record = $plan.Record; Entry = $plan.Entry; Id = $plan.Id }
+            }
+        }
         Set-DatasetsStatus $text
+        Update-DatasetButtons
+        if ($plan.Choice) { try { Update-DatasetsView } catch { } }
         return
     }
     $wasModel = [bool]($script:dl -and $script:dl.Backend -eq 'model')
@@ -3762,11 +3794,13 @@ function Start-ProgramsDownload([string]$backend, [switch]$Confirmed) {
     $ui.SetupText.Text = 'Asking GitHub for the newest release...'
     $win.Dispatcher.Invoke([Action]{}, [Windows.Threading.DispatcherPriority]::Render)
     if (Test-WorkBlocked) { return }
+    if (Test-WorkRuns) { $ui.SetupText.Text = 'Another task runs now. Try again when it is complete.'; return }
     try { $rel = Get-ReleaseDownloads $backend } catch { $ui.SetupText.Text = Get-NetworkHelp 'GitHub' $_; return }
     $mb = [math]::Round((($rel.Assets | Measure-Object size -Sum).Sum) / 1MB)
     if ((Get-FreeGB $script:ProgramsDir) * 1024 -lt $mb * 3) { $ui.SetupText.Text = "Not sufficient disk space: the download and its files need approximately $([math]::Round($mb * 3 / 1024, 1)) GB."; return }
-    if (-not $Confirmed -and -not (Confirm-User "Download the ready programs of release $($rel.Release)?`n`nFor: $($backend.ToUpper())`nFiles: $(($rel.Assets | ForEach-Object { $_.name }) -join ', ')`nSize: $mb MB`nFrom: github.com/ggml-org/llama.cpp`n`nForge compares each file with the checksum that GitHub gives." 'Setup')) { try { Update-Setup } catch { }; return }
+    if (-not $Confirmed -and -not (Confirm-WorkStart "Download the ready programs of release $($rel.Release)?`n`nFor: $($backend.ToUpper())`nFiles: $(($rel.Assets | ForEach-Object { $_.name }) -join ', ')`nSize: $mb MB`nFrom: github.com/ggml-org/llama.cpp`n`nForge compares each file with the checksum that GitHub gives." 'Setup')) { try { Update-Setup } catch { }; return }
     if (Test-WorkBlocked) { return }
+    if (Test-WorkRuns) { $ui.SetupText.Text = 'Another task runs now. Try again when it is complete.'; return }
     Remove-SetupTemp
     $down = Join-Path $script:ProgramsDir 'download'; $new = Join-Path $script:ProgramsDir 'bin.new'
     New-Item -ItemType Directory -Force -Path $down, $new | Out-Null
@@ -5454,6 +5488,8 @@ function Get-HfModels([string]$repo) {
 
 $script:dTabs = 'Chat', 'Questions', 'Code', 'Most downloaded', 'Favorites'
 $script:dTab = ''; $script:dQuery = ''; $script:dCursor = ''; $script:dStatus = ''
+$script:dResume = $null
+$script:dPending = $null
 $script:dItems = @()
 $script:dByName = @{}    # a case change on More cannot undo a gate or a private flag
 $script:dCache = [hashtable]::new([StringComparer]::Ordinal)    # final answers need the exact owner/name
@@ -5922,6 +5958,20 @@ function Test-DatasetSource($view, $split) {
     return $false
 }
 
+# The action and the tree request need the same complete list of ordinary file names.
+function Get-DatasetExpected($split) {
+    $names = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+    $expected = [Collections.Generic.Dictionary[string,long]]::new([StringComparer]::Ordinal)
+    $bytes = 0L
+    foreach ($f in $split.Files) {
+        if (-not (Test-DatasetLeaf $f.Name) -or -not $names.Add($f.Name) -or $f.Bytes -isnot [long] -or
+            $f.Bytes -le 0 -or $bytes -gt [long]::MaxValue - $f.Bytes) { return }
+        $expected.Add($f.Name, $f.Bytes)
+        $bytes += $f.Bytes
+    }
+    if ($expected.Count -and $split.Bytes -is [long] -and $bytes -eq $split.Bytes) { return $expected }
+}
+
 # Prepare a request only. The caller keeps the request object with the reply for this attempt.
 function New-DatasetTree($view, $split) {
     $refusal = @{ State = 'Unavailable'; Reason = 'Select an available split with a current file list.' }
@@ -5931,23 +5981,16 @@ function New-DatasetTree($view, $split) {
         return @{ State = 'Unavailable'; Reason = 'The models folder is unavailable.' }
     }
     $list = $view.dfiles.Result
-    $refusal.Reason = 'The file names or sizes of this split are incomplete or unsafe.'
-    $names = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
-    $expected = [Collections.Generic.Dictionary[string,long]]::new([StringComparer]::Ordinal)
-    $bytes = 0L
-    foreach ($f in $split.Files) {
-        if (-not (Test-DatasetLeaf $f.Name) -or -not $names.Add($f.Name) -or $f.Bytes -isnot [long] -or
-            $f.Bytes -le 0 -or $bytes -gt [long]::MaxValue - $f.Bytes) { return $refusal }
-        $expected.Add($f.Name, $f.Bytes)
-        $bytes += $f.Bytes
+    $expected = Get-DatasetExpected $split
+    if (-not $expected) {
+        return @{ State = 'Unavailable'; Reason = 'The file names or sizes of this split are incomplete or unsafe.' }
     }
-    if (-not $expected.Count -or $split.Bytes -isnot [long] -or $bytes -ne $split.Bytes) { return $refusal }
     $suffix = 'refs%2Fconvert%2Fparquet/' + [uri]::EscapeDataString($list.Config) + '/' + [uri]::EscapeDataString($split.Name)
     $address = "$script:hfSite/api/datasets/$($list.Repo)/tree/$suffix"
     return @{
         State = 'Pending'; Reason = ''; Request = @{ Address = $address }; Base = $address; Cursor = ''
         View = $view; List = $list; Part = $split; Root = $root; Repo = $list.Repo; Config = $list.Config; Split = $split.Name
-        Bytes = $bytes; Expected = $expected; Seen = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+        Bytes = $split.Bytes; Expected = $expected; Seen = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
         Files = [Collections.Generic.SortedDictionary[string,object]]::new([StringComparer]::Ordinal)
         Resolve = "$script:hfSite/datasets/$($list.Repo)/resolve/$suffix/"
     }
@@ -6243,7 +6286,10 @@ function Update-DatasetProgress {
     }
     $total = $plan.Manifest.Bytes
     $verb = if ($script:taskCancel) { 'Stopping' } elseif ($script:step.Writer) { 'Downloading' } else { 'Checking' }
-    Set-DatasetsStatus "$verb $($plan.Manifest.Split). $have of $total bytes."
+    $name = (Get-DatasetClip $plan.Manifest.Split 60).Text
+    $script:dStatus = "$verb $name. $have of $total bytes."
+    $ui.DatasetsText.Text = $script:dStatus
+    Update-DatasetButtons
 }
 
 function Start-DatasetTransfer($plan) {
@@ -6314,13 +6360,17 @@ function Start-DatasetTransfer($plan) {
             else { Stop-SetupWork 'Installed. All files passed their checks.' }
         } {
             param($s, $code)
-            $why = if ($script:stepError) { Format-StepError } else { "The download stopped with code $code. Check the connection." }
+            $why = if ($script:stepError) { Format-StepError }
+                elseif ($s.Writer) { "The download stopped with code $code. Check the connection." }
+                else { 'Forge could not check the file. Select the split to try again.' }
             Stop-SetupWork $why
         } {
             Stop-SetupWork 'Stopped. Select the split again to check the remaining bytes.'
         }
         if ([object]::ReferenceEquals($script:dl.Transfer, $op) -and -not $script:activeTransfer) {
             Stop-SetupWork 'Forge could not start this split. Try again.'
+        } elseif ([object]::ReferenceEquals($script:activeTransfer, $op)) {
+            Update-DatasetProgress
         }
     } catch {
         if ($op -and [object]::ReferenceEquals($script:dl.Transfer, $op)) { Stop-SetupWork 'Check the files and try again.' }
@@ -7045,6 +7095,7 @@ function Start-NextDatasetInfo {
 
 # Keep a list error or a wait message while a viewer answer changes a row.
 function Set-DatasetsStatus([string]$text) {
+    if ($script:dl.Backend -eq 'dataset' -and $script:activeTransfer) { Update-DatasetProgress; return }
     $script:dStatus = $text
     $ui.DatasetsText.Text = $text
 }
@@ -7082,7 +7133,8 @@ function Open-DatasetsTab([string]$tab, [string]$query = '') {
 
 # Only opening the tab needs a new read. Actions already read the record before saving.
 function Show-DatasetFavorites {
-    $script:dStatus = ''; $script:dRecords = $null
+    Set-DatasetsStatus ''
+    $script:dRecords = $null
     if (-not (Get-DatasetsData)) { Set-DatasetsStatus 'Forge could not read the saved datasets.' }
     Update-DatasetsView
 }
@@ -7149,7 +7201,7 @@ function Receive-DatasetsPage($a, [string]$address) {
             Add-DatasetEntries $entries
             $next = Get-HfNextCursor $a.Link
             $script:dCursor = if (Test-DatasetCursor $next) { $next } else { '' }
-            $script:dStatus = ''
+            Set-DatasetsStatus ''
         } catch { Set-DatasetsStatus 'Hugging Face gave an answer that Forge cannot read.' }
     }
     Update-DatasetsView
@@ -7315,7 +7367,7 @@ function Select-Dataset($item) {
         $view.Favorite = $fav
         $fav.Add_Click({
             param($sender, $e)
-            try { Switch-DatasetFavorite $sender } catch { $ui.DatasetsText.Text = 'Forge could not save this favorite.' }
+            try { Switch-DatasetFavorite $sender } catch { Set-DatasetsStatus 'Forge could not save this favorite.' }
         })
         $fav.Margin = [Windows.Thickness]::new(14, 0, 0, 0)
         [Windows.Controls.DockPanel]::SetDock($fav, 'Right')
@@ -7423,7 +7475,61 @@ function New-DatasetLine([string]$text, [string]$color = '#C9CFDB') {
     return $line
 }
 
-function Add-DatasetSplit($panel, $row, $config, $split) {
+# A previous reply can suggest Continue only for its own parts. It cannot authorize a start.
+function Test-DatasetResume($view, $split, $choice) {
+    $prior = $script:dResume
+    if (-not $prior -or $script:dl.Backend -eq 'dataset' -or -not $prior.Choice.Equals($choice) -or
+        -not $prior.Store.Equals($script:datasetsFile)) { return $false }
+    try {
+        $m = $prior.Manifest
+        if (-not (Test-DatasetKey $m $view.Repo $view.Schema.Config $split.Name (Get-DatasetRoot $script:ModelsDir)) -or
+            -not $prior.Entry.Equals((Get-DatasetEntryKey $script:dRecords $m))) { return $false }
+        $current = Measure-DatasetFiles $m $prior.Record
+        if (-not $current.Owned -or $current.State -ne 'Incomplete' -or $current.Complete) { return $false }
+        $resume = $false
+        foreach ($row in $current.Rows) {
+            $part = Get-TransferPlan (New-DatasetTarget $m $current $row)
+            if ($part.Action -in 'busy','blocked','restart' -or $part.Reason -or (Get-CheckAdvice $part)) { return $false }
+            if ($row.State -ne 'verified' -and $part.Have -gt 0) { $resume = $true }
+        }
+        return $resume
+    } catch { return $false }
+}
+
+function Update-DatasetButtons {
+    $on = -not $script:dPending -and -not $script:workQuestion -and -not (Test-WorkRuns)
+    foreach ($action in $script:dSelected.Actions) {
+        if ($action.Button.IsEnabled -ne $on) { $action.Button.IsEnabled = $on }
+    }
+    $stop = $ui.DatasetsCancelBtn
+    $owner = $script:activeTransfer
+    if ($owner.Dataset -and [object]::ReferenceEquals($owner, $script:dl.Transfer)) {
+        $stop.Tag = $owner
+        $stop.IsEnabled = -not $script:taskCancel
+        $stop.Visibility = 'Visible'
+    } elseif ($stop.Tag) {
+        $stop.Tag = $null
+        $stop.Visibility = 'Collapsed'
+    }
+}
+
+function Invoke-DatasetSplit($button) {
+    $view = $script:dSelected
+    if (-not $view -or $ui.PageDatasets.Visibility -ne 'Visible' -or $ui.DatasetsCard.Visibility -ne 'Visible' -or
+        -not $ui.DatasetsDetail.Children.Contains($view.Parts) -or $button.Visibility -ne 'Visible') { return }
+    foreach ($action in $view.Actions) {
+        if (-not [object]::ReferenceEquals($button, $action.Button)) { continue }
+        if (-not [object]::ReferenceEquals($button.Tag, $action.Split) -or
+            -not [object]::ReferenceEquals($button.Parent, $action.Line) -or -not $view.Parts.Children.Contains($action.Line) -or
+            -not [object]::ReferenceEquals($view.dfiles.Result, $action.List) -or
+            -not (Test-DatasetSource $view $action.Split) -or
+            $action.Epoch -ne $script:modelsEpoch -or -not [string]::Equals($action.Root, $script:ModelsDir, [StringComparison]::Ordinal)) { return }
+        Start-DatasetRequest $view $action.Split $action
+        return
+    }
+}
+
+function Add-DatasetSplit($panel, $row, $config, $split, $info) {
     $culture = [cultureinfo]::InvariantCulture
     $count = 'rows unknown'; $size = 'size unknown'
     if (($split.Rows -is [long] -or $split.Rows -is [int]) -and $split.Rows -ge 0) {
@@ -7437,6 +7543,25 @@ function Add-DatasetSplit($panel, $row, $config, $split) {
     $mark = New-ModelsLine $row.State (Get-FitColor $state) 14 'SemiBold'
     $mark.Width = 110; $mark.TextWrapping = 'Wrap'; $mark.TextTrimming = 'None'; $mark.VerticalAlignment = 'Center'
     [void]$line.Children.Add($mark)
+    $view = $script:dSelected
+    if ($info.Shape.Mark -eq 'Ready' -and (Test-DatasetSource $view $split) -and (Get-DatasetExpected $split)) {
+        $choice = Get-DatasetSignature $info $split
+        $button = [Windows.Controls.Button]::new()
+        if ($split.Name.Equals('train')) { $button.Style = $win.FindResource('Pri') }
+        $button.Tag = $split
+        $button.Content = if (Test-DatasetResume $view $split $choice) { 'Continue' } else { 'Download' }
+        $button.MinHeight = 44; $button.VerticalAlignment = 'Center'
+        $button.Margin = [Windows.Thickness]::new(8, 0, 0, 0); $button.Padding = [Windows.Thickness]::new(12, 0, 12, 0)
+        [Windows.Controls.DockPanel]::SetDock($button, 'Right')
+        [Windows.Automation.AutomationProperties]::SetName($button, "$($button.Content) $config / $($split.Name)")
+        $button.Add_Click({
+            param($sender, $e)
+            try { Invoke-DatasetSplit $sender } catch { Set-DatasetsStatus 'Forge could not check the split. Select it again.' }
+        })
+        $view.Actions.Add(@{ Button = $button; Line = $line; Split = $split; List = $view.dfiles.Result
+            Choice = $choice; Epoch = $script:modelsEpoch; Root = $script:ModelsDir })
+        [void]$line.Children.Add($button)
+    }
     $right = [Windows.Controls.StackPanel]::new()
     $label = (Get-DatasetClip $config 100).Text + ' ' + [char]0xB7 + ' ' + (Get-DatasetClip $split.Name 100).Text
     $name = New-ModelsLine $label '' 14 'Medium'
@@ -7626,7 +7751,7 @@ function Show-DatasetMapping($view, $info) {
         $view.SelectionHandler = [Windows.Controls.SelectionChangedEventHandler]{
             param($sender, $e)
             $e.Handled = $true
-            try { Save-DatasetSelection $sender } catch { $ui.DatasetsText.Text = 'Forge could not save the column choice.' }
+            try { Save-DatasetSelection $sender } catch { Set-DatasetsStatus 'Forge could not save the column choice.' }
         }
         foreach ($selector in $view.AskBox, $view.AnswerBox) {
             $selector.Add_SelectionChanged($view.SelectionHandler)
@@ -7661,6 +7786,13 @@ function Show-DatasetDetail {
         return
     }
     $row = Get-DatasetRow $item $info
+    # A partial swap still uses the saved pair. Retire the request on the first real change.
+    $pending = $script:dPending
+    if ($pending -and [object]::ReferenceEquals($view, $pending.Tree.View) -and
+        ($info.Shape.Mark -ne 'Ready' -or -not [object]::ReferenceEquals($pending.Tree.List, $view.dfiles.Result) -or
+        -not (Test-DatasetSource $view $pending.Tree.Part) -or
+        -not $pending.Choice.Equals((Get-DatasetSignature $info $pending.Tree.Part)))) { Clear-DatasetRequest }
+    $view.Actions = [Collections.Generic.List[object]]::new()
     $canRead = $info.Columns.Count -gt 0 -and (Test-DatasetViewer $item $info)
     $view.IsFavorite = [array]::IndexOf(@((Get-DatasetsData).favorites), $view.Repo) -ge 0
     $view.Favorite.Content = if ($view.IsFavorite) { '* Favorite: on' } else { 'Favorite' }
@@ -7693,8 +7825,9 @@ function Show-DatasetDetail {
     }
     if ($info.Shape.Mark -eq 'Ready') { Add-DatasetPreview $p $info $view.drows }
     foreach ($split in $info.Splits) {
-        if (Test-DatasetName $split.Name) { Add-DatasetSplit $p $row $info.Config $split }
+        if (Test-DatasetName $split.Name) { Add-DatasetSplit $p $row $info.Config $split $info }
     }
+    Update-DatasetButtons
 }
 
 # ---- the background requests ----
@@ -7702,8 +7835,16 @@ function Show-DatasetDetail {
 # One open request for each kind. A new request of a kind replaces the old one: its answer is never read.
 # A tree lookup owns no step. A new selection retires its answer, even after a return.
 function Clear-DatasetRequest {
+    $request = $script:dPending
     $script:dPending = $null
     if ($script:hfJobs) { $script:hfJobs.Remove('dtree') }
+    if ($request.Wait -and $request.Wait -ceq $script:dStatus) { Set-DatasetsStatus 'Select a split to try again.' }
+    Update-DatasetButtons
+}
+
+function Get-DatasetSignature($info, $split) {
+    return (ConvertTo-Json -Compress -Depth 8 -InputObject @($info.Mapped, $info.Shape.Kind, $info.Shape.Column,
+        $info.Shape.Ask, $info.Shape.Answer, $info.Columns, $split.Name, $split.Rows, $split.Bytes, $split.Files))
 }
 
 function Get-DatasetChoice($view, $split) {
@@ -7711,8 +7852,7 @@ function Get-DatasetChoice($view, $split) {
         -not (Test-DatasetSource $view $split) -or -not (Get-DatasetsData -Fresh)) { return }
     $info = Get-DatasetInfo $view.Item $view.dfiles.Result
     if ($info.Shape.Mark -ne 'Ready' -or -not (Test-DatasetSchema $view.Schema $info)) { return }
-    return (ConvertTo-Json -Compress -Depth 8 -InputObject @($info.Mapped, $info.Shape.Kind, $info.Shape.Column,
-        $info.Shape.Ask, $info.Shape.Answer, $info.Columns, $split.Name, $split.Rows, $split.Bytes, $split.Files))
+    return (Get-DatasetSignature $info $split)
 }
 
 function Test-DatasetRequest($pending) {
@@ -7722,7 +7862,7 @@ function Test-DatasetRequest($pending) {
         -not [object]::ReferenceEquals($tree.List, $tree.View.dfiles.Result) -or
         -not $tree.Root.Equals((Get-DatasetRoot $script:ModelsDir)) -or
         -not $pending.Choice.Equals((Get-DatasetChoice $tree.View $tree.Part))) { return $false }
-    if (Test-WorkRuns) { throw 'Another task runs now. Try again when it is complete.' }
+    if ($script:workQuestion -or (Test-WorkRuns)) { throw 'Another task runs now. Try again when it is complete.' }
     return $true
 }
 
@@ -7811,7 +7951,7 @@ function Get-DatasetPlan($manifest) {
 
 function Assert-DatasetSpace($plan) {
     if ($plan.Need -and (Get-FreeGB $plan.Dir) * 1GB -lt $plan.Need * 1.02) {
-        throw "Not enough space on the drive of $($plan.Dir). The download needs $($plan.Need) bytes plus room for the files."
+        throw "Not enough space. The download needs $($plan.Need) bytes plus 2 percent extra. Free some space and try again."
     }
 }
 
@@ -7834,17 +7974,37 @@ function Assert-DatasetConsent($plan) {
 
 function Confirm-DatasetRequest($pending) {
     $manifest = $pending.Tree.Manifest
+    $prior = $script:dResume
+    $changed = $pending.Download -and $prior -and $prior.Choice.Equals($pending.Choice) -and
+        (Test-DatasetKey $prior.Manifest $manifest.Repo $manifest.Config $manifest.Split $manifest.Root) -and
+        -not $prior.Id.Equals((Get-DatasetIdentity $manifest))
+    if ($changed) { $script:dResume = $null; Show-DatasetDetail }
     $plan = Get-DatasetPlan $manifest
     Assert-DatasetSpace $plan
     $question = "$($plan.Action)?`n`n$($manifest.Config) / $($manifest.Split)`nFrom huggingface.co/datasets/$($manifest.Repo)`nTo $($plan.Dir)"
+    if ($changed) { $question += "`nThis is a different version. Only files of this version count." }
     $question += "`n$($manifest.Bytes) bytes total. $($plan.Have) bytes here. $($plan.Need) bytes to download.$($plan.Notice)"
     if ($plan.ReadOnly) { $question += "`nCheck all files and make this version current instead of the saved split? No data files will change." }
     if (-not (Test-DatasetRequest $pending)) { return }
     $script:dQuestion = $true
-    try { $yes = Confirm-User $question 'Datasets' } finally { $script:dQuestion = $false }
+    try { $yes = Confirm-User $question 'Datasets' }
+    finally { $script:dQuestion = $false; Update-DatasetButtons }
     if (-not (Test-DatasetRequest $pending) -or -not $yes) { return }
     Assert-DatasetConsent $plan
-    if (Test-DatasetRequest $pending) { $pending.Approved = $plan }
+    if (-not (Test-DatasetRequest $pending)) { return }
+    $pending.Approved = $plan
+    Set-DatasetsStatus ''
+    if ($pending.Download) {
+        $plan.Choice = $pending.Choice
+        Start-DatasetTransfer $plan
+    }
+}
+
+# Preserve Forge's own refusals. A system error can include a local path and a long call trace.
+function Get-DatasetProblem($problem) {
+    if ($problem.Exception.GetType() -eq [System.Management.Automation.RuntimeException] -and
+        $problem.Exception.Message -notmatch '[\\/]') { return $problem.Exception.Message }
+    return 'Forge could not check this split. Close programs using the files and try again.'
 }
 
 function Request-DatasetTree($pending) {
@@ -7868,20 +8028,34 @@ function Receive-DatasetTree($answer, $receipt) {
         } elseif ($pending.Tree.State -eq 'Ready') { Confirm-DatasetRequest $pending }
         else { Set-DatasetsStatus $pending.Tree.Reason }
     } catch {
-        if ([object]::ReferenceEquals($pending, $script:dPending)) { Set-DatasetsStatus $_.Exception.Message }
+        if ([object]::ReferenceEquals($pending, $script:dPending)) { Set-DatasetsStatus (Get-DatasetProblem $_) }
     } finally {
-        if (-not $more -and [object]::ReferenceEquals($pending, $script:dPending)) { Clear-DatasetRequest }
+        if (-not $more -and [object]::ReferenceEquals($pending, $script:dPending)) {
+            Clear-DatasetRequest
+            if ($pending.Download -and -not $script:activeTransfer -and -not (Test-WorkBlocked)) { Update-DatasetsView }
+        }
     }
 }
 
-function Start-DatasetRequest($view, $split) {
+function Start-DatasetRequest($view, $split, $action = $null) {
     if ((Test-WorkBlocked) -or $script:dPending -or $script:dQuestion) { return }
-    if (Test-WorkRuns) { Set-DatasetsStatus 'Another task runs now. Try again when it is complete.'; return }
+    if ($script:workQuestion -or (Test-WorkRuns)) { Set-DatasetsStatus 'Another task runs now. Try again when it is complete.'; return }
+    if ($action -and -not $action.Button.IsEnabled) { return }
     $choice = Get-DatasetChoice $view $split
+    if ($action -and -not $action.Choice.Equals($choice)) {
+        Set-DatasetsStatus 'The saved choice changed or is unavailable. Check the columns and select the split again.'
+        Update-DatasetsView
+        return
+    }
     if (-not $choice) { return }
     $tree = New-DatasetTree $view $split
     if (-not $tree.Request) { Set-DatasetsStatus $tree.Reason; return }
-    $script:dPending = @{ Tree = $tree; Choice = $choice; Epoch = $script:modelsEpoch }
+    $script:dPending = @{ Tree = $tree; Choice = $choice; Epoch = $script:modelsEpoch; Download = [bool]$action }
+    if ($action) {
+        $script:dPending.Wait = 'Checking the file list for ' + (Get-DatasetClip $split.Name 60).Text + '...'
+        Set-DatasetsStatus $script:dPending.Wait
+        Update-DatasetButtons
+    }
     try { Request-DatasetTree $script:dPending }
     catch { Clear-DatasetRequest; Set-DatasetsStatus 'Forge could not start the request. Try again.' }
 }
@@ -7935,7 +8109,7 @@ function Update-HfJobs {
                 if ($script:dSelected -and [object]::ReferenceEquals($j.State.View, $script:dSelected)) {
                     $part = $script:dSelected[$kind]
                     if (-not $part.Result) { $part.Problem = 'Select the dataset to try again.' }
-                    $ui.DatasetsText.Text = 'Forge could not read the dataset details. Try again.'
+                    Set-DatasetsStatus 'Forge could not read the dataset details. Try again.'
                 }
             } elseif ($kind -in 'dlist', 'dinfo') { Set-DatasetsStatus "Failed: $_" }
             else { $ui.ModelsText.Text = "Failed: $_" }
@@ -8427,6 +8601,7 @@ function Update-ShownDetail {
 # programs, an update or a build of llama.cpp), so the 300 ms timer sets the buttons, as Update-SetupNext
 # does for the buttons of the Setup page.
 function Update-DetailButtons {
+    Update-DatasetButtons
     $on = -not (Test-WorkRuns)
     foreach ($b in $script:mActionBtns) {
         $enabled = $on
@@ -8455,6 +8630,7 @@ function Set-ModelsDir([string]$dir) {
     Clear-DatasetRequest
     $script:modelsEpoch = [long]$script:modelsEpoch + 1
     $script:ModelsDir = $dir
+    if ($script:dSelected) { Show-DatasetDetail }
     $ui.ModelsDirText.Text = "Models folder: $ModelsDir"
     Update-Models
     Update-ModelsView
@@ -8490,7 +8666,10 @@ function Assert-ModelFiles($t) {
     $destination = if ($t.Final) { $t.Final } else { $t.Path }
     if ($accepted -and (-not (Test-ModelFileProof $accepted.Installed $destination) -or
         -not (Test-ModelFileProof $accepted.Part $t.Part) -or
-        -not (Test-ModelFileProof $accepted.Record $t.Marker))) { throw 'The files changed. Check the model again.' }
+        -not (Test-ModelFileProof $accepted.Record $t.Marker))) {
+        if ($t.Final) { throw 'The files changed. Check the split again.' }
+        throw 'The files changed. Check the model again.'
+    }
 }
 
 # The displayed rows are the consent record. Only settlement may advance a member.
@@ -8775,7 +8954,7 @@ function Start-ModelDownload($model, [string]$repo, [switch]$Confirmed, $View = 
     $question += "`n$need bytes to download"
     if ($fs.Notice) { $question += "`n$($fs.Notice)" }
     $selected = $script:mSelected; $tab = $script:mTab
-    if (-not $Confirmed -and -not (Confirm-User $question 'Models')) { return }
+    if (-not $Confirmed -and -not (Confirm-WorkStart $question 'Models')) { return }
     if (Test-WorkBlocked) { return }
     if ($View -and ($selected -cne $script:mSelected -or $tab -cne $script:mTab -or $repo -cne $script:mShown -or
         -not @($script:mActionBtns | Where-Object { [object]::ReferenceEquals($_.Tag, $View) }).Count)) {
@@ -8961,7 +9140,7 @@ function Start-AllInstalls([switch]$Confirmed) {
     if (-not $list.Count) { return }
     if (-not $Confirmed) {
         $show = ($list | ForEach-Object { "winget " + ((Get-InstallArgs $_.Name $_.State | Select-Object -First 3) -join ' ') + "   ($($_.Name))" }) -join "`n"
-        if (-not (Confirm-User "Install these $($list.Count) tools, one after the other?`n`n$show`n`nEach command accepts the licence terms of its package for you. Windows can ask for permission for each one. If one install fails or needs a restart, the others wait." 'Setup')) { return }
+        if (-not (Confirm-WorkStart "Install these $($list.Count) tools, one after the other?`n`n$show`n`nEach command accepts the licence terms of its package for you. Windows can ask for permission for each one. If one install fails or needs a restart, the others wait." 'Setup')) { return }
     }
     if (Test-WorkBlocked) { return }
     $script:installQueue = [System.Collections.Generic.List[string]]::new()
@@ -9011,7 +9190,7 @@ function Start-ToolInstall($row, [switch]$Confirmed) {
     $show = 'winget ' + (($list | ForEach-Object { if ($_ -match '\s') { '"' + $_ + '"' } else { $_ } }) -join ' ')
     if (-not $Confirmed) {
         $size = if ($row.SizeGB) { "`n`nThis tool needs approximately $($row.SizeGB) GB on the disk." } else { '' }
-        if (-not (Confirm-User "Install $($row.Name)?`n`nForge runs this command:`n$show`n`nThe command accepts the licence terms of the package for you. Windows can ask for permission.$size" 'Setup')) { return }
+        if (-not (Confirm-WorkStart "Install $($row.Name)?`n`nForge runs this command:`n$show`n`nThe command accepts the licence terms of the package for you. Windows can ask for permission.$size" 'Setup')) { return }
     }
     if (Test-WorkBlocked) { return }
     $exe = $script:wingetExe; $arguments = [string[]]$list
@@ -9054,6 +9233,10 @@ function New-Step([string]$show, [string]$exe, [string[]]$arguments, [string]$cw
 function Invoke-StepCallback([scriptblock]$block, [object[]]$params) {
     try { & $block @params }
     catch {
+        if ($script:dl.Backend -eq 'dataset') {
+            Stop-SetupWork 'Forge could not finish the split. Check the files and try again.'
+            return
+        }
         $err = $_.Exception.Message
         Add-UpdLog "Stopped: $err"
         if (($script:setupBusy -or $script:dl) -and -not $script:step -and -not $script:test) {
@@ -9399,7 +9582,7 @@ function Update-TransferStep($s) {
         if (-not (Test-TransferStep $s)) { return }
         if (-not $script:taskCancel -and $s.Ok) { & $s.Ok $s }
     } catch {
-        $script:stepError = $_.Exception.Message
+        $script:stepError = if ($s.Transfer.Dataset) { Get-DatasetProblem $_ } else { $_.Exception.Message }
         Complete-TransferQueue $s -1
         return
     }
@@ -9577,13 +9760,13 @@ function Test-BuildReady {
     $cachedV = if (Test-Path -LiteralPath $cache) { [string](Select-String -LiteralPath $cache -Pattern '^GGML_VULKAN:BOOL=(\w+)' | Select-Object -First 1 | ForEach-Object { $_.Matches[0].Groups[1].Value }) } else { '' }
     $maker = (Get-Hardware $script:RepoDir).Maker
     $b = Get-BuildBackend $maker ([bool](Find-Tool 'nvcc.exe')) ([bool]((Find-Tool 'glslc.exe') -and $env:VULKAN_SDK)) $cached $cachedV
-    if ($b.Ask -and -not (Confirm-User $b.Ask 'Build')) { Add-UpdLog 'Not built: no GPU toolkit.'; return $false }
+    if ($b.Ask -and -not (Confirm-WorkStart $b.Ask 'Build')) { Add-UpdLog 'Not built: no GPU toolkit.'; return $false }
     if (Test-WorkBlocked) { return $false }
     $script:buildCuda = if ($b.Name -eq 'cuda') { 'ON' } else { 'OFF' }
     $script:buildVulkan = if ($b.Name -eq 'vulkan') { 'ON' } else { 'OFF' }
     Add-UpdLog "The build is for: $($b.Name)."
     if ($script:state -in 'Loading', 'Ready') {
-        if (-not (Confirm-User "The server must stop before the build, because Windows locks its files.`n`nStop the server now?" 'Build')) { Add-UpdLog 'Not built: the server runs.'; return $false }
+        if (-not (Confirm-WorkStart "The server must stop before the build, because Windows locks its files.`n`nStop the server now?" 'Build')) { Add-UpdLog 'Not built: the server runs.'; return $false }
         if (Test-WorkBlocked) { return $false }
         Stop-Server
     }
@@ -9782,7 +9965,7 @@ function Start-GoBack([switch]$Confirmed) {
     $mix = Test-RestoreNeeded
     $ask = if ($mix) { "Put the copy of the last build that works back?`n`nThe programs in bin are a mix of two builds (a build failed). They are removed." }
            else { "Go back to the previous build?`n`nThe programs of the current build stay in bin.went-back until the previous build reaches Ready. Go forward puts them back." }
-    if (-not $Confirmed -and -not (Confirm-User $ask 'Go back')) { return }
+    if (-not $Confirmed -and -not (Confirm-WorkStart $ask 'Go back')) { return }
     if (Test-WorkBlocked) { return }
     try {
         if ($mix) {
@@ -9812,7 +9995,7 @@ function Start-GoForward([switch]$Confirmed) {
     if (Test-Path -LiteralPath $old) { Add-UpdLog "Go forward puts the build of now in $old, and that folder is there. Move it, then press Go forward again."; return }
     $users = @(Get-BuildFolderUsers)
     if ($users.Count) { Add-UpdLog "Stop the programs of this build first: $(($users | ForEach-Object { $_.ProcessName }) -join ', ')."; return }
-    if (-not $Confirmed -and -not (Confirm-User "Go forward to the build that Go back replaced?`n`nThe build of now becomes the copy again, so Go back works again." 'Go forward')) { return }
+    if (-not $Confirmed -and -not (Confirm-WorkStart "Go forward to the build that Go back replaced?`n`nThe build of now becomes the copy again, so Go back works again." 'Go forward')) { return }
     if (Test-WorkBlocked) { return }
     try {
         [System.IO.Directory]::Move($bin, $old)
@@ -9929,7 +10112,7 @@ function Start-Update {
     }
     if ($ch -eq 'release') {
         if (-not $s.Release) { Add-UpdLog 'Not updated: no release tag found. Press Check now.'; return }
-        if ($s.RelPast -gt 0 -and -not (Confirm-User "Go back to release $($s.Release)?`n`nThe folder holds development code, $($s.RelPast) commits after that release. The switch leaves those changes out. None of your own files is deleted." 'Switch to the release')) { return }
+        if ($s.RelPast -gt 0 -and -not (Confirm-WorkStart "Go back to release $($s.Release)?`n`nThe folder holds development code, $($s.RelPast) commits after that release. The switch leaves those changes out. None of your own files is deleted." 'Switch to the release')) { return }
     }
     if (Test-WorkBlocked) { return }
     if (-not (Test-BuildReady)) {
@@ -9990,7 +10173,7 @@ function Start-Clone {
     Show-Prerequisites $list
     $missing = @($list | Where-Object { -not $_.Ok -and $_.Required })
     if ($missing) { foreach ($m in $missing) { Add-UpdLog "Missing: $($m.Name). Fix: $($m.Fix)" }; return }
-    if (-not (Confirm-User "Clone llama.cpp?`n`nFrom: $repoUrl`nTo: $target`n`nThis downloads approximately 700 MB." 'Clone')) { return }
+    if (-not (Confirm-WorkStart "Clone llama.cpp?`n`nFrom: $repoUrl`nTo: $target`n`nThis downloads approximately 700 MB." 'Clone')) { return }
     if (Test-WorkBlocked) { return }
     Set-Upd 'cloning' 'Cloning...'
     $script:cloneTarget = $target
@@ -10014,7 +10197,7 @@ function Start-Clone {
     }) {
         Update-Versions
         $what = if ((Get-Channel) -eq 'release' -and $script:source.AtRelease) { "release $($script:source.Release)" } else { 'the development code' }
-        if (Confirm-User "The clone is complete and holds $what.`n`nBuild it now? The first build can take 15 to 30 minutes." 'Build') { Start-Build }
+        if (Confirm-WorkStart "The clone is complete and holds $what.`n`nBuild it now? The first build can take 15 to 30 minutes." 'Build') { Start-Build }
     } {
         Update-Versions
         if ($script:cloneDone) { Add-UpdLog 'The clone is complete, but the next step failed. No build was started.' }
@@ -10180,6 +10363,7 @@ function Test-QuitOwner($pending) {
 }
 
 function Hide-QuitNotice {
+    if ($ui.QuitNotice.Tag.OriginalText) { $ui.QuitMessage.Text = $ui.QuitNotice.Tag.OriginalText }
     $ui.QuitNotice.Visibility = 'Collapsed'
     $ui.QuitNotice.Tag = $null
 }
@@ -10187,6 +10371,10 @@ function Hide-QuitNotice {
 function Show-QuitNotice($pending) {
     if (-not (Test-QuitOwner $pending)) { return }
     $pending.Offered = $true
+    if ($pending.Owner.Dataset -and -not $pending.Step.Writer) {
+        if (-not $pending.OriginalText) { $pending.OriginalText = $ui.QuitMessage.Text }
+        $ui.QuitMessage.Text = 'Forge could not stop the download. The dataset file check is still running.'
+    }
     $ui.QuitNotice.Tag = $pending
     $ui.QuitNotice.Visibility = 'Visible'
     [void]$ui.KeepWaitingBtn.Focus()
@@ -10212,6 +10400,10 @@ function Update-DownloadQuit($pending, [switch]$Force) {
             $script:onCancel = $null
             Complete-TransferQueue $pending.Step -1
             $script:dl = $null; $script:setupBusy = $false
+            if ($pending.Owner.Dataset) {
+                $script:dResume = $null
+                Update-DatasetButtons
+            }
         }
         if ($script:activeTransfer -or $script:step -or $script:setupBusy) { return }
         Hide-QuitNotice
@@ -10235,6 +10427,14 @@ function Confirm-DownloadQuit($w) {
     $ui.StartBtn.IsEnabled = $false
     try {
         $question = "A model download runs now. It continues at the same place the next time.`nIf Forge cannot confirm the stop, the file may have to start again.`n`nStop it and close the window?"
+        if ($pending.Owner.Dataset) {
+            $question = if ($pending.Step.Writer) {
+                "A dataset download runs now.`nIf Forge cannot confirm the stop, the file may have to start again."
+            } elseif ($pending.Owner.Dataset.Need) {
+                'Forge is checking a dataset file. Other files still need a download.'
+            } else { 'Forge is checking the dataset files. This check needs no download.' }
+            $question += "`n`nStop it and close the window?"
+        }
         if (-not (Confirm-User $question 'Close')) { return $false }
         if (-not [object]::ReferenceEquals($script:downloadQuit, $pending)) { return $false }
         # The question can pump the task timer through the next member or the final result.
@@ -10247,7 +10447,8 @@ function Confirm-DownloadQuit($w) {
             if (Test-QuitOwner $pending) { Update-TransferStep $pending.Step }
             if (Test-QuitOwner $pending) {
                 $pending.Phase = 'waiting'
-                Set-ModelsStatus 'Stopping the download...'
+                if ($pending.Owner.Dataset) { Update-DatasetProgress }
+                else { Set-ModelsStatus 'Stopping the download...' }
                 return $false
             }
         }
@@ -10259,6 +10460,7 @@ function Confirm-DownloadQuit($w) {
         if ($pending.Phase -eq 'asking' -and [object]::ReferenceEquals($pending, $script:downloadQuit)) {
             $script:downloadQuit = $null
             $ui.StartBtn.IsEnabled = -not $script:forgeEnded -and $script:state -notin 'Loading', 'Ready'
+            if ($pending.Owner.Dataset) { Update-DatasetButtons }
         }
     }
 }
@@ -10291,7 +10493,7 @@ function Confirm-Quit($w = $win) {
             if ($script:step) { $script:taskCancel = $true; $task.Stop(); if ($task.P) { [void]$task.P.WaitForExit(5000) } }
         }
         # nothing runs now; a download of programs leaves no half files (a model keeps its part file)
-        $wasPrograms = [bool]($script:dl -and $script:dl.Backend -ne 'model')
+        $wasPrograms = [bool]($script:dl -and $script:dl.Backend -notin 'model','dataset')
         $script:dl = $null; $script:setupBusy = $false
         if ($wasPrograms) { Remove-SetupTemp }
     }
@@ -10352,7 +10554,7 @@ function Invoke-Quit($w = $win) {
         return
     }
     $script:quitting = $true
-    if ((Test-WorkRuns) -or $script:test) { Show-ForgeWindow $w }
+    if ((Test-WorkRuns -Closing) -or $script:test) { Show-ForgeWindow $w }
     $w.Close()
 }
 
@@ -10778,6 +10980,15 @@ $ui.ModelsFitsChk.Add_Click({ try { Update-ModelsView } catch { } })
 $ui.DatasetsSearchBtn.Add_Click({ try { Start-DatasetsSearch } catch { Set-DatasetsStatus "Failed: $_" } })
 $ui.DatasetsSearchBox.Add_KeyDown({ param($sender, $e) if ($e.Key -eq 'Return') { $e.Handled = $true; try { Start-DatasetsSearch } catch { Set-DatasetsStatus "Failed: $_" } } })
 $ui.DatasetsReadyChk.Add_Click({ try { Update-DatasetsView } catch { Set-DatasetsStatus "Failed: $_" } })
+$ui.DatasetsCancelBtn.Add_Click({
+    param($sender, $e)
+    if ($script:dl.Backend -ne 'dataset' -or -not $script:activeTransfer.Dataset -or
+        -not [object]::ReferenceEquals($sender.Tag, $script:activeTransfer) -or
+        -not [object]::ReferenceEquals($script:dl.Transfer, $script:activeTransfer) -or
+        -not (Test-TransferStep $script:step)) { return }
+    Stop-Task
+    if ($script:activeTransfer.Dataset) { Update-DatasetProgress }
+})
 $ui.ModelsCancelBtn.Add_Click({ Stop-Task })
 $ui.ModelsOpenBtn.Add_Click({ try { if (Test-Path -LiteralPath $ModelsDir) { Start-Process explorer.exe -ArgumentList ('"' + $ModelsDir + '"') } else { $ui.ModelsText.Text = "The folder $ModelsDir does not exist yet. A download makes it." } } catch { } })
 $ui.ModelsDirBtn.Add_Click({ try { Select-ModelsDir } catch { $ui.ModelsText.Text = "Failed: $_" } })
@@ -21102,6 +21313,910 @@ if ($SelfTest) {
                 Set-Item function:script:Hide-ForgeWindow $hideBefore
                 foreach ($n in $prior.Keys) { Set-Variable $n -Scope Script -Value $prior[$n] }
             }
+        }
+    }
+
+    # Exercise the attached split controls with the same isolated lists, writers and window.
+    $dsControlEdges = @{}
+    foreach ($edgeName in 'Start-HfJob','Confirm-User','Get-FreeGB','Start-DatasetTransfer','Get-ProgramsUsers',
+        'Get-ReleaseDownloads','Update-Setup','Remove-SetupTemp') {
+        $dsControlEdges[$edgeName] = (Get-Item "function:$edgeName").ScriptBlock
+    }
+
+    function Get-CheckSplitButton([int]$at = 0) {
+        $lines = @($script:dSelected.Parts.Children | Where-Object { $_ -is [Windows.Controls.DockPanel] })
+        if ($lines.Count -le $at) { return }
+        $buttons = @($lines[$at].Children | Where-Object { $_ -is [Windows.Controls.Button] })
+        if ($buttons.Count -eq 1) { return $buttons[0] }
+    }
+
+    function Invoke-WithSplitControls([string]$controlCase, [scriptblock]$controlBody) {
+        $outerLog = $script:transferTest
+        Invoke-WithSplitSave "controls-$controlCase" {
+            $keepControls = @{}
+            foreach ($key in 'ProgramsDir','workQuestion','dResume','mActionBtns') {
+                $keepControls[$key] = Get-Variable $key -Scope Script -ValueOnly -ErrorAction Ignore
+            }
+            $setupLine = $ui.SetupText.Text; $setupPanel = $ui.SetupLog.Visibility
+            $scroller = $ui.DatasetsCard.Child; $offset = $scroller.VerticalOffset
+            $vertical = $scroller.VerticalScrollBarVisibility
+            $stopButton = $win.FindName('DatasetsCancelBtn')
+            if ($stopButton) { $vis = $stopButton.Visibility; $enabled = $stopButton.IsEnabled; $tag = $stopButton.Tag }
+            $log.Ends = $outerLog.Ends
+            $log.Admit = ${function:Start-DatasetTransfer}
+            $log.Ask = ${function:Confirm-User}
+            $log.Admissions = 0; $log.Direct = 0; $log.SetupCalls = 0; $log.Releases = 0
+            $log.Questions = 0; $log.Answer = $true; $log.Replies = 0; $log.Hidden = 0
+            $busyLine = 'Another task runs now. Try again when it is complete.'
+            $edges = @{
+                'Start-HfJob' = $dsStartJob
+                'Get-FreeGB' = ${function:Get-FreeGB}
+                'Start-DatasetTransfer' = {
+                    param($plan)
+                    $ev = $script:transferTest
+                    $ev.Admissions++; $ev.Plan = $plan
+                    & $ev.Admit $plan
+                }
+                'Confirm-User' = {
+                    param($text, $title)
+                    $ev = $script:transferTest
+                    if ($title -ceq 'Datasets') { return (& $ev.Ask $text $title) }
+                    if ($title -ceq 'Setup') {
+                        $ev.SetupCalls++
+                        if ($ev.SetupDuring) { & $ev.SetupDuring }
+                        return $false
+                    }
+                    if ($title -cne 'Close') { throw 'Unexpected question.' }
+                    $ev.Questions++; $ev.Text = $text
+                    if ($ev.During) { & $ev.During }
+                    return $ev.Answer
+                }
+                'Get-ProgramsUsers' = { return @() }
+                'Get-ReleaseDownloads' = {
+                    $script:transferTest.Releases++
+                    return @{ Release = 'fixture'; Assets = @([pscustomobject]@{ name = 'fixture.zip'; size = 7L }) }
+                }
+                'Remove-SetupTemp' = { $script:transferTest.Cleanup++ }
+                'Update-Setup' = { }
+            }
+            try {
+                $script:ProgramsDir = Join-Path $homeDir 'programs'
+                if (Test-UserFileBlocked $script:ProgramsDir) { throw 'Blocked test folder.' }
+                $script:dResume = $null; $script:workQuestion = $false
+                $otherStart = [Windows.Controls.Button]::new()
+                $script:mActionBtns = @($otherStart)
+                foreach ($n in $edges.Keys) {
+                    Set-Item "function:script:$n" $edges[$n]
+                    Set-Item "function:$n" $edges[$n]
+                }
+                & $controlBody
+            } finally {
+                foreach ($n in $edges.Keys) { Set-Item "function:script:$n" $dsControlEdges[$n] }
+                foreach ($key in $keepControls.Keys) { Set-Variable $key $keepControls[$key] -Scope Script }
+                if ($stopButton) { $stopButton.Visibility = $vis; $stopButton.IsEnabled = $enabled; $stopButton.Tag = $tag }
+                $ui.SetupText.Text = $setupLine; $ui.SetupLog.Visibility = $setupPanel
+                $scroller.VerticalScrollBarVisibility = $vertical
+                $scroller.ScrollToVerticalOffset($offset)
+            }
+        }
+    }
+
+    # A direct call also exposes the old request faults before the button exists. It cannot pass a click check.
+    function Request-CheckButton([int]$at = 0, [switch]$Probe) {
+        $button = Get-CheckSplitButton $at
+        if ($button) { Invoke-CheckClick $button }
+        elseif ($Probe) {
+            $log.Direct++
+            [void](Start-CheckSplit $script:dSelected $script:dSelected.dfiles.Result.Splits[$at])
+        }
+        return $script:dPending
+    }
+
+    function Send-CheckOldTree($heldJob, $body = $page) {
+        if (-not $heldJob) { throw 'Missing held reply.' }
+        $script:transferTest.Replies++
+        & $heldJob.Done (& $ans $true 200 $body) $heldJob.State
+    }
+
+    function Open-CheckMappedCard {
+        $script:dCache.Clear()
+        Open-CheckViewCard
+        $cardNow = $script:dSelected
+        if ((Get-CheckSplitButton) -or (Get-CheckSplitButton 1)) { throw 'An unmapped card already offers a download.' }
+        $cardNow.AskBox.SelectedIndex = 0
+        $cardNow.AnswerBox.SelectedIndex = 1
+        if (-not (Test-CheckDatasetExample 'upper sample' 'reply sample')) { throw 'No saved example.' }
+        return $cardNow
+    }
+
+    Invoke-WithSplitControls 'choice' {
+        $cardNow = Open-CheckMappedCard
+        $first = Request-CheckButton -Probe
+        $held = $script:hfJobs.dtree
+        $cardNow.AskBox.SelectedIndex = 2
+        $retired = $first -and -not $script:dPending -and -not $script:hfJobs.dtree -and
+            (Test-CheckDatasetExample 'lower sample' 'reply sample')
+        $cardNow.AskBox.SelectedIndex = 0
+        $fresh = Request-CheckButton -Probe
+        Send-CheckOldTree $held $dsIndexTree
+        $still = $fresh -and -not [object]::ReferenceEquals($first, $fresh) -and
+            [object]::ReferenceEquals($fresh, $script:dPending) -and -not $first.Approved -and -not $q.Count
+        $cardNow.AskBox.SelectedIndex = 1
+        Update-DatasetsView
+        $partial = $cardNow.AskBox.SelectedIndex -eq 1 -and $cardNow.AnswerBox.SelectedIndex -eq 1 -and
+            (Test-CheckDatasetExample 'upper sample' 'reply sample') -and [object]::ReferenceEquals($fresh, $script:dPending)
+        $q.Yes = $false
+        Send-CheckSplit $dsIndexTree
+        Assert-Check ($retired -and $still -and $partial -and $q.Count -eq 1 -and -not $script:dPending -and
+            -not $log.Admissions -and -not $log.Direct -and -not $log.Starts.Count) "a saved change retires the request even after a return and a partial edit keeps the new one (C3a-transfer-controls-choice, retired $retired, fresh $still, partial $partial, questions $($q.Count), direct $($log.Direct))"
+    }
+
+    Invoke-WithSplitControls 'disk' {
+        $cardNow = Open-CheckMappedCard
+        $start = $script:dsCalls.Count
+        Write-CheckIndexBytes $script:datasetsFile ($dsViewChoice.Replace('Ticket','ticket'))
+        $seen = Get-CheckIndexDisk
+        $stale = Request-CheckButton -Probe
+        $updated = -not $stale -and $start -eq $script:dsCalls.Count -and $cardNow.AskBox.SelectedIndex -eq 2 -and
+            (Test-CheckDatasetExample 'lower sample' 'reply sample') -and (Get-CheckSplitButton).IsEnabled
+        $fresh = Request-CheckButton -Probe
+        $q.During = { $script:dSelected.AskBox.SelectedIndex = 0 }
+        Send-CheckSplit $dsIndexTree
+        Assert-Check ($updated -and $seen -cne (Get-CheckIndexDisk) -and $fresh -and $q.Count -eq 1 -and
+            (Test-CheckDatasetExample 'upper sample' 'reply sample') -and -not $fresh.Approved -and
+            -not $log.Direct -and -not $log.Admissions -and -not $script:dPending -and -not $log.Starts.Count) "a different saved choice needs a fresh click and the question cannot change it back (C3a-transfer-controls-disk, refreshed $updated, questions $($q.Count), approved $([bool]$fresh.Approved), direct $($log.Direct))"
+    }
+
+    # Direct nesting keeps Datasets visible. A normal page change retires the lookup before Setup can ask.
+    foreach ($order in 'setup','away','split') {
+        Invoke-WithSplitControls "question-$order" {
+            $original = Request-CheckButton -Probe
+            $log.Held = $script:hfJobs.dtree
+            if ($order -eq 'split') {
+                $q.During = {
+                    Start-ProgramsDownload 'cpu'
+                    $script:transferTest.Refused = $ui.SetupText.Text -ceq $busyLine
+                    $script:setupBusy = $true
+                }
+                Send-CheckSplit
+                $safe = $q.Count -eq 1 -and -not $log.SetupCalls -and $log.Refused -and $script:setupBusy -and
+                    -not $log.Releases -and $script:dStatus -ceq $busyLine
+                $script:setupBusy = $false
+            } else {
+                if ($order -eq 'away') { Show-Page 'Setup' }
+                $log.SetupDuring = {
+                    if ($script:dPending) { Send-CheckSplit }
+                    else { Send-CheckOldTree $script:transferTest.Held }
+                }
+                Start-ProgramsDownload 'cpu'
+                $safe = $log.SetupCalls -eq 1 -and $log.Releases -eq 1 -and -not $q.Count -and
+                    ($ui.PageDatasets.Visibility -eq 'Visible') -eq ($order -eq 'setup') -and
+                    $log.Replies -eq [int]($order -eq 'away')
+                Show-Page 'Datasets'
+            }
+            $quiet = $original -and -not $original.Approved -and -not $script:dPending -and -not $log.Admissions -and
+                -not $log.Starts.Count -and -not $log.Cleanup -and -not $log.Plain -and -not [IO.Directory]::Exists($state.Dir)
+            $log.SetupDuring = $null; $q.During = $null; $q.Yes = $false
+            Update-DetailButtons
+            $new = Request-CheckButton -Probe
+            $questionCount = $q.Count
+            Send-CheckSplit
+            Assert-Check ($safe -and $quiet -and $new -and -not $log.Direct -and $q.Count -eq $questionCount + 1 -and
+                -not $log.Admissions -and -not $script:dQuestion -and -not $script:workQuestion) "a competing question cannot accept a split or reach cleanup (C3a-transfer-controls-question-$order, safe $safe, quiet $quiet, setup $($log.SetupCalls), nested $questionCount, direct $($log.Direct))"
+        }
+    }
+
+    Invoke-WithSplitControls 'locked' {
+        Set-CheckSplitParts
+        $beforeFiles = Get-CheckSplitPrint $state.Dir
+        $locked = Request-CheckButton -Probe
+        $lock = [IO.File]::Open($y.Part, 'Open', 'Read', 'None')
+        try {
+            Send-CheckSplit
+            $line = $ui.DatasetsText.Text
+            $plain = $line.Length -lt 150 -and $line -match 'could not|cannot|busy' -and $line -match 'close|try again' -and
+                $line -notmatch 'exception|arguments|[\\/]|[A-Z]:|Open\(' -and -not $line.Contains($y.Part)
+        } finally { $lock.Dispose() }
+        $noWork = $locked -and -not $locked.Approved -and -not $q.Count -and -not $log.Admissions -and
+            -not $log.Moves.Count -and ($beforeFiles -ceq (Get-CheckSplitPrint $state.Dir)) -and $disk -ceq (Get-CheckIndexDisk)
+        $q.Space = 4
+        $short = Request-CheckButton -Probe
+        Send-CheckSplit
+        $low = $short -and -not $q.Count -and $script:dStatus -match 'space' -and $script:dStatus -match '4 bytes' -and -not $log.Starts.Count
+        $q.Space = 5
+        $ok = Request-CheckButton -Probe
+        Send-CheckSplit
+        $right = $ok.Approved.Need -eq 4 -and $q.Text.Contains($state.Dir) -and $q.Text.Contains('huggingface.co/datasets/d/x') -and
+            $q.Text.Contains('10 bytes here. 4 bytes to download.') -and $q.Text.StartsWith('Continue?') -and
+            $script:dStatus -notmatch 'space' -and $ui.DatasetsText.Text -match '10 of 14' -and $log.Starts.Count -eq 1
+        Invoke-CheckClick $stopButton
+        Complete-CheckSplitStep $dsIndexX
+        Assert-Check ($plain -and $noWork -and $low -and $right -and -not $log.Direct -and $q.Count -eq 1 -and
+            (Test-CheckSplitEnd) -and -not $log.Saves) "a locked part gives short advice and a retry replaces the space warning (C3a-transfer-controls-locked, short $plain, length $($line.Length), idle $noWork, low $low, retry $right, direct $($log.Direct))"
+    }
+
+    function Test-CheckSplitFocus($button) {
+        if (-not $button -or -not $button.Focusable -or -not $button.IsTabStop -or -not $button.IsEnabled) { return $false }
+        $p = $button
+        while ($p -and $p.Visibility -eq 'Visible' -and $p.IsHitTestVisible -and $p.IsEnabled) {
+            if ([object]::ReferenceEquals($p, $ui.PageDatasets)) { return $ui.NavDatasets.IsChecked }
+            $p = [Windows.LogicalTreeHelper]::GetParent($p)
+        }
+        return $false
+    }
+
+    function Test-CheckCaption($button) {
+        $text = [Windows.Controls.TextBlock]::new()
+        $text.Text = [string]$button.Content
+        $text.FontFamily = $button.FontFamily; $text.FontSize = $button.FontSize; $text.FontWeight = $button.FontWeight
+        $text.Measure([Windows.Size]::new(1000, 200))
+        $width = $button.ActualWidth - $button.Padding.Left - $button.Padding.Right - $button.BorderThickness.Left - $button.BorderThickness.Right
+        return ($width + 2 -ge $text.DesiredSize.Width -and $button.ActualHeight -ge 44 -and
+            $button.ActualHeight -ge $text.DesiredSize.Height -and (Test-CheckSplitFocus $button))
+    }
+
+    # Allow 32 by 60 for the window frame. Measure the scroll area and the text inside each button.
+    function Test-CheckSplitBounds([int]$count, [switch]$LongName, [switch]$Stopping) {
+        $surface = $win.Content; $w = $win.MinWidth - 32; $h = $win.MinHeight - 60
+        $zero = [Windows.Point]::new(0, 0)
+        $scroller.VerticalScrollBarVisibility = 'Visible'
+        $surface.Measure([Windows.Size]::new($w, $h))
+        $surface.Arrange([Windows.Rect]::new(0, 0, $w, $h))
+        $surface.UpdateLayout()
+        $width = $scroller.ViewportWidth; $height = $scroller.ViewportHeight
+        $log.Measure = "$($scroller.ComputedVerticalScrollBarVisibility) $width x $height"
+        if ($width -le 0 -or $height -le 0 -or $scroller.ActualWidth -gt $w -or $scroller.ScrollableWidth -gt 1) { return $false }
+        if ($Stopping) {
+            if (-not (Test-CheckCaption $stopButton) -or $stopButton.Content -cne 'Stop') { return $false }
+            $pos = $stopButton.TranslatePoint($zero, $surface)
+            $words = $ui.DatasetsText.TranslatePoint($zero, $surface)
+            $top = $scroller.TranslatePoint($zero, $surface)
+            return ($pos.X -ge 0 -and $pos.X + $stopButton.ActualWidth -le $w + 1 -and $pos.Y -ge 0 -and
+                $pos.Y + $stopButton.ActualHeight -le $top.Y + 1 -and $words.X + $ui.DatasetsText.ActualWidth -le $pos.X + 1 -and
+                $words.Y + $ui.DatasetsText.ActualHeight -le $top.Y + 1 -and $ui.DatasetsText.ActualWidth -gt 0)
+        }
+        if ($scroller.ComputedVerticalScrollBarVisibility -ne 'Visible' -or ($count -eq 2 -and $scroller.ScrollableHeight -le 0)) { return $false }
+        for ($k = 0; $k -lt $count; $k++) {
+            $button = Get-CheckSplitButton $k
+            if (-not $button) { return $false }
+            $line = $button.Parent; $mark = $line.Children[0]; $stack = $line.Children[2]
+            if ($line.Children.Count -ne 3 -or $line.Children[1] -ne $button -or $stack -isnot [Windows.Controls.StackPanel] -or
+                [Windows.Controls.DockPanel]::GetDock($button) -ne 'Right' -or $mark.Text -cne 'ready' -or
+                $stack.Children.Count -ne 2 -or $stack.Children[0].TextWrapping -ne 'Wrap' -or
+                $stack.Children[1].TextWrapping -ne 'Wrap' -or $stack.ActualWidth -le 0 -or -not (Test-CheckCaption $button)) { return $false }
+            $targetY = $button.TranslatePoint($zero, $ui.DatasetsDetail).Y
+            $scroller.ScrollToVerticalOffset([math]::Max(0.0, $targetY - 10))
+            $surface.UpdateLayout()
+            $pos = $button.TranslatePoint($zero, $ui.DatasetsDetail)
+            $textPos = $stack.TranslatePoint($zero, $ui.DatasetsDetail)
+            $left = $mark.TranslatePoint($zero, $ui.DatasetsDetail)
+            $log.Measure += " at $([int]$pos.X),$([int]$pos.Y) width $([int]$button.ActualWidth), text $([int]$stack.ActualWidth)"
+            if ($left.X -lt 0 -or $left.X + $mark.ActualWidth -gt $textPos.X + 1 -or
+                $textPos.X + $stack.ActualWidth -gt $pos.X + 1 -or $pos.X + $button.ActualWidth -gt $width + 1 -or
+                $pos.Y -lt 0 -or $pos.Y + $button.ActualHeight -gt $height + $scroller.ScrollableHeight + 1 -or
+                $button.ActualHeight -gt $height + 1 -or $stack.ActualHeight + 1 -lt $stack.DesiredSize.Height -or
+                ($LongName -and $stack.Children[0].ActualHeight -lt 30)) { return $false }
+        }
+        return $true
+    }
+
+    foreach ($cardType in 'ordinary','mapped') {
+        Invoke-WithSplitControls "rows-$cardType" {
+            $script:dCache.Clear()
+            if ($cardType -eq 'ordinary') {
+                Open-CheckDatasetList
+                Invoke-CheckClick (Get-CheckDatasetRowButton 'd/x')
+                $waiting = -not (Get-CheckSplitButton)
+                Complete-CheckDatasetJob 'dinfo' $dsCoreInfo
+                $waiting = $waiting -and -not (Get-CheckSplitButton)
+                Complete-CheckDatasetJob 'dfiles' $dsCoreFiles
+                Complete-CheckDatasetJob 'drows' $dsCoreRows
+                $intact = $waiting -and @(Get-CheckDatasetTable).Count -eq 1
+            } else {
+                $null = Open-CheckMappedCard
+                $intact = @(Get-CheckDatasetBoxes).Count -eq 2 -and (Test-CheckDatasetExample 'upper sample' 'reply sample')
+            }
+            $trainBtn = Get-CheckSplitButton; $testBtn = Get-CheckSplitButton 1
+            $layout = $trainBtn -and $testBtn -and (Test-CheckSplitBounds 2)
+            $labels = (Get-CheckView).Ready -and $trainBtn.Content -ceq 'Download' -and $testBtn.Content -ceq 'Download' -and
+                $trainBtn.Style -eq $win.FindResource('Pri') -and $testBtn.Style -ne $win.FindResource('Pri')
+            Assert-Check ($layout -and $labels -and $intact) "each current split has one readable action beside its name and size (C3a-transfer-controls-bounds-$cardType, labels $labels, preview $intact, layout $layout, viewport [$($log.Measure)])"
+            if (-not $trainBtn -or -not $testBtn) { return }
+            $q.Yes = $false
+            $beforeCalls = $script:dsCalls.Count
+            $originalTag = $testBtn.Tag
+            try { $testBtn.Tag = $trainBtn.Tag; Invoke-CheckClick $testBtn } finally { $testBtn.Tag = $originalTag }
+            $bound = $script:dsCalls.Count -eq $beforeCalls -and -not $script:dPending
+            $trainRequest = Request-CheckButton
+            Send-CheckSplit $dsIndexTree
+            $firstDir = $q.Dir
+            $trainOk = $q.Count -eq 1 -and $q.Text.Contains('main / train') -and $q.Text.Contains('2306545 bytes to download') -and
+                $trainRequest.Tree.Manifest.Files[0].Address.EndsWith('/main/train/0000.parquet') -and $q.Text.Contains($firstDir)
+            $testRequest = Request-CheckButton 1
+            Send-CheckSplit ($dsIndexTree.Replace('main/train/', 'main/test/').Replace('2306545','419088'))
+            $testOk = $q.Count -eq 2 -and $q.Text.Contains('main / test') -and $q.Text.Contains('419088 bytes to download') -and
+                $testRequest.Tree.Manifest.Files[0].Address.EndsWith('/main/test/0000.parquet') -and $q.Text.Contains($q.Dir) -and $q.Dir -cne $firstDir
+            Assert-Check ($bound -and $trainOk -and $testOk -and $script:dsCalls.Count -eq $beforeCalls + 2 -and
+                -not [IO.Directory]::Exists($firstDir) -and -not [IO.Directory]::Exists($q.Dir) -and
+                -not $log.Admissions -and -not $log.Starts.Count) "the two actions with one leaf ask about different files and folders (C3a-transfer-controls-rows-$cardType, bound $bound, train $trainOk, test $testOk, questions $($q.Count))"
+        }
+    }
+
+    Invoke-WithSplitControls 'long' {
+        $aName = ('s' * 100) + 'A'; $bName = ('s' * 100) + 'B'
+        $script:dCache.Clear()
+        Open-CheckDatasetList
+        Complete-CheckDatasetJob 'dinfo' ($dsCoreInfo.Replace('train', $aName).Replace('test', $bName))
+        Invoke-CheckClick (Get-CheckDatasetRowButton 'd/x')
+        Complete-CheckDatasetJob 'dfiles' ($dsCoreFiles.Replace('train', $aName).Replace('test', $bName))
+        Complete-CheckDatasetJob 'drows' '' 503
+        $layout = (Get-CheckSplitButton 1) -and (Test-CheckSplitBounds 2 -LongName)
+        $q.Yes = $false
+        $one = Request-CheckButton
+        Send-CheckSplit ($dsIndexTree.Replace('main/train/', "main/$aName/"))
+        $firstName = $one -and $q.Text.Contains("main / $aName") -and -not $q.Text.Contains($bName)
+        $two = Request-CheckButton 1
+        Send-CheckSplit ($dsIndexTree.Replace('main/train/', "main/$bName/").Replace('2306545','419088'))
+        $secondName = $two -and $q.Text.Contains("main / $bName") -and -not $q.Text.Contains($aName)
+        Assert-Check ($layout -and $firstName -and $secondName -and $q.Count -eq 2 -and -not $log.Starts.Count) "two long names wrap and each question uses the whole name even without a preview (C3a-transfer-controls-long, first $firstName, second $secondName, viewport [$($log.Measure)])"
+    }
+
+    Invoke-WithSplitControls 'redraw' {
+        $script:dCache.Clear()
+        Open-CheckDatasetList $dsCoreTwo
+        Complete-CheckDatasetJob 'dinfo' $dsCoreInfo
+        Invoke-CheckClick (Get-CheckDatasetRowButton 'd/x')
+        Complete-CheckDatasetJob 'dfiles' $dsCoreFiles
+        $retired = Get-CheckSplitButton 1
+        $calls = $script:dsCalls.Count
+        Complete-CheckDatasetJob 'dinfo' $dsCoreInfo
+        Invoke-CheckClick $retired
+        $stale = $retired -and -not $retired.Parent.Parent -and -not $script:dPending -and $script:dsCalls.Count -eq $calls
+        $request = Request-CheckButton 1
+        Complete-CheckDatasetJob 'drows' $dsCoreRows
+        Invoke-CheckClick (Get-CheckSplitButton 1)
+        Clear-StaleBusy; Clear-StaleBusy; Clear-StaleBusy
+        $same = $request -and [object]::ReferenceEquals($request, $script:dPending) -and -not (Test-WorkRuns) -and
+            -not (Get-CheckSplitButton).IsEnabled -and -not (Get-CheckSplitButton 1).IsEnabled -and $script:dsCalls.Count -eq $calls + 1
+        $q.Yes = $false
+        Send-CheckSplit ($dsIndexTree.Replace('main/train/', 'main/test/').Replace('2306545','419088'))
+        Assert-Check ($stale -and $same -and $q.Count -eq 1 -and $q.Text.Contains('main / test') -and
+            (Get-CheckSplitButton).IsEnabled -and -not $log.Admissions -and -not $log.Cleanup) "a detached action is silent and a current lookup survives redraw and three idle ticks (C3a-transfer-controls-redraw, stale $stale, same $same, questions $($q.Count), calls $($script:dsCalls.Count - $calls))"
+    }
+
+    Invoke-WithSplitControls 'access' {
+        $button = Get-CheckSplitButton
+        $calls = $script:dsCalls.Count
+        $files = $v.dfiles.Result
+        $v.dfiles.Result = $null
+        Invoke-CheckClick $button
+        $v.dfiles.Result = $files
+        $v.Item.Gated = $true
+        Invoke-CheckClick $button
+        $v.Item.Gated = $false
+        $v.dfiles.Pending = $true
+        Invoke-CheckClick $button
+        $v.dfiles.Pending = $false
+        $v.dfiles.Problem = 'No files.'
+        Show-DatasetDetail
+        $hidden = -not (Get-CheckSplitButton)
+        $v.dfiles.Problem = ''
+        Show-DatasetDetail
+        $current = Get-CheckSplitButton
+        Invoke-CheckClick $v.Favorite
+        Invoke-CheckClick (Get-CheckDatasetTabButton 'Favorites')
+        Invoke-CheckClick (Get-CheckDatasetRowButton 'd/x')
+        Invoke-CheckClick $current
+        $offline = $script:dTab -ceq 'Favorites' -and $script:dSelected.Item.Offline -and $script:dSelected.dfiles.Result -and
+            -not (Get-CheckSplitButton) -and $script:dsCalls.Count -eq $calls
+        Assert-Check ($button -and $current -and $hidden -and $offline -and -not $script:dPending -and -not $q.Count -and
+            -not $log.Starts.Count) "a gated, incomplete or offline row has no usable split action (C3a-transfer-controls-access, hidden $hidden, offline $offline, extra calls $($script:dsCalls.Count - $calls))"
+    }
+
+    foreach ($change in 'files','page','tab','pair','filter') {
+        foreach ($moment in 'lookup','question') {
+            Invoke-WithSplitControls "change-$change-$moment" {
+                if ($change -in 'pair','filter') {
+                    $null = Open-CheckMappedCard
+                    $reply = $dsIndexTree
+                } else { $reply = $page }
+                $request = Request-CheckButton
+                $held = $script:hfJobs.dtree
+                $alter = {
+                    switch ($change) {
+                        'page' { Show-Page 'Server'; Show-Page 'Datasets' }
+                        'tab' { Invoke-CheckClick (Get-CheckDatasetTabButton 'Favorites') }
+                        'files' { $script:dSelected.dfiles.Result = $null }
+                        'pair' { $script:dSelected.AskBox.SelectedIndex = 2 }
+                        'filter' {
+                            Write-CheckIndexBytes $script:datasetsFile '{"favorites":[],"mappings":[]}'
+                            $null = Get-DatasetsData -Fresh
+                            $ui.DatasetsReadyChk.IsChecked = $true
+                            Invoke-CheckClick $ui.DatasetsReadyChk
+                        }
+                    }
+                    $script:transferTest.Changed = $true
+                }
+                if ($moment -eq 'lookup') {
+                    & $alter
+                    if ($held) { Send-CheckOldTree $held $reply }
+                } else { $q.During = $alter; Send-CheckSplit $reply }
+                Assert-Check ($request -and $log.Changed -and -not $script:dPending -and -not $request.Approved -and
+                    -not $log.Admissions -and $q.Count -eq [int]($moment -eq 'question') -and -not $log.Starts.Count -and
+                    -not [IO.Directory]::Exists($state.Dir)) "a change during the $moment retires only that choice (C3a-transfer-controls-change-$change-$moment, changed $($log.Changed), questions $($q.Count), approval $([bool]$request.Approved), pending $([bool]$script:dPending))"
+            }
+        }
+    }
+
+    foreach ($delivery in 'old','new','navigation') {
+        Invoke-WithQuitCheck {
+            Invoke-WithSplitControls "root-$delivery" {
+                $secondRoot = Join-Path $homeDir 'other'
+                if (Test-UserFileBlocked $secondRoot) { throw 'Blocked second folder.' }
+                [void][IO.Directory]::CreateDirectory($secondRoot)
+                $q.Yes = $false
+                $first = Request-CheckButton
+                $held = $script:hfJobs.dtree
+                if (-not $held) {
+                    Assert-Check $false "the folder test needs a split button (C3a-transfer-controls-root-$delivery, no lookup)"
+                    return
+                }
+                $epoch = [long]$script:modelsEpoch
+                if ($delivery -eq 'navigation') { Show-Page 'Models' }
+                $away = $delivery -ne 'navigation' -or (-not $script:dPending -and $ui.PageModels.Visibility -eq 'Visible')
+                Set-ModelsDir $secondRoot
+                $away = $away -and $script:ModelsDir -ceq $secondRoot -and -not $script:dPending
+                Set-ModelsDir $testRoot
+                Show-Page 'Datasets'
+                $next = Request-CheckButton
+                if ($delivery -ne 'new') { Send-CheckOldTree $held }
+                $current = $next -and [object]::ReferenceEquals($next, $script:dPending) -and -not $q.Count -and
+                    -not [object]::ReferenceEquals($first, $next) -and $next.Epoch -eq $epoch + 2
+                Send-CheckSplit
+                if ($delivery -eq 'new') { Send-CheckOldTree $held }
+                Assert-Check ($away -and $current -and $log.Replies -eq 1 -and $q.Count -eq 1 -and $q.Text.Contains($state.Dir) -and
+                    $script:ModelsDir -ceq $testRoot -and -not $first.Approved -and -not $script:dPending -and
+                    -not $log.Admissions -and -not [IO.Directory]::Exists($state.Dir)) "leaving the first folder retires the original reply even after a return (C3a-transfer-controls-root-$delivery, away $away, current $current, questions $($q.Count), replies $($log.Replies))"
+            }
+        }
+    }
+
+    Invoke-WithSplitControls 'busy' {
+        $button = Get-CheckSplitButton
+        $beforeCalls = $script:dsCalls.Count
+        $script:setupBusy = $true
+        Invoke-CheckClick $button
+        Update-DetailButtons
+        $early = $button -and -not $button.IsEnabled -and -not $script:dPending -and $script:dStatus -ceq $busyLine -and
+            $script:dsCalls.Count -eq $beforeCalls
+        $script:setupBusy = $false; Update-DetailButtons
+        $lookup = Request-CheckButton
+        $script:setupBusy = $true
+        $script:onCancel = { $script:transferTest.Other++ }
+        $oldCancel = $script:onCancel
+        Send-CheckSplit
+        $late = $lookup -and $script:setupBusy -and [object]::ReferenceEquals($oldCancel, $script:onCancel) -and
+            -not $script:dPending -and -not $q.Count -and $script:dStatus -ceq $busyLine
+        $script:setupBusy = $false; Update-DetailButtons
+        $guard = ${function:Test-UserFileBlocked}
+        $log.File = $script:datasetsFile
+        try {
+            ${function:Test-UserFileBlocked} = {
+                param($path)
+                if (& $guard $path) { return $true }
+                if ($path -ceq $script:transferTest.File) { $script:transferTest.Blocks++; return $true }
+                return $false
+            }
+            Invoke-CheckClick (Get-CheckSplitButton)
+        } finally { ${function:Test-UserFileBlocked} = $guard }
+        Assert-Check ($early -and $late -and $log.Blocks -and -not $script:dPending -and -not $log.Admissions -and
+            -not $log.Starts.Count -and -not $log.Other -and -not $log.Cleanup -and -not [IO.Directory]::Exists($state.Dir) -and
+            $disk -ceq (Get-CheckIndexDisk)) "a busy owner or a blocked test store keeps its files and callback (C3a-transfer-controls-busy, early $early, late $late, blocks $($log.Blocks), calls $($script:dsCalls.Count - $beforeCalls))"
+    }
+
+    function Start-CheckButtonTransfer {
+        $request = Request-CheckButton
+        Send-CheckSplit
+        if (-not $request -or -not $request.Approved -or -not $log.Plan -or -not $request.Approved.Started) {
+            return $false
+        }
+        return $true
+    }
+
+    function Test-CheckSplitLocks($planNow) {
+        if ($planNow.Handle -or $script:activeTransfer -or $script:dl -or $script:step -or $script:steps.Count -or
+            $script:setupBusy -or $script:onCancel -or $script:onFail -or $script:onDone -or $log.Cleanup -or $log.Plain) { return $false }
+        foreach ($m in $planNow.Members) { if ([IO.File]::Exists($m.Target.Lock)) { return $false } }
+        try { [IO.File]::Open($planNow.State.Marker, 'Open', 'Read', 'None').Dispose(); return $true } catch { return $false }
+    }
+
+    foreach ($stopAt in 'writer','checksum') {
+        Invoke-WithSplitControls "stop-$stopAt" {
+            $old = New-CheckSplitVersion (Get-CheckIndexManifest @($dsIndexY,$dsIndexX))
+            $oldFiles = Get-CheckSplitPrint $old.Dir; $oldData = Get-CheckIndexDisk
+            Set-CheckSplitParts
+            if (-not (Start-CheckButtonTransfer)) {
+                Assert-Check $false "the attached action reaches the shared transfer (C3a-transfer-controls-$controlCase, request $([bool]$script:dPending), questions $($q.Count), starts $($log.Starts.Count))"
+                return
+            }
+            $first = $script:step.Run.Runner
+            $owner = $script:activeTransfer
+            Complete-CheckSplitStep $dsIndexX
+            $writer = $script:step.Run.Runner
+            $hook = $writer.Registered -and $writer.SawHook -and $log.Jobs.Count -eq 1 -and
+                [object]::ReferenceEquals($writer.P, $log.Jobs[0].Child) -and -not $first.HookSeen -and
+                [IO.File]::ReadAllText($writer.Output) -ceq '123'
+            if ($stopAt -eq 'checksum') {
+                Write-CheckIndexBytes $writer.Output '1234567'
+                Complete-CheckSplitStep
+            }
+            $running = $script:step
+            $child = $running.Run.Runner
+            $atHash = $stopAt -eq 'checksum'
+            $targetBytes = if ($atHash) { '1234567' } else { '123' }
+            $need = if ($atHash) { 0 } else { 4 }
+            Update-SetupProgress
+            $progress = $ui.DatasetsText.Text
+            Show-Page 'Server'; Show-Page 'Datasets'
+            Update-DatasetsView; Update-DetailButtons
+            $stable = $progress.Contains("$([int](14 - $need)) of 14") -and $progress -ceq $ui.DatasetsText.Text -and
+                -not (Get-CheckSplitButton).IsEnabled -and -not $otherStart.IsEnabled -and $v.Favorite.IsEnabled -and
+                (Test-CheckSplitBounds 1 -Stopping) -and [object]::ReferenceEquals($owner, $script:activeTransfer)
+            $b = Get-CheckSplitButton
+            $calls = $script:dsCalls.Count
+            Invoke-CheckClick $b
+            $quiet = $calls -eq $script:dsCalls.Count -and $progress -ceq $ui.DatasetsText.Text
+            Invoke-CheckClick $stopButton; Invoke-CheckClick $stopButton
+            Update-SetupProgress; Clear-StaleBusy
+            $stopping = $child.SeenCancel -and $child.Stops -eq 1 -and $child.SawHook -ne $atHash -and (Test-WorkRuns) -and
+                $ui.DatasetsText.Text -match 'stopping' -and $owner.Claims.Count -and $log.Plan.Handle.CanRead
+            Complete-CheckSplitStep $dsIndexY
+            Update-TransferStep $running
+            Update-DetailButtons
+            $end = (Test-CheckSplitEnd) -and (Test-CheckSplitLocks $log.Plan) -and -not $log.Saves -and
+                $stopButton.Visibility -eq 'Collapsed' -and $otherStart.IsEnabled -and $ui.DatasetsText.Text -match 'stopped' -and
+                (Get-CheckSplitButton).Content -ceq 'Continue' -and (Test-CheckSplitBounds 1) -and
+                [IO.File]::ReadAllText($x.Part) -ceq 'abcdefg' -and [IO.File]::ReadAllText($y.Part) -ceq $targetBytes -and
+                $oldFiles -ceq (Get-CheckSplitPrint $old.Dir) -and $oldData -ceq (Get-CheckIndexDisk)
+            Assert-Check ($hook -and $stable -and $quiet -and $stopping -and $end) "Stop owns this step through its zero exit and keeps the old version (C3a-transfer-controls-stop-$stopAt, hook $hook, progress [$progress], stable $stable, quiet $quiet, stopping $stopping, end $end, viewport [$($log.Measure)])"
+            $script:dResume = $null; $script:dRecords = $null; $script:unsavedChecks = @{}
+            Open-CheckIndexSplit -features $textFeature
+            $cold = (Get-CheckSplitButton).Content -ceq 'Download'
+            if (-not (Start-CheckButtonTransfer)) {
+                Assert-Check $false "the attached action reaches the shared transfer (C3a-transfer-controls-$controlCase, request $([bool]$script:dPending), questions $($q.Count), starts $($log.Starts.Count))"
+                return
+            }
+            $cost = $q.Count -eq 2 -and $q.Text.StartsWith('Continue?') -and $log.Plan.Need -eq $need -and
+                $q.Text.Contains("$need bytes to download") -and $script:step.Args[1] -ceq $x.Part
+            Complete-CheckSplitStep $dsIndexX
+            $retry = $script:step.Run.Runner
+            $offset = -not $retry.SawHook
+            if (-not $atHash) {
+                $offset = $retry.Registered -and $retry.Output -cne $writer.Output -and
+                    [IO.File]::ReadAllText($retry.Output) -ceq '123' -and ($retry.Argv -join '|').Contains('--continue-at|-')
+                Write-CheckIndexBytes $retry.Output '1234567'
+                Complete-CheckSplitStep
+            }
+            $last = $script:step.Run.Runner
+            Complete-CheckSplitStep $dsIndexY
+            $script:dRecords = $null
+            $result = Get-CheckIndexSet $manifest
+            $names = @([IO.Directory]::GetFiles($state.Dir) | ForEach-Object { [IO.Path]::GetFileName($_) } | Sort-Object) -join ','
+            $done = $result.Installed -and $names -ceq 'x.parquet,y.parquet' -and $log.Saves -eq 1 -and $log.Commits -eq 1 -and
+                $last.Argv[1] -ceq $y.Part -and -not $last.SawHook -and $last.Polls -eq 1 -and $log.Jobs.Count -eq (1 + [int](-not $atHash)) -and
+                $oldFiles -ceq (Get-CheckSplitPrint $old.Dir) -and $ui.DatasetsText.Text -match '^Installed' -and
+                (Get-CheckSplitButton).IsEnabled -and $stopButton.Visibility -eq 'Collapsed' -and (Test-CheckSplitEnd)
+            Assert-Check ($cold -and $cost -and $offset -and $done) "a new window asks for the exact remaining bytes and publishes only after both checks (C3a-transfer-controls-retry-$stopAt, cold $cold, cost $cost, offset $offset, done $done, files [$names], saves $($log.Saves))"
+        }
+    }
+
+    Invoke-WithSplitControls 'list' {
+        Set-CheckSplitParts
+        if (-not (Start-CheckButtonTransfer)) {
+            Assert-Check $false "the attached action reaches the shared transfer (C3a-transfer-controls-$controlCase, request $([bool]$script:dPending), questions $($q.Count), starts $($log.Starts.Count))"
+            return
+        }
+        $first = $script:step.Run.Runner
+        $beforeFolder = Get-ModelCatalogBytes $script:modelsFile
+        Set-ModelsDir (Join-Path $homeDir 'elsewhere')
+        $blocked = $script:ModelsDir -ceq $testRoot -and (Get-ModelCatalogBytes $script:modelsFile) -ceq $beforeFolder
+        Invoke-CheckClick (Get-CheckDatasetTabButton 'Questions')
+        & $dsFinish 'dlist' (& $ans $true 200 $dsCoreTwo)
+        Update-HfJobs
+        $live = $ui.DatasetsText.Text -match '10 of 14' -and $script:dTab -eq 'Questions' -and $script:dItems.Count -eq 2 -and
+            -not $script:dSelected -and (Test-CheckSplitBounds 0 -Stopping)
+        Invoke-CheckClick $stopButton
+        Complete-CheckSplitStep $dsIndexX
+        $script:step = @{ Transfer = @{ }; Run = @{ Runner = $first } }
+        $script:dl = @{ Backend = 'model' }
+        try {
+            Invoke-CheckClick $stopButton
+            $spared = -not $script:taskCancel -and -not $script:task.Stops -and $first.Stops -eq 1
+        } finally { $script:step = $null; $script:dl = $null }
+        Assert-Check ($blocked -and $live -and $spared -and -not $log.Cleanup -and (Test-CheckSplitLocks $log.Plan)) "a new list keeps Stop available and a stale click spares later work (C3a-transfer-controls-list, blocked $blocked, live $live, spared $spared, starts $($log.Starts.Count))"
+    }
+
+    foreach ($faultAt in 'before','after','create','refuse','assign','hook','silent','callback') {
+        Invoke-WithSplitControls "fault-$faultAt" {
+            Set-CheckSplitParts
+            if (-not (Start-CheckButtonTransfer)) {
+                Assert-Check $false "the attached action reaches the shared transfer (C3a-transfer-controls-$controlCase, request $([bool]$script:dPending), questions $($q.Count), starts $($log.Starts.Count))"
+                return
+            }
+            $one = $script:step.Run.Runner
+            $observed = -not $one.SawHook
+            if ($faultAt -in 'silent','callback') {
+                if ($faultAt -eq 'callback') {
+                    $script:onFail = { $script:transferTest.Throws++; throw 'Synthetic failed callback.' }
+                }
+                Complete-CheckSplitStep
+                $observed = $observed -and $one.Polls -eq 1 -and -not $log.Jobs.Count -and
+                    ($faultAt -ne 'callback' -or $log.Throws -eq 1)
+            } else {
+                $log.Fault = $faultAt
+                Complete-CheckSplitStep $dsIndexX
+                $writer = $log.Starts[-1]
+                $observed = $observed -and $writer.Registered -and $log.Starts.Count -eq 2
+                if ($faultAt -ne 'before') {
+                    $assigned = $faultAt -notin 'create','refuse'
+                    $observed = $observed -and $writer.SawHook -eq $assigned -and $log.Plan.Handle.CanRead -and
+                        $log.Jobs.Count -eq [int]($faultAt -ne 'create') -and
+                        ($faultAt -eq 'after' -or $ui.UpdLog.Text -match 'may keep running')
+                    if ($faultAt -ne 'after') { Invoke-CheckClick $stopButton }
+                    $observed = $observed -and $writer.Stops -eq 1 -and (Test-WorkRuns)
+                    Complete-CheckSplitStep
+                }
+                $observed = $observed -and @($log.Jobs | Where-Object { $_.Closes -ne 1 }).Count -eq 0
+            }
+            $idle = (Test-CheckSplitEnd) -and (Test-CheckSplitLocks $log.Plan) -and (Get-CheckSplitButton).IsEnabled -and
+                $stopButton.Visibility -eq 'Collapsed' -and $ui.DatasetsText.Text -match 'stopped|start|check|try again' -and
+                $ui.DatasetsText.Text -notmatch '^Installed|Synthetic|Exception' -and (Get-CheckIndexDisk) -ceq $disk
+            Assert-Check ($observed -and $idle -and -not $log.Saves -and [IO.File]::ReadAllText($y.Part) -ceq '123' -and
+                [IO.File]::ReadAllText($x.Part) -ceq 'abcdefg') "the dataset end restores both parts without Setup cleanup (C3a-transfer-controls-fault-$faultAt, observed $observed, idle $idle, starts $($log.Starts.Count), jobs $($log.Jobs.Count), cleanup $($log.Cleanup))"
+        }
+    }
+
+    foreach ($recordCase in 'rejected','unsaved') {
+        Invoke-WithSplitControls "retry-$recordCase" {
+            $old = New-CheckSplitVersion (Get-CheckIndexManifest @($dsIndexY,$dsIndexX))
+            $previousPrint = Get-CheckSplitPrint $old.Dir
+            Set-CheckSplitParts '1234567' '1234567'
+            $target = (Get-DatasetPlan $manifest).Members[0].Target
+            $credit = $recordCase -eq 'unsaved'
+            if ($credit) {
+                $claims = Open-TransferClaims @($target)
+                try { $null = Set-TransferMark $target $claims $null ('c' * 32) 'stable' (Get-TransferFacts $x.Part) }
+                finally { Close-TransferClaims $claims }
+            }
+            if (-not (Start-CheckButtonTransfer)) {
+                Assert-Check $false "the attached action reaches the shared transfer (C3a-transfer-controls-$controlCase, request $([bool]$script:dPending), questions $($q.Count), starts $($log.Starts.Count))"
+                return
+            }
+            $blockFile = $null; $blockRecord = $null
+            try {
+                if ($credit) {
+                    $blockFile = [IO.File]::Open($x.Part, 'Open', 'Read', 'Read')
+                    $blockRecord = [IO.File]::Open($target.Marker, 'Open', 'Read', 'Read')
+                }
+                Complete-CheckSplitStep (Get-CheckSplitDigest $x.Part)
+            } finally {
+                if ($blockFile) { $blockFile.Dispose() }
+                if ($blockRecord) { $blockRecord.Dispose() }
+            }
+            $failed = $ui.DatasetsText.Text -match 'checksum' -and $ui.DatasetsText.Text -notmatch 'Continue' -and
+                (Get-CheckSplitButton).Content -ceq 'Download' -and (Get-CheckSplitButton).IsEnabled -and
+                [IO.File]::Exists($x.Part) -eq $credit -and (Test-CheckSplitEnd)
+            if ($credit) {
+                Show-Page 'Server'; Show-Page 'Datasets'
+                Update-DatasetsView
+                $failed = $failed -and $script:unsavedChecks.Count -eq 1 -and (Get-CheckSplitButton).Content -ceq 'Download'
+                if (-not (Start-CheckButtonTransfer)) {
+                    Assert-Check $false "the attached action reaches the shared transfer (C3a-transfer-controls-$controlCase, request $([bool]$script:dPending), questions $($q.Count), starts $($log.Starts.Count))"
+                    return
+                }
+                $failed = $failed -and $q.Text.StartsWith('Download?') -and $q.Text -match 'wrong' -and
+                    $q.Text.Contains('0 bytes to download') -and -not $log.Jobs.Count
+                Complete-CheckSplitStep (Get-CheckSplitDigest $x.Part)
+            }
+            $q.Yes = $false
+            $again = Request-CheckButton
+            Send-CheckSplit
+            $cost = $again -and $q.Text.StartsWith('Download?') -and $q.Text.Contains('7 bytes to download') -and
+                $q.Text -match 'again|rejected' -and -not $again.Approved -and $q.Count -eq 2 + [int]$credit
+            Assert-Check ($failed -and $cost -and -not $log.Saves -and -not $log.Jobs.Count -and
+                [IO.File]::ReadAllText($y.Part) -ceq '1234567' -and $previousPrint -ceq (Get-CheckSplitPrint $old.Dir) -and
+                (Test-CheckSplitEnd)) "a wrong part never borrows Continue from its full neighbor (C3a-transfer-controls-retry-$recordCase, failed $failed, cost $cost, questions $($q.Count), jobs $($log.Jobs.Count))"
+        }
+    }
+
+    # A synthetic Close in a split question can end an idle window before Yes returns.
+    foreach ($wayOut in 'tray','close','hide') {
+        Invoke-WithQuitCheck {
+            Invoke-WithSplitControls "idle-$wayOut" {
+                $script:trayOn = $wayOut -ne 'close'
+                $q.During = {
+                    if ($wayOut -eq 'tray') { Invoke-Quit $frame }
+                    else { $frame.Close() }
+                    [Windows.Threading.Dispatcher]::CurrentDispatcher.Invoke([Action]{}, [Windows.Threading.DispatcherPriority]::Background)
+                }
+                $request = Request-CheckButton
+                Send-CheckSplit
+                if ($wayOut -eq 'hide') {
+                    $safe = $log.Hidden -eq 1 -and (Test-CheckEnds 0) -and $log.Admissions -eq 1 -and
+                        $log.Starts.Count -eq 1 -and $log.Starts[0].Registered -and -not $script:forgeEnded
+                    Invoke-CheckClick $stopButton
+                    Complete-CheckSplitStep
+                } else {
+                    $safe = (Test-CheckEnds 1) -and $script:forgeEnded -and -not $request.Approved -and
+                        -not $log.Admissions -and -not $log.Starts.Count -and -not $log.Jobs.Count -and
+                        -not [IO.Directory]::Exists($state.Dir) -and -not $log.Hidden
+                }
+                Assert-Check ($request -and $safe -and $q.Count -eq 1 -and -not $log.Questions -and -not $log.Cleanup -and
+                    -not $log.Saves -and -not $script:dPending -and $disk -ceq (Get-CheckIndexDisk)) "a final close retires the question while a tray hide leaves the answer valid (C3a-transfer-controls-idle-$wayOut, safe $safe, asks $($q.Count), admissions $($log.Admissions), closes $($frame.Closed))"
+            }
+        }
+    }
+
+    function Invoke-CheckCloseReply {
+        $ev = $script:transferTest
+        $script:hfJobs.dtree = $ev.Held
+        Send-CheckSplit $ev.Page
+        $ev.Replies++
+        Invoke-CheckClick (Get-CheckSplitButton)
+        $ev.Blocked = (Test-WorkRuns) -and -not $script:dPending
+    }
+
+    # Leave an old page in flight. Complete the last step, or advance to the hash, while Quit asks.
+    foreach ($quitCase in 'no','done','failure','late','force','writer') {
+        Invoke-WithQuitCheck {
+            Invoke-WithSplitControls "quit-$quitCase" {
+                $old = New-CheckSplitVersion (Get-CheckIndexManifest @($dsIndexY,$dsIndexX))
+                $oldFiles = Get-CheckSplitPrint $old.Dir; $oldData = Get-CheckIndexDisk
+                Set-CheckSplitParts
+                $firstRequest = Request-CheckButton -Probe
+                $log.Held = $script:hfJobs.dtree; $log.Page = $page
+                Show-Page 'Server'; Show-Page 'Datasets'
+                if ($log.Direct) { Start-CheckSplitRunner }
+                elseif (-not (Start-CheckButtonTransfer)) {
+                    Assert-Check $false "the quit case requires a live transfer (C3a-transfer-controls-quit-$quitCase, questions $($q.Count))"
+                    return
+                }
+                $planNow = $log.Plan; $owner = $script:activeTransfer
+                Complete-CheckSplitStep $dsIndexX
+                $writer = $script:step.Run.Runner
+                $ok = $writer.Registered -and $writer.SawHook -and $log.Jobs.Count -eq 1 -and $planNow.Need -eq 4 -and
+                    [IO.File]::ReadAllText($writer.Output) -ceq '123'
+                $log.Writer = $writer; $log.Digest = $dsIndexY
+                $log.Answer = $quitCase -ne 'no'
+                $script:trayOn = $quitCase -ne 'force'
+                if ($quitCase -eq 'no') {
+                    $frame.Close()
+                    [Windows.Threading.Dispatcher]::CurrentDispatcher.Invoke([Action]{}, [Windows.Threading.DispatcherPriority]::Background)
+                    $ok = $ok -and $log.Hidden -eq 1 -and -not $log.Questions -and (Test-CheckEnds 0)
+                }
+                $log.During = {
+                    $ev = $script:transferTest
+                    if ($quitCase -ne 'writer') {
+                        Write-CheckIndexBytes $ev.Writer.Output '1234567'
+                        Complete-CheckSplitStep
+                        $ev.Hash = $script:step.Run.Runner
+                        if ($quitCase -eq 'done') { Complete-CheckSplitStep $ev.Digest }
+                        if ($quitCase -eq 'failure') { Complete-CheckSplitStep '' 1 }
+                    }
+                    Invoke-CheckCloseReply
+                }
+                if ($script:trayOn) { Invoke-Quit $frame } else { $frame.Close() }
+                $asked = $ok -and $log.Text -match 'dataset' -and $log.Text -notmatch 'model download' -and
+                    $log.Text -match 'start again' -and $log.Questions -eq 1 -and $log.Blocked -and $log.Replies -eq 1 -and
+                    -not $firstRequest.Approved -and $q.Count -eq 1 -and $log.Admissions -eq 1 -and $ui.ModelsText.Text -ceq 'Keep the Models status'
+                if ($quitCase -eq 'no') {
+                    $asked = $asked -and (Test-CheckEnds 0) -and -not $writer.Stops -and -not $log.Hash.Stops -and
+                        [object]::ReferenceEquals($script:step.Run.Runner, $log.Hash) -and -not $script:taskCancel -and -not $script:downloadQuit
+                    Complete-CheckSplitStep $dsIndexY
+                }
+                if ($quitCase -in 'no','done','failure') {
+                    $success = $quitCase -ne 'failure'
+                    $endsOk = (Test-CheckEnds ([int]$log.Answer)) -and -not $writer.Stops -and -not $log.Hash.Stops -and
+                        -not $log.Hash.SawHook -and $log.Hash.Polls -eq [int]$success -and $log.Starts.Count -eq 3
+                    $filesOk = if ($success) {
+                        (Get-CheckIndexSet $manifest).Installed -and $log.Saves -eq 1 -and $log.Commits -eq 1 -and $log.ReadBack -eq 1
+                    } else { (Get-CheckIndexDisk) -ceq $oldData -and -not $log.Saves -and [IO.File]::Exists($y.Part) }
+                    Assert-Check ($asked -and $endsOk -and $filesOk -and (Test-CheckSplitLocks $planNow) -and -not $log.Direct -and
+                        $oldFiles -ceq (Get-CheckSplitPrint $old.Dir) -and $log.Jobs[0].Closes -eq 1) "Quit honors a step change and the single result reached inside the question (C3a-transfer-controls-quit-$quitCase, asked $asked, timers $endsOk, files $filesOk, saves $($log.Saves), starts $($log.Starts.Count))"
+                    return
+                }
+
+                $last = $script:step.Run.Runner
+                $run = $script:step.Run
+                $isWriter = $quitCase -eq 'writer'
+                $actual = $last.Stops -eq 1 -and $last.SeenCancel -and $writer.Stops -eq [int]$isWriter -and
+                    $last.SawHook -eq $isWriter -and $script:taskCancel -and [object]::ReferenceEquals($owner, $script:activeTransfer)
+                $log.Now += 29999
+                if ($script:trayOn) { Invoke-Quit $frame } else { $frame.Close() }
+                Update-Tasks; Update-SetupProgress
+                Invoke-CheckClick $forceBtn
+                $early = (Test-CheckEnds 0) -and $bar.Visibility -eq 'Collapsed' -and $owner.Claims.Count -and $planNow.Handle.CanRead -and
+                    $last.Stops -eq 1 -and $ui.DatasetsText.Text -match 'stopping' -and $ui.ModelsText.Text -ceq 'Keep the Models status'
+                $log.Now++
+                Update-Tasks
+                $offered = $bar.Visibility -eq 'Visible' -and $message.Text.StartsWith('Forge could not stop the download.') -and
+                    $waitBtn.IsEnabled -and $forceBtn.IsEnabled -and (Test-CheckEnds 0)
+                Invoke-CheckClick $waitBtn
+                $log.Now += 31000; Update-Tasks
+                $waited = $bar.Visibility -eq 'Collapsed' -and (Test-CheckEnds 0) -and $planNow.Handle.CanRead -and $last.Stops -eq 1
+                if ($script:trayOn) { Invoke-Quit $frame } else { $frame.Close() }
+                $again = $bar.Visibility -eq 'Visible' -and $log.Questions -eq 1 -and (Test-CheckEnds 0)
+                if ($quitCase -eq 'late') { Complete-CheckSplitStep $dsIndexY }
+                else { Invoke-CheckClick $forceBtn }
+                $ended = (Test-CheckEnds 1) -and (Test-CheckSplitLocks $planNow) -and -not $owner.Claims.Count -and
+                    -not $run.ReadHold.CanRead -and $log.Jobs[0].Closes -eq 1 -and $stopButton.Visibility -eq 'Collapsed' -and
+                    $log.Starts.Count -eq (3 - [int]$isWriter) -and $last.Stops -eq 1 -and -not $log.Saves -and
+                    (Get-CheckIndexDisk) -ceq $oldData -and $oldFiles -ceq (Get-CheckSplitPrint $old.Dir) -and
+                    [IO.File]::ReadAllText($x.Part) -ceq 'abcdefg' -and $last.P.HasExited -eq ($quitCase -eq 'late')
+                Assert-Check ($asked -and $actual -and $early -and $offered -and $waited -and $again -and $ended -and -not $log.Direct) "Quit stops only the live runner and waits for an exit or an explicit choice (C3a-transfer-controls-quit-$quitCase, asked $asked, actual $actual, early $early, offered $offered, waited $waited, again $again, ended $ended, stops $($last.Stops))"
+                if (-not $isWriter -or $log.Direct) { return }
+
+                # Reopen the same disk in a new simulated window. Do not tick the old transfer.
+                $script:forgeEnded = $false; $script:downloadQuit = $null; $script:quitting = $false
+                $script:unsavedChecks = @{}; $script:dRecords = $null; $script:dResume = $null
+                $log.Plan = $null; $log.During = $null
+                Open-CheckIndexSplit -features $textFeature
+                $target = (Get-DatasetPlan $manifest).Members[1].Target
+                $mark = Read-TransferMark $target.Root $target.Path
+                $cold = $mark.Phase -ceq 'writing' -and -not [IO.File]::Exists($y.Part) -and (Get-CheckSplitButton).Content -ceq 'Download'
+                $q.Space = 7
+                $short = Request-CheckButton
+                Send-CheckSplit
+                $low = $short -and $q.Count -eq 1 -and $log.Starts.Count -eq 2 -and $ui.DatasetsText.Text -match 'space'
+                $q.Space = 8; $q.Yes = $false
+                $no = Request-CheckButton
+                Send-CheckSplit
+                $ask = $no -and $q.Count -eq 2 -and $q.Text.StartsWith('Download?') -and $q.Text -notmatch 'Continue' -and
+                    $q.Text.Contains('7 bytes here. 7 bytes to download') -and $q.Text -match 'start again' -and
+                    $log.Starts.Count -eq 2 -and [IO.File]::ReadAllText($writer.Output) -ceq '123'
+                $q.Yes = $true
+                if (-not (Start-CheckButtonTransfer)) {
+                    Assert-Check $false "the attached action reaches the shared transfer (C3a-transfer-controls-$controlCase, request $([bool]$script:dPending), questions $($q.Count), starts $($log.Starts.Count))"
+                    return
+                }
+                $recheck = $q.Count -eq 3 -and $log.Plan.Need -eq 7 -and $script:step.Args[1] -ceq $x.Part
+                Complete-CheckSplitStep $dsIndexX
+                $replacement = $script:step.Run.Runner
+                Write-CheckIndexBytes $writer.Output 'late'
+                $isolated = $replacement.Registered -and $replacement.Output -cne $writer.Output -and
+                    [IO.File]::ReadAllText($replacement.Output) -ceq '' -and [IO.File]::ReadAllText($writer.Output) -ceq 'late'
+                Invoke-CheckClick $stopButton
+                Complete-CheckSplitStep
+                Assert-Check ($cold -and $low -and $ask -and $recheck -and $isolated -and (Test-CheckSplitEnd) -and
+                    -not $log.Saves -and (Get-CheckIndexDisk) -ceq $oldData -and $oldFiles -ceq (Get-CheckSplitPrint $old.Dir)) "an uncertain writer loses only its own credit and cannot reopen the new output (C3a-transfer-controls-forced-retry, cold $cold, low $low, decision $ask, recheck $recheck, isolated $isolated, starts $($log.Starts.Count))"
+            }
+        }
+    }
+
+    Invoke-WithQuitCheck {
+        Invoke-WithSplitControls 'read' {
+            $a = New-CheckSplitVersion $manifest
+            $b = New-CheckSplitVersion (Get-CheckIndexManifest @($dsIndexY,$dsIndexX))
+            $aFiles = Get-CheckSplitPrint $a.Dir; $bFiles = Get-CheckSplitPrint $b.Dir
+            $both = Get-CheckIndexDisk
+            if (-not (Start-CheckButtonTransfer)) {
+                Assert-Check $false "the displaced version needs an attached action (C3a-transfer-controls-read, questions $($q.Count))"
+                return
+            }
+            $r = $script:step.Run.Runner; $run = $script:step.Run
+            $r.Drain = $false
+            Complete-CheckSplitStep $dsIndexX
+            $held = $run.ReadHold.CanRead -and $r.Polls -eq 1 -and -not $r.SawHook -and $r.P.HasExited -and
+                $log.Plan.ReadOnly -and $r.Argv[1] -ceq $x.Path -and $q.Text.Contains('0 bytes to download')
+            Invoke-Quit $frame
+            $released = $false
+            try { [IO.File]::Open($x.Path, 'Open', 'Read', 'None').Dispose(); $released = $true } catch { }
+            $plain = $log.Text -match 'dataset' -and $log.Text -match 'check' -and $log.Text -notmatch 'model|start again' -and
+                $log.Questions -eq 1 -and $ui.ModelsText.Text -ceq 'Keep the Models status'
+            Assert-Check ($held -and $plain -and $released -and -not $run.ReadHold.CanRead -and (Test-CheckEnds 1) -and
+                (Test-CheckSplitLocks $log.Plan) -and $log.Starts.Count -eq 1 -and -not $log.Jobs.Count -and -not $log.Saves -and
+                $both -ceq (Get-CheckIndexDisk) -and $aFiles -ceq (Get-CheckSplitPrint $a.Dir) -and
+                $bFiles -ceq (Get-CheckSplitPrint $b.Dir)) "Quit describes the check and releases a pending read without changing either version (C3a-transfer-controls-read, held $held, plain $plain, released $released, polls $($r.Polls), closes $($frame.Closed))"
         }
     }
 
