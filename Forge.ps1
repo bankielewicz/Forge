@@ -3712,6 +3712,7 @@ function Stop-SetupWork([string]$text) {
     if ($script:activeTransfer) { return }
     if ($script:dl.Backend -eq 'dataset') {
         $plan = $script:dl.Transfer.Dataset
+        $listProblem = $script:dl.ListProblem
         $script:dl = $null; $script:setupBusy = $false
         if ($plan.Choice) {
             $script:dResume = $null
@@ -3720,11 +3721,13 @@ function Stop-SetupWork([string]$text) {
                     Record = $plan.Record; Entry = $plan.Entry; Id = $plan.Id }
             }
         }
-        # Only a list already in flight can cover this warning before the user sees it.
+        # A list error and the split result can arrive in either order before the next paint.
         $page = $script:hfJobs.dlist.State
-        if ($page -and ($plan.Uncertain -or ($plan.Committed -and (-not $plan.Confirmed -or $plan.CleanupFailed)))) {
-            $page.SplitWarning = $text
-        }
+        if ($page) {
+            $page.SplitResult = $text
+            $page.SplitWarning = $plan.RestoreFailed -or $plan.Uncertain -or
+                ($plan.Committed -and (-not $plan.Confirmed -or $plan.CleanupFailed))
+        } elseif ($listProblem) { $text = "$text $listProblem" }
         Set-DatasetsStatus $text
         Update-DatasetButtons
         if ($plan.Choice) { try { Update-DatasetsView } catch { } }
@@ -6538,6 +6541,7 @@ function Complete-DatasetPublication($op) {
     } catch {
         if ($plan.Committed -or $plan.Uncertain) { return }
         if (-not $plan.ReadOnly -and -not (Restore-DatasetMoves $op)) {
+            $plan.RestoreFailed = $true
             throw 'Forge could not restore the whole split. Check the files and records in the split folder before trying again.'
         }
         throw 'Forge could not save the split. Close programs using these files and check the saved datasets before trying again.'
@@ -7018,6 +7022,7 @@ function Get-DatasetInfo($item, $info = $null) {
 
 function Reset-DatasetList {
     Clear-DatasetDetail
+    if ($script:dl.Backend -eq 'dataset') { $script:dl.ListProblem = '' }
     $script:dItems = @()
     $script:dByName = @{}
     $script:dQueue.Clear()
@@ -7115,8 +7120,13 @@ function Start-NextDatasetInfo {
 }
 
 # Keep a list error or a wait message while a viewer answer changes a row.
-function Set-DatasetsStatus([string]$text) {
-    if ($script:dl.Backend -eq 'dataset' -and $script:activeTransfer) { Update-DatasetProgress; return }
+function Set-DatasetsStatus([string]$text, [switch]$ListResult) {
+    if ($script:dl.Backend -eq 'dataset' -and $script:activeTransfer) {
+        # Keep progress visible. A successful retry clears the earlier problem.
+        if ($ListResult) { $script:dl.ListProblem = $text }
+        Update-DatasetProgress
+        return
+    }
     $script:dStatus = $text
     $ui.DatasetsText.Text = $text
 }
@@ -7202,17 +7212,17 @@ function Request-DatasetsPage {
         # A second search can have the same address. Its rows belong to a different list.
         Start-HfJob 'dlist' $uri {
             param($a, $page)
-            if ([object]::ReferenceEquals($script:dByName, $page.List)) { Receive-DatasetsPage $a $page.Address $page.SplitWarning }
+            if ([object]::ReferenceEquals($script:dByName, $page.List)) { Receive-DatasetsPage $a $page }
         } @{ List = $script:dByName; Address = $uri }
     } catch {
-        Set-DatasetsStatus 'Forge could not ask Hugging Face for datasets. Try again.'
+        Set-DatasetsStatus 'Forge could not ask Hugging Face for datasets. Try again.' -ListResult
     }
     Update-DatasetsView
 }
 
-function Receive-DatasetsPage($a, [string]$address, [string]$splitWarning = '') {
+function Receive-DatasetsPage($a, $page) {
     # An old tab, search or cursor cannot add rows to the new list.
-    if ($address -cne (Get-DatasetListUri $script:dTab $script:dQuery $script:dCursor)) { return }
+    if ($page.Address -cne (Get-DatasetListUri $script:dTab $script:dQuery $script:dCursor)) { return }
     $message = ''
     if (-not $a.Ok) {
         $message = Get-HfProblem $a 'dataset'
@@ -7225,8 +7235,10 @@ function Receive-DatasetsPage($a, [string]$address, [string]$splitWarning = '') 
             $script:dCursor = if (Test-DatasetCursor $next) { $next } else { '' }
         } catch { $message = 'Hugging Face gave an answer that Forge cannot read.' }
     }
-    if ($splitWarning -and $splitWarning -ceq $script:dStatus) { $message = "$splitWarning $message".Trim() }
-    Set-DatasetsStatus $message
+    if ($page.SplitResult -and ($page.SplitWarning -or $message) -and $page.SplitResult -ceq $script:dStatus) {
+        $message = "$($page.SplitResult) $message".Trim()
+    }
+    Set-DatasetsStatus $message -ListResult
     Update-DatasetsView
 }
 
@@ -22633,6 +22645,181 @@ if ($SelfTest) {
             Complete-CheckDatasetJob 'dlist' $dsCoreList
             $fresh = $fresh -and $ui.DatasetsText.Text -match '^1 dataset in this list' -and -not $script:dStatus
             Assert-Check ($waiting -and $durable -and $delivered -and $result -and $fresh) "a late list keeps the save warning until a fresh action (C3a-transfer-correct-controls-$lateCase, waiting $waiting, saved $durable, list $delivered, result $result, fresh $fresh, before [$first], after [$after])"
+        }
+    }
+
+    # Open the list with the last checksum still pending. Its reply can arrive on either side of exit.
+    function Start-CheckResultList {
+        Set-CheckSplitParts
+        $started = Start-CheckButtonTransfer
+        Complete-CheckSplitStep $dsIndexX
+        Write-CheckIndexBytes $script:step.Run.Runner.Output '1234567'
+        Complete-CheckSplitStep
+        Invoke-CheckClick (Get-CheckDatasetTabButton 'Questions')
+        $page = $script:hfJobs.dlist.State
+        return ($started -and $script:dTab -ceq 'Questions' -and -not $script:dSelected -and
+            $page.Address -ceq $dsUris.Questions -and [object]::ReferenceEquals($page.List, $script:dByName) -and
+            $script:step.Run.Runner.Argv[1] -ceq $y.Part -and -not $script:step.Run.Runner.P.HasExited -and -not $log.Saves)
+    }
+
+    function Test-CheckResultProgress($runner) {
+        return ($ui.DatasetsText.Text -ceq 'Checking train. 14 of 14 bytes.' -and $script:dStatus -ceq $ui.DatasetsText.Text -and
+            $stopButton.IsEnabled -and $stopButton.Visibility -eq 'Visible' -and $log.Plan.Handle.CanRead -and
+            [object]::ReferenceEquals($stopButton.Tag, $script:activeTransfer) -and (Test-WorkRuns) -and
+            [object]::ReferenceEquals($runner, $script:step.Run.Runner) -and -not $runner.P.HasExited -and -not $log.Saves)
+    }
+
+    function Test-CheckResultReset {
+        $released = (Test-CheckSplitEnd) -and (Test-CheckSplitLocks $log.Plan) -and -not $stopButton.Tag -and
+            $stopButton.Visibility -eq 'Collapsed' -and $q.Count -eq 1 -and $log.Admissions -eq 1 -and $log.Starts.Count -eq 3
+        Invoke-CheckClick (Get-CheckDatasetTabButton 'Chat')
+        $asking = $script:hfJobs.dlist.State.Address -ceq $dsChatUri -and $ui.DatasetsText.Text -ceq 'Asking Hugging Face...'
+        Complete-CheckDatasetJob 'dlist' $dsCoreList
+        return ($released -and $asking -and -not $script:hfJobs.dlist -and -not $script:dStatus -and
+            $ui.DatasetsText.Text -ceq '1 dataset in this list. 1 is ready for a training run.' -and
+            $ui.ModelsText.Text -ceq 'Keep the Models status')
+    }
+
+    $resultRetry = 'Hugging Face asks to slow down. Wait a minute, then try again.'
+    $resultSaved = 'Installed. All files passed their checks.'
+    $resultCount = '2 datasets in this list. 1 is ready for a training run.'
+    foreach ($resultCase in 'restore-rows','restore-429','count') {
+        Invoke-WithSplitControls "result-$resultCase" {
+            if ($resultCase -ne 'count') {
+                $old = New-CheckSplitVersion (Get-CheckIndexManifest @($dsIndexY,$dsIndexX))
+                $oldBytes = Get-CheckSplitPrint $old.Dir
+                $log.Mode = 'late'
+            }
+            $disk = Get-CheckIndexDisk
+            $started = Start-CheckResultList
+            $last = $script:step.Run.Runner
+            $live = Test-CheckResultProgress $last
+            $beforeX = Get-CheckIdentity $x.Part
+            $beforeY = Get-CheckIdentity $y.Part
+            $mark = Get-CheckIdentity $log.Plan.Members[1].Target.Marker
+            Complete-CheckSplitStep $dsIndexY
+            $first = $ui.DatasetsText.Text
+            if ($resultCase -eq 'restore-429') { Complete-CheckDatasetJob 'dlist' '' 429 }
+            else { Complete-CheckDatasetJob 'dlist' $dsCoreTwo }
+            $after = $ui.DatasetsText.Text
+            $rows = if ($resultCase -eq 'restore-429') { -not $script:dItems.Count -and -not @(Get-CheckDatasetRowButtons).Count }
+                else { ($script:dItems.Repo -join ',') -ceq 'd/x,d/y' -and (@(Get-CheckDatasetRowButtons).Tag.Repo -join ',') -ceq 'd/x,d/y' }
+            $delivered = $rows -and -not $script:hfJobs.dlist -and $script:dTab -ceq 'Questions' -and $last.P.HasExited -and $last.Polls -eq 1
+            $saved = Get-CheckIndexSet $manifest
+            if ($resultCase -eq 'count') {
+                $files = $saved.Ready -and $saved.Id -ceq $state.Id -and $log.Plan.Confirmed -and $log.Commits -eq 1 -and
+                    $log.ReadBack -eq 1 -and $beforeX.Matches($x.Path) -and $beforeY.Matches($y.Path)
+                $shown = $first -ceq $resultSaved -and $after -ceq $resultCount -and $script:dStatus -ceq ''
+            } else {
+                $files = $log.Flow -ceq 'FFTUR' -and $log.Saves -eq 1 -and -not $log.Commits -and -not $log.ReadBack -and
+                    -not $log.Plan.Committed -and -not $log.Plan.Uncertain -and $saved.Installed -and $saved.Id -ceq $old.Id -and
+                    $disk -ceq (Get-CheckIndexDisk) -and $oldBytes -ceq (Get-CheckSplitPrint $old.Dir) -and
+                    $beforeX.Matches($x.Path) -and [IO.File]::ReadAllText($x.Path) -ceq 'abcdefg' -and
+                    [IO.File]::ReadAllText($x.Part) -ceq 'late' -and -not [IO.File]::Exists($y.Path) -and
+                    $beforeY.Matches($y.Part) -and [IO.File]::ReadAllText($y.Part) -ceq '1234567' -and
+                    $mark.Matches($log.Plan.Members[1].Target.Marker)
+                $warning = 'Forge could not restore the whole split. Check the files and records in the split folder before trying again.'
+                $wanted = if ($resultCase -eq 'restore-429') { "$warning $resultRetry" } else { $warning }
+                $shown = $first -ceq $warning -and $after -ceq $wanted -and $script:dStatus -ceq $after
+            }
+            $fresh = Test-CheckResultReset
+            Assert-Check ($started -and $live -and $delivered -and $files -and $shown -and $fresh) "a later list keeps the recovery advice or shows the normal count (C3a-transfer-result-$resultCase, started $started, live $live, list $delivered, files $files, flow [$($log.Flow)], shown $shown, fresh $fresh, first [$first], after [$after])"
+        }
+    }
+
+    foreach ($resultCase in 'saved','cleanup','readback','malformed','cancel','other-tab','same-tab','old-reply','retry') {
+        Invoke-WithSplitControls "result-$resultCase" {
+            $log.Mode = $resultCase
+            $started = Start-CheckResultList
+            $last = $script:step.Run.Runner
+            $held = $script:hfJobs.dlist
+            $list = $held.State.List
+            $live = Test-CheckResultProgress $last
+            $problem = $resultRetry
+            if ($resultCase -eq 'retry') {
+                # More retries the same cursor on the same list.
+                $a = & $ans $true 200 $dsCoreList
+                $a.Link = '<http://127.0.0.1:9/a?cursor=next>; rel="next"'
+                & $dsFinish 'dlist' $a
+                Invoke-CheckClick ($ui.DatasetsList.Children | Where-Object { $_.Content -ceq 'More' })
+                $page = $script:hfJobs.dlist.State
+                Complete-CheckDatasetJob 'dlist' '' 429
+                $live = $live -and (Test-CheckResultProgress $last) -and $page.Address -ceq ($dsUris.Questions + '&cursor=next')
+                Invoke-CheckClick ($ui.DatasetsList.Children | Where-Object { $_.Content -ceq 'More' })
+                $retry = $script:hfJobs.dlist.State
+                Complete-CheckDatasetJob 'dlist' $dsCoreTwo
+                $live = $live -and [object]::ReferenceEquals($list, $retry.List) -and $retry.Address -ceq $page.Address -and
+                    -not [object]::ReferenceEquals($page, $retry) -and ($script:dItems.Repo -join ',') -ceq 'd/x,d/y' -and -not $script:dCursor
+                $problem = ''
+            } elseif ($resultCase -eq 'old-reply') {
+                # A detached callback has the same address as the current list.
+                Invoke-CheckClick (Get-CheckDatasetTabButton 'Questions')
+                $replacement = $script:hfJobs.dlist.State
+                Complete-CheckDatasetJob 'dlist' $dsCoreTwo
+                & $held.Done (& $ans $false 429 '') $held.State
+                $live = $live -and -not [object]::ReferenceEquals($list, $replacement.List) -and
+                    $replacement.Address -ceq $held.State.Address -and ($script:dItems.Repo -join ',') -ceq 'd/x,d/y'
+                $problem = ''
+            } elseif ($resultCase -eq 'malformed') {
+                Complete-CheckDatasetJob 'dlist' '{"unexpected":"private detail"}'
+                $problem = 'Hugging Face gave an answer that Forge cannot read.'
+            } else {
+                Complete-CheckDatasetJob 'dlist' '' 429
+            }
+            $live = $live -and -not $script:hfJobs.dlist -and (Test-CheckResultProgress $last)
+            $replacing = $resultCase -in 'other-tab','same-tab'
+            if ($replacing) {
+                $tabNow = if ($resultCase -eq 'other-tab') { 'Code' } else { 'Questions' }
+                Invoke-CheckClick (Get-CheckDatasetTabButton $tabNow)
+                $replacement = $script:hfJobs.dlist.State
+                $live = $live -and $replacement.Address -ceq $dsUris[$tabNow] -and
+                    -not [object]::ReferenceEquals($list, $replacement.List) -and (Test-CheckResultProgress $last)
+                $problem = ''
+            }
+            $outcome = $resultSaved
+            if ($resultCase -eq 'cancel') {
+                Invoke-CheckClick $stopButton
+                $live = $live -and $last.SeenCancel -and $last.Stops -eq 1 -and -not $last.P.HasExited -and
+                    -not $stopButton.IsEnabled -and $ui.DatasetsText.Text -ceq 'Stopping train. 14 of 14 bytes.'
+                $outcome = 'Stopped. Select the split again to check the remaining bytes.'
+            } elseif ($resultCase -eq 'cleanup') {
+                $outcome = 'Installed. Check the parts folder. Forge could not remove every retired record.'
+            } elseif ($resultCase -eq 'readback') {
+                $outcome = 'Forge could not confirm the saved split. Check the files and saved datasets before trying again.'
+            }
+            try { Complete-CheckSplitStep $dsIndexY }
+            finally { if ($log.Reader) { $log.Reader.Dispose() } }
+            $after = $ui.DatasetsText.Text
+            $shown = $after -ceq "$outcome $problem".Trim() -and $after -ceq $script:dStatus
+            if ($replacing) {
+                Complete-CheckDatasetJob 'dlist' $dsCoreTwo
+                $shown = $shown -and $ui.DatasetsText.Text -ceq $resultCount -and -not $script:dStatus
+            }
+            $saved = Get-CheckIndexSet $manifest
+            if ($resultCase -eq 'cancel') {
+                $files = -not $saved.Installed -and -not $log.Saves -and -not $log.Commits -and -not $log.Flow -and
+                    $disk -ceq (Get-CheckIndexDisk) -and [IO.File]::ReadAllText($x.Part) -ceq 'abcdefg' -and
+                    [IO.File]::ReadAllText($y.Part) -ceq '1234567' -and -not [IO.File]::Exists($x.Path) -and -not [IO.File]::Exists($y.Path)
+            } else {
+                $files = $saved.Ready -and $saved.Id -ceq $state.Id -and $log.Saves -eq 1 -and $log.Commits -eq 1 -and
+                    $log.Plan.Committed -and $log.ReadBack -eq 1 -and $log.Flow -ceq 'FFT' -and
+                    [IO.File]::ReadAllText($x.Path) -ceq 'abcdefg' -and [IO.File]::ReadAllText($y.Path) -ceq '1234567'
+                if ($resultCase -eq 'readback') { $files = $files -and $log.Reader -and -not $log.Plan.Confirmed }
+                elseif ($resultCase -eq 'cleanup') { $files = $files -and $log.Plan.Confirmed -and $log.Plan.CleanupFailed -and (Test-CheckObjects) }
+                else { $files = $files -and $log.Plan.Confirmed -and -not $log.Plan.CleanupFailed -and -not [IO.File]::Exists($log.Retired) }
+            }
+            $fresh = Test-CheckResultReset
+            Assert-Check ($started -and $live -and $last.P.HasExited -and $files -and $shown -and $fresh) "the split ends with just the current list advice (C3a-transfer-result-$resultCase, started $started, live $live, files $files, shown $shown, fresh $fresh, after [$after])"
+
+            if ($resultCase -eq 'cancel') {
+                Open-CheckIndexSplit -features $textFeature
+                $again = Start-CheckButtonTransfer
+                Complete-CheckSplitStep $dsIndexX
+                Complete-CheckSplitStep $dsIndexY
+                Assert-Check ($again -and $q.Count -eq 2 -and $log.Starts.Count -eq 5 -and $log.Commits -eq 1 -and
+                    $log.Plan.Confirmed -and (Test-CheckSplitEnd) -and (Test-CheckSplitLocks $log.Plan) -and
+                    $ui.DatasetsText.Text -ceq $resultSaved -and $script:dStatus -ceq $resultSaved) "a later split gets no advice from the stopped transfer (C3a-transfer-result-next, starts $($log.Starts.Count), commits $($log.Commits), status [$script:dStatus])"
+            }
         }
     }
 
