@@ -1,5 +1,6 @@
 using System;
 using System.Runtime.InteropServices;
+using Microsoft.Win32.SafeHandles;
 
 namespace LlamaGui {
     // Windows gives the final path of an open folder: every link and junction in the path is
@@ -24,6 +25,159 @@ namespace LlamaGui {
                 if (p.StartsWith(@"\\?\")) return p.Substring(4);
                 return p;
             }
+        }
+    }
+
+    // Borrow the caller's open file for one rename. Later checks never set a date.
+    public sealed class MoveProof {
+        [StructLayout(LayoutKind.Sequential)]
+        struct Identity {
+            public ulong Volume, Low, High;
+
+            public bool Same(Identity other) {
+                return Volume == other.Volume && Low == other.Low && High == other.High;
+            }
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        struct Basic {
+            public long Created, Accessed, Written, Changed;
+            public uint Attributes;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        struct Standard {
+            public long Allocation, Length;
+            public uint Links;
+            public byte PendingDelete, Directory;
+        }
+
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
+        static extern SafeFileHandle CreateFileW(string name, uint access, uint share, IntPtr security, uint disposition, uint flags, IntPtr template);
+
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
+        static extern uint GetFinalPathNameByHandleW(SafeFileHandle file, System.Text.StringBuilder path, uint size, uint flags);
+
+        [DllImport("kernel32.dll", EntryPoint = "GetFileInformationByHandleEx")]
+        static extern bool ReadId(SafeFileHandle file, int kind, out Identity value, int size);
+
+        [DllImport("kernel32.dll", EntryPoint = "GetFileInformationByHandleEx")]
+        static extern bool ReadBasic(SafeFileHandle file, int kind, out Basic value, int size);
+
+        [DllImport("kernel32.dll", EntryPoint = "GetFileInformationByHandleEx")]
+        static extern bool ReadStandard(SafeFileHandle file, int kind, out Standard value, int size);
+
+        [DllImport("kernel32.dll")]
+        static extern bool SetFileTime(SafeFileHandle file, ref long created, IntPtr accessed, IntPtr written);
+
+        struct Facts {
+            public Identity Id;
+            public long Length, Written, Created;
+
+            public bool Stable(Facts other) {
+                return Length == other.Length && Written == other.Written;
+            }
+        }
+
+        static bool Read(SafeFileHandle file, out Facts facts) {
+            facts = new Facts();
+            if (file == null || file.IsClosed || file.IsInvalid) return false;
+            try {
+                Basic dates;
+                Standard info;
+                if (!ReadBasic(file, 0, out dates, Marshal.SizeOf(typeof(Basic))) ||
+                    (dates.Attributes & 0x410) != 0 || // directory or reparse point
+                    !ReadStandard(file, 1, out info, Marshal.SizeOf(typeof(Standard))) ||
+                    info.Directory != 0 || info.PendingDelete != 0 || info.Links != 1 ||
+                    !ReadId(file, 18, out facts.Id, Marshal.SizeOf(typeof(Identity))) ||
+                    (facts.Id.Low == 0 && facts.Id.High == 0)) return false;
+                facts.Length = info.Length;
+                facts.Written = dates.Written;
+                facts.Created = dates.Created;
+                return true;
+            } catch (ObjectDisposedException) { return false; }
+        }
+
+        static string Name(SafeFileHandle file) {
+            var path = new System.Text.StringBuilder(32768);
+            uint count;
+            try { count = GetFinalPathNameByHandleW(file, path, (uint)path.Capacity, 0); }
+            catch (ObjectDisposedException) { return null; }
+            if (count < 7 || count >= path.Capacity) return null;
+            string name = path.ToString();
+            // A named stream can share the file ID of the main data.
+            return name.IndexOf(':', 6) < 0 ? name : null;
+        }
+
+        static SafeFileHandle Open(string path, bool correct) {
+            if (string.IsNullOrEmpty(path) || path.IndexOf('\0') >= 0 || !System.IO.Path.IsPathFullyQualified(path)) return null;
+            if (!path.StartsWith(@"\\?\", StringComparison.Ordinal)) {
+                if (path.StartsWith(@"\\", StringComparison.Ordinal)) path = @"\\?\UNC\" + path.Substring(2);
+                else path = @"\\?\" + path;
+            }
+            // Read attributes only. For correction also request write attributes and block a rename.
+            const uint read = 0x80, write = 0x100, existing = 3, openReparsePoint = 0x00200000;
+            return CreateFileW(path, correct ? read | write : read, correct ? 1u : 7u,
+                IntPtr.Zero, existing, openReparsePoint, IntPtr.Zero);
+        }
+
+        readonly Facts original;
+        readonly string before;
+        SafeFileHandle borrowed;
+
+        MoveProof(SafeFileHandle file, Facts facts, string name) {
+            borrowed = file;
+            original = facts;
+            before = name;
+        }
+
+        public static MoveProof Capture(SafeFileHandle file, long length, long writtenUtcTicks, long createdUtcTicks) {
+            Facts facts;
+            long epoch = DateTime.FromFileTimeUtc(0).Ticks;
+            if (!Read(file, out facts) || facts.Length != length || facts.Written != writtenUtcTicks - epoch ||
+                facts.Created != createdUtcTicks - epoch || facts.Created <= 0) return null;
+            string name = Name(file);
+            return name == null ? null : new MoveProof(file, facts, name);
+        }
+
+        // Compare the held file with a fresh open of the destination. Only creation may differ.
+        bool Pair(SafeFileHandle file, SafeFileHandle destination, out Facts live) {
+            Facts other;
+            return Read(file, out live) && original.Id.Same(live.Id) && original.Stable(live) &&
+                Read(destination, out other) && live.Id.Same(other.Id) &&
+                live.Stable(other) && live.Created == other.Created;
+        }
+
+        public bool AfterMove(SafeFileHandle file, string path) {
+            if (System.Threading.Interlocked.Exchange(ref borrowed, null) != file || file == null) return false;
+            Facts live;
+            using (var destination = Open(path, false)) {
+                if (!Pair(file, destination, out live)) return false;
+                string name = Name(destination);
+                if (name == null || string.Equals(before, name, StringComparison.OrdinalIgnoreCase)) return false;
+                if (live.Created == original.Created) return true;
+            }
+            using (var writer = Open(path, true)) {
+                Facts current;
+                if (!Pair(file, writer, out current) || current.Created != live.Created) return false;
+                string name = Name(writer);
+                if (name == null || string.Equals(before, name, StringComparison.OrdinalIgnoreCase)) return false;
+                long created = original.Created;
+                if (!SetFileTime(writer, ref created, IntPtr.Zero, IntPtr.Zero)) return false;
+                using (var fresh = Open(path, false)) {
+                    return Pair(file, fresh, out current) && current.Created == original.Created;
+                }
+            }
+        }
+
+        public bool MatchesHandle(SafeFileHandle file) {
+            Facts now;
+            if (!Read(file, out now) || !original.Id.Same(now.Id)) return false;
+            return original.Stable(now) && original.Created == now.Created && Name(file) != null;
+        }
+
+        public bool Matches(string path) {
+            using (var file = Open(path, false)) return MatchesHandle(file);
         }
     }
 }
