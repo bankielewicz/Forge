@@ -7702,7 +7702,42 @@ function Stop-ModelDownload([string]$reason) {
     Stop-SetupWork $reason
 }
 
-# Move the set only after every check. Roll back failed moves before writing records.
+function Assert-ModelPublication($dl, $catalog, $moved) {
+    $view = $dl.View
+    $detail = $script:hfCache[$view.Repo]
+    $claims = $dl.Transfer.Claims
+    $changed = 'The files or their source changed.'
+    if ($script:taskCancel -or -not (Test-TransferStep $script:step) -or
+        -not [object]::ReferenceEquals($script:activeTransfer, $dl.Transfer) -or
+        $view.Epoch -ne $script:modelsEpoch -or $view.Root -cne $ModelsDir -or
+        -not [object]::ReferenceEquals($detail, $view.Detail) -or $detail.Flags.Gated -or
+        $detail.Repo -cne $view.Repo -or -not @($detail.Models | Where-Object { [object]::ReferenceEquals($_, $view.Model) }).Count) {
+        throw $changed
+    }
+    $fresh = Get-ModelFileState $view.Model $view.Repo $claims $catalog
+    if ($fresh.Dir -cne $view.Dir -or $fresh.Rows.Count -ne $view.Rows.Count) { throw $changed }
+    for ($i = 0; $i -lt $view.Rows.Count; $i++) {
+        $row = $view.Rows[$i]; $now = $fresh.Rows[$i]; $t = $row.Plan.Target
+        $record = $catalog.files[$row.Path]
+        # During a swap the final has new facts and its backup deliberately blocks a new plan.
+        $target = New-TransferTarget $ModelsDir $now.Path $view.Repo $now.Rel $now.Size $now.Sha $view.Model.Name
+        $identity = "$($target.Source)|$($row.Installed.Key)|$($record.repo)|$($record.sha256)|$($record.size)|$($record.written)"
+        if ($identity -cne $row.Identity -or $row.Path -cne $now.Path -or $now.Hint -cne $row.Hint -or
+            -not (Test-TransferClaim $t $claims) -or -not (Test-ModelOwner $catalog $row.Path $view.Repo $false)) { throw $changed }
+        if ($row.State -eq 'verified') {
+            if ($now.State -ne 'verified' -or $now.Installed.Key -cne $row.Installed.Key -or
+                $now.Plan.Key -cne $row.Plan.Key -or $now.Plan.Action -ne $row.Plan.Action) { throw $changed }
+        } elseif (-not $row.Checked) { throw $changed }
+    }
+    foreach ($move in $moved) {
+        $c = $move.C
+        if ((Get-TransferFacts $c.Final).Key -cne $c.Facts.Key -or (Get-TransferFacts $c.Part) -or
+            (Get-TransferFacts $c.Old).Key -cne $c.Installed.Key -or (Get-TransferFacts $c.Target.Marker)) { throw $changed }
+        if ($move.Retired -and (Read-TransferMark $c.Target.Root $c.Final $move.Retired).Seal -cne $c.Mark.Seal) { throw $changed }
+    }
+}
+
+# Move the set only after every check. Keep the old files until the one catalog save.
 # A forced exit between two moves can still leave a mixed set.
 $script:moveFile = { param([string]$from, [string]$to) [System.IO.File]::Move($from, $to) }
 function Complete-ModelSwap($dl) {
@@ -7718,9 +7753,10 @@ function Complete-ModelSwap($dl) {
     }
     Assert-ModelPlan $dl.View $dl.Transfer.Claims $script:step
     $moved = [System.Collections.Generic.List[object]]::new()
+    $catalog = $null
     try {
         foreach ($c in $set) {
-            $m = [pscustomobject]@{ C = $c; Old = $false; New = $false }; $moved.Add($m)
+            $m = [pscustomobject]@{ C = $c; Old = $false; New = $false; Retired = ''; Proof = $null }; $moved.Add($m)
             if (-not (Test-TransferClaim $c.Target $dl.Transfer.Claims) -or
                 (Get-TransferFacts $c.Final).Key -cne $c.Installed.Key -or (Get-TransferFacts $c.Old) -or
                 (Get-TransferFacts $c.Part).Key -cne $c.Facts.Key) { throw 'The files changed after the check.' }
@@ -7728,29 +7764,63 @@ function Complete-ModelSwap($dl) {
             if ((Get-TransferFacts $c.Part).Key -cne $c.Facts.Key) { throw 'The part changed after its check.' }
             & $script:moveFile $c.Part $c.Final; $m.New = $true
         }
+        $catalog = Read-ModelOwners
+        $records = @{}; $hints = @{}
+        foreach ($m in $moved) {
+            $c = $m.C; $t = $c.Target
+            if (-not (Test-TransferClaim $t $dl.Transfer.Claims)) { throw 'The file claim changed.' }
+            if ($c.Mark) {
+                $m.Proof = Get-TransferFacts $t.Marker
+                if ($c.Mark.Phase -cne 'stable' -or (Read-TransferMark $t.Root $c.Final).Seal -cne $c.Mark.Seal) { throw 'The record changed.' }
+                $retired = [IO.Path]::Combine($t.Dir, [guid]::NewGuid().ToString('N') + '.forge-retired')
+                Move-TransferFile $t.Marker $retired $m.Proof
+                $m.Retired = $retired
+            }
+            if ($catalog.parts[$c.Part] -ceq $dl.Tag) { $hints[$c.Part] = $null }
+            $records[$c.Final] = @{ repo = $dl.Tag; sha256 = $c.Sha.ToLowerInvariant(); size = $c.Size; written = $c.Written }
+        }
+        Save-ModelsData $catalog -Parts $hints -Files $records -Validate {
+            Assert-ModelPublication $dl $catalog $moved
+        }
     } catch {
-        $e = $_.Exception; if ($e.InnerException) { $e = $e.InnerException }
-        $why = $e.Message.Trim(); if ($why -notmatch '[.!?]$') { $why += '.' }
+        if ($catalog.Uncertain) { throw 'Forge could not confirm the saved model list. Check the installed files and backups before trying again.' }
         $lost = 0
-        # put back what moved, the last move first
         for ($i = $moved.Count - 1; $i -ge 0; $i--) {
-            $m = $moved[$i]
+            $m = $moved[$i]; $c = $m.C
+            if (-not $m.Retired) { continue }
             try {
-                if ($m.New) { [System.IO.File]::Move($m.C.Final, $m.C.Part) }
-                if ($m.Old) { [System.IO.File]::Move($m.C.Old, $m.C.Final) }
-            } catch { $lost++; Add-UpdLog "Could not put back $($m.C.Name): $($_.Exception.Message)" }
+                if (-not (Test-TransferClaim $c.Target $dl.Transfer.Claims) -or
+                    (Read-TransferMark $c.Target.Root $c.Final $m.Retired).Seal -cne $c.Mark.Seal) { throw 'The record changed.' }
+                Move-TransferFile $m.Retired $c.Target.Marker $m.Proof
+            } catch { $lost++ }
         }
-        if ($lost) { throw "Forge could not put the new files in place: $why It could not put back $lost old file(s): the log names them. Each file is in the folder, as .forge-old or .part." }
-        throw "Forge could not put the new files in place: $why No installed file changed."
+        for ($i = $moved.Count - 1; $i -ge 0; $i--) {
+            $m = $moved[$i]; $c = $m.C
+            try {
+                if (-not (Test-TransferClaim $c.Target $dl.Transfer.Claims)) { throw 'The file claim changed.' }
+                if ($m.New) { Move-TransferFile $c.Final $c.Part $c.Facts }
+                if ($m.Old) { Move-TransferFile $c.Old $c.Final $c.Installed }
+            } catch { $lost++ }
+        }
+        foreach ($row in $dl.View.Rows) {
+            try { if ((Get-TransferFacts $row.Path).Key -cne $row.Installed.Key) { $lost++ } } catch { $lost++ }
+        }
+        if ($lost) { throw 'Forge could not restore the full set. Check the files, .forge-old backups and retired records before trying again.' }
+        throw 'Forge could not install the model. No installed file changed. Check the model list and close programs using the files.'
     }
-    foreach ($c in $set) {
-        if ($c.Installed -and (Get-TransferFacts $c.Old).Key -ceq $c.Installed.Key -and -not (Test-UserFileBlocked $c.Old)) {
-            Remove-Item -LiteralPath $c.Old -Force -ErrorAction Ignore
+    foreach ($m in $moved) {
+        $c = $m.C
+        foreach ($path in $c.Old, $m.Retired) {
+            if (-not $path -or ($path -ceq $c.Old -and -not $m.Old)) { continue }
+            try {
+                if ((Test-UserFileBlocked $path) -or -not (Test-TransferClaim $c.Target $dl.Transfer.Claims)) { throw 'Check the folder.' }
+                if ($path -ceq $m.Retired) {
+                    if ((Get-TransferFacts $path).Key -cne $m.Proof.Key -or
+                        (Read-TransferMark $c.Target.Root $c.Final $path).Seal -cne $c.Mark.Seal) { throw 'The record changed.' }
+                } elseif ((Get-TransferFacts $path).Key -cne $c.Installed.Key) { throw 'The backup changed.' }
+                [IO.File]::Delete($path)
+            } catch { $dl.Transfer.CleanupFailed = $true }
         }
-        Remove-TransferMark $c.Target $dl.Transfer.Claims $c.Mark
-        if ((Get-ModelsData).parts[$c.Part] -ceq $dl.Tag) { Set-PartSource $c.Part '' }
-        # the record ties the checked file to this model (Test-FileRecord)
-        Set-FileRecord $c.Final $dl.Tag $c.Sha $c.Size
     }
     Add-UpdLog "The $($set.Count) checked file(s) are in place."
 }
@@ -7839,12 +7909,15 @@ function Start-ModelDownload($model, [string]$repo, [switch]$Confirmed, $View = 
         }
         Start-Steps $list {
             $name = $script:dl.Release
+            $cleanup = $script:dl.Transfer.CleanupFailed
             $script:dl = $null; $script:setupBusy = $false
             Show-ModelsBusy $false
             Update-Models
             try { Update-ModelsView } catch { }; try { Update-ShownDetail } catch { }
             if ($script:setupShown) { try { Update-Setup } catch { } }
-            Set-ModelsStatus "The model $name is ready. Select it in the box at the top, then press Start."
+            $message = "The model $name is ready. Select it in the box at the top, then press Start."
+            if ($cleanup) { $message += ' Forge could not clean up every backup. Check the model folder for .forge-old and .forge-retired files.' }
+            Set-ModelsStatus $message
         } {
             param($s, $code)
             $why = if ($script:stepError) { Format-StepError }
@@ -8074,7 +8147,7 @@ $script:newTransferJob = { [LlamaKillJob]::new() }
 $script:transferClock = { [Environment]::TickCount64 }
 
 function New-TransferOperation($claims, [scriptblock]$gate, [scriptblock]$settle) {
-    return [pscustomobject]@{ Claims = $claims; Gate = $gate; Settle = $settle; HintFailed = $false; UnsavedMismatch = $false }
+    return [pscustomobject]@{ Claims = $claims; Gate = $gate; Settle = $settle; HintFailed = $false; UnsavedMismatch = $false; CleanupFailed = $false }
 }
 
 function Test-TransferStep($s) {
@@ -17603,6 +17676,101 @@ if ($SelfTest) {
                     [Convert]::ToHexString([IO.File]::ReadAllBytes("$y.part")) -ceq [Convert]::ToHexString($yBytes)
             }
             Assert-Check ($safe -and $result -and -not $log.Requests) "the retry notice follows the proven result (MQ-notice-$noticeCase, safe $safe, result $result, saves $($log.Saves), starts $($log.Starts.Count))"
+        }
+    }
+
+    foreach ($swapCase in 'changed', 'skipped', 'hint', 'marker', 'catalog', 'cleanup', 'favorite') {
+        Invoke-WithModelTransfer {
+            $log.Phase = "publish $swapCase"
+            $detail.Mmproj = $pic; $detail.Mmprojs = @($pic)
+            $y = Join-Path $dir $pic.Name
+            $z = Join-Path $dir 'second.gguf'
+            $model.Files += [pscustomobject]@{ Name = 'second.gguf'; Rel = 'second.gguf'; Size = 40L; Sha = $sha }
+            [IO.File]::WriteAllBytes($z, [byte[]]::new(40))
+            Set-FileRecord $z $repo $sha 40
+            [IO.File]::WriteAllBytes("$y.part", [byte[]]::new(40))
+            [IO.File]::WriteAllBytes($final, [byte[]](6, 7))
+            Set-FileRecord $final $repo ('e' * 64) 2
+            Set-Favorite 'else/Other' $true
+            $spare = Join-Path $dir 'unrelated.forge-old'
+            [IO.File]::WriteAllBytes($spare, [byte[]](5))
+            Show-ModelDetail $detail
+            Invoke-CheckClick (Get-CheckAction)
+            $writer = $log.Starts[0]
+            if (-not $writer.Registered) { Assert-Check $false "start the update (MQ-publish-$swapCase)"; return }
+            [IO.File]::WriteAllBytes($writer.Output, [byte[]]::new(40))
+            Complete-CheckRun $writer
+            Complete-CheckRun $log.Starts[1] $sha
+            $log.First = $final; $log.Second = $y; $log.Skipped = $z
+            $log.Mode = $swapCase; $log.Moves = 0; $log.File = $script:modelsFile
+            $before = [IO.File]::ReadAllText($log.File)
+            $mark = Read-TransferMark $root $final
+            $oldMove = $script:moveFile
+            try {
+                if ($swapCase -eq 'marker') { $log.Hold = [IO.File]::Open("$final.forge-part", 'Open', 'Read', 'Read') }
+                $script:moveFile = {
+                    param($from, $to)
+                    $ev = $script:transferTest
+                    $ev.Moves++
+                    [IO.File]::Move($from, $to)
+                    if ($to -cne $ev.Second) { return }
+                    switch ($ev.Mode) {
+                        { $_ -in 'changed', 'skipped' } {
+                            $target = if ($ev.Mode -eq 'changed') { $ev.First } else { $ev.Skipped }
+                            $bytes = [byte[]]::new(40); $bytes[0] = 9
+                            [IO.File]::WriteAllBytes($target, $bytes)
+                            [IO.File]::SetLastWriteTimeUtc($target, [datetime]::UtcNow.AddMinutes(-5))
+                        }
+                        'hint' { Set-PartSource "$($ev.First).part" 'other/Small-GGUF' }
+                        'catalog' { $ev.Hold = [IO.File]::Open($ev.File, 'Open', 'Read', 'Read') }
+                        'cleanup' { $ev.Hold = [IO.File]::Open("$($ev.First).forge-old", 'Open', 'Read', 'Read') }
+                        'favorite' { Set-Favorite 'later/Other' $true }
+                    }
+                }
+                Complete-CheckRun $log.Starts[2] $sha
+            } finally {
+                $script:moveFile = $oldMove
+                if ($log.Hold) { $log.Hold.Dispose() }
+            }
+            $message = $ui.ModelsText.Text
+            $data = Get-ModelsData
+            $fresh = Get-ModelFileState $model $repo
+            $ready = $message -match 'is ready'
+            $safe = -not $script:activeTransfer -and -not [IO.Directory]::GetFiles($dir, '*.forge-lock').Length -and
+                [IO.File]::ReadAllBytes($spare)[0] -eq 5 -and 'else/Other' -cin @(Get-Favorites) -and -not $log.Requests
+            if ($swapCase -in 'cleanup', 'favorite') {
+                $result = $ready -and $log.Moves -eq 3 -and $data.files[$final].sha256 -ceq $sha -and
+                    $data.files[$y].sha256 -ceq $sha -and -not $data.parts[$part] -and -not [IO.File]::Exists("$final.forge-part")
+                if ($swapCase -eq 'cleanup') {
+                    $result = $result -and $message -match 'backup|clean up' -and [IO.File]::ReadAllBytes("$final.forge-old")[0] -eq 6
+                } else { $result = $result -and 'later/Other' -cin @(Get-Favorites) }
+            } else {
+                $result = -not $ready -and $data.files[$final].sha256 -ceq ('e' * 64) -and -not $data.files[$y] -and
+                    -not [IO.File]::Exists($y) -and [IO.FileInfo]::new("$y.part").Length -eq 40
+                if ($swapCase -eq 'changed') {
+                    $result = $result -and [IO.File]::ReadAllBytes($final)[0] -eq 9 -and
+                        [IO.File]::ReadAllBytes("$final.forge-old")[0] -eq 6 -and $message -match 'backup|forge-old' -and
+                        $message -notmatch 'No installed file changed'
+                } else {
+                    $result = $result -and [Convert]::ToHexString([IO.File]::ReadAllBytes($final)) -ceq '0607' -and
+                        [IO.FileInfo]::new($part).Length -eq 40 -and (Read-TransferMark $root $final).Seal -ceq $mark.Seal
+                }
+                if ($swapCase -eq 'hint') { $result = $result -and $data.parts[$part] -ceq 'other/Small-GGUF' -and $fresh.Blocked }
+                else { $result = $result -and [IO.File]::ReadAllText($log.File) -ceq $before }
+                if ($swapCase -eq 'skipped') { $result = $result -and [IO.File]::ReadAllBytes($z)[0] -eq 9 -and $fresh.Rows[1].State -ne 'verified' }
+                if ($swapCase -in 'marker', 'catalog') {
+                    $result = $result -and $fresh.Resume -and ($swapCase -ne 'catalog' -or $log.Moves -eq 3)
+                    if ($result) {
+                        Show-ModelDetail $detail
+                        Invoke-CheckClick (Get-CheckAction)
+                        if ($log.Starts.Count -eq 4) { Complete-CheckRun $log.Starts[-1] $sha }
+                        if ($log.Starts.Count -eq 5) { Complete-CheckRun $log.Starts[-1] $sha }
+                    }
+                    $result = $result -and $log.Starts.Count -eq 5 -and $ui.ModelsText.Text -match 'is ready' -and
+                        (Get-ModelsData).files[$y].sha256 -ceq $sha -and -not [IO.File]::Exists("$final.forge-old")
+                }
+            }
+            Assert-Check ($result -and $safe -and -not $script:activeTransfer) "the catalog commits the whole checked set (MQ-publish-$swapCase, safe $safe, result $result, ready $ready, moves $($log.Moves), starts $($log.Starts.Count))"
         }
     }
 
