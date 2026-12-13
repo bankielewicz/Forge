@@ -1171,7 +1171,10 @@ $script:updBusy = 'checking', 'updating', 'building', 'cloning'
 # state of the Update tab. A click that starts work refuses then, and the buttons of that work are off (review:
 # Download, Continue and Check it were on during a build of llama.cpp, and each click failed).
 # (also the speed test of the Performance page, which loads the model in the test server)
-function Test-WorkRuns { return [bool]($script:downloadQuit -or $script:activeTransfer -or $script:setupBusy -or $script:step -or $script:upd -in $script:updBusy -or $script:speedTest) }
+# Tray intent alone is not a close. A declined question opens admission again.
+$script:forgeEnded = $false
+function Test-WorkBlocked { return [bool]($script:forgeEnded -or $script:downloadQuit) }
+function Test-WorkRuns { return [bool]((Test-WorkBlocked) -or $script:activeTransfer -or $script:setupBusy -or $script:step -or $script:upd -in $script:updBusy -or $script:speedTest) }
 
 # Setup's own work runs: a download or an install of Setup, a build that Setup follows, or the Setup test.
 # The Setup page is not drawn again then (Update-Setup), because that would redraw the buttons of that work.
@@ -1645,7 +1648,7 @@ function Set-State([string]$s, [string]$text) {
     $addr = Get-ServerAddress
     $ui.AddrText.Text = if ($addr) { $addr } else { 'The port is not valid' }
     $busy = $s -in 'Loading', 'Ready'
-    $ui.StartBtn.IsEnabled = -not $busy
+    $ui.StartBtn.IsEnabled = -not $busy -and -not (Test-WorkBlocked)
     $ui.StopBtn.IsEnabled = $busy
     $ui.ModelBox.IsEnabled = -not $busy
     # stays editable for an outside server: a new port lets go of it
@@ -2187,6 +2190,7 @@ function Confirm-LaunchMemory([string]$For) {
     $w = @([LaunchCheck]::Evaluate($f, 'memory'))[0]
     $text = Protect-LogText ($w.Lines -join ' ')
     if (Confirm-User "$text Start anyway?" 'Forge') {
+        if (Test-WorkBlocked) { return $false }
         if ($For -eq 'Start') { Add-Log "Forge: $text" }
         $script:launchProblems = @($w.Lines[0])
         return $true
@@ -2362,6 +2366,7 @@ function Test-LaunchRefused([string]$For, [string]$Step, [string]$modelPath = ''
 }
 
 function Start-Server {
+    if (Test-WorkBlocked) { return }
     $script:launchProblems = @()     # a start that ended early leaves no question for this one
     # the work that runs, the port, the program, a key in the extra options (the command line can repeat it, so the
     # key must come from a file) and the settings: the gate, in the order of before
@@ -2400,7 +2405,7 @@ function Start-Server {
     $port = [string](Get-PortNumber)
     if ((Get-LlamaHealth $port) -ne 'none') { Add-Log "A llama-server already runs on port $port."; return }
     if (-not (Confirm-LaunchMemory 'Start')) { return }
-    if ($script:downloadQuit) { return }
+    if (Test-WorkBlocked) { return }
     $script:external = $false
     $script:activePort = $port
     $script:warnedPort = $false
@@ -3750,10 +3755,12 @@ function Start-ProgramsDownload([string]$backend, [switch]$Confirmed) {
     if (-not (Test-Path -LiteralPath $curl) -or -not (Test-Path -LiteralPath $tar)) { $ui.SetupText.Text = 'This Windows has no curl.exe or tar.exe. Build for this computer instead.'; return }
     $ui.SetupText.Text = 'Asking GitHub for the newest release...'
     $win.Dispatcher.Invoke([Action]{}, [Windows.Threading.DispatcherPriority]::Render)
+    if (Test-WorkBlocked) { return }
     try { $rel = Get-ReleaseDownloads $backend } catch { $ui.SetupText.Text = Get-NetworkHelp 'GitHub' $_; return }
     $mb = [math]::Round((($rel.Assets | Measure-Object size -Sum).Sum) / 1MB)
     if ((Get-FreeGB $script:ProgramsDir) * 1024 -lt $mb * 3) { $ui.SetupText.Text = "Not sufficient disk space: the download and its files need approximately $([math]::Round($mb * 3 / 1024, 1)) GB."; return }
     if (-not $Confirmed -and -not (Confirm-User "Download the ready programs of release $($rel.Release)?`n`nFor: $($backend.ToUpper())`nFiles: $(($rel.Assets | ForEach-Object { $_.name }) -join ', ')`nSize: $mb MB`nFrom: github.com/ggml-org/llama.cpp`n`nForge compares each file with the checksum that GitHub gives." 'Setup')) { try { Update-Setup } catch { }; return }
+    if (Test-WorkBlocked) { return }
     Remove-SetupTemp
     $down = Join-Path $script:ProgramsDir 'download'; $new = Join-Path $script:ProgramsDir 'bin.new'
     New-Item -ItemType Directory -Force -Path $down, $new | Out-Null
@@ -4002,6 +4009,7 @@ function Stop-SetupTest([string]$text, [bool]$passed) {
 
 # $modelPath and $ngl are given only by a test run; normally the selected model and the GPU are used
 function Start-SetupTest([string]$modelPath = '', [int]$ngl = -1) {
+    if (Test-WorkBlocked) { return }
     $script:launchProblems = @()     # this test asks no question about the memory
     if (Test-LaunchRefused 'SetupTest' 'work' $modelPath) { return }
     Set-ServerExe
@@ -4235,12 +4243,13 @@ function Add-SpeedRow($set, [bool]$loaded, [string]$why, [double]$gen = 0, [doub
     $script:speedTest.Plan.Add($row.R); $script:speedTest.Rows.Add($row)
 }
 function Start-SpeedTest {
+    if (Test-WorkBlocked) { return }
     $script:launchProblems = @()
     if (Test-LaunchRefused 'SpeedTest' 'work') { return }
     Set-ServerExe
     if (Test-LaunchRefused 'SpeedTest' 'model') { return }
     if (-not (Confirm-LaunchMemory 'SpeedTest')) { return }
-    if ($script:downloadQuit) { return }
+    if (Test-WorkBlocked) { return }
     $model = [string]$ui.ModelBox.SelectedItem.Path
     $ctx = $ui.CtxBox.Text.Trim()
     # the arguments of Start, taken one time: a box that changes during the test does not change its loads
@@ -7948,6 +7957,7 @@ function Start-ModelDownload($model, [string]$repo, [switch]$Confirmed, $View = 
     if ($fs.Notice) { $question += "`n$($fs.Notice)" }
     $selected = $script:mSelected; $tab = $script:mTab
     if (-not $Confirmed -and -not (Confirm-User $question 'Models')) { return }
+    if (Test-WorkBlocked) { return }
     if ($View -and ($selected -cne $script:mSelected -or $tab -cne $script:mTab -or $repo -cne $script:mShown -or
         -not @($script:mActionBtns | Where-Object { [object]::ReferenceEquals($_.Tag, $View) }).Count)) {
         Set-ModelsStatus 'Select the model again to see its current files.'
@@ -8126,19 +8136,21 @@ function Get-InstallList($rows) {
 
 # "Install all": one question that shows each command, then the installs run one after the other
 function Start-AllInstalls([switch]$Confirmed) {
-    if ($script:downloadQuit) { return }
+    if (Test-WorkBlocked) { return }
     $list = @(Get-InstallList $script:setupRows)
     if (-not $list.Count) { return }
     if (-not $Confirmed) {
         $show = ($list | ForEach-Object { "winget " + ((Get-InstallArgs $_.Name $_.State | Select-Object -First 3) -join ' ') + "   ($($_.Name))" }) -join "`n"
         if (-not (Confirm-User "Install these $($list.Count) tools, one after the other?`n`n$show`n`nEach command accepts the licence terms of its package for you. Windows can ask for permission for each one. If one install fails or needs a restart, the others wait." 'Setup')) { return }
     }
+    if (Test-WorkBlocked) { return }
     $script:installQueue = [System.Collections.Generic.List[string]]::new()
     foreach ($r in $list) { $script:installQueue.Add($r.Name) }
     Start-QueuedInstall
 }
 
 function Start-QueuedInstall {
+    if (Test-WorkBlocked) { return }
     while ($script:installQueue -and $script:installQueue.Count) {
         $name = $script:installQueue[0]; $script:installQueue.RemoveAt(0)
         $row = $script:setupRows | Where-Object { $_.Name -eq $name -and $_.Needed -and $_.State -ne 'found' -and -not $_.Installer } | Select-Object -First 1
@@ -8181,6 +8193,7 @@ function Start-ToolInstall($row, [switch]$Confirmed) {
         $size = if ($row.SizeGB) { "`n`nThis tool needs approximately $($row.SizeGB) GB on the disk." } else { '' }
         if (-not (Confirm-User "Install $($row.Name)?`n`nForge runs this command:`n$show`n`nThe command accepts the licence terms of the package for you. Windows can ask for permission.$size" 'Setup')) { return }
     }
+    if (Test-WorkBlocked) { return }
     $exe = $script:wingetExe; $arguments = [string[]]$list
     if ($script:setupSim['fake']) {
         # a test run: no install, only an exit code
@@ -8517,7 +8530,7 @@ function Update-TransferStep($s) {
 }
 
 function Start-Steps($list, [scriptblock]$done, [scriptblock]$fail, [scriptblock]$cancel) {
-    if ($script:activeTransfer -or $script:downloadQuit) { return }
+    if ($script:activeTransfer -or (Test-WorkBlocked)) { return }
     if ($list.Count) {
         $op = $list[0].Transfer
         foreach ($x in $list) {
@@ -8631,7 +8644,7 @@ function Get-FetchArgs {
 }
 
 function Start-Check {
-    if ($script:downloadQuit) { return }
+    if (Test-WorkBlocked) { return }
     # the speed test loads programs from bin: no work of the Update tab starts under it (nit 1 of the review)
     if ($script:speedTest) { Add-UpdLog 'Another task runs now. Try again when it is complete.'; return }
     if ($script:setupBusy) { Add-UpdLog 'Setup installs a tool now. Try again when it is complete.'; return }
@@ -8671,6 +8684,7 @@ function Get-BuildBackend([string]$maker, [bool]$hasCuda, [bool]$hasVulkan, [str
 function Test-BuildReady {
     Set-Upd $script:upd 'Checking the tools...'
     $win.Dispatcher.Invoke([Action]{}, [Windows.Threading.DispatcherPriority]::Render)
+    if (Test-WorkBlocked) { return $false }
     $list = Get-Prerequisites 'build' $script:RepoDir
     Show-Prerequisites $list
     $missing = @($list | Where-Object { -not $_.Ok -and $_.Required })
@@ -8685,11 +8699,13 @@ function Test-BuildReady {
     $maker = (Get-Hardware $script:RepoDir).Maker
     $b = Get-BuildBackend $maker ([bool](Find-Tool 'nvcc.exe')) ([bool]((Find-Tool 'glslc.exe') -and $env:VULKAN_SDK)) $cached $cachedV
     if ($b.Ask -and -not (Confirm-User $b.Ask 'Build')) { Add-UpdLog 'Not built: no GPU toolkit.'; return $false }
+    if (Test-WorkBlocked) { return $false }
     $script:buildCuda = if ($b.Name -eq 'cuda') { 'ON' } else { 'OFF' }
     $script:buildVulkan = if ($b.Name -eq 'vulkan') { 'ON' } else { 'OFF' }
     Add-UpdLog "The build is for: $($b.Name)."
     if ($script:state -in 'Loading', 'Ready') {
         if (-not (Confirm-User "The server must stop before the build, because Windows locks its files.`n`nStop the server now?" 'Build')) { Add-UpdLog 'Not built: the server runs.'; return $false }
+        if (Test-WorkBlocked) { return $false }
         Stop-Server
     }
     for ($i = 0; $i -lt 10 -and (Get-BuildFolderUsers).Count; $i++) { Start-Sleep -Milliseconds 300 }
@@ -8888,6 +8904,7 @@ function Start-GoBack([switch]$Confirmed) {
     $ask = if ($mix) { "Put the copy of the last build that works back?`n`nThe programs in bin are a mix of two builds (a build failed). They are removed." }
            else { "Go back to the previous build?`n`nThe programs of the current build stay in bin.went-back until the previous build reaches Ready. Go forward puts them back." }
     if (-not $Confirmed -and -not (Confirm-User $ask 'Go back')) { return }
+    if (Test-WorkBlocked) { return }
     try {
         if ($mix) {
             Restore-Folder $bin $old
@@ -8917,6 +8934,7 @@ function Start-GoForward([switch]$Confirmed) {
     $users = @(Get-BuildFolderUsers)
     if ($users.Count) { Add-UpdLog "Stop the programs of this build first: $(($users | ForEach-Object { $_.ProcessName }) -join ', ')."; return }
     if (-not $Confirmed -and -not (Confirm-User "Go forward to the build that Go back replaced?`n`nThe build of now becomes the copy again, so Go back works again." 'Go forward')) { return }
+    if (Test-WorkBlocked) { return }
     try {
         [System.IO.Directory]::Move($bin, $old)
         try { [System.IO.Directory]::Move($went, $bin) } catch { [System.IO.Directory]::Move($old, $bin); throw }
@@ -8975,7 +8993,7 @@ function Restore-Programs {
 }
 
 function Start-Build([switch]$Checked) {
-    if ($script:downloadQuit) { return }
+    if (Test-WorkBlocked) { return }
     # the speed test loads programs from bin: no work of the Update tab starts under it (nit 1 of the review)
     if ($script:speedTest) { Add-UpdLog 'Another task runs now. Try again when it is complete.'; return }
     if ($script:setupBusy) { Add-UpdLog 'Setup installs a tool now. Try again when it is complete.'; return }
@@ -9009,7 +9027,7 @@ function Start-Build([switch]$Checked) {
 # ---- update ----
 
 function Start-Update {
-    if ($script:downloadQuit) { return }
+    if (Test-WorkBlocked) { return }
     # the speed test loads programs from bin: no work of the Update tab starts under it (nit 1 of the review)
     if ($script:speedTest) { Add-UpdLog 'Another task runs now. Try again when it is complete.'; return }
     if ($script:setupBusy) { Add-UpdLog 'Setup installs a tool now. Try again when it is complete.'; return }
@@ -9031,6 +9049,7 @@ function Start-Update {
         if (-not $s.Release) { Add-UpdLog 'Not updated: no release tag found. Press Check now.'; return }
         if ($s.RelPast -gt 0 -and -not (Confirm-User "Go back to release $($s.Release)?`n`nThe folder holds development code, $($s.RelPast) commits after that release. The switch leaves those changes out. None of your own files is deleted." 'Switch to the release')) { return }
     }
+    if (Test-WorkBlocked) { return }
     if (-not (Test-BuildReady)) { Update-Versions; return }
     Set-Upd 'updating' 'Getting the source...'
     $back = { Update-Versions }
@@ -9064,7 +9083,7 @@ function Start-Update {
 # ---- clone ----
 
 function Start-Clone {
-    if ($script:downloadQuit) { return }
+    if (Test-WorkBlocked) { return }
     # the speed test loads programs from bin: no work of the Update tab starts under it (nit 1 of the review)
     if ($script:speedTest) { Add-UpdLog 'Another task runs now. Try again when it is complete.'; return }
     if ($script:setupBusy) { Add-UpdLog 'Setup installs a tool now. Try again when it is complete.'; return }
@@ -9087,6 +9106,7 @@ function Start-Clone {
     $missing = @($list | Where-Object { -not $_.Ok -and $_.Required })
     if ($missing) { foreach ($m in $missing) { Add-UpdLog "Missing: $($m.Name). Fix: $($m.Fix)" }; return }
     if (-not (Confirm-User "Clone llama.cpp?`n`nFrom: $repoUrl`nTo: $target`n`nThis downloads approximately 700 MB." 'Clone')) { return }
+    if (Test-WorkBlocked) { return }
     Set-Upd 'cloning' 'Cloning...'
     $script:cloneTarget = $target
     # a full clone: the build number is the count of all commits, a shallow clone gives a wrong one
@@ -9327,6 +9347,7 @@ $ui.QuitAnywayBtn.Add_Click({
 function Confirm-DownloadQuit($w) {
     $pending = @{ Owner = $script:activeTransfer; Step = $script:step; Window = $w; Phase = 'asking' }
     $script:downloadQuit = $pending
+    $ui.StartBtn.IsEnabled = $false
     try {
         $question = "A model download runs now. It continues at the same place the next time.`nIf Forge cannot confirm the stop, the file may have to start again.`n`nStop it and close the window?"
         if (-not (Confirm-User $question 'Close')) { return $false }
@@ -9352,6 +9373,7 @@ function Confirm-DownloadQuit($w) {
     } finally {
         if ($pending.Phase -eq 'asking' -and [object]::ReferenceEquals($pending, $script:downloadQuit)) {
             $script:downloadQuit = $null
+            $ui.StartBtn.IsEnabled = -not $script:forgeEnded -and $script:state -notin 'Loading', 'Ready'
         }
     }
 }
@@ -9407,7 +9429,8 @@ function Confirm-Quit($w = $win) {
 }
 
 # What ends with Forge: the loading progress, the timers, the server and the server of the Setup test.
-function Stop-ForgeRun {
+function Stop-ForgeRun([switch]$Closing) {
+    if ($Closing) { $script:forgeEnded = $true; $ui.StartBtn.IsEnabled = $false }
     $loadProg.Stop()
     $timer.Stop(); $taskTimer.Stop(); $runner.Stop(); try { $script:testRunner.Stop() } catch { }
 }
@@ -9427,7 +9450,7 @@ function Invoke-Closing($e, $w = $win) {
         return
     }
     if ($script:downloadQuit) { $script:downloadQuit.Phase = 'finished' }
-    Stop-ForgeRun
+    Stop-ForgeRun -Closing
 }
 
 function Hide-ForgeWindow($w = $win) { $w.Hide(); Show-TrayTip }
@@ -9435,6 +9458,7 @@ function Hide-ForgeWindow($w = $win) { $w.Hide(); Show-TrayTip }
 # Quit (the tray menu): ask as Close asks, then end. The questions need the window, and WPF refuses Show inside
 # Closing, so the window shows first when a job runs. With no job, a window in the tray closes as it is.
 function Invoke-Quit($w = $win) {
+    if ($script:forgeEnded) { return }
     if ($script:downloadQuit) {
         if ($script:downloadQuit.Phase -eq 'waiting') {
             Show-ForgeWindow $w
@@ -18410,6 +18434,8 @@ if ($SelfTest) {
         Invoke-WithModelTransfer {
             $log.Phase = 'Quit'
             $prior = @{}
+            $prior.forgeEnded = $script:forgeEnded
+            $startEnabled = $ui.StartBtn.IsEnabled
             $ends = 'loadProg', 'timer', 'taskTimer', 'runner', 'testRunner'
             foreach ($n in ($ends + @('trayOn','quitting','downloadQuit'))) {
                 $prior[$n] = Get-Variable $n -Scope Script -ErrorAction Ignore -ValueOnly
@@ -18456,6 +18482,7 @@ if ($SelfTest) {
                 }
                 & $exercise
             } finally {
+                $ui.StartBtn.IsEnabled = $startEnabled
                 if ($bar) { $bar.Visibility = $beforeBar; $bar.Tag = $null }
                 if ($script:step.Run.ReadHold) { $script:step.Run.ReadHold.Dispose() }
                 Set-Item function:script:Hide-ForgeWindow $hideBefore
@@ -18643,6 +18670,84 @@ if ($SelfTest) {
         Assert-Check ((Test-CheckEnds 1) -and $log.Jobs[0].Closes -eq 1 -and -not $owner.Claims.Count -and
             $r.Stops -eq 1 -and $log.Questions -eq 1 -and -not $script:activeTransfer -and
             $fresh.Action -eq 'restart' -and $fresh.Have -eq 0 -and [IO.File]::Exists($r.Output)) "only the button forces Close without a tray and the file must restart (MQ-tray-force, action $($fresh.Action), have $($fresh.Have))"
+    }
+
+    function Invoke-WithAdmissionCheck([scriptblock]$casesForAdmission) {
+        Invoke-WithQuitCheck {
+            $log.Phase = 'admission'; $log.Preflight = 0; $log.Effects = 0
+            $savedEdges = @{}
+            $savedProblems = $script:launchProblems
+            try {
+                foreach ($n in 'Test-LaunchRefused','Test-KeyFileEmpty','New-ApiKey','Get-ApiKey','Get-KeyFileProblem',
+                    'Get-ServerArgs','Test-ServerOption','Get-ToolOutput','Save-Settings','Get-LlamaHealth','Confirm-LaunchMemory') {
+                    $savedEdges[$n] = (Get-Item "function:$n").ScriptBlock
+                    $edge = if ($n -eq 'Test-LaunchRefused') {
+                        { $script:transferTest.Preflight++; return $true }
+                    } else {
+                        { $script:transferTest.Effects++; return $false }
+                    }
+                    Set-Item "function:script:$n" $edge
+                    Set-Item "function:$n" $edge
+                }
+                $ui.StartBtn.IsEnabled = $true
+                & $casesForAdmission
+            } finally {
+                foreach ($n in $savedEdges.Keys) { Set-Item "function:script:$n" $savedEdges[$n] }
+                $script:launchProblems = $savedProblems
+            }
+        }
+    }
+
+    Invoke-WithAdmissionCheck {
+        Start-ModelDownload $model $repo -Confirmed
+        $r = $log.Starts[0]
+        Invoke-CheckClick $ui.StartBtn
+        $ordinary = $log.Preflight -eq 1
+        $log.Preflight = 0
+        $log.Answer = $false
+        $log.During = { Invoke-CheckClick $ui.StartBtn }
+        Invoke-Quit $frame
+        Assert-Check (-not $log.Preflight -and -not $log.Effects -and -not $r.Stops -and (Test-CheckEnds 0)) "Start stays out of preparation while Quit asks (MQ-admission-asking, calls $($log.Preflight))"
+        $log.Preflight = 0
+        Invoke-CheckClick $ui.StartBtn
+        Assert-Check ($ordinary -and $log.Preflight -eq 1 -and $ui.StartBtn.IsEnabled -and $script:activeTransfer -and $log.Questions -eq 1) 'Start reaches the normal gate during a model download and after No (MQ-admission-no)'
+        $log.Preflight = 0; $log.Answer = $true; $log.During = $null
+        Invoke-Quit $frame
+        Invoke-CheckClick $ui.StartBtn
+        $waiting = $log.Preflight
+        $log.Now += 30000
+        Update-Tasks
+        Invoke-CheckClick $waitBtn
+        Invoke-CheckClick $ui.StartBtn
+        Assert-Check (-not $waiting -and -not $log.Preflight -and -not $log.Effects -and $bar.Visibility -eq 'Collapsed' -and
+            $r.Stops -eq 1 -and (Test-CheckEnds 0)) "Start cannot prepare while waiting or after Keep waiting (MQ-admission-wait, before $waiting, total $($log.Preflight))"
+    }
+
+    foreach ($idleClose in 'tray','direct') {
+        Invoke-WithAdmissionCheck {
+            $log.Phase = "admission $idleClose"
+            $script:trayOn = $idleClose -eq 'tray'
+            $kept = Join-Path $root 'kept.txt'
+            [IO.File]::WriteAllText($kept, 'keep')
+            [IO.Directory]::Delete($dir)
+            Show-ModelDetail $detail
+            $button = Get-CheckAction
+            $log.During = {
+                if ($script:trayOn) { Invoke-Quit $frame } else { $frame.Close() }
+                $log.ClosedFirst = Test-CheckEnds 1
+                Send-CheckWork
+            }
+            Invoke-CheckClick $button
+            $disk = -not [IO.Directory]::Exists($dir) -and [IO.File]::ReadAllText($kept) -ceq 'keep' -and
+                [IO.Directory]::GetFiles($root, '*', 'AllDirectories').Count -eq 1 -and -not [IO.File]::Exists($script:modelsFile)
+            $idle = -not $log.Starts.Count -and -not $script:activeTransfer -and -not $script:step -and -not $script:steps.Count -and
+                -not $script:dl -and -not $script:setupBusy -and -not $log.Jobs.Count
+            Assert-Check ($log.ClosedFirst -and $disk -and $idle -and $log.Questions -eq 1 -and -not $frame.Shown -and
+                -not $log.Hidden -and -not $log.Requests -and (Test-CheckEnds 1)) "a late Download answer cannot create files or a writer after Close (MQ-admission-answer-$idleClose, closed $($log.ClosedFirst), disk $disk, idle $idle)"
+            Invoke-CheckClick $ui.StartBtn
+            Assert-Check ($log.Replies -eq 1 -and -not $log.Entered -and -not $log.Preflight -and -not $log.Effects -and
+                (Test-CheckEnds 1)) "a delayed queue and Start stay idle after shutdown (MQ-admission-final-$idleClose, entered $($log.Entered), preparation $($log.Preflight))"
+        }
     }
 
     $pumpHf = { param($max) for ($i = 0; $i -lt $max -and ($script:hfJobs.Count -or $script:fitQueue.Count); $i++) { Start-Sleep -Milliseconds 100; Update-HfJobs } }
