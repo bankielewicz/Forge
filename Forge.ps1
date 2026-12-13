@@ -4999,10 +4999,20 @@ function Get-TransferPlan($t, $claims = $null) {
 
 $script:renameTransfer = { param($from, $to) [IO.File]::Move($from, $to) }
 
-# The caller keeps the receipt even when a rename succeeds and its check fails.
+# Existing callers can only move within one folder.
 function Move-TransferFile([string]$from, [string]$to, $facts, $receipt = @{}, $prior = $null, $rename = $script:renameTransfer) {
-    if ((Test-UserFileBlocked $from) -or (Test-UserFileBlocked $to) -or
-        [IO.Path]::GetDirectoryName($from) -cne [IO.Path]::GetDirectoryName($to) -or (Get-TransferFacts $to)) { throw 'The move is blocked.' }
+    if ([IO.Path]::GetDirectoryName($from) -cne [IO.Path]::GetDirectoryName($to)) { throw 'The move is blocked.' }
+    Invoke-TransferMove $from $to $facts $receipt $prior $rename
+}
+
+# The caller keeps the receipt even when a rename succeeds and its check fails.
+function Invoke-TransferMove([string]$from, [string]$to, $facts, $receipt, $prior, $rename, $member = $null) {
+    if ($member) {
+        Assert-DatasetMove $script:activeTransfer $member $from $to $facts $prior
+    } elseif (-not [string]::Equals([IO.Path]::GetDirectoryName($from), [IO.Path]::GetDirectoryName($to), [StringComparison]::Ordinal)) {
+        throw 'The move is blocked.'
+    }
+    if ((Test-UserFileBlocked $from) -or (Test-UserFileBlocked $to) -or (Get-TransferFacts $to)) { throw 'The move is blocked.' }
     $h = [IO.File]::Open($from, 'Open', 'Read', 'Delete')
     try {
         $handle = $h.SafeFileHandle
@@ -5110,7 +5120,7 @@ function Assert-PreparedTransfer($s, $claims, $index) {
 }
 
 # Call only before a launch or after the exact writer has exited. An uncertain end leaves the mark alone.
-function Complete-TransferPart($attempt, [switch]$BeforeStart) {
+function Complete-TransferPart($attempt, [switch]$BeforeStart, $writerProof = $null) {
     try {
         $t = $attempt.Target
         if (-not (Test-TransferClaim $t $attempt.Claims) -or
@@ -5125,6 +5135,9 @@ function Complete-TransferPart($attempt, [switch]$BeforeStart) {
         if ($BeforeStart) {
             if (-not $attempt.Prepared -or $facts.Key -cne $attempt.Facts.Key) { return $false }
             $prior = $attempt.Prepared
+        } elseif ($t.Final) {
+            if (-not $writerProof -or -not $writerProof.Matches($attempt.Work)) { return $false }
+            $prior = $writerProof
         }
         Move-TransferFile $attempt.Work $t.Part $facts $receipt $prior
         $after = Get-TransferFacts $t.Part
@@ -6119,21 +6132,33 @@ function Assert-DatasetOwner($plan) {
     if (-not $plan.Store.Equals($script:datasetsFile) -or -not $m.Root.Equals((Get-DatasetRoot $script:ModelsDir)) -or
         -not $plan.Id.Equals((Get-DatasetIdentity $m)) -or
         -not $plan.Dir.Equals([IO.Path]::Combine($m.Root, '_train', 'datasets', $plan.Id)) -or
+        -not $plan.Dir.Equals($plan.State.Dir) -or -not $plan.State.Parts.Equals([IO.Path]::Combine($plan.Dir, 'parts')) -or
+        -not $plan.State.Marker.Equals([IO.Path]::Combine($plan.State.Parts, '.forge-owner')) -or
         -not (Test-DatasetFolders $plan.State.Parts) -or
-        -not (Test-DatasetHandle $plan.Handle ([IO.Path]::Combine($plan.Dir, 'parts', '.forge-owner')) $plan.Id)) {
+        -not (Test-DatasetHandle $plan.Handle $plan.State.Marker $plan.Id)) {
         throw 'The folder of this split changed. Check the files again.'
     }
 }
 
-function Assert-DatasetCatalog($plan) {
-    $data = Get-DatasetsData -Fresh
+function Get-DatasetMappingKey($data, $manifest) {
+    foreach ($pair in $data.mappings) {
+        if ($pair.repo.Equals($manifest.Repo) -and $pair.config.Equals($manifest.Config)) {
+            return (ConvertTo-Json -Compress -InputObject @($pair.ask, $pair.answer))
+        }
+    }
+    return ''
+}
+
+function Assert-DatasetCatalog($plan, $data = (Get-DatasetsData -Fresh)) {
     $exists = [IO.File]::Exists($plan.Store)
     if (-not $data -or ($plan.Catalog -and -not $exists) -or
+        -not $plan.Mapping.Equals((Get-DatasetMappingKey $data $plan.Manifest)) -or
         -not $plan.Entry.Equals((Get-DatasetEntryKey $data $plan.Manifest))) { throw 'The saved split changed. Select it again.' }
     $plan.Catalog = $exists
 }
 
-function Assert-DatasetMember($op, $member, $attempt = $null) {
+# A file ID alone does not prove the spelling used by the trainer.
+function Assert-DatasetPaths($op, $member) {
     $plan = $op.Dataset; $t = $member.Target
     $file = $plan.Manifest.Files[$member.Index]
     $dir = [IO.Path]::Combine($plan.Dir, 'parts')
@@ -6148,12 +6173,30 @@ function Assert-DatasetMember($op, $member, $attempt = $null) {
         -not $t.Part.Equals([IO.Path]::Combine($dir, $file.Name + '.part')) -or
         -not $t.Final.Equals([IO.Path]::Combine($plan.Dir, $file.Name)) -or
         -not $t.Part.Equals($member.Row.Part) -or -not $t.Final.Equals($member.Row.Path) -or
-        (Test-UserFileBlocked $t.Part) -or (Test-UserFileBlocked $t.Final)) { throw 'The split changed.' }
+        (Test-UserFileBlocked $t.Part) -or (Test-UserFileBlocked $t.Final) -or
+        (-not $plan.ReadOnly -and -not (Test-TransferClaim $t $op.Claims))) { throw 'The split changed.' }
+    $staged = Get-DatasetEntries $dir
+    $files = Get-DatasetEntries $plan.Dir
+    $leaf = $file.Name + '.part'
+    $mark = $stem + '.forge-part'
+    if (($staged[$leaf] -and -not (Test-DatasetFile $staged[$leaf] $leaf)) -or
+        ($staged[$mark] -and -not (Test-DatasetFile $staged[$mark] $mark)) -or
+        ($files[$file.Name] -and -not (Test-DatasetFile $files[$file.Name] $file.Name))) {
+        throw 'A file name changed. Check the split folder.'
+    }
+}
+
+function Assert-DatasetMember($op, $member, $attempt = $null) {
+    Assert-DatasetPaths $op $member
+    $t = $member.Target
     Assert-ModelFiles $t
     $current = Get-TransferPlan $t $op.Claims
     if ($current.Action -in 'blocked','busy') { throw $current.Reason }
     if ($attempt) {
+        $work = $attempt.Id + '.forge-work'
         if (-not [object]::ReferenceEquals($t, $attempt.Target) -or -not [object]::ReferenceEquals($attempt.Claims, $op.Claims) -or
+            -not $attempt.Work.Equals([IO.Path]::Combine($t.Dir, $work)) -or
+            -not (Test-DatasetFile ((Get-DatasetEntries $t.Dir)[$work]) $work) -or
             $current.Action -ne 'restart' -or $current.Mark.Seal -cne $attempt.Mark.Seal) { throw 'The writer changed.' }
     } elseif ($current.Key -cne $member.Plan.Key -or $current.Action -ne $member.Plan.Action) { throw 'The part changed.' }
 }
@@ -6162,11 +6205,16 @@ function Assert-DatasetResult($s, [switch]$Writing) {
     if (-not (Test-TransferStep $s) -or -not [object]::ReferenceEquals($s.Transfer, $script:dl.Transfer) -or
         $s.Writer -ne [bool]$Writing -or ($script:taskCancel -and -not $Writing)) { throw 'The split stopped.' }
     Assert-DatasetOwner $s.Transfer.Dataset
+    Assert-DatasetCatalog $s.Transfer.Dataset
     Assert-DatasetMember $s.Transfer $s.Member $s.Run.Attempt
 }
 
 function Assert-DatasetBatch($op, $stepNow = $null) {
     $plan = $op.Dataset
+    if ($stepNow -and (-not (Test-TransferStep $stepNow) -or -not $script:setupBusy -or $script:taskCancel -or
+        $script:upd -in $script:updBusy -or $script:speedTest -or -not [object]::ReferenceEquals($op, $script:dl.Transfer))) {
+        throw 'The split stopped. Check the files before trying again.'
+    }
     Assert-DatasetOwner $plan
     Assert-DatasetCatalog $plan
     $state = Measure-DatasetFiles $plan.Manifest $plan.Record $plan.Handle
@@ -6252,6 +6300,7 @@ function Start-DatasetTransfer($plan) {
                 $s.Member.Checked = @{ Proof = $s.Run.InputProof; Facts = $proof.Facts; Sha = $s.Run.Digest }
                 $batch.Checked.Add($s.Member)
                 Assert-DatasetBatch $s.Transfer $s
+                if (-not $script:steps.Count) { Complete-DatasetPublication $s.Transfer }
             } -Transfer $op -Member $member))
         }
         Assert-DatasetBatch $op
@@ -6259,7 +6308,10 @@ function Start-DatasetTransfer($plan) {
         $script:dl = @{ Backend = 'dataset'; Transfer = $op; Release = $m.Split; Dir = $plan.Dir }
         $script:setupBusy = $true
         Start-Steps $list {
-            Stop-SetupWork 'The files passed their checks.'
+            $result = $script:dl.Transfer.Dataset
+            if (-not $result.Confirmed) { Stop-SetupWork 'Forge could not confirm the saved split. Check the files and saved datasets before trying again.' }
+            elseif ($result.CleanupFailed) { Stop-SetupWork 'Installed. Check the parts folder. Forge could not remove every retired record.' }
+            else { Stop-SetupWork 'Installed. All files passed their checks.' }
         } {
             param($s, $code)
             $why = if ($script:stepError) { Format-StepError } else { "The download stopped with code $code. Check the connection." }
@@ -6278,6 +6330,180 @@ function Start-DatasetTransfer($plan) {
             Close-TransferClaims $claims
             Close-DatasetHandle $plan
         }
+    }
+}
+
+# The last checksum still owns the queue, the version and every writable member.
+function Assert-DatasetQueue($op) {
+    $plan = $op.Dataset
+    if (-not $plan -or -not (Test-TransferStep $script:step) -or
+        -not [object]::ReferenceEquals($script:step.Transfer, $op) -or -not [object]::ReferenceEquals($script:dl.Transfer, $op) -or
+        -not $script:setupBusy -or $script:step.Writer -or $script:steps.Count -or
+        $plan.Checked.Count -ne $plan.Members.Count -or $plan.Members.Count -ne $plan.Manifest.Files.Count) {
+        throw 'The split no longer owns this check.'
+    }
+    Assert-DatasetOwner $plan
+}
+
+# Check the actual input again. Only a confirmed move can change its name.
+function Assert-DatasetCheck($op, $member) {
+    $t = $member.Target
+    $check = $member.Checked
+    $path = if ($member.Final -or $member.Move.Moved) { $t.Final } else { $t.Part }
+    if (-not [object]::ReferenceEquals($op.Dataset.Checked[$member.Index], $member) -or
+        -not $check.Proof -or $check.Facts.Size -ne $t.Size -or -not $t.Sha.Equals($check.Sha) -or
+        -not $check.Proof.Matches($path) -or (Get-TransferFacts $path).Key -cne $check.Facts.Key) {
+        throw 'A checked file changed.'
+    }
+    if (-not $member.Move.Moved) {
+        Assert-DatasetMember $op $member
+        return
+    }
+    Assert-DatasetPaths $op $member
+    if ($member.Final -or -not $member.Move.Confirmed -or -not $member.Move.Proof.Matches($path) -or
+        (Get-TransferFacts $t.Part) -or (Get-TransferFacts $t.Old)) { throw 'The destination changed.' }
+    $marker = $t.Marker
+    if ($member.Retirement.Moved) {
+        $marker = $member.Retired
+        if (-not $member.Retirement.Confirmed -or -not $member.Retirement.Proof.Matches($marker) -or
+            (Get-TransferFacts $t.Marker)) { throw 'Check the retired record.' }
+    }
+    if (-not (Test-ModelFileProof $t.Accepted.Record $marker) -or
+        (Read-TransferMark $t.Root $t.Path $marker).Seal -cne $member.Plan.Mark.Seal) { throw 'The record changed.' }
+}
+
+# Only this proved pair can cross the boundary of parts. Reversal needs its own live source.
+function Assert-DatasetMove($op, $member, $from, $to, $facts, $prior) {
+    Assert-DatasetQueue $op
+    $plan = $op.Dataset
+    if ($plan.ReadOnly -or $plan.Committed -or $plan.Uncertain -or -not $member -or $member.Final -or
+        -not $prior -or -not [object]::ReferenceEquals($facts, $member.Checked.Facts)) { throw 'The move is blocked.' }
+    Assert-DatasetCatalog $plan
+    Assert-DatasetPaths $op $member
+    $t = $member.Target
+    if ($from.Equals($t.Part) -and $to.Equals($t.Final)) {
+        if ($script:taskCancel -or $member.Move.Moved -or -not [object]::ReferenceEquals($prior, $member.Checked.Proof)) {
+            throw 'The split changed.'
+        }
+        Assert-DatasetCheck $op $member
+    } elseif ($from.Equals($t.Final) -and $to.Equals($t.Part)) {
+        if (-not $member.Move.Confirmed -or -not [object]::ReferenceEquals($prior, $member.Move.Proof) -or
+            -not $prior.Matches($from)) { throw 'The installed file changed.' }
+    } else { throw 'The move is blocked.' }
+}
+
+# Check the full set again after formatting the record, just before replacing it.
+function Assert-DatasetPublication($op) {
+    Assert-DatasetQueue $op
+    $plan = $op.Dataset
+    if ($script:taskCancel -or $script:upd -in $script:updBusy -or $script:speedTest -or
+        $plan.Committed -or $plan.Uncertain -or -not $plan.NextRecord) { throw 'The split stopped.' }
+    Assert-DatasetCatalog $plan
+    $actual = Measure-DatasetFiles $plan.Manifest $plan.NextRecord $plan.Handle
+    if (-not $actual.Complete -or -not $actual.Owned) { throw 'The split folder changed.' }
+    foreach ($member in $plan.Members) {
+        Assert-DatasetCheck $op $member
+        if (-not $member.Final -and (-not $member.Move.Confirmed -or
+            ($member.Plan.Mark -and -not $member.Retirement.Confirmed))) { throw 'A file is still staged.' }
+    }
+}
+
+# Restore records first, then data, in reverse order. Keep an unknown file where it is.
+function Restore-DatasetMoves($op) {
+    $plan = $op.Dataset
+    $ok = $true
+    for ($i = $plan.Members.Count - 1; $i -ge 0; $i--) {
+        $member = $plan.Members[$i]
+        if (-not $member.Retirement.Moved) { continue }
+        try {
+            $t = $member.Target
+            Assert-DatasetQueue $op
+            Assert-DatasetCatalog $plan
+            Assert-DatasetPaths $op $member
+            if ((Read-TransferMark $t.Root $t.Path $member.Retired).Seal -cne $member.Plan.Mark.Seal) { throw 'The record changed.' }
+            Restore-ModelMove $member.Retirement $member.Retired $t.Marker $member.MarkerFacts
+        } catch { $ok = $false }
+    }
+    for ($i = $plan.Members.Count - 1; $i -ge 0; $i--) {
+        $member = $plan.Members[$i]
+        if (-not $member.Move.Moved) { continue }
+        try {
+            $t = $member.Target
+            $back = @{}
+            Invoke-TransferMove $t.Final $t.Part $member.Checked.Facts $back $member.Move.Proof $script:renameTransfer $member
+            if (-not $back.Confirmed -or -not $back.Proof.Matches($t.Part) -or
+                -not $member.Move.Proof.Matches($t.Part)) { throw 'Check the restored file.' }
+        } catch { $ok = $false }
+    }
+    foreach ($member in $plan.Members) {
+        try { Assert-DatasetMember $op $member } catch { $ok = $false }
+    }
+    return $ok
+}
+
+function Complete-DatasetPublication($op) {
+    Assert-DatasetQueue $op
+    $plan = $op.Dataset
+    $manifest = $plan.Manifest
+    $proofs = @(foreach ($member in $plan.Members) {
+        Assert-DatasetCheck $op $member
+        $check = $member.Checked
+        @{ Id = $plan.Id; Name = $member.Row.Name; Path = $member.Target.Final
+            Size = $check.Facts.Size; Written = $check.Facts.Written; Sha = $check.Sha }
+    })
+    try {
+        foreach ($member in $plan.Members) {
+            if ($member.Final) { continue }
+            $t = $member.Target
+            $member.Move = @{}
+            Invoke-TransferMove $t.Part $t.Final $member.Checked.Facts $member.Move $member.Checked.Proof $script:renameTransfer $member
+        }
+        foreach ($member in $plan.Members) {
+            Assert-DatasetCheck $op $member
+            if ($member.Final -or -not $member.Plan.Mark) { continue }
+            Assert-DatasetQueue $op
+            Assert-DatasetCatalog $plan
+            if ($script:taskCancel -or $member.Plan.Mark.Phase -cne 'stable') { throw 'Check the part record.' }
+            $t = $member.Target
+            $member.MarkerFacts = Get-TransferFacts $t.Marker
+            $member.Retired = [IO.Path]::Combine($t.Dir, [guid]::NewGuid().ToString('N') + '.forge-retired')
+            $member.Retirement = @{}
+            Move-TransferFile $t.Marker $member.Retired $member.MarkerFacts $member.Retirement $t.Accepted.Record
+        }
+        if (-not (Save-DatasetInstallation $manifest $proofs $op) -or -not $plan.Committed) { throw 'Check the saved split.' }
+    } catch {
+        if ($plan.Committed -or $plan.Uncertain) { return }
+        if (-not $plan.ReadOnly -and -not (Restore-DatasetMoves $op)) {
+            throw 'Forge could not restore the whole split. Check the files and records in the split folder before trying again.'
+        }
+        throw 'Forge could not save the split. Close programs using these files and check the saved datasets before trying again.'
+    }
+
+    # Read through the ordinary index with the same owner. Never reverse a committed set.
+    try {
+        Assert-DatasetQueue $op
+        $saved = Get-DatasetInstallation $manifest.Repo $manifest.Config $manifest.Split $manifest $plan.Handle
+        if (-not $saved.Installed -or -not $saved.Ready -or -not $plan.Id.Equals($saved.Id) -or
+            (Get-ModelCatalogBytes $plan.Store) -cne $plan.SavedBytes) { return }
+        foreach ($member in $plan.Members) {
+            if (-not $member.Checked.Proof.Matches($member.Target.Final)) { return }
+        }
+        $plan.Confirmed = $true
+    } catch { return }
+    foreach ($member in $plan.Members) {
+        if (-not $member.Retirement.Moved) { continue }
+        try {
+            Assert-DatasetQueue $op
+            Assert-DatasetPaths $op $member
+            $t = $member.Target
+            $path = $member.Retired
+            if ((Test-UserFileBlocked $path) -or (Get-TransferFacts $t.Marker) -or
+                (Get-TransferFacts $path).Key -cne $member.MarkerFacts.Key -or
+                (Read-TransferMark $t.Root $t.Path $path).Seal -cne $member.Plan.Mark.Seal -or
+                -not $member.Retirement.Confirmed -or -not $member.Retirement.Proof.RemoveMovedFile($path)) {
+                throw 'Check the retired record.'
+            }
+        } catch { $plan.CleanupFailed = $true }
     }
 }
 
@@ -6354,7 +6580,7 @@ function Test-DatasetKey($set, $repo, $config, $split, $root) {
 
 # A name asks for the installed version. A manifest asks only about that exact version.
 # Never cache this status. Both the root and the membership may change between reads.
-function Get-DatasetInstallation($repo, $config, $split, $manifest = $null) {
+function Get-DatasetInstallation($repo, $config, $split, $manifest = $null, $handle = $null) {
     $bad = @{ State = 'Unavailable'; Reason = 'The split name is invalid.'; Installed = $false; Ready = $false; Owned = $false }
     if (-not (Test-DatasetTarget $repo $config $split)) { return $bad }
     $data = Get-DatasetsData -Fresh
@@ -6373,7 +6599,7 @@ function Get-DatasetInstallation($repo, $config, $split, $manifest = $null) {
         $bad.Reason = 'The split or models folder has changed.'
         return $bad
     }
-    $state = Measure-DatasetFiles $manifest $record
+    $state = Measure-DatasetFiles $manifest $record $handle
     if (-not $state.Complete) {
         if ($lookup -and $state.State -eq 'Incomplete') {
             $state.State = 'Unavailable'; $state.Reason = 'A checked file is missing from this split.'
@@ -6397,7 +6623,7 @@ function Get-DatasetFileState($manifest) {
 
 # The caller supplies one successful check per final, including the time seen at that check.
 # A failed publication must leave the earlier entry and the choices on disk intact.
-function Save-DatasetInstallation($manifest, $checked) {
+function Save-DatasetInstallation($manifest, $checked, $publication = $null) {
     try {
         $id = Get-DatasetIdentity $manifest
         if (-not $id -or $checked -isnot [array] -or $checked.Count -ne $manifest.Files.Count -or
@@ -6418,16 +6644,24 @@ function Save-DatasetInstallation($manifest, $checked) {
             id = $id; root = $manifest.Root; repo = $manifest.Repo; config = $manifest.Config; split = $manifest.Split
             rows = $manifest.Rows; license = $manifest.License; columns = $manifest.Columns; bytes = $manifest.Bytes; files = $files.ToArray()
         }
-        $state = Measure-DatasetFiles $manifest $record
+        $plan = $publication.Dataset
+        $state = Measure-DatasetFiles $manifest $record $plan.Handle
         if (-not $state.Complete) { return $false }
         foreach ($row in $state.Rows) {
             if (-not $row.Path.Equals($byName[$row.Name].Path)) { return $false }
         }
+        if ($publication) {
+            if (-not [object]::ReferenceEquals($plan.Manifest, $manifest)) { return $false }
+            $plan.BeforeSave = Get-ModelCatalogBytes $plan.Store
+            $plan.NextRecord = $record
+        }
         $data = Get-DatasetsData -Fresh
         if (-not $data) { return $false }
+        if ($publication) { Assert-DatasetCatalog $plan $data }
         $data.installed = @(foreach ($entry in $data.installed) {
             if (-not (Test-DatasetKey $entry $record.repo $record.config $record.split $record.root)) { $entry }
         }) + @($record)
+        if ($publication) { return (Save-DatasetsData $data $publication) }
         return (Save-DatasetsData $data)
     } catch { return $false }
 }
@@ -6576,7 +6810,7 @@ function Get-DatasetsData([switch]$Fresh) {
     return $record
 }
 
-function Save-DatasetsData($data) {
+function Save-DatasetsData($data, $publication = $null) {
     $path = $script:datasetsFile
     $temp = $path + '.' + [guid]::NewGuid().ToString('N') + '.tmp'
     if ((Test-UserFileBlocked $path) -or (Test-UserFileBlocked $temp)) { return $false }
@@ -6588,15 +6822,39 @@ function Save-DatasetsData($data) {
         $bytes = [Text.UTF8Encoding]::new($false, $true).GetBytes($json)
         $stream = [IO.File]::Open($temp, 'CreateNew', 'Write', 'None')
         $created = $true
-        try { $stream.Write($bytes, 0, $bytes.Length) } finally { $stream.Dispose() }
-        [IO.File]::Move($temp, $path, $true)
+        try {
+            $stream.Write($bytes, 0, $bytes.Length)
+            if ($publication) { $stream.Flush($true) }
+        } finally { $stream.Dispose() }
+        if ($publication) {
+            $plan = $publication.Dataset
+            $plan.SavedBytes = [Convert]::ToBase64String($bytes)
+            Assert-DatasetPublication $publication
+            if ((Test-UserFileBlocked $path) -or (Test-UserFileBlocked $temp) -or
+                -not $plan.Store.Equals($path) -or (Get-ModelCatalogBytes $temp) -cne $plan.SavedBytes -or
+                (Get-ModelCatalogBytes $path) -cne $plan.BeforeSave) { return $false }
+            # A failed read after a successful replacement cannot authorize a rollback.
+            $plan.Uncertain = $true
+            try {
+                [IO.File]::Move($temp, $path, $plan.Catalog)
+                $plan.Committed = $true
+                $plan.Uncertain = $false
+            } catch {
+                $actual = Get-ModelCatalogBytes $path
+                if ([IO.File]::Exists($temp) -and $actual -ceq $plan.BeforeSave) { $plan.Uncertain = $false }
+                elseif ($actual -ceq $plan.SavedBytes) { $plan.Committed = $true; $plan.Uncertain = $false }
+                return $false
+            }
+        } else { [IO.File]::Move($temp, $path, $true) }
         $created = $false
         $script:dRecords = $record
         return $true
     } catch { return $false }
     finally {
         if ($created -and -not (Test-UserFileBlocked $temp)) {
-            try { [IO.File]::Delete($temp) } catch { }
+            try {
+                if (-not $publication -or (Get-ModelCatalogBytes $temp) -ceq $plan.SavedBytes) { [IO.File]::Delete($temp) }
+            } catch { }
         }
     }
 }
@@ -7514,6 +7772,7 @@ function Get-DatasetPlan($manifest) {
     $plan = @{
         Id = $state.Id; Manifest = $manifest; State = $state; Dir = $state.Dir; ReadOnly = $readOnly; Record = $record
         Catalog = [IO.File]::Exists($script:datasetsFile); Entry = $key; Store = $script:datasetsFile
+        Mapping = Get-DatasetMappingKey $data $manifest
         Owner = Get-ModelFileProof $state.Marker (Get-TransferFacts $state.Marker)
         Members = [Collections.Generic.List[object]]::new(); Notice = ''; Action = 'Download'
     }
@@ -7559,7 +7818,7 @@ function Assert-DatasetSpace($plan) {
 function Assert-DatasetConsent($plan) {
     $fresh = Get-DatasetPlan $plan.Manifest
     if (-not $plan.Id.Equals($fresh.Id) -or -not $plan.Store.Equals($fresh.Store) -or
-        ($plan.Catalog -and -not $fresh.Catalog) -or -not $plan.Entry.Equals($fresh.Entry) -or
+        ($plan.Catalog -and -not $fresh.Catalog) -or -not $plan.Entry.Equals($fresh.Entry) -or -not $plan.Mapping.Equals($fresh.Mapping) -or
         $plan.ReadOnly -ne $fresh.ReadOnly -or $plan.Need -ne $fresh.Need -or
         -not (Test-ModelFileProof $plan.Owner $plan.State.Marker)) { throw 'The saved split changed. Select it again.' }
     for ($i = 0; $i -lt $plan.Members.Count; $i++) {
@@ -8892,9 +9151,19 @@ function Get-TransferCheck($s) {
 # Only an observed exit or a known failure before launch can put a writer's bytes back.
 function Save-TransferPart($s, [switch]$BeforeStart) {
     if (-not $s.Run.Attempt) { return }
-    if ($s.Transfer.Dataset) { Assert-DatasetResult $s -Writing }
-    elseif ($s.Transfer.Settle) { Assert-ModelMember $s -Settling -Writing }
-    if (-not (Complete-TransferPart $s.Run.Attempt -BeforeStart:$BeforeStart)) { throw 'Forge could not restore the part. Check the files or choose another folder.' }
+    $proof = $null
+    if ($s.Transfer.Dataset) {
+        Assert-DatasetResult $s -Writing
+        if (-not $BeforeStart) {
+            # Growth is allowed only on the actual file that was ready at launch.
+            $a = $s.Run.Attempt
+            $facts = Get-TransferFacts $a.Work
+            $proof = [LlamaGui.MoveProof]::Capture($s.Run.ReadHold.SafeFileHandle, $facts.Size, $facts.Written, $facts.Created)
+            if (-not $proof -or -not $proof.Matches($a.Work)) { throw 'The download file changed. Check the folder before trying again.' }
+        }
+        Close-TransferRead $s.Run
+    } elseif ($s.Transfer.Settle) { Assert-ModelMember $s -Settling -Writing }
+    if (-not (Complete-TransferPart $s.Run.Attempt -BeforeStart:$BeforeStart -writerProof $proof)) { throw 'Forge could not restore the part. Check the files or choose another folder.' }
     $s.Member.Plan = Get-TransferPlan $s.Run.Attempt.Target $s.Transfer.Claims
     if ($s.Transfer.Settle) { & $s.Transfer.Settle $s }
 }
@@ -8939,7 +9208,15 @@ function Start-TransferStep($s) {
             } finally { $inputFile.Dispose() }
         }
         if (-not (Test-TransferStep $s) -or $script:taskCancel) { throw 'The download stopped.' }
-        if ($s.Writer) { Assert-PreparedTransfer $s $op.Claims $index }
+        if ($s.Writer) {
+            Assert-PreparedTransfer $s $op.Claims $index
+            if ($op.Dataset) {
+                # Keep an identity across the write. This does not prevent a writer or a rename.
+                $a = $run.Attempt
+                $run.ReadHold = [IO.File]::Open($a.Work, 'Open', 'Read', 'ReadWrite, Delete')
+                if (-not $a.Prepared.MatchesHandle($run.ReadHold.SafeFileHandle)) { throw 'The prepared file changed.' }
+            }
+        }
         $called = $true
         try { $r.Start($s.Exe, [string[]]$s.Args, $s.Cwd, '', $s.Env) }
         finally {
@@ -9086,6 +9363,14 @@ function Update-TransferStep($s) {
                         $history.Key = "$($p.Target.Source)|$($p.Mark.Seal)|"
                     } catch { throw 'Forge could not save the wrong checksum result. Close programs using these files and check again.' }
                     throw 'The checksum is wrong. Forge set the part aside but could not save the result. Close programs using the record and download the file again.'
+                }
+                if ($s.Transfer.Dataset) {
+                    # Registration changed the seal. Recheck this member with that exact record.
+                    $marked = Get-TransferPlan $p.Target $s.Transfer.Claims
+                    if ($marked.Mark.Seal -cne $rejected.Seal -or $marked.Facts.Key -cne $p.Facts.Key -or
+                        $marked.Action -ne 'check') { throw 'The rejected part changed. Check the folder.' }
+                    $s.Member.Plan = $marked
+                    Assert-CheckedMember $s
                 }
                 try { Move-TransferFile $p.Target.Part $kept $p.Facts -prior $run.InputProof }
                 catch { throw 'The checksum is wrong. Close any program using this part and check it again.' }
@@ -17916,6 +18201,634 @@ if ($SelfTest) {
         return ($ev.Different -and [IO.File]::Exists($ev.OtherPath) -and [IO.File]::Exists($ev.OriginalPath) -and
             [Convert]::ToHexString([IO.File]::ReadAllBytes($ev.OriginalPath)) -ceq $ev.BeforeBytes -and
             [Convert]::ToHexString([IO.File]::ReadAllBytes($ev.OtherPath)) -ceq $ev.AfterBytes)
+    }
+
+    # Observe the actual moves and catalog writer. Only the files in this case can be changed.
+    function Invoke-WithSplitSave([string]$testName, [scriptblock]$testBody) {
+        Invoke-WithSplitRunner $testName {
+            $log.SaveSplit = ${function:Save-DatasetsData}
+            $log.ReadSplit = ${function:Get-DatasetInstallation}
+            $log.ReadBack = 0
+            $log.Rename = $script:renameTransfer
+            $log.Saves = 0; $log.Commits = 0; $log.Flow = ''; $log.Forced = 0; $log.Gate = $true
+            $log.Moves = [Collections.Generic.List[string]]::new()
+            $log.ModelBytes = Get-ModelCatalogBytes $script:modelsFile
+            $log.SettingBytes = Get-ModelCatalogBytes $script:settingsFile
+            try {
+                $script:renameTransfer = {
+                    param($from, $to)
+                    $ev = $script:transferTest
+                    $batch = $script:activeTransfer.Dataset
+                    $ev.Moves.Add("$from|$to")
+                    if (-not $batch -or -not $from.StartsWith($batch.Dir + '\') -or -not $to.StartsWith($batch.Dir + '\')) {
+                        throw 'Unexpected test move.'
+                    }
+                    $action = ''
+                    if ($to.EndsWith('.parquet')) { $action = 'F' }
+                    elseif ($from.EndsWith('.parquet')) { $action = 'R' }
+                    elseif ($to.EndsWith('.forge-retired')) { $action = 'T'; $ev.Retired = $to }
+                    elseif ($from.EndsWith('.forge-retired')) { $action = 'U' }
+                    if ($action) {
+                        $ev.Flow += $action
+                        if (-not (Test-DatasetHandle $batch.Handle $batch.State.Marker $batch.Id) -or -not (Test-WorkRuns) -or
+                            $batch.Checked.Count -ne $batch.Members.Count -or $batch.ReadOnly) { $ev.Gate = $false }
+                        foreach ($one in $batch.Members) {
+                            if (-not (Test-TransferClaim $one.Target $script:activeTransfer.Claims)) { $ev.Gate = $false }
+                        }
+                        if ($action -eq 'F' -and $ev.Flow -ceq 'FF' -and $ev.Mode -in 'second','occupied','foreign') {
+                            if ($ev.Mode -eq 'occupied') { Write-CheckIndexBytes $batch.Members[0].Target.Part 'occupied' }
+                            if ($ev.Mode -eq 'foreign') {
+                                $ev.Folder = $batch.Dir
+                                Switch-CheckObject $batch.Members[0].Target.Final
+                            }
+                            throw 'The second move was refused.'
+                        }
+                        if ($action -eq 'T' -and $ev.Mode -eq 'retire') { throw 'The marker is busy.' }
+                    }
+                    $was = Get-TransferFacts $from
+                    & $ev.Rename $from $to
+                    if ($action -in 'F','R' -and $ev.Mode -eq 'dates') {
+                        $date = [datetime]::new(2001, 4, 9, 0, 0, 0, [DateTimeKind]::Utc)
+                        [IO.File]::SetCreationTimeUtc($to, $date)
+                        $seen = Get-TransferFacts $to
+                        if ($seen.Created -eq $date.Ticks -and $was.Created -ne $seen.Created -and
+                            $seen.Size -eq $was.Size -and $seen.Written -eq $was.Written) { $ev.Forced++ }
+                    }
+                    if ($ev.Flow -ceq 'FF' -and $action -eq 'F' -and $ev.Mode -eq 'marker') {
+                        $ev.Folder = $batch.State.Parts
+                        Switch-CheckObject $batch.Members[1].Target.Marker -Identical
+                    }
+                }
+                ${function:Get-DatasetInstallation} = {
+                    param($repo, $config, $split, $manifest = $null, $handle = $null)
+                    $ev = $script:transferTest
+                    if ($ev.Commits -and $script:activeTransfer.Dataset) {
+                        if ([object]::ReferenceEquals($ev.AtSave, $handle) -and $handle.CanRead) { $ev.ReadBack++ }
+                        else { $ev.Gate = $false }
+                    }
+                    return (& $ev.ReadSplit @PSBoundParameters)
+                }
+                ${function:Save-DatasetsData} = {
+                    param($data, $publication)
+                    $ev = $script:transferTest
+                    $owner = $script:activeTransfer
+                    $batch = $owner.Dataset
+                    if (-not $batch) { return (& $ev.SaveSplit @PSBoundParameters) }
+                    $ev.Saves++
+                    $ev.AtSave = $batch.Handle
+                    if (-not (Test-DatasetHandle $batch.Handle $batch.State.Marker $batch.Id) -or
+                        -not (Test-WorkRuns) -or $batch.Checked.Count -ne $batch.Members.Count) { $ev.Gate = $false }
+                    if ($batch.ReadOnly) {
+                        if ($owner.Claims.Count) { $ev.Gate = $false }
+                        if ($ev.Mode -eq 'shared') {
+                            $ev.SecondReader = [IO.File]::Open($batch.State.Marker, 'Open', 'Read', 'Read')
+                            try { [IO.File]::Open($batch.State.Marker, 'Open', 'Read', 'None').Dispose() }
+                            catch { $ev.WriterBlocked = $true }
+                        }
+                    } else {
+                        foreach ($one in $batch.Members) {
+                            if (-not (Test-TransferClaim $one.Target $owner.Claims)) { $ev.Gate = $false }
+                        }
+                        try { [IO.File]::Open($batch.State.Marker, 'Open', 'Read', 'Read').Dispose(); $ev.Gate = $false } catch { }
+                    }
+                    if ($ev.Mode -in 'false','dates') { return $false }
+                    if ($ev.Mode -eq 'late') { Write-CheckIndexBytes $batch.Members[0].Target.Part 'late' }
+                    if ($ev.Mode -eq 'save-swap') {
+                        $ev.Folder = $batch.Dir
+                        Switch-CheckObject $batch.Members[0].Target.Final
+                    }
+                    $result = & $ev.SaveSplit @PSBoundParameters
+                    if ($result) {
+                        $ev.Commits++
+                        if ($ev.Mode -eq 'readback') { $ev.Reader = [IO.File]::Open($batch.Store, 'Open', 'Read', 'None') }
+                        if ($ev.Mode -eq 'cleanup') {
+                            $ev.Folder = $batch.State.Parts
+                            Switch-CheckObject $ev.Retired -Identical
+                        }
+                    }
+                    return $result
+                }
+                & $testBody
+            } finally {
+                if ($log.Reader) { $log.Reader.Dispose() }
+                if ($log.SecondReader) { $log.SecondReader.Dispose() }
+                ${function:Get-DatasetInstallation} = $log.ReadSplit
+                ${function:Save-DatasetsData} = $log.SaveSplit
+                $script:renameTransfer = $log.Rename
+            }
+        }
+    }
+
+    function Test-CheckSplitEnd {
+        return ((Test-CheckSplitReleased) -and $log.Gate -and -not $log.AtSave.CanRead -and
+            (Get-ModelCatalogBytes $script:modelsFile) -ceq $log.ModelBytes -and
+            (Get-ModelCatalogBytes $script:settingsFile) -ceq $log.SettingBytes -and
+            (-not $log.Plan.Owner -or $log.Plan.Owner.Matches($state.Marker)) -and
+            [IO.File]::ReadAllText($state.Marker) -ceq $state.Id -and
+            -not [IO.Directory]::GetFiles($homeDir, '*.tmp').Length)
+    }
+
+    function Get-CheckSplitDigest($path) {
+        if (-not $path.StartsWith($homeDir + '\') -or (Test-UserFileBlocked $path)) { throw 'Unexpected test input.' }
+        return [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([IO.File]::ReadAllBytes($path))).ToLowerInvariant()
+    }
+
+    # Build a previous installation using the index, with the actual bytes of each file.
+    function New-CheckSplitVersion($version) {
+        if (-not (New-DatasetStage $version)) { throw 'No previous stage.' }
+        $info = Get-DatasetFileState $version
+        $checks = @(foreach ($row in $info.Rows) {
+            $bytes = if ($row.Sha -ceq $dsIndexX) { 'abcdefg' } else { '1234567' }
+            Write-CheckIndexBytes $row.Path $bytes
+            $facts = Get-TransferFacts $row.Path
+            @{ Id = $info.Id; Name = $row.Name; Size = $facts.Size; Path = $row.Path
+                Sha = Get-CheckSplitDigest $row.Path; Written = $facts.Written }
+        })
+        if (-not (Save-DatasetInstallation $version $checks)) { throw 'No previous installation.' }
+        return $info
+    }
+
+    function Get-CheckSplitPrint($folder) {
+        return (@(foreach ($file in [IO.Directory]::GetFiles($folder, '*', 'AllDirectories') | Sort-Object) {
+            "$file|$((Get-TransferFacts $file).Key)|$(Get-CheckSplitDigest $file)"
+        }) -join '|')
+    }
+
+    foreach ($pubName in 'short','encoded','long') {
+        Invoke-WithSplitSave "publish-name-$pubName" {
+            $config = 'main'; $which = 'train'; $name = '0000.parquet'
+            if ($pubName -eq 'encoded') { $config = 'second set'; $which = 'test A'; $name = 'a #1.parquet' }
+            if ($pubName -eq 'long') {
+                $config = 'c' * 255; $which = 's' * 255; $name = ('x' * 240) + [char]::ConvertFromUtf32(65536) + '.parquet'
+                Open-CheckIndexSplit 'd/x' $config $which @(('x' + $name)) @(7L) $textFeature
+                $bad = Start-CheckSplit $script:dSelected $script:dSelected.dfiles.Result.Splits[0]
+                $lengthOK = -not $bad -and -not $q.Count -and -not $log.Starts.Count -and
+                    -not [IO.Directory]::Exists([IO.Path]::Combine($testRoot, '_train'))
+            } else { $lengthOK = $true }
+            Open-CheckIndexSplit 'd/x' $config $which @($name) @(7L) $textFeature
+            $v = $script:dSelected; $split = $v.dfiles.Result.Splits[0]
+            $manifest = Get-CheckIndexManifest @($dsIndexX)
+            $page = Get-CheckIndexPage $split.Files @($dsIndexX)
+            if (-not (New-DatasetStage $manifest)) { throw 'No test folder.' }
+            $state = Get-DatasetFileState $manifest; $x = $state.Rows[0]
+            Write-CheckIndexBytes $x.Part 'abc'
+            Write-CheckIndexBytes ($x.Path + '.part') 'outside'
+            $q.Space = 4; Start-CheckSplitRunner
+            $low = -not $log.Starts.Count -and -not $q.Count -and $script:dStatus -match 'space'
+            $q.Space = 5; Start-CheckSplitRunner
+            $r = $script:step.Run.Runner
+            $suffix = ([uri]::EscapeDataString($config), [uri]::EscapeDataString($which), [uri]::EscapeDataString($name)) -join '/'
+            $address = "http://127.0.0.1:9/datasets/d/x/resolve/refs%2Fconvert%2Fparquet/$suffix"
+            $first = $r.Registered -and $r.Argv[-1] -ceq $address -and [IO.File]::ReadAllText($r.Output) -ceq 'abc' -and
+                $log.Plan.Need -eq 4 -and $q.Text.Contains("$config / $which") -and $q.Text.Contains('4 bytes to download') -and
+                [IO.Path]::GetFileName($log.Plan.Members[0].Target.Marker).Length -lt 100
+            Stop-Task; Complete-CheckSplitStep
+            $stopped = (Test-CheckSplitEnd) -and [IO.File]::ReadAllText($x.Part) -ceq 'abc' -and -not $log.Saves
+            $script:dRecords = $null
+            Start-CheckSplitRunner
+            $next = $script:step.Run.Runner
+            $resumed = $next.Registered -and $next.Output -cne $r.Output -and $next.Argv[-1] -ceq $address -and
+                [IO.File]::ReadAllText($next.Output) -ceq 'abc' -and $q.Text.Contains('Continue') -and $log.Plan.Need -eq 4
+            if ($next.Output) { Write-CheckIndexBytes $next.Output 'abcdefg' }
+            Complete-CheckSplitStep
+            $hashed = ($script:step.Args -join '|') -ceq "-hashfile|$($x.Part)|SHA256" -and -not [IO.File]::Exists($x.Path)
+            if ($hashed) { Complete-CheckSplitStep (Get-CheckSplitDigest $x.Part) }
+            $script:dRecords = $null
+            $installed = Get-CheckIndexSet $manifest
+            $files = [IO.Directory]::GetFiles($state.Dir) | Where-Object { $_.EndsWith('.parquet', [StringComparison]::Ordinal) }
+            $valid = $installed.Ready -and $installed.Id -ceq $state.Id -and $installed.Record.files[0].name.Equals($name) -and
+                @($files).Count -eq 1 -and $x.Path.Equals($files) -and (Get-CheckSplitDigest $x.Path) -ceq $dsIndexX -and
+                -not [IO.File]::Exists($x.Part) -and [IO.File]::ReadAllText($x.Path + '.part') -ceq 'outside'
+            Assert-Check ($lengthOK -and $low -and $first -and $stopped -and $resumed -and $hashed -and $valid -and
+                $log.Saves -eq 1 -and $log.Commits -eq 1 -and $q.Count -eq 2 -and $log.Flow -ceq 'FT' -and
+                (Test-CheckSplitEnd)) "only the real staged name resumes and installs (C3a-transfer-publish-name-$pubName, length $lengthOK, space $low, started $first, stopped $stopped, resumed $resumed, hash $hashed, installed $valid, moves $($log.Flow), saves $($log.Saves), status [$script:dStatus])"
+        }
+    }
+
+    Invoke-WithSplitSave 'publish-owner' {
+        Set-CheckSplitParts 'abcdefg' '1234567'
+        $plan = Get-DatasetPlan $manifest
+        $wrong = Get-CheckIndexManifest @($dsIndexY,$dsIndexX)
+        $other = Get-DatasetFileState $wrong
+        if (-not (New-DatasetStage $wrong)) { throw 'No second version.' }
+        $otherPlan = Get-DatasetPlan $wrong
+        $claim = Open-TransferClaims @($plan.Members[1].Target)
+        try {
+            $refused = Start-CheckSplit
+            Send-CheckSplit
+            $blocked = -not $q.Count -and -not $refused.Approved -and -not $log.Starts.Count
+        } finally { Close-TransferClaims $claim }
+        Open-DatasetHandle $otherPlan
+        try {
+            $different = -not (Measure-DatasetFiles $manifest $null $otherPlan.Handle).Owned -and
+                -not (Test-DatasetHandle $otherPlan.Handle $other.Marker $state.Id)
+        } finally { Close-DatasetHandle $otherPlan }
+        $otherStore = Join-Path $homeDir 'second.json'
+        Write-CheckIndexBytes $otherStore '{"favorites":[],"mappings":[]}'
+        $store = $script:datasetsFile
+        Start-CheckSplitRunner
+        $held = $log.Plan.Handle
+        try {
+            $script:datasetsFile = $otherStore
+            $reader = Get-DatasetFileState $manifest
+            $writer = $false
+            try { Open-DatasetHandle $plan; $writer = $true } catch { }
+            $separate = -not $writer -and -not $reader.Owned -and -not $reader.Installed
+        } finally { Close-DatasetHandle $plan; $script:datasetsFile = $store }
+        $own = (Measure-DatasetFiles $manifest $null $held).Owned -and (Test-DatasetHandle $held $state.Marker $state.Id)
+        Complete-CheckSplitStep $dsIndexX
+        $held.Position = 31
+        Complete-CheckSplitStep $dsIndexY
+        $cold = Get-CheckIndexSet $manifest
+        Assert-Check ($blocked -and $different -and $separate -and $own -and $cold.Installed -and
+            $log.ReadBack -eq 1 -and [object]::ReferenceEquals($held, $log.AtSave) -and -not $held.CanRead -and (Test-CheckSplitEnd) -and
+            [IO.File]::ReadAllText($otherStore) -ceq '{"favorites":[],"mappings":[]}') "the same exclusive owner covers checks and publication (C3a-transfer-publish-owner, claim $blocked, other $different, excluded $separate, own $own, installed $($cold.Installed), gate $($log.Gate), read $($log.ReadBack))"
+    }
+
+    # Fail between the last checksum and readback. Keep the previous version in the same root.
+    foreach ($pubCase in 'ok','second','occupied','foreign','false','dates','locked','retire','marker','cleanup','readback','late','save-swap') {
+        Invoke-WithSplitSave "publish-$pubCase" {
+            $log.Mode = $pubCase
+            $old = New-CheckSplitVersion (Get-CheckIndexManifest @($dsIndexY,$dsIndexX))
+            $oldBytes = Get-CheckSplitPrint $old.Dir
+            Set-CheckSplitParts 'abcdefg' '1234567'
+            $initial = Get-DatasetPlan $manifest
+            $t = $initial.Members[1].Target
+            $claims = Open-TransferClaims @($t)
+            try { $seal = Set-TransferMark $t $claims $null ('a' * 32) 'stable' (Get-TransferFacts $y.Part) }
+            finally { Close-TransferClaims $claims }
+            $start = Get-CheckSplitPrint $state.Dir
+            $beforeX = Get-CheckIdentity $x.Part; $beforeY = Get-CheckIdentity $y.Part
+            $blocked = $false
+            try { Move-TransferFile $x.Part $x.Path (Get-TransferFacts $x.Part) } catch { $blocked = $true }
+            $guard = $blocked -and $beforeX.Matches($x.Part) -and -not $log.Moves.Count
+            Start-CheckSplitRunner
+            $one = $script:step.Run.Runner
+            Add-CheckDigest $one (Get-CheckSplitDigest $x.Part)
+            Update-Tasks
+            Complete-CheckSplitStep
+            $two = $script:step.Run.Runner
+            $unchanged = -not $log.Moves.Count -and -not $log.Saves -and
+                ($one.Argv -join '|') -ceq "-hashfile|$($x.Part)|SHA256" -and ($two.Argv -join '|') -ceq "-hashfile|$($y.Part)|SHA256" -and
+                $beforeX.Matches($x.Part) -and $beforeY.Matches($y.Part) -and -not $log.Jobs.Count
+            $data = Get-DatasetsData -Fresh
+            $data.favorites = @('e/keep')
+            $data.mappings = @(@{ repo = 'e/keep'; config = 'other'; ask = 'first'; answer = 'second' })
+            if (-not (& $log.SaveSplit $data)) { throw 'No independent edit.' }
+            $disk = Get-CheckIndexDisk
+            $lock = if ($pubCase -eq 'locked') { [IO.File]::Open($script:datasetsFile, 'Open', 'Read', 'Read') }
+            try { Complete-CheckSplitStep (Get-CheckSplitDigest $y.Part) }
+            finally {
+                if ($lock) { $lock.Dispose() }
+                if ($log.Reader) { $log.Reader.Dispose() }
+            }
+            $message = $script:dStatus
+            $script:dRecords = $null
+            $setNow = Get-CheckIndexSet $manifest
+            $saved = Get-DatasetsData -Fresh
+            $clean = (Test-CheckSplitEnd) -and $saved.installed.Count -eq 1 -and $saved.favorites[0] -ceq 'e/keep' -and
+                $saved.mappings[0].answer -ceq 'second' -and $oldBytes -ceq (Get-CheckSplitPrint $old.Dir)
+            $kept = $setNow.Installed -and $setNow.Id -ceq $old.Id -and (Get-CheckIndexDisk) -ceq $disk -and
+                -not $log.Commits -and $message -notmatch '^Installed|passed their checks'
+            $done = $setNow.Ready -and $setNow.Id -ceq $state.Id -and $log.Commits -eq 1 -and $log.Saves -eq 1 -and
+                $log.Flow -ceq 'FFT' -and $beforeX.Matches($x.Path) -and $beforeY.Matches($y.Path) -and
+                -not [IO.File]::Exists($t.Marker) -and -not [IO.File]::Exists($x.Part) -and -not [IO.File]::Exists($y.Part) -and
+                ($setNow.Record.files.sha -join '|') -ceq "$dsIndexX|$dsIndexY"
+            $restored = $kept -and $start -ceq (Get-CheckSplitPrint $state.Dir) -and
+                $beforeX.Matches($x.Part) -and $beforeY.Matches($y.Part) -and (Read-TransferMark $t.Root $t.Path).Seal -ceq $seal.Seal
+            $partial = $kept -and $message -match 'could not restore|check the files.*record' -and $beforeY.Matches($y.Part)
+            $ok = switch ($pubCase) {
+                'ok' { $done -and -not [IO.File]::Exists($log.Retired) -and $message -match 'installed' }
+                'cleanup' { $done -and (Test-CheckObjects) -and $message -match 'installed' -and $message -match 'record' }
+                'readback' { $done -and $log.Reader -and $message -match 'could not confirm' -and $message -notmatch '^Installed|passed their checks' }
+                'second' { $restored -and $log.Flow -ceq 'FFR' -and -not $log.Saves }
+                'occupied' { $partial -and $log.Flow -ceq 'FF' -and $beforeX.Matches($x.Path) -and [IO.File]::ReadAllText($x.Part) -ceq 'occupied' }
+                'foreign' { $partial -and $log.Flow -ceq 'FF' -and (Test-CheckObjects) }
+                'retire' { $restored -and $log.Flow -ceq 'FFTRR' -and -not $log.Saves }
+                'marker' { $partial -and $log.Flow -ceq 'FFRR' -and (Test-CheckObjects) -and $beforeX.Matches($x.Part) -and -not $log.Saves }
+                'late' { $partial -and $log.Flow -ceq 'FFTUR' -and [IO.File]::ReadAllText($x.Part) -ceq 'late' -and $beforeX.Matches($x.Path) }
+                'save-swap' { $partial -and $log.Flow -ceq 'FFTUR' -and (Test-CheckObjects) }
+                default { $restored -and $log.Saves -eq 1 -and $log.Flow -ceq 'FFTURR' -and ($pubCase -ne 'dates' -or $log.Forced -eq 4) }
+            }
+            Assert-Check ($guard -and $unchanged -and $clean -and $ok) "only a confirmed save replaces the previous split (C3a-transfer-publish-$pubCase, guard $guard, before $unchanged, preserved $clean, restored $restored, partial $partial, done $done, moves [$($log.Flow)], dates $($log.Forced), saves $($log.Saves), commits $($log.Commits), status [$message])"
+            if ($pubCase -eq 'locked') {
+                $log.Mode = 'retry'
+                $log.Flow = ''
+                Start-CheckSplitRunner
+                Complete-CheckSplitStep $dsIndexX; Complete-CheckSplitStep $dsIndexY
+                $read = Get-CheckIndexSet $manifest
+                Assert-Check ($ok -and $read.Id -ceq $state.Id -and $read.Ready -and $log.Saves -eq 2 -and
+                    $log.Commits -eq 1 -and $log.Starts.Count -eq 4 -and -not $log.Jobs.Count -and $log.Flow -ceq 'FFT' -and
+                    (Test-CheckSplitEnd)) "a new answer can install the restored parts after the record is free (C3a-transfer-publish-again, saves $($log.Saves), moves [$($log.Flow)], ready $($read.Ready))"
+            }
+        }
+    }
+
+    foreach ($pubCase in 'repair','retained','part','changed','missing','other-parent','busy','oversize','first','extra-file','destination') {
+        Invoke-WithSplitSave "publish-input-$pubCase" {
+            $keepFinal = $pubCase -in 'repair','retained','missing'
+            if ($keepFinal) {
+                $initial = New-CheckSplitVersion $manifest
+                [IO.File]::Delete($y.Path)
+                $original = Get-CheckIdentity $x.Path
+                $inputName = $x.Path
+            } elseif ($pubCase -eq 'first') {
+                [IO.File]::Delete($script:datasetsFile)
+                $inputName = $x.Part
+            } else {
+                $right = if ($pubCase -eq 'oversize') { '12345678' } else { '123' }
+                Set-CheckSplitParts 'abcdefg' $right
+                $inputName = $x.Part
+            }
+            $disk = if ([IO.File]::Exists($script:datasetsFile)) { Get-CheckIndexDisk }
+            Start-CheckSplitRunner
+            $cost = $log.Plan.Need
+            if ($pubCase -eq 'first') { Write-CheckIndexBytes $script:datasetsFile '{"favorites":["new/other"],"mappings":[]}' }
+            $paths = [Collections.Generic.List[string]]::new()
+            $received = 0; $writers = 0
+            for ($tick = 0; $tick -lt 5 -and $script:step; $tick++) {
+                $r = $script:step.Run.Runner
+                if ($script:step.Writer) {
+                    $writers++
+                    if ($pubCase -eq 'part' -or $pubCase -eq 'retained') {
+                        $log.Folder = [IO.Path]::GetDirectoryName($inputName)
+                        Switch-CheckObject $inputName
+                    }
+                    if ($pubCase -eq 'changed') { [IO.File]::SetLastWriteTimeUtc($x.Part, [datetime]::UtcNow.AddDays(-1)) }
+                    if ($pubCase -eq 'missing') { [IO.File]::Delete($x.Path) }
+                    if ($pubCase -eq 'destination') { Write-CheckIndexBytes $y.Path 'outside' }
+                    if ($pubCase -eq 'extra-file') {
+                        $hidden = Join-Path $state.Dir 'third.parquet'
+                        Write-CheckIndexBytes $hidden 'unrelated'
+                        [IO.File]::SetAttributes($hidden, [IO.FileAttributes]::Hidden)
+                    }
+                    $received += 7 - [IO.FileInfo]::new($r.Output).Length
+                    $value = if ($script:step.Member.Index -eq 0) { 'abcdefg' } else { '1234567' }
+                    Write-CheckIndexBytes $r.Output $value
+                    Complete-CheckSplitStep
+                } else {
+                    $paths.Add($r.Argv[1])
+                    if ($pubCase -eq 'busy') { $script:upd = 'building' }
+                    if ($pubCase -eq 'other-parent') {
+                        $member = $script:step.Member
+                        $wrongPath = [IO.Path]::Combine($testRoot, $member.Row.Name)
+                        $member.Target.Final = $member.Row.Path = $wrongPath
+                    }
+                    Complete-CheckSplitStep (Get-CheckSplitDigest $r.Argv[1])
+                }
+            }
+            $script:upd = ''
+            $script:dRecords = $null
+            $read = Get-CheckIndexSet $manifest
+            $safe = (Test-CheckSplitEnd) -and -not $log.Waits -and $q.Count -eq 1 -and $log.Plan.Started
+            if ($pubCase -in 'repair','oversize','first') {
+                $want = if ($pubCase -eq 'first') { 14 } else { 7 }
+                $ok = $read.Ready -and $log.Commits -eq 1 -and $log.Saves -eq 1 -and $received -eq $want -and $cost -eq $want -and
+                    $writers -eq ($want / 7) -and $paths.Count -eq 2 -and $paths.Contains($inputName) -and $paths.Contains($y.Part) -and
+                    ($read.Record.files.name -join ',') -ceq 'x.parquet,y.parquet' -and
+                    (Get-CheckSplitDigest $x.Path) -ceq $dsIndexX -and (Get-CheckSplitDigest $y.Path) -ceq $dsIndexY -and
+                    ($pubCase -ne 'first' -or (Get-DatasetsData -Fresh).favorites[0] -ceq 'new/other') -and
+                    (-not $keepFinal -or ($original.Matches($x.Path) -and $log.Flow -ceq 'FT'))
+            } else {
+                $destination = if ($pubCase -eq 'destination') { [IO.File]::ReadAllText($y.Path) -ceq 'outside' }
+                    else { -not [IO.File]::Exists($y.Path) }
+                $started = if ($pubCase -in 'other-parent','busy') { $log.Starts.Count -eq 1 -and -not $writers }
+                    else { $writers -eq 1 -and $received -eq $cost }
+                $ok = $started -and $paths.Count -ge 1 -and $paths[0].Equals($inputName) -and
+                    -not $read.Installed -and -not $log.Saves -and -not $log.Flow -and $disk -ceq (Get-CheckIndexDisk) -and
+                    $destination -and $script:dStatus -notmatch 'passed their checks|^Installed'
+                if ($pubCase -in 'retained','part') { $ok = $ok -and (Test-CheckObjects) }
+                if ($pubCase -eq 'other-parent') { $ok = $ok -and -not [IO.File]::Exists($wrongPath) }
+                if ($pubCase -eq 'extra-file') { $ok = $ok -and [IO.File]::ReadAllText($hidden) -ceq 'unrelated' }
+            }
+            Assert-Check ($safe -and $ok) "only the checked inputs can reach the saved set (C3a-transfer-publish-input-$pubCase, released $safe, cost $cost, received $received, writers $writers, checks $($paths.Count), moves [$($log.Flow)], commits $($log.Commits), status [$script:dStatus])"
+        }
+    }
+
+    # An older complete version may replace the current record only after a new, read-only check.
+    foreach ($pubCase in 'decline','stop','wrong','changed','swap','extra','missing-owner','false','third','entry','lost','part','inert','shared') {
+        Invoke-WithSplitSave "publish-return-$pubCase" {
+            $log.Mode = $pubCase
+            $otherRoot = Join-Path $homeDir 'second-root'
+            if (Test-UserFileBlocked $otherRoot) { throw 'Blocked second root.' }
+            [void][IO.Directory]::CreateDirectory($otherRoot)
+            try {
+                $script:ModelsDir = $otherRoot
+                $otherVersion = Get-CheckIndexManifest
+                $other = New-CheckSplitVersion $otherVersion
+                $otherBytes = Get-CheckSplitPrint $other.Dir
+            } finally { $script:ModelsDir = $testRoot }
+            $a = New-CheckSplitVersion $manifest
+            if ($pubCase -eq 'third') {
+                $c = New-CheckSplitVersion (Get-CheckIndexManifest @($dsIndexY,$dsIndexY))
+                $third = [IO.File]::ReadAllText($script:datasetsFile)
+            }
+            $b = New-CheckSplitVersion (Get-CheckIndexManifest @($dsIndexY,$dsIndexX))
+            $beforeB = Get-CheckSplitPrint $b.Dir
+            $disk = Get-CheckIndexDisk
+            $wanted = $b.Id
+            $initial = -not (Get-DatasetFileState $manifest).Installed -and (Get-CheckIndexSet $manifest).Id -ceq $b.Id
+            if ($pubCase -eq 'missing-owner') { [IO.File]::Delete($a.Marker) }
+            if ($pubCase -in 'inert','shared') { Write-CheckIndexBytes $x.Part 'kept' }
+            $before = Get-CheckSplitPrint $a.Dir
+            $q.Yes = $pubCase -ne 'decline'
+            $q.Space = 0
+            Start-CheckSplitRunner
+            $asked = if ($pubCase -eq 'missing-owner') { -not $q.Count -and -not $log.Plan }
+                else { $q.Count -eq 1 -and $q.Text.Contains('Check files') -and $q.Text.Contains('0 bytes to download') -and $q.Text.Contains($a.Dir) }
+            $seen = $false
+            if ($script:step) {
+                $seen = $log.Plan.ReadOnly -and -not $script:activeTransfer.Claims.Count -and
+                    ($script:step.Args -join '|') -ceq "-hashfile|$($x.Path)|SHA256" -and
+                    (Get-CheckSplitPrint $a.Dir) -ceq $before
+                Complete-CheckSplitStep (Get-CheckSplitDigest $x.Path)
+                $seen = $seen -and ($script:step.Args -join '|') -ceq "-hashfile|$($y.Path)|SHA256"
+                switch ($pubCase) {
+                    'stop' { Stop-Task }
+                    'changed' { [IO.File]::SetLastWriteTimeUtc($x.Path, [datetime]::UtcNow.AddDays(-2)) }
+                    'swap' { $log.Folder = $a.Dir; Switch-CheckObject $y.Path -Identical }
+                    'extra' { Write-CheckIndexBytes (Join-Path $a.Dir 'extra.parquet') 'extra' }
+                    'part' { Write-CheckIndexBytes $y.Part 'new' }
+                    'inert' { Write-CheckIndexBytes $x.Part 'changed' }
+                    'lost' { [IO.File]::Delete($script:datasetsFile); $wanted = $null }
+                    'third' { Write-CheckIndexBytes $script:datasetsFile $third; $wanted = $c.Id }
+                    'entry' {
+                        $edit = Get-DatasetsData -Fresh
+                        $edit.installed[-1].files[0].written++
+                        if (-not (& $log.SaveSplit $edit)) { throw 'No replacement entry.' }
+                        $wanted = $b.Id
+                    }
+                }
+                $before = Get-CheckSplitPrint $a.Dir
+                $disk = if ($pubCase -ne 'lost') { Get-CheckIndexDisk }
+                $tail = if ($pubCase -eq 'wrong') { $dsIndexX } else { Get-CheckSplitDigest $y.Path }
+                Complete-CheckSplitStep $tail
+            }
+            $held = $false
+            if ($log.SecondReader) {
+                try { [IO.File]::Open($a.Marker, 'Open', 'Read', 'None').Dispose() } catch { $held = $true }
+                $log.SecondReader.Dispose()
+            }
+            $script:dRecords = $null
+            $active = Get-CheckIndexSet $manifest
+            $catalog = Get-DatasetsData -Fresh
+            $intact = $otherBytes -ceq (Get-CheckSplitPrint $other.Dir) -and $beforeB -ceq (Get-CheckSplitPrint $b.Dir) -and
+                $before -ceq (Get-CheckSplitPrint $a.Dir) -and -not $log.Jobs.Count -and -not $log.Moves.Count -and
+                -not $log.Cleanup -and -not (Test-WorkRuns) -and -not $log.Plan.Handle
+            $verified = if ($pubCase -in 'decline','missing-owner') { -not $log.Starts.Count }
+                else { $seen -and $log.Starts.Count -eq 2 -and (Test-CheckSplitEnd) }
+            if ($pubCase -eq 'shared') {
+                $ok = $held -and $log.WriterBlocked -and $log.Commits -eq 1 -and $log.Saves -eq 1 -and
+                    $active.Installed -and $active.Id -ceq $a.Id -and $catalog.installed.Count -eq 2 -and
+                    @($catalog.installed | Where-Object id -CEQ $other.Id).Count -eq 1
+            } else {
+                $writes = if ($pubCase -eq 'false') { 1 } else { 0 }
+                $same = if ($pubCase -eq 'lost') { -not [IO.File]::Exists($script:datasetsFile) } else { $disk -ceq (Get-CheckIndexDisk) }
+                $ok = $same -and -not $log.Commits -and $log.Saves -eq $writes -and $active.Id -ceq $wanted -and
+                    $script:dStatus -notmatch '^Installed|passed their checks'
+                if ($pubCase -eq 'entry') { $ok = $ok -and -not $active.Installed }
+                if ($pubCase -eq 'swap') { $ok = $ok -and (Test-CheckObjects) }
+                if ($pubCase -eq 'stop') { $ok = $ok -and $log.Starts[1].Stops -eq 1 -and $log.Starts[1].SeenCancel }
+            }
+            Assert-Check ($initial -and $asked -and $intact -and $verified -and $ok) "checking a displaced split never changes its files (C3a-transfer-publish-return-$pubCase, initial $initial, asked $asked, intact $intact, checked $verified, held $held, saves $($log.Saves), commits $($log.Commits), status [$script:dStatus])"
+        }
+    }
+
+    foreach ($pubCase in 'absent','previous','profile','restored') {
+        Invoke-WithSplitSave "publish-cut-$pubCase" {
+            $store = $script:datasetsFile
+            $oldId = $null
+            try {
+                if ($pubCase -eq 'previous') {
+                    $b = New-CheckSplitVersion (Get-CheckIndexManifest @($dsIndexY,$dsIndexX))
+                    $oldId = $b.Id
+                }
+                if ($pubCase -in 'profile','restored') {
+                    $a = New-CheckSplitVersion $manifest
+                    if ($pubCase -eq 'profile') {
+                        $script:datasetsFile = Join-Path $homeDir 'another.json'
+                        Write-CheckIndexBytes $script:datasetsFile '{"favorites":["d/x"],"mappings":[]}'
+                    } else {
+                        $oldId = $a.Id
+                        $written = [IO.File]::GetLastWriteTimeUtc($y.Path)
+                        [IO.File]::SetLastWriteTimeUtc($y.Path, $written.AddDays(-1))
+                        $notUsable = -not (Get-CheckIndexSet $manifest).Installed
+                        [IO.File]::SetLastWriteTimeUtc($y.Path, $written)
+                    }
+                } else {
+                    Set-CheckSplitParts 'abcdefg' '1234567'
+                    [IO.File]::Move($x.Part, $x.Path)
+                }
+                $before = Get-CheckSplitPrint $state.Dir
+                $disk = Get-CheckIndexDisk
+                $script:dRecords = $null
+                $calls = $script:dsCalls.Count
+                Start-CheckSplitRunner
+                $active = Get-CheckIndexSet $manifest
+                $looked = $script:dsCalls.Count -eq $calls + 1 -and -not $script:dPending -and -not $log.Plan
+                $kept = if ($pubCase -eq 'restored') { $notUsable -and $active.Installed }
+                    else { $script:dStatus -match 'leave|held' -and -not (Get-DatasetFileState $manifest).Installed }
+                Assert-Check ($looked -and $kept -and $active.Id -ceq $oldId -and -not $log.Moves.Count -and -not $log.Starts.Count -and
+                    -not $q.Count -and -not $log.Saves -and $disk -ceq (Get-CheckIndexDisk) -and
+                    $before -ceq (Get-CheckSplitPrint $state.Dir)) "a cold read can only recover the earlier saved facts (C3a-transfer-publish-cut-$pubCase, kept $kept, installed $($active.Installed), saves $($log.Saves), questions $($q.Count), status [$script:dStatus])"
+            } finally { $script:datasetsFile = $store }
+        }
+    }
+
+    # The file, its name and its saved split still have to match when a single step settles.
+    foreach ($pubCase in 'catalog-stop','catalog-bad','case','other-file','substitute','before-start') {
+        Invoke-WithSplitSave "publish-proof-$pubCase" {
+            $stopping = $pubCase -in 'catalog-stop','substitute','before-start'
+            if ($stopping) { Set-CheckSplitParts 'abc' '1234567' }
+            else { Set-CheckSplitParts '1234567' '1234567' }
+            $log.Folder = $state.Parts
+            $factory = $script:newTransferRunner
+            try {
+                if ($pubCase -eq 'before-start') {
+                    $script:newTransferRunner = {
+                        $fake = New-CheckTransferRunner
+                        $fake | Add-Member ScriptMethod Start {
+                            $ev = $script:transferTest
+                            $ev.StartRefused = $true
+                            $ev.Isolated = $script:step.Run.Attempt.Work
+                            Switch-CheckObject $ev.Isolated
+                            throw 'No writer started.'
+                        } -Force
+                        return $fake
+                    }
+                }
+                Start-CheckSplitRunner
+            } finally { $script:newTransferRunner = $factory }
+            $tx = $log.Plan.Members[0].Target
+            if ($pubCase -in 'catalog-stop','catalog-bad') { [IO.File]::Delete($script:datasetsFile) }
+            if ($pubCase -eq 'case') {
+                $renamed = Join-Path $state.Parts 'X.parquet.part'
+                [IO.File]::Move($x.Part, "$($x.Part).spare")
+                [IO.File]::Move("$($x.Part).spare", $renamed)
+            }
+            if ($pubCase -eq 'other-file') { Switch-CheckObject $x.Part -Identical }
+            if ($script:step) {
+                $r = $script:step.Run.Runner
+                if ($stopping) {
+                    $log.Isolated = $r.Output
+                    Stop-Task
+                    $r.P.HasExited = $true
+                    if ($pubCase -eq 'substitute') { Switch-CheckObject $r.Output }
+                    Update-Tasks
+                } else { Complete-CheckSplitStep $dsIndexY }
+            }
+            $source = if ($stopping) {
+                $refusal = if ($pubCase -eq 'before-start') { $log.StartRefused -and -not $log.Starts.Count }
+                    else { $r.SeenCancel -and $r.Stops -eq 1 }
+                $fresh = Get-DatasetPlan $manifest
+                $refusal -and [IO.File]::Exists($log.Isolated) -and -not [IO.File]::Exists($x.Part) -and
+                    $fresh.Need -eq 7 -and $fresh.Members[0].Plan.Mark.Phase -ceq 'writing' -and $log.Moves.Count -eq 1
+            } else {
+                $leaf = if ($pubCase -eq 'case') { 'X.parquet.part' } else { 'x.parquet.part' }
+                $actual = [IO.Path]::Combine($state.Parts, $leaf)
+                $log.Starts.Count -eq 1 -and $r.Argv[1].Equals($x.Part) -and $r.Polls -eq 1 -and
+                    -not [IO.File]::Exists($tx.Marker) -and -not $log.Moves.Count -and
+                    (Get-DatasetEntries $state.Parts)[$leaf].Name -ceq $leaf -and [IO.File]::ReadAllText($actual) -ceq '1234567'
+            }
+            $kept = if ($pubCase -like 'catalog-*') { -not [IO.File]::Exists($script:datasetsFile) }
+                else { (Test-CheckObjects) -or $pubCase -eq 'case' }
+            Assert-Check ($source -and $kept -and $q.Count -eq 1 -and $log.Plan.Started -and -not $log.Saves -and (Test-CheckSplitEnd) -and
+                [IO.File]::ReadAllText($y.Part) -ceq '1234567' -and -not [IO.File]::Exists($x.Path)) "a changed split cannot authorize a move on exit (C3a-transfer-publish-proof-$pubCase, source $source, kept $kept, moves $($log.Moves.Count), status [$script:dStatus])"
+        }
+    }
+
+    Invoke-WithSplitSave 'publish-fresh' {
+        Set-CheckSplitParts '1234567' '1234567'
+        $t = (Get-DatasetPlan $manifest).Members[0].Target
+        $claims = Open-TransferClaims @($t)
+        try { $null = Set-TransferMark $t $claims $null ('b' * 32) 'stable' (Get-TransferFacts $x.Part) }
+        finally { Close-TransferClaims $claims }
+        $oldFacts = Get-TransferFacts $x.Part
+        $reader = [IO.File]::Open($t.Marker, 'Open', 'Read', 'Read')
+        $hold = [IO.File]::Open($x.Part, 'Open', 'Read', 'Read')
+        try {
+            Start-CheckSplitRunner
+            Complete-CheckSplitStep (Get-CheckSplitDigest $x.Part)
+            $held = -not $log.Saves -and $script:dStatus -match 'could not save' -and $script:unsavedChecks.Count -eq 1
+        } finally { $reader.Dispose(); $hold.Dispose() }
+        [IO.File]::Move($x.Part, "$($x.Part).old")
+        Write-CheckIndexBytes $x.Part 'abcdefg'
+        Set-CheckDates $x.Part ([datetime]::new($oldFacts.Created, [DateTimeKind]::Utc)) ([datetime]::new($oldFacts.Written, [DateTimeKind]::Utc))
+        Start-CheckSplitRunner
+        $again = $q.Text -match 'wrong' -and $q.Text.Contains('0 bytes to download') -and $q.Text -notmatch 'Continue'
+        Complete-CheckSplitStep (Get-CheckSplitDigest $x.Part)
+        Complete-CheckSplitStep
+        $retained = -not $script:unsavedChecks.Count -and -not $log.Moves.Count -and -not $log.Saves -and
+            [IO.File]::ReadAllText($x.Part) -ceq 'abcdefg' -and [IO.File]::ReadAllText($y.Part) -ceq '1234567'
+        Start-CheckSplitRunner
+        $free = $log.Plan.Need -eq 0 -and $q.Text -notmatch 'wrong'
+        Complete-CheckSplitStep (Get-CheckSplitDigest $x.Part)
+        Complete-CheckSplitStep (Get-CheckSplitDigest $y.Part)
+        $checks = @($log.Starts | ForEach-Object { $_.Argv[1] })
+        Assert-Check ($held -and $again -and $retained -and $free -and $log.Commits -eq 1 -and $log.Saves -eq 1 -and
+            ($checks -join '|') -ceq (@($x.Part,$x.Part,$y.Part,$x.Part,$y.Part) -join '|') -and
+            (Test-CheckSplitEnd) -and (Get-CheckIndexSet $manifest).Installed -and [IO.File]::ReadAllText("$($x.Part).old") -ceq '1234567' -and
+            -not $log.Jobs.Count) "a replacement and a silent second check still need fresh proof for both files (C3a-transfer-publish-fresh, held $held, asked $again, retained $retained, cost $free, starts $($log.Starts.Count), commits $($log.Commits))"
     }
 
     foreach ($busyCase in 'stable', 'legacy', 'large') {
