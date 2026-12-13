@@ -4867,10 +4867,16 @@ function Write-TransferMark($t, $claims, $before, [string]$text) {
         try { $stream.Write($bytes, 0, $bytes.Length); $stream.Flush($true) } finally { $stream.Dispose() }
         $now = Read-TransferMark $t.Root $t.Path
         if ($now.Seal -cne $before.Seal) { throw 'The download record changed.' }
+        if ($t.Accepted -and -not (Test-ModelFileProof $t.Accepted.Record $t.Marker)) { throw 'The download record changed.' }
         [IO.File]::Move($temp, $t.Marker, [bool]$before)
         $created = $false
         $mark = Read-TransferMark $t.Root $t.Path
         if (-not $text.Equals($mark.Text)) { throw 'Incomplete write.' }
+        if ($t.Accepted) {
+            $record = Get-ModelFileProof $t.Marker (Get-TransferFacts $t.Marker)
+            if (-not $record) { throw 'The record disappeared.' }
+            $t.Accepted.Record = $record
+        }
         return $mark
     } catch { throw 'Forge could not save and read the download record. Check the folder and free space.' }
     finally {
@@ -4893,6 +4899,7 @@ function Set-TransferMark($t, $claims, $before, $id, $phase, $facts) {
 function Remove-TransferMark($t, $claims, $mark) {
     if (-not (Test-TransferClaim $t $claims) -or (Test-UserFileBlocked $t.Marker) -or
         (Read-TransferMark $t.Root $t.Path).Seal -cne $mark.Seal) { throw 'Keep the download record. Check the folder.' }
+    if ($t.Accepted -and -not (Test-ModelFileProof $t.Accepted.Record $t.Marker)) { throw 'The record changed.' }
     if ($mark) { [IO.File]::Delete($t.Marker) }
 }
 
@@ -5019,7 +5026,9 @@ function Move-TransferFile([string]$from, [string]$to, $facts, $receipt = @{}, $
 
 function Register-TransferWork($a) {
     $t = $a.Target
+    Assert-ModelFiles $t
     $a.Mark = Set-TransferMark $t $a.Claims $a.Before $a.Id 'writing' $null
+    Assert-ModelFiles $t
     if (-not (Test-TransferClaim $t $a.Claims) -or (Read-TransferMark $t.Root $t.Path).Seal -cne $a.Mark.Seal) {
         throw 'The claim changed.'
     }
@@ -5038,16 +5047,17 @@ function Start-TransferPart($plan, $claims) {
         Offset = $now.Have; Prepared = $null; Facts = $null
     }
     $saved = $null
+    Assert-ModelFiles $t
     $move = @{ Pending = $a }
     try {
         if ($now.Facts -and $now.Action -eq 'download') {
-            Move-TransferFile $t.Part $work $now.Facts $move
+            Move-TransferFile $t.Part $work $now.Facts $move $t.Accepted.Part
             $a.Prepared = $move.Proof
             $a.Facts = $now.Facts
         } else {
             if ($now.Facts) {
                 $saved = [IO.Path]::Combine($t.Dir, "$id.forge-kept")
-                Move-TransferFile $t.Part $saved $now.Facts $move
+                Move-TransferFile $t.Part $saved $now.Facts $move $t.Accepted.Part
             } else { Register-TransferWork $a }
             if (-not (Test-TransferClaim $t $claims) -or (Read-TransferMark $t.Root $t.Path).Seal -cne $a.Mark.Seal -or
                 (Get-TransferFacts $t.Part)) { throw 'The claim changed.' }
@@ -5075,6 +5085,7 @@ function Start-TransferPart($plan, $claims) {
         } catch { }
         throw 'Forge could not prepare this part. Check for an open or changed file.'
     }
+    if ($t.Accepted) { $t.Accepted.Part = $null }
     return $a
 }
 
@@ -5082,6 +5093,7 @@ function Assert-PreparedTransfer($s, $claims, $index) {
     $a = $s.Run.Attempt
     $t = $a.Target
     $p = Get-TransferPlan $t $claims
+    Assert-ModelFiles $t
     if (-not [object]::ReferenceEquals($s.Member.Plan.Target, $t) -or
         -not [object]::ReferenceEquals($a.Claims, $claims) -or -not (Test-TransferClaim $t $claims) -or
         $p.Action -ne 'restart' -or $p.Mark.Phase -cne 'writing' -or $p.Mark.Id -cne $a.Id -or $p.Mark.Seal -cne $a.Mark.Seal -or
@@ -5111,6 +5123,7 @@ function Complete-TransferPart($attempt, [switch]$BeforeStart) {
         $after = Get-TransferFacts $t.Part
         if (-not $receipt.Confirmed -or $after.Key -cne $facts.Key -or -not $receipt.Proof.Matches($t.Part) -or
             -not (Test-TransferClaim $t $attempt.Claims) -or (Read-TransferMark $t.Root $t.Path).Seal -cne $attempt.Mark.Seal) { return $false }
+        if ($t.Accepted) { $t.Accepted.Part = $receipt.Proof }
         $null = Set-TransferMark $t $attempt.Claims $now.Mark $attempt.Id 'stable' $facts
         return $true
     } catch { return $false }
@@ -7790,6 +7803,32 @@ function Set-ModelsDir([string]$dir) {
 
 # ---- the download of one model ----
 
+# Only an explicit download takes these short reads. No handle stays open for the question.
+function Get-ModelFileProof($path, $facts) {
+    if (-not $facts) {
+        if (Get-TransferFacts $path) { throw 'The file appeared.' }
+        return $null
+    }
+    $file = [IO.File]::Open($path, 'Open', 'Read', 'ReadWrite, Delete')
+    try {
+        $proof = [LlamaGui.MoveProof]::Capture($file.SafeFileHandle, $facts.Size, $facts.Written, $facts.Created)
+        if (-not $proof -or -not $proof.Matches($path)) { throw 'The file changed.' }
+        return $proof
+    } finally { $file.Dispose() }
+}
+
+function Test-ModelFileProof($proof, $path) {
+    if ($proof) { return $proof.Matches($path) }
+    return ($null -eq (Get-TransferFacts $path))
+}
+
+function Assert-ModelFiles($t) {
+    $accepted = $t.Accepted
+    if ($accepted -and (-not (Test-ModelFileProof $accepted.Installed $t.Path) -or
+        -not (Test-ModelFileProof $accepted.Part $t.Part) -or
+        -not (Test-ModelFileProof $accepted.Record $t.Marker))) { throw 'The files changed. Check the model again.' }
+}
+
 # The displayed rows are the consent record. Only settlement may advance a member.
 function Assert-ModelPlan($view, $claims = $null, $stepNow = $null, [switch]$Space) {
     $repo = $view.Repo
@@ -7821,6 +7860,7 @@ function Assert-ModelPlan($view, $claims = $null, $stepNow = $null, [switch]$Spa
             }
             throw $changed
         }
+        Assert-ModelFiles $before.Plan.Target
     }
     if ($Space -and (Get-FreeGB $view.Dir) * 1GB -lt (Get-DownloadNeed $view.Rows) * 1.02) {
         throw 'Not sufficient disk space. Free space on the models drive and try again.'
@@ -7890,6 +7930,7 @@ function Assert-ModelPublication($dl, $catalog, $moved) {
         if ($identity -cne $row.Identity -or $row.Path -cne $now.Path -or $now.Hint -cne $row.Hint -or
             -not (Test-TransferClaim $t $claims) -or -not (Test-ModelOwner $catalog $row.Path $view.Repo $legacy)) { throw $changed }
         if ($row.State -eq 'verified') {
+            Assert-ModelFiles $t
             if ($now.State -ne 'verified' -or $now.Installed.Key -cne $row.Installed.Key -or
                 $now.Plan.Key -cne $row.Plan.Key -or $now.Plan.Action -ne $row.Plan.Action) { throw $changed }
         } elseif (-not $row.Checked) { throw $changed }
@@ -7931,11 +7972,13 @@ function Complete-ModelSwap($dl) {
     try {
         foreach ($c in $set) {
             $m = [pscustomobject]@{ C = $c; Old = @{}; New = @{}; Record = @{}; Retired = ''; Proof = $null }; $moved.Add($m)
+            Assert-ModelFiles $c.Target
             if (-not (Test-TransferClaim $c.Target $dl.Transfer.Claims) -or
                 (Get-TransferFacts $c.Final).Key -cne $c.Installed.Key -or (Get-TransferFacts $c.Old) -or
                 (Get-TransferFacts $c.Part).Key -cne $c.Facts.Key) { throw 'The files changed after the check.' }
-            if ($c.Installed) { Move-TransferFile $c.Final $c.Old $c.Installed $m.Old -rename $script:moveFile }
+            if ($c.Installed) { Move-TransferFile $c.Final $c.Old $c.Installed $m.Old $c.Target.Accepted.Installed -rename $script:moveFile }
             if (-not (Test-TransferClaim $c.Target $dl.Transfer.Claims) -or -not $c.InputProof -or
+                -not (Test-ModelFileProof $c.Target.Accepted.Record $c.Target.Marker) -or
                 (Get-TransferFacts $c.Part).Key -cne $c.Facts.Key) { throw 'The part changed after its check.' }
             Move-TransferFile $c.Part $c.Final $c.Facts $m.New $c.InputProof $script:moveFile
         }
@@ -7949,7 +7992,7 @@ function Complete-ModelSwap($dl) {
                 if ($c.Mark.Phase -cne 'stable' -or (Read-TransferMark $t.Root $c.Final).Seal -cne $c.Mark.Seal) { throw 'The record changed.' }
                 $retired = [IO.Path]::Combine($t.Dir, [guid]::NewGuid().ToString('N') + '.forge-retired')
                 $m.Retired = $retired
-                Move-TransferFile $t.Marker $retired $m.Proof $m.Record
+                Move-TransferFile $t.Marker $retired $m.Proof $m.Record $t.Accepted.Record
             }
             if ($catalog.parts[$c.Part] -ceq $dl.Tag) { $hints[$c.Part] = $null }
             $records[$c.Final] = @{ repo = $dl.Tag; sha256 = $c.Sha.ToLowerInvariant(); size = $c.Size; written = $c.Written }
@@ -7990,7 +8033,10 @@ function Complete-ModelSwap($dl) {
                 ($m.Record.Moved -and -not $m.Record.Proof.Matches($m.C.Target.Marker))) { $lost++ }
         }
         foreach ($row in $dl.View.Rows) {
-            try { if ((Get-TransferFacts $row.Path).Key -cne $row.Installed.Key) { $lost++ } } catch { $lost++ }
+            try {
+                Assert-ModelFiles $row.Plan.Target
+                if ((Get-TransferFacts $row.Path).Key -cne $row.Installed.Key) { $lost++ }
+            } catch { $lost++ }
         }
         if ($lost) { throw 'Forge could not restore the full set. Check the files, .forge-old backups and retired records before trying again.' }
         throw 'Forge could not install the model. No installed file changed. Check the model list and close programs using the files.'
@@ -8037,6 +8083,25 @@ function Start-ModelDownload($model, [string]$repo, [switch]$Confirmed, $View = 
     $dir = $fs.Dir
     $files = @($fs.Rows | Where-Object { $_.State -ne 'verified' })
     if (-not $files.Count) { Set-ModelsStatus "$($model.Name) is on this computer already."; return }
+    foreach ($row in $fs.Rows) {
+        $t = $row.Plan.Target
+        try { $installed = Get-ModelFileProof $row.Path $row.Installed }
+        catch {
+            $reason = "A program uses $($row.Name) or the file changed. Check the file and select the model again."
+            if ($fs.Resume) { $reason += ' Press Continue to try again.' }
+            Set-ModelsStatus $reason
+            return
+        }
+        try {
+            $accepted = @{
+                Installed = $installed
+                Part = Get-ModelFileProof $t.Part $row.Plan.Facts
+                Record = Get-ModelFileProof $t.Marker (Get-TransferFacts $t.Marker)
+            }
+            if ([bool]$accepted.Record -ne [bool]$row.Plan.Mark) { throw 'The record changed.' }
+            $t | Add-Member NoteProperty Accepted $accepted
+        } catch { Set-ModelsStatus 'Check the files and select the model again.'; return }
+    }
     $mm = @($files | Where-Object { $_.Name -like 'mmproj*' })
     $need = Get-DownloadNeed $fs.Rows; $total = [long](($fs.Rows | Measure-Object Size -Sum).Sum)
     if ((Get-FreeGB $dir) * 1GB -lt $need * 1.02) { Set-ModelsStatus ('Not sufficient disk space: the download needs {0:N1} GB more on the drive of {1}.' -f ($need / 1GB), $ModelsDir); return }
@@ -8402,6 +8467,7 @@ function Complete-TransferQueue($s, [int]$code) {
 function Get-TransferCheck($s) {
     $p = $s.Member.Plan
     $now = Get-TransferPlan $p.Target $s.Transfer.Claims
+    Assert-ModelFiles $p.Target
     if ($now.Action -ne 'check' -or $now.Key -cne $p.Key -or
         ($s.Run.InputProof -and -not $s.Run.InputProof.Matches($p.Target.Part))) { throw 'The part changed. Check the files again.' }
     return $now
@@ -8446,6 +8512,9 @@ function Start-TransferStep($s) {
             $inputFile = [IO.File]::Open($p.Target.Part, 'Open', 'Read', 'Read')
             try {
                 $f = $p.Facts
+                if ($p.Target.Accepted -and -not $p.Target.Accepted.Part.MatchesHandle($inputFile.SafeFileHandle)) {
+                    throw 'The part changed before the check.'
+                }
                 $run.InputProof = [LlamaGui.MoveProof]::Capture($inputFile.SafeFileHandle, $f.Size, $f.Written, $f.Created)
                 if (-not $run.InputProof) { throw 'Forge could not identify the part.' }
             } finally { $inputFile.Dispose() }
@@ -8518,6 +8587,7 @@ function Assert-ModelMember($s, [switch]$Settling, [switch]$Writing, $catalog = 
         $rows[0].Hint -cne $member.Hint -or $rows[0].Plan.Action -in 'blocked', 'busy' -or
         -not @($detail.Models | Where-Object { [object]::ReferenceEquals($_, $view.Model) }).Count) { throw 'Check the source of the part.' }
     $plan = $rows[0].Plan
+    Assert-ModelFiles $member.Plan.Target
     if ($Writing) {
         # Stop permits growth of the isolated attempt, never a change of destination.
         $attempt = $s.Run.Attempt
@@ -8599,6 +8669,7 @@ function Update-TransferStep($s) {
                 try { Move-TransferFile $p.Target.Part $kept $p.Facts -prior $run.InputProof }
                 catch { throw 'The checksum is wrong. Close any program using this part and check it again.' }
                 # Keep the rejection so another part cannot turn this restart into Continue.
+                if ($p.Target.Accepted) { $p.Target.Accepted.Part = $null }
                 $next = Get-TransferPlan $p.Target $s.Transfer.Claims
                 if ($next.Action -ne 'restart' -or $next.Mark.Seal -cne $rejected.Seal) {
                     throw 'The download record or part changed. Check the files again.'
@@ -18396,6 +18467,103 @@ if ($SelfTest) {
                     [Convert]::ToHexString([IO.File]::ReadAllBytes("$y.part")) -ceq [Convert]::ToHexString($yBytes)
             }
             Assert-Check ($safe -and $result -and -not $log.Requests) "the retry notice follows the proven result (MQ-notice-$noticeCase, safe $safe, result $result, saves $($log.Saves), starts $($log.Starts.Count))"
+        }
+    }
+
+    foreach ($consentCase in 'answer', 'later', 'sibling', 'mark', 'part', 'reader') {
+        Invoke-WithModelTransfer {
+            $log.Phase = "MoveCheck-consent-$consentCase"
+            $log.Mode = $consentCase; $log.Folder = $dir
+            $t = $log.Target = New-TransferTarget $root $final $repo $item.Rel 40 $sha $model.Name
+            $detail.Mmproj = $pic; $detail.Mmprojs = @($pic)
+            $y = $log.Second = Join-Path $dir $pic.Name
+            $z = $log.Sibling = Join-Path $dir 'second.gguf'
+            $model.Files += [pscustomobject]@{ Name = 'second.gguf'; Rel = 'second.gguf'; Size = 40L; Sha = $sha }
+            [IO.File]::WriteAllBytes($z, [byte[]]::new(40))
+            Set-FileRecord $z $repo $sha 40
+            [IO.File]::WriteAllBytes("$y.part", [byte[]]::new(40))
+            [IO.File]::WriteAllBytes($final, [byte[]](6, 7))
+            Set-FileRecord $final $repo ('e' * 64) 2
+            Set-Favorite 'else/Other' $true
+            $length = if ($consentCase -eq 'part') { 35 } else { 40 }
+            [IO.File]::WriteAllBytes($part, [byte[]]::new($length))
+            $claims = Open-TransferClaims @($t)
+            try { $mark = Set-TransferMark $t $claims $null ('b' * 32) 'stable' (Get-TransferFacts $part) }
+            finally { Close-TransferClaims $claims }
+            $oldCatalog = [IO.File]::ReadAllText($script:modelsFile)
+            $log.Moves = 0
+            $moveBefore = $script:moveFile
+            $reader = $null
+            try {
+                $log.During = {
+                    $ev = $script:transferTest
+                    [IO.File]::Open($ev.Target.Path, 'Open', 'Read', 'None').Dispose()
+                    $ev.Free = $true
+                    if ($ev.Mode -eq 'answer') { Switch-CheckObject $ev.Target.Path }
+                }
+                $script:moveFile = {
+                    param($from, $to)
+                    $ev = $script:transferTest
+                    $ev.Moves++
+                    [IO.File]::Move($from, $to)
+                    if ($to -ceq $ev.Second) {
+                        if ($ev.Mode -eq 'sibling') { Switch-CheckObject $ev.Sibling }
+                        if ($ev.Mode -eq 'mark') { Switch-CheckObject $ev.Target.Marker -Identical }
+                    }
+                }
+                if ($consentCase -eq 'part') {
+                    $script:newTransferRunner = {
+                        $ev = $script:transferTest
+                        if (-not $ev.Different) { Switch-CheckObject $ev.Target.Part }
+                        New-CheckTransferRunner
+                    }
+                }
+                if ($consentCase -eq 'reader') { $reader = [IO.File]::OpenRead($z) }
+                Show-ModelDetail $detail
+                Invoke-CheckClick (Get-CheckAction)
+                if ($log.Starts.Count) {
+                    if ($consentCase -eq 'part') { Complete-CheckRun $log.Starts[0] '' 22 }
+                    else { Complete-CheckRun $log.Starts[0] $sha }
+                }
+                if ($log.Starts.Count -eq 2) {
+                    [IO.File]::Open($final, 'Open', 'Read', 'None').Dispose()
+                    [IO.File]::Open($part, 'Open', 'Read', 'None').Dispose()
+                    [IO.File]::Open($t.Marker, 'Open', 'Read', 'None').Dispose()
+                    $log.Released = $true
+                    if ($consentCase -eq 'later') { Switch-CheckObject $final }
+                    Complete-CheckRun $log.Starts[1] $sha
+                }
+                $message = $ui.ModelsText.Text
+                $ready = $message -match 'is ready'
+                $same = [IO.File]::ReadAllText($script:modelsFile) -ceq $oldCatalog
+                $data = Get-ModelsData
+                $cost = 40 - $length
+                $clean = $log.Free -and $log.Questions -eq 1 -and $log.Text.Contains("$cost bytes to download") -and
+                    -not $log.Requests -and -not $script:setupBusy -and -not $script:activeTransfer -and -not $script:step -and
+                    -not [IO.Directory]::GetFiles($dir, '*.forge-lock').Length -and -not [IO.File]::Exists($t.Old) -and
+                    -not [IO.Directory]::GetFiles($dir, '*.forge-retired').Length -and 'else/Other' -cin @(Get-Favorites) -and
+                    $data.files[$z].sha256 -ceq $sha
+                if ($consentCase -eq 'reader') {
+                    $kept = $log.Released -and $ready -and -not $same -and $log.Moves -eq 3 -and $reader.CanRead -and
+                        $data.files[$final].sha256 -ceq $sha -and $data.files[$y].sha256 -ceq $sha -and
+                        [Convert]::ToHexString([IO.File]::ReadAllBytes($z)) -ceq ('00' * 40) -and -not [IO.File]::Exists($t.Marker)
+                } else {
+                    $early = $consentCase -in 'answer', 'part'
+                    $reached = if ($early) { -not $log.Starts.Count } else { $log.Released -and $log.Starts.Count -eq 2 }
+                    $moves = if ($consentCase -in 'sibling', 'mark') { 3 } else { 0 }
+                    $kept = (Test-CheckObjects) -and $reached -and $log.Moves -eq $moves -and $same -and -not $ready -and
+                        $message -match 'check|select|changed|restore' -and $message -notmatch 'No installed file changed' -and
+                        (Read-TransferMark $root $final).Seal -ceq $mark.Seal -and -not [IO.File]::Exists($y) -and
+                        [Convert]::ToHexString([IO.File]::ReadAllBytes("$y.part")) -ceq ('00' * 40) -and
+                        ($consentCase -eq 'part' -or [Convert]::ToHexString([IO.File]::ReadAllBytes($part)) -ceq ('00' * 40)) -and
+                        ($consentCase -in 'answer', 'later' -or [Convert]::ToHexString([IO.File]::ReadAllBytes($final)) -ceq '0607') -and
+                        ($consentCase -ne 'mark' -or (Read-TransferMark $root $final $log.OriginalPath).Seal -ceq $mark.Seal)
+                }
+                Assert-Check ($clean -and $kept) "the answer covers the same live files ($($log.Phase), different $($log.Different), starts $($log.Starts.Count), moves $($log.Moves), same catalog $same, ready $ready, clean $clean, kept $kept)"
+            } finally {
+                $script:moveFile = $moveBefore
+                if ($reader) { $reader.Dispose() }
+            }
         }
     }
 
