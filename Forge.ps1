@@ -568,6 +568,16 @@ function Get-Models([string]$dir) {
       </DockPanel>
     </Border>
     <ProgressBar x:Name="TopLoadBar" DockPanel.Dock="Top" Height="3" Minimum="0" Maximum="100" Value="0" Background="{StaticResource Line}" Foreground="{StaticResource Ember}" BorderThickness="0"/>
+    <Border x:Name="QuitNotice" Visibility="Collapsed" DockPanel.Dock="Top" Background="{StaticResource Panel}" Padding="18,8">
+      <DockPanel>
+        <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+          <Button x:Name="KeepWaitingBtn" Content="Keep waiting" AutomationProperties.Name="Keep waiting" Style="{StaticResource Pri}"/>
+          <Button x:Name="QuitAnywayBtn" Content="Quit anyway" AutomationProperties.Name="Quit anyway"/>
+        </StackPanel>
+        <TextBlock x:Name="QuitMessage" VerticalAlignment="Center" TextWrapping="Wrap" Margin="0,0,12,0"
+                   Text="Forge could not stop the download. The file may have to start again."/>
+      </DockPanel>
+    </Border>
     <Border DockPanel.Dock="Bottom" Background="{StaticResource Panel}" BorderBrush="{StaticResource Line}" BorderThickness="0,1,0,0" Padding="18,7">
       <DockPanel TextElement.FontFamily="{StaticResource Mono}" TextElement.FontSize="12" TextElement.Foreground="{StaticResource Soft}">
         <TextBlock x:Name="VramText" DockPanel.Dock="Right" Text="GPU memory: -"/>
@@ -1161,7 +1171,7 @@ $script:updBusy = 'checking', 'updating', 'building', 'cloning'
 # state of the Update tab. A click that starts work refuses then, and the buttons of that work are off (review:
 # Download, Continue and Check it were on during a build of llama.cpp, and each click failed).
 # (also the speed test of the Performance page, which loads the model in the test server)
-function Test-WorkRuns { return [bool]($script:activeTransfer -or $script:setupBusy -or $script:step -or $script:upd -in $script:updBusy -or $script:speedTest) }
+function Test-WorkRuns { return [bool]($script:downloadQuit -or $script:activeTransfer -or $script:setupBusy -or $script:step -or $script:upd -in $script:updBusy -or $script:speedTest) }
 
 # Setup's own work runs: a download or an install of Setup, a build that Setup follows, or the Setup test.
 # The Setup page is not drawn again then (Update-Setup), because that would redraw the buttons of that work.
@@ -2390,6 +2400,7 @@ function Start-Server {
     $port = [string](Get-PortNumber)
     if ((Get-LlamaHealth $port) -ne 'none') { Add-Log "A llama-server already runs on port $port."; return }
     if (-not (Confirm-LaunchMemory 'Start')) { return }
+    if ($script:downloadQuit) { return }
     $script:external = $false
     $script:activePort = $port
     $script:warnedPort = $false
@@ -3821,6 +3832,7 @@ function Update-SetupProgress {
         $progressFile = if ($script:step.Writer) { $script:step.Run.Attempt.Work } else { Join-Path $script:dl.Dir $onDisk }
         $have = try { (Get-Item -LiteralPath $progressFile -ErrorAction Stop).Length } catch { 0 }
         $line = 'Downloading {0}: {1:N0} of {2:N0} MB' -f $a.name, ($have / 1MB), ([long]$a.size / 1MB)
+        if ($script:downloadQuit.Phase -eq 'waiting') { $line = "Stopping the download of $($a.name)..." }
         if ($script:dl.Backend -eq 'model') { $ui.ModelsText.Text = $line; $ui.ModelsProgress.Value = 100 * $have / [Math]::Max(1, [long]$a.size) } else { $ui.SetupText.Text = $line }
     }
     if ($script:setupFollow) {
@@ -4228,6 +4240,7 @@ function Start-SpeedTest {
     Set-ServerExe
     if (Test-LaunchRefused 'SpeedTest' 'model') { return }
     if (-not (Confirm-LaunchMemory 'SpeedTest')) { return }
+    if ($script:downloadQuit) { return }
     $model = [string]$ui.ModelBox.SelectedItem.Path
     $ctx = $ui.CtxBox.Text.Trim()
     # the arguments of Start, taken one time: a box that changes during the test does not change its loads
@@ -8113,6 +8126,7 @@ function Get-InstallList($rows) {
 
 # "Install all": one question that shows each command, then the installs run one after the other
 function Start-AllInstalls([switch]$Confirmed) {
+    if ($script:downloadQuit) { return }
     $list = @(Get-InstallList $script:setupRows)
     if (-not $list.Count) { return }
     if (-not $Confirmed) {
@@ -8503,7 +8517,7 @@ function Update-TransferStep($s) {
 }
 
 function Start-Steps($list, [scriptblock]$done, [scriptblock]$fail, [scriptblock]$cancel) {
-    if ($script:activeTransfer) { return }
+    if ($script:activeTransfer -or $script:downloadQuit) { return }
     if ($list.Count) {
         $op = $list[0].Transfer
         foreach ($x in $list) {
@@ -8546,6 +8560,7 @@ function Start-NextStep {
 
 # runs on a timer: moves the task output to the log and starts the next step
 function Update-Tasks {
+    if ($script:downloadQuit.Phase -eq 'waiting') { Update-DownloadQuit $script:downloadQuit; return }
     if ($script:activeTransfer) { Update-TransferStep $script:step; return }
     $line = $null
     while ($task.Lines.TryDequeue([ref]$line)) {
@@ -8616,6 +8631,7 @@ function Get-FetchArgs {
 }
 
 function Start-Check {
+    if ($script:downloadQuit) { return }
     # the speed test loads programs from bin: no work of the Update tab starts under it (nit 1 of the review)
     if ($script:speedTest) { Add-UpdLog 'Another task runs now. Try again when it is complete.'; return }
     if ($script:setupBusy) { Add-UpdLog 'Setup installs a tool now. Try again when it is complete.'; return }
@@ -8959,6 +8975,7 @@ function Restore-Programs {
 }
 
 function Start-Build([switch]$Checked) {
+    if ($script:downloadQuit) { return }
     # the speed test loads programs from bin: no work of the Update tab starts under it (nit 1 of the review)
     if ($script:speedTest) { Add-UpdLog 'Another task runs now. Try again when it is complete.'; return }
     if ($script:setupBusy) { Add-UpdLog 'Setup installs a tool now. Try again when it is complete.'; return }
@@ -8992,6 +9009,7 @@ function Start-Build([switch]$Checked) {
 # ---- update ----
 
 function Start-Update {
+    if ($script:downloadQuit) { return }
     # the speed test loads programs from bin: no work of the Update tab starts under it (nit 1 of the review)
     if ($script:speedTest) { Add-UpdLog 'Another task runs now. Try again when it is complete.'; return }
     if ($script:setupBusy) { Add-UpdLog 'Setup installs a tool now. Try again when it is complete.'; return }
@@ -9046,6 +9064,7 @@ function Start-Update {
 # ---- clone ----
 
 function Start-Clone {
+    if ($script:downloadQuit) { return }
     # the speed test loads programs from bin: no work of the Update tab starts under it (nit 1 of the review)
     if ($script:speedTest) { Add-UpdLog 'Another task runs now. Try again when it is complete.'; return }
     if ($script:setupBusy) { Add-UpdLog 'Setup installs a tool now. Try again when it is complete.'; return }
@@ -9247,9 +9266,102 @@ $script:trayOn = $false       # true while the icon is in the tray (Part 5)
 $script:quitting = $false     # set by Quit: this Close ends Forge
 function Test-CloseHides { return [bool]($script:trayOn -and -not $script:quitting) }
 
+$script:downloadQuit = $null
+
+function Test-QuitOwner($pending) {
+    return ([object]::ReferenceEquals($pending, $script:downloadQuit) -and
+        [object]::ReferenceEquals($pending.Owner, $script:activeTransfer) -and
+        [object]::ReferenceEquals($pending.Step, $script:step) -and (Test-TransferStep $pending.Step))
+}
+
+function Hide-QuitNotice {
+    $ui.QuitNotice.Visibility = 'Collapsed'
+    $ui.QuitNotice.Tag = $null
+}
+
+function Show-QuitNotice($pending) {
+    if (-not (Test-QuitOwner $pending)) { return }
+    $pending.Offered = $true
+    $ui.QuitNotice.Tag = $pending
+    $ui.QuitNotice.Visibility = 'Visible'
+    [void]$ui.KeepWaitingBtn.Focus()
+}
+
+# The timer and the explicit choice both check for a real exit before doing anything else.
+function Update-DownloadQuit($pending, [switch]$Force) {
+    if ($pending.Phase -ne 'waiting' -or -not (Test-QuitOwner $pending)) { return }
+    if ($pending.Polling -or $pending.Step.Run.Starting) { return }
+    $pending.Polling = $true
+    try {
+        Update-TransferStep $pending.Step
+        if (-not [object]::ReferenceEquals($script:downloadQuit, $pending)) { return }
+        if ($script:activeTransfer) {
+            if (-not (Test-QuitOwner $pending)) { return }
+            if ((& $script:transferClock) - $pending.Since -lt 30000) { return }
+            if (-not $Force) {
+                if (-not $pending.Offered) { Show-QuitNotice $pending }
+                return
+            }
+            if (-not [object]::ReferenceEquals($ui.QuitNotice.Tag, $pending)) { return }
+            # Leave the writing record and private file alone. Closing the job proves no exit.
+            $script:onCancel = $null
+            Complete-TransferQueue $pending.Step -1
+            $script:dl = $null; $script:setupBusy = $false
+        }
+        if ($script:activeTransfer -or $script:step -or $script:setupBusy) { return }
+        Hide-QuitNotice
+        $pending.Phase = 'closing'
+        $pending.Window.Close()
+    } finally { $pending.Polling = $false }
+}
+
+$ui.KeepWaitingBtn.Add_Click({
+    $pending = $ui.QuitNotice.Tag
+    if ($pending -and (Test-QuitOwner $pending)) { Hide-QuitNotice }
+})
+$ui.QuitAnywayBtn.Add_Click({
+    $pending = $ui.QuitNotice.Tag
+    if ($pending) { Update-DownloadQuit $pending -Force }
+})
+
+function Confirm-DownloadQuit($w) {
+    $pending = @{ Owner = $script:activeTransfer; Step = $script:step; Window = $w; Phase = 'asking' }
+    $script:downloadQuit = $pending
+    try {
+        $question = "A model download runs now. It continues at the same place the next time.`nIf Forge cannot confirm the stop, the file may have to start again.`n`nStop it and close the window?"
+        if (-not (Confirm-User $question 'Close')) { return $false }
+        if (-not [object]::ReferenceEquals($script:downloadQuit, $pending)) { return $false }
+        # The question can pump the task timer through the next member or the final result.
+        if ($script:activeTransfer) {
+            $pending.Step = $script:step
+            if (-not (Test-QuitOwner $pending)) { return $false }
+            $pending.Since = & $script:transferClock
+            $script:taskCancel = $true
+            Stop-TransferChild $pending.Step
+            if (Test-QuitOwner $pending) { Update-TransferStep $pending.Step }
+            if (Test-QuitOwner $pending) {
+                $pending.Phase = 'waiting'
+                Set-ModelsStatus 'Stopping the download...'
+                return $false
+            }
+        }
+        if ($script:activeTransfer -or $script:step -or $script:setupBusy -or $script:test -or
+            $script:speedTest -or $script:upd -in $script:updBusy) { return $false }
+        $pending.Phase = 'closing'
+        return $true
+    } finally {
+        if ($pending.Phase -eq 'asking' -and [object]::ReferenceEquals($pending, $script:downloadQuit)) {
+            $script:downloadQuit = $null
+        }
+    }
+}
+
+
 # The questions of Close before item 4, in the same order and with the same answers. True: the window may close,
 # and each job that ran is stopped. False: the window stays.
-function Confirm-Quit {
+function Confirm-Quit($w = $win) {
+    if ($script:downloadQuit) { return $script:downloadQuit.Phase -eq 'closing' }
+    if ($script:activeTransfer) { return Confirm-DownloadQuit $w }
     if ($script:speedTest) {
         if (-not (Confirm-User "The speed test of the Performance page runs now.`n`nStop it and close the window?" 'Close')) { return $false }
         Stop-SpeedTest
@@ -9296,7 +9408,7 @@ function Stop-ForgeRun {
 }
 
 # The Closing event of the window, as a function, so a check can give it event data of its own.
-function Invoke-Closing($e) {
+function Invoke-Closing($e, $w = $win) {
     if (Test-CloseHides) {
         $e.Cancel = $true
         # WPF refuses Show while a window closes, and a Hide inside this event changes its closing state: the
@@ -9304,7 +9416,12 @@ function Invoke-Closing($e) {
         [void][Windows.Threading.Dispatcher]::CurrentDispatcher.BeginInvoke([Action]{ Hide-ForgeWindow })
         return
     }
-    if (-not (Confirm-Quit)) { $e.Cancel = $true; $script:quitting = $false; return }
+    if (-not (Confirm-Quit $w)) {
+        $e.Cancel = $true
+        if (-not $script:downloadQuit) { $script:quitting = $false }
+        return
+    }
+    if ($script:downloadQuit) { $script:downloadQuit.Phase = 'finished' }
     Stop-ForgeRun
 }
 
@@ -9313,6 +9430,13 @@ function Hide-ForgeWindow($w = $win) { $w.Hide(); Show-TrayTip }
 # Quit (the tray menu): ask as Close asks, then end. The questions need the window, and WPF refuses Show inside
 # Closing, so the window shows first when a job runs. With no job, a window in the tray closes as it is.
 function Invoke-Quit($w = $win) {
+    if ($script:downloadQuit) {
+        if ($script:downloadQuit.Phase -eq 'waiting') {
+            Show-ForgeWindow $w
+            if ($script:downloadQuit.Offered) { Show-QuitNotice $script:downloadQuit }
+        }
+        return
+    }
     $script:quitting = $true
     if ((Test-WorkRuns) -or $script:test) { Show-ForgeWindow $w }
     $w.Close()
@@ -18274,6 +18398,216 @@ if ($SelfTest) {
                 'else/Other' -cin @(Get-Favorites) -and -not $log.Requests -and -not $log.Jobs.Count
             Assert-Check ($advice -and $safe -and $offer -and $checked -and $clear) "Local rechecks an unmarked part with a known source (MQ-order-local, advice $advice, safe $safe, offer $offer, checked $checked, clear $clear)"
         } finally { $script:unsavedChecks = $previous }
+    }
+
+    # Use the real Closing path with a window that cannot reach the desktop.
+    function Invoke-WithQuitCheck([scriptblock]$exercise) {
+        Invoke-WithModelTransfer {
+            $log.Phase = 'Quit'
+            $prior = @{}
+            $ends = 'loadProg', 'timer', 'taskTimer', 'runner', 'testRunner'
+            foreach ($n in ($ends + @('trayOn','quitting','downloadQuit'))) {
+                $prior[$n] = Get-Variable $n -Scope Script -ErrorAction Ignore -ValueOnly
+            }
+            $hideBefore = (Get-Item function:Hide-ForgeWindow).ScriptBlock
+            $bar = $win.FindName('QuitNotice')
+            $waitBtn = $win.FindName('KeepWaitingBtn')
+            $forceBtn = $win.FindName('QuitAnywayBtn')
+            $message = $win.FindName('QuitMessage')
+            $beforeBar = $bar.Visibility
+            try {
+                $script:trayOn = $true; $script:quitting = $false; $script:downloadQuit = $null
+                $log.Ends = @()
+                foreach ($n in $ends) {
+                    $stand = [pscustomobject]@{ Stops = 0 }
+                    $stand | Add-Member ScriptMethod Stop { $this.Stops++ }
+                    $log.Ends += $stand
+                    Set-Variable $n -Scope Script -Value $stand
+                }
+                Set-Item function:script:Hide-ForgeWindow { $script:transferTest.Hidden++ }
+                $frame = [pscustomobject]@{ Closed = 0; Shown = 0; Inside = $false; Nested = $false; Topmost = $false; WindowState = 'Normal' }
+                $frame | Add-Member ScriptMethod Show { if ($this.Inside) { $this.Nested = $true }; $this.Shown++ }
+                $frame | Add-Member ScriptMethod Activate { return $true }
+                $frame | Add-Member ScriptMethod Close {
+                    if ($this.Inside) { $this.Nested = $true; return }
+                    $this.Inside = $true
+                    try {
+                        $ev = [ComponentModel.CancelEventArgs]::new()
+                        Invoke-Closing $ev $this
+                        if (-not $ev.Cancel) { $this.Closed++ }
+                    } finally { $this.Inside = $false }
+                }
+                function Test-CheckEnds([int]$count) {
+                    return ($frame.Closed -eq $count -and -not $frame.Nested -and
+                        @($log.Ends | Where-Object { $_.Stops -ne $count }).Count -eq 0 -and
+                        -not $script:task.Stops -and -not $log.Main.Closes -and -not $log.Waits)
+                }
+                function Send-CheckWork {
+                    $script:hfJobs['detail'] = @{ Task = @{ IsCompleted = $true; IsCanceled = $true }; Done = {
+                        $script:transferTest.Replies++
+                        Start-Steps @() { $script:transferTest.Entered++ } $null $null
+                    } }
+                    Update-HfJobs
+                }
+                & $exercise
+            } finally {
+                if ($bar) { $bar.Visibility = $beforeBar; $bar.Tag = $null }
+                if ($script:step.Run.ReadHold) { $script:step.Run.ReadHold.Dispose() }
+                Set-Item function:script:Hide-ForgeWindow $hideBefore
+                foreach ($n in $prior.Keys) { Set-Variable $n -Scope Script -Value $prior[$n] }
+            }
+        }
+    }
+
+    Invoke-WithQuitCheck {
+        Start-ModelDownload $model $repo -Confirmed
+        $r = $log.Starts[0]
+        $frame.Close()
+        [Windows.Threading.Dispatcher]::CurrentDispatcher.Invoke([Action]{}, [Windows.Threading.DispatcherPriority]::Background)
+        $hid = $log.Hidden -eq 1 -and -not $log.Questions
+        $log.Answer = $false; $log.During = { Send-CheckWork }
+        Invoke-Quit $frame
+        $no = $hid -and $frame.Shown -eq 1 -and $log.Questions -eq 1 -and -not $r.Stops -and -not $script:quitting -and $log.Replies -eq 1
+        [IO.File]::WriteAllBytes($r.Output, [byte[]]::new(40))
+        Complete-CheckRun $r
+        Complete-CheckRun $log.Starts[-1] $sha
+        Assert-Check ($no -and (Test-CheckEnds 0) -and [IO.File]::Exists($final) -and -not $log.Entered) "Close hides and No keeps the result (MQ-quit-no, hide $hid, no $no)"
+        Assert-Check ($log.Text -cmatch '^A model download runs now\. It continues at the same place the next time\.\r?\n[^\r\n]*may have to start again\.') 'the model question explains an uncertain stop on the next line (MQ-quit-question)'
+    }
+
+    foreach ($answerCase in 'advance', 'done', 'failed', 'decline') {
+        Invoke-WithQuitCheck {
+            $log.Phase = "Quit $answerCase"
+            Start-ModelDownload $model $repo -Confirmed
+            $r = $log.Starts[0]
+            [IO.File]::WriteAllBytes($r.Output, [byte[]]::new(40))
+            $log.Answer = $answerCase -ne 'decline'
+            $log.During = {
+                Complete-CheckRun $r
+                if ($answerCase -ne 'advance') {
+                    Complete-CheckRun $log.Starts[-1] $sha ([int]($answerCase -eq 'failed'))
+                }
+                $log.Busy = Test-WorkRuns
+                Send-CheckWork
+            }
+            Invoke-Quit $frame
+            $h = $log.Starts[-1]
+            $right = $log.Starts.Count -eq 2 -and -not $r.Stops -and $h.Stops -eq [int]($answerCase -eq 'advance')
+            if ($answerCase -eq 'advance') {
+                $right = $right -and $h.SeenCancel -and (Test-CheckEnds 0)
+                Complete-CheckRun $h $sha
+            }
+            if ($log.Answer) { Send-CheckWork }
+            $installed = [IO.File]::Exists($final) -eq ($answerCase -in 'done','decline')
+            $blocked = $log.Busy -and -not $log.Entered -and $log.Replies -eq (1 + [int]$log.Answer)
+            Assert-Check ($right -and $installed -and $blocked -and (Test-CheckEnds ([int]$log.Answer)) -and -not $script:activeTransfer) "a pumped reply respects the current step and result (MQ-quit-$answerCase, step $right, file $installed, blocked $blocked, closes $($frame.Closed))"
+        }
+    }
+
+    Invoke-WithQuitCheck {
+        $log.Phase = 'Quit pending read'
+        Start-ModelDownload $model $repo -Confirmed
+        $writer = $log.Starts[0]; $owner = $script:activeTransfer
+        [IO.File]::WriteAllBytes($writer.Output, [byte[]]::new(40))
+        Complete-CheckRun $writer
+        $check = $log.Starts[-1]; $check.Drain = $false
+        $run = $script:step.Run
+        Complete-CheckRun $check $sha
+        $blocked = $false
+        try { [IO.File]::Open($part, 'Open', 'Read', 'None').Dispose() }
+        catch [IO.IOException] { $blocked = $true }
+        $held = $blocked -and $run.ReadHold.CanRead -and $check.P.HasExited -and $check.Polls -eq 1 -and $owner.Claims.Count
+        Invoke-Quit $frame
+        $free = $false
+        try { [IO.File]::Open($part, 'Open', 'Read', 'None').Dispose(); $free = $true }
+        catch [IO.IOException] { $free = $false }
+        $fresh = Get-TransferPlan (New-TransferTarget $root $final $repo $item.Rel 40 $sha 'small')
+        $again = $fresh.Action -eq 'check' -and $fresh.Have -eq 40 -and -not [IO.File]::Exists($final)
+        Assert-Check ($held -and $free -and $again -and (Test-CheckEnds 1) -and -not $run.ReadHold -and
+            -not $owner.Claims.Count -and -not $script:activeTransfer -and $log.Starts.Count -eq 2 -and
+            $log.Questions -eq 1 -and $check.Polls -eq 1 -and -not $writer.Stops) "Quit releases a pending checksum read before closing and leaves the part to check (MQ-quit-read, held $held, free $free, check $again)"
+    }
+
+    foreach ($finish in 'immediate', 'late', 'wait', 'edge', 'force', 'create', 'assign', 'changed') {
+        Invoke-WithQuitCheck {
+            $log.Phase = "Quit $finish"
+            if ($finish -in 'create','assign') { $log.Fault = $finish }
+            $log.Immediate = $finish -eq 'immediate'
+            Start-ModelDownload $model $repo -Confirmed
+            $r = $log.Starts[0]; $owner = $script:activeTransfer
+            [IO.File]::WriteAllBytes($r.Output, [byte[]]::new(35))
+            if ($finish -eq 'late') { Invoke-CheckClick $ui.ModelsCancelBtn }
+            if ($log.Immediate) {
+                $script:task.P = [pscustomobject]@{ HasExited = $true; ExitCode = 0 }
+                $script:task.P | Add-Member ScriptMethod WaitForExit { $script:transferTest.Waits++; return $true }
+            }
+            $rest = $bar.Visibility -eq 'Collapsed'
+            Invoke-Quit $frame
+            $once = $r.Stops -eq 1 -and $r.SeenCancel -and $log.Questions -eq 1
+            if ($finish -ne 'immediate') {
+                $log.Now += 29999
+                Invoke-Quit $frame
+                Update-Tasks
+                Update-SetupProgress
+                $held = (Test-CheckEnds 0) -and $owner.Claims.Count -and $script:setupBusy -and
+                    -not [IO.File]::Exists($part) -and $ui.ModelsProgress.Value -eq 87.5 -and $ui.ModelsText.Text -match 'stopping'
+                $early = $rest -and $bar.Visibility -eq 'Collapsed'
+                Invoke-CheckClick $forceBtn
+                Assert-Check ($early -and $held -and $once -and (Test-CheckEnds 0) -and $r.Stops -eq 1) "the stop still owns the file at 29999 ms (MQ-quit-early-$finish, hidden $early, held $held, once $once)"
+                if (-not $bar) { return }
+                if ($finish -eq 'late') { Complete-CheckRun $r }
+                else {
+                    $log.Now++
+                    Update-Tasks
+                    $offered = $bar.Visibility -eq 'Visible' -and $message.Text.StartsWith('Forge could not stop the download.') -and
+                        $message.Text.Contains('may have to start again') -and (Test-CheckEnds 0)
+                    if ($finish -eq 'wait') {
+                        $bar.Measure([Windows.Size]::new(940,100))
+                        $bar.Arrange([Windows.Rect]::new(0,0,940,$bar.DesiredSize.Height))
+                        $bounds = $bar.ActualHeight -gt 0 -and $bar.ActualHeight -lt 100 -and $message.ActualWidth -gt 300
+                        foreach ($button in $waitBtn, $forceBtn) {
+                            $point = $button.TranslatePoint([Windows.Point]::new(0,0), $bar)
+                            $bounds = $bounds -and $button.Focusable -and $button.IsTabStop -and $button.IsEnabled -and
+                                $button.ActualWidth -ge $button.Content.ToString().Length * 6 -and $button.ActualHeight -gt 0 -and
+                                $point.X -ge 0 -and $point.X + $button.ActualWidth -le 940 -and $point.Y -ge 0 -and
+                                $point.Y + $button.ActualHeight -le $bar.ActualHeight -and
+                                [Windows.Automation.AutomationProperties]::GetName($button) -ceq $button.Content
+                        }
+                        Assert-Check ($bounds -and $waitBtn.Content -ceq 'Keep waiting' -and $forceBtn.Content -ceq 'Quit anyway' -and
+                            -not $forceBtn.IsDefault -and -not $forceBtn.IsCancel -and $ui.NavSetup.IsEnabled -and $ui.NavSetup.Visibility -eq 'Visible') "both choices fit and Setup stays available (MQ-quit-layout, bounds $bounds)"
+                    }
+                    Invoke-CheckClick $waitBtn
+                    $log.Now += 50000
+                    Update-Tasks
+                    $quiet = $bar.Visibility -eq 'Collapsed' -and (Test-CheckEnds 0)
+                    Invoke-Quit $frame
+                    Assert-Check ($offered -and $quiet -and $bar.Visibility -eq 'Visible' -and $log.Questions -eq 1 -and $r.Stops -eq 1) "Keep waiting stays quiet until another Quit (MQ-quit-choice-$finish, offered $offered, quiet $quiet)"
+                    if ($finish -eq 'changed') {
+                        $script:activeTransfer = New-TransferOperation @()
+                        try {
+                            Invoke-CheckClick $forceBtn
+                            Assert-Check ((Test-CheckEnds 0) -and $owner.Claims.Count -and -not $log.Jobs[0].Closes) 'a stale choice cannot force a new owner to close (MQ-quit-changed)'
+                        } finally { $script:activeTransfer = $owner }
+                        return
+                    }
+                    if ($finish -eq 'wait') { Complete-CheckRun $r }
+                    else {
+                        if ($finish -eq 'edge') { $r.P.HasExited = $true }
+                        Invoke-CheckClick $forceBtn
+                        Invoke-CheckClick $forceBtn
+                    }
+                }
+            }
+            $safe = $finish -in 'immediate','late','wait','edge'
+            $jobOk = $log.Jobs.Count -eq [int]($finish -ne 'create') -and @($log.Jobs | Where-Object { $_.Closes -ne 1 }).Count -eq 0
+            $release = $once -and $jobOk -and (Test-CheckEnds 1) -and -not $owner.Claims.Count -and -not $script:activeTransfer
+            $mark = Read-TransferMark $root $final
+            $fresh = Get-TransferPlan (New-TransferTarget $root $final $repo $item.Rel 40 $sha 'small')
+            $credit = if ($safe) { $mark.Phase -eq 'stable' -and $fresh.Have -eq 35 } else {
+                $mark.Phase -eq 'writing' -and $fresh.Action -eq 'restart' -and $fresh.Have -eq 0 -and [IO.File]::Exists($r.Output)
+            }
+            Assert-Check ($release -and $credit -and -not [IO.File]::Exists($final) -and $log.Starts.Count -eq 1) "only a confirmed exit restores credit before closing (MQ-quit-$finish, released $release, marker $($mark.Phase), have $($fresh.Have))"
+        }
     }
 
     $pumpHf = { param($max) for ($i = 0; $i -lt $max -and ($script:hfJobs.Count -or $script:fitQueue.Count); $i++) { Start-Sleep -Milliseconds 100; Update-HfJobs } }
