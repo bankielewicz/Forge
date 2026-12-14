@@ -4320,6 +4320,8 @@ class MemoryFileTests(unittest.TestCase):
             "_train/runs/run/model", "_train/runs/run/extra/adapter", "old/../sub/new/adapter",
         ]
         with chdir(self.root):
+            original_cwd = os.getcwd()
+            self.assertTrue(self.root.samefile(original_cwd))
             for name in paths:
                 with self.subTest(name=name):
                     output = Path(os.path.abspath(name))
@@ -4330,7 +4332,7 @@ class MemoryFileTests(unittest.TestCase):
                     self.assertFalse(output.exists())
                     log_path, = output.parent.glob("memory-*.jsonl")
                     self.assertEqual(json.loads(log_path.read_bytes())["phase"], "save")
-                    self.assertEqual(Path.cwd(), self.root.resolve())
+                    self.assertEqual(os.getcwd(), original_cwd)
 
     def test_forge_uses_the_given_run_parent_even_if_the_run_points_elsewhere(self):
         runs = self.root / "_train" / "runs"
