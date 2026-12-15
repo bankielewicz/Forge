@@ -70,6 +70,54 @@ namespace LlamaGui {
         [DllImport("kernel32.dll")]
         static extern bool SetFileTime(SafeFileHandle file, ref long created, IntPtr accessed, IntPtr written);
 
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
+        static extern bool GetVolumeInformationByHandleW(SafeFileHandle file, IntPtr label, uint labelSize,
+            IntPtr serial, IntPtr longestName, IntPtr flags, System.Text.StringBuilder name, uint size);
+
+        // Only a missing child lets us try its parent. An unreadable folder can be on another volume.
+        public static string DirectoryFileSystem(string path, out bool hasId) {
+            hasId = false;
+            if (string.IsNullOrEmpty(path) || path.IndexOf('\0') >= 0 || !System.IO.Path.IsPathFullyQualified(path) ||
+                path.StartsWith(@"\\.\", StringComparison.Ordinal) || path.StartsWith(@"\\?\", StringComparison.Ordinal)) return null;
+            try {
+                if (path != System.IO.Path.GetFullPath(path)) return null;
+                bool unc = path.StartsWith(@"\\", StringComparison.Ordinal);
+                string root = System.IO.Path.GetPathRoot(path);
+                var invalid = System.IO.Path.GetInvalidFileNameChars();
+                foreach (string part in path.Substring(unc ? 2 : root.Length).Split('\\')) {
+                    if (part.Length > 255 || part.IndexOfAny(invalid) >= 0 || part.EndsWith(".", StringComparison.Ordinal) ||
+                        part.EndsWith(" ", StringComparison.Ordinal)) return null;
+                }
+                while (path != null) {
+                    try {
+                        if ((System.IO.File.GetAttributes(path) & System.IO.FileAttributes.Directory) == 0) return null;
+                        break;
+                    } catch (System.IO.IOException error) {
+                        if (!(error is System.IO.FileNotFoundException || error is System.IO.DirectoryNotFoundException)) return null;
+                        path = System.IO.Path.GetDirectoryName(path);
+                    }
+                }
+                if (path == null) return null;
+                // Follow a mounted folder. Ask the same open directory for the name and FileIdInfo.
+                path = unc ? @"\\?\UNC\" + path.Substring(2) : @"\\?\" + path;
+                const uint readAttributes = 0x80, shareAll = 7, existing = 3, backupSemantics = 0x02000000;
+                using (var folder = CreateFileW(path, readAttributes, shareAll, IntPtr.Zero, existing, backupSemantics, IntPtr.Zero)) {
+                    Standard info;
+                    if (folder.IsInvalid || !ReadStandard(folder, 1, out info, Marshal.SizeOf(typeof(Standard))) ||
+                        info.Directory == 0 || info.PendingDelete != 0) return null;
+                    var name = new System.Text.StringBuilder(261);
+                    if (!GetVolumeInformationByHandleW(folder, IntPtr.Zero, 0, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero,
+                        name, (uint)name.Capacity) || name.Length == 0) return null;
+                    Identity id;
+                    hasId = ReadId(folder, 18, out id, Marshal.SizeOf(typeof(Identity))) && (id.Low != 0 || id.High != 0);
+                    return name.ToString();
+                }
+            } catch (System.IO.IOException) { return null; }
+            catch (UnauthorizedAccessException) { return null; }
+            catch (ArgumentException) { return null; }
+            catch (NotSupportedException) { return null; }
+        }
+
         struct Facts {
             public Identity Id;
             public long Length, Written, Created;

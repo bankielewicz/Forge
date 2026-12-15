@@ -82,6 +82,81 @@ namespace Forge.Native.Tests {
             return d;
         }
 
+        static void CheckVolume(string path) {
+            string name = LlamaGui.MoveProof.DirectoryFileSystem(path, out bool hasId);
+            Assert.True(name == "NTFS" || name == "ReFS", "the test folder is on a supported volume");
+            Assert.True(hasId, "the open directory supplied a file ID");
+        }
+
+        static void RefuseVolume(string path) {
+            Assert.Null(LlamaGui.MoveProof.DirectoryFileSystem(path, out bool hasId));
+            Assert.False(hasId);
+        }
+
+        [Fact]
+        public void DirectoryFileSystem_UsesTheFolderAndReleasesIt() {
+            string dir = NewDir();
+            try {
+                CheckVolume(dir);
+                Directory.Delete(dir);
+                Directory.CreateDirectory(dir);
+                Assert.Empty(Directory.GetFileSystemEntries(dir));
+            } finally { Directory.Delete(dir, true); }
+        }
+
+        [Fact]
+        public void DirectoryFileSystem_MissingChildrenUseTheParentWithoutCreatingFiles() {
+            string dir = NewDir();
+            try {
+                CheckVolume(Path.Combine(dir, "owner", "model"));
+                CheckVolume(Path.Combine(dir, "_train", "datasets", "split", "parts"));
+                Assert.Empty(Directory.GetFileSystemEntries(dir));
+            } finally { Directory.Delete(dir); }
+        }
+
+        [Fact]
+        public void DirectoryFileSystem_HandlesALongPathWithOrWithoutMissingChildren() {
+            string dir = NewDir();
+            try {
+                string path = dir;
+                while (path.Length < 400) path = Path.Combine(path, new string('x', 100));
+                Directory.CreateDirectory(path);
+                CheckVolume(path);
+                CheckVolume(Path.Combine(path, "missing"));
+                Assert.Empty(Directory.GetFileSystemEntries(path));
+            } finally { Directory.Delete(dir, true); }
+        }
+
+        [Fact]
+        public void DirectoryFileSystem_DoesNotWalkPastAFile() {
+            string dir = NewDir();
+            try {
+                string file = Path.Combine(dir, "file");
+                File.WriteAllText(file, "keep");
+                RefuseVolume(file);
+                RefuseVolume(Path.Combine(file, "child"));
+                Assert.Equal("keep", File.ReadAllText(file));
+            } finally { Directory.Delete(dir, true); }
+        }
+
+        [Fact]
+        public void DirectoryFileSystem_RejectsBadPathsWithoutUsingTheCurrentDrive() {
+            RefuseVolume(null);
+            RefuseVolume("");
+            RefuseVolume("folder");
+            RefuseVolume(@"\folder");
+            RefuseVolume(@"C:folder");
+            string dir = NewDir();
+            try {
+                RefuseVolume(dir + "\0tail");
+                RefuseVolume(Path.Combine(dir, "bad*name"));
+                RefuseVolume(Path.Combine(dir, "..", "other"));
+                RefuseVolume(Path.Combine(dir, "a:stream"));
+                RefuseVolume(Path.Combine(dir, new string('x', 256)));
+                Assert.Empty(Directory.GetFileSystemEntries(dir));
+            } finally { Directory.Delete(dir); }
+        }
+
         [Fact]
         public void AFolder_GivesItsRealPath_InItsRealCase_WithNoPrefix() {
             var d = NewDir();

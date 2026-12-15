@@ -4804,6 +4804,36 @@ function Get-TransferFacts([string]$path) {
         Key = "$($f.Length)|$($f.LastWriteTimeUtc.Ticks)|$($f.CreationTimeUtc.Ticks)" }
 }
 
+# A download needs file IDs for every move. Only the action checks the drive.
+$script:unsupportedDrive = 'This drive does not keep reliable file IDs. Choose a folder on an NTFS or ReFS drive.'
+$script:unverifiedDrive = 'Forge cannot verify reliable file IDs here. Choose a folder on an NTFS or ReFS drive.'
+$script:readTransferVolume = {
+    param([string]$folder)
+    $hasId = $false
+    $name = [LlamaGui.MoveProof]::DirectoryFileSystem($folder, [ref]$hasId)
+    return @{ Name = $name; HasId = $hasId }
+}
+
+function Get-TransferVolumeProblem([string]$folder) {
+    try { $volume = & $script:readTransferVolume $folder }
+    catch { return $script:unverifiedDrive }
+    $name = $volume.Name
+    if ($name -isnot [string]) { return $script:unverifiedDrive }
+    $ignoreCase = [StringComparison]::OrdinalIgnoreCase
+    if ($name.Equals('exFAT', $ignoreCase) -or $name.Equals('FAT', $ignoreCase) -or $name.Equals('FAT32', $ignoreCase)) {
+        return $script:unsupportedDrive
+    }
+    if ($volume.HasId -isnot [bool] -or -not $volume.HasId -or
+        -not ($name.Equals('NTFS', $ignoreCase) -or $name.Equals('ReFS', $ignoreCase))) {
+        return $script:unverifiedDrive
+    }
+}
+
+function Assert-DatasetVolume([string]$folder) {
+    $problem = Get-TransferVolumeProblem $folder
+    if ($problem) { throw $problem }
+}
+
 function Get-TransferPlace([string]$root, [string]$path) {
     if (-not [IO.Path]::IsPathFullyQualified($root) -or -not [IO.Path]::IsPathFullyQualified($path) -or
         -not $path.Equals([IO.Path]::GetFullPath($path))) { throw 'Choose a full path in the models folder.' }
@@ -6186,6 +6216,7 @@ function Close-DatasetHandle($plan) {
 
 function Open-DatasetHandle($plan) {
     $marker = $plan.State.Marker
+    Assert-DatasetVolume ([IO.Path]::GetDirectoryName($marker))
     $share = if ($plan.ReadOnly) { 'Read' } else { 'None' }
     $h = [IO.File]::Open($marker, 'Open', 'Read', $share)
     try {
@@ -6408,6 +6439,7 @@ function Start-DatasetTransfer($plan) {
         }
     } catch {
         if ($op -and [object]::ReferenceEquals($script:dl.Transfer, $op)) { Stop-SetupWork 'Check the files and try again.' }
+        elseif ($_.Exception.Message -cin $script:unsupportedDrive, $script:unverifiedDrive) { Set-DatasetsStatus $_.Exception.Message }
         else { Set-DatasetsStatus 'Forge could not start the split. Check the folder and free space, then try again.' }
     } finally {
         if ($plan.Handle -and (-not $op -or -not [object]::ReferenceEquals($script:activeTransfer, $op))) {
@@ -6759,6 +6791,7 @@ function New-DatasetStage($manifest, [switch]$Absent) {
     $state = Get-DatasetFileState $manifest
     if ($state.State -eq 'Unavailable') { return $false }
     if ($state.Owned) { return (-not $Absent) }
+    Assert-DatasetVolume $state.Parts
     $base = [IO.Path]::GetDirectoryName($state.Dir)
     $temp = [IO.Path]::Combine($base, [guid]::NewGuid().ToString('N'))
     $parts = [IO.Path]::Combine($temp, 'parts')
@@ -7981,6 +8014,8 @@ function Get-DatasetPlan($manifest) {
         if (-not $state.Complete) { throw 'Forge will leave this folder alone. Check the files of the split.' }
         $readOnly = $true
     }
+    # Consent and the transfer entry both rebuild this plan before they use the owner.
+    Assert-DatasetVolume $state.Parts
     $plan = @{
         Id = $state.Id; Manifest = $manifest; State = $state; Dir = $state.Dir; ReadOnly = $readOnly; Record = $record
         Catalog = [IO.File]::Exists($script:datasetsFile); Entry = $key; Store = $script:datasetsFile
@@ -8128,6 +8163,17 @@ function Start-DatasetRequest($view, $split, $action = $null) {
     if (-not $choice) { return }
     $tree = New-DatasetTree $view $split
     if (-not $tree.Request) { Set-DatasetsStatus $tree.Reason; return }
+    # A new split has no version folder until the reply. Continue already knows one.
+    $folder = [IO.Path]::Combine($tree.Root, '_train', 'datasets')
+    $prior = $script:dResume
+    if ($action.Button.Content -ceq 'Continue' -and $prior -and $prior.Store -ceq $script:datasetsFile -and
+        $prior.Choice -ceq $choice -and (Test-DatasetKey $prior.Manifest $tree.Repo $tree.Config $tree.Split $tree.Root)) {
+        $id = Get-DatasetIdentity $prior.Manifest
+        if ($id) { $folder = [IO.Path]::Combine($folder, $id, 'parts') }
+    }
+    if (-not (Test-DatasetFolders $folder)) { Set-DatasetsStatus 'Forge could not check this folder. Close other downloads and try again.'; return }
+    $problem = Get-TransferVolumeProblem $folder
+    if ($problem) { Set-DatasetsStatus $problem; return }
     $script:dPending = @{ Tree = $tree; Choice = $choice; Epoch = $script:modelsEpoch; Download = [bool]$action }
     if ($action) {
         $script:dPending.Wait = 'Checking the file list for ' + (Get-DatasetClip $split.Name 60).Text + '...'
@@ -9069,6 +9115,8 @@ function Start-ModelDownload($model, [string]$repo, [switch]$Confirmed, $View = 
     $dir = $fs.Dir
     $files = @($fs.Rows | Where-Object { $_.State -ne 'verified' })
     if (-not $files.Count) { Set-ModelsStatus "$($model.Name) is on this computer already."; return }
+    $problem = Get-TransferVolumeProblem $dir
+    if ($problem) { Set-ModelsStatus $problem; return }
     foreach ($row in $fs.Rows) {
         $t = $row.Plan.Target
         try { $installed = Get-ModelFileProof $row.Path $row.Installed }
@@ -9106,6 +9154,8 @@ function Start-ModelDownload($model, [string]$repo, [switch]$Confirmed, $View = 
         return
     }
     if (Test-WorkRuns) { Set-ModelsStatus 'Another task runs now. Try again when it is complete.'; return }
+    $problem = Get-TransferVolumeProblem $dir
+    if ($problem) { Set-ModelsStatus $problem; return }
     $claims = $null
     try {
         Assert-ModelPlan $fs -Space
@@ -22407,6 +22457,215 @@ if ($SelfTest) {
             return $false
         }
         return $true
+    }
+
+    # Only the volume reply changes. Count calls to the real proof and claim functions.
+    function Invoke-WithCheckVolume([scriptblock]$exercise) {
+        $reader = $script:readTransferVolume
+        $log.Proof = ${function:Get-ModelFileProof}
+        $log.Claim = ${function:Open-TransferClaims}
+        $log.Proofs = $log.Claims = 0
+        $log.Folders = [Collections.Generic.List[string]]::new()
+        $log.Volume = @{ Name = 'exFAT'; HasId = $false }
+        $sentinel = { $script:transferTest.Callbacks++ }
+        $script:onDone = $script:onFail = $script:onCancel = $sentinel
+        try {
+            $script:readTransferVolume = {
+                param($folder)
+                $ev = $script:transferTest
+                $ev.Folders.Add($folder)
+                if ($ev.QueryFailed) { throw 'The volume query failed.' }
+                return $ev.Volume
+            }
+            Set-Item 'function:script:Get-ModelFileProof' {
+                param($path, $facts)
+                $script:transferTest.Proofs++
+                & $script:transferTest.Proof $path $facts
+            }
+            Set-Item 'function:script:Open-TransferClaims' {
+                param($targets)
+                $script:transferTest.Claims++
+                & $script:transferTest.Claim $targets
+            }
+            & $exercise
+        } finally {
+            Set-Item 'function:script:Open-TransferClaims' $log.Claim
+            Set-Item 'function:script:Get-ModelFileProof' $log.Proof
+            $script:readTransferVolume = $reader
+        }
+    }
+
+    $badDrive = 'This drive does not keep reliable file IDs. Choose a folder on an NTFS or ReFS drive.'
+    $unknownDrive = 'Forge cannot verify reliable file IDs here. Choose a folder on an NTFS or ReFS drive.'
+    foreach ($driveCase in 'new', 'resume', 'empty', 'failed', 'unknown', 'no-id', 'direct', 'answer') {
+        Invoke-WithModelTransfer {
+            $log.Phase = "volume model $driveCase"
+            if ($driveCase -eq 'resume') {
+                [IO.File]::WriteAllBytes($part, [byte[]]::new(17))
+                Set-PartSource $part $repo
+            } else { [IO.Directory]::Delete($dir) }
+            $original = Get-CheckCatalogPrint $box
+            Invoke-WithCheckVolume {
+                $expected = $unknownDrive
+                switch ($driveCase) {
+                    'new' { $expected = $badDrive }
+                    'resume' { $log.Volume = @{ Name = 'FAT32'; HasId = $true }; $expected = $badDrive }
+                    'empty' { $log.Volume = $null }
+                    'failed' { $log.QueryFailed = $true }
+                    'unknown' { $log.Volume = @{ Name = 'NTFS-like'; HasId = $true } }
+                    'no-id' { $log.Volume.Name = 'NTFS' }
+                    'direct' { $expected = $badDrive }
+                    'answer' {
+                        $log.Volume = @{ Name = 'NTFS'; HasId = $true }
+                        $log.During = { $script:transferTest.Volume.HasId = $false }
+                    }
+                }
+                Show-ModelDetail $detail
+                Update-DetailButtons
+                $button = Get-CheckAction
+                $ready = $button.IsEnabled -and -not $log.Folders.Count -and
+                    $button.Content -ceq $(if ($driveCase -eq 'resume') { 'Continue' } else { 'Download' })
+                Set-ModelsStatus ''
+                if ($driveCase -eq 'direct') { Start-ModelDownload $model $repo -Confirmed }
+                else { Invoke-CheckClick $button }
+                $late = $driveCase -eq 'answer'
+                $checked = $log.Folders.Count -eq (1 + [int]$late) -and $log.Folders[0] -ceq $dir -and
+                    $log.Folders[-1] -ceq $dir -and [bool]$log.Proofs -eq $late
+                Assert-Check ($ready -and $checked -and $log.Questions -eq [int]$late -and
+                    $ui.ModelsText.Text -ceq $expected) "the model explains the drive at the first refusal (P5Volume-model-$driveCase, questions $($log.Questions), probes $($log.Folders.Count), proofs $($log.Proofs))"
+                Assert-Check (-not $log.Claims -and (Test-CheckCatalogIdle) -and
+                    $original -ceq (Get-CheckCatalogPrint $box)) "a refused model leaves the folder and all bytes alone (P5Volume-model-kept-$driveCase, claims $($log.Claims), starts $($log.Starts.Count))"
+                if ($log.Starts.Count) { Complete-CheckRun $log.Starts[0] '' 22 }
+            }
+        }
+    }
+
+    Invoke-WithModelTransfer {
+        $log.Phase = 'volume check'
+        [IO.File]::WriteAllBytes($final, [byte[]]::new(40))
+        $before = Get-CheckCatalogPrint $root
+        Invoke-WithCheckVolume {
+            Show-ModelDetail $detail
+            Update-DetailButtons
+            $check = $script:mActionBtns | Where-Object Content -eq 'Check it'
+            $ready = $check.IsEnabled -and (Get-ModelFileState $model $repo).Rows[0].State -ceq 'unknown'
+            Invoke-CheckClick $check
+            $plain = $log.Starts[0]
+            $started = $plain -and [object]::ReferenceEquals($plain, $script:task) -and -not $script:step.Transfer -and
+                $script:step.Exe -like '*\certutil.exe' -and ($plain.Argv -join '|') -ceq "-hashfile|$final|SHA256"
+            if ($plain) { Complete-CheckRun $plain $sha }
+            $record = (Read-ModelOwners).files[$final]
+            Assert-Check ($ready -and $started -and $log.Starts.Count -eq 1 -and -not $log.Folders.Count -and
+                -not $log.Proofs -and -not $log.Claims -and -not $log.Jobs.Count -and -not $log.Questions -and
+                -not $log.Requests -and -not (Test-WorkRuns) -and $ui.ModelsText.Text -match 'check is complete' -and
+                [IO.File]::Exists($script:modelsFile) -and (Test-FileRecord $record $repo $item $final) -and
+                $before -ceq (Get-CheckCatalogPrint $root)) 'Check it saves the matching local file without a transfer or volume query (P5Volume-check)'
+        }
+    }
+
+    Invoke-WithModelTransfer {
+        $log.Phase = 'volume supported'
+        Invoke-WithCheckVolume {
+            $log.Volume = @{ Name = 'rEfS'; HasId = $true }
+            Show-ModelDetail $detail
+            Invoke-CheckClick (Get-CheckAction)
+            $writer = $log.Starts[0]
+            if ($writer) {
+                [IO.File]::WriteAllBytes($writer.Output, [byte[]]::new(40))
+                Complete-CheckRun $writer
+            }
+            if ($log.Starts.Count -eq 2) { Complete-CheckRun $log.Starts[1] $sha }
+            Assert-Check ($log.Folders.Count -ge 2 -and $log.Folders[0] -ceq $dir -and $writer.Registered -and
+                $log.Questions -eq 1 -and $log.Claims -eq 1 -and $log.Proofs -and $log.Starts.Count -eq 2 -and
+                -not (Test-WorkRuns) -and (Test-FileRecord (Read-ModelOwners).files[$final] $repo $item $final)) 'a ReFS reply still requires the model writer and checksum (P5Volume-model-supported)'
+        }
+    }
+
+    foreach ($driveCase in 'new', 'resume', 'failed', 'reply', 'answer') {
+        Invoke-WithSplitControls "volume-$driveCase" {
+            $log.Phase = "volume split $driveCase"
+            $destination = [IO.Path]::GetDirectoryName($state.Dir)
+            if ($driveCase -eq 'resume') {
+                Set-CheckSplitParts
+                $prior = Get-DatasetPlan $manifest
+                $prior.Choice = Get-DatasetChoice $v $split
+                $script:dResume = $prior
+                $destination = $state.Parts
+            }
+            $original = Get-CheckCatalogPrint $homeDir
+            Invoke-WithCheckVolume {
+                $expected = $badDrive
+                if ($driveCase -eq 'failed') { $log.QueryFailed = $true; $expected = $unknownDrive }
+                $lookup = $driveCase -in 'reply', 'answer'
+                if ($lookup) { $log.Volume = @{ Name = 'NTFS'; HasId = $true } }
+                if ($driveCase -eq 'answer') {
+                    $q.During = { $script:transferTest.Volume = @{ Name = 'exFAT'; HasId = $false } }
+                }
+                Show-DatasetDetail
+                Update-DetailButtons
+                $button = Get-CheckSplitButton
+                $ready = $button.IsEnabled -and -not $log.Folders.Count -and
+                    $button.Content -ceq $(if ($driveCase -eq 'resume') { 'Continue' } else { 'Download' })
+                Set-DatasetsStatus ''
+                $calls = $script:dsCalls.Count
+                $pending = Request-CheckButton
+                if ($driveCase -eq 'reply') { $log.Volume.HasId = $false; $expected = $unknownDrive }
+                if ($pending) { Send-CheckSplit }
+                $delta = $script:dsCalls.Count - $calls
+                $late = $driveCase -eq 'answer'
+                $checked = $log.Folders.Count -and $log.Folders[0] -ceq $destination -and
+                    (-not $lookup -or $log.Folders[-1] -ceq $state.Parts) -and [bool]$log.Proofs -eq $late
+                Assert-Check ($ready -and $checked -and $delta -eq [int]$lookup -and [bool]$pending -eq $lookup -and
+                    $q.Count -eq [int]$late -and $script:dStatus -ceq $expected -and
+                    $ui.DatasetsText.Text -ceq $expected) "the split explains the drive at the first refusal (P5Volume-split-$driveCase, requests $delta, questions $($q.Count), probes $($log.Folders.Count), proofs $($log.Proofs))"
+                Assert-Check (-not $pending.Approved -and -not $script:dPending -and -not $script:dQuestion -and
+                    -not $log.Admissions -and -not $log.Saves -and -not $log.Moves.Count -and -not $log.Claims -and
+                    (Test-CheckCatalogIdle) -and $original -ceq (Get-CheckCatalogPrint $homeDir)) "a refused split keeps every directory and file (P5Volume-split-kept-$driveCase, claims $($log.Claims), starts $($log.Starts.Count))"
+            }
+        }
+    }
+
+    Invoke-WithSplitControls 'volume-direct' {
+        $approved = Get-DatasetPlan $manifest
+        $original = Get-CheckCatalogPrint $homeDir
+        Invoke-WithCheckVolume {
+            Set-DatasetsStatus ''
+            Start-DatasetTransfer $approved
+            Assert-Check ($log.Admissions -eq 1 -and $log.Folders.Contains($state.Parts) -and -not $log.Proofs -and
+                -not $log.Claims -and -not $q.Count -and (Test-CheckCatalogIdle) -and
+                $ui.DatasetsText.Text -ceq $badDrive -and $original -ceq (Get-CheckCatalogPrint $homeDir)) 'a direct split start checks again before creating the folder (P5Volume-split-direct)'
+        }
+    }
+
+    Invoke-WithSplitControls 'volume-owner' {
+        [void](New-CheckSplitVersion $manifest)
+        [void](New-CheckSplitVersion (Get-CheckIndexManifest @($dsIndexY,$dsIndexX)))
+        $savedPlan = Get-DatasetPlan $manifest
+        $original = Get-CheckCatalogPrint $homeDir
+        Invoke-WithCheckVolume {
+            $problem = $ownerProblem = ''
+            try { [void](Get-DatasetPlan $manifest) } catch { $problem = $_.Exception.Message }
+            try { Open-DatasetHandle $savedPlan } catch { $ownerProblem = $_.Exception.Message }
+            finally { Close-DatasetHandle $savedPlan }
+            Assert-Check ($savedPlan.ReadOnly -and $savedPlan.Action -ceq 'Check files' -and $problem -ceq $badDrive -and
+                $ownerProblem -ceq $badDrive -and -not $log.Proofs -and -not $log.Claims -and (Test-CheckCatalogIdle) -and
+                $original -ceq (Get-CheckCatalogPrint $homeDir)) 'Check files still requires proof for the split owner (P5Volume-owner)'
+        }
+    }
+
+    Invoke-WithSplitControls 'volume-supported' {
+        Set-CheckSplitParts 'abcdefg' '1234567'
+        Invoke-WithCheckVolume {
+            $log.Volume = @{ Name = 'nTfS'; HasId = $true }
+            $started = Start-CheckButtonTransfer
+            if ($started) {
+                Complete-CheckSplitStep $dsIndexX
+                Complete-CheckSplitStep $dsIndexY
+            }
+            Assert-Check ($started -and $log.Folders.Contains($state.Parts) -and $log.Proofs -and $log.Claims -eq 1 -and
+                $log.Starts.Count -eq 2 -and $q.Count -eq 1 -and $log.Commits -eq 1 -and $log.Plan.Confirmed -and
+                (Test-CheckSplitEnd)) 'an NTFS reply still requires owner proof and both checks before saving (P5Volume-split-supported)'
+        }
     }
 
     function Test-CheckSplitLocks($planNow) {
