@@ -4555,6 +4555,7 @@ $script:mTab = ''; $script:mQuery = ''; $script:mCursor = ''; $script:mSelected 
 $script:mItems = @()
 $script:lastHash = ''
 $script:modelsFile = Join-Path $dataDir 'models.json'
+$script:modelTestLimit = 'A test run cannot update the saved model list.'
 $script:mTabs = [ordered]@{ Coding = 'Coding'; Trending = 'Trending'; Downloads = 'Most downloaded'; Likes = 'Most liked'; Updated = 'Updated'; Favorites = 'Favorites'; Local = 'On this computer' }
 
 # owner/name, with the characters that Hugging Face permits; nothing that can change the address
@@ -4590,14 +4591,18 @@ function Get-ModelsData {
     return $d
 }
 
+# A test can read the same records as the window. Only the writer needs permission.
 function Get-ModelCatalogBytes([string]$path) {
-    if (Test-UserFileBlocked $path) { throw 'Check the saved model list.' }
     if (Get-TransferFacts $path) {
         $bytes = [IO.File]::ReadAllBytes($path)
         if (-not $bytes.Length) { throw 'Empty model list.' }
         return [Convert]::ToBase64String($bytes)
     }
     return ''
+}
+
+function Test-CatalogWriteBlocked([string]$path, [string]$temp) {
+    return ((Test-UserFileBlocked $path) -or (Test-UserFileBlocked $temp))
 }
 
 # Keep untouched values as JSON, including dates, large integers and damaged records.
@@ -4663,15 +4668,16 @@ function Save-ModelsData($d, $parts, $files, [string]$favorite, [bool]$on, [stri
             [Text.Json.JsonDocument]::Parse($text).Dispose()
         } finally { $doc.Dispose() }
         $temp = [IO.Path]::Combine([IO.Path]::GetDirectoryName($path), [guid]::NewGuid().ToString('N') + '.tmp')
-        if (Test-UserFileBlocked $temp) { throw 'Blocked file.' }
         $bytes = [Text.UTF8Encoding]::new($false, $true).GetBytes($text)
         $want = [Convert]::ToBase64String($bytes)
+        if ($script:modelsFile -cne $path -or (Test-CatalogWriteBlocked $path $temp)) { throw 'Blocked file.' }
         $stream = [IO.File]::Open($temp, 'CreateNew', 'Write', 'None')
         $created = $true
         try { $stream.Write($bytes, 0, $bytes.Length); $stream.Flush($true) } finally { $stream.Dispose() }
         if ($validate) { & $validate }
         if ($script:modelsFile -cne $path -or (Get-ModelCatalogBytes $temp) -cne $want -or
             (Get-ModelCatalogBytes $path) -cne $d.Original) { throw 'The list changed.' }
+        if (Test-CatalogWriteBlocked $path $temp) { throw 'Blocked file.' }
         $moving = $true
         [IO.File]::Move($temp, $path, [bool]$d.Original)
         $created = $false
@@ -4688,7 +4694,9 @@ function Save-ModelsData($d, $parts, $files, [string]$favorite, [bool]$on, [stri
         throw 'Forge could not save the model list. Check the file and folder permissions.'
     } finally {
         if ($created) {
-            try { if ((Get-ModelCatalogBytes $temp) -ceq $want) { [IO.File]::Delete($temp) } } catch { }
+            try {
+                if ((Get-ModelCatalogBytes $temp) -ceq $want -and -not (Test-UserFileBlocked $temp)) { [IO.File]::Delete($temp) }
+            } catch { }
         }
     }
 }
@@ -5504,6 +5512,7 @@ $script:dItems = @()
 $script:dByName = @{}    # a case change on More cannot undo a gate or a private flag
 $script:dCache = [hashtable]::new([StringComparer]::Ordinal)    # final answers need the exact owner/name
 $script:datasetsFile = Join-Path $dataDir 'datasets.json'
+$script:datasetTestLimit = 'A test run cannot update the saved datasets.'
 $script:dRecords = $null    # Read the choices only when needed. Keep them out of the viewer cache.
 $script:dSelected = $null
 $script:dKnown = @{}    # Last checked listing for the local view. A repeated restriction covers either spelling.
@@ -6181,6 +6190,7 @@ function Open-DatasetHandle($plan) {
 }
 
 function Assert-DatasetOwner($plan) {
+    if (Test-UserFileBlocked $plan.Store) { throw $script:datasetTestLimit }
     $m = $plan.Manifest
     if (-not $plan.Store.Equals($script:datasetsFile) -or -not $m.Root.Equals((Get-DatasetRoot $script:ModelsDir)) -or
         -not $plan.Id.Equals((Get-DatasetIdentity $m)) -or
@@ -6736,6 +6746,7 @@ function Save-DatasetInstallation($manifest, $checked, $publication = $null) {
 
 # Publish the owner mark with a new empty folder. Never add a mark to an existing folder.
 function New-DatasetStage($manifest, [switch]$Absent) {
+    if (Test-UserFileBlocked $script:datasetsFile) { return $false }
     $state = Get-DatasetFileState $manifest
     if ($state.State -eq 'Unavailable') { return $false }
     if ($state.Owned) { return (-not $Absent) }
@@ -6861,7 +6872,6 @@ function ConvertFrom-DatasetsData([string]$json) {
 # A missing file is empty. A broken or unreadable file must not be replaced.
 # Cache the last committed choices even if the next save fails. Give the writer a separate copy.
 function Get-DatasetsData([switch]$Fresh) {
-    if (Test-UserFileBlocked $script:datasetsFile) { $script:dRecords = $null; return $null }
     if (-not $Fresh -and $script:dRecords) { return $script:dRecords }
     try {
         $json = [IO.File]::ReadAllText($script:datasetsFile, [Text.UTF8Encoding]::new($false, $true))
@@ -6881,13 +6891,14 @@ function Get-DatasetsData([switch]$Fresh) {
 function Save-DatasetsData($data, $publication = $null) {
     $path = $script:datasetsFile
     $temp = $path + '.' + [guid]::NewGuid().ToString('N') + '.tmp'
-    if ((Test-UserFileBlocked $path) -or (Test-UserFileBlocked $temp)) { return $false }
+    if (Test-CatalogWriteBlocked $path $temp) { return $false }
     $created = $false
     try {
         $json = ConvertTo-Json -InputObject $data -Depth 12 -Compress -WarningAction Stop
         $record = ConvertFrom-DatasetsData $json
         if (-not $record) { return $false }
         $bytes = [Text.UTF8Encoding]::new($false, $true).GetBytes($json)
+        if ($script:datasetsFile -cne $path -or (Test-CatalogWriteBlocked $path $temp)) { return $false }
         $stream = [IO.File]::Open($temp, 'CreateNew', 'Write', 'None')
         $created = $true
         try {
@@ -6898,9 +6909,11 @@ function Save-DatasetsData($data, $publication = $null) {
             $plan = $publication.Dataset
             $plan.SavedBytes = [Convert]::ToBase64String($bytes)
             Assert-DatasetPublication $publication
-            if ((Test-UserFileBlocked $path) -or (Test-UserFileBlocked $temp) -or
-                -not $plan.Store.Equals($path) -or (Get-ModelCatalogBytes $temp) -cne $plan.SavedBytes -or
+            if (-not $plan.Store.Equals($path) -or (Get-ModelCatalogBytes $temp) -cne $plan.SavedBytes -or
                 (Get-ModelCatalogBytes $path) -cne $plan.BeforeSave) { return $false }
+        }
+        if ($script:datasetsFile -cne $path -or (Test-CatalogWriteBlocked $path $temp)) { return $false }
+        if ($publication) {
             # A failed read after a successful replacement cannot authorize a rollback.
             $plan.Uncertain = $true
             try {
@@ -6919,9 +6932,10 @@ function Save-DatasetsData($data, $publication = $null) {
         return $true
     } catch { return $false }
     finally {
-        if ($created -and -not (Test-UserFileBlocked $temp)) {
+        if ($created) {
             try {
-                if (-not $publication -or (Get-ModelCatalogBytes $temp) -ceq $plan.SavedBytes) { [IO.File]::Delete($temp) }
+                if ((-not $publication -or (Get-ModelCatalogBytes $temp) -ceq $plan.SavedBytes) -and
+                    -not (Test-UserFileBlocked $temp)) { [IO.File]::Delete($temp) }
             } catch { }
         }
     }
@@ -7368,7 +7382,8 @@ function Switch-DatasetFavorite($button) {
         -not (Test-DatasetRowVisible $view.Item)) { return }
     $view.FavoriteProblem = ''
     if (-not (Set-DatasetFavorite $view.Repo (-not $view.IsFavorite))) {
-        $view.FavoriteProblem = 'Forge could not save this favorite.'
+        $view.FavoriteProblem = if (Test-UserFileBlocked $script:datasetsFile) { $script:datasetTestLimit }
+            else { 'Forge could not save this favorite.' }
     } elseif ($view.IsFavorite) {
         $view.IsFavorite = $false
         $known = $script:dKnown[$view.Repo]
@@ -7730,7 +7745,8 @@ function Save-DatasetSelection($sender) {
     if ([array]::IndexOf($options, $ask) -lt 0 -or [array]::IndexOf($options, $answer) -lt 0) { return }
     $view.MapProblem = ''
     if (-not (Set-DatasetMapping $view.Item $info.Config $ask $answer)) {
-        $view.MapProblem = 'Forge could not save the column choice.'
+        $view.MapProblem = if (Test-UserFileBlocked $script:datasetsFile) { $script:datasetTestLimit }
+            else { 'Forge could not save the column choice.' }
         Set-DatasetBoxValues $view (Get-DatasetInfo $view.Item $view.dfiles.Result)
         Update-DatasetChoices $view $view.MapProblem
     }
@@ -7909,6 +7925,7 @@ function Test-DatasetRequest($pending) {
         -not $tree.Root.Equals((Get-DatasetRoot $script:ModelsDir)) -or
         -not $pending.Choice.Equals((Get-DatasetChoice $tree.View $tree.Part))) { return $false }
     if ($script:workQuestion -or (Test-WorkRuns)) { throw 'Another task runs now. Try again when it is complete.' }
+    if (Test-UserFileBlocked $script:datasetsFile) { throw $script:datasetTestLimit }
     return $true
 }
 
@@ -8002,6 +8019,7 @@ function Assert-DatasetSpace($plan) {
 }
 
 function Assert-DatasetConsent($plan) {
+    if (Test-UserFileBlocked $script:datasetsFile) { throw $script:datasetTestLimit }
     $fresh = Get-DatasetPlan $plan.Manifest
     if (-not $plan.Id.Equals($fresh.Id) -or -not $plan.Store.Equals($fresh.Store) -or
         ($plan.Catalog -and -not $fresh.Catalog) -or -not $plan.Entry.Equals($fresh.Entry) -or -not $plan.Mapping.Equals($fresh.Mapping) -or
@@ -8091,6 +8109,7 @@ function Start-DatasetRequest($view, $split, $action = $null) {
     if ((Test-WorkBlocked) -or $script:dPending -or $script:dQuestion) { return }
     if ($script:workQuestion -or (Test-WorkRuns)) { Set-DatasetsStatus 'Another task runs now. Try again when it is complete.'; return }
     if ($action -and -not $action.Button.IsEnabled) { return }
+    if (Test-UserFileBlocked $script:datasetsFile) { Set-DatasetsStatus $script:datasetTestLimit; return }
     $choice = Get-DatasetChoice $view $split
     if ($action -and -not $action.Choice.Equals($choice)) {
         Set-DatasetsStatus 'The saved choice changed or is unavailable. Check the columns and select the split again.'
@@ -8501,7 +8520,17 @@ function Show-ModelDetail($d) {
     $head = [Windows.Controls.DockPanel]::new(); $head.Margin = [Windows.Thickness]::new(18, 14, 18, 4)
     $isFav = $d.Repo -in @(Get-Favorites)
     $fav = [Windows.Controls.Button]::new(); $fav.Content = if ($isFav) { '* Favorite: on' } else { 'Favorite' }; $fav.Margin = [Windows.Thickness]::new(10, 0, 0, 0); $fav.Tag = $d.Repo
-    $fav.Add_Click({ param($sender, $e) try { $r = [string]$sender.Tag; Set-Favorite $r (-not ($r -in @(Get-Favorites))); Show-ModelsTabs; Update-ModelsView; if ($script:hfCache.ContainsKey($r)) { Show-ModelDetail $script:hfCache[$r] } } catch { $ui.ModelsText.Text = "Failed: $_" } })
+    $fav.Add_Click({
+        param($sender, $e)
+        if (Test-UserFileBlocked $script:modelsFile) { Set-ModelsStatus $script:modelTestLimit; return }
+        try {
+            $r = [string]$sender.Tag
+            Set-Favorite $r (-not ($r -in @(Get-Favorites)))
+            Show-ModelsTabs
+            Update-ModelsView
+            if ($script:hfCache.ContainsKey($r)) { Show-ModelDetail $script:hfCache[$r] }
+        } catch { $ui.ModelsText.Text = "Failed: $_" }
+    })
     [Windows.Controls.DockPanel]::SetDock($fav, 'Right'); $head.Children.Add($fav) | Out-Null
     $name = New-ModelsLine $d.Repo '' 17 'SemiBold'; $name.TextWrapping = 'Wrap'; $name.TextTrimming = 'None'; $name.VerticalAlignment = 'Center'
     $head.Children.Add($name) | Out-Null
@@ -8761,6 +8790,8 @@ function Assert-ModelPlan($view, $claims = $null, $stepNow = $null, [switch]$Spa
     if ($Space -and (Get-FreeGB $view.Dir) * 1GB -lt (Get-DownloadNeed $view.Rows) * 1.02) {
         throw 'Not sufficient disk space. Free space on the models drive and try again.'
     }
+    # A redraw only checks what is here. Starting and continuing work also require a writable list.
+    if (($Space -or $stepNow) -and (Test-UserFileBlocked $script:modelsFile)) { throw $script:modelTestLimit }
 }
 
 function Set-ModelPartHint($s, [switch]$Rejected) {
@@ -8961,6 +8992,7 @@ function Complete-ModelSwap($dl) {
 function Start-ModelDownload($model, [string]$repo, [switch]$Confirmed, $View = $null) {
     if (Test-WorkRuns) { Set-ModelsStatus 'Another task runs now. Try again when it is complete.'; return }
     if (-not (Test-HfName $repo)) { return }
+    if (Test-UserFileBlocked $script:modelsFile) { Set-ModelsStatus $script:modelTestLimit; return }
     $curl = Join-Path $env:SystemRoot 'System32\curl.exe'; $cert = Join-Path $env:SystemRoot 'System32\certutil.exe'
     if (-not (Test-Path -LiteralPath $curl) -or -not (Test-Path -LiteralPath $cert)) { Set-ModelsStatus 'This Windows has no curl.exe or certutil.exe. Download the file in a browser, and put it in the models folder.'; return }
     $shown = $null
@@ -9009,6 +9041,7 @@ function Start-ModelDownload($model, [string]$repo, [switch]$Confirmed, $View = 
     $selected = $script:mSelected; $tab = $script:mTab
     if (-not $Confirmed -and -not (Confirm-WorkStart $question 'Models')) { return }
     if (Test-WorkBlocked) { return }
+    if (Test-UserFileBlocked $script:modelsFile) { Set-ModelsStatus $script:modelTestLimit; return }
     if ($View -and ($selected -cne $script:mSelected -or $tab -cne $script:mTab -or $repo -cne $script:mShown -or
         -not @($script:mActionBtns | Where-Object { [object]::ReferenceEquals($_.Tag, $View) }).Count)) {
         Set-ModelsStatus 'Select the model again to see its current files.'
@@ -9106,6 +9139,7 @@ $script:otherSource = @{}
 function Start-ModelCheck($model, [string]$repo) {
     if (Test-WorkRuns) { Set-ModelsStatus 'Another task runs now. Try again when it is complete.'; return }
     if (-not (Test-HfName $repo)) { return }
+    if (Test-UserFileBlocked $script:modelsFile) { Set-ModelsStatus $script:modelTestLimit; return }
     $cert = Join-Path $env:SystemRoot 'System32\certutil.exe'
     if (-not (Test-Path -LiteralPath $cert)) { Set-ModelsStatus 'This Windows has no certutil.exe, so Forge cannot check the file.'; return }
     $fs = Get-ModelFileState $model $repo
@@ -9509,6 +9543,7 @@ function Assert-ModelMember($s, [switch]$Settling, [switch]$Writing, $catalog = 
         if ($Settling) { throw 'Check the download source.' }
         return
     }
+    if (Test-UserFileBlocked $script:modelsFile) { throw $script:modelTestLimit }
     $detail = $script:hfCache[$view.Repo]
     if ($view.Epoch -ne $script:modelsEpoch -or $view.Root -cne $ModelsDir -or
         -not [object]::ReferenceEquals($detail, $view.Detail) -or $detail.Repo -cne $view.Repo -or
@@ -21865,6 +21900,239 @@ if ($SelfTest) {
         Assert-Check ($early -and $late -and $log.Blocks -and -not $script:dPending -and -not $log.Admissions -and
             -not $log.Starts.Count -and -not $log.Other -and -not $log.Cleanup -and -not [IO.Directory]::Exists($state.Dir) -and
             $disk -ceq (Get-CheckIndexDisk)) "a busy owner or a blocked test store keeps its files and callback (C3a-transfer-controls-busy, early $early, late $late, blocks $($log.Blocks), calls $($script:dsCalls.Count - $beforeCalls))"
+    }
+
+    # Add protection to a fixture only. The real data folder stays protected throughout.
+    function Invoke-WithCatalogGuard([string]$file, [scriptblock]$exercise) {
+        if (-not $script:testRun -or $file -cnotin $script:modelsFile, $script:datasetsFile -or
+            (Test-UserFileBlocked $file)) { throw 'Expected a temporary catalog.' }
+        $priorGuard = ${function:Test-UserFileBlocked}
+        $guarded = @{ File = $file; Folder = [IO.Path]::GetDirectoryName($file); Main = $true; Temp = $true }
+        try {
+            ${function:Test-UserFileBlocked} = {
+                param([string]$path)
+                if (& $priorGuard $path) { return $true }
+                if ($path -ceq $guarded.File) { return $guarded.Main }
+                if (-not $path.EndsWith('.tmp') -or [IO.Path]::GetDirectoryName($path) -cne $guarded.Folder) { return $false }
+                if ($guarded.AfterCreate -and [IO.File]::Exists($path)) {
+                    $guarded.Temp = $true
+                    $guarded.Created = $path
+                }
+                return $guarded.Temp
+            }
+            & $exercise
+        } finally { ${function:Test-UserFileBlocked} = $priorGuard }
+    }
+
+    # Include empty directories as well as the bytes and dates of every file.
+    function Get-CheckCatalogPrint([string]$homeDir) {
+        $dirs = [IO.Directory]::GetDirectories($homeDir, '*', 'AllDirectories') | Sort-Object
+        return ($dirs -join '|') + '|' + (Get-CheckSplitPrint $homeDir)
+    }
+    function Test-CheckCatalogIdle {
+        return (-not $script:step -and -not $script:steps.Count -and -not $script:setupBusy -and
+            -not $script:dl -and -not $script:activeTransfer -and -not $script:hfJobs.Count -and
+            -not $log.Requests -and -not $log.Plain -and -not $log.Starts.Count -and -not $log.Jobs.Count -and
+            -not $log.Callbacks -and [object]::ReferenceEquals($script:onDone, $sentinel) -and
+            [object]::ReferenceEquals($script:onFail, $sentinel) -and [object]::ReferenceEquals($script:onCancel, $sentinel))
+    }
+
+    $modelReadOnly = 'A test run cannot update the saved model list.'
+    $datasetReadOnly = 'A test run cannot update the saved datasets.'
+    foreach ($viewCase in 'ready', 'missing', 'absent', 'check', 'consent') {
+        Invoke-WithModelTransfer {
+            $log.Phase = "catalog $viewCase"
+            $sentinel = { $script:transferTest.Callbacks++ }
+            $script:onDone = $script:onFail = $script:onCancel = $sentinel
+            if ($viewCase -ne 'absent') { Set-Favorite $repo $true }
+            if ($viewCase -in 'ready', 'check') { [IO.File]::WriteAllBytes($final, [byte[]]::new(40)) }
+            else { [IO.Directory]::Delete($dir) }
+            if ($viewCase -eq 'ready') { Set-FileRecord $final $repo $sha 40 }
+            $original = Get-CheckCatalogPrint $box
+            $normal = Get-ModelFileState $model $repo
+            $log.Answer = $viewCase -eq 'consent'
+            Invoke-WithCatalogGuard $script:modelsFile {
+                if ($log.Answer) {
+                    $guarded.Main = $guarded.Temp = $false
+                    $log.During = { $guarded.Main = $true }
+                }
+                $current = Get-ModelFileState $model $repo
+                $same = -not $normal.Blocked -and -not $current.Blocked -and -not $current.Notice -and
+                    $normal.Rows[0].Identity -ceq $current.Rows[0].Identity -and $normal.Rows[0].Plan.Key -ceq $current.Rows[0].Plan.Key
+                Show-ModelDetail $detail
+                Update-DetailButtons
+                $download = Get-CheckAction
+                $check = $script:mActionBtns | Where-Object Content -eq 'Check it'
+                $favorite = $ui.ModelsDetail.Children[0].Children[0]
+                $clean = (Get-CheckDetail) -notmatch 'Check the files|cannot verify'
+                if ($viewCase -eq 'ready') {
+                    $labels = @(Get-CheckDatasetControls $ui.ModelsDetail | Where-Object { $_ -is [Windows.Controls.TextBlock] } | ForEach-Object Text)
+                    Assert-Check ($same -and $clean -and $current.Rows[0].State -ceq 'verified' -and $labels -ccontains 'ready' -and
+                        ($labels -cmatch 'on this computer') -and -not $download -and -not $check -and
+                        $favorite.Content -ceq '* Favorite: on') "a protected record shows the verified model and favorite (P5Read-model-ready, same $same, clean $clean)"
+                    Invoke-CheckClick $favorite
+                } elseif ($viewCase -eq 'check') {
+                    Assert-Check ($same -and $check.IsEnabled -and $current.Rows[0].State -ceq 'unknown') 'an unrecorded file still offers Check it (P5Read-check-view)'
+                    Invoke-CheckClick $check
+                } else {
+                    Assert-Check ($same -and $clean -and $current.Rows[0].State -ceq 'missing' -and $download.IsEnabled -and
+                        $download.Content -ceq 'Download' -and $download.Tag.Rows[0].Plan.Action -ceq 'download' -and
+                        -not $check) "a missing model offers Download without a file warning (P5Read-model-$viewCase, same $same, clean $clean)"
+                    Invoke-CheckClick $download
+                }
+                Assert-Check ($ui.ModelsText.Text -ceq $modelReadOnly -and $guarded.Main -and
+                    $log.Questions -eq [int]$log.Answer -and (Test-CheckCatalogIdle)) "the model action explains the test limit before work (P5Read-refuse-$viewCase, questions $($log.Questions), starts $($log.Starts.Count))"
+            }
+            Assert-Check ($original -ceq (Get-CheckCatalogPrint $box)) "the model action leaves every folder and byte alone (P5Read-model-kept-$viewCase)"
+        }
+    }
+
+    foreach ($badStore in 'damaged', 'locked') {
+        Invoke-WithModelTransfer {
+            $log.Phase = "catalog $badStore"
+            $file = $script:modelsFile; $index = $script:datasetsFile
+            $raw = if ($badStore -eq 'damaged') { '{' } else { '{"favorites":[],"mappings":[]}' }
+            [IO.File]::WriteAllText($file, $raw); [IO.File]::WriteAllText($index, $raw)
+            $original = Get-CheckCatalogPrint $box
+            $locks = [Collections.Generic.List[object]]::new()
+            try {
+                if ($badStore -eq 'locked') {
+                    foreach ($path in $file, $index) { $locks.Add([IO.File]::Open($path, 'Open', 'Read', 'None')) }
+                }
+                Invoke-WithCatalogGuard $file {
+                    Show-ModelDetail $detail
+                    $action = Get-CheckAction
+                    Assert-Check ($action -and -not $action.IsEnabled -and $action.Tag.Blocked -and
+                        $action.Tag.Notice) "a bad model list gives no permission to download (P5Read-strict-model-$badStore)"
+                }
+                Invoke-WithCatalogGuard $index {
+                    $script:dRecords = ConvertFrom-DatasetsData $dsViewLocal
+                    Assert-Check ($null -eq (Get-DatasetsData -Fresh) -and -not $script:dRecords -and
+                        -not (Set-DatasetFavorite 'd/x' $true)) "a failed read discards stale favorites (P5Read-strict-dataset-$badStore)"
+                }
+            } finally { foreach ($lock in $locks) { $lock.Dispose() } }
+            Assert-Check ($original -ceq (Get-CheckCatalogPrint $box)) "a failed read preserves the original files (P5Read-strict-kept-$badStore)"
+        }
+    }
+
+    Invoke-WithModelTransfer {
+        $log.Phase = 'missing dataset index'
+        $original = Get-CheckCatalogPrint $box
+        $normal = Get-DatasetsData -Fresh
+        Invoke-WithCatalogGuard $script:datasetsFile {
+            $fresh = Get-DatasetsData -Fresh
+            $cached = Get-DatasetsData
+            Assert-Check ($normal -and $fresh -and $cached -and -not $fresh.mappings.Count -and -not $fresh.favorites.Count -and
+                -not $cached.favorites.Count -and -not (Set-DatasetFavorite 'd/x' $true)) 'a missing dataset index reads as empty and stays absent (P5Read-empty)'
+        }
+        Assert-Check ($original -ceq (Get-CheckCatalogPrint $box)) 'no index or temporary file appears (P5Read-empty-kept)'
+    }
+
+    Invoke-WithDatasetIndex {
+        Open-CheckViewFavorite
+        $initial = Get-CheckView
+        $original = Get-CheckCatalogPrint $homeDir
+        $script:dRecords = ConvertFrom-DatasetsData $dsViewOther
+        Invoke-WithCatalogGuard $script:datasetsFile {
+            $fresh = Get-DatasetsData -Fresh
+            $cached = Get-DatasetsData
+            Assert-Check ($fresh -and $cached -and $fresh.favorites[0] -ceq 'd/x' -and $cached.favorites[0] -ceq 'd/x' -and
+                $fresh.mappings[0].ask -ceq 'Ticket' -and $cached.mappings[0].answer -ceq '-reply' -and
+                -not [object]::ReferenceEquals($fresh.mappings[0], $cached.mappings[0])) 'a fresh read replaces stale choices and keeps an independent copy (P5Read-fresh)'
+            Open-DatasetsTab 'Favorites'
+            if ($script:dByName['d/x']) { Select-CheckDataset $script:dByName['d/x'] }
+            $shown = Get-CheckView
+            Assert-Check ($initial.Ready -and $shown.Names -ceq 'd/x' -and $shown.Button -ceq '* Favorite: on' -and
+                $shown.Pair -ceq $initial.Pair -and $shown.Status -ceq $initial.Status -and (Test-CheckViewTicket $shown) -and
+                (Test-CheckViewLocal)) 'Favorites shows the same dataset, columns and example while protected (P5Read-favorites)'
+            Invoke-CheckClick (Get-CheckFavoriteButton)
+            $after = Get-CheckView
+            if ($after.Boxes.Count -eq 2) { $after.Boxes[0].SelectedItem = 'ticket' }
+            $mapped = Get-CheckView
+            Assert-Check ($after.Button -ceq '* Favorite: on' -and $after.Lines -ccontains $datasetReadOnly -and
+                $mapped.View.MapProblem -ceq $datasetReadOnly -and (Test-CheckViewTicket $mapped) -and
+                (Test-CheckViewLocal)) 'the favorite and column controls explain why changes cannot be saved (P5Read-choices)'
+        }
+        Assert-Check ($original -ceq (Get-CheckCatalogPrint $homeDir)) 'the dataset controls leave every folder and byte alone (P5Read-choices-kept)'
+    }
+
+    foreach ($point in 'before', 'reply', 'question') {
+        Invoke-WithSplitControls "read-$point" {
+            $original = Get-CheckCatalogPrint $homeDir
+            $calls = $script:dsCalls.Count
+            $sentinel = { $script:transferTest.Callbacks++ }
+            $script:onDone = $script:onFail = $script:onCancel = $sentinel
+            Invoke-WithCatalogGuard $script:datasetsFile {
+                $guarded.Main = $guarded.Temp = $point -eq 'before'
+                if ($point -eq 'question') { $q.During = { $guarded.Main = $true } }
+                $enabled = (Get-CheckSplitButton).IsEnabled
+                $lookup = Request-CheckButton
+                if ($point -eq 'reply') { $guarded.Main = $true }
+                if ($point -ne 'before') { Send-CheckSplit }
+                $delta = $script:dsCalls.Count - $calls
+                $expected = [int]($point -ne 'before')
+                Assert-Check ($enabled -and $guarded.Main -and [int][bool]$lookup -eq $expected -and $delta -eq $expected -and
+                    $q.Count -eq [int]($point -eq 'question') -and -not $lookup.Approved -and -not $script:dPending -and
+                    -not $log.Admissions -and -not $log.Saves -and -not $log.Moves.Count -and (Test-CheckCatalogIdle) -and
+                    $ui.DatasetsText.Text -ceq $datasetReadOnly) "a split stops at the first protected action (P5Read-split-$point, calls $delta, questions $($q.Count), starts $($log.Starts.Count))"
+                if ($point -eq 'before') {
+                    Assert-Check (-not (New-DatasetStage $manifest -Absent)) 'a protected index cannot start a split folder (P5Read-stage)'
+                }
+            }
+            Assert-Check (-not [IO.Directory]::Exists($state.Dir) -and $original -ceq (Get-CheckCatalogPrint $homeDir)) "no split folder or file changes (P5Read-split-kept-$point)"
+        }
+    }
+
+    # A validator can change which paths are protected after the temporary file was written.
+    foreach ($boundary in 'file', 'temp') {
+        Invoke-WithModelTransfer {
+            $log.Phase = "save $boundary"
+            Set-Favorite $repo $true
+            $owners = Read-ModelOwners
+            $original = Get-CheckCatalogPrint $box
+            Invoke-WithCatalogGuard $script:modelsFile {
+                $guarded.Main = $boundary -eq 'file'
+                $guarded.Temp = -not $guarded.Main
+                $early = $false
+                try { Save-ModelsData $owners -Favorite $repo -On $false -Validate { $guarded.Called = $true } }
+                catch { $early = $true }
+                Assert-Check ($early -and -not $guarded.Called -and -not [IO.Directory]::GetFiles($box, '*.tmp').Count) "a protected path stops the model writer before validation (P5Read-save-$boundary)"
+            }
+            $intact = $original -ceq (Get-CheckCatalogPrint $box)
+            Invoke-WithCatalogGuard $script:modelsFile {
+                $guarded.Main = $guarded.Temp = $false
+                $refused = $false
+                try {
+                    Save-ModelsData $owners -Favorite $repo -On $false -Validate {
+                        $guarded.Created = [IO.Directory]::GetFiles($box, '*.tmp')[0]
+                        $guarded.Bytes = [Convert]::ToBase64String([IO.File]::ReadAllBytes($guarded.Created))
+                        $guarded.Main = $boundary -eq 'file'
+                        $guarded.Temp = -not $guarded.Main
+                    }
+                } catch { $refused = $true }
+                $remaining = [IO.Directory]::GetFiles($box, '*.tmp')
+                $kept = if ($guarded.Temp) {
+                    $remaining.Count -eq 1 -and $remaining[0] -ceq $guarded.Created -and
+                        [Convert]::ToBase64String([IO.File]::ReadAllBytes($remaining[0])) -ceq $guarded.Bytes
+                } else { $remaining.Count -eq 0 }
+                Assert-Check ($intact -and $refused -and $guarded.Bytes -and $kept -and
+                    [Convert]::ToBase64String([IO.File]::ReadAllBytes($script:modelsFile)) -ceq $owners.Original) "a late block stops replacement and protects the temporary model file (P5Read-validate-$boundary)"
+            }
+        }
+    }
+
+    Invoke-WithDatasetIndex {
+        Write-CheckIndexBytes $script:datasetsFile $dsViewLocal
+        $original = [IO.File]::ReadAllText($script:datasetsFile)
+        Invoke-WithCatalogGuard $script:datasetsFile {
+            $guarded.Main = $guarded.Temp = $false
+            $guarded.AfterCreate = $true
+            $saved = Set-DatasetFavorite 'd/x' $false
+            $remaining = [IO.Directory]::GetFiles($homeDir, '*.tmp')
+            Assert-Check (-not $saved -and $remaining.Count -eq 1 -and $remaining[0] -ceq $guarded.Created -and
+                [IO.File]::ReadAllText($script:datasetsFile) -ceq $original -and
+                (Get-DatasetsData).favorites -ccontains 'd/x') 'a newly protected temporary dataset file is neither moved nor deleted (P5Read-dataset-temp)'
+        }
     }
 
     function Start-CheckButtonTransfer {
