@@ -8586,8 +8586,31 @@ function Test-ModelButtonCurrent($view) {
         $view.Position -lt $detail.Models.Count -and [object]::ReferenceEquals($detail.Models[$view.Position], $view.Model))
 }
 
-function Show-ModelDetail($d, $catalog = $null) {
-    $p = $ui.ModelsDetail; $p.Children.Clear(); $script:mExcerpt = $null; $script:mExcerptRepo = ''; $script:mShown = $d.Repo; $script:mActionBtns.Clear()
+# A refresh belongs to the displayed excerpt and all its original rows, including rows without a button.
+function Test-ModelDrawCurrent($draw) {
+    if (-not [object]::ReferenceEquals($draw, $script:mExcerpt.Tag) -or -not $ui.ModelsDetail.Children.Contains($script:mExcerpt) -or
+        $draw.Tab -cne $script:mTab -or $draw.Page -ne $ui.PageModels.Visibility -or
+        $draw.Views.Count -ne $draw.Views[0].Detail.Models.Count) { return $false }
+    foreach ($view in $draw.Views) {
+        if (-not (Test-ModelButtonCurrent $view)) { return $false }
+    }
+    return $true
+}
+
+function Set-ModelActionState([bool]$on) {
+    foreach ($b in $script:mActionBtns) {
+        $view = $b.Tag
+        $enabled = $on -and (-not $view -or (-not $view.Blocked -and (Test-ModelButtonCurrent $view)))
+        if ($b.IsEnabled -ne $enabled) { $b.IsEnabled = $enabled }
+    }
+}
+
+function Show-ModelDetail($d, $catalog = $null, $refresh = $null) {
+    # Build off the pane. A failed row must leave the previous controls, excerpt and file bindings together.
+    $children = [Collections.Generic.List[Windows.UIElement]]::new()
+    $actions = [Collections.Generic.List[object]]::new()
+    $views = [Collections.Generic.List[object]]::new()
+    $busy = Test-WorkRuns
     $head = [Windows.Controls.DockPanel]::new(); $head.Margin = [Windows.Thickness]::new(18, 14, 18, 4)
     $isFav = $d.Repo -in @(Get-Favorites)
     $fav = [Windows.Controls.Button]::new(); $fav.Content = if ($isFav) { '* Favorite: on' } else { 'Favorite' }; $fav.Margin = [Windows.Thickness]::new(10, 0, 0, 0); $fav.Tag = $d.Repo
@@ -8605,10 +8628,10 @@ function Show-ModelDetail($d, $catalog = $null) {
     [Windows.Controls.DockPanel]::SetDock($fav, 'Right'); $head.Children.Add($fav) | Out-Null
     $name = New-ModelsLine $d.Repo '' 17 'SemiBold'; $name.TextWrapping = 'Wrap'; $name.TextTrimming = 'None'; $name.VerticalAlignment = 'Center'
     $head.Children.Add($name) | Out-Null
-    $p.Children.Add($head) | Out-Null
+    $children.Add($head)
     $f = $d.Flags
     $tags = @(); if ($f.Tools) { $tags += 'tool calls (for coding tools)' }; if ($f.Vision -or $d.Mmproj) { $tags += 'images' }; if ($f.Arch) { $tags += "architecture $($f.Arch)" }
-    if ($tags.Count) { $p.Children.Add((New-DetailText ($tags -join '   |   ') '#FFD9B8')) | Out-Null }
+    if ($tags.Count) { $children.Add((New-DetailText ($tags -join '   |   ') '#FFD9B8')) }
     $facts = @()
     if ($d.License) { $facts += "Licence: $($d.License)" }
     if ($f.Params) { $facts += "Parameters: $(Format-Count $f.Params)" }
@@ -8617,30 +8640,29 @@ function Show-ModelDetail($d, $catalog = $null) {
     $age = Format-Age $d.Updated; if ($age) { $facts += "Updated: $age" }
     if ($d.Base) { $facts += "Made from: $($d.Base)" }
     $ft = New-DetailText ($facts -join "`n") '#C9CDD6'; $ft.FontSize = 12.5; $ft.FontFamily = $win.FindResource('Mono'); $ft.LineHeight = 19
-    $p.Children.Add($ft) | Out-Null
+    $children.Add($ft)
     $ex = New-DetailText (Get-ExcerptText $d.Repo) '#A3A9B5'; $ex.FontSize = 12.5
-    $script:mExcerpt = $ex; $script:mExcerptRepo = $d.Repo; $p.Children.Add($ex) | Out-Null
-    $p.Children.Add((New-DetailRule)) | Out-Null
+    $children.Add($ex)
+    $children.Add((New-DetailRule))
     if ($f.Gated) {
-        $p.Children.Add((New-DetailText 'This model needs a Hugging Face account and an agreement on its page. Forge sends no account data, so it cannot download it.' '#F2C14E')) | Out-Null
+        $children.Add((New-DetailText 'This model needs a Hugging Face account and an agreement on its page. Forge sends no account data, so it cannot download it.' '#F2C14E'))
     } elseif (-not $d.Models.Count) {
-        $p.Children.Add((New-DetailText 'This model has no GGUF file that Forge can use. Search for its name to find GGUF versions.' '#F2C14E')) | Out-Null
+        $children.Add((New-DetailText 'This model has no GGUF file that Forge can use. Search for its name to find GGUF versions.' '#F2C14E'))
     } else {
         $hw = Get-ModelsHw
-        $script:mDetailSig = Get-HwSignature $hw
+        $sig = Get-HwSignature $hw
         if (-not $catalog) { $catalog = Get-ModelOwnerSnapshot }
-        $busy = Test-WorkRuns
         for ($position = 0; $position -lt $d.Models.Count; $position++) {
             $m = $d.Models[$position]
             $fit = Get-ModelFit $m.Bytes $hw.VramMiB $hw.RamGB ([bool]$hw.Shared)
             # one answer for the details, the download, the disk check and Check it (Get-ModelFileState)
             $fs = Get-ModelFileState $m $d.Repo -Catalog $catalog
-            [void]$script:shownModels.Remove($m)
-            $script:shownModels.Add($m, $fs)
+            $fs | Add-Member -NotePropertyName Position -NotePropertyValue $position
+            $views.Add($fs)
             if (-not [object]::ReferenceEquals($fs.Detail, $d)) { $fs.Blocked = $true; $fs.Resume = $false }
             $here = @($fs.Rows | Where-Object { $_.State -ne 'verified' }).Count -eq 0
             $part = $fs.Resume
-            if ($fs.Notice) { $p.Children.Add((New-DetailText $fs.Notice '#F2C14E')) | Out-Null }
+            if ($fs.Notice) { $children.Add((New-DetailText $fs.Notice '#F2C14E')) }
             $checks = @($fs.Other) + @($fs.Rows | Where-Object { $_.State -eq 'unknown' })
             $grid = [Windows.Controls.Grid]::new()
             foreach ($w in '84', '*', 'Auto') {
@@ -8661,9 +8683,7 @@ function Show-ModelDetail($d, $catalog = $null) {
                 $b = [Windows.Controls.Button]::new(); $b.Margin = [Windows.Thickness]::new(8, 0, 0, 0); $b.VerticalAlignment = 'Center'
                 $b.Content = if ($part) { 'Continue' } else { 'Download' }
                 if ($fit.State -eq 'fits' -or $part) { $b.Style = $win.FindResource('Pri') }
-                $fs | Add-Member -NotePropertyMembers @{ Position = $position; WasBusy = $busy }
-                $b.IsEnabled = -not $busy -and -not $fs.Blocked -and (Test-ModelButtonCurrent $fs)
-                $script:mActionBtns.Add($b)
+                $actions.Add($b)
                 $b.Tag = $fs
                 $b.Add_Click({
                     param($sender, $e)
@@ -8676,28 +8696,27 @@ function Show-ModelDetail($d, $catalog = $null) {
             }
             $line = [Windows.Controls.Border]::new(); $line.BorderBrush = $win.FindResource('Line'); $line.BorderThickness = [Windows.Thickness]::new(0, 0, 0, 1)
             $line.Padding = [Windows.Thickness]::new(18, 8, 18, 8); $line.Child = $grid
-            $p.Children.Add($line) | Out-Null
+            $children.Add($line)
             # a file with one of these names that no record ties to this model: Check it reads it
             if ($checks.Count) {
                 $differs = @($checks | Where-Object { $script:otherSource[$_.Path] -eq $d.Repo })
                 $text = if ($fs.Blocked -and $differs.Count) { 'This file does not match. Choose another folder to download the model.' }
                         elseif ($differs.Count) { 'The file {0} is not a file of this model: its SHA-256 is different. A download of this model goes into {1}.' -f $differs[0].Path, (Get-ModelDir $d.Repo) }
                         else { 'A file with this name is in {0}. Forge cannot tell if it came from this publisher.' -f (Split-Path $checks[0].Path) }
-                $p.Children.Add((New-DetailText $text '#F2C14E')) | Out-Null
+                $children.Add((New-DetailText $text '#F2C14E'))
                 if (-not $differs.Count) {
                     $cb = [Windows.Controls.Button]::new(); $cb.Content = 'Check it'; $cb.HorizontalAlignment = 'Left'; $cb.Margin = [Windows.Thickness]::new(18, 0, 18, 8)
                     $cb.Tag = [pscustomobject]@{
                         Model = $m; Repo = $d.Repo; Detail = $d; Position = $position; Epoch = $fs.Epoch; Root = $fs.Root
                     }
-                    $cb.IsEnabled = -not $busy -and (Test-ModelButtonCurrent $cb.Tag)
-                    $script:mActionBtns.Add($cb)
+                    $actions.Add($cb)
                     $cb.Add_Click({
                         param($sender, $e)
                         if (-not $sender.IsEnabled -or -not $script:mActionBtns.Contains($sender) -or
                             -not (Test-ModelButtonCurrent $sender.Tag)) { return }
                         try { Start-ModelCheck $sender.Tag.Model $sender.Tag.Repo } catch { $ui.ModelsText.Text = "Failed: $_" }
                     })
-                    $p.Children.Add($cb) | Out-Null
+                    $children.Add($cb)
                 }
             }
         }
@@ -8705,7 +8724,30 @@ function Show-ModelDetail($d, $catalog = $null) {
     $open = [Windows.Controls.Button]::new(); $open.Content = 'Open on Hugging Face'; $open.HorizontalAlignment = 'Left'; $open.Margin = [Windows.Thickness]::new(18, 12, 18, 14); $open.Tag = $d.Repo
     # the address is made from a checked owner/name only
     $open.Add_Click({ param($sender, $e) $r = [string]$sender.Tag; if (Test-HfName $r) { Start-Process "https://huggingface.co/$r" } })
-    $p.Children.Add($open) | Out-Null
+    $children.Add($open)
+
+    if ($refresh -and ((Test-WorkRuns) -or -not (Test-ModelDrawCurrent $refresh))) { return }
+    if ($views.Count) {
+        $ex.Tag = @{
+            Views = $views; Actions = $actions; Page = $ui.PageModels.Visibility; Tab = $script:mTab
+            WasBusy = $busy; Failures = 0
+        }
+    }
+    $pane = $ui.ModelsDetail.Children
+    $count = $pane.Count
+    try {
+        foreach ($child in $children) { [void]$pane.Add($child) }
+        if ($count) { $pane.RemoveRange(0, $count) }
+    } catch {
+        if ($pane.Count -gt $count) { $pane.RemoveRange($count, $pane.Count - $count) }
+        throw
+    }
+    foreach ($view in $views) { $script:shownModels.AddOrUpdate($view.Model, $view) }
+    if ($views.Count) { $script:mDetailSig = $sig }
+    if ($script:mExcerpt.Tag.Problem -and $ui.ModelsText.Text -ceq $script:mExcerpt.Tag.Problem) { Set-ModelsStatus '' }
+    $script:mExcerpt = $ex; $script:mExcerptRepo = $d.Repo; $script:mShown = $d.Repo
+    $script:mActionBtns = $actions
+    Set-ModelActionState (-not $busy)
 }
 
 # the right side: one model or one stopped download on this computer
@@ -8764,8 +8806,13 @@ function Update-ShownDetail {
 
 # When other work ends, keep the buttons if the same files and actions are still on display.
 function Test-ModelDisplayChanged($view, $fresh) {
+    if ($view.Resume -ne $fresh.Resume) { return $true }
     if ($view.Blocked -ne $fresh.Blocked -or $view.Notice -cne $fresh.Notice -or $view.Dir -cne $fresh.Dir -or
         $view.Rows.Count -ne $fresh.Rows.Count -or $view.Other.Count -ne $fresh.Other.Count) { return $true }
+    for ($i = 0; $i -lt $view.Other.Count; $i++) {
+        $old = $view.Other[$i]; $now = $fresh.Other[$i]
+        if ($old.Path -cne $now.Path -or $old.Name -cne $now.Name -or $old.Size -ne $now.Size -or $old.Sha -cne $now.Sha) { return $true }
+    }
     for ($i = 0; $i -lt $view.Rows.Count; $i++) {
         $old = $view.Rows[$i]; $now = $fresh.Rows[$i]
         if ($old.State -cne $now.State -or $old.Path -cne $now.Path -or $old.Identity -cne $now.Identity -or
@@ -8781,26 +8828,38 @@ function Test-ModelDisplayChanged($view, $fresh) {
 function Update-DetailButtons {
     Update-DatasetButtons
     $on = -not (Test-WorkRuns)
-    $catalog = $null
-    foreach ($b in $script:mActionBtns) {
-        $view = $b.Tag
-        $enabled = $on -and (-not $view -or (Test-ModelButtonCurrent $view))
-        if ($view.Rows) {
-            # Check the disk once on return from work. The click always checks the displayed plan again.
-            if (-not $on) { $view.WasBusy = $true }
-            elseif ($enabled -and $view.WasBusy) {
-                $view.WasBusy = $false
-                if (-not $catalog) { $catalog = Get-ModelOwnerSnapshot }
-                $fresh = Get-ModelFileState $view.Model $view.Repo -Catalog $catalog
-                if (Test-ModelDisplayChanged $view $fresh) {
-                    Show-ModelDetail $view.Detail $catalog
-                    return
+    $draw = $script:mExcerpt.Tag
+    if ($draw -and [object]::ReferenceEquals($draw.Actions, $script:mActionBtns)) {
+        # A detail can arrive while another page is open. Once shown, wait for the user to return to Models.
+        if ($ui.PageModels.Visibility -eq 'Visible') { $draw.Page = $ui.PageModels.Visibility }
+        if (-not $on) { $draw.WasBusy = $true }
+        elseif ($draw.WasBusy) {
+            # Keep all actions off until the whole draw is current. Retry once on the next eligible tick.
+            if ($draw.Failures -ge 2 -or -not (Test-ModelDrawCurrent $draw)) { return }
+            try {
+                $catalog = Get-ModelOwnerSnapshot
+                foreach ($view in $draw.Views) {
+                    $fresh = Get-ModelFileState $view.Model $view.Repo -Catalog $catalog
+                    if (Test-ModelDisplayChanged $view $fresh) {
+                        if ((Test-WorkRuns) -or -not (Test-ModelDrawCurrent $draw)) { return }
+                        Show-ModelDetail $view.Detail $catalog $draw
+                        return
+                    }
                 }
+                if ((Test-WorkRuns) -or -not (Test-ModelDrawCurrent $draw)) { return }
+                $draw.WasBusy = $false
+                $draw.Failures = 0
+            } catch {
+                $draw.Failures++
+                if ($draw.Failures -ge 2 -and (Test-ModelDrawCurrent $draw)) {
+                    $draw.Problem = 'Forge could not refresh the files. Select the model again.'
+                    Set-ModelsStatus $draw.Problem
+                }
+                return
             }
-            $enabled = $enabled -and -not $view.Blocked
         }
-        if ($b.IsEnabled -ne $enabled) { $b.IsEnabled = $enabled }
     }
+    Set-ModelActionState $on
 }
 
 function Select-ModelsDir {
@@ -22496,6 +22555,195 @@ if ($SelfTest) {
         $script:setupBusy = $false
         Update-DetailButtons
         Assert-Check ($ready -and $off -and $button.IsEnabled -and -not $log.Admissions -and -not $script:dPending) 'the detail timer still follows work on the dataset card (P5Timer-dataset)'
+    }
+
+    # Catch at the same boundary as the timer, but count any failure that reaches it.
+    function Invoke-CheckRedrawTick {
+        try { Update-DetailButtons } catch { $script:transferTest.Escaped++ }
+    }
+
+    foreach ($fault in 'read', 'draw', 'lasting', 'work', 'selection', 'page', 'tab', 'epoch', 'root', 'gate', 'detail', 'model') {
+        Invoke-WithModelTransfer {
+            $log.Phase = "detail retry $fault"
+            $log.Answer = $false
+            $sentinel = { $script:transferTest.Callbacks++ }
+            $script:onDone = $script:onFail = $script:onCancel = $sentinel
+            Set-Favorite $repo $true
+            $script:hfReadme[$repo] = 'Example'
+            $extra = [pscustomobject]@{ Name = 'extra.gguf'; Rel = 'one/extra.gguf'; Size = 40L; Sha = $sha }
+            $detail.Models = @([pscustomobject]@{ Name = 'extra'; Files = @($extra); Bytes = 40L }, $model)
+            [IO.File]::WriteAllBytes((Join-Path $dir $extra.Name), [byte[]]::new(40))
+            $page = $ui.PageModels.Visibility
+            $log.Reader = ${function:Get-ModelFileState}
+            $log.Check = ${function:Start-ModelCheck}
+            $log.Download = ${function:Start-ModelDownload}
+            $log.CatalogReader = $script:readModelCatalogBytes
+            try {
+                $ui.PageModels.Visibility = 'Visible'
+                Show-ModelDetail $detail
+                $old = $script:mActionBtns.ToArray()
+                $excerpt = $script:mExcerpt
+                $last = $ui.ModelsDetail.Children[-1]
+                $ready = $old.Count -eq 3 -and $old[1].Content -ceq 'Check it' -and $old[2].Content -ceq 'Download' -and $old[2].IsEnabled
+                $script:setupBusy = $true
+                Update-DetailButtons
+                [IO.File]::WriteAllBytes($part, [byte[]]::new(17))
+                $before = Get-CheckCatalogPrint $box
+                $script:setupBusy = $false
+                $log.Fault = $fault
+                $log.Reads = $log.Catalogs = $log.Errors = $log.Escaped = $log.Clicks = 0
+                Set-Item 'function:script:Start-ModelCheck' { $script:transferTest.Clicks++ }
+                Set-Item 'function:script:Start-ModelDownload' { $script:transferTest.Clicks++ }
+                $script:readModelCatalogBytes = {
+                    param($path)
+                    $script:transferTest.Catalogs++
+                    & $script:transferTest.CatalogReader $path
+                }
+                # Row two changes. Its second read is during the redraw, after building row one and its actions.
+                Set-Item 'function:script:Get-ModelFileState' {
+                    param($model, $repo, $claims, $catalog)
+                    $trace = $script:transferTest
+                    if ($model.Name -ceq 'small') {
+                        $trace.Reads++
+                        $failAt = if ($trace.Fault -eq 'draw') { 2 } else { 1 }
+                        if ($trace.Fault -eq 'lasting' -or $trace.Reads -eq $failAt) {
+                            $trace.Errors++
+                            throw 'The model files are temporarily unavailable.'
+                        }
+                        if ($trace.Fault -eq 'work' -and $trace.Reads -eq 3) { $script:setupBusy = $true }
+                    }
+                    & $trace.Reader $model $repo $claims $catalog
+                }
+                Invoke-CheckRedrawTick
+                foreach ($button in $old) { Invoke-CheckClick $button }
+                $bound = $null
+                $intact = $ready -and -not $log.Clicks -and $log.Errors -eq 1 -and -not $log.Escaped -and $log.Catalogs -eq 1 -and
+                    [object]::ReferenceEquals($last, $ui.ModelsDetail.Children[-1]) -and [object]::ReferenceEquals($excerpt, $script:mExcerpt) -and
+                    $ui.ModelsDetail.Children.Contains($excerpt) -and $script:mActionBtns.Count -eq 3 -and
+                    -not @($old | Where-Object { $_.IsEnabled -or -not $script:mActionBtns.Contains($_) }).Count -and
+                    $script:shownModels.TryGetValue($detail.Models[0], [ref]$bound) -and [object]::ReferenceEquals($bound, $old[0].Tag)
+                if ($fault -in 'read', 'draw') {
+                    Assert-Check ($intact -and $log.Reads -eq $(if ($fault -eq 'draw') { 2 } else { 1 })) "the complete previous pane stays in place with its actions off (P5Redraw-hold-$fault, reads $($log.Reads), escaped $($log.Escaped))"
+                }
+
+                if ($fault -eq 'lasting') {
+                    for ($tick = 0; $tick -lt 6; $tick++) { Invoke-CheckRedrawTick }
+                    foreach ($button in $old) { Invoke-CheckClick $button }
+                    $paused = $log.Catalogs -eq 2 -and $log.Errors -eq 2 -and -not $log.Escaped -and
+                        $ui.ModelsText.Text -like '*select*again*' -and -not @($old | Where-Object IsEnabled).Count
+                    Assert-Check ($intact -and $paused -and -not $log.Clicks -and -not $log.Questions -and (Test-CheckCatalogIdle)) "a repeated failure stops reading and offers another selection (P5Redraw-pause, reads $($log.Reads), catalogs $($log.Catalogs), errors $($log.Errors))"
+                    $log.Fault = ''
+                    Select-Model $repo
+                } elseif ($fault -in 'read', 'draw', 'work') {
+                    if ($fault -eq 'work') {
+                        Invoke-CheckRedrawTick
+                        $busy = $script:setupBusy -and -not @($script:mActionBtns | Where-Object IsEnabled).Count
+                        Invoke-CheckRedrawTick
+                        Assert-Check ($intact -and $busy -and $log.Catalogs -eq 2) 'work starting during a retry keeps the actions off and the refresh pending (P5Redraw-busy)'
+                        $script:setupBusy = $false
+                    }
+                    Invoke-CheckRedrawTick
+                } else {
+                    switch ($fault) {
+                        'selection' {
+                            $other = 'other/Small-GGUF'
+                            $script:hfCache[$other] = [pscustomobject]@{ Repo = $other; Models = @(); Flags = @{ Gated = $true } }
+                            $script:hfReadme[$other] = 'Other model'
+                            Select-Model $other
+                        }
+                        'page' { $ui.PageModels.Visibility = 'Collapsed' }
+                        'tab' { $script:mTab = 'Local' }
+                        'epoch' { $script:modelsEpoch++ }
+                        'root' { $script:ModelsDir = Join-Path $box 'elsewhere' }
+                        'gate' { $detail.Flags.Gated = $true }
+                        'detail' { $script:hfCache[$repo] = $detail.psobject.Copy() }
+                        'model' { $detail.Models[0] = $detail.Models[0].psobject.Copy() }
+                    }
+                    $current = $ui.ModelsDetail.Children[-1]
+                    Invoke-CheckRedrawTick
+                    foreach ($button in $old) { Invoke-CheckClick $button }
+                    Assert-Check ($intact -and $log.Catalogs -eq 1 -and $log.Reads -eq 1 -and -not $log.Escaped -and
+                        [object]::ReferenceEquals($current, $ui.ModelsDetail.Children[-1]) -and -not @($old | Where-Object IsEnabled).Count -and
+                        -not $log.Clicks -and -not $log.Questions -and (Test-CheckCatalogIdle) -and (Get-CheckCatalogPrint $box) -ceq $before) "no old draw or action returns after a change (P5Redraw-stale-$fault)"
+                    return
+                }
+
+                $next = $script:mActionBtns | Where-Object Content -eq 'Continue'
+                $recovered = $next.IsEnabled -and $next.Tag.Rows[0].Have -eq 17 -and $script:mActionBtns.Count -eq 3 -and
+                    $script:mActionBtns[1].IsEnabled -and -not [object]::ReferenceEquals($last, $ui.ModelsDetail.Children[-1])
+                $reads = $log.Reads
+                $catalogs = $log.Catalogs
+                foreach ($button in $old) { Invoke-CheckClick $button }
+                for ($tick = 0; $tick -lt 5; $tick++) { Invoke-CheckRedrawTick }
+                Assert-Check ($recovered -and $catalogs -eq $(if ($fault -in 'lasting', 'work') { 3 } else { 2 }) -and
+                    -not @($old | Where-Object { $_.IsEnabled -or $script:mActionBtns.Contains($_) }).Count -and
+                    -not $log.Escaped -and -not $log.Clicks -and -not $log.Questions -and (Test-CheckCatalogIdle) -and (Get-CheckCatalogPrint $box) -ceq $before -and
+                    $log.Reads -eq $reads -and $log.Catalogs -eq $catalogs) "the new plan works without further reads or stale clicks (P5Redraw-recover-$fault, catalogs $catalogs, idle reads $($log.Reads - $reads))"
+            } finally {
+                Set-Item 'function:script:Start-ModelDownload' $log.Download
+                Set-Item 'function:script:Start-ModelCheck' $log.Check
+                Set-Item 'function:script:Get-ModelFileState' $log.Reader
+                $script:readModelCatalogBytes = $log.CatalogReader
+                $ui.PageModels.Visibility = $page
+            }
+        }
+    }
+
+    Invoke-WithModelTransfer {
+        $log.Phase = 'other model files'
+        $log.Answer = $false
+        $other = [pscustomobject]@{ Name = 'second.gguf'; Rel = 'one/second.gguf'; Size = 40L; Sha = $sha }
+        $model.Files = @($item, $other)
+        $model.Bytes = 80L
+        $legacy = Get-LegacyModelDir $repo
+        [void][IO.Directory]::CreateDirectory($legacy)
+        $first = Join-Path $legacy $item.Name
+        $second = Join-Path $legacy $other.Name
+        [IO.File]::WriteAllBytes($first, [byte[]]::new(40))
+        $script:otherSource[$second] = $repo
+        Show-ModelDetail $detail
+        $view = (Get-CheckAction).Tag
+        $check = $script:mActionBtns | Where-Object Content -eq 'Check it'
+        $ready = $check.IsEnabled -and $view.Other.Count -eq 1 -and $view.Other[0].Path -ceq $first -and (Get-CheckDetail).Contains('cannot tell')
+        $fresh = Get-ModelFileState $model $repo
+        $equal = -not (Test-ModelDisplayChanged $view $fresh)
+        $script:setupBusy = $true
+        Update-DetailButtons
+        $script:setupBusy = $false
+        Update-DetailButtons
+        Assert-Check ($ready -and $equal -and $check.IsEnabled -and $script:mActionBtns.Contains($check) -and
+            [object]::ReferenceEquals((Get-CheckAction).Tag, $view)) 'equal files keep the same controls on return from work (P5Redraw-equal)'
+
+        $fresh.Resume = -not $view.Resume
+        Assert-Check (Test-ModelDisplayChanged $view $fresh) 'a change to Continue alone needs a redraw (P5Redraw-resume)'
+        $fresh.Resume = $view.Resume
+        foreach ($field in 'Path', 'Name', 'Size', 'Sha') {
+            $copy = $fresh.Other[0].psobject.Copy()
+            $copy.$field = if ($field -eq 'Size') { $copy.Size + 1 } elseif ($field -eq 'Sha') { 'a' * 64 } else { $copy.$field.ToUpperInvariant() }
+            $one = $fresh.psobject.Copy()
+            $one.Other = @($copy)
+            Assert-Check (Test-ModelDisplayChanged $view $one) "a different value for an unverified file needs a redraw (P5Redraw-other-$field)"
+        }
+        $copy = $fresh.Other[0].psobject.Copy()
+        $copy.Path = $second
+        $copy.Name = $other.Name
+        $a = $view.psobject.Copy(); $b = $fresh.psobject.Copy()
+        $a.Other = @($view.Other[0], $copy)
+        $b.Other = @($copy, $fresh.Other[0])
+        Assert-Check (Test-ModelDisplayChanged $a $b) 'the order of unverified files matters (P5Redraw-other-order)'
+
+        $script:setupBusy = $true
+        Update-DetailButtons
+        [IO.File]::Move($first, $second)
+        $script:setupBusy = $false
+        Update-DetailButtons
+        $new = (Get-CheckAction).Tag
+        $message = Get-CheckDetail
+        $changed = $new.Other.Count -eq 1 -and $new.Other[0].Path -ceq $second -and $message.Contains($second) -and
+            $message.Contains('SHA-256 is different') -and -not @($script:mActionBtns | Where-Object Content -eq 'Check it').Count
+        Invoke-CheckClick $check
+        Assert-Check ($ready -and $changed -and -not $check.IsEnabled -and -not $script:mActionBtns.Contains($check) -and
+            -not $log.Starts.Count -and -not $log.Jobs.Count -and -not $log.Requests -and -not $script:setupBusy) 'exchanging one file changes the warning and retires Check it (P5Redraw-other-swap)'
     }
 
     function Start-CheckButtonTransfer {
