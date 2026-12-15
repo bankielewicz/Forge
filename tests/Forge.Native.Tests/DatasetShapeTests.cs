@@ -300,7 +300,7 @@ namespace Forge.Native.Tests {
         public void Selection_StillNeedsAccessParquetAndText() {
             var columns = new[] { Text("subject"), Text("reply") };
             NotReady(DatasetShape.Read(columns, false, false, true, false, "subject", "reply"), DataMark.NeedsToken,
-                "It needs your Hugging Face token. Enter it on the Setup page.");
+                "This version of Forge cannot open gated datasets. Choose a public dataset.");
             NotReady(DatasetShape.Read(columns, false, false, false, false, "subject", "reply"), DataMark.NotForTraining,
                 "Hugging Face has no Parquet files for it.");
             NotReady(DatasetShape.Read(columns, false, true, false, false, "subject", "reply"), DataMark.NotForTraining,
@@ -321,11 +321,19 @@ namespace Forge.Native.Tests {
         [Fact]
         public void GatedData_NeedsATokenBeforeItCanBeReady() {
             var columns = new[] { Text("question"), Text("answer") };
-            const string why = "It needs your Hugging Face token. Enter it on the Setup page.";
+            const string why = "This version of Forge cannot open gated datasets. Choose a public dataset.";
             NotReady(DatasetShape.Read(columns, true, true, true, false), DataMark.NeedsToken, why);
             NotReady(DatasetShape.Read(null, false, false, true, false), DataMark.NeedsToken, why);
             NotReady(DatasetShape.Read(columns, true, true, true, false, "answer", "question"), DataMark.NeedsToken, why);
             Pair(DatasetShape.Read(columns, true, true, true, true), "question", "answer");
+        }
+
+        [Fact]
+        public void GatedData_UsesTheChosenPairOnlyWithAccess() {
+            var columns = new[] { Text("subject"), Text("reply") };
+            Pair(DatasetShape.Read(columns, true, true, true, true, "subject", "reply"), "subject", "reply");
+            NotReady(DatasetShape.Read(columns, true, true, true, false, "subject", "reply"), DataMark.NeedsToken,
+                "This version of Forge cannot open gated datasets. Choose a public dataset.");
         }
 
         [Fact]

@@ -44,7 +44,7 @@ public class DatasetShape {
     public static DatasetShape Read(IList<Column> columns, bool hasText, bool hasParquet, bool gated, bool hasToken,
                                     string ask, string answer) {
         if (gated && !hasToken)
-            return new DatasetShape { Mark = DataMark.NeedsToken, Why = "It needs your Hugging Face token. Enter it on the Setup page." };
+            return new DatasetShape { Mark = DataMark.NeedsToken, Why = "This version of Forge cannot open gated datasets. Choose a public dataset." };
         if (!hasParquet) return new DatasetShape { Mark = DataMark.NotForTraining, Why = "Hugging Face has no Parquet files for it." };
         if (!hasText) return new DatasetShape { Mark = DataMark.NotForTraining, Why = "It has no text." };
 

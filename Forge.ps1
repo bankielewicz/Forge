@@ -7111,7 +7111,7 @@ function Get-DatasetRow($item, $info) {
             if ($count -le 10) { $count = $words[$count] }
             $sub = "$count text columns"
         }
-        'NeedsToken' { $state = 'needs your token'; $sub = 'gated' }
+        'NeedsToken' { $state = 'unavailable'; $sub = 'gated' }
         'NotForTraining' {
             $state = 'not for training'
             $sub = if ($item.Other -and -not $info.NoParquet) { $item.Other } else { $shape.Why }
@@ -7400,7 +7400,7 @@ function Update-DatasetsView {
         elseif ($ui.DatasetsReadyChk.IsChecked) { continue }
         $shown++
         $row = Get-DatasetRow $item $info
-        $color = if ($row.State -in 'needs mapping', 'needs your token') { Get-FitColor 'partly' } else { Get-FitColor $row.State }
+        $color = if ($row.State -in 'needs mapping', 'unavailable') { Get-FitColor 'partly' } else { Get-FitColor $row.State }
         # Give the whole first line to the name. Keep the mark beside its note below.
         $lines = [Windows.Controls.Grid]::new()
         foreach ($width in [Windows.GridLength]::Auto, [Windows.GridLength]::new(1, 'Star')) {
@@ -11781,7 +11781,7 @@ if ($SelfTest) {
                 $dsLocal += "$($dsLine.State)/$($dsLine.Sub)"
             }
         }
-        Assert-Check (($dsLocal -join ',') -ceq 'needs your token/gated,needs your token/gated,not for training/images' -and $script:dsCalls.Count -eq 0) "gates beat cached columns and neither gated data nor images ask the viewer (C1-d, marks [$($dsLocal -join ', ')], calls [$($script:dsCalls)], missing [$dsMissing])"
+        Assert-Check (($dsLocal -join ',') -ceq 'unavailable/gated,unavailable/gated,not for training/images' -and $script:dsCalls.Count -eq 0) "gates beat cached columns and neither gated data nor images ask the viewer (C1-d, marks [$($dsLocal -join ', ')], calls [$($script:dsCalls)], missing [$dsMissing])"
 
         $dsInfoUri = "dinfo $($script:hfDataSite)/info?dataset="
         if (-not $dsMissing) {
@@ -11821,7 +11821,7 @@ if ($SelfTest) {
             }
         }
         $dsNoFiles = '1 not for training Hugging Face has no Parquet files for it.'
-        $dsGate = '1 needs your token gated'
+        $dsGate = '1 unavailable gated'
         Assert-Check (($dsFinal -join ',') -ceq "501 $dsNoFiles,404 $dsNoFiles,401 $dsGate,403 $dsGate,200 $dsNoFiles") "a viewer with no files or no access gives a final mark (C1-e, code, calls and row [$($dsFinal -join ', ')])"
 
         # Advance the time of the next try instead of waiting two minutes.
@@ -11938,7 +11938,7 @@ if ($SelfTest) {
         }
         Assert-Check ($dsPending -ceq '0 0 datasets in this list. 0 are ready for a training run.' -and ($dsVisible.Title.Text -join ',') -ceq 'd/questions,d/text' -and $dsFiltered -ceq '2 datasets in this list. 2 are ready for a training run.') "Ready only hides waiting and other rows and counts the rows shown (C1-f, pending [$dsPending], visible [$($dsVisible.Title.Text -join ',')], status [$dsFiltered])"
         $dsMarks = $dsShown.Mark.Text -join ','
-        Assert-Check ($dsMarks -ceq 'ready,ready,needs mapping,needs your token,not for training' -and $dsShown[0].Note.Text -ceq "questions $dsDot $dsCount" -and $dsShown[2].Note.Text -ceq 'three text columns' -and $dsStatus -ceq '5 datasets in this list. 2 are ready for a training run.') "the list draws the two lines and counts all five marks (C1-f, marks [$dsMarks], status [$dsStatus])"
+        Assert-Check ($dsMarks -ceq 'ready,ready,needs mapping,unavailable,not for training' -and $dsShown[0].Note.Text -ceq "questions $dsDot $dsCount" -and $dsShown[2].Note.Text -ceq 'three text columns' -and $dsStatus -ceq '5 datasets in this list. 2 are ready for a training run.') "the list draws the two lines and counts all five marks (C1-f, marks [$dsMarks], status [$dsStatus])"
         Assert-Check (-not $dsUnsafe.Count -and $dsShown.Count -eq 5 -and -not $script:dItems[0].License -and $dsAddresses -ceq "dlist $dsChatUri,$($dsInfoUri)d/questions,$($dsInfoUri)d/text,$($dsInfoUri)d/choose") "names, tags and licences with markup stay out of the text and addresses (C1-h, unsafe [$dsUnsafe], calls [$dsAddresses])"
         Assert-Check ($dsMoreUri -ceq "dlist $dsChatUri&cursor=abc%3D" -and $dsMoreNames -ceq 'd/questions,d/text,d/choose,d/gated,d/photo,d/new' -and -not $script:dCursor) "More follows only the cursor and appends each new name once (C1-f, request [$dsMoreUri], rows [$dsMoreNames])"
 
@@ -12003,7 +12003,7 @@ if ($SelfTest) {
         $dsAfterMore = $ui.DatasetsText.Text
         $ui.DatasetsReadyChk.IsChecked = $true; & $dsClick $ui.DatasetsReadyChk
         $dsOnly = @(& $dsReadRows)
-        $dsMoreOk = ($dsAll.Title.Text -join ',') -ceq 'd/first,d/x,d/photo' -and $dsAll[1].Mark.Text -ceq 'needs your token' -and $dsAll[1].Note.Text -ceq 'gated'
+        $dsMoreOk = ($dsAll.Title.Text -join ',') -ceq 'd/first,d/x,d/photo' -and $dsAll[1].Mark.Text -ceq 'unavailable' -and $dsAll[1].Note.Text -ceq 'gated'
         $dsMoreOk = $dsMoreOk -and $dsBeforeMore -ceq '3 datasets in this list. 2 are ready for a training run.' -and $dsAfterMore -ceq '3 datasets in this list. 1 is ready for a training run.'
         $dsMoreOk = $dsMoreOk -and ($dsOnly.Title.Text -join ',') -ceq 'd/first' -and $ui.DatasetsText.Text -ceq '1 dataset in this list. 1 is ready for a training run.'
         $dsMoreNote = ([string]$dsAll[1].Note.Text).Replace([string]$dsDot, '[dot]')
@@ -12018,13 +12018,13 @@ if ($SelfTest) {
         & $dsReviewList '[{"id":"d/x","tags":["modality:text"]},{"id":"d/x","gated":"manual"},{"id":"d/y","gated":true},{"id":"d/y","tags":["modality:text"],"gated":false}]'
         Update-HfJobs
         $dsSame = @(& $dsReadRows)
-        Assert-Check (($dsSame.Title.Text -join ',') -ceq 'd/x,d/y' -and ($dsSame.Mark.Text -join ',') -ceq 'needs your token,needs your token' -and -not (& $dsInfoCalls)) "a gate wins in either order in one answer (C1R-same, names [$($dsSame.Title.Text)], marks [$($dsSame.Mark.Text)], calls [$(& $dsInfoCalls)])"
+        Assert-Check (($dsSame.Title.Text -join ',') -ceq 'd/x,d/y' -and ($dsSame.Mark.Text -join ',') -ceq 'unavailable,unavailable' -and -not (& $dsInfoCalls)) "a gate wins in either order in one answer (C1R-same, names [$($dsSame.Title.Text)], marks [$($dsSame.Mark.Text)], calls [$(& $dsInfoCalls)])"
 
         & $dsReviewList $dsPublic
         & $dsReviewMore '[{"id":"d/x","gated":true},{"id":"d/next","tags":["modality:text"]}]'
         Update-HfJobs
         $dsQueued = @(& $dsReadRows)
-        Assert-Check ($dsQueued[0].Mark.Text -ceq 'needs your token' -and (& $dsInfoCalls) -ceq 'd/next') "the viewer skips a queued name that became gated (C1R-queued, marks [$($dsQueued.Mark.Text)], calls [$(& $dsInfoCalls)])"
+        Assert-Check ($dsQueued[0].Mark.Text -ceq 'unavailable' -and (& $dsInfoCalls) -ceq 'd/next') "the viewer skips a queued name that became gated (C1R-queued, marks [$($dsQueued.Mark.Text)], calls [$(& $dsInfoCalls)])"
 
         & $dsReviewList $dsPublic
         Update-HfJobs; & $dsFinish 'dinfo' (& $ans $false 503 '')
@@ -12032,7 +12032,7 @@ if ($SelfTest) {
         $script:dItems[0].RetryAt = [datetime]::MinValue
         Update-HfJobs
         $dsWaiting = @(& $dsReadRows)
-        Assert-Check ($dsWaiting[0].Mark.Text -ceq 'needs your token' -and (& $dsInfoCalls) -ceq 'd/x' -and $script:dItems[0].Failures -eq 1 -and -not $script:dQueue.Count) "a gate stops a waiting retry (C1R-wait, mark [$($dsWaiting.Mark.Text)], calls [$(& $dsInfoCalls)], failures $($script:dItems[0].Failures), queued $($script:dQueue.Count))"
+        Assert-Check ($dsWaiting[0].Mark.Text -ceq 'unavailable' -and (& $dsInfoCalls) -ceq 'd/x' -and $script:dItems[0].Failures -eq 1 -and -not $script:dQueue.Count) "a gate stops a waiting retry (C1R-wait, mark [$($dsWaiting.Mark.Text)], calls [$(& $dsInfoCalls)], failures $($script:dItems[0].Failures), queued $($script:dQueue.Count))"
 
         $dsLate = @()
         foreach ($dsCode in 200, 503, 429) {
@@ -12043,7 +12043,7 @@ if ($SelfTest) {
             $dsLateRow = @(& $dsReadRows)
             $dsLate += "$dsCode/$($dsLateRow.Mark.Text)/$(& $dsInfoCalls)/$($script:dCache.Count)/$($script:dItems[0].Failures)/$($script:dQueue.Count)/$($script:dSlowUntil -gt (Get-Date))"
         }
-        $dsLateEnd = 'needs your token/d/x/0/0/0'
+        $dsLateEnd = 'unavailable/d/x/0/0/0'
         Assert-Check (($dsLate -join ',') -ceq "200/$dsLateEnd/False,503/$dsLateEnd/False,429/$dsLateEnd/True") "a late reply cannot fill or retry a gated row and 429 still pauses other starts (C1R-late, code/mark/calls/cache/failures/queue/pause [$($dsLate -join ', ')])"
 
         & $dsReviewList $dsPublic
@@ -12183,7 +12183,7 @@ if ($SelfTest) {
         }
         Assert-Check (($dsPositions -join ',') -ceq '0/0/2,1/0/1,1/1/1' -and $dsContentOk -and $dsWrapOk) "the full name wraps above the mark and its note (C1R-board, $dsLayout, row/column/span [$dsPositions], content $dsContentOk, wrapped $dsWrapOk)"
         $dsColors = (@(& $dsReadRows) | ForEach-Object { "$($_.Mark.Text)=$($_.Mark.Foreground.Color)" }) -join ','
-        Assert-Check ($dsColors -ceq 'ready=#FF5FD39A,needs mapping=#FFF2C14E,needs your token=#FFF2C14E,not for training=#FFA3A9B5' -and $dsButton.Style -eq $win.FindResource('Row') -and $dsButton.IsHitTestVisible -and $dsButton.Focusable) "the list keeps the row style and mark colors with no selection (C1R-colors, marks [$dsColors], focus $($dsButton.Focusable), clicks $($dsButton.IsHitTestVisible))"
+        Assert-Check ($dsColors -ceq 'ready=#FF5FD39A,needs mapping=#FFF2C14E,unavailable=#FFF2C14E,not for training=#FFA3A9B5' -and $dsButton.Style -eq $win.FindResource('Row') -and $dsButton.IsHitTestVisible -and $dsButton.Focusable) "the list keeps the row style and mark colors with no selection (C1R-colors, marks [$dsColors], focus $($dsButton.Focusable), clicks $($dsButton.IsHitTestVisible))"
 
         # Fail before the job has a task. Move each wait back to test the next start.
         & $dsReviewList $dsPublic
@@ -12256,7 +12256,7 @@ if ($SelfTest) {
         Update-HfJobs; & $dsFinish 'dinfo' (& $ans $true 200 $dsPlain)
         Update-HfJobs
         $dsNewGate = @(& $dsReadRows)
-        Assert-Check ($dsNewGate.Count -eq 1 -and $dsNewGate[0].Mark.Text -ceq 'needs your token' -and $dsNewGate[0].Note.Text -ceq 'gated' -and (& $dsInfoCalls) -ceq 'd/x' -and -not $script:dCache.Count) "a late success cannot undo a gate on the next tab (C1R-switch-gate, mark [$($dsNewGate.Mark.Text)], note [$($dsNewGate.Note.Text)], calls [$(& $dsInfoCalls)], cache $($script:dCache.Count))"
+        Assert-Check ($dsNewGate.Count -eq 1 -and $dsNewGate[0].Mark.Text -ceq 'unavailable' -and $dsNewGate[0].Note.Text -ceq 'gated' -and (& $dsInfoCalls) -ceq 'd/x' -and -not $script:dCache.Count) "a late success cannot undo a gate on the next tab (C1R-switch-gate, mark [$($dsNewGate.Mark.Text)], note [$($dsNewGate.Note.Text)], calls [$(& $dsInfoCalls)], cache $($script:dCache.Count))"
 
         & $dsReviewList $dsPublic
         $dsDelays = @()
@@ -12889,7 +12889,7 @@ if ($SelfTest) {
 
         & $dsReviewMore $dsLocked $dsPage.Link
         $locked = @(& $dsReadRows)
-        $gate = $locked[0].Title.Text -ceq 'd/X' -and $locked[0].Mark.Text -ceq 'needs your token' -and -not (Get-DatasetPreviewUri $first $original)
+        $gate = $locked[0].Title.Text -ceq 'd/X' -and $locked[0].Mark.Text -ceq 'unavailable' -and -not (Get-DatasetPreviewUri $first $original)
         & $dsReviewMore $dsPrivate $dsPage.Link
         & $dsReviewMore $different
         Update-HfJobs
@@ -13194,10 +13194,10 @@ if ($SelfTest) {
             Update-DatasetsView; Select-CheckDataset; Update-HfJobs
             $mark = @(& $dsReadRows)[0].Mark.Text
             $view = @(Get-CheckDatasetText)
-            $clear = $view -ccontains 'needs your token' -and -not ($view -match 'first sample|never echo|7,473|^ready$') -and
+            $clear = $view -ccontains 'unavailable' -and -not ($view -match 'first sample|never echo|7,473|^ready$') -and
                 -not $script:dSelected.dfiles.Result -and -not $script:dSelected.drows.Result
             $status = $ui.DatasetsText.Text -ceq '1 dataset in this list. 0 are ready for a training run.'
-            Assert-Check ($seen -and $clear -and $status -and $mark -ceq 'needs your token' -and (Get-DatasetInfo $item).Shape.Mark -eq 'NeedsToken' -and $script:dsCalls.Count -eq 4) "a $refusal on either part removes the other and blocks another request (C2b-core-refusal-$refusal, seen $seen, cleared $clear, mark [$mark], status $status, calls $($script:dsCalls.Count))"
+            Assert-Check ($seen -and $clear -and $status -and $mark -ceq 'unavailable' -and (Get-DatasetInfo $item).Shape.Mark -eq 'NeedsToken' -and $script:dsCalls.Count -eq 4) "a $refusal on either part removes the other and blocks another request (C2b-core-refusal-$refusal, seen $seen, cleared $clear, mark [$mark], status $status, calls $($script:dsCalls.Count))"
         }
     }
 
@@ -13348,9 +13348,9 @@ if ($SelfTest) {
         Complete-CheckDatasetJob 'dfiles' $dsCoreFiles
         Update-DatasetsView; Update-HfJobs
         $lines = @(Get-CheckDatasetText)
-        $locked = $lines -ccontains 'needs your token' -and -not ($lines -match 'first sample|7,473|^ready$') -and -not $script:dSelected.drows.Result
+        $locked = $lines -ccontains 'unavailable' -and -not ($lines -match 'first sample|7,473|^ready$') -and -not $script:dSelected.drows.Result
         $calls = Get-CheckDatasetCalls
-        Assert-Check ($seen -and $locked -and @(& $dsReadRows)[0].Mark.Text -ceq 'needs your token' -and $calls -ceq 'dfiles,drows' -and [object]::ReferenceEquals($public, $script:dCache['d/x'])) "a gate on More removes public detail before a pending answer (C2b-core-gate, preview before $seen, restricted $locked, calls [$calls])"
+        Assert-Check ($seen -and $locked -and @(& $dsReadRows)[0].Mark.Text -ceq 'unavailable' -and $calls -ceq 'dfiles,drows' -and [object]::ReferenceEquals($public, $script:dCache['d/x'])) "a gate on More removes public detail before a pending answer (C2b-core-gate, preview before $seen, restricted $locked, calls [$calls])"
         Select-CheckDataset
         $noJob = -not $script:hfJobs.Count -and (Get-CheckDatasetCalls) -ceq $calls
         $restricted = $script:dItems[0]
@@ -13695,7 +13695,7 @@ if ($SelfTest) {
         & $dsReviewMore $dsLocked
         if ($boxes.Count -eq 2) { $boxes[1].SelectedItem = 'ticket' }
         Update-DatasetsView; Update-HfJobs
-        $clear = -not @(Get-CheckDatasetBoxes).Count -and -not (@(Get-CheckDatasetText) -match 'sample|7,473|^ready$|the column choice') -and @(Get-CheckDatasetText) -ccontains 'needs your token'
+        $clear = -not @(Get-CheckDatasetBoxes).Count -and -not (@(Get-CheckDatasetText) -match 'sample|7,473|^ready$|the column choice') -and @(Get-CheckDatasetText) -ccontains 'unavailable'
         Assert-Check ($clear -and $old.Equals([IO.File]::ReadAllText($file)) -and (Get-CheckDatasetCalls) -ceq 'dfiles,drows') "an access change removes the mapping controls and stops a former handler (C2b-core-gated-pair, cleared $clear, calls [$(Get-CheckDatasetCalls)])"
     }
 
@@ -13882,8 +13882,8 @@ if ($SelfTest) {
         Select-CheckDataset $script:dByName['d/x']
         Update-HfJobs
         $lines = @(Get-CheckDatasetText)
-        $blocked = $lines -ccontains 'needs your token' -and -not ($lines -match 'sample|7,473|^ready$') -and -not @(Get-CheckDatasetBoxes).Count
-        $gate = @(& $dsReadRows)[0].Mark.Text -ceq 'needs your token' -and $script:dsCalls.Count -eq $before
+        $blocked = $lines -ccontains 'unavailable' -and -not ($lines -match 'sample|7,473|^ready$') -and -not @(Get-CheckDatasetBoxes).Count
+        $gate = @(& $dsReadRows)[0].Mark.Text -ceq 'unavailable' -and $script:dsCalls.Count -eq $before
         Assert-Check ($saved -and $mapped -and $seen -and $blocked -and $gate) "a later gate hides the earlier example and choices even after a fresh read (C2b-core-favorite-gate, seen $seen, blocked $blocked, marked $gate)"
         Open-CheckDatasetList $dsCoreList $dsPage.Link
         & $dsReviewMore $dsPrivate
@@ -13960,16 +13960,16 @@ if ($SelfTest) {
                     Complete-CheckDatasetJob 'drows' 'never echo' $dsFixCode
                 } else {
                     Complete-CheckDatasetJob 'drows' 'never echo' $dsFixCode
-                    $first = (Test-CheckDatasetBlocked 'needs your token') -and $script:hfJobs.ContainsKey('dfiles')
+                    $first = (Test-CheckDatasetBlocked 'unavailable') -and $script:hfJobs.ContainsKey('dfiles')
                     Complete-CheckDatasetJob 'dfiles' $dsCoreEmpty
                 }
-                $both = Test-CheckDatasetBlocked 'needs your token'
+                $both = Test-CheckDatasetBlocked 'unavailable'
                 Update-DatasetsView
-                $draw = Test-CheckDatasetBlocked 'needs your token'
+                $draw = Test-CheckDatasetBlocked 'unavailable'
                 Select-CheckDataset $item
                 Update-HfJobs
                 $mark = $script:dCache['d/x'].Shape.Mark
-                $kept = (Test-CheckDatasetBlocked 'needs your token') -and $mark -eq 'NeedsToken' -and (Get-DatasetInfo $item).Shape.Mark -eq 'NeedsToken'
+                $kept = (Test-CheckDatasetBlocked 'unavailable') -and $mark -eq 'NeedsToken' -and (Get-DatasetInfo $item).Shape.Mark -eq 'NeedsToken'
                 $pair = (Get-DatasetsData -Fresh).mappings
                 $names = $saved -and $pair.Count -eq 1 -and $pair[0].ask -ceq 'answer' -and $pair[0].answer -ceq 'question'
                 $quiet = $script:dsCalls.Count -eq 4 -and (Get-CheckDatasetCalls) -ceq 'dfiles,drows' -and -not $script:hfJobs.Count
@@ -14027,7 +14027,7 @@ if ($SelfTest) {
                 }
                 'gate' {
                     & $dsReviewMore $dsLocked
-                    $changed = $item.Gated -and (Test-CheckDatasetBlocked 'needs your token')
+                    $changed = $item.Gated -and (Test-CheckDatasetBlocked 'unavailable')
                 }
                 'private' {
                     & $dsReviewMore $dsPrivate
@@ -14040,7 +14040,7 @@ if ($SelfTest) {
             $same = $empty.NoParquet -and [object]::ReferenceEquals($empty, $script:dCache['d/x'])
             $clear = if ($dsFixChange -in 'private', 'tab') {
                 -not $script:dSelected -and -not @(Get-CheckDatasetText).Count -and $ui.DatasetsCard.Visibility -eq 'Collapsed'
-            } elseif ($dsFixChange -eq 'gate') { Test-CheckDatasetBlocked 'needs your token' }
+            } elseif ($dsFixChange -eq 'gate') { Test-CheckDatasetBlocked 'unavailable' }
             else { Test-CheckDatasetBlocked 'not for training' }
             if ($dsFixChange -in 'gate', 'private') {
                 Open-CheckDatasetList
@@ -14236,7 +14236,7 @@ if ($SelfTest) {
             if ($dsFixChange -eq 'refusal') {
                 Complete-CheckDatasetJob 'drows' 'never echo' 403
                 Select-CheckDataset
-                $safe = Test-CheckDatasetBlocked 'needs your token'
+                $safe = Test-CheckDatasetBlocked 'unavailable'
             } else {
                 Select-CheckDataset $script:dItems[1]
                 Complete-CheckDatasetJob 'drows' $dsCoreExample
@@ -15870,7 +15870,7 @@ if ($SelfTest) {
         Write-CheckIndexBytes $script:datasetsFile $changed
         $bytes = Get-CheckIndexDisk
         $now = Invoke-CheckViewClick
-        $ordered = $now.Names -ceq 'd/z,d/Gate,d/x,d/y' -and $now.Marks -ceq 'unknown,needs your token,ready,unknown' -and
+        $ordered = $now.Names -ceq 'd/z,d/Gate,d/x,d/y' -and $now.Marks -ceq 'unknown,unavailable,ready,unknown' -and
             $now.Status -ceq '4 datasets in this list. 1 is ready for a training run.'
         $kept = (Test-CheckViewKept $before $now) -and [object]::ReferenceEquals($focus, [Windows.Input.Keyboard]::FocusedElement) -and
             (Test-CheckViewTicket $now -Reverse) -and $now.Warning -ceq $dsViewWarn -and $now.Button -ceq '* Favorite: on'
@@ -15884,7 +15884,7 @@ if ($SelfTest) {
         Select-CheckDataset $script:dByName['d/Gate']
         Update-HfJobs
         $gate = Get-CheckView
-        $blocked = $gate.View.Repo -ceq 'd/Gate' -and $gate.Lines -ccontains 'needs your token' -and -not $gate.Boxes.Count -and
+        $blocked = $gate.View.Repo -ceq 'd/Gate' -and $gate.Lines -ccontains 'unavailable' -and -not $gate.Boxes.Count -and
             -not ($gate.Lines -cmatch 'sample|^ready$|^main ') -and -not $script:dByName['d/Private']
         Assert-Check ($only -and $blocked -and (Test-CheckViewLocal)) "Ready only keeps the selected row and a gate never shows its example (C3a-view-favorites-access, only $only, blocked $blocked, calls $($script:dsCalls.Count))"
         Open-DatasetsTab 'Favorites'
@@ -16112,7 +16112,7 @@ if ($SelfTest) {
         Complete-CheckDatasetJob 'dfiles' $dsCoreFiles
         $old = $script:hfJobs['drows']
         Select-CheckDataset $script:dByName['d/y']
-        $other = (Get-CheckView).Lines -ccontains 'needs your token'
+        $other = (Get-CheckView).Lines -ccontains 'unavailable'
         Select-CheckDataset $script:dByName['d/x']
         Complete-CheckDatasetJob 'dfiles' $dsCoreFiles
         $before = Get-CheckView
@@ -16121,7 +16121,7 @@ if ($SelfTest) {
             -not [object]::ReferenceEquals($old.State.View, $before.View) -and $script:dsCalls.Count -eq 5
         $late = Invoke-CheckViewGuard { Complete-CheckDatasetJob 'drows' $dsCoreExample.Replace('upper sample', 'old sample') }
         $ignored = (Test-CheckViewKept $before $late) -and $late.Ready -and $late.Status -ceq $before.Status -and
-            $late.Marks -ceq 'ready,needs your token' -and $late.Lines -ccontains 'Waiting for the preview.' -and
+            $late.Marks -ceq 'ready,unavailable' -and $late.Lines -ccontains 'Waiting for the preview.' -and
             -not ($late.Lines -cmatch 'sample|^One example') -and -not $late.View.drows.Result -and -not $late.View.drows.Reply
         $next = $script:hfJobs['drows']
         $own = $script:hfJobs.Count -eq 1 -and -not [object]::ReferenceEquals($old, $next) -and
@@ -16315,7 +16315,7 @@ if ($SelfTest) {
         Update-DatasetsView
         $limited = $script:dSelected -and $script:dSelected.Repo -ceq 'd/x' -and
             (Test-CheckDatasetRowSelected (Get-CheckDatasetRowButton 'd/x')) -and
-            (Get-CheckDatasetText) -ccontains 'needs your token' -and $script:dsCalls.Count -eq $calls
+            (Get-CheckDatasetText) -ccontains 'unavailable' -and $script:dsCalls.Count -eq $calls
         Add-DatasetEntries @(@{ id = 'd/x'; tags = @('modality:text'); private = $true })
         Update-DatasetsView
         $removed = -not $script:dSelected -and -not (Get-CheckDatasetRowButtons).Count -and
@@ -16345,7 +16345,7 @@ if ($SelfTest) {
                 $shown = $script:dSelected.Actions.Count -gt 0
                 Complete-CheckDatasetJob 'drows' 'never echo' 403
             }
-            $mark = 'needs your token'; $label = 'gated'
+            $mark = 'unavailable'; $label = 'gated'
             $reason = 'This version of Forge cannot open gated datasets. Choose a public dataset.'
             if ($accessCase -eq 'images') {
                 $mark = 'not for training'; $label = 'images'; $reason = 'It has no text.'
@@ -16362,6 +16362,65 @@ if ($SelfTest) {
                 $calls = ($script:dsCalls -replace ' .*', '') -join ','
                 Assert-Check ($shown -and $hint -and $blocked -and $calls -ceq $expectedCalls -and -not $script:hfJobs.Count -and
                     -not $script:dPending -and -not $script:steps.Count) "the dataset card explains the refusal without offering work (P5Checks-$accessCase-$draw, before $shown, advice $hint, blocked $blocked, calls [$calls])"
+            }
+        }
+    }
+
+    # Check what the user sees when a gate replaces a public preview or file list.
+    foreach ($gatedCase in 'listed', 'cached', 'files', 'rows') {
+        Invoke-WithDatasetIndex {
+            $advice = 'This version of Forge cannot open gated datasets. Choose a public dataset.'
+            $shown = $true
+            $expectedCalls = 'dlist'
+            if ($gatedCase -eq 'listed') {
+                Open-CheckDatasetList '[{"id":"d/x","tags":["modality:text"],"gated":"auto"}]'
+            } else {
+                Open-CheckDatasetList
+                Complete-CheckDatasetJob 'dinfo' $dsCoreInfo
+                $expectedCalls = 'dlist,dinfo,dfiles,drows'
+            }
+            & $dsClick (Get-CheckDatasetRowButton 'd/x')
+            if ($gatedCase -eq 'cached') {
+                Complete-CheckDatasetJob 'dfiles' $dsCoreFiles
+                Complete-CheckDatasetJob 'drows' $dsCoreRows
+                $public = Get-CheckView
+                $mark = @(& $dsReadRows)[0].Mark
+                Assert-Check ($public.Ready -and $mark.Text -ceq 'ready' -and $mark.Foreground.Color.ToString() -ceq '#FF5FD39A' -and
+                    $public.Lines -ccontains 'first sample' -and $public.Lines -cnotcontains $advice -and
+                    $public.View.Actions.Count -gt 0) 'a public dataset still shows a preview and split actions (P5Gated-public)'
+                Add-DatasetEntries @{ id = 'd/x'; gated = 'manual' }
+                Update-DatasetsView
+            } elseif ($gatedCase -eq 'files') {
+                Complete-CheckDatasetJob 'drows' $dsCoreRows
+                $shown = @(Get-CheckDatasetText) -ccontains 'first sample'
+                Complete-CheckDatasetJob 'dfiles' 'never echo' 401
+            } elseif ($gatedCase -eq 'rows') {
+                Complete-CheckDatasetJob 'dfiles' $dsCoreFiles
+                $shown = $script:dSelected.Actions.Count -gt 0
+                Complete-CheckDatasetJob 'drows' 'never echo' 403
+            }
+            foreach ($gateDraw in 'selected', 'refreshed') {
+                if ($gateDraw -eq 'refreshed') { Update-DatasetsView; Update-HfJobs }
+                $row = @(& $dsReadRows)[0]
+                $view = $script:dSelected
+                $parts = $view.Parts.Children
+                $shape = (Get-DatasetInfo $view.Item).Shape
+                $lines = @(Get-CheckDatasetText)
+                $calls = ($script:dsCalls -replace ' .*', '') -join ','
+                $amber = $row.Mark.Foreground.Color.ToString() -ceq '#FFF2C14E' -and $parts.Count -eq 2 -and
+                    $parts[0].Foreground.Color.ToString() -ceq '#FFF2C14E'
+                Assert-Check ($amber -and $row.Title.Text -ceq 'd/x' -and $row.Mark.Text -ceq 'unavailable' -and $row.Note.Text -ceq 'gated' -and
+                    $parts[0].Text -ceq 'unavailable' -and (Test-CheckDatasetBlocked 'unavailable') -and
+                    (Test-CheckDatasetRowSelected (Get-CheckDatasetRowButton 'd/x'))) "the gated row and card show the same amber state (P5Gated-row-$gatedCase-$gateDraw, amber $amber)"
+                $plain = $parts.Count -eq 2 -and $parts[1].Text -ceq $advice -and $lines -ccontains $advice
+                $reason = $shape.Mark -eq 'NeedsToken' -and $shape.Why -ceq $advice
+                Assert-Check ($plain -and $reason -and -not ($lines -match 'Setup|token|log in|sign in')) "the card and the access rule point to public datasets (P5Gated-advice-$gatedCase-$gateDraw, note $plain, reason $reason)"
+                $buttons = @(Get-CheckDatasetControls | Where-Object { $_ -is [Windows.Controls.Button] })
+                Assert-Check ($shown -and -not ($lines -match 'first sample|never echo|7,473|^ready$') -and
+                    -not @(Get-CheckDatasetTable).Count -and -not @(Get-CheckDatasetBoxes).Count -and
+                    $buttons.Count -eq 1 -and $buttons[0] -eq $view.Favorite -and -not $view.Actions.Count -and
+                    $calls -ceq $expectedCalls -and -not $script:hfJobs.Count -and -not $script:dPending -and
+                    -not $script:steps.Count) "the refusal clears earlier data and offers no split action (P5Gated-blocked-$gatedCase-$gateDraw, before $shown, calls [$calls])"
             }
         }
     }
