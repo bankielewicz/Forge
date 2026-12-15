@@ -12217,10 +12217,12 @@ if ($SelfTest) {
         Show-Page 'Server'
     }
 
+    $checkIndexFiles = $false
     # Give the review cases their own empty record folder, even on a plain self test.
     function Invoke-WithDatasetReviewFolder([scriptblock]$body) {
         $savedFile = $script:datasetsFile; $savedData = $script:dRecords
         $dir = Join-Path ([IO.Path]::GetTempPath()) ('forge-dataset-test-' + [guid]::NewGuid().ToString('N'))
+        if ($checkIndexFiles) { $dir = Get-CheckTransferPath $dir }
         $file = Join-Path $dir 'datasets.json'
         $created = $false
         try {
@@ -14249,15 +14251,52 @@ if ($SelfTest) {
         }
     }
 
+    # File moves still need real IDs. Choose the parent once, before installing any volume stand-in.
+    function Select-CheckTransferTemp([string]$configured, [string]$fallback) {
+        foreach ($candidate in $configured, $fallback) {
+            $path = $candidate.TrimEnd('\')
+            if ($path -cnotmatch '^[A-Za-z]:\\[^\\]' -or (Test-UserFileBlocked $path)) { continue }
+            try {
+                $drive = [IO.DriveInfo]::new([IO.Path]::GetPathRoot($path))
+                if ($drive.DriveType -notin 'Fixed', 'Removable', 'Ram' -or [IO.Path]::GetFullPath($path) -cne $path) { continue }
+                $comparison = [StringComparison]::OrdinalIgnoreCase
+                if (($path + '\').StartsWith($PSScriptRoot + '\', $comparison) -or
+                    ($path + '\').StartsWith($checkLocalData + '\Forge\', $comparison)) { continue }
+                if (-not (Test-DatasetFolders $path) -or -not [IO.Directory]::Exists($path) -or
+                    -not $path.Equals([LlamaGui.FinalPath]::Get($path), $comparison)) { continue }
+                if (-not (Get-TransferVolumeProblem $path)) { return $path }
+            } catch { continue }
+        }
+        throw 'No safe local temporary folder with file IDs.'
+    }
+    function Get-CheckTransferPath([string]$child) {
+        $path = [IO.Path]::Combine($checkTransferTemp, [IO.Path]::GetFileName($child))
+        if ((Test-UserFileBlocked $path) -or -not (Test-DatasetFolders $checkTransferTemp) -or
+            -not [IO.Directory]::Exists($checkTransferTemp)) { throw 'Unsafe transfer test folder.' }
+        return $path
+    }
+    $checkLocalData = [Environment]::GetFolderPath('LocalApplicationData', 'DoNotVerify')
+    $checkUserHome = [Environment]::GetFolderPath('UserProfile', 'DoNotVerify')
+    $checkTempFallback = ''
+    if ($checkUserHome -and $checkLocalData -eq [IO.Path]::Combine($checkUserHome, 'AppData', 'Local')) {
+        $checkTempFallback = [IO.Path]::Combine($checkLocalData, 'Temp')
+    }
+    $checkTransferTemp = Select-CheckTransferTemp ([IO.Path]::GetTempPath()) $checkTempFallback
+    $checkFixtureVolume = { param($folder) return @{ Name = 'NTFS'; HasId = $true } }
+
     # Split index checks. Use the held card directly. No routes, prompts or steps.
     function Invoke-WithDatasetIndex([scriptblock]$casesForIndex) {
+        # Only index cases use the transfer parent in the shared review folder helper.
+        $checkIndexFiles = $true
         Invoke-WithDatasetDetail {
             $oldRoot = $script:ModelsDir; $oldModels = $script:modelsFile; $oldSettings = $script:settingsFile
             $stepsBefore = $script:steps; $stepBefore = $script:step; $busyBefore = $script:setupBusy; $dlBefore = $script:dl
             $askBefore = ${function:Confirm-User}; $startBefore = ${function:Start-Steps}
             $homeDir = [IO.Path]::GetDirectoryName($script:datasetsFile)
             $testRoot = Join-Path $homeDir 'models'
+            $indexVolume = $script:readTransferVolume
             try {
+                $script:readTransferVolume = $checkFixtureVolume
                 ${function:Confirm-User} = { throw 'An index check tried to ask a question.' }
                 ${function:Start-Steps} = { throw 'An index check tried to start work.' }
                 $script:steps = [Collections.Generic.List[object]]::new()
@@ -14273,6 +14312,7 @@ if ($SelfTest) {
                 [IO.File]::WriteAllText($script:settingsFile, '{"keep":true}')
                 & $casesForIndex
             } finally {
+                $script:readTransferVolume = $indexVolume
                 $script:ModelsDir = $oldRoot; $script:modelsFile = $oldModels; $script:settingsFile = $oldSettings
                 $script:steps = $stepsBefore; $script:step = $stepBefore; $script:setupBusy = $busyBefore; $script:dl = $dlBefore
                 ${function:Confirm-User} = $askBefore; ${function:Start-Steps} = $startBefore
@@ -17633,9 +17673,24 @@ if ($SelfTest) {
     $keepMd = $script:ModelsDir; $keepMf3 = $script:modelsFile; $keepSelM = [string]$ui.ModelBox.SelectedItem.Path
     $mRoot = Join-Path ([System.IO.Path]::GetTempPath()) ('forge-models-test-' + [guid]::NewGuid().ToString('N'))
     $tempMf3 = Join-Path ([System.IO.Path]::GetTempPath()) ('forge-models-' + [guid]::NewGuid().ToString('N') + '.json')
+    $mRoot = Get-CheckTransferPath $mRoot
+    $tempMf3 = Get-CheckTransferPath $tempMf3
+    if ((Test-Path -LiteralPath $mRoot) -or (Test-Path -LiteralPath $tempMf3)) { throw 'The model test paths are in use.' }
     New-Item -ItemType Directory -Force -Path $mRoot | Out-Null
     $repoA = 'owner-a/Foo-GGUF'; $repoB = 'owner-b/Foo-GGUF'; $repoC = 'owner-c/Vis-GGUF'; $repoD = 'owner-d/Big-GGUF'
+    # Count any use of the outer reader, including direct downloads outside the runner fixtures.
+    $modelWatch = @{ Reader = $script:readTransferVolume; Calls = 0 }
+    $modelOuter = {
+        param($folder)
+        $modelWatch.Calls++
+        if ($folder -ceq $mRoot) { return @{ Name = 'exFAT'; HasId = $false } }
+        & $modelWatch.Reader $folder
+    }
     try {
+        $script:readTransferVolume = $modelOuter
+        $modelsVolume = $script:readTransferVolume
+        $script:readTransferVolume = $checkFixtureVolume
+        $modelProblem = Get-TransferVolumeProblem $mRoot
         $script:ModelsDir = $mRoot; $script:modelsFile = $tempMf3
         $fileBytes = [byte[]](1, 2, 3)
         $shaA = [System.Convert]::ToHexString([System.Security.Cryptography.SHA256]::HashData($fileBytes)).ToLowerInvariant()
@@ -17928,6 +17983,9 @@ if ($SelfTest) {
             $ui.ModelsDirText.Text = "Models folder: $keepMd"
         }
     } finally {
+        $script:readTransferVolume = $modelsVolume
+        $modelReturned = [object]::ReferenceEquals($script:readTransferVolume, $modelOuter)
+        $script:readTransferVolume = $modelWatch.Reader
         foreach ($k in $repoA, $repoB, $repoC, $repoD, 'owner-e/Keep-GGUF', 'owner-f/Pic-GGUF', 'owner-g/Swap-GGUF', 'owner-s/Stop-GGUF', 'owner-k/Kit-GGUF') { [void]$script:hfCache.Remove($k) }
         $script:otherSource.Clear()
         $script:ModelsDir = $keepMd; $script:modelsFile = $keepMf3; Update-Models
@@ -17935,9 +17993,13 @@ if ($SelfTest) {
         Remove-Item -LiteralPath $mRoot -Recurse -Force -ErrorAction Ignore
         Remove-Item -LiteralPath $tempMf3 -Force -ErrorAction Ignore
     }
+    $modelClean = -not [IO.Directory]::Exists($mRoot) -and -not [IO.File]::Exists($tempMf3)
+    Assert-Check ($modelReturned -and $modelClean -and $newOkU -and -not $modelProblem -and -not $modelWatch.Calls) "the direct model update keeps its own reader and removes its files (P5Fixture-models, outer $($modelWatch.Calls), moved $newOkU, clean $modelClean)"
+
     # The public download checks use a private folder and never ask a service or start a program.
     function Invoke-WithTransferFiles([scriptblock]$cases) {
         $box = Join-Path ([IO.Path]::GetTempPath()) ('forge-transfer-test-' + [guid]::NewGuid().ToString('N'))
+        $box = Get-CheckTransferPath $box
         $root = Join-Path $box 'models'
         $names = 'ModelsDir modelsFile datasetsFile settingsFile dRecords hfSite hfDataSite hfJobs hfCache hfFail hfReadme hfReadmeFail fitQueue step steps setupBusy setupFollow setupShown dl test speedTest upd task taskCancel cancelAfter stepError lastHash onCancel onFail onDone transferTest'.Split(' ')
         $keep = @{}
@@ -17946,7 +18008,9 @@ if ($SelfTest) {
         $keepBar = $ui.ModelsProgress.Visibility; $keepValue = $ui.ModelsProgress.Value
         $keepUpd = $ui.UpdLog.Text; $keepSetup = $ui.SetupLog.Text
         $made = $false
+        $transferVolume = $script:readTransferVolume
         try {
+            $script:readTransferVolume = $checkFixtureVolume
             $script:transferTest = @{ Requests = 0; Plain = 0; Questions = 0; Space = 1GB }
             $script:hfSite = 'http://127.0.0.1:9'; $script:hfDataSite = $script:hfSite
             $script:hfJobs = @{}; $script:hfCache = @{}; $script:hfFail = @{}; $script:hfReadme = @{}; $script:hfReadmeFail = @{}
@@ -17981,6 +18045,7 @@ if ($SelfTest) {
             $script:hfCache[$repo] = $detail
             & $cases
         } finally {
+            $script:readTransferVolume = $transferVolume
             foreach ($n in $names) { Set-Variable -Name $n -Scope Script -Value $keep[$n] }
             $ui.ModelsText.Text = $keepText; $ui.ModelsCancelBtn.Visibility = $keepStop
             $ui.ModelsProgress.Visibility = $keepBar; $ui.ModelsProgress.Value = $keepValue
@@ -22788,6 +22853,91 @@ if ($SelfTest) {
             Set-Item 'function:script:Open-TransferClaims' $log.Claim
             Set-Item 'function:script:Get-ModelFileProof' $log.Proof
             $script:readTransferVolume = $reader
+        }
+    }
+
+    # Both choices are private directories. Only the volume replies are simulated.
+    $fixtureEdges = @{ 'Confirm-User' = ${function:Confirm-User}; 'Start-HfJob' = ${function:Start-HfJob}; 'Get-FreeGB' = ${function:Get-FreeGB} }
+    Invoke-WithTransferFiles {
+        $fixture = @{ Local = $dir; Probes = 0; Outer = 0 }
+        $savedFixtureReader = $script:readTransferVolume
+        $unsupported = { param($folder) $fixture.Outer++; return @{ Name = 'exFAT'; HasId = $false } }
+        try {
+            $checkTransferTemp = [IO.Path]::GetDirectoryName($box)
+            $preferred = $fallback = $unsafe = $refused = $false
+            if (-not (Get-MissingFunctions 'Select-CheckTransferTemp')) {
+                $script:readTransferVolume = {
+                    param($folder)
+                    $fixture.Probes++
+                    if ($folder -ceq $fixture.Local) { return @{ Name = 'ReFS'; HasId = $true } }
+                    return @{ Name = 'NTFS'; HasId = $fixture.Good }
+                }
+                $fixture.Good = $true
+                $preferred = (Select-CheckTransferTemp $box $dir) -ceq $box -and $fixture.Probes -eq 1
+                $fixture.Good = $false
+                $checkTransferTemp = Select-CheckTransferTemp $box $dir
+                $fallback = $checkTransferTemp -ceq $dir -and $fixture.Probes -eq 3
+                $unsafe = (Select-CheckTransferTemp '\\invalid\share' $dir) -ceq $dir -and
+                    (Select-CheckTransferTemp (Join-Path $box 'absent') $dir) -ceq $dir -and $fixture.Probes -eq 5
+                $script:readTransferVolume = $unsupported
+                try { [void](Select-CheckTransferTemp $box $dir) }
+                catch { $refused = $_.Exception.Message -ceq 'No safe local temporary folder with file IDs.' -and $fixture.Outer -eq 2 }
+            }
+            Assert-Check ($preferred -and $fallback) "the first capable folder wins and missing IDs move the tests to the second one (P5Fixture-choice, first $preferred, second $fallback)"
+            Assert-Check ($unsafe -and $refused) "an unsuitable path gets no query and two unsupported volumes stop the test (P5Fixture-refuse, safe $unsafe, refused $refused)"
+
+            foreach ($family in 'index', 'transfer') {
+                $script:readTransferVolume = $unsupported
+                $fixture.Outer = 0
+                if ($family -eq 'index') {
+                    $entry = 'Invoke-WithDatasetIndex'
+                    Invoke-WithDatasetIndex {
+                        $fixture.Home = $homeDir
+                        Open-CheckIndexSplit
+                        $manifest = Get-CheckIndexManifest
+                        try { $fixture.Made = New-CheckIndexStage $manifest }
+                        catch { if ($_.Exception.Message -cne $script:unsupportedDrive) { throw } }
+                        $fixture.Owned = (Get-CheckIndexState $manifest).Owned
+                    }
+                    Assert-Check ($fixture.Made -and $fixture.Owned -and -not $fixture.Outer) "a split claims its stage without the outer drive (P5Fixture-index, owned $($fixture.Owned), outer $($fixture.Outer))"
+                } else {
+                    $entry = 'Invoke-WithTransferFiles'
+                    Invoke-WithModelTransfer {
+                        $fixture.Home = $box
+                        $log.Answer = $false
+                        Start-ModelDownload $model $repo
+                        $idle = -not $log.Starts.Count -and -not $log.Jobs.Count -and -not $log.Requests -and -not $log.Plain
+                        Assert-Check ($log.Questions -eq 1 -and $idle -and -not $fixture.Outer) "the model reaches the question without starting work (P5Fixture-transfer, questions $($log.Questions), outer $($fixture.Outer), idle $idle)"
+                        if (Test-UserFileBlocked $part) { throw 'Blocked transfer test file.' }
+                        [IO.File]::WriteAllBytes($part, [byte[]]::new(17))
+                        $proof = Get-ModelFileProof $part (Get-TransferFacts $part)
+                        $inside = $script:readTransferVolume
+                        try {
+                            Invoke-WithCheckVolume {
+                                $fixture.Denied = (Get-TransferVolumeProblem $dir) -ceq $script:unsupportedDrive
+                                throw 'nested drive'
+                            }
+                        } catch { if ($_.Exception.Message -cne 'nested drive') { throw } }
+                        $back = [object]::ReferenceEquals($script:readTransferVolume, $inside) -and -not (Get-TransferVolumeProblem $dir)
+                        Assert-Check ($fixture.Denied -and $log.Folders.Count -eq 1 -and $back -and $proof.Matches($part)) "a nested refusal gives back the fixture reader and keeps the real file ID (P5Fixture-nested, refused $($fixture.Denied), restored $back)"
+                    }
+                }
+                $normal = [object]::ReferenceEquals($script:readTransferVolume, $unsupported)
+                $script:readTransferVolume = $unsupported
+                $fixture.Outer = 0
+                $fixture.Problem = 'not entered'
+                try { & $entry { $fixture.Problem = Get-TransferVolumeProblem $fixture.Local; throw 'fixture exit' } }
+                catch { if ($_.Exception.Message -cne 'fixture exit') { throw } }
+                $caught = -not $fixture.Problem -and -not $fixture.Outer -and [object]::ReferenceEquals($script:readTransferVolume, $unsupported)
+                $outside = (Get-TransferVolumeProblem $dir) -ceq $script:unsupportedDrive -and $fixture.Outer -eq 1
+                Assert-Check ($normal -and $caught -and $outside) "the previous reader returns after success and a throw (P5Fixture-restore-$family, normal $normal, throw $caught, outside $outside)"
+                $clean = [IO.Path]::GetDirectoryName($fixture.Home) -ceq $fixture.Local -and [IO.Directory]::GetFileSystemEntries($fixture.Local).Length -eq 0
+                Assert-Check $clean "the alternate parent remains empty after both calls (P5Fixture-clean-$family, clean $clean)"
+            }
+        } finally {
+            $script:readTransferVolume = $savedFixtureReader
+            # The inner model runner saved the outer fixture's local functions.
+            foreach ($n in $fixtureEdges.Keys) { Set-Item "function:script:$n" $fixtureEdges[$n] }
         }
     }
 
