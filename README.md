@@ -44,6 +44,7 @@ New computer? Forge opens **Setup** and takes you through the steps. Else pick a
 
 - Windows 10 or 11, PowerShell 7, WebView2 Runtime
 - GGUF models in `C:\Models`, or pass `-ModelsDir`
+- To download a model or dataset split, or continue a download, use NTFS or ReFS with reliable file IDs. Downloads do not work on exFAT. On the **Models** page, choose **Change folder**.
 - To build llama.cpp yourself: Git, Visual Studio C++ tools, CMake, Ninja, and the CUDA toolkit (NVIDIA) or the Vulkan SDK (AMD, Intel). Setup can install them, or download ready programs instead.
 
 ## Forge's C# part
