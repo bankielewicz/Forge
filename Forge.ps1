@@ -25806,7 +25806,13 @@ if ($SelfTest) {
     # log has each one time after that server ended. Recorded before they move into the table of the causes (Part B).
     $keepU = [pscustomobject]@{ Runner = $script:runner; State = $script:state; External = $script:external; Stop = $script:stopAsked; Port = $script:activePort }
     $uSeen = @{}; $uErr = ''
+    # After a failed exit the next status check can ask about the port in the box.
+    $uExit = @{ Health = ${function:Get-LlamaHealth}; Text = ${function:Get-Text}; Box = $ui.PortBox.Text
+        Adopted = $script:adopted; Tick = $script:tick; Requests = 0; Local = 0 }
     try {
+        ${function:Get-Text} = { param([string]$url) $uExit.Requests++; [pscustomobject]@{ Code = 0; Body = '' } }
+        ${function:Get-LlamaHealth} = { param([string]$port) 'none' }
+        $script:external = $false; $script:adopted = $null; $ui.PortBox.Text = '8126'
         foreach ($uCase in @(@{ Name = 'NotAModel'; Line = "0.00.900.100 E llama_model_load: error loading model: unknown model architecture: ''"; Text = 'Forge: this file is not a model (for example an "imatrix" data file). Select a different file.' },
                              @{ Name = 'TooOld'; Line = "0.00.900.100 E llama_model_load: error loading model: unknown model architecture: 'qwen9'"; Text = 'Forge: this llama.cpp is too old for this model, or the file is not a model. Update llama.cpp, or select a different file.' })) {
             $fakeU = [pscustomobject]@{ Running = $true; ExitCode = 1; P = [pscustomobject]@{ Id = 4243; StartTime = [datetime]'2026-12-10T10:00:00' }; Lines = [System.Collections.Concurrent.ConcurrentQueue[string]]::new() }
@@ -25817,13 +25823,20 @@ if ($SelfTest) {
             $fakeU.Lines.Enqueue("0.00.090.874 I srv    load_model: loading model 'C:\m\x.gguf'"); $fakeU.Lines.Enqueue($uCase.Line); $fakeU.Lines.Enqueue('0.01.064.763 E srv  server_run_i: exiting due to model loading error')
             $fakeU.Running = $false
             Update-Status; Update-Status
+            if ((Get-PortNumber) -eq 8126 -and -not $script:external -and $null -eq $script:adopted) { $uExit.Local++ }
             $uSeen[$uCase.Name] = "$(@($script:logLines | Where-Object { $_ -ceq $uCase.Text }).Count - $uBefore) $($script:state)"
         }
     } catch { $uErr = "$_" } finally {
+        ${function:Get-LlamaHealth} = $uExit.Health; ${function:Get-Text} = $uExit.Text
+        $script:external = $false; $ui.PortBox.Text = $uExit.Box; $script:adopted = $uExit.Adopted; $script:tick = $uExit.Tick
         $script:runner = $keepU.Runner; $script:external = $keepU.External; $script:stopAsked = $keepU.Stop; $script:activePort = $keepU.Port
         Set-State $keepU.State $keepU.State
     }
     Assert-Check (-not $uErr -and $uSeen.NotAModel -ceq '1 Failed' -and $uSeen.TooOld -ceq '1 Failed') "the log gives the text of Forge for an unknown model architecture one time after the server ended (not a model: [$($uSeen.NotAModel)] | too old: [$($uSeen.TooOld)], want 1 Failed$(if ($uErr) { " | error: $uErr" }))"
+    $uRestored = [object]::ReferenceEquals(${function:Get-Text}.Ast, $uExit.Text.Ast) -and
+        [object]::ReferenceEquals(${function:Get-LlamaHealth}.Ast, $uExit.Health.Ast) -and $ui.PortBox.Text -ceq $uExit.Box -and
+        [object]::ReferenceEquals($script:adopted, $uExit.Adopted) -and $script:external -eq $keepU.External -and $script:tick -eq $uExit.Tick
+    Assert-Check (-not $uErr -and $uExit.Requests -eq 0 -and $uExit.Local -eq 2 -and $uRestored) "the two unknown architecture exits make no request and adopt no server (P5Isolation-architecture, requests $($uExit.Requests), local $($uExit.Local) of 2, restored $uRestored)"
     # Part B (plan claim 2, LC-2.2, 2.3, 2.4): one cause for a failed load. The server, the Setup test and the speed
     # test show the same text for the same log and the same facts. The first error line decides, also when 200
     # lines follow; a line that the table does not know shows after the masks. Stand-ins give the runners, the
@@ -25832,7 +25845,12 @@ if ($SelfTest) {
         Port = $script:activePort; Facts = ${function:Get-MemoryFacts}; Top = ${function:Get-LargestPrograms}; Secrets = $script:secretValues; Rows = $script:testRows; SetupText = $ui.SetupText.Text; Busy = $script:setupBusy
         LoadLog = $script:loadLog; StartFacts = $script:startFacts; SpText = $ui.SpeedTestText.Text; SpBox = $ui.SpeedTestBox.Text; SpBest = $script:speedBest; SpFor = $script:speedFor; SpDone = $script:speedDoneText; Cts = $script:testCts }
     $dSeen = [ordered]@{}; $dErr = ''
+    $dExit = @{ Health = ${function:Get-LlamaHealth}; Text = ${function:Get-Text}; Box = $ui.PortBox.Text
+        Adopted = $script:adopted; Tick = $script:tick; Requests = 0; Local = 0 }
     try {
+        ${function:Get-Text} = { param([string]$url) $dExit.Requests++; [pscustomobject]@{ Code = 0; Body = '' } }
+        ${function:Get-LlamaHealth} = { param([string]$port) 'none' }
+        $script:external = $false; $script:adopted = $null; $ui.PortBox.Text = '8127'
         ${function:Get-MemoryFacts} = { $f = [MemoryFacts]::new(); $f.GpuFreeMiB = 10146; $f.GpuTotalMiB = 12227; $f.GpuCount = 1; $f.CommitFreeMiB = 1946; $f.CommitLimitMiB = 127386; $f.RamFreeMiB = 30720; $f.RamTotalMiB = 97587; $f }
         ${function:Get-LargestPrograms} = { @('vmmemWSL 62.0 GB', 'sqlservr 28.2 GB') }
         $script:secretValues = @('made-up-secret-7713')
@@ -25853,6 +25871,7 @@ if ($SelfTest) {
             $script:loadLog = [LoadLog]::new(); $script:startFacts = Get-MemoryFacts
             Set-State 'Loading' 'Loading model...'
             Update-Status; Update-Status
+            if ((Get-PortNumber) -eq 8127 -and -not $script:external -and $null -eq $script:adopted) { $dExit.Local++ }
             $dSeen["$($c.Name) server"] = "$($script:state) | $($ui.FailText.Text) | $($ui.FailRemedy.Text) | $($ui.FailPanel.Visibility)"
             $dSeen["$($c.Name) server log"] = @($script:logLines | Where-Object { $_ -ceq ('Forge: ' + $c.Text.Substring(0, 1).ToLowerInvariant() + $c.Text.Substring(1) + ' ' + $c.Remedy) }).Count
             # the Setup test
@@ -25876,6 +25895,7 @@ if ($SelfTest) {
         $script:loadLog.Add('0.00.100.000 E srv  load_model: a line of the load that did not stop it')
         Set-State 'Ready' 'Ready'
         Update-Status
+        if ((Get-PortNumber) -eq 8127 -and -not $script:external -and $null -eq $script:adopted) { $dExit.Local++ }
         $dSeen.LaterEnd = "$($script:state) | $($ui.FailText.Text)"
         # a failure after Ready (Part C): the facts of the start are old then, so no cause of memory; they stay for the record
         $script:runner = & $mkFake @(); $script:runner.ExitCode = 1
@@ -25883,9 +25903,12 @@ if ($SelfTest) {
         Set-State 'Loading' 'Loading model...'; Set-State 'Ready' 'Ready'
         $script:runner.Lines.Enqueue('0.09.968.863 E ggml_backend_cuda_buffer_type_alloc_buffer: allocating 8469.32 MiB on device 0: cudaMalloc failed: out of memory')
         Update-Status
+        if ((Get-PortNumber) -eq 8127 -and -not $script:external -and $null -eq $script:adopted) { $dExit.Local++ }
         $dSeen.ReadyOom = "$($script:state) | $($ui.FailText.Text) | facts kept: $([bool]$script:startFacts)"
         Set-State 'Stopped' 'Stopped'; $dSeen.Hidden = [string]$ui.FailPanel.Visibility
     } catch { $dErr = "$_" } finally {
+        ${function:Get-LlamaHealth} = $dExit.Health; ${function:Get-Text} = $dExit.Text
+        $script:external = $false; $ui.PortBox.Text = $dExit.Box; $script:adopted = $dExit.Adopted; $script:tick = $dExit.Tick
         $script:runner = $keepD.Runner; $script:testRunner = $keepD.TestRunner; $script:test = $keepD.Test; $script:speedTest = $keepD.Speed; $script:external = $keepD.External; $script:stopAsked = $keepD.Stop; $script:activePort = $keepD.Port
         ${function:Get-MemoryFacts} = $keepD.Facts; ${function:Get-LargestPrograms} = $keepD.Top; $script:secretValues = $keepD.Secrets; $script:testRows = $keepD.Rows; $script:setupBusy = $keepD.Busy; $script:loadLog = $keepD.LoadLog; $script:startFacts = $keepD.StartFacts
         $script:speedBest = $keepD.SpBest; $script:speedFor = $keepD.SpFor; $script:speedDoneText = $keepD.SpDone; $script:testCts = $keepD.Cts
@@ -25901,6 +25924,10 @@ if ($SelfTest) {
     $dBad = @(foreach ($k in $dWant.Keys) { if ([string]$dSeen[$k] -cne [string]$dWant[$k]) { "$k [$($dSeen[$k])], want [$($dWant[$k])]" } })
     $dLeak = @($dSeen.Values | Where-Object { "$_" -match 'made-up-secret-7713' }).Count
     Assert-Check (-not $dErr -and $dBad.Count -eq 0 -and $dLeak -eq 0) "a failed load gives one cause, the same text for the server, the Setup test and the speed test; the first error line decides when 200 lines follow; an unknown line shows after the masks; the lines of a load that reached Ready are no cause (differs: $(if ($dBad.Count) { $dBad -join ' ; ' } else { 'none' }) | the key shows: $dLeak times$(if ($dErr) { " | error: $dErr" }))"
+    $dRestored = [object]::ReferenceEquals(${function:Get-Text}.Ast, $dExit.Text.Ast) -and
+        [object]::ReferenceEquals(${function:Get-LlamaHealth}.Ast, $dExit.Health.Ast) -and $ui.PortBox.Text -ceq $dExit.Box -and
+        [object]::ReferenceEquals($script:adopted, $dExit.Adopted) -and $script:external -eq $keepD.External -and $script:tick -eq $dExit.Tick
+    Assert-Check (-not $dErr -and $dExit.Requests -eq 0 -and $dExit.Local -eq 4 -and $dRestored) "the four server exits in the load diagnosis check make no request and adopt no server (P5Isolation-diagnosis, requests $($dExit.Requests), local $($dExit.Local) of 4, restored $dRestored)"
     # Get-MemoryFacts reads CIM and nvidia-smi, as the live numbers do; a value that it cannot read stays -1
     $keepMf = @{ Smi = $script:nvidiaSmi; Cim = ${function:Get-CimInstance} }; $mf = @{}; $mfErr = ''
     try {
