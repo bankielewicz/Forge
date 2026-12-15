@@ -7919,7 +7919,12 @@ function Show-DatasetDetail {
     if ($view.MapProblem) { [void]$p.Children.Add((New-DetailText $view.MapProblem '#F2C14E')) }
     if (-not $canRead) {
         [void]$p.Children.Add((New-DetailText $row.State (Get-FitColor 'partly')))
-        $note = if ($info.Shape) { $info.Shape.Why } elseif ($item.Offline) { 'No preview is available.' } elseif ($item.Failures -ge 3) { $row.Sub } else { 'Waiting for the columns.' }
+        $note = if ($info.Shape.Mark -eq 'NeedsToken') {
+            'This version of Forge cannot open gated datasets. Choose a public dataset.'
+        } elseif ($info.Shape) { $info.Shape.Why }
+        elseif ($item.Offline) { 'No preview is available.' }
+        elseif ($item.Failures -ge 3) { $row.Sub }
+        else { 'Waiting for the columns.' }
         [void]$p.Children.Add((New-DetailText $note '#A9B1C0'))
         return
     }
@@ -16123,6 +16128,49 @@ if ($SelfTest) {
         $removed = -not $script:dSelected -and -not (Get-CheckDatasetRowButtons).Count -and
             $ui.DatasetsCard.Visibility -eq 'Collapsed' -and $script:dsCalls.Count -eq $calls
         Assert-Check ($limited -and $removed) "later access limits keep the refusal card and a removed row clears every stale control (C2b-connect-row-access, limited $limited, removed $removed, calls $($script:dsCalls.Count))"
+    }
+
+    # Click the real row. A refusal can also arrive after a preview or a file list.
+    foreach ($accessCase in 'listed', 'files', 'rows', 'images') {
+        Invoke-WithDatasetIndex {
+            $shown = $true
+            $expectedCalls = 'dlist'
+            if ($accessCase -eq 'listed') { Open-CheckDatasetList '[{"id":"d/x","gated":"manual","tags":["modality:text"]}]' }
+            elseif ($accessCase -eq 'images') { Open-CheckDatasetList '[{"id":"d/x","tags":["modality:image"]}]' }
+            else {
+                Open-CheckDatasetList
+                Complete-CheckDatasetJob 'dinfo' $dsCoreInfo
+                $expectedCalls = 'dlist,dinfo,dfiles,drows'
+            }
+            & $dsClick (Get-CheckDatasetRowButton 'd/x')
+            if ($accessCase -eq 'files') {
+                Complete-CheckDatasetJob 'drows' $dsCoreRows
+                $shown = @(Get-CheckDatasetText) -ccontains 'first sample'
+                Complete-CheckDatasetJob 'dfiles' 'never echo' 401
+            } elseif ($accessCase -eq 'rows') {
+                Complete-CheckDatasetJob 'dfiles' $dsCoreFiles
+                $shown = $script:dSelected.Actions.Count -gt 0
+                Complete-CheckDatasetJob 'drows' 'never echo' 403
+            }
+            $mark = 'needs your token'; $label = 'gated'
+            $reason = 'This version of Forge cannot open gated datasets. Choose a public dataset.'
+            if ($accessCase -eq 'images') {
+                $mark = 'not for training'; $label = 'images'; $reason = 'It has no text.'
+            }
+            foreach ($draw in 'selected', 'refreshed') {
+                if ($draw -eq 'refreshed') { Update-DatasetsView; Update-HfJobs }
+                $lines = @(Get-CheckDatasetText)
+                $hint = $lines -ccontains $reason -and -not ($lines -match 'Setup|enter .*token')
+                $blocked = (Test-CheckDatasetBlocked $mark) -and @(& $dsReadRows)[0].Note.Text -ceq $label -and
+                    (Test-CheckDatasetRowSelected (Get-CheckDatasetRowButton 'd/x')) -and -not $script:dSelected.Actions.Count -and
+                    -not @(Get-CheckDatasetTable).Count -and -not @(Get-CheckDatasetControls | Where-Object {
+                        $_ -is [Windows.Controls.Button] -and $_ -ne $script:dSelected.Favorite
+                    }).Count
+                $calls = ($script:dsCalls -replace ' .*', '') -join ','
+                Assert-Check ($shown -and $hint -and $blocked -and $calls -ceq $expectedCalls -and -not $script:hfJobs.Count -and
+                    -not $script:dPending -and -not $script:steps.Count) "the dataset card explains the refusal without offering work (P5Checks-$accessCase-$draw, before $shown, advice $hint, blocked $blocked, calls [$calls])"
+            }
+        }
     }
 
     function Get-CheckDatasetTabButton([string]$name) {
@@ -27417,7 +27465,17 @@ if ($SelfTest) {
     # Round 3 (Bryan, 2026-12-10): Forge's C# comes from lib\Forge.Native.dll, a .NET SDK build of src\, so a normal
     # start compiles nothing (a virus scanner refused some of it compiled in memory). Each class is from that file.
     $n1Dll = Join-Path $lib 'Forge.Native.dll'
-    $n1Loc = foreach ($n1T in 'LlamaProcRunner', 'LlamaLoadProgress', 'LlamaStats', 'LlamaKillJob', 'LlamaGui.FinalPath', 'FitReport', 'FitDevice', 'LoadDiagnosis', 'LoadLog', 'MemoryFacts', 'LaunchLimits', 'LaunchCheck', 'LaunchFacts', 'LaunchProblem', 'Severity', 'SpeedPlan', 'SpeedSet', 'SpeedRow') { $n1Ty = $n1T -as [type]; "$n1T=$(if ($n1Ty) { $n1Ty.Assembly.Location } else { 'none' })" }
+    $n1Types = 'LlamaProcRunner', 'LlamaLoadProgress', 'LlamaStats', 'LlamaProcessLine', 'LlamaKillJob',
+        'LlamaGui.FinalPath', 'LlamaGui.MoveProof', 'FitReport', 'FitDevice', 'LoadDiagnosis',
+        'LoadLog', 'LoadCause', 'LoadFailure', 'MemoryFacts', 'LaunchLimits', 'LaunchCheck',
+        'LaunchFacts', 'LaunchProblem', 'Severity', 'SpeedPlan', 'SpeedSet', 'SpeedRow',
+        'Column', 'DataMark', 'DatasetShape', 'Recipe', 'TrainPlan', 'TrainFit', 'TrainFitResult',
+        'TrainEnd', 'TrainProgress'
+    $n1Loc = foreach ($n1T in $n1Types) {
+        $n1Ty = $n1T -as [type]
+        if ($n1Ty.IsPublic -and $n1Ty.FullName -ceq $n1T) { "$n1T=$($n1Ty.Assembly.Location)" }
+        else { "$n1T=none" }
+    }
     $n1Bad = @($n1Loc | Where-Object { ($_ -split '=', 2)[1] -ne $n1Dll })
     if ($nmMode -eq 'check') { Assert-Check ($script:nativeFrom -eq 'lib' -and $n1Bad.Count -eq 0) "the C# of Forge comes from lib\Forge.Native.dll, so a normal start compiles nothing (from: [$($script:nativeFrom)] | .NET $([Environment]::Version) | not from the DLL: [$($n1Bad -join ' ')]$(if ($script:nativeError) { " | $($script:nativeError)" }))" }
     # The DLL matches the source: the hash that the build wrote beside it equals the hash of src\ now. Line ends do
@@ -27473,6 +27531,47 @@ if ($SelfTest) {
         }
         Assert-Check (-not $b2Err -and @($b2.Values | Where-Object { -not $_ }).Count -eq 0 -and $b2.Count -eq 3) "the build script checks a new DLL in a folder with an apostrophe, and changes lib\ only after the check (B2; $(@($b2.Keys | ForEach-Object { "$_ $($b2[$_])" }) -join ' | ')$(if ($b2Err) { " | error: $b2Err" }))"
     }
+    & {
+        # Compare the names actually checked with the public types. The fallback compiles four groups.
+        $exports = @(); $buildNames = @(); $problem = ''
+        try {
+            $assemblies = @([LlamaProcRunner].Assembly)
+            if ($script:nativeFrom -eq 'source') {
+                $assemblies += [LlamaGui.FinalPath].Assembly, [FitReport].Assembly, [LlamaKillJob].Assembly
+            }
+            $exports = @(foreach ($assembly in $assemblies) { $assembly.GetExportedTypes().FullName })
+
+            # Read the literal names in the child loop without starting another process or running its text.
+            $buildAst = if ($nmMode -eq 'check') { $b2Ast } else {
+                [System.Management.Automation.Language.Parser]::ParseFile((Join-Path $PSScriptRoot 'tools\Build-Native.ps1'), [ref]$null, [ref]$null)
+            }
+            $loader = $buildAst.Find({
+                param($x)
+                $x -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $x.Name -eq 'Test-NativeDllLoads'
+            }, $true)
+            $call = $loader.Body.Find({
+                param($x)
+                $x -is [System.Management.Automation.Language.CommandAst] -and $x.InvocationOperator -eq 'Ampersand'
+            }, $true)
+            $childAst = [System.Management.Automation.Language.Parser]::ParseInput($call.CommandElements[-1].Value, [ref]$null, [ref]$null)
+            $loop = $childAst.Find({ param($x) $x -is [System.Management.Automation.Language.ForEachStatementAst] }, $true)
+            $buildNames = @($loop.Condition.FindAll({ param($x) $x -is [System.Management.Automation.Language.StringConstantExpressionAst] }, $true).Value)
+        } catch { $problem = $_.Exception.GetType().Name }
+        $selfNames = @($n1Loc | ForEach-Object { ($_ -split '=', 2)[0] })
+        foreach ($side in 'self', 'build') {
+            $required = if ($side -eq 'self') { $selfNames } else { $buildNames }
+            $names = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+            foreach ($name in $required) { [void]$names.Add($name) }
+            $missing = @($exports | Where-Object { -not $names.Contains($_) })
+            $match = $names.Count -eq $required.Count -and $names.SetEquals([string[]]$exports)
+            $short = [string[]]@($exports -cne 'LlamaGui.MoveProof')
+            $refused = -not $names.SetEquals($short)
+            $omitted = $names.Remove('LlamaGui.MoveProof') -and -not $names.SetEquals([string[]]$exports)
+            Assert-Check ($match -and $refused -and $omitted -and $short.Count -eq ($exports.Count - 1) -and
+                ($side -eq 'self' -or -not $problem)) "the $side check covers all public types (P5Checks-types-$side, names $($required.Count), public $($exports.Count), refused $refused, omission $omitted, missing [$($missing -join ', ')], error [$problem])"
+        }
+    }
+
     # When the DLL is missing, cannot load, or is made for a newer .NET, Forge compiles the source as before. The
     # classes are loaded already, so here no compile runs: the check shows the choice and the reason.
     $n3 = @{}; $n3Err = ''; $keepN3 = $script:nativeError; $n3Bad = Join-Path ([System.IO.Path]::GetTempPath()) ('forge-native-test-' + [guid]::NewGuid().ToString('N') + '.dll')
@@ -27482,6 +27581,10 @@ if ($SelfTest) {
         [System.IO.File]::WriteAllText($n3Bad, 'not a program file')
         $script:nativeError = ''; $n3.Bad = "$(Import-ForgeNative $n3Bad) [$(if ($script:nativeError) { 'an error' })]"
         $n3.Types = [bool](('LlamaProcRunner' -as [type]) -and ('LlamaGui.FinalPath' -as [type]) -and ('FitReport' -as [type]) -and ('LoadDiagnosis' -as [type]) -and ('LaunchCheck' -as [type]))
+        foreach ($n3T in $n1Types) {
+            $n3Ty = $n3T -as [type]
+            if (-not $n3Ty.IsPublic -or $n3Ty.FullName -cne $n3T) { $n3.Types = $false }
+        }
     } catch { $n3Err = "$_" } finally { $script:nativeError = $keepN3; Remove-Item -LiteralPath $n3Bad -Force -ErrorAction Ignore }
     Assert-Check (-not $n3Err -and $n3.Missing -match '^source \[.*is missing\]$' -and $n3.Old -match '^source \[the DLL is made for \.NET 8, this PowerShell runs on \.NET 7\]$' -and $n3.Bad -ceq 'source [an error]' -and $n3.Types) "without a DLL that loads, Forge compiles its C# as before (missing: [$($n3.Missing)] | an older .NET: [$($n3.Old)] | not a DLL: [$($n3.Bad)] | classes there: $($n3.Types)$(if ($n3Err) { " | error: $n3Err" }))"
     # The DLL that runs was built from src\ as it is now: the build writes the hash of src\ into the DLL itself, so a
