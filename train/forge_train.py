@@ -580,7 +580,11 @@ class _MemoryLog:
 
 
 class _RunMemory(_MemoryLog):
-    """Sample during load and the first three steps. Keep only the active phase."""
+    """Record memory at phase changes and after every completed step.
+
+    Also sample about once a second while loading the model and during the
+    first three steps, or fewer if the run ends sooner.
+    """
 
     def __init__(self, args):
         super().__init__(args.out, args.cpu, (args.model, args.data))
