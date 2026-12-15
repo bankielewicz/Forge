@@ -20,6 +20,7 @@ What changed in Forge, newest first. The short version, with pictures: [New in F
 
 - **Compatibility change from `main`.** Model and split downloads now require reliable file IDs. They no longer work on exFAT. Forge also refuses a network share if it cannot report its file system or supply reliable file IDs. Choose a models folder on NTFS or ReFS. Where offered, **Check it** can still verify an existing model file without file IDs or a download.
 - **Leave the download files alone.** In the model folder, `.part` holds downloaded data. `.forge-part` records the source and progress. `.forge-lock` prevents two downloads from writing the same file. `.forge-old` backs up the previous file during replacement. Forge needs these files to resume a download or restore a backup.
+- **Review leftover downloads.** Open **Models** > **On this computer** to see file sizes. Leave `.forge-work` files in place because a download may still be writing them. For a `.forge-kept` file, Forge offers **Remove this file** with confirmation only when it can verify the move. It cannot verify moves from an earlier session.
 
 ## Launch checks and placement ([#3](https://github.com/bankielewicz/Forge/pull/3))
 

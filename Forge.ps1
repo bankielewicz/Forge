@@ -369,9 +369,10 @@ function Get-ModelMmproj([string]$modelPath, $recs = $null) {
 }
 
 # The folder and the names are read literally: PowerShell reads "[" and "]" in a -Path or a -like pattern as a pattern.
-function Get-Models([string]$dir) {
+function Get-Models([string]$dir, [switch]$LocalList) {
     if (-not (Test-Path -LiteralPath $dir)) { return @() }
-    $all = Get-ChildItem -LiteralPath $dir -Recurse -Filter *.gguf -File
+    $onError = if ($LocalList) { 'Ignore' } else { $ErrorActionPreference }
+    $all = Get-ChildItem -LiteralPath $dir -Recurse -Filter *.gguf -File -ErrorAction $onError
     # the records of checked files (Set-FileRecord) tell which picture file belongs to which model file
     $recs = (Get-ModelsData).files
     $list = foreach ($f in $all) {
@@ -5214,6 +5215,25 @@ function Register-TransferWork($a) {
     }
 }
 
+# A name on disk never grants removal. Keep only a completed move, its file facts and
+# enough of the original target to take the same claim. The proof holds no open file.
+$script:keptMoves = [hashtable]::new([StringComparer]::Ordinal)
+function Register-KeptMove($t, $claims, $path, $move, $facts, $mark) {
+    try {
+        if (-not $move.Moved -or -not $move.Confirmed -or -not $facts -or -not $mark -or
+            -not $t.Root.Equals($script:ModelsDir) -or -not (Test-TransferClaim $t $claims) -or
+            (Read-TransferMark $t.Root $t.Path).Seal -cne $mark.Seal -or
+            -not [IO.Path]::GetDirectoryName($path).Equals($t.Dir) -or
+            [IO.Path]::GetFileName($path) -cnotmatch '^[0-9a-f]{32}\.forge-kept\z' -or
+            (Get-TransferFacts $path).Key -cne $facts.Key -or -not $move.Proof.Matches($path)) { return }
+        $target = @{ Root = $t.Root; Path = $t.Path; Place = $t.Place; Lock = $t.Lock }
+        $script:keptMoves[$path] = @{ Path = $path; Key = $facts.Key; Proof = $move.Proof
+            Epoch = $script:modelsEpoch; Target = $target; Dataset = [bool]$t.Final; Place = Get-TransferPlace $t.Root $path }
+    } catch {
+        # Optional. Never change a transfer or its recovery if the receipt cannot be saved.
+    }
+}
+
 function Start-TransferPart($plan, $claims) {
     $t = $plan.Target
     $now = Get-TransferPlan $t $claims
@@ -5266,6 +5286,7 @@ function Start-TransferPart($plan, $claims) {
         throw 'Forge could not prepare this part. Check for an open or changed file.'
     }
     if ($t.Accepted) { $t.Accepted.Part = $null }
+    if ($saved) { Register-KeptMove $t $claims $saved $move $now.Facts $a.Mark }
     return $a
 }
 
@@ -8518,7 +8539,7 @@ function Open-ModelsTab([string]$tab, [string]$query = '') {
     # the pane is empty now: no model is shown, so nothing may draw its details again
     $ui.ModelsDetail.Children.Clear(); $script:mShown = ''; $script:mExcerpt = $null; $script:mExcerptRepo = ''; $script:mDetailSig = ''
     Show-ModelsTabs
-    if ($tab -eq 'Local') { Update-ModelsView; Set-ModelsStatus "The models in $ModelsDir."; return }
+    if ($tab -eq 'Local') { Update-ModelsView -ReadRetained; Set-ModelsStatus "The models in $ModelsDir."; return }
     if ($tab -eq 'Favorites') {
         $script:mItems = @(Get-Favorites | ForEach-Object { [pscustomobject]@{ Repo = $_; Downloads = 0; Likes = 0; Updated = ''; Flags = $null } })
         foreach ($i in $script:mItems) { $script:fitQueue.Enqueue($i.Repo) }
@@ -8571,8 +8592,57 @@ function New-ModelsLine([string]$text, [string]$color, [double]$size, [string]$w
 
 function Get-FitColor([string]$state) { switch ($state) { 'fits' { '#5FD39A' } 'ready' { '#5FD39A' } 'partly' { '#F2C14E' } 'stopped' { '#F2C14E' } 'too large' { '#FF8A7A' } default { '#A3A9B5' } } }
 
+# Look only in the selected models folder, its model folders and the split parts folders.
+# A scan reads names and sizes. A work file can still have a writer even after a restart.
+function Get-RetainedFiles([string]$folder, [string]$layout = 'models') {
+    try {
+        if (-not (Test-DatasetRootFolder $folder $null)) { return }
+        $entries = [IO.DirectoryInfo]::new($folder).GetFileSystemInfos()
+    } catch { return }
+    foreach ($entry in $entries) {
+        try {
+            if ($entry.Attributes -band [IO.FileAttributes]::ReparsePoint) { continue }
+            $path = $entry.FullName
+            if ($entry -is [IO.DirectoryInfo]) {
+                if (-not (Test-DatasetPathComponent $entry.Name)) { continue }
+                switch ($layout) {
+                    'models' {
+                        if ($entry.Name -ceq '_train') { Get-RetainedFiles ([IO.Path]::Combine($path, 'datasets')) 'splits' }
+                        else { Get-RetainedFiles $path 'owner' }
+                    }
+                    'owner' { Get-RetainedFiles $path 'model' }
+                    'splits' {
+                        if ($entry.Name -cmatch '^[0-9a-f]{64}\z') { Get-RetainedFiles ([IO.Path]::Combine($path, 'parts')) 'parts' }
+                    }
+                }
+                continue
+            }
+            if ($layout -eq 'splits' -or -not ($entry.Name -cmatch '^[0-9a-f]{32}\.forge-(kept|work)\z')) { continue }
+            $kind = $Matches[1]
+            if ((& $script:readDatasetAttributes $path) -band [IO.FileAttributes]::ReparsePoint) { continue }
+            $facts = Get-TransferFacts $path
+            if (-not $facts) { continue }
+            $state = if ($kind -eq 'work') { 'may be in use' } else { 'set aside' }
+            [pscustomobject]@{ Path = $path; Title = $entry.Name; State = $state; Retained = $kind
+                Sub = "$($facts.Size) bytes   $folder"; Facts = $facts; Root = $script:ModelsDir; Epoch = $script:modelsEpoch }
+        } catch { continue }
+    }
+}
+
 # the left side: the list of the open tab
-function Update-ModelsView {
+function Update-ModelsView([switch]$ReadRetained) {
+    # Background redraws reuse the local rows. Only a user action discovers retained files.
+    $retained = @()
+    if ($script:mTab -eq 'Local') {
+        if ($ReadRetained) {
+            $retained = @(Get-RetainedFiles $script:ModelsDir)
+        } else {
+            $retained = @(foreach ($old in $ui.ModelsList.Children) {
+                $item = $old.DataContext
+                if ($item.Retained -and $item.Root.Equals($script:ModelsDir) -and $item.Epoch -eq $script:modelsEpoch) { $item }
+            })
+        }
+    }
     $ui.ModelsList.Children.Clear()
     $hw = Get-ModelsHw
     $script:mListSig = Get-HwSignature $hw
@@ -8580,6 +8650,9 @@ function Update-ModelsView {
     $rows = @()
     if ($script:mTab -eq 'Local') {
         $rows = @(Get-LocalModels | ForEach-Object { [pscustomobject]@{ Key = $_.Path; Title = $_.Title; State = $_.State; Sub = $_.Sub } })
+        $rows += @(foreach ($file in $retained) {
+            [pscustomobject]@{ Key = $file.Path; Title = $file.Title; State = $file.State; Sub = $file.Sub; File = $file }
+        })
     } else {
         foreach ($i in $script:mItems) {
             $d = $script:hfCache[$i.Repo]; $state = Get-ListState $i.Repo $hw
@@ -8601,6 +8674,7 @@ function Update-ModelsView {
         $line.Children.Add($st) | Out-Null; $line.Children.Add((New-ModelsLine $r.Sub '#A3A9B5' 12 '')) | Out-Null
         $sp.Children.Add($line) | Out-Null
         $b = [Windows.Controls.Button]::new(); $b.Content = $sp; $b.Tag = $r.Key
+        if ($r.File) { $b.DataContext = $r.File }
         $b.Style = $win.FindResource('Row'); $b.Margin = [Windows.Thickness]::new(0)
         $b.Background = $brush.ConvertFromString($(if ($r.Key -eq $script:mSelected) { '#2A2F38' } else { '#00000000' }))
         $b.Add_Click({ param($sender, $e) try { Select-Model ([string]$sender.Tag) } catch { $ui.ModelsText.Text = "Failed: $_" } })
@@ -8617,7 +8691,7 @@ function Update-ModelsView {
 # the models and the stopped downloads in the models folder
 function Get-LocalModels {
     $out = @()
-    foreach ($m in @(Get-Models $ModelsDir)) { $out += [pscustomobject]@{ Path = [string]$m.Path; Title = [string]$m.Label; State = 'ready'; Sub = (Split-Path (Split-Path $m.Path) -Leaf); Part = $false } }
+    foreach ($m in @(Get-Models $ModelsDir -LocalList)) { $out += [pscustomobject]@{ Path = [string]$m.Path; Title = [string]$m.Label; State = 'ready'; Sub = (Split-Path (Split-Path $m.Path) -Leaf); Part = $false } }
     if (Test-Path -LiteralPath $ModelsDir) {
         try { $data = Read-ModelOwners }
         catch { $data = @{ Unreadable = $true; files = @{}; parts = @{} } }
@@ -8668,8 +8742,8 @@ function Get-LocalModels {
 
 function Select-Model([string]$key) {
     $script:mSelected = $key
-    Update-ModelsView
-    if ($script:mTab -eq 'Local' -and -not (Test-HfName $key)) { Show-LocalDetail $key; return }
+    Update-ModelsView -ReadRetained
+    if ($script:mTab -eq 'Local' -and -not (Test-HfName $key)) { Show-LocalDetail $key -Selected; return }
     if (-not (Test-HfName $key)) { return }
     if (-not $script:hfCache.ContainsKey($key)) {
         # a new selection asks again, also after a failure
@@ -8723,7 +8797,8 @@ function Test-ModelDrawCurrent($draw) {
 function Set-ModelActionState([bool]$on) {
     foreach ($b in $script:mActionBtns) {
         $view = $b.Tag
-        $enabled = $on -and (-not $view -or (-not $view.Blocked -and (Test-ModelButtonCurrent $view)))
+        $enabled = if ($view.Kept) { $on -and (Test-KeptReady $view $b) }
+            else { $on -and (-not $view -or (-not $view.Blocked -and (Test-ModelButtonCurrent $view))) }
         if ($b.IsEnabled -ne $enabled) { $b.IsEnabled = $enabled }
     }
 }
@@ -8873,15 +8948,118 @@ function Show-ModelDetail($d, $catalog = $null, $refresh = $null) {
     Set-ModelActionState (-not $busy)
 }
 
-# the right side: one model or one stopped download on this computer
-function Show-LocalDetail([string]$path) {
+# This check also runs when other work changes the buttons. Do not touch the disk here.
+function Test-KeptSelection($choice, $button) {
+    $item = $choice.Item
+    return ($item.Retained -ceq 'kept' -and $script:mTab -eq 'Local' -and $ui.PageModels.Visibility -eq 'Visible' -and
+        $item.Root.Equals($script:ModelsDir) -and $item.Epoch -eq $script:modelsEpoch -and
+        $item.Path.Equals($script:mSelected) -and $item.Path.Equals($choice.Row.Tag) -and
+        $ui.ModelsList.Children.Contains($choice.Row) -and [object]::ReferenceEquals($choice.Row.DataContext, $item) -and
+        (-not $button -or ($ui.ModelsDetail.Children.Contains($button) -and $script:mActionBtns.Contains($button) -and
+            [object]::ReferenceEquals($button.Tag, $choice))))
+}
+
+function Test-KeptReady($choice, $button) {
+    $item = $choice.Item; $receipt = $choice.Receipt
+    return ((Test-KeptSelection $choice $button) -and -not (Test-WorkRuns) -and -not $script:quitting -and
+        -not $script:workQuestion -and -not $script:dPending -and $receipt -and $script:keptMoves -and
+        [object]::ReferenceEquals($script:keptMoves[$item.Path], $receipt) -and
+        $receipt.Path.Equals($item.Path) -and $receipt.Key -ceq $item.Facts.Key -and $receipt.Epoch -eq $item.Epoch -and
+        $receipt.Target.Root.Equals($item.Root) -and $receipt.Target.Path.Equals($choice.TargetPath))
+}
+
+# A test window can list protected files. It cannot claim or remove them.
+function Test-KeptWriteBlocked($receipt) {
+    return ((Test-UserFileBlocked $script:modelsFile) -or
+        ($receipt.Dataset -and (Test-UserFileBlocked $script:datasetsFile)) -or
+        (Test-UserFileBlocked ([IO.Path]::GetDirectoryName($receipt.Path))) -or
+        (Test-UserFileBlocked $receipt.Path) -or (Test-UserFileBlocked $receipt.Target.Lock))
+}
+
+function Test-KeptRemoval($choice, $button, $claims = $null) {
+    try {
+        if (-not (Test-KeptReady $choice $button)) { return $false }
+        $receipt = $choice.Receipt; $t = $receipt.Target; $file = $receipt.Path
+        $dir = [IO.Path]::GetDirectoryName($file)
+        if (-not $dir.Equals([IO.Path]::GetDirectoryName($t.Path)) -or
+            [IO.Path]::GetFileName($file) -cnotmatch '^[0-9a-f]{32}\.forge-kept\z' -or
+            -not $t.Lock.Equals((Get-TransferBase $t.Path) + '.forge-lock') -or
+            (Test-KeptWriteBlocked $receipt) -or
+            -not (Test-DatasetRootFolder $dir $null) -or
+            ((& $script:readDatasetAttributes $file) -band [IO.FileAttributes]::ReparsePoint) -or
+            (Get-TransferVolumeProblem $dir)) { return $false }
+        if ($null -eq $claims) {
+            if ((Get-TransferFacts $t.Lock) -or $t.Place -cne (Get-TransferPlace $t.Root $t.Path)) { return $false }
+        } elseif (-not (Test-TransferClaim $t $claims)) { return $false }
+        return ($receipt.Place -ceq (Get-TransferPlace $t.Root $file) -and
+            (Get-TransferFacts $file).Key -ceq $receipt.Key -and $receipt.Proof.Matches($file) -and
+            -not (Test-KeptWriteBlocked $receipt) -and (Test-KeptReady $choice $button))
+    } catch { return $false }
+}
+
+function Remove-KeptFile($button) {
+    $choice = $button.Tag
+    if (-not $button.IsEnabled -or -not (Test-KeptSelection $choice $button)) { return }
+    $file = $choice.Item.Path
+    $claims = $null; $accepted = $false
+    try {
+        if (-not (Test-KeptRemoval $choice $button)) { throw 'The file is unavailable.' }
+        $question = "Remove this file? This cannot be undone.`n`n$file`n`n$($choice.Item.Facts.Size) bytes"
+        $answer = Confirm-WorkStart $question 'Remove this file'
+        if ($answer -isnot [bool] -or -not $answer) { return }
+        # No handles across the question. Take the original claim and check again under it.
+        if (-not (Test-KeptRemoval $choice $button)) { throw 'The file changed.' }
+        $claims = Open-TransferClaims @($choice.Receipt.Target)
+        if (-not (Test-KeptRemoval $choice $button $claims) -or (Test-UserFileBlocked $file)) { throw 'The claim changed.' }
+        # One attempt, including when Windows refuses. Only the confirmed move can remove it.
+        $script:keptMoves.Remove($file)
+        $accepted = $choice.Receipt.Proof.RemoveMovedFile($file)
+    } catch { $accepted = $false }
+    finally { Close-TransferClaims $claims }
+    if (-not (Test-KeptSelection $choice $button)) { return }
+    if (-not (Test-WorkRuns) -and -not $script:quitting) {
+        $script:mActionBtns.Clear()
+        try { Open-ModelsTab 'Local' } catch { }
+    }
+    if ($accepted) { Set-ModelsStatus 'Windows accepted the removal. The file may stay until all readers close it.' }
+    else { Set-ModelsStatus 'Forge could not remove this file. Leave it in place and check the folder again.' }
+}
+
+function Show-RetainedDetail($row, [bool]$selected) {
+    $item = $row.DataContext
+    $p = $ui.ModelsDetail
+    $size = "$($item.Facts.Size) bytes."
+    if ($item.Retained -ceq 'work') {
+        $note = "$size A download may still be writing this file. Leave it in place."
+    } else {
+        $note = "$size A download can leave a file like this behind when it starts over or fails its checksum."
+        $receipt = if ($script:keptMoves) { $script:keptMoves[$item.Path] }
+        $choice = @{ Kept = $true; Row = $row; Item = $item; Receipt = $receipt; TargetPath = $receipt.Target.Path }
+        if ($selected -and (Test-KeptRemoval $choice $null)) {
+            [void]$p.Children.Add((New-DetailText "$note Forge verified this move in the current session." '#C9CDD6'))
+            $b = [Windows.Controls.Button]::new(); $b.Content = 'Remove this file'; $b.Tag = $choice
+            $b.HorizontalAlignment = 'Left'; $b.Margin = [Windows.Thickness]::new(18, 8, 18, 14)
+            $b.Add_Click({ param($sender, $e) Remove-KeptFile $sender })
+            $script:mActionBtns.Add($b)
+            [void]$p.Children.Add($b)
+            return
+        }
+        $note += ' Forge cannot verify that this file is safe to remove. Only moves from this session can be verified. Leave it in place.'
+    }
+    [void]$p.Children.Add((New-DetailText $note '#F2C14E'))
+}
+
+# the right side: one model, stopped download or retained file on this computer
+function Show-LocalDetail([string]$path, [switch]$Selected) {
     $p = $ui.ModelsDetail; $p.Children.Clear(); $script:mExcerpt = $null; $script:mExcerptRepo = ''; $script:mShown = ''
     $script:mActionBtns.Clear()
-    $item = Get-LocalModels | Where-Object { $_.Path -eq $path } | Select-Object -First 1
+    $local = $ui.ModelsList.Children | Where-Object { $_.DataContext.Retained -and $path.Equals($_.Tag) } | Select-Object -First 1
+    $item = if ($local) { $local.DataContext } else { Get-LocalModels | Where-Object { $_.Path -eq $path } | Select-Object -First 1 }
     if (-not $item) { return }
     $name = New-ModelsLine $item.Title '' 17 'SemiBold'; $name.TextWrapping = 'Wrap'; $name.TextTrimming = 'None'; $name.Margin = [Windows.Thickness]::new(18, 14, 18, 4)
     $p.Children.Add($name) | Out-Null
     $pt = New-DetailText $path '#C9CDD6'; $pt.FontSize = 12; $pt.FontFamily = $win.FindResource('Mono'); $p.Children.Add($pt) | Out-Null
+    if ($local) { Show-RetainedDetail $local $Selected; return }
     $row = [Windows.Controls.StackPanel]::new(); $row.Orientation = 'Horizontal'; $row.Margin = [Windows.Thickness]::new(18, 8, 18, 14)
     if ($item.Part) {
         $repo = [string]$item.Repo
@@ -9004,11 +9182,12 @@ function Set-ModelsDir([string]$dir) {
     catch { Set-ModelsStatus 'Forge could not save the folder. Check the saved model list.'; return }
     Clear-DatasetRequest
     $script:modelsEpoch = [long]$script:modelsEpoch + 1
+    if ($script:keptMoves) { $script:keptMoves.Clear() }
     $script:ModelsDir = $dir
     if ($script:dSelected) { Show-DatasetDetail }
     $ui.ModelsDirText.Text = "Models folder: $ModelsDir"
     Update-Models
-    Update-ModelsView
+    Update-ModelsView -ReadRetained
     try { Update-ShownDetail } catch { }
     # not while Setup work runs, as Check again: the page catches up when that work ends (Update-SetupProgress)
     if ($script:setupShown -and -not (Test-SetupRuns)) { try { Update-Setup } catch { } }
@@ -9953,7 +10132,8 @@ function Update-TransferStep($s) {
                     $s.Member.Plan = $marked
                     Assert-CheckedMember $s
                 }
-                try { Move-TransferFile $p.Target.Part $kept $p.Facts -prior $run.InputProof }
+                $keptMove = @{}
+                try { Move-TransferFile $p.Target.Part $kept $p.Facts $keptMove $run.InputProof }
                 catch { throw 'The checksum is wrong. Close any program using this part and check it again.' }
                 # Keep the rejection so another part cannot turn this restart into Continue.
                 if ($p.Target.Accepted) { $p.Target.Accepted.Part = $null }
@@ -9963,6 +10143,7 @@ function Update-TransferStep($s) {
                 }
                 $s.Member.Plan = $next
                 if ($s.Transfer.Settle) { & $s.Transfer.Settle $s -Rejected }
+                Register-KeptMove $p.Target $s.Transfer.Claims $kept $keptMove $p.Facts $rejected
                 throw 'The checksum does not match. Forge set this part aside.'
             }
             if (-not ($s.Transfer.Dataset -and $s.Member.Final)) { [void]$script:unsavedChecks.Remove($p.Target.Source) }
@@ -17730,7 +17911,13 @@ if ($SelfTest) {
     Assert-Check ($script:mListSig -eq (Get-HwSignature $hwNew) -and (& $rowState) -eq 'fits') "the list is drawn again when Setup saw the new facts first (after [$(& $rowState)])"
     # 3. a change of tab forgets the shown model
     $script:mSelected = 'a/coder-GGUF'; Show-ModelDetail $script:hfCache['a/coder-GGUF']
-    Open-ModelsTab 'Local'
+    # This tab change checks selection only. Do not discover downloads from the startup folder.
+    $tabRoot = $script:ModelsDir
+    try {
+        $script:ModelsDir = [IO.Path]::Combine([IO.Path]::GetTempPath(), 'forge-empty-' + [guid]::NewGuid().ToString('N'))
+        if (Test-Path -LiteralPath $script:ModelsDir) { throw 'Expected an unused folder name.' }
+        Open-ModelsTab 'Local'
+    } finally { $script:ModelsDir = $tabRoot }
     Assert-Check ($script:mShown -eq '' -and $script:mDetailSig -eq '' -and $ui.ModelsDetail.Children.Count -eq 0) 'a change of tab forgets the shown model'
     # 4. only the selected model is drawn again: here another model is selected
     & $toSearch; $script:setupHw = $hwNew; $script:hwKey = $key
@@ -23821,6 +24008,467 @@ if ($SelfTest) {
             Pop-Location
         }
     }
+
+    # Use the real Local controls and transfer paths. Every question is answered inside the fixture.
+    $retainedEdges = @{}
+    foreach ($edge in 'Confirm-User','Start-HfJob','Get-FreeGB') { $retainedEdges[$edge] = (Get-Item "function:$edge").ScriptBlock }
+    function Invoke-WithRetainedFiles([scriptblock]$retainedBody) {
+        $priorView = $ui.PageModels.Visibility
+        $priorState = @{}
+        foreach ($n in 'keptMoves','unsavedChecks','readDatasetAttributes','dPending','dSelected','dQuestion','workQuestion','forgeEnded','downloadQuit','quitting') {
+            $priorState[$n] = Get-Variable $n -Scope Script -ValueOnly -ErrorAction Ignore
+        }
+        try {
+            $script:keptMoves = @{}; $script:unsavedChecks = @{}
+            $script:dSelected = $null; $script:dPending = $null
+            $script:dQuestion = $false; $script:workQuestion = $false
+            $ui.PageModels.Visibility = 'Visible'
+            Invoke-WithModelTransfer $retainedBody
+        } finally {
+            foreach ($edge in $retainedEdges.Keys) { Set-Item "function:script:$edge" $retainedEdges[$edge] }
+            foreach ($n in $priorState.Keys) { Set-Variable $n $priorState[$n] -Scope Script }
+            $ui.PageModels.Visibility = $priorView
+        }
+    }
+
+    function Get-CheckLocalButtons {
+        foreach ($child in $ui.ModelsDetail.Children) {
+            if ($child -is [Windows.Controls.Button]) { $child }
+            if ($child -is [Windows.Controls.Panel]) {
+                foreach ($b in $child.Children) { if ($b -is [Windows.Controls.Button]) { $b } }
+            }
+        }
+    }
+
+    function Get-CheckRemove {
+        $buttons = @(Get-CheckLocalButtons)
+        if ($buttons.Count -eq 1 -and $buttons[0].Content -ceq 'Remove this file') { return $buttons[0] }
+    }
+
+    function Test-CheckRetainedRow($row, $file, $size, $stateText) {
+        $text = Get-CheckDetail
+        return ($row -and $row.Tag -ceq $file -and $script:mSelected -ceq $file -and
+            $row.Content.Children[0].Text -ceq [IO.Path]::GetFileName($file) -and
+            $row.Content.Children[1].Children[0].Text -ceq $stateText -and
+            $row.Content.Children[1].Children[1].Text.Contains("$size bytes") -and
+            $text.Contains($file) -and $text.Contains("$size bytes"))
+    }
+
+    function Get-CheckOtherFiles($homeDir, $except) {
+        return (@(foreach ($file in [IO.Directory]::GetFiles($homeDir, '*', 'AllDirectories') | Sort-Object) {
+            if ($file -cne $except) { "$file|$((Get-TransferFacts $file).Key)|$(Get-CheckSplitDigest $file)" }
+        }) -join '|')
+    }
+
+    Invoke-WithRetainedFiles {
+        $log.Phase = 'retained list'
+        $script:ModelsDir = [IO.Path]::Combine($box, 'Models [1] 50%')
+        $folder = Get-ModelDir $repo
+        $hidden = [IO.Path]::Combine($script:ModelsDir, 'other')
+        foreach ($d in $folder, $hidden) {
+            if (Test-UserFileBlocked $d) { throw 'Unexpected folder.' }
+            [void][IO.Directory]::CreateDirectory($d)
+        }
+        $kept = "$folder\$('a' * 32).forge-kept"
+        $work = "$folder\$('b' * 32).forge-work"
+        $quiet = "$folder\$('0' * 32).forge-work"
+        $ready = "$folder\good.gguf"; $stopped = "$folder\more.gguf.part"
+        $log.Link = "$folder\$('c' * 32).forge-kept"; $log.Hidden = $hidden
+        $log.Missing = "$folder\$('d' * 32).forge-work"
+        $others = @("$folder\$('E' * 32).forge-kept", "$folder\$('a' * 31).forge-work", "$folder\$('1' * 32).forge-kept.old",
+            "$folder\$('9' * 32).forge-lock", "$folder\$('8' * 32).forge-old", "$folder\junk.forge-part",
+            $log.Link, $log.Missing, "$hidden\$('f' * 32).forge-kept")
+        foreach ($path in (@($ready, $stopped, $kept, $work, $quiet) + $others)) {
+            if (Test-UserFileBlocked $path) { throw 'Unexpected fixture.' }
+            [IO.File]::WriteAllBytes($path, [byte[]]::new(17))
+        }
+        $snapshot = Get-CheckCatalogPrint $box
+        $log.Attributes = $script:readDatasetAttributes
+        $script:readDatasetAttributes = {
+            param($path)
+            $ev = $script:transferTest
+            if ($path -ceq $ev.Missing) { $ev.Missed = $true; throw 'Entry unavailable.' }
+            $attr = & $ev.Attributes $path
+            if ($path -cin $ev.Link, $ev.Hidden) { return ($attr -bor [IO.FileAttributes]::ReparsePoint) }
+            return $attr
+        }
+        $writer = [IO.File]::Open($work, 'Open', 'ReadWrite', 'ReadWrite')
+        try {
+            $row = Open-CheckLocal $kept
+            $keys = @($ui.ModelsList.Children | ForEach-Object Tag)
+            Assert-Check ((Test-CheckRetainedRow $row $kept 17 'set aside') -and (Get-CheckDetail) -match 'cannot verify' -and
+                -not @(Get-CheckLocalButtons).Count) 'an earlier download shows its literal path and bytes without actions (P5Retained-leftover)'
+            Assert-Check ($log.Missed -and $keys -ccontains $ready -and $keys -ccontains $stopped -and $keys -ccontains $kept -and
+                -not @($others | Where-Object { $keys -ccontains $_ }).Count) 'other rows survive a missing entry and unsafe names and links stay out (P5Retained-scan)'
+            foreach ($kind in 'open','closed') {
+                $file = if ($kind -eq 'open') { $work } else { $quiet }
+                $row = Open-CheckLocal $file
+                Assert-Check ((Test-CheckRetainedRow $row $file 17 'may be in use') -and (Get-CheckDetail) -match 'still be writing' -and
+                    -not @(Get-CheckLocalButtons).Count -and $writer.CanWrite) "a work file never offers an action (P5Retained-work-$kind)"
+            }
+        } finally { $writer.Dispose() }
+        Assert-Check ($snapshot -ceq (Get-CheckCatalogPrint $box) -and -not $log.Requests -and -not $log.Starts.Count -and
+            -not $log.Plain -and -not $log.Questions -and -not $script:hfJobs.Count -and -not $ui.ModelBox.SelectedItem) 'reading the local list changes no file and starts no work (P5Retained-local)'
+    }
+
+    foreach ($keptReason in 'restart','rejected','unsaved') {
+        Invoke-WithRetainedFiles {
+            $log.Phase = "retained model $keptReason"
+            $t = New-TransferTarget $root $final $repo $item.Rel 40 $sha $model.Name
+            $size = if ($keptReason -eq 'restart') { 41 } else { 40 }
+            $bytes = [byte[]]::new($size); $bytes[0] = 8
+            if (Test-UserFileBlocked $part) { throw 'Unexpected part.' }
+            [IO.File]::WriteAllBytes($part, $bytes)
+            $original = Get-CheckIdentity $part
+            Start-ModelDownload $model $repo -Confirmed
+            $saveMark = (Get-Item function:Write-TransferMark).ScriptBlock
+            try {
+                if ($keptReason -eq 'unsaved') { Set-Item function:script:Write-TransferMark { throw 'Record unavailable.' } }
+                if ($keptReason -eq 'restart') { Complete-CheckRun $log.Starts[0] '' 18 }
+                else { Complete-CheckRun $log.Starts[0] ([Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($bytes))) }
+            } finally { Set-Item function:script:Write-TransferMark $saveMark }
+            $file = [IO.Directory]::GetFiles($dir, '*.forge-kept')[0]
+            $retry = Get-TransferPlan $t
+            $log.File = $file; $log.Target = $t
+            $questions = $log.Questions
+            if ($keptReason -eq 'unsaved') {
+                $snapshot = Get-CheckCatalogPrint $box
+                $row = Open-CheckLocal $file
+                Assert-Check ((Test-CheckRetainedRow $row $file $size 'set aside') -and $original.Matches($file) -and
+                    $script:unsavedChecks.Count -and -not @(Get-CheckLocalButtons).Count -and $snapshot -ceq (Get-CheckCatalogPrint $box) -and
+                    -not [IO.File]::Exists($t.Lock)) 'an unsaved rejection grants no removal (P5Retained-unsaved)'
+                return
+            }
+            $copy = "$dir\$('2' * 32).forge-kept"
+            if (Test-UserFileBlocked $copy) { throw 'Unexpected copy.' }
+            [IO.File]::Copy($file, $copy)
+            Set-CheckDates $copy ([IO.File]::GetCreationTimeUtc($file)) ([IO.File]::GetLastWriteTimeUtc($file))
+            $snapshot = Get-CheckCatalogPrint $box
+            $other = Get-CheckOtherFiles $box $file
+            $row = Open-CheckLocal $copy
+            Assert-Check ((Test-CheckRetainedRow $row $copy $size 'set aside') -and -not @(Get-CheckLocalButtons).Count -and
+                (Get-TransferFacts $file).Key -ceq (Get-TransferFacts $copy).Key -and $original.Matches($file) -and
+                -not $original.Matches($copy)) "copying bytes and dates confers no permission (P5Retained-copy-$keptReason)"
+            $row = Open-CheckLocal $file
+            $remove = Get-CheckRemove
+            Assert-Check ((Test-CheckRetainedRow $row $file $size 'set aside') -and $remove.IsEnabled -and
+                ($keptReason -eq 'restart' -or $retry.Mark.Phase -ceq 'rejected')) "the proved model file has a single action (P5Retained-offer-$keptReason)"
+            $log.Answer = $false
+            Invoke-CheckClick $remove
+            Assert-Check ($log.Questions -eq ($questions + 1) -and $log.Text.Contains($file) -and $log.Text.Contains("$size bytes") -and
+                $log.Text -match 'cannot be undone' -and $snapshot -ceq (Get-CheckCatalogPrint $box) -and
+                $original.Matches($file) -and -not [IO.File]::Exists($t.Lock)) "No keeps the exact file and every retry record (P5Retained-no-$keptReason)"
+            $log.Answer = $true
+            $log.During = {
+                $ev = $script:transferTest
+                try {
+                    [IO.File]::Open($ev.File, 'Open', 'Read', 'None').Dispose()
+                    $ev.Free = $script:workQuestion -and -not [IO.File]::Exists($ev.Target.Lock)
+                } catch { $ev.Free = $false }
+            }
+            Invoke-CheckClick $remove
+            $fresh = Get-TransferPlan $t
+            $left = @($ui.ModelsList.Children | ForEach-Object Tag)
+            Assert-Check ($log.Free -and $log.Questions -eq ($questions + 2) -and -not [IO.File]::Exists($file) -and
+                $left -cnotcontains $file -and $left -ccontains $copy -and $other -ceq (Get-CheckOtherFiles $box $file) -and
+                $fresh.Key -ceq $retry.Key -and $fresh.Action -ceq $retry.Action -and -not [IO.File]::Exists($t.Lock) -and
+                -not $log.Requests -and $log.Starts.Count -eq 1) "Yes removes only the proved object and refreshes the list (P5Retained-yes-$keptReason)"
+            Invoke-CheckClick $remove
+            Assert-Check ($log.Questions -eq ($questions + 2) -and -not [IO.File]::Exists($file) -and
+                $other -ceq (Get-CheckOtherFiles $box $file)) "a detached button cannot repeat the request (P5Retained-repeat-$keptReason)"
+        }
+    }
+
+    foreach ($keptReason in 'restart','rejected') {
+        $priorMoves = $script:keptMoves
+        try {
+            $script:keptMoves = @{}
+            Invoke-WithSplitRunner "retained-$keptReason" {
+                $left = if ($keptReason -eq 'restart') { '12345678' } else { '1234567' }
+                Set-CheckSplitParts $left '1234567'
+                $original = Get-CheckIdentity $x.Part
+                Start-CheckSplitRunner
+                $splitTarget = $log.Plan.Members[0].Target
+                if ($keptReason -eq 'restart') { Complete-CheckSplitStep '' 18 } else { Complete-CheckSplitStep $dsIndexY }
+                $splitFile = [IO.Directory]::GetFiles($state.Parts, '*.forge-kept')[0]
+                $splitBefore = Get-DatasetPlan $manifest
+                $splitGood = (Test-CheckSplitReleased) -and $original.Matches($splitFile) -and $splitBefore.Need -eq 7 -and
+                    ($keptReason -eq 'restart' -or (Get-TransferPlan $splitTarget).Mark.Phase -ceq 'rejected')
+                $splitRoot = $testRoot; $splitHome = $homeDir; $splitMoves = $script:keptMoves; $splitSize = $left.Length
+                $other = Get-CheckOtherFiles $splitHome $splitFile
+                Invoke-WithRetainedFiles {
+                    $log.Phase = "retained split $keptReason"
+                    $script:ModelsDir = $splitRoot; $script:keptMoves = $splitMoves
+                    $row = Open-CheckLocal $splitFile
+                    $remove = Get-CheckRemove
+                    Assert-Check ($splitGood -and (Test-CheckRetainedRow $row $splitFile $splitSize 'set aside') -and
+                        $remove.IsEnabled) "the split parts folder shows the proved file and its bytes (P5Retained-split-$keptReason)"
+                    Invoke-CheckClick $remove
+                    Assert-Check ($log.Questions -eq 1 -and $log.Text.Contains($splitFile) -and $log.Text.Contains("$splitSize bytes") -and
+                        -not [IO.File]::Exists($splitFile) -and -not [IO.File]::Exists($splitTarget.Lock) -and
+                        $other -ceq (Get-CheckOtherFiles $splitHome $splitFile) -and -not $log.Starts.Count -and
+                        -not $log.Requests) "a split removal leaves the sibling and all records intact (P5Retained-split-yes-$keptReason)"
+                }
+                $fresh = Get-DatasetPlan $manifest
+                Assert-Check ($splitGood -and $fresh.Need -eq $splitBefore.Need -and $fresh.Action -ceq $splitBefore.Action -and
+                    (Test-CheckSplitReleased)) "the split still retries the same bytes (P5Retained-retry-$keptReason)"
+            }
+        } finally { $script:keptMoves = $priorMoves }
+    }
+
+    # Prepare a real restart under its claim, but do not start a writer.
+    function New-CheckRetainedPart($fault = '') {
+        $t = New-TransferTarget $root $final $repo $item.Rel 40 $sha $model.Name
+        if (Test-UserFileBlocked $part) { throw 'Unexpected part.' }
+        [IO.File]::WriteAllBytes($part, [byte[]]::new(41))
+        $log.Original = Get-CheckIdentity $part
+        $log.Target = $t; $log.Folder = $dir
+        $log.Move = (Get-Item function:Move-TransferFile).ScriptBlock
+        $log.Rename = $script:renameTransfer
+        $claims = Open-TransferClaims @($t)
+        try {
+            if ($fault -eq 'unconfirmed') {
+                $script:renameTransfer = {
+                    param($from, $to)
+                    & $script:transferTest.Rename $from $to
+                    if ($to.EndsWith('.forge-kept')) { $script:transferTest.Hit = $true; throw 'No confirmation.' }
+                }
+            }
+            if ($fault -eq 'rollback') {
+                Set-Item function:script:Move-TransferFile {
+                    $ev = $script:transferTest
+                    & $ev.Move @args
+                    if ($args[1].EndsWith('.forge-kept')) {
+                        $work = [IO.Path]::ChangeExtension($args[1], 'forge-work')
+                        if ((Test-UserFileBlocked $work) -or (Test-UserFileBlocked $ev.Target.Part)) { throw 'Unexpected path.' }
+                        [IO.File]::Open($work, 'CreateNew', 'Write', 'None').Dispose()
+                        [IO.File]::WriteAllBytes($ev.Target.Part, [byte[]](7, 8))
+                        $ev.Hit = $true
+                    }
+                }
+            }
+            if ($fault -eq 'tracking') { $script:keptMoves = $null }
+            try {
+                $attempt = Start-TransferPart (Get-TransferPlan $t $claims) $claims
+                $log.Settled = Complete-TransferPart $attempt -BeforeStart
+            } catch { $log.Refused = $true }
+        } finally {
+            Close-TransferClaims $claims
+            Set-Item function:script:Move-TransferFile $log.Move
+            $script:renameTransfer = $log.Rename
+        }
+        $log.File = [IO.Directory]::GetFiles($dir, '*.forge-kept')[0]
+    }
+
+    foreach ($moveCase in 'tracking','unconfirmed','rollback') {
+        Invoke-WithRetainedFiles {
+            $log.Phase = "retained move $moveCase"
+            New-CheckRetainedPart $moveCase
+            $snapshot = Get-CheckCatalogPrint $box
+            $row = Open-CheckLocal $log.File
+            $safe = if ($moveCase -eq 'tracking') { $log.Settled -and (Get-TransferPlan $log.Target).Mark.Phase -ceq 'stable' }
+                else { $log.Refused -and $log.Hit -and (Get-TransferPlan $log.Target).Mark.Phase -ceq 'writing' }
+            Assert-Check ($safe -and $log.Original.Matches($log.File) -and (Test-CheckRetainedRow $row $log.File 41 'set aside') -and
+                -not @(Get-CheckLocalButtons).Count -and $snapshot -ceq (Get-CheckCatalogPrint $box) -and
+                -not [IO.File]::Exists($log.Target.Lock)) "a move without a usable receipt stays visible and protected (P5Retained-$moveCase)"
+        }
+    }
+
+    foreach ($questionCase in 'busy','detached','before-drive','work','quit','epoch','directory','selection','redrawn','receipt','claim',
+        'leaf','ancestor','blocked','drive','claimed-drive','changed','missing','replaced','denied','reader') {
+        Invoke-WithRetainedFiles {
+            $log.Phase = "retained question $questionCase"
+            New-CheckRetainedPart
+            $file = $log.File; $t = $log.Target
+            $snapshot = Get-CheckCatalogPrint $box
+            $other = Get-CheckOtherFiles $box $file
+            $originalFiles = Get-CheckOtherFiles $box ''
+            $retry = Get-TransferPlan $t
+            $row = Open-CheckLocal $file
+            $remove = Get-CheckRemove
+            $offered = $row -and $remove.IsEnabled -and $log.Settled -and $log.Original.Matches($file)
+            $log.Mode = $questionCase; $log.Guard = (Get-Item function:Test-UserFileBlocked).ScriptBlock
+            $log.Attributes = $script:readDatasetAttributes; $log.Volume = $script:readTransferVolume
+            $log.Away = [IO.Path]::Combine($dir, 'away.data')
+            if ((Test-UserFileBlocked $file) -or (Test-UserFileBlocked $log.Away)) { throw 'Unexpected file.' }
+            try {
+                $script:readTransferVolume = {
+                    param($folder)
+                    $ev = $script:transferTest
+                    if ($ev.Mode -eq 'before-drive' -or ($ev.Asked -and ($ev.Mode -eq 'drive' -or
+                        ($ev.Mode -eq 'claimed-drive' -and [IO.File]::Exists($ev.Target.Lock))))) {
+                        $ev.Hit = $true; return @{ Name = 'exFAT'; HasId = $false }
+                    }
+                    return (& $ev.Volume $folder)
+                }
+                $script:readDatasetAttributes = {
+                    param($path)
+                    $ev = $script:transferTest
+                    $attr = & $ev.Attributes $path
+                    if ($ev.Asked -and (($ev.Mode -eq 'leaf' -and $path -ceq $ev.File) -or
+                        ($ev.Mode -eq 'ancestor' -and $path -ceq $ev.Folder))) {
+                        $ev.Hit = $true; return ($attr -bor [IO.FileAttributes]::ReparsePoint)
+                    }
+                    return $attr
+                }
+                Set-Item function:script:Test-UserFileBlocked {
+                    param($path)
+                    $ev = $script:transferTest
+                    if (& $ev.Guard $path) { return $true }
+                    if ($ev.Asked -and $ev.Mode -eq 'blocked' -and $path -ceq $ev.File) { $ev.Hit = $true; return $true }
+                    return $false
+                }
+                if ($questionCase -eq 'busy') { $script:setupBusy = $true; Update-DetailButtons }
+                if ($questionCase -eq 'detached') { Open-ModelsTab 'Local' }
+                $log.During = {
+                    $ev = $script:transferTest
+                    $ev.Asked = $true
+                    switch ($ev.Mode) {
+                        'work' { $script:setupBusy = $true }
+                        'quit' { $script:downloadQuit = $true }
+                        'epoch' { $script:modelsEpoch++ }
+                        'directory' { $script:ModelsDir = $ev.Folder }
+                        'selection' { $script:mSelected = $ev.Target.Part }
+                        'redrawn' { $null = Open-CheckLocal $ev.File }
+                        'receipt' { $script:keptMoves.Clear() }
+                        'claim' { $ev.Owned = Open-TransferClaims @($ev.Target) }
+                        'changed' { [IO.File]::SetLastWriteTimeUtc($ev.File, [IO.File]::GetLastWriteTimeUtc($ev.File).AddSeconds(2)) }
+                        'missing' { [IO.File]::Move($ev.File, $ev.Away) }
+                        'replaced' { Switch-CheckObject $ev.File -Identical }
+                        'denied' { $ev.Held = [IO.File]::Open($ev.File, 'Open', 'Read', 'Read') }
+                        'reader' { $ev.Held = [IO.File]::Open($ev.File, 'Open', 'Read', 'Read, Delete') }
+                    }
+                    $ev.Returning = $true
+                }
+                Invoke-CheckClick $remove
+                $status = $ui.ModelsText.Text
+                $safe = switch ($questionCase) {
+                    'busy' { -not $remove.IsEnabled }
+                    'claim' { (Test-TransferClaim $t $log.Owned) -and [IO.File]::Exists($t.Lock) }
+                    'reader' { $log.Held -and $log.Held.ReadByte() -eq 0 -and $status -match 'until|pending' }
+                    'denied' { $log.Held -and $status -match 'could not|cannot' }
+                    { $_ -in 'leaf','ancestor','drive','claimed-drive','before-drive','blocked' } { $log.Hit }
+                    default { $true }
+                }
+            } finally {
+                if ($log.Held) { $log.Held.Dispose() }
+                Close-TransferClaims $log.Owned
+                Set-Item function:script:Test-UserFileBlocked $log.Guard
+                $script:readDatasetAttributes = $log.Attributes; $script:readTransferVolume = $log.Volume
+                $script:ModelsDir = $root; $script:setupBusy = $false; $script:downloadQuit = $false
+            }
+            $asked = if ($questionCase -in 'busy','detached','before-drive') { -not $log.Questions } else { $log.Returning -and $log.Questions -eq 1 }
+            $fresh = Get-TransferPlan $t
+            $unchanged = $retry.Key -ceq $fresh.Key -and $retry.Action -ceq $fresh.Action -and -not [IO.File]::Exists($t.Lock)
+            $intact = switch ($questionCase) {
+                'reader' { -not [IO.File]::Exists($file) -and $other -ceq (Get-CheckOtherFiles $box $file) }
+                'missing' { -not [IO.File]::Exists($file) -and $log.Original.Matches($log.Away) -and $other -ceq (Get-CheckOtherFiles $box $log.Away) }
+                'changed' { (Get-TransferFacts $file).Size -eq 41 -and [Convert]::ToHexString([IO.File]::ReadAllBytes($file)) -ceq ('00' * 41) -and
+                    $other -ceq (Get-CheckOtherFiles $box $file) }
+                'replaced' { (Test-CheckObjects) -and $originalFiles -ceq (Get-CheckOtherFiles $box $log.OriginalPath) }
+                default { $log.Original.Matches($file) -and $snapshot -ceq (Get-CheckCatalogPrint $box) }
+            }
+            if ($questionCase -eq 'denied') {
+                $null = Open-CheckLocal $file
+                Invoke-CheckClick $remove
+                $safe = $safe -and -not (Get-CheckRemove) -and $log.Questions -eq 1 -and $snapshot -ceq (Get-CheckCatalogPrint $box)
+            }
+            Assert-Check ($offered -and $asked -and $safe -and $intact -and $unchanged -and -not $log.Requests -and
+                -not $log.Starts.Count) "the selected file and its claim follow the answer safely (P5Retained-question-$questionCase, offered $offered, answer $asked, guard $safe, files $intact, retry $unchanged)"
+        }
+    }
+
+    # Extend the catalog guard only for this fixture. Observe even a transient claim attempt.
+    function Test-CheckRetainedView($kind, $homeDir, $keptFile, $size, $target) {
+        $catalog = if ($kind -eq 'datasets') { $script:datasetsFile } else { $script:modelsFile }
+        $workFile = [IO.Path]::Combine($target.Dir, ('3' * 32) + '.forge-work')
+        if ((Test-UserFileBlocked $workFile) -or (Test-Path -LiteralPath $workFile)) { throw 'Unexpected work file.' }
+        [IO.File]::WriteAllBytes($workFile, [byte[]]::new(13))
+        $before = Get-CheckCatalogPrint $homeDir
+        $identity = Get-CheckIdentity $keptFile
+        $log.Guard = (Get-Item function:Test-UserFileBlocked).ScriptBlock
+        $open = (Get-Item function:Open-TransferClaims).ScriptBlock
+        $log.Phase = "retained view $kind"
+        $log.ClaimsAsked = 0; $log.Location = $kind -eq 'location'; $log.Folder = $target.Dir
+        try {
+            Set-Item function:script:Test-UserFileBlocked {
+                param([string]$path)
+                $ev = $script:transferTest
+                if (& $ev.Guard $path) { return $true }
+                return ($ev.BlockLocation -and ($path.Equals($ev.Folder) -or $path.StartsWith($ev.Folder + '\')))
+            }
+            Set-Item function:script:Open-TransferClaims {
+                $script:transferTest.ClaimsAsked++
+                throw 'A protected view cannot claim a file.'
+            }
+            Invoke-WithCatalogGuard $catalog {
+                $log.Protection = $guarded
+                $guarded.Main = -not $log.Location; $log.BlockLocation = $log.Location
+                $row = Open-CheckLocal $keptFile
+                $protected = (Test-UserFileBlocked $catalog) -or (Test-UserFileBlocked $keptFile)
+                Assert-Check ($protected -and (Test-CheckRetainedRow $row $keptFile $size 'set aside') -and
+                    -not @(Get-CheckLocalButtons).Count -and (Get-CheckDetail) -match 'leave') "write protection keeps the set-aside file visible without actions (P5Retained-view-kept-$kind)"
+                $row = Open-CheckLocal $workFile
+                Assert-Check ($protected -and (Test-CheckRetainedRow $row $workFile 13 'may be in use') -and
+                    -not @(Get-CheckLocalButtons).Count -and (Get-CheckDetail) -match 'still be writing') "write protection keeps the work file visible without actions (P5Retained-view-work-$kind)"
+                $guarded.Main = $guarded.Temp = $log.BlockLocation = $false
+                $null = Open-CheckLocal $keptFile
+                $button = Get-CheckRemove
+                $offered = $button.IsEnabled
+                $guarded.Main = -not $log.Location; $log.BlockLocation = $log.Location
+                $log.Answer = $false
+                Invoke-CheckClick $button
+                Assert-Check ($offered -and -not $log.Questions -and -not $log.ClaimsAsked -and
+                    $identity.Matches($keptFile)) "protection before a click prevents even the question (P5Retained-view-click-$kind)"
+                $guarded.Main = $log.BlockLocation = $false
+                $null = Open-CheckLocal $keptFile
+                $button = Get-CheckRemove
+                $offered = $button.IsEnabled
+                $questions = $log.Questions
+                $log.Answer = $true
+                $log.During = {
+                    $ev = $script:transferTest
+                    $ev.Protection.Main = -not $ev.Location
+                    $ev.BlockLocation = $ev.Location
+                    $ev.Protected = (Test-UserFileBlocked $ev.Protection.File) -or (Test-UserFileBlocked $ev.Folder)
+                }
+                Invoke-CheckClick $button
+                Assert-Check ($offered -and $log.Protected -and $log.Questions -eq ($questions + 1) -and
+                    -not $log.ClaimsAsked -and $identity.Matches($keptFile) -and
+                    -not [IO.File]::Exists($target.Lock)) "protection during Yes prevents the claim (P5Retained-view-answer-$kind)"
+            }
+        } finally {
+            Set-Item function:script:Open-TransferClaims $open
+            Set-Item function:script:Test-UserFileBlocked $log.Guard
+        }
+        Assert-Check ($before -ceq (Get-CheckCatalogPrint $homeDir) -and $identity.Matches($keptFile) -and
+            -not $log.Requests -and -not $log.Starts.Count -and -not $log.Plain -and -not $script:hfJobs.Count -and
+            -not [IO.File]::Exists($target.Lock)) "the guarded view preserves the folder without starting work (P5Retained-view-intact-$kind)"
+    }
+
+    foreach ($viewGuard in 'models','location') {
+        Invoke-WithRetainedFiles {
+            Set-Favorite $repo $true
+            New-CheckRetainedPart
+            Test-CheckRetainedView $viewGuard $box $log.File 41 $log.Target
+        }
+    }
+    $priorMoves = $script:keptMoves
+    try {
+        $script:keptMoves = @{}
+        Invoke-WithSplitRunner 'retained-catalog' {
+            Set-CheckSplitParts '1234567' '1234567'
+            Start-CheckSplitRunner
+            $splitTarget = $log.Plan.Members[0].Target
+            Complete-CheckSplitStep $dsIndexY
+            $splitFile = [IO.Directory]::GetFiles($state.Parts, '*.forge-kept')[0]
+            $splitRoot = $testRoot; $splitHome = $homeDir; $splitMoves = $script:keptMoves; $splitStore = $script:datasetsFile
+            Invoke-WithRetainedFiles {
+                $script:ModelsDir = $splitRoot; $script:keptMoves = $splitMoves; $script:datasetsFile = $splitStore
+                Test-CheckRetainedView 'datasets' $splitHome $splitFile 7 $splitTarget
+            }
+        }
+    } finally { $script:keptMoves = $priorMoves }
 
     function Test-CheckSplitLocks($planNow) {
         if ($planNow.Handle -or $script:activeTransfer -or $script:dl -or $script:step -or $script:steps.Count -or
