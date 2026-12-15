@@ -4726,9 +4726,11 @@ function Get-ModelFields($element) {
     return $fields
 }
 
+$script:readModelCatalogBytes = { param([string]$path) Get-ModelCatalogBytes $path }
+
 function Read-ModelOwners {
     $data = @{ parts = @{}; files = @{}; Invalid = @{}; Text = $null; Path = $script:modelsFile; Original = '' }
-    $data.Original = Get-ModelCatalogBytes $data.Path
+    $data.Original = & $script:readModelCatalogBytes $data.Path
     if (-not $data.Original) { return $data }
     $data.Text = [Text.UTF8Encoding]::new($false, $true).GetString([Convert]::FromBase64String($data.Original))
     if ($data.Text[0] -eq [char]0xfeff) { $data.Text = $data.Text.Substring(1) }
@@ -5229,6 +5231,14 @@ function Test-ModelOwner($data, [string]$path, [string]$repo, [bool]$legacy) {
     } catch { return $false }
 }
 
+# A failed read applies to the whole draw, just as it does to a single plan.
+function Get-ModelOwnerSnapshot {
+    try { return Read-ModelOwners }
+    catch { return @{ Unreadable = $true; files = @{}; parts = @{} } }
+}
+
+$script:readModelFileFacts = { param([string]$path) Get-TransferFacts $path }
+
 # One row for each file that a model needs: its parts and, for a vision model with no picture file in
 # its folder, the picture file (mmproj) of the repository. The details, the download, the disk check and
 # Check it read these rows (review findings 2, 4 and 5). State: verified (a record fits), unknown (a file
@@ -5237,8 +5247,7 @@ function Test-ModelOwner($data, [string]$path, [string]$repo, [bool]$legacy) {
 # Other: files with these names in the old folder that no record ties to this model.
 function Get-ModelFileState($model, [string]$repo, $claims = $null, $catalog = $null) {
     $new = Get-ModelDir $repo; $old = Get-LegacyModelDir $repo
-    try { $data = if ($catalog) { $catalog } else { Read-ModelOwners } }
-    catch { $data = @{ Unreadable = $true; files = @{}; parts = @{} } }
+    $data = if ($catalog) { $catalog } else { Get-ModelOwnerSnapshot }
     $rec = $data.files
     $oldOk = @($model.Files).Count -gt 0 -and @($model.Files | Where-Object { $p = Join-Path $old $_.name; -not (Test-FileRecord $rec[$p] $repo $_ $p) }).Count -eq 0
     $dir = if ($oldOk) { $old } else { $new }
@@ -5259,7 +5268,7 @@ function Get-ModelFileState($model, [string]$repo, $claims = $null, $catalog = $
         try {
             if ($data.Unreadable -or $data.Invalid[$final] -or $data.Invalid[$part]) { throw 'Unknown owner.' }
             $target = New-TransferTarget $ModelsDir $final $repo $f.rel $f.size $f.sha $model.Name
-            $installed = Get-TransferFacts $final
+            $installed = & $script:readModelFileFacts $final
             if ($oldOk -and $installed -and $f.name -like 'mmproj*' -and
                 -not (Test-FileRecord $record $repo $f $final)) { throw 'Unknown picture in the shared folder.' }
             if (($record -and $record.repo -cne $repo) -or ($hint -and $hint -cne $repo)) { throw 'Different source.' }
@@ -8515,7 +8524,18 @@ function New-DetailRule {
 # Remember what a model object represented even after Local clears the button list.
 # The binding expires with the model and does not keep an old page alive.
 $script:shownModels = [Runtime.CompilerServices.ConditionalWeakTable[object,object]]::new()
-function Show-ModelDetail($d) {
+
+# The row number belongs to this draw. Check the objects as well as the names, including on a queued click.
+function Test-ModelButtonCurrent($view) {
+    $repo = $view.Repo
+    $detail = $script:hfCache[$repo]
+    return ($repo -ceq $script:mSelected -and $repo -ceq $script:mShown -and
+        $view.Epoch -eq $script:modelsEpoch -and $view.Root -ceq $ModelsDir -and
+        $detail.Repo -ceq $repo -and -not $detail.Flags.Gated -and [object]::ReferenceEquals($detail, $view.Detail) -and
+        $view.Position -lt $detail.Models.Count -and [object]::ReferenceEquals($detail.Models[$view.Position], $view.Model))
+}
+
+function Show-ModelDetail($d, $catalog = $null) {
     $p = $ui.ModelsDetail; $p.Children.Clear(); $script:mExcerpt = $null; $script:mExcerptRepo = ''; $script:mShown = $d.Repo; $script:mActionBtns.Clear()
     $head = [Windows.Controls.DockPanel]::new(); $head.Margin = [Windows.Thickness]::new(18, 14, 18, 4)
     $isFav = $d.Repo -in @(Get-Favorites)
@@ -8557,10 +8577,13 @@ function Show-ModelDetail($d) {
     } else {
         $hw = Get-ModelsHw
         $script:mDetailSig = Get-HwSignature $hw
-        foreach ($m in $d.Models) {
+        if (-not $catalog) { $catalog = Get-ModelOwnerSnapshot }
+        $busy = Test-WorkRuns
+        for ($position = 0; $position -lt $d.Models.Count; $position++) {
+            $m = $d.Models[$position]
             $fit = Get-ModelFit $m.Bytes $hw.VramMiB $hw.RamGB ([bool]$hw.Shared)
             # one answer for the details, the download, the disk check and Check it (Get-ModelFileState)
-            $fs = Get-ModelFileState $m $d.Repo
+            $fs = Get-ModelFileState $m $d.Repo -Catalog $catalog
             [void]$script:shownModels.Remove($m)
             $script:shownModels.Add($m, $fs)
             if (-not [object]::ReferenceEquals($fs.Detail, $d)) { $fs.Blocked = $true; $fs.Resume = $false }
@@ -8587,12 +8610,14 @@ function Show-ModelDetail($d) {
                 $b = [Windows.Controls.Button]::new(); $b.Margin = [Windows.Thickness]::new(8, 0, 0, 0); $b.VerticalAlignment = 'Center'
                 $b.Content = if ($part) { 'Continue' } else { 'Download' }
                 if ($fit.State -eq 'fits' -or $part) { $b.Style = $win.FindResource('Pri') }
-                $b.IsEnabled = -not $fs.Blocked -and -not (Test-WorkRuns)
+                $fs | Add-Member -NotePropertyMembers @{ Position = $position; WasBusy = $busy }
+                $b.IsEnabled = -not $busy -and -not $fs.Blocked -and (Test-ModelButtonCurrent $fs)
                 $script:mActionBtns.Add($b)
                 $b.Tag = $fs
                 $b.Add_Click({
                     param($sender, $e)
-                    if (-not $sender.IsEnabled -or -not $script:mActionBtns.Contains($sender) -or $script:mShown -cne $sender.Tag.Repo) { return }
+                    if (-not $sender.IsEnabled -or -not $script:mActionBtns.Contains($sender) -or
+                        $sender.Tag.Blocked -or -not (Test-ModelButtonCurrent $sender.Tag)) { return }
                     try { Start-ModelDownload $sender.Tag.Model $sender.Tag.Repo -View $sender.Tag }
                     catch { Set-ModelsStatus 'Check the files and select the model again.' }
                 })
@@ -8610,9 +8635,17 @@ function Show-ModelDetail($d) {
                 $p.Children.Add((New-DetailText $text '#F2C14E')) | Out-Null
                 if (-not $differs.Count) {
                     $cb = [Windows.Controls.Button]::new(); $cb.Content = 'Check it'; $cb.HorizontalAlignment = 'Left'; $cb.Margin = [Windows.Thickness]::new(18, 0, 18, 8)
-                    $cb.IsEnabled = -not (Test-WorkRuns); $script:mActionBtns.Add($cb)
-                    $cb.Tag = [pscustomobject]@{ Model = $m; Repo = $d.Repo }
-                    $cb.Add_Click({ param($sender, $e) try { Start-ModelCheck $sender.Tag.Model $sender.Tag.Repo } catch { $ui.ModelsText.Text = "Failed: $_" } })
+                    $cb.Tag = [pscustomobject]@{
+                        Model = $m; Repo = $d.Repo; Detail = $d; Position = $position; Epoch = $fs.Epoch; Root = $fs.Root
+                    }
+                    $cb.IsEnabled = -not $busy -and (Test-ModelButtonCurrent $cb.Tag)
+                    $script:mActionBtns.Add($cb)
+                    $cb.Add_Click({
+                        param($sender, $e)
+                        if (-not $sender.IsEnabled -or -not $script:mActionBtns.Contains($sender) -or
+                            -not (Test-ModelButtonCurrent $sender.Tag)) { return }
+                        try { Start-ModelCheck $sender.Tag.Model $sender.Tag.Repo } catch { $ui.ModelsText.Text = "Failed: $_" }
+                    })
                     $p.Children.Add($cb) | Out-Null
                 }
             }
@@ -8678,6 +8711,18 @@ function Update-ShownDetail {
     if (Test-HfName $k) { Show-SelectedDetail $k }
 }
 
+# When other work ends, keep the buttons if the same files and actions are still on display.
+function Test-ModelDisplayChanged($view, $fresh) {
+    if ($view.Blocked -ne $fresh.Blocked -or $view.Notice -cne $fresh.Notice -or $view.Dir -cne $fresh.Dir -or
+        $view.Rows.Count -ne $fresh.Rows.Count -or $view.Other.Count -ne $fresh.Other.Count) { return $true }
+    for ($i = 0; $i -lt $view.Rows.Count; $i++) {
+        $old = $view.Rows[$i]; $now = $fresh.Rows[$i]
+        if ($old.State -cne $now.State -or $old.Path -cne $now.Path -or $old.Identity -cne $now.Identity -or
+            $old.Hint -cne $now.Hint -or $old.Plan.Action -cne $now.Plan.Action -or $old.Plan.Key -cne $now.Plan.Key) { return $true }
+    }
+    return $false
+}
+
 # The Download, Continue and Check it buttons work only when no other work runs: Test-WorkRuns, the test of
 # their click. Work starts and ends while the details stay (a download, the Setup test, a tool install, the
 # programs, an update or a build of llama.cpp), so the 300 ms timer sets the buttons, as Update-SetupNext
@@ -8685,10 +8730,23 @@ function Update-ShownDetail {
 function Update-DetailButtons {
     Update-DatasetButtons
     $on = -not (Test-WorkRuns)
+    $catalog = $null
     foreach ($b in $script:mActionBtns) {
-        $enabled = $on
-        if ($enabled -and $b.Tag.Rows) {
-            try { Assert-ModelPlan $b.Tag } catch { $enabled = $false }
+        $view = $b.Tag
+        $enabled = $on -and (-not $view -or (Test-ModelButtonCurrent $view))
+        if ($view.Rows) {
+            # Check the disk once on return from work. The click always checks the displayed plan again.
+            if (-not $on) { $view.WasBusy = $true }
+            elseif ($enabled -and $view.WasBusy) {
+                $view.WasBusy = $false
+                if (-not $catalog) { $catalog = Get-ModelOwnerSnapshot }
+                $fresh = Get-ModelFileState $view.Model $view.Repo -Catalog $catalog
+                if (Test-ModelDisplayChanged $view $fresh) {
+                    Show-ModelDetail $view.Detail $catalog
+                    return
+                }
+            }
+            $enabled = $enabled -and -not $view.Blocked
         }
         if ($b.IsEnabled -ne $enabled) { $b.IsEnabled = $enabled }
     }
@@ -22133,6 +22191,213 @@ if ($SelfTest) {
                 [IO.File]::ReadAllText($script:datasetsFile) -ceq $original -and
                 (Get-DatasetsData).favorites -ccontains 'd/x') 'a newly protected temporary dataset file is neither moved nor deleted (P5Read-dataset-temp)'
         }
+    }
+
+    # Count the actual reads on a draw and on unchanged ticks, including a failed owner read.
+    Invoke-WithModelTransfer {
+        $log.Phase = 'detail reads'
+        $log.Answer = $false
+        Set-Favorite $repo $true
+        $script:hfReadme[$repo] = 'Example'
+        $detail.Models = @(foreach ($i in 1..25) {
+            $name = "choice-$i.gguf"
+            $file = [pscustomobject]@{ Name = $name; Rel = "one/$name"; Size = 40L; Sha = $sha }
+            [pscustomobject]@{ Name = "choice-$i"; Files = @($file); Bytes = 40L }
+        })
+        $log.CatalogReader = $script:readModelCatalogBytes
+        $log.FileReader = $script:readModelFileFacts
+        try {
+            $script:readModelCatalogBytes = {
+                param($path)
+                $record = $script:transferTest
+                $record.Catalogs++
+                & $record.CatalogReader $path
+            }
+            $script:readModelFileFacts = {
+                param($path)
+                $record = $script:transferTest
+                $record.Files++
+                & $record.FileReader $path
+            }
+            $log.Catalogs = $log.Files = 0
+            Show-ModelDetail $detail
+            $actions = @($script:mActionBtns | Where-Object { $_.Content -ceq 'Download' -and $_.IsEnabled })
+            $count = $actions.Count
+            Assert-Check ($count -eq 25 -and $log.Catalogs -eq 1 -and $log.Files -eq 25) "one owner list serves all model rows (P5Timer-draw, rows $count, catalogs $($log.Catalogs), files $($log.Files))"
+
+            $ticks = 5
+            $log.Catalogs = $log.Files = 0
+            for ($i = 0; $i -lt $ticks; $i++) { Update-DetailButtons }
+            $ready = @($actions | Where-Object { $_.IsEnabled -and $script:mActionBtns.Contains($_) }).Count
+            Assert-Check ($ready -eq 25 -and -not $log.Catalogs -and -not $log.Files) "idle model buttons need no disk reads (P5Timer-idle, rows $ready, ticks $ticks, catalogs $($log.Catalogs), files $($log.Files))"
+
+            $log.Catalogs = $log.Files = 0
+            $held = [IO.File]::Open($script:modelsFile, 'Open', 'Read', 'None')
+            try { Show-ModelDetail $detail } finally { $held.Dispose() }
+            $blocked = @($script:mActionBtns | Where-Object { $_.Tag.Blocked -and -not $_.IsEnabled }).Count
+            Assert-Check ($blocked -eq 25 -and $log.Catalogs -eq 1) "one failed owner read blocks the whole draw (P5Timer-unreadable, rows $blocked, catalogs $($log.Catalogs))"
+            $log.Catalogs = $log.Files = 0
+            Update-DetailButtons
+            $off = @($script:mActionBtns | Where-Object { -not $_.IsEnabled }).Count
+            Assert-Check ($off -eq 25 -and -not $log.Catalogs -and -not $log.Files) 'an idle tick cannot revive a blocked draw (P5Timer-blocked)'
+            Select-Model $repo
+            $ready = @($script:mActionBtns | Where-Object IsEnabled).Count
+            Assert-Check ($ready -eq 25 -and $log.Catalogs -eq 1 -and $log.Files -eq 25 -and -not $log.Requests) "selecting again reads the available files (P5Timer-recover, rows $ready, catalogs $($log.Catalogs), files $($log.Files))"
+
+            $detail.Models = @($detail.Models[0], $detail.Models[1])
+            Set-PartSource $actions[1].Tag.Rows[0].Plan.Target.Part 'other/Small-GGUF'
+            $script:setupBusy = $true
+            Show-ModelDetail $detail
+            $first, $second = $script:mActionBtns
+            $off = $first -and $second -and -not $first.IsEnabled -and -not $second.IsEnabled
+            $log.Catalogs = $log.Files = 0
+            $script:setupBusy = $false
+            Update-DetailButtons
+            $mixed = $first.IsEnabled -and $second.Tag.Blocked -and -not $second.IsEnabled
+            Invoke-CheckClick $second
+            Assert-Check ($off -and $mixed -and $log.Catalogs -le 1 -and -not $log.Questions -and -not $log.Starts.Count) "only available rows return after work (P5Timer-mixed, catalogs $($log.Catalogs))"
+            $script:setupBusy = $true
+            Update-DetailButtons
+            $off = -not $first.IsEnabled -and -not $second.IsEnabled
+            [IO.File]::WriteAllBytes($first.Tag.Rows[0].Plan.Target.Lock, [byte[]]::new(0))
+            $script:setupBusy = $false
+            Update-DetailButtons
+            $log.Catalogs = $log.Files = 0
+            Update-DetailButtons
+            Assert-Check ($off -and -not (Get-CheckAction).IsEnabled -and $script:mActionBtns.Count -eq 2 -and
+                -not $log.Catalogs -and -not $log.Files) 'work ending accounts for a new lock without polling again (P5Timer-return)'
+        } finally {
+            $script:readModelCatalogBytes = $log.CatalogReader
+            $script:readModelFileFacts = $log.FileReader
+        }
+    }
+
+    # Exercise a click on both sides of the timer tick. Even a queued click must still belong to this view.
+    foreach ($change in 'selection', 'shown', 'epoch', 'root', 'gate', 'repo', 'detail', 'model') {
+        Invoke-WithModelTransfer {
+            $log.Phase = "model view $change"
+            $log.Answer = $false
+            $sentinel = { $script:transferTest.Callbacks++ }
+            $script:onDone = $script:onFail = $script:onCancel = $sentinel
+            Show-ModelDetail $detail
+            $button = Get-CheckAction
+            $ready = $button.IsEnabled
+            $before = Get-CheckCatalogPrint $box
+            switch ($change) {
+                'selection' { $script:mSelected = 'other/Small-GGUF' }
+                'shown' { $script:mShown = 'other/Small-GGUF' }
+                'epoch' { $script:modelsEpoch++ }
+                'root' { $script:ModelsDir = Join-Path $box 'other' }
+                'gate' { $detail.Flags.Gated = $true }
+                'repo' { $detail.Repo = 'EXAMPLE/Small-GGUF' }
+                'detail' { $script:hfCache[$repo] = $detail.psobject.Copy() }
+                'model' { $detail.Models = @($model.psobject.Copy()) }
+            }
+            Invoke-CheckClick $button
+            Update-DetailButtons
+            Invoke-CheckClick $button
+            Assert-Check ($ready -and -not $button.IsEnabled -and -not $log.Questions -and (Test-CheckCatalogIdle) -and
+                (Get-CheckCatalogPrint $box) -ceq $before) "a stale model button stays off and does nothing (P5Timer-view-$change, questions $($log.Questions))"
+        }
+    }
+
+    foreach ($change in 'owner', 'damaged', 'part', 'lock') {
+        Invoke-WithModelTransfer {
+            $log.Phase = "model disk $change"
+            $log.Answer = $false
+            $sentinel = { $script:transferTest.Callbacks++ }
+            $script:onDone = $script:onFail = $script:onCancel = $sentinel
+            Set-Favorite $repo $true
+            $script:hfReadme[$repo] = 'Example'
+            Show-ModelDetail $detail
+            $button = Get-CheckAction
+            $ready = $button.IsEnabled -and $button.Content -ceq 'Download'
+            switch ($change) {
+                'owner' { Set-PartSource $part 'other/Small-GGUF' }
+                'damaged' { [IO.File]::WriteAllText($script:modelsFile, '{') }
+                'part' { [IO.File]::WriteAllBytes($part, [byte[]]::new(17)) }
+                'lock' { [IO.File]::WriteAllBytes($button.Tag.Rows[0].Plan.Target.Lock, [byte[]]::new(0)) }
+            }
+            $before = Get-CheckCatalogPrint $box
+            Update-DetailButtons
+            $idle = $button.IsEnabled
+            Set-ModelsStatus ''
+            Invoke-CheckClick $button
+            $refused = $ui.ModelsText.Text -ceq 'Select the model again to see its current files.'
+            Assert-Check ($ready -and $idle -and $refused -and -not $log.Questions -and (Test-CheckCatalogIdle) -and
+                (Get-CheckCatalogPrint $box) -ceq $before) "the click checks changed files before asking (P5Timer-click-$change, idle $idle, refused $refused, questions $($log.Questions))"
+            Select-Model $repo
+            $next = Get-CheckAction
+            $fresh = if ($change -eq 'part') { $next.IsEnabled -and $next.Content -ceq 'Continue' -and $next.Tag.Rows[0].Have -eq 17 }
+                     else { $next.Tag.Blocked -and -not $next.IsEnabled }
+            Assert-Check ($fresh -and -not $script:mActionBtns.Contains($button) -and (Test-CheckCatalogIdle) -and
+                (Get-CheckCatalogPrint $box) -ceq $before) "the next selection shows the new plan (P5Timer-select-$change)"
+        }
+    }
+
+    Invoke-WithModelTransfer {
+        $log.Phase = 'part during question'
+        $sentinel = { $script:transferTest.Callbacks++ }
+        $script:onDone = $script:onFail = $script:onCancel = $sentinel
+        Set-Favorite $repo $true
+        Show-ModelDetail $detail
+        $log.Part = $part; $log.Box = $box
+        $log.During = {
+            [IO.File]::WriteAllBytes($script:transferTest.Part, [byte[]]::new(17))
+            $script:transferTest.AfterEdit = Get-CheckCatalogPrint $script:transferTest.Box
+        }
+        Invoke-CheckClick (Get-CheckAction)
+        Assert-Check ($log.Questions -eq 1 -and $log.Answer -and $log.AfterEdit -and (Test-CheckCatalogIdle) -and
+            (Get-CheckCatalogPrint $box) -ceq $log.AfterEdit) 'a changed part invalidates the answer before any work (P5Timer-consent)'
+    }
+
+    foreach ($change in 'detached', 'selection') {
+        Invoke-WithModelTransfer {
+            $log.Phase = "check button $change"
+            [IO.File]::WriteAllBytes($final, [byte[]]::new(40))
+            Set-PartSource $part 'other/Small-GGUF'
+            $script:setupBusy = $true
+            Show-ModelDetail $detail
+            $check = $script:mActionBtns | Where-Object { $_.Content -ceq 'Check it' }
+            $off = $check -and -not $check.IsEnabled
+            $script:setupBusy = $false
+            Update-DetailButtons
+            $ready = $check.IsEnabled -and (Get-CheckAction).Tag.Blocked -and -not (Get-CheckAction).IsEnabled
+            if ($change -eq 'detached') { Show-ModelDetail $detail }
+            else { $script:mSelected = '' }
+            Invoke-CheckClick $check
+            Update-DetailButtons
+            $stale = if ($change -eq 'detached') { -not $script:mActionBtns.Contains($check) } else { -not $check.IsEnabled }
+            Assert-Check ($off -and $ready -and $stale -and -not $log.Starts.Count -and -not $log.Jobs.Count -and
+                -not $script:setupBusy) "Check it has its own eligibility and ignores a stale click (P5Timer-check-$change)"
+        }
+    }
+
+    Invoke-WithModelTransfer {
+        $log.Phase = 'current check button'
+        [IO.File]::WriteAllBytes($final, [byte[]]::new(40))
+        Set-PartSource $part 'other/Small-GGUF'
+        Show-ModelDetail $detail
+        Update-DetailButtons
+        $check = $script:mActionBtns | Where-Object { $_.Content -ceq 'Check it' }
+        $ready = $check.IsEnabled -and (Get-CheckAction).Tag.Blocked -and -not (Get-CheckAction).IsEnabled
+        Invoke-CheckClick $check
+        $plain = $log.Starts[0]
+        $checked = $plain -and [object]::ReferenceEquals($plain, $script:task) -and $plain.Argv[1] -ceq $final
+        if ($checked) { Complete-CheckRun $plain ('a' * 64) }
+        Assert-Check ($ready -and $checked -and $log.Starts.Count -eq 1 -and -not $log.Jobs.Count -and
+            -not $log.Questions -and -not $script:setupBusy) 'Check it can still read a file when a download is blocked (P5Timer-check-current)'
+    }
+
+    Invoke-WithSplitControls 'timer' {
+        $button = Get-CheckSplitButton
+        $ready = $button.IsEnabled
+        $script:setupBusy = $true
+        Update-DetailButtons
+        $off = -not $button.IsEnabled
+        $script:setupBusy = $false
+        Update-DetailButtons
+        Assert-Check ($ready -and $off -and $button.IsEnabled -and -not $log.Admissions -and -not $script:dPending) 'the detail timer still follows work on the dataset card (P5Timer-dataset)'
     }
 
     function Start-CheckButtonTransfer {
