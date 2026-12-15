@@ -2,7 +2,7 @@
 # Forge: start and stop llama-server, tune it, keep llama.cpp up to date, and show its chat page.
 param(
     [string]$RepoDir = '',   # llama.cpp folder; empty: the saved one, then the parent folder
-    [string]$ModelsDir = 'C:\Models',
+    [string]$ModelsDir,
     [switch]$SelfTest,   # build everything, print the command line, do not show the window
     [switch]$SmokeTest,  # show the window, start the embedded browser, close after a few seconds
     [switch]$BuildTest,  # no window: fetch, then configure and build, and print the log
@@ -12,6 +12,59 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+
+# The trainer also treats the four separators from U+001C to U+001F as spaces.
+function Test-DatasetName($name) {
+    return ($name -is [string] -and $name -cmatch '[^\s\x1c-\x1f]')
+}
+
+# A percent sign in the local models folder is a literal character.
+function Test-DatasetPathComponent($name) {
+    if (-not (Test-DatasetName $name) -or $name.Length -gt 255 -or $name -match '^\s|[\s.]\z|[<>:"/\\|?*\x00-\x1f]') { return $false }
+    return ($name -notmatch '^(CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|(?:COM|LPT)[0-9\u00b9\u00b2\u00b3]) *(?:\.|\z)')
+}
+
+# Check names before .. can hide one. Keep links in the path for the checks at the point of use.
+function ConvertTo-ModelsDir([string]$dir) {
+    $bad = 'Choose a valid models folder.'
+    if ([string]::IsNullOrWhiteSpace($dir) -or $dir -match '\p{Cc}') { throw $bad }
+    $path = $dir.Replace('/', '\')
+    if (-not [IO.Path]::IsPathRooted($path)) {
+        # PowerShell can be in a different folder than the process.
+        $base = $ExecutionContext.SessionState.Path.CurrentFileSystemLocation.ProviderPath
+        if (-not [IO.Path]::IsPathFullyQualified($base)) { throw $bad }
+        $path = [IO.Path]::Combine($base, $path)
+    }
+    if ($path -cmatch '^[A-Za-z]:\\') {
+        $parts = $path.Substring(3).Split('\')
+    } elseif ($path.StartsWith('\\', [StringComparison]::Ordinal)) {
+        $parts = $path.Substring(2).Split('\')
+        if ($parts.Count -lt 2 -or -not (Test-DatasetPathComponent $parts[0]) -or
+            -not (Test-DatasetPathComponent $parts[1])) { throw $bad }
+    } else { throw $bad }
+    foreach ($part in $parts) {
+        if ($part.Length -eq 0 -or $part.Equals('.') -or $part.Equals('..')) { continue }
+        if (-not (Test-DatasetPathComponent $part)) { throw $bad }
+    }
+    try { return [IO.Path]::TrimEndingDirectorySeparator([IO.Path]::GetFullPath($path)) }
+    catch { throw $bad }
+}
+
+function Get-StartupModelsDir([string]$ModelsDir) {
+    if ($PSBoundParameters.ContainsKey('ModelsDir')) { return ConvertTo-ModelsDir $ModelsDir }
+    $saved = (Get-ModelsData).modelsDir
+    if ($saved) {
+        try {
+            $folder = ConvertTo-ModelsDir $saved
+            if ([IO.Directory]::Exists($folder)) { return $folder }
+        } catch { }
+    }
+    return 'C:\Models'
+}
+
+# Refuse a bad override before any startup writes. Read the saved folder later, just before Update-Models.
+if ($PSBoundParameters.ContainsKey('ModelsDir')) { $ModelsDir = Get-StartupModelsDir -ModelsDir $ModelsDir }
+
 Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase
 
 $lib = Join-Path $PSScriptRoot 'lib'
@@ -5612,11 +5665,6 @@ function Test-DatasetRepo($name) {
     return ($name -is [string] -and (Test-HfName $name) -and $name -notmatch '\s')
 }
 
-# The trainer also treats the four separators from U+001C to U+001F as spaces.
-function Test-DatasetName($name) {
-    return ($name -is [string] -and $name -cmatch '[^\s\x1c-\x1f]')
-}
-
 function Select-DatasetList($entries, [switch]$IncludePrivate) {
     foreach ($entry in $entries) {
         if (-not (Test-DatasetRepo $entry.id)) { continue }
@@ -5975,12 +6023,6 @@ function Get-DatasetTextNames($columns) {
 function Test-DatasetPair($config, $ask, $answer) {
     return ((Test-DatasetName $config) -and (Test-DatasetName $ask) -and
         (Test-DatasetName $answer) -and -not $ask.Equals($answer))
-}
-
-# A percent sign in the local models folder is a literal character.
-function Test-DatasetPathComponent($name) {
-    if (-not (Test-DatasetName $name) -or $name.Length -gt 255 -or $name -match '^\s|[\s.]\z|[<>:"/\\|?*\x00-\x1f]') { return $false }
-    return ($name -notmatch '^(CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|(?:COM|LPT)[0-9\u00b9\u00b2\u00b3]) *(?:\.|\z)')
 }
 
 # Names from the converted tree must also be safe as URI segments.
@@ -8956,6 +8998,8 @@ function Select-ModelsDir {
 # box, the list, the details, and the Setup page, which counts the models and names the folder (review).
 function Set-ModelsDir([string]$dir) {
     if ($script:setupBusy) { Set-ModelsStatus 'A download runs now. Change the folder when it is complete.'; return }
+    try { $dir = ConvertTo-ModelsDir $dir }
+    catch { Set-ModelsStatus 'Choose a valid models folder.'; return }
     try { Save-ModelsData (Read-ModelOwners) -Folder $dir }
     catch { Set-ModelsStatus 'Forge could not save the folder. Check the saved model list.'; return }
     Clear-DatasetRequest
@@ -11114,10 +11158,7 @@ function Update-GpuNumbers {
     } catch { }
 }
 
-if (-not $PSBoundParameters.ContainsKey('ModelsDir')) {
-    $savedDir = [string](Get-ModelsData).modelsDir
-    if ($savedDir -and (Test-Path -LiteralPath $savedDir -PathType Container)) { $ModelsDir = $savedDir }
-}
+if (-not $PSBoundParameters.ContainsKey('ModelsDir')) { $ModelsDir = Get-StartupModelsDir }
 Update-Models
 if (-not (Test-Path $settingsFile)) {
     $cores = try { [int]((Get-CimInstance Win32_Processor -ErrorAction Stop | Measure-Object NumberOfCores -Sum).Sum) } catch { 0 }
@@ -23625,6 +23666,159 @@ if ($SelfTest) {
                 $log.Folders[5] -ceq [IO.Path]::GetDirectoryName($state.Dir) -and $ui.DatasetsText.Text -ceq $offlineAdvice -and
                 $q.Count -eq 1 -and -not $log.Claims -and -not $log.Saves -and -not $log.Moves.Count -and
                 (Test-CheckCatalogIdle) -and $original -ceq (Get-CheckCatalogPrint $homeDir)) "another folder, direct retry and new request cannot inherit approval (P5Probe-exception, probes $($log.Folders.Count), stopped $stopped, fresh $fresh)"
+        }
+    }
+
+    # A relative folder belongs to the shell that started Forge. Keep the process folder where it is.
+    Invoke-WithModelTransfer {
+        $log.Phase = 'models folder at start'
+        $processDir = [Environment]::CurrentDirectory
+        Push-Location -LiteralPath $box
+        try {
+            $literal = [IO.Path]::Combine($box, 'Models [1] 50%')
+            [void][IO.Directory]::CreateDirectory($literal)
+            $relative = './models/../Models [1] 50%/'
+            Assert-Check ((Get-StartupModelsDir) -ceq 'C:\Models' -and -not [IO.File]::Exists($script:modelsFile)) 'no saved folder uses the default without a save (P5Paths-default)'
+            $invalid = [ordered]@{ absent = 'missing'; file = 'models.json'; unsafe = 'bad*/../models' }
+            foreach ($kind in $invalid.Keys) {
+                Save-ModelsData (Read-ModelOwners) -Folder $invalid[$kind]
+                $before = Get-CheckCatalogPrint $box
+                $choice = try { Get-StartupModelsDir } catch { '' }
+                $kept = $choice -ceq 'C:\Models' -and $before -ceq (Get-CheckCatalogPrint $box)
+                Assert-Check $kept "an unusable saved folder leaves the default and the catalog alone (P5Paths-fallback-$kind)"
+            }
+            Save-ModelsData (Read-ModelOwners) -Folder $relative
+            $before = Get-CheckCatalogPrint $box
+            $saved = Get-StartupModelsDir
+            $override = Get-StartupModelsDir -ModelsDir $root
+            $absent = Get-StartupModelsDir -ModelsDir 'new/child'
+            Assert-Check ($saved -ceq $literal -and $override -ceq $root) 'the saved folder is literal and the explicit folder wins (P5Paths-saved)'
+            Assert-Check ($absent -ceq [IO.Path]::Combine($box, 'new', 'child') -and -not [IO.Directory]::Exists("$box\new")) 'an explicit missing folder wins without being made (P5Paths-missing)'
+            $here = Get-StartupModelsDir -ModelsDir '.'
+            $parent = Get-StartupModelsDir -ModelsDir $relative
+            Assert-Check ($here -ceq $box -and $parent -ceq $literal -and $here -ine $processDir -and
+                [Environment]::CurrentDirectory -ceq $processDir) 'dot and parent use the current shell folder (P5Paths-location)'
+            $slash = Get-StartupModelsDir -ModelsDir ($literal.Replace('\', '/') + '/')
+            Assert-Check ($slash -ceq $literal -and (Get-StartupModelsDir -ModelsDir 'D:/llm') -ceq 'D:\llm') 'slashes keep the drive and the literal folder name (P5Paths-slash)'
+            Assert-Check ((Get-StartupModelsDir -ModelsDir 'D:/') -ceq 'D:\' -and (Get-StartupModelsDir -ModelsDir 'D:\') -ceq 'D:\') 'a drive root keeps its separator (P5Paths-drive)'
+            $share = '\\example.invalid\share\Models'
+            $unc = Get-StartupModelsDir -ModelsDir $share
+            Assert-Check ($unc -ceq $share -and -not (Get-DatasetRoot $unc)) 'a share stays a share and is still outside dataset storage (P5Paths-share)'
+            Assert-Check ($before -ceq (Get-CheckCatalogPrint $box)) 'choosing the initial folder changes no files (P5Paths-start-kept)'
+
+            $log.Answer = $false
+            $script:ModelsDir = Get-StartupModelsDir -ModelsDir './models'
+            $empty = Get-ModelFileState $model $repo
+            Start-ModelDownload $model $repo
+            Assert-Check (-not $empty.Blocked -and $empty.Rows[0].Plan.Action -ceq 'download' -and $empty.Rows[0].Path -ceq $final -and
+                $log.Questions -eq 1 -and $log.Text.Contains("To: $dir") -and $log.Text.Contains('40 bytes to download')) "the model asks about the full destination (P5Paths-download, blocked $($empty.Blocked), questions $($log.Questions))"
+            [IO.File]::WriteAllBytes($part, [byte[]]::new(17))
+            Set-PartSource $part $repo
+            $before = Get-CheckCatalogPrint $box
+            $continued = Get-ModelFileState $model $repo
+            Start-ModelDownload $model $repo
+            Assert-Check ($continued.Resume -and $continued.Rows[0].Plan.Target.Part -ceq $part -and $continued.Rows[0].Have -eq 17 -and
+                $log.Questions -eq 2 -and $log.Text.Contains('23 bytes to download')) "the same model can continue its part (P5Paths-resume, have $($continued.Rows[0].Have))"
+            Assert-Check (-not $log.Starts.Count -and -not $log.Requests -and -not $log.Plain -and -not (Test-WorkRuns) -and
+                $before -ceq (Get-CheckCatalogPrint $box)) 'declining the download keeps the part and its owner (P5Paths-decline)'
+        } finally { Pop-Location }
+    }
+
+    Invoke-WithDatasetIndex {
+        Open-CheckIndexSplit
+        $direct = Get-DatasetPlan (Get-CheckIndexManifest)
+        $before = Get-CheckCatalogPrint $homeDir
+        $calls = $script:dsCalls.Count
+        $script:ModelsDir = Get-StartupModelsDir -ModelsDir ($testRoot.Replace('\', '/') + '/../models/.')
+        $tree = New-CheckIndexTree
+        if ($tree.Request) { Add-CheckIndexPage $tree (Get-CheckIndexPage $script:dSelected.dfiles.Result.Splits[0].Files) }
+        $plan = if ($tree.Manifest) { Get-DatasetPlan $tree.Manifest }
+        Assert-Check ($tree.State -ceq 'Ready' -and $tree.Manifest.Root -ceq $testRoot -and $plan.Dir -ceq $direct.Dir -and
+            $plan.Id -ceq $direct.Id -and $plan.Action -ceq 'Download' -and $plan.Need -eq 14 -and $plan.Members.Count -eq 2 -and
+            $plan.Members[0].Target.Place -ceq $direct.Members[0].Target.Place) "a split gets the same checked plan for both spellings (P5Paths-split, state $($tree.State))"
+        $attributes = $script:readDatasetAttributes
+        try {
+            $script:readDatasetAttributes = {
+                param($path)
+                if ($path -ceq $testRoot) { return [IO.FileAttributes]::Directory -bor [IO.FileAttributes]::ReparsePoint }
+                return [IO.File]::GetAttributes($path)
+            }
+            $blocked = New-CheckIndexTree
+            Assert-Check ((Test-CheckIndexRefusal $blocked) -and $blocked.Reason -ceq $script:datasetLinkProblem) 'the selected root still gets checked for links (P5Paths-link)'
+        } finally { $script:readDatasetAttributes = $attributes }
+        Assert-Check ($before -ceq (Get-CheckCatalogPrint $homeDir) -and $calls -eq $script:dsCalls.Count -and
+            -not $script:steps.Count -and -not $script:dPending) 'planning the split creates nothing and asks for nothing (P5Paths-split-kept)'
+    }
+
+    Invoke-WithModelTransfer {
+        $log.Phase = 'change models folder'
+        $oldPending = $script:dPending; $oldView = $script:dSelected
+        Push-Location -LiteralPath $box
+        try {
+            $script:dSelected = $null
+            $next = [IO.Path]::Combine($box, 'New [2] 30%')
+            [void][IO.Directory]::CreateDirectory($next)
+            $file = [IO.Path]::Combine($next, 'sample.gguf')
+            [IO.File]::WriteAllBytes($file, [byte[]]::new(5))
+            Set-Favorite $repo $true
+            $pending = @{ Tree = 'held' }
+            $script:dPending = $pending; $script:hfJobs.dtree = $pending
+            $epoch = [long]$script:modelsEpoch
+            Set-ModelsDir 'models/../New [2] 30%/.'
+            $read = Get-ModelsData
+            Assert-Check ($read.modelsDir -ceq $next -and $script:ModelsDir -ceq $next -and $read.favorites[0].repo -ceq $repo -and
+                $ui.ModelsDirText.Text -ceq "Models folder: $next") 'Change folder saves and shows one full literal path (P5Paths-change)'
+            Assert-Check ($script:modelsBoxDir -ceq $next -and $ui.ModelBox.SelectedItem.Path -ceq $file -and
+                $script:modelsEpoch -eq $epoch + 1 -and -not $script:dPending -and -not $script:hfJobs.dtree) 'a successful change refreshes the box and retires the old request (P5Paths-refresh)'
+            $epoch = $script:modelsEpoch
+            $script:dPending = $pending; $script:hfJobs.dtree = $pending
+            $before = Get-CheckCatalogPrint $box
+            $last = $script:ModelsDir; $lastLabel = $ui.ModelsDirText.Text
+            $selection = $ui.ModelBox.SelectedItem
+            $script:setupBusy = $true
+            try { Set-ModelsDir './models' } finally { $script:setupBusy = $false }
+            Assert-Check ($script:ModelsDir -ceq $last -and $script:modelsEpoch -eq $epoch -and [object]::ReferenceEquals($script:dPending, $pending) -and
+                $before -ceq (Get-CheckCatalogPrint $box)) 'a busy download keeps the folder and pending request (P5Paths-busy)'
+            Invoke-WithCatalogGuard $script:modelsFile { Set-ModelsDir './models' }
+            Assert-Check ($script:ModelsDir -ceq $last -and $script:modelsEpoch -eq $epoch -and [object]::ReferenceEquals($script:dPending, $pending) -and
+                [object]::ReferenceEquals($selection, $ui.ModelBox.SelectedItem) -and $before -ceq (Get-CheckCatalogPrint $box)) 'a refused save leaves the selection and catalog alone (P5Paths-save)'
+
+            # Keep even a broken implementation from trying an invalid path on this computer.
+            $draw = @{}
+            try {
+                foreach ($name in 'Update-Models', 'Update-ModelsView', 'Update-ShownDetail') {
+                    $draw[$name] = (Get-Item "function:$name").ScriptBlock
+                    Set-Item "function:script:$name" { $script:transferTest.Draws++ }
+                }
+                $bad = [ordered]@{
+                    blank = ''; spaces = '  '; device = '\\?\C:\models'; localDevice = '\\.\C:\models'
+                    provider = 'FileSystem::C:\models'; drive = 'C:models'; bare = 'C:'; rooted = '\models'
+                    star = 'bad*'; question = 'bad?'; control = "bad`tname"; reserved = 'NUL.txt'
+                    colon = 'models:other'; dot = 'bad.'; tail = 'bad '; hidden = 'bad*/../models'
+                    long = 'z' * 256; stream = 'models/file:stream'; share = '\\server'; leading = ' bad'
+                }
+                foreach ($kind in $bad.Keys) {
+                    $value = $bad[$kind]
+                    $script:ModelsDir = $last; $ui.ModelsDirText.Text = $lastLabel; $script:modelsEpoch = $epoch
+                    $script:dPending = $pending; $script:hfJobs.dtree = $pending
+                    $disk = Get-CheckCatalogPrint $box
+                    $refused = $false
+                    try { $null = Get-StartupModelsDir -ModelsDir $value }
+                    catch { $refused = $_.Exception.Message -ceq 'Choose a valid models folder.' }
+                    Assert-Check ($refused -and $disk -ceq (Get-CheckCatalogPrint $box)) "an invalid override cannot select another folder (P5Paths-explicit-$kind)"
+                    $log.Draws = 0
+                    Set-ModelsStatus ''
+                    Set-ModelsDir $value
+                    Assert-Check ($ui.ModelsText.Text -ceq 'Choose a valid models folder.' -and -not $log.Draws -and
+                        $script:ModelsDir -ceq $last -and $ui.ModelsDirText.Text -ceq $lastLabel -and $script:modelsEpoch -eq $epoch -and
+                        [object]::ReferenceEquals($script:dPending, $pending) -and [object]::ReferenceEquals($script:hfJobs.dtree, $pending) -and $disk -ceq (Get-CheckCatalogPrint $box)) "an invalid change keeps the folder and all saved data (P5Paths-refuse-$kind)"
+                }
+            } finally {
+                foreach ($name in $draw.Keys) { Set-Item "function:script:$name" $draw[$name] }
+            }
+        } finally {
+            $script:dPending = $oldPending; $script:dSelected = $oldView
+            Pop-Location
         }
     }
 
