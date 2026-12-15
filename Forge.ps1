@@ -4807,16 +4807,28 @@ function Get-TransferFacts([string]$path) {
 # A download needs file IDs for every move. Only the action checks the drive.
 $script:unsupportedDrive = 'This drive does not keep reliable file IDs. On the Models page, use Change folder to select a folder on NTFS or ReFS.'
 $script:unverifiedDrive = 'Forge cannot verify reliable file IDs here. On the Models page, use Change folder to select a folder on NTFS or ReFS.'
+$script:unavailableDrive = 'Forge cannot reach the download drive. Reconnect the drive or share and try again, or use Change folder on the Models page.'
 $script:readTransferVolume = {
     param([string]$folder)
-    $hasId = $false
-    $name = [LlamaGui.MoveProof]::DirectoryFileSystem($folder, [ref]$hasId)
-    return @{ Name = $name; HasId = $hasId }
+    $hasId = $unavailable = $false
+    $name = [LlamaGui.MoveProof]::DirectoryFileSystem($folder, [ref]$hasId, [ref]$unavailable)
+    return @{ Name = $name; HasId = $hasId; Unavailable = $unavailable }
+}
+
+# Use the error we already have. Looking up the root again can block on an offline share.
+function Test-DriveUnavailable($problem) {
+    $cause = $problem.Exception.GetBaseException()
+    return ($problem.Exception.Message -ceq $script:unavailableDrive -or
+        $cause -is [System.Management.Automation.DriveNotFoundException] -or [LlamaGui.MoveProof]::DriveUnavailable($cause))
 }
 
 function Get-TransferVolumeProblem([string]$folder) {
     try { $volume = & $script:readTransferVolume $folder }
-    catch { return $script:unverifiedDrive }
+    catch {
+        if (Test-DriveUnavailable $_) { return $script:unavailableDrive }
+        return $script:unverifiedDrive
+    }
+    if ($volume.Unavailable -is [bool] -and $volume.Unavailable) { return $script:unavailableDrive }
     $name = $volume.Name
     if ($name -isnot [string]) { return $script:unverifiedDrive }
     $ignoreCase = [StringComparison]::OrdinalIgnoreCase
@@ -4829,7 +4841,18 @@ function Get-TransferVolumeProblem([string]$folder) {
     }
 }
 
-function Assert-DatasetVolume([string]$folder) {
+function Assert-DatasetVolume([string]$folder, $manifest, $admission = $null) {
+    if ($null -ne $admission) {
+        $request = $admission.Request
+        $approved = $request.Approved
+        if (-not $request.Download -or -not $approved.Started -or
+            -not [object]::ReferenceEquals($approved, $admission.Plan) -or
+            -not [object]::ReferenceEquals($manifest, $request.Tree.Manifest) -or
+            -not [object]::ReferenceEquals($manifest, $approved.Manifest) -or
+            -not $folder.Equals($admission.Folder) -or -not $folder.Equals($approved.State.Parts) -or
+            -not (Test-DatasetRequest $request)) { throw 'The split changed. Select it again.' }
+        return
+    }
     $problem = Get-TransferVolumeProblem $folder
     if ($problem) { throw $problem }
 }
@@ -5077,7 +5100,10 @@ function Get-TransferPlan($t, $claims = $null) {
         $p.Have = [long]$f.Size
         $p.Action = Get-PartAction $p.Have $t.Size
         $p.Reason = ''
-    } catch { $p.Action = 'blocked'; $p.Have = 0L }
+    } catch {
+        $p.Action = 'blocked'; $p.Have = 0L
+        if (Test-DriveUnavailable $_) { $p.Reason = $script:unavailableDrive }
+    }
     return $p
 }
 
@@ -5306,6 +5332,7 @@ function Get-ModelFileState($model, [string]$repo, $claims = $null, $catalog = $
             if (-not (Test-ModelOwner $data $final $repo ($plan.Facts -and -not $plan.Mark))) { throw 'Uncertain source.' }
         } catch {
             $plan = [pscustomobject]@{ Action = 'blocked'; Have = 0L; Reason = 'Check the files or choose another folder.' }
+            if (Test-DriveUnavailable $_) { $plan.Reason = $script:unavailableDrive }
         }
         $state = if (Test-Path -LiteralPath $final) { if ($record.repo -ceq $repo -and (Test-FileRecord $record $repo $f $final)) { 'verified' } else { 'unknown' } }
                  elseif ($plan.Action -in 'restart', 'check') { $plan.Action }
@@ -6176,7 +6203,14 @@ function Test-DatasetFolders($folder, $refusal = $null) {
                 return $false
             }
             if (-not ($attr -band [IO.FileAttributes]::Directory)) { return $false }
-        } catch [IO.DirectoryNotFoundException], [IO.FileNotFoundException] { }
+        } catch {
+            $cause = $_.Exception.GetBaseException()
+            if ($cause -is [IO.DirectoryNotFoundException] -or $cause -is [IO.FileNotFoundException]) {
+                if (-not $path.Equals([IO.Path]::GetPathRoot($path))) { continue }
+            } elseif (-not (Test-DriveUnavailable $_)) { throw }
+            if ($null -ne $refusal) { $refusal.Reason = $script:unavailableDrive }
+            return $false
+        }
     }
     return $true
 }
@@ -6227,12 +6261,13 @@ function Close-DatasetHandle($plan) {
     if ($plan.Handle) { $plan.Handle.Dispose(); $plan.Handle = $null }
 }
 
-function Open-DatasetHandle($plan) {
+function Open-DatasetHandle($plan, $admission = $null) {
     $marker = $plan.State.Marker
     $folder = [IO.Path]::GetDirectoryName($marker)
     $refusal = @{ Reason = 'The folder changed.' }
     if (-not (Test-DatasetFolders $folder $refusal)) { throw $refusal.Reason }
-    Assert-DatasetVolume $folder
+    if ($admission -and -not [object]::ReferenceEquals($plan, $admission.Plan)) { throw 'The split changed. Select it again.' }
+    Assert-DatasetVolume $folder $plan.Manifest $admission
     $share = if ($plan.ReadOnly) { 'Read' } else { 'None' }
     $h = [IO.File]::Open($marker, 'Open', 'Read', $share)
     try {
@@ -6343,7 +6378,7 @@ function Assert-DatasetBatch($op, $stepNow = $null) {
     Assert-DatasetOwner $plan
     Assert-DatasetCatalog $plan
     $state = Measure-DatasetFiles $plan.Manifest $plan.Record $plan.Handle
-    if ($state.Reason -ceq $script:datasetLinkProblem) { throw $script:datasetLinkProblem }
+    if ($state.Reason -cin $script:datasetLinkProblem, $script:unavailableDrive) { throw $state.Reason }
     if (-not $state.Owned -or $state.State -eq 'Unavailable' -or $state.Rows.Count -ne $plan.Members.Count) {
         throw 'The split folder changed. Check the files again.'
     }
@@ -6380,7 +6415,13 @@ function Start-DatasetTransfer($plan) {
     $plan.Started = $true
     $claims = $null; $op = $null
     try {
-        Assert-DatasetConsent $plan
+        # Only the synchronous call from Confirm-DatasetRequest has a live approval.
+        # The plan was rebuilt and its exact parts folder checked after the answer.
+        $admission = $null
+        if ($script:dPending.Download -and [object]::ReferenceEquals($script:dPending.Approved, $plan)) {
+            $admission = @{ Request = $script:dPending; Plan = $plan; Folder = $plan.State.Parts }
+        }
+        Assert-DatasetConsent $plan $admission
         $m = $plan.Manifest
         $curl = Join-Path $env:SystemRoot 'System32\curl.exe'
         $cert = Join-Path $env:SystemRoot 'System32\certutil.exe'
@@ -6389,8 +6430,8 @@ function Start-DatasetTransfer($plan) {
         }
         if (Test-WorkRuns) { return }
         $refusal = @{ Reason = 'The folder changed.' }
-        if (-not $plan.Owner -and -not (New-DatasetStage $m -Absent -Refusal $refusal)) { throw $refusal.Reason }
-        Open-DatasetHandle $plan
+        if (-not $plan.Owner -and -not (New-DatasetStage $m -Absent -Refusal $refusal -Admission $admission)) { throw $refusal.Reason }
+        Open-DatasetHandle $plan $admission
         Assert-DatasetOwner $plan
         Assert-DatasetCatalog $plan
         if (Test-WorkRuns) { return }
@@ -6458,7 +6499,8 @@ function Start-DatasetTransfer($plan) {
         }
     } catch {
         $message = $_.Exception.Message
-        $known = $message -cin $script:unsupportedDrive, $script:unverifiedDrive, $script:datasetLinkProblem
+        if (Test-DriveUnavailable $_) { $message = $script:unavailableDrive }
+        $known = $message -cin $script:unsupportedDrive, $script:unverifiedDrive, $script:unavailableDrive, $script:datasetLinkProblem
         if ($op -and [object]::ReferenceEquals($script:dl.Transfer, $op)) {
             if ($known) { Stop-SetupWork $message } else { Stop-SetupWork 'Check the files and try again.' }
         } elseif ($known) { Set-DatasetsStatus $message }
@@ -6711,7 +6753,10 @@ function Measure-DatasetFiles($manifest, $record, $handle = $null) {
             Dir = $dir; Parts = $parts; Marker = $marker; Rows = $rows
             Bytes = $manifest.Bytes; Need = $need; Have = $manifest.Bytes - $need
         }
-    } catch { return $bad }
+    } catch {
+        if (Test-DriveUnavailable $_) { $bad.Reason = $script:unavailableDrive }
+        return $bad
+    }
 }
 
 # One version of a split can be active in each models folder. Match the spelling used by its identity.
@@ -6808,15 +6853,17 @@ function Save-DatasetInstallation($manifest, $checked, $publication = $null) {
 }
 
 # Publish the owner mark with a new empty folder. Never add a mark to an existing folder.
-function New-DatasetStage($manifest, [switch]$Absent, $refusal = $null) {
+function New-DatasetStage($manifest, [switch]$Absent, $refusal = $null, $admission = $null) {
     if (Test-UserFileBlocked $script:datasetsFile) { return $false }
     $state = Get-DatasetFileState $manifest
     if ($state.State -eq 'Unavailable') {
-        if ($null -ne $refusal -and $state.Reason -ceq $script:datasetLinkProblem) { $refusal.Reason = $script:datasetLinkProblem }
+        if ($null -ne $refusal -and $state.Reason -cin $script:datasetLinkProblem, $script:unavailableDrive) {
+            $refusal.Reason = $state.Reason
+        }
         return $false
     }
     if ($state.Owned) { return (-not $Absent) }
-    Assert-DatasetVolume $state.Parts
+    Assert-DatasetVolume $state.Parts $manifest $admission
     $base = [IO.Path]::GetDirectoryName($state.Dir)
     $temp = [IO.Path]::Combine($base, [guid]::NewGuid().ToString('N'))
     $parts = [IO.Path]::Combine($temp, 'parts')
@@ -6835,7 +6882,10 @@ function New-DatasetStage($manifest, [switch]$Absent, $refusal = $null) {
         [IO.Directory]::Move($temp, $state.Dir)
         $created = $false
         return $true
-    } catch { return $false }
+    } catch {
+        if ($null -ne $refusal -and (Test-DriveUnavailable $_)) { $refusal.Reason = $script:unavailableDrive }
+        return $false
+    }
     finally {
         if ($created) {
             try {
@@ -8020,14 +8070,14 @@ function Get-DatasetEntryKey($data, $manifest) {
     return ''
 }
 
-function Get-DatasetPlan($manifest) {
+function Get-DatasetPlan($manifest, $admission = $null) {
     $data = Get-DatasetsData -Fresh
     if (-not $data) { throw 'Forge could not read the saved datasets. Check the file and try again.' }
     $key = Get-DatasetEntryKey $data $manifest
     $record = if ($key) { $key | ConvertFrom-Json -AsHashtable }
     $state = Get-DatasetFileState $manifest
     if ($state.Installed) { throw 'This split is already installed.' }
-    if ($state.Reason -ceq $script:datasetLinkProblem) { throw $script:datasetLinkProblem }
+    if ($state.Reason -cin $script:datasetLinkProblem, $script:unavailableDrive) { throw $state.Reason }
     if (-not $state.Id) { throw 'Forge could not check this folder. Close other downloads and try again.' }
     $readOnly = $false
     if ($state.State -eq 'Unavailable') {
@@ -8042,12 +8092,12 @@ function Get-DatasetPlan($manifest) {
         })
         $record = @{ id = $state.Id; files = $files }
         $state = Measure-DatasetFiles $manifest $record
-        if ($state.Reason -ceq $script:datasetLinkProblem) { throw $script:datasetLinkProblem }
+        if ($state.Reason -cin $script:datasetLinkProblem, $script:unavailableDrive) { throw $state.Reason }
         if (-not $state.Complete) { throw 'Forge will leave this folder alone. Check the files of the split.' }
         $readOnly = $true
     }
     # Consent and the transfer entry both rebuild this plan before they use the owner.
-    Assert-DatasetVolume $state.Parts
+    Assert-DatasetVolume $state.Parts $manifest $admission
     $plan = @{
         Id = $state.Id; Manifest = $manifest; State = $state; Dir = $state.Dir; ReadOnly = $readOnly; Record = $record
         Catalog = [IO.File]::Exists($script:datasetsFile); Entry = $key; Store = $script:datasetsFile
@@ -8094,10 +8144,12 @@ function Assert-DatasetSpace($plan) {
     }
 }
 
-function Assert-DatasetConsent($plan) {
+function Assert-DatasetConsent($plan, $admission = $null) {
     if (Test-UserFileBlocked $script:datasetsFile) { throw $script:datasetTestLimit }
-    $fresh = Get-DatasetPlan $plan.Manifest
+    $fresh = Get-DatasetPlan $plan.Manifest $admission
     if (-not $plan.Id.Equals($fresh.Id) -or -not $plan.Store.Equals($fresh.Store) -or
+        -not $fresh.Dir.Equals($plan.Dir) -or -not $fresh.State.Parts.Equals($plan.State.Parts) -or
+        -not $fresh.State.Marker.Equals($plan.State.Marker) -or
         ($plan.Catalog -and -not $fresh.Catalog) -or -not $plan.Entry.Equals($fresh.Entry) -or -not $plan.Mapping.Equals($fresh.Mapping) -or
         $plan.ReadOnly -ne $fresh.ReadOnly -or $plan.Need -ne $fresh.Need -or
         -not (Test-ModelFileProof $plan.Owner $plan.State.Marker)) { throw 'The saved split changed. Select it again.' }
@@ -8146,6 +8198,7 @@ function Confirm-DatasetRequest($pending) {
 
 # Preserve Forge's own refusals. A system error can include a local path and a long call trace.
 function Get-DatasetProblem($problem) {
+    if (Test-DriveUnavailable $problem) { return $script:unavailableDrive }
     if ($problem.Exception.GetType() -eq [System.Management.Automation.RuntimeException] -and
         $problem.Exception.Message -notmatch '[\\/]') { return $problem.Exception.Message }
     return 'Forge could not check this split. Close programs using the files and try again.'
@@ -8965,6 +9018,7 @@ function Assert-ModelPlan($view, $claims = $null, $stepNow = $null, [switch]$Spa
             -not [object]::ReferenceEquals($script:dl.View, $view)) { throw $changed }
     }
     $fresh = Get-ModelFileState $view.Model $repo $claims
+    if ($fresh.Blocked -and $fresh.Notice -ceq $script:unavailableDrive) { throw $script:unavailableDrive }
     if ($fresh.Blocked -or $fresh.Dir -cne $view.Dir -or $fresh.Rows.Count -ne $view.Rows.Count) { throw $changed }
     for ($i = 0; $i -lt $fresh.Rows.Count; $i++) {
         $before = $view.Rows[$i]; $now = $fresh.Rows[$i]
@@ -9198,12 +9252,16 @@ function Start-ModelDownload($model, [string]$repo, [switch]$Confirmed, $View = 
         Set-ModelsStatus 'Select the model again to see its current files.'
         return
     }
-    if ($View) {
-        try { Assert-ModelPlan $View } catch { Set-ModelsStatus 'Select the model again to see its current files.'; return }
+    try {
+        if ($View) { Assert-ModelPlan $View }
+        $fs = Get-ModelFileState $model $repo
+        if ($fs.Blocked) { Set-ModelsStatus $fs.Notice; return }
+        Assert-ModelPlan $fs
+    } catch {
+        if (Test-DriveUnavailable $_) { Set-ModelsStatus $script:unavailableDrive }
+        else { Set-ModelsStatus 'Select the model again to see its current files.' }
+        return
     }
-    $fs = Get-ModelFileState $model $repo
-    if ($fs.Blocked) { Set-ModelsStatus $fs.Notice; return }
-    try { Assert-ModelPlan $fs } catch { Set-ModelsStatus 'Select the model again to see its current files.'; return }
     $dir = $fs.Dir
     $files = @($fs.Rows | Where-Object { $_.State -ne 'verified' })
     if (-not $files.Count) { Set-ModelsStatus "$($model.Name) is on this computer already."; return }
@@ -9213,6 +9271,7 @@ function Start-ModelDownload($model, [string]$repo, [switch]$Confirmed, $View = 
         $t = $row.Plan.Target
         try { $installed = Get-ModelFileProof $row.Path $row.Installed }
         catch {
+            if (Test-DriveUnavailable $_) { Set-ModelsStatus $script:unavailableDrive; return }
             $reason = "A program uses $($row.Name) or the file changed. Check the file and select the model again."
             if ($fs.Resume) { $reason += ' Press Continue to try again.' }
             Set-ModelsStatus $reason
@@ -9226,7 +9285,11 @@ function Start-ModelDownload($model, [string]$repo, [switch]$Confirmed, $View = 
             }
             if ([bool]$accepted.Record -ne [bool]$row.Plan.Mark) { throw 'The record changed.' }
             $t | Add-Member NoteProperty Accepted $accepted
-        } catch { Set-ModelsStatus 'Check the files and select the model again.'; return }
+        } catch {
+            if (Test-DriveUnavailable $_) { Set-ModelsStatus $script:unavailableDrive }
+            else { Set-ModelsStatus 'Check the files and select the model again.' }
+            return
+        }
     }
     $mm = @($files | Where-Object { $_.Name -like 'mmproj*' })
     $need = Get-DownloadNeed $fs.Rows; $total = [long](($fs.Rows | Measure-Object Size -Sum).Sum)
@@ -9246,8 +9309,10 @@ function Start-ModelDownload($model, [string]$repo, [switch]$Confirmed, $View = 
         return
     }
     if (Test-WorkRuns) { Set-ModelsStatus 'Another task runs now. Try again when it is complete.'; return }
-    $problem = Get-TransferVolumeProblem $dir
-    if ($problem) { Set-ModelsStatus $problem; return }
+    if (-not $Confirmed) {
+        $problem = Get-TransferVolumeProblem $dir
+        if ($problem) { Set-ModelsStatus $problem; return }
+    }
     $claims = $null
     try {
         Assert-ModelPlan $fs -Space
@@ -9256,6 +9321,7 @@ function Start-ModelDownload($model, [string]$repo, [switch]$Confirmed, $View = 
         Assert-ModelPlan $fs $claims -Space
     } catch {
         Close-TransferClaims $claims
+        if (Test-DriveUnavailable $_) { Set-ModelsStatus $script:unavailableDrive; return }
         Set-ModelsStatus 'Check the files and free space, then select the model again.'
         return
     }
@@ -23264,6 +23330,244 @@ if ($SelfTest) {
     try { throw [IO.IOException]::new('C:\fixture\split') }
     catch { $safeProblem = Get-DatasetProblem $_ }
     Assert-Check ($safeProblem -ceq 'Forge could not check this split. Close programs using the files and try again.') 'a system error gives no path or trace (P5Drives-private)'
+
+    # Lose the drive after the control was drawn, or while the question is open.
+    $offlineAdvice = 'Forge cannot reach the download drive. Reconnect the drive or share and try again, or use Change folder on the Models page.'
+    foreach ($probeCase in 'click', 'resume', 'direct', 'plan', 'share', 'answer', 'unknown', 'incompatible') {
+        Invoke-WithModelTransfer {
+            if ($probeCase -eq 'resume') {
+                [IO.File]::WriteAllBytes($part, [byte[]]::new(17))
+                Set-PartSource $part $repo
+            } else { [IO.Directory]::Delete($dir) }
+            $original = Get-CheckCatalogPrint $box
+            Invoke-WithCheckVolume {
+                Show-ModelDetail $detail
+                Update-DetailButtons
+                $button = Get-CheckAction
+                $ready = $button.IsEnabled -and -not $log.Folders.Count -and
+                    $button.Content -ceq $(if ($probeCase -eq 'resume') { 'Continue' } else { 'Download' })
+                $log.Volume = @{ Name = $null; HasId = $false; Unavailable = $true }
+                $expected = $offlineAdvice
+                $late = $probeCase -eq 'answer'
+                if ($late) {
+                    $log.Volume = @{ Name = 'NTFS'; HasId = $true }
+                    $log.During = { $script:transferTest.Volume = @{ Name = $null; HasId = $false; Unavailable = $true } }
+                }
+                if ($probeCase -eq 'unknown') { $log.QueryFailed = $true; $expected = $queryAdvice }
+                if ($probeCase -eq 'incompatible') { $log.Volume = @{ Name = 'exFAT'; HasId = $false }; $expected = $driveAdvice }
+                $facts = $script:readModelFileFacts
+                Set-ModelsStatus ''
+                try {
+                    if ($probeCase -eq 'plan') { $script:readModelFileFacts = { throw [IO.DriveNotFoundException]::new('C:\fixture\lost') } }
+                    if ($probeCase -eq 'share') { $script:readModelFileFacts = { throw [IO.IOException]::new('private share', -2147024843) } }
+                    if ($probeCase -eq 'direct') { Start-ModelDownload $model $repo -Confirmed }
+                    else { Invoke-CheckClick $button }
+                } finally { $script:readModelFileFacts = $facts }
+                $count = if ($probeCase -in 'plan', 'share') { 0 } else { 1 + [int]$late }
+                $checked = $log.Folders.Count -eq $count -and -not @($log.Folders | Where-Object { $_ -cne $dir }).Count
+                Assert-Check ($ready -and $checked -and [bool]$log.Proofs -eq $late -and $log.Questions -eq [int]$late -and
+                    $ui.ModelsText.Text -ceq $expected) "Models gives the right drive advice before starting (P5Probe-model-$probeCase, probes $($log.Folders.Count), questions $($log.Questions), proofs $($log.Proofs))"
+                Assert-Check (-not $log.Claims -and (Test-CheckCatalogIdle) -and $original -ceq (Get-CheckCatalogPrint $box)) "a refused model leaves all files alone (P5Probe-model-kept-$probeCase, starts $($log.Starts.Count), claims $($log.Claims))"
+            }
+        }
+    }
+    foreach ($probeCase in 'prompt', 'confirmed') {
+        Invoke-WithModelTransfer {
+            Invoke-WithCheckVolume {
+                $log.Volume = @{ Name = 'NTFS'; HasId = $true }
+                $log.During = { $script:transferTest.AtQuestion = $script:transferTest.Folders.Count }
+                $prompt = $probeCase -eq 'prompt'
+                Show-ModelDetail $detail
+                if ($prompt) { Invoke-CheckClick (Get-CheckAction) }
+                else { Start-ModelDownload $model $repo -Confirmed }
+                $writer = $log.Starts[0]
+                if ($writer) {
+                    [IO.File]::WriteAllBytes($writer.Output, [byte[]]::new(40))
+                    Complete-CheckRun $writer
+                }
+                if ($log.Starts.Count -eq 2) { Complete-CheckRun $log.Starts[1] $sha }
+                Assert-Check ($log.Folders.Count -eq (1 + [int]$prompt) -and $log.Folders[0] -ceq $dir -and
+                    $log.Folders[-1] -ceq $dir -and $log.Questions -eq [int]$prompt -and [int]$log.AtQuestion -eq [int]$prompt -and
+                    $writer.Registered -and $log.Claims -eq 1 -and $log.Proofs -and $log.Starts.Count -eq 2 -and
+                    -not (Test-WorkRuns) -and (Test-FileRecord (Read-ModelOwners).files[$final] $repo $item $final)) "the model checks its own folder once per decision (P5Probe-model-$probeCase, probes $($log.Folders.Count), questions $($log.Questions), starts $($log.Starts.Count))"
+            }
+        }
+    }
+
+    foreach ($probeCase in 'root', 'click', 'resume', 'reply-root', 'reply', 'answer-root', 'answer', 'check', 'direct', 'direct-root') {
+        Invoke-WithSplitControls "probe-$probeCase" {
+            $resume = $probeCase -eq 'resume'
+            $direct = $probeCase -in 'direct', 'direct-root'
+            $ask = $probeCase -in 'answer', 'answer-root', 'check'
+            $reply = $ask -or $probeCase -in 'reply', 'reply-root'
+            $rootLost = $probeCase -like '*root'
+            if ($resume) {
+                Set-CheckSplitParts
+                $prior = Get-DatasetPlan $manifest
+                $prior.Choice = Get-DatasetChoice $v $split
+                $script:dResume = $prior
+            }
+            if ($probeCase -eq 'check') {
+                [void](New-CheckSplitVersion $manifest)
+                [void](New-CheckSplitVersion (Get-CheckIndexManifest @($dsIndexY,$dsIndexX)))
+            }
+            if ($direct) { $approved = Get-DatasetPlan $manifest }
+            $original = Get-CheckCatalogPrint $homeDir
+            Invoke-WithCheckVolume {
+                $first = if ($resume -or $direct) { $state.Parts } else { [IO.Path]::GetDirectoryName($state.Dir) }
+                $log.RootLost = $rootLost -and -not $reply
+                $log.Offline = @{ Name = $null; HasId = $false; Unavailable = $true }
+                $log.Volume = if ($reply) { @{ Name = 'ReFS'; HasId = $true } } else { $log.Offline }
+                $log.Read = $script:readDatasetAttributes
+                $log.RootErrors = 0
+                $calls = $script:dsCalls.Count
+                $pending = $null
+                try {
+                    $script:readDatasetAttributes = {
+                        param($path)
+                        $ev = $script:transferTest
+                        if ($ev.RootLost -and $path -ceq [IO.Path]::GetPathRoot($path)) {
+                            $ev.RootErrors++
+                            if ($probeCase -eq 'reply-root') { throw [IO.IOException]::new('private share', -2147024843) }
+                            if ($probeCase -eq 'direct-root') { throw [IO.DriveNotFoundException]::new('C:\fixture\lost') }
+                            throw [IO.DirectoryNotFoundException]::new('C:\fixture\root')
+                        }
+                        & $ev.Read $path
+                    }
+                    Show-DatasetDetail
+                    Update-DetailButtons
+                    $button = Get-CheckSplitButton
+                    $ready = $button.IsEnabled -and -not $log.Folders.Count -and -not $log.RootErrors -and
+                        $button.Content -ceq $(if ($resume) { 'Continue' } else { 'Download' })
+                    Set-DatasetsStatus ''
+                    if ($ask) {
+                        $q.During = {
+                            $script:transferTest.RootLost = $probeCase -eq 'answer-root'
+                            $script:transferTest.Volume = $script:transferTest.Offline
+                        }
+                    }
+                    if ($direct) { Start-DatasetTransfer $approved }
+                    else {
+                        $pending = Request-CheckButton
+                        if (-not $ask -and $reply) {
+                            $log.RootLost = $rootLost
+                            $log.Volume = $log.Offline
+                        }
+                        if ($pending) { Send-CheckSplit }
+                    }
+                } finally { $script:readDatasetAttributes = $log.Read }
+                $seen = $script:dStatus -ceq $offlineAdvice -and $ui.DatasetsText.Text -ceq $offlineAdvice
+                Update-DatasetsView
+                $requests = $script:dsCalls.Count - $calls
+                $count = 1 + [int]$reply + [int]$ask - [int]$rootLost
+                $checked = $log.Folders.Count -eq $count -and (-not $count -or $log.Folders[0] -ceq $first) -and
+                    ($count -lt 2 -or $log.Folders[1] -ceq $state.Parts) -and ($count -lt 3 -or $log.Folders[2] -ceq $state.Parts)
+                Assert-Check ($ready -and $checked -and [bool]$log.RootErrors -eq $rootLost -and $requests -eq [int]$reply -and
+                    [bool]$pending -eq $reply -and $q.Count -eq [int]$ask -and [bool]$log.Proofs -eq $ask -and
+                    ($probeCase -ne 'check' -or $q.Text.StartsWith('Check files?')) -and $seen -and
+                    $script:dStatus -ceq $offlineAdvice -and $ui.DatasetsText.Text -ceq $offlineAdvice) "Datasets keeps the reconnect advice after redraw (P5Probe-split-$probeCase, probes $($log.Folders.Count), roots $($log.RootErrors), requests $requests, questions $($q.Count), proofs $($log.Proofs))"
+                Assert-Check (-not $pending.Approved -and -not $script:dPending -and -not $script:dQuestion -and
+                    $log.Admissions -eq [int]$direct -and -not $log.Plan.Handle -and -not $log.Claims -and -not $log.Saves -and
+                    -not $log.Moves.Count -and (Test-CheckCatalogIdle) -and $original -ceq (Get-CheckCatalogPrint $homeDir)) "a refused split leaves the owner, catalog and all bytes alone (P5Probe-split-kept-$probeCase, starts $($log.Starts.Count), claims $($log.Claims))"
+            }
+        }
+    }
+
+    # Run the actual admission, staging and owner checks. Use the same simulated children and volume reader.
+    foreach ($probeCase in 'new', 'continue', 'read', 'standalone', 'owner') {
+        Invoke-WithSplitControls "probe-$probeCase" {
+            $direct = $probeCase -in 'standalone', 'owner'
+            $resume = $probeCase -eq 'continue'
+            $readOnly = $probeCase -eq 'read'
+            $empty = $probeCase -in 'new', 'standalone'
+            if ($resume -or $probeCase -eq 'owner') { Set-CheckSplitParts 'abcdefg' '1234567' }
+            if ($resume) {
+                $prior = Get-DatasetPlan $manifest
+                $prior.Choice = Get-DatasetChoice $v $split
+                $script:dResume = $prior
+            }
+            if ($readOnly) {
+                [void](New-CheckSplitVersion $manifest)
+                [void](New-CheckSplitVersion (Get-CheckIndexManifest @($dsIndexY,$dsIndexX)))
+            }
+            if ($direct) { $approved = Get-DatasetPlan $manifest }
+            Invoke-WithCheckVolume {
+                $log.Volume = @{ Name = 'NTFS'; HasId = $true }
+                $q.During = {
+                    $ev = $script:transferTest
+                    $ev.AtQuestion = $ev.Folders.Count
+                    $ev.BeforeStart = $ev.Proofs -and -not $ev.Admissions -and -not $ev.Claims -and -not $ev.Starts.Count
+                }
+                Show-DatasetDetail
+                Update-DetailButtons
+                $button = Get-CheckSplitButton
+                $ready = $button.IsEnabled -and -not $log.Folders.Count -and
+                    $button.Content -ceq $(if ($resume) { 'Continue' } else { 'Download' })
+                $calls = $script:dsCalls.Count
+                if ($direct) { Start-DatasetTransfer $approved }
+                else {
+                    $pending = Request-CheckButton
+                    $ready = $ready -and $pending -and $log.Folders.Count -eq 1 -and -not $log.Proofs -and -not $q.Count
+                    if ($pending) { Send-CheckSplit }
+                    $ready = $ready -and $pending.Approved.Started -and $log.AtQuestion -eq 2 -and $log.BeforeStart
+                }
+                $first = if ($resume -or $direct) { $state.Parts } else { [IO.Path]::GetDirectoryName($state.Dir) }
+                $count = if ($probeCase -eq 'owner') { 2 } else { 3 }
+                $expectedStarts = if ($empty) { 4 } else { 2 }
+                $requests = $script:dsCalls.Count - $calls
+                $atStart = $log.Folders.Count
+                if ($log.Starts.Count) {
+                    if ($empty -and $script:step.Writer) {
+                        Write-CheckIndexBytes $script:step.Run.Runner.Output 'abcdefg'
+                        Complete-CheckSplitStep
+                    }
+                    Complete-CheckSplitStep $dsIndexX
+                    if ($empty -and $script:step.Writer) {
+                        Write-CheckIndexBytes $script:step.Run.Runner.Output '1234567'
+                        Complete-CheckSplitStep
+                    }
+                    Complete-CheckSplitStep $dsIndexY
+                }
+                Assert-Check ($ready -and $requests -eq [int](-not $direct) -and $q.Count -eq $requests -and
+                    $atStart -eq $count -and $log.Folders.Count -eq $count -and $log.Folders[0] -ceq $first -and
+                    $log.Folders[1] -ceq $state.Parts -and $log.Folders[-1] -ceq $state.Parts) "each decision checks its exact folder once (P5Probe-paths-$probeCase, probes $atStart, requests $requests, questions $($q.Count), at question $([int]$log.AtQuestion))"
+                Assert-Check ($log.Admissions -eq 1 -and $log.Plan.ReadOnly -eq $readOnly -and $log.Proofs -and
+                    $log.Claims -eq [int](-not $readOnly) -and $log.Starts.Count -eq $expectedStarts -and $log.Commits -eq 1 -and
+                    $log.Plan.Confirmed -and (Test-CheckSplitEnd)) "the checked split still verifies both files and saves once (P5Probe-complete-$probeCase, starts $($log.Starts.Count), claims $($log.Claims), proofs $($log.Proofs), commits $($log.Commits))"
+            }
+        }
+    }
+
+    Invoke-WithSplitControls 'probe-exception' {
+        $log.Other = Get-CheckIndexManifest @($dsIndexY,$dsIndexX)
+        $otherParts = (Get-DatasetFileState $log.Other).Parts
+        $original = Get-CheckCatalogPrint $homeDir
+        Invoke-WithCheckVolume {
+            $log.Volume = @{ Name = 'NTFS'; HasId = $true }
+            $admit = $log.Admit
+            try {
+                # An independent plan for another target fails inside the accepted call.
+                $log.Admit = {
+                    $ev = $script:transferTest
+                    $ev.Volume = @{ Name = $null; HasId = $false; Unavailable = $true }
+                    [void](Get-DatasetPlan $ev.Other)
+                }
+                $pending = Request-CheckButton
+                if ($pending) { Send-CheckSplit }
+            } finally { $log.Admit = $admit }
+            $stopped = $pending.Approved -and -not $script:dPending -and $ui.DatasetsText.Text -ceq $offlineAdvice -and
+                $log.Folders.Count -eq 4 -and $otherParts -cne $state.Parts -and $log.Folders[3] -ceq $otherParts
+            Set-DatasetsStatus ''
+            if ($pending.Approved) { Start-DatasetTransfer $pending.Approved }
+            $fresh = $log.Folders.Count -eq 5 -and $log.Folders[4] -ceq $state.Parts -and $ui.DatasetsText.Text -ceq $offlineAdvice
+            Set-DatasetsStatus ''
+            $again = Request-CheckButton
+            Assert-Check ($stopped -and $fresh -and -not $again -and $log.Folders.Count -eq 6 -and
+                $log.Folders[5] -ceq [IO.Path]::GetDirectoryName($state.Dir) -and $ui.DatasetsText.Text -ceq $offlineAdvice -and
+                $q.Count -eq 1 -and -not $log.Claims -and -not $log.Saves -and -not $log.Moves.Count -and
+                (Test-CheckCatalogIdle) -and $original -ceq (Get-CheckCatalogPrint $homeDir)) "another folder, direct retry and new request cannot inherit approval (P5Probe-exception, probes $($log.Folders.Count), stopped $stopped, fresh $fresh)"
+        }
+    }
 
     function Test-CheckSplitLocks($planNow) {
         if ($planNow.Handle -or $script:activeTransfer -or $script:dl -or $script:step -or $script:steps.Count -or

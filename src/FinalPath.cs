@@ -52,30 +52,90 @@ namespace LlamaGui {
             public byte PendingDelete, Directory;
         }
 
-        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, ExactSpelling = true, SetLastError = true)]
         static extern SafeFileHandle CreateFileW(string name, uint access, uint share, IntPtr security, uint disposition, uint flags, IntPtr template);
 
         [DllImport("kernel32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
         static extern uint GetFinalPathNameByHandleW(SafeFileHandle file, System.Text.StringBuilder path, uint size, uint flags);
 
-        [DllImport("kernel32.dll", EntryPoint = "GetFileInformationByHandleEx")]
+        [DllImport("kernel32.dll", EntryPoint = "GetFileInformationByHandleEx", SetLastError = true)]
         static extern bool ReadId(SafeFileHandle file, int kind, out Identity value, int size);
 
         [DllImport("kernel32.dll", EntryPoint = "GetFileInformationByHandleEx")]
         static extern bool ReadBasic(SafeFileHandle file, int kind, out Basic value, int size);
 
-        [DllImport("kernel32.dll", EntryPoint = "GetFileInformationByHandleEx")]
+        [DllImport("kernel32.dll", EntryPoint = "GetFileInformationByHandleEx", SetLastError = true)]
         static extern bool ReadStandard(SafeFileHandle file, int kind, out Standard value, int size);
 
         [DllImport("kernel32.dll")]
         static extern bool SetFileTime(SafeFileHandle file, ref long created, IntPtr accessed, IntPtr written);
 
-        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, ExactSpelling = true, SetLastError = true)]
         static extern bool GetVolumeInformationByHandleW(SafeFileHandle file, IntPtr label, uint labelSize,
             IntPtr serial, IntPtr longestName, IntPtr flags, System.Text.StringBuilder name, uint size);
 
-        // Only a missing child lets us try its parent. An unreadable folder can be on another volume.
+        // Only explicit device, network and timeout errors mean the drive is unavailable.
+        // Access denied or an unknown failure cannot tell us anything about file IDs.
+        static bool Offline(int error) {
+            switch (error) {
+                case 15: case 21: case 55: case 1167: // invalid drive, not ready, no device, disconnected
+                case 53: case 64: case 67: case 1201: // network path or share lost
+                case 1222: case 1231: case 1232: case 2250: // network, host or connection unavailable
+                case 121: case 1460: // timeout
+                    return true;
+                default: return false;
+            }
+        }
+
+        public static bool DriveUnavailable(Exception error) {
+            return error is System.IO.DriveNotFoundException || error is TimeoutException ||
+                (error is System.IO.IOException && ((uint)error.HResult >> 16) == 0x8007 && Offline(error.HResult & 0xffff));
+        }
+
+        static int probing;
+
         public static string DirectoryFileSystem(string path, out bool hasId) {
+            bool unavailable;
+            return DirectoryFileSystem(path, out hasId, out unavailable);
+        }
+
+        public static string DirectoryFileSystem(string path, out bool hasId, out bool unavailable) {
+            return ProbeDirectory(path, System.IO.File.GetAttributes, out hasId, out unavailable);
+        }
+
+        static string ProbeDirectory(string path, Func<string, System.IO.FileAttributes> attributes,
+            out bool hasId, out bool unavailable) {
+            // A local directory normally answers immediately. Allow a quarter second for a cold
+            // lookup, including scheduling. Windows can continue waiting for a disconnected share.
+            const int budget = 250;
+            hasId = false;
+            unavailable = true;
+            if (System.Threading.Interlocked.CompareExchange(ref probing, 1, 0) != 0) return null;
+            bool id = false, offline = false;
+            System.Threading.Tasks.Task<string> read;
+            var clock = System.Diagnostics.Stopwatch.StartNew();
+            try {
+                read = System.Threading.Tasks.Task.Run(() => {
+                    try { return ReadDirectory(path, attributes, out id, out offline); }
+                    finally { System.Threading.Volatile.Write(ref probing, 0); }
+                });
+            } catch {
+                System.Threading.Volatile.Write(ref probing, 0);
+                unavailable = false;
+                return null;
+            }
+            // Keep the slot until the worker exits. Only this caller can use its answer.
+            int left = budget - (int)clock.ElapsedMilliseconds;
+            if (left <= 0 || !read.Wait(left) || clock.ElapsedMilliseconds >= budget) return null;
+            unavailable = offline;
+            hasId = id;
+            return read.Result;
+        }
+
+        // Only a missing child lets us try its parent. An unreadable folder can be on another volume.
+        static string ReadDirectory(string path, Func<string, System.IO.FileAttributes> attributes,
+            out bool hasId, out bool unavailable) {
+            unavailable = false;
             hasId = false;
             if (string.IsNullOrEmpty(path) || path.IndexOf('\0') >= 0 || !System.IO.Path.IsPathFullyQualified(path) ||
                 path.StartsWith(@"\\.\", StringComparison.Ordinal) || path.StartsWith(@"\\?\", StringComparison.Ordinal)) return null;
@@ -90,32 +150,41 @@ namespace LlamaGui {
                 }
                 while (path != null) {
                     try {
-                        if ((System.IO.File.GetAttributes(path) & System.IO.FileAttributes.Directory) == 0) return null;
+                        if ((attributes(path) & System.IO.FileAttributes.Directory) == 0) return null;
                         break;
                     } catch (System.IO.IOException error) {
+                        if (DriveUnavailable(error)) { unavailable = true; return null; }
                         if (!(error is System.IO.FileNotFoundException || error is System.IO.DirectoryNotFoundException)) return null;
                         path = System.IO.Path.GetDirectoryName(path);
                     }
                 }
-                if (path == null) return null;
+                if (path == null) { unavailable = true; return null; }
                 // Follow a mounted folder. Ask the same open directory for the name and FileIdInfo.
                 path = unc ? @"\\?\UNC\" + path.Substring(2) : @"\\?\" + path;
                 const uint readAttributes = 0x80, shareAll = 7, existing = 3, backupSemantics = 0x02000000;
                 using (var folder = CreateFileW(path, readAttributes, shareAll, IntPtr.Zero, existing, backupSemantics, IntPtr.Zero)) {
                     Standard info;
-                    if (folder.IsInvalid || !ReadStandard(folder, 1, out info, Marshal.SizeOf(typeof(Standard))) ||
-                        info.Directory == 0 || info.PendingDelete != 0) return null;
+                    if (folder.IsInvalid || !ReadStandard(folder, 1, out info, Marshal.SizeOf(typeof(Standard)))) {
+                        unavailable = Offline(Marshal.GetLastWin32Error());
+                        return null;
+                    }
+                    if (info.Directory == 0 || info.PendingDelete != 0) return null;
                     var name = new System.Text.StringBuilder(261);
                     if (!GetVolumeInformationByHandleW(folder, IntPtr.Zero, 0, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero,
-                        name, (uint)name.Capacity) || name.Length == 0) return null;
+                        name, (uint)name.Capacity)) {
+                        unavailable = Offline(Marshal.GetLastWin32Error());
+                        return null;
+                    }
+                    if (name.Length == 0) return null;
                     Identity id;
-                    hasId = ReadId(folder, 18, out id, Marshal.SizeOf(typeof(Identity))) && (id.Low != 0 || id.High != 0);
+                    if (ReadId(folder, 18, out id, Marshal.SizeOf(typeof(Identity)))) hasId = id.Low != 0 || id.High != 0;
+                    else if (Offline(Marshal.GetLastWin32Error())) { unavailable = true; return null; }
                     return name.ToString();
                 }
-            } catch (System.IO.IOException) { return null; }
-            catch (UnauthorizedAccessException) { return null; }
-            catch (ArgumentException) { return null; }
-            catch (NotSupportedException) { return null; }
+            } catch (Exception error) {
+                unavailable = DriveUnavailable(error);
+                return null;
+            }
         }
 
         struct Facts {
