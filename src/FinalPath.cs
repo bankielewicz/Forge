@@ -100,36 +100,56 @@ namespace LlamaGui {
         }
 
         public static string DirectoryFileSystem(string path, out bool hasId, out bool unavailable) {
-            return ProbeDirectory(path, System.IO.File.GetAttributes, out hasId, out unavailable);
+            string retry;
+            string name = DirectoryFileSystem(path, out hasId, out unavailable, out retry);
+            // Older callers have just one flag for a drive we cannot check now.
+            unavailable |= retry != null;
+            return name;
+        }
+
+        // A busy reader or a local timeout says nothing about the drive itself.
+        public static string DirectoryFileSystem(string path, out bool hasId, out bool unavailable, out string retry) {
+            return ProbeDirectory(path, System.IO.File.GetAttributes, out hasId, out unavailable, out retry);
         }
 
         static string ProbeDirectory(string path, Func<string, System.IO.FileAttributes> attributes,
-            out bool hasId, out bool unavailable) {
+            out bool hasId, out bool unavailable, out string retry) {
             // A local directory normally answers immediately. Allow a quarter second for a cold
             // lookup, including scheduling. Windows can continue waiting for a disconnected share.
             const int budget = 250;
-            hasId = false;
-            unavailable = true;
-            if (System.Threading.Interlocked.CompareExchange(ref probing, 1, 0) != 0) return null;
-            bool id = false, offline = false;
-            System.Threading.Tasks.Task<string> read;
             var clock = System.Diagnostics.Stopwatch.StartNew();
-            try {
-                read = System.Threading.Tasks.Task.Run(() => {
-                    try { return ReadDirectory(path, attributes, out id, out offline); }
-                    finally { System.Threading.Volatile.Write(ref probing, 0); }
-                });
-            } catch {
-                System.Threading.Volatile.Write(ref probing, 0);
-                unavailable = false;
+            hasId = false;
+            unavailable = false;
+            retry = null;
+            if (System.Threading.Interlocked.CompareExchange(ref probing, 1, 0) != 0) {
+                retry = "busy";
                 return null;
             }
-            // Keep the slot until the worker exits. Only this caller can use its answer.
-            int left = budget - (int)clock.ElapsedMilliseconds;
-            if (left <= 0 || !read.Wait(left) || clock.ElapsedMilliseconds >= budget) return null;
+            string name = null;
+            bool id = false, offline = false;
+            System.Threading.Thread reader;
+            try {
+                reader = new System.Threading.Thread(() => {
+                    try { name = ReadDirectory(path, attributes, out id, out offline); }
+                    catch (Exception error) { id = false; offline = DriveUnavailable(error); }
+                    finally { System.Threading.Volatile.Write(ref probing, 0); }
+                });
+                reader.IsBackground = true;
+                reader.Start();
+            } catch {
+                // No reader started to give the slot back.
+                System.Threading.Volatile.Write(ref probing, 0);
+                return null;
+            }
+            // Only this call owns the answer. The reader keeps the slot even if we stop waiting.
+            long left = budget - clock.ElapsedMilliseconds;
+            if (left <= 0 || !reader.Join((int)left) || clock.ElapsedMilliseconds >= budget) {
+                retry = "timeout";
+                return null;
+            }
             unavailable = offline;
             hasId = id;
-            return read.Result;
+            return name;
         }
 
         // Only a missing child lets us try its parent. An unreadable folder can be on another volume.

@@ -4862,11 +4862,13 @@ function Get-TransferFacts([string]$path) {
 $script:unsupportedDrive = 'This drive does not keep reliable file IDs. On the Models page, use Change folder to select a folder on NTFS or ReFS.'
 $script:unverifiedDrive = 'Forge cannot verify reliable file IDs here. On the Models page, use Change folder to select a folder on NTFS or ReFS.'
 $script:unavailableDrive = 'Forge cannot reach the download drive. Reconnect the drive or share and try again, or use Change folder on the Models page.'
+$script:retryDrive = 'Forge could not finish checking the download drive. Wait a moment and try again.'
 $script:readTransferVolume = {
     param([string]$folder)
     $hasId = $unavailable = $false
-    $name = [LlamaGui.MoveProof]::DirectoryFileSystem($folder, [ref]$hasId, [ref]$unavailable)
-    return @{ Name = $name; HasId = $hasId; Unavailable = $unavailable }
+    $retry = $null
+    $name = [LlamaGui.MoveProof]::DirectoryFileSystem($folder, [ref]$hasId, [ref]$unavailable, [ref]$retry)
+    return @{ Name = $name; HasId = $hasId; Unavailable = $unavailable; Retry = $retry }
 }
 
 # Use the error we already have. Looking up the root again can block on an offline share.
@@ -4882,6 +4884,7 @@ function Get-TransferVolumeProblem([string]$folder) {
         if (Test-DriveUnavailable $_) { return $script:unavailableDrive }
         return $script:unverifiedDrive
     }
+    if ($volume.Retry -cin 'busy', 'timeout') { return $script:retryDrive }
     if ($volume.Unavailable -is [bool] -and $volume.Unavailable) { return $script:unavailableDrive }
     $name = $volume.Name
     if ($name -isnot [string]) { return $script:unverifiedDrive }
@@ -6563,7 +6566,8 @@ function Start-DatasetTransfer($plan) {
     } catch {
         $message = $_.Exception.Message
         if (Test-DriveUnavailable $_) { $message = $script:unavailableDrive }
-        $known = $message -cin $script:unsupportedDrive, $script:unverifiedDrive, $script:unavailableDrive, $script:datasetLinkProblem
+        $known = $message -cin $script:unsupportedDrive, $script:unverifiedDrive, $script:unavailableDrive,
+            $script:retryDrive, $script:datasetLinkProblem
         if ($op -and [object]::ReferenceEquals($script:dl.Transfer, $op)) {
             if ($known) { Stop-SetupWork $message } else { Stop-SetupWork 'Check the files and try again.' }
         } elseif ($known) { Set-DatasetsStatus $message }
@@ -23853,6 +23857,121 @@ if ($SelfTest) {
                 $log.Folders[5] -ceq [IO.Path]::GetDirectoryName($state.Dir) -and $ui.DatasetsText.Text -ceq $offlineAdvice -and
                 $q.Count -eq 1 -and -not $log.Claims -and -not $log.Saves -and -not $log.Moves.Count -and
                 (Test-CheckCatalogIdle) -and $original -ceq (Get-CheckCatalogPrint $homeDir)) "another folder, direct retry and new request cannot inherit approval (P5Probe-exception, probes $($log.Folders.Count), stopped $stopped, fresh $fresh)"
+        }
+    }
+
+    # Hold the real reader without a remote path. Only .NET runs on the background thread.
+    $retryAdvice = 'Forge could not finish checking the download drive. Wait a moment and try again.'
+    $holdReader = [Threading.ManualResetEventSlim]::new()
+    $moveType = [LlamaGui.MoveProof]
+    $probeMethod = $moveType.GetMethod('ProbeDirectory', [Reflection.BindingFlags]'NonPublic,Static')
+    $readerSlot = $moveType.GetField('probing', [Reflection.BindingFlags]'NonPublic,Static')
+    try {
+        $probeExpr = [Linq.Expressions.Expression]
+        $waitMethod = $holdReader.GetType().GetMethod('Wait', [type[]]@([int]))
+        $waitCall = $probeExpr::Call($probeExpr::Constant($holdReader), $waitMethod, [Linq.Expressions.Expression[]]@($probeExpr::Constant(10000)))
+        $probeBody = $probeExpr::Block([Linq.Expressions.Expression[]]@($waitCall, $probeExpr::Constant([IO.FileAttributes]::Normal)))
+        $probePath = $probeExpr::Parameter([string], 'path')
+        $probeArgs = [object[]]::new($probeMethod.GetParameters().Length)
+        $probeArgs[0] = $checkTransferTemp
+        $probeArgs[1] = $probeExpr::Lambda([Func[string,IO.FileAttributes]], $probeBody, [Linq.Expressions.ParameterExpression[]]@($probePath)).Compile()
+        $lateName = $probeMethod.Invoke($null, $probeArgs)
+        $busyVolume = & $script:readTransferVolume $checkTransferTemp
+        $busyProblem = Get-TransferVolumeProblem $checkTransferTemp
+    } finally {
+        $holdReader.Set()
+        $released = [Threading.SpinWait]::SpinUntil([Func[bool]]{ $readerSlot.GetValue($null) -eq 0 }, 4000)
+        if ($released) { $holdReader.Dispose() }
+    }
+    Assert-Check (-not $lateName -and -not $probeArgs[2] -and -not $probeArgs[3] -and $probeArgs[4] -ceq 'timeout' -and
+        -not $busyVolume.Name -and -not $busyVolume.HasId -and -not $busyVolume.Unavailable -and $busyVolume.Retry -ceq 'busy' -and
+        $busyProblem -ceq $retryAdvice) "the public drive check reports a busy reader while the first check is late (P5Reader-native, busy $($busyVolume.Retry), reconnect $($busyVolume.Unavailable))"
+    $retryVolume = & $script:readTransferVolume $checkTransferTemp
+    Assert-Check ($released -and $retryVolume.HasId -and $retryVolume.Name -cin 'NTFS','ReFS' -and
+        -not $retryVolume.Unavailable -and -not $retryVolume.Retry) 'the same folder supplies its real file ID on retry (P5Reader-released)'
+
+    foreach ($readerCase in 'busy', 'timeout') {
+        $interrupted = if ($readerCase -eq 'busy') { $busyVolume }
+            else { @{ Name = $null; HasId = $false; Unavailable = $false; Retry = 'timeout' } }
+        foreach ($readerPhase in 'click', 'direct', 'answer') {
+            Invoke-WithModelTransfer {
+                [IO.Directory]::Delete($dir)
+                $original = Get-CheckCatalogPrint $box
+                Invoke-WithCheckVolume {
+                    Show-ModelDetail $detail
+                    Update-DetailButtons
+                    $button = Get-CheckAction
+                    $ready = $button.IsEnabled -and -not $log.Folders.Count
+                    $asked = $readerPhase -eq 'answer'
+                    $log.Volume = $interrupted
+                    if ($asked) {
+                        $log.Volume = @{ Name = 'NTFS'; HasId = $true }
+                        $log.During = { $script:transferTest.Volume = $interrupted }
+                    }
+                    Set-ModelsStatus ''
+                    if ($readerPhase -eq 'direct') { Start-ModelDownload $model $repo -Confirmed }
+                    else { Invoke-CheckClick $button }
+                    $checked = $log.Folders.Count -eq (1 + [int]$asked) -and $log.Folders[0] -ceq $dir -and $log.Folders[-1] -ceq $dir
+                    Assert-Check ($ready -and $checked -and $log.Questions -eq [int]$asked -and [bool]$log.Proofs -eq $asked -and
+                        $ui.ModelsText.Text -ceq $retryAdvice) "Models offers a retry at the failed check (P5Reader-model-$readerCase-$readerPhase, probes $($log.Folders.Count), questions $($log.Questions), reconnect $($ui.ModelsText.Text -ceq $offlineAdvice))"
+                    Assert-Check (-not $log.Claims -and (Test-CheckCatalogIdle) -and $original -ceq (Get-CheckCatalogPrint $box)) "the refused model creates nothing (P5Reader-model-kept-$readerCase-$readerPhase, claims $($log.Claims), starts $($log.Starts.Count))"
+                    if ($asked) {
+                        $log.During = $null; $log.Answer = $false
+                        $log.Volume = @{ Name = 'NTFS'; HasId = $true }
+                        Invoke-CheckClick (Get-CheckAction)
+                        Assert-Check ($log.Folders.Count -eq 3 -and $log.Folders[2] -ceq $dir -and $log.Questions -eq 2 -and
+                            -not $log.Claims -and (Test-CheckCatalogIdle) -and $original -ceq (Get-CheckCatalogPrint $box)) "a model retry checks again before a new question (P5Reader-model-retry-$readerCase)"
+                    }
+                }
+            }
+        }
+        foreach ($readerPhase in 'click', 'direct', 'reply', 'answer') {
+            Invoke-WithSplitControls "reader-$readerCase-$readerPhase" {
+                $direct = $readerPhase -eq 'direct'
+                $asked = $readerPhase -eq 'answer'
+                $reply = $asked -or $readerPhase -eq 'reply'
+                if ($direct) { $approved = Get-DatasetPlan $manifest }
+                $original = Get-CheckCatalogPrint $homeDir
+                Invoke-WithCheckVolume {
+                    Show-DatasetDetail
+                    Update-DetailButtons
+                    $ready = (Get-CheckSplitButton).IsEnabled -and -not $log.Folders.Count
+                    $calls = $script:dsCalls.Count
+                    $pending = $null
+                    $log.Volume = if ($reply) { @{ Name = 'ReFS'; HasId = $true } } else { $interrupted }
+                    Set-DatasetsStatus ''
+                    if ($direct) { Start-DatasetTransfer $approved }
+                    else {
+                        $pending = Request-CheckButton
+                        if ($asked) { $q.During = { $script:transferTest.Volume = $interrupted } }
+                        else { $log.Volume = $interrupted }
+                        if ($pending) { Send-CheckSplit }
+                    }
+                    $seen = $script:dStatus -ceq $retryAdvice -and $ui.DatasetsText.Text -ceq $retryAdvice
+                    Update-DatasetsView
+                    $parent = [IO.Path]::GetDirectoryName($state.Dir)
+                    $first = if ($direct) { $state.Parts } else { $parent }
+                    $requests = $script:dsCalls.Count - $calls
+                    $checked = $log.Folders.Count -eq (1 + [int]$reply + [int]$asked) -and $log.Folders[0] -ceq $first -and
+                        (-not $reply -or $log.Folders[1] -ceq $state.Parts) -and (-not $asked -or $log.Folders[2] -ceq $state.Parts)
+                    Assert-Check ($ready -and $checked -and $requests -eq [int]$reply -and [bool]$pending -eq $reply -and
+                        $q.Count -eq [int]$asked -and [bool]$log.Proofs -eq $asked -and $seen -and
+                        $script:dStatus -ceq $retryAdvice -and $ui.DatasetsText.Text -ceq $retryAdvice) "Datasets keeps the retry advice after redraw (P5Reader-split-$readerCase-$readerPhase, probes $($log.Folders.Count), requests $requests, questions $($q.Count), reconnect $($script:dStatus -ceq $offlineAdvice))"
+                    Assert-Check (-not $pending.Approved -and -not $script:dPending -and -not $script:dQuestion -and
+                        $log.Admissions -eq [int]$direct -and -not $log.Plan.Handle -and -not $log.Claims -and -not $log.Saves -and
+                        -not $log.Moves.Count -and (Test-CheckCatalogIdle) -and $original -ceq (Get-CheckCatalogPrint $homeDir)) "the refused split creates nothing (P5Reader-split-kept-$readerCase-$readerPhase, claims $($log.Claims), starts $($log.Starts.Count))"
+                    if ($asked) {
+                        $q.During = $null; $q.Yes = $false
+                        $log.Volume = @{ Name = 'ReFS'; HasId = $true }
+                        $again = Request-CheckButton
+                        if ($again) { Send-CheckSplit }
+                        Assert-Check ($again -and -not $again.Approved -and -not $script:dPending -and -not $script:dQuestion -and
+                            $script:dsCalls.Count -eq ($calls + 2) -and $log.Folders.Count -eq 5 -and $log.Folders[3] -ceq $parent -and
+                            $log.Folders[4] -ceq $state.Parts -and $q.Count -eq 2 -and -not $log.Admissions -and -not $log.Claims -and
+                            (Test-CheckCatalogIdle) -and $original -ceq (Get-CheckCatalogPrint $homeDir)) "a new split request checks both folders before asking again (P5Reader-split-retry-$readerCase)"
+                    }
+                }
+            }
         }
     }
 

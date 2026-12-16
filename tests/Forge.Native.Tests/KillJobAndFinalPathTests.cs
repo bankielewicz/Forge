@@ -1,6 +1,7 @@
 using System;
 using System.Diagnostics;
 using System.IO;
+using System.Threading;
 using Microsoft.Win32.SafeHandles;
 using Xunit;
 
@@ -82,10 +83,10 @@ namespace Forge.Native.Tests {
             return d;
         }
 
-        // Inject only the attribute read. A successful lookup still has to open a real directory.
-        delegate string Probe(string path, Func<string, FileAttributes> attributes, out bool hasId, out bool unavailable);
-        static readonly Probe ProbeDirectory = typeof(LlamaGui.MoveProof).GetMethod("ProbeDirectory",
-            System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static).CreateDelegate<Probe>();
+        // Classification has no clock or shared slot. A success still opens a real directory.
+        const System.Reflection.BindingFlags Hidden = System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static;
+        delegate string Read(string path, Func<string, FileAttributes> attributes, out bool hasId, out bool unavailable);
+        static readonly Read ReadDirectory = typeof(LlamaGui.MoveProof).GetMethod("ReadDirectory", Hidden).CreateDelegate<Read>();
 
         [Theory]
         [InlineData(15)]   // invalid drive
@@ -100,7 +101,7 @@ namespace Forge.Native.Tests {
             string dir = NewDir();
             try {
                 int reads = 0;
-                string name = ProbeDirectory(Path.Combine(dir, "child"), path => {
+                string name = ReadDirectory(Path.Combine(dir, "child"), path => {
                     reads++;
                     throw new IOException("offline", unchecked((int)0x80070000) | error);
                 }, out bool hasId, out bool unavailable);
@@ -116,14 +117,14 @@ namespace Forge.Native.Tests {
             string dir = NewDir();
             try {
                 string child = Path.Combine(dir, "child");
-                string name = LlamaGui.MoveProof.DirectoryFileSystem(child, out bool hasId, out bool unavailable);
+                string name = ReadDirectory(child, File.GetAttributes, out bool hasId, out bool unavailable);
                 Assert.True(name == "NTFS" || name == "ReFS");
                 Assert.True(hasId);
                 Assert.False(unavailable);
                 Assert.Empty(Directory.GetFileSystemEntries(dir));
 
                 string last = null;
-                name = ProbeDirectory(child, path => {
+                name = ReadDirectory(child, path => {
                     last = path;
                     throw new DirectoryNotFoundException();
                 }, out hasId, out unavailable);
@@ -142,7 +143,7 @@ namespace Forge.Native.Tests {
                 foreach (Exception error in new Exception[] { new UnauthorizedAccessException(), new IOException(),
                     new IOException("denied", unchecked((int)0x80070005)), new DriveNotFoundException() }) {
                     int reads = 0;
-                    string name = ProbeDirectory(child, path => {
+                    string name = ReadDirectory(child, path => {
                         reads++;
                         if (path == child) throw error;
                         return File.GetAttributes(path);
@@ -156,75 +157,175 @@ namespace Forge.Native.Tests {
             } finally { Directory.Delete(dir); }
         }
 
-        [Fact]
-        public async System.Threading.Tasks.Task DirectoryFileSystem_StalledReaderIsBoundedAndItsLateAnswerIsDiscarded() {
-            string dir = NewDir();
-            using var release = new System.Threading.ManualResetEventSlim();
-            var entered = new System.Threading.Tasks.TaskCompletionSource<bool>(
-                System.Threading.Tasks.TaskCreationOptions.RunContinuationsAsynchronously);
-            try {
-                int extraReads = 0;
-                bool refused = true, responsive;
-                var caller = System.Threading.Tasks.Task.Run(() => {
-                    string name = ProbeDirectory(dir, path => {
-                        entered.TrySetResult(true);
-                        if (!release.Wait(TimeSpan.FromSeconds(10))) throw new IOException();
-                        return File.GetAttributes(path);
-                    }, out bool hasId, out bool unavailable);
-                    return (name, hasId, unavailable);
-                });
-                try {
-                    await entered.Task.WaitAsync(TimeSpan.FromSeconds(4));
-                    var limit = System.Threading.Tasks.Task.Delay(2000);
-                    responsive = await System.Threading.Tasks.Task.WhenAny(caller, limit) == caller;
-                    for (int i = 0; i < 16; i++) {
-                        string name = ProbeDirectory(dir, path => {
-                            System.Threading.Interlocked.Increment(ref extraReads);
-                            return File.GetAttributes(path);
-                        }, out bool hasId, out bool unavailable);
-                        refused &= name == null && !hasId && unavailable;
-                    }
-                    refused &= LlamaGui.MoveProof.DirectoryFileSystem(dir, out bool id, out bool busy) == null && !id && busy;
-                    responsive &= !limit.IsCompleted;
-                } finally { release.Set(); }
-                var answer = await caller.WaitAsync(TimeSpan.FromSeconds(4));
+        static void CheckVolume(string path) {
+            string name = ReadDirectory(path, File.GetAttributes, out bool hasId, out bool unavailable);
+            Assert.True(name == "NTFS" || name == "ReFS", "the test folder is on a supported volume");
+            Assert.True(hasId, "the open directory supplied a file ID");
+            Assert.False(unavailable);
+        }
 
-                // Once the late read finishes, a different answer must come from a new read.
-                int freshReads = 0;
-                var elapsed = Stopwatch.StartNew();
-                do {
-                    string name = ProbeDirectory(dir, path => {
-                        freshReads++;
-                        throw new UnauthorizedAccessException();
-                    }, out bool hasId, out bool unavailable);
-                    Assert.Null(name);
-                    Assert.False(hasId);
-                    if (!unavailable) break;
-                    await System.Threading.Tasks.Task.Delay(10);
-                } while (elapsed.Elapsed < TimeSpan.FromSeconds(3));
-                Assert.Equal(1, freshReads);
-                CheckVolume(dir);
-                Assert.True(responsive, "the caller and retries returned while the reader was still blocked");
-                Assert.Null(answer.name);
-                Assert.False(answer.hasId);
-                Assert.True(answer.unavailable);
-                Assert.True(refused);
-                Assert.Equal(0, extraReads);
+        static void RefuseVolume(string path) {
+            Assert.Null(ReadDirectory(path, File.GetAttributes, out bool hasId, out bool unavailable));
+            Assert.False(hasId);
+            Assert.False(unavailable, "the path itself must be refused on a reachable volume");
+        }
+
+        // Only the wrapper tests use the shared reader. Never clear its slot from a test.
+        delegate string Probe(string path, Func<string, FileAttributes> attributes, out bool hasId, out bool unavailable,
+            out string retry);
+        static readonly Probe ProbeDirectory = typeof(LlamaGui.MoveProof).GetMethod("ProbeDirectory", Hidden).CreateDelegate<Probe>();
+        static readonly System.Reflection.FieldInfo Slot = typeof(LlamaGui.MoveProof).GetField("probing", Hidden);
+
+        static void WaitForReader() {
+            Assert.True(SpinWait.SpinUntil(() => (int)Slot.GetValue(null) == 0, TimeSpan.FromSeconds(3)),
+                "the previous read did not give up its slot");
+        }
+
+        [Fact]
+        public void DirectoryFileSystem_UsesADedicatedBackgroundThread() {
+            string dir = NewDir();
+            try {
+                var caller = Thread.CurrentThread;
+                Thread worker = null;
+                bool background = false, pool = true;
+                string seen = null;
+                string name = ProbeDirectory(dir, path => {
+                    worker = Thread.CurrentThread;
+                    background = worker.IsBackground;
+                    pool = worker.IsThreadPoolThread;
+                    seen = path;
+                    return File.GetAttributes(path);
+                }, out bool hasId, out bool unavailable, out string retry);
+                WaitForReader();
+                Assert.Equal(dir, seen);
+                Assert.NotSame(caller, worker);
+                Assert.True(background, "the reader must not keep Forge open");
+                Assert.False(pool, "the blocking drive read ran on the shared thread pool");
+                Assert.Null(retry);
+                Assert.False(unavailable);
+                Assert.True(name == "NTFS" || name == "ReFS", "the worker did not return the real file system");
+                Assert.True(hasId);
             } finally {
-                release.Set();
+                WaitForReader();
                 Directory.Delete(dir);
             }
         }
 
-        static void CheckVolume(string path) {
-            string name = LlamaGui.MoveProof.DirectoryFileSystem(path, out bool hasId);
-            Assert.True(name == "NTFS" || name == "ReFS", "the test folder is on a supported volume");
-            Assert.True(hasId, "the open directory supplied a file ID");
+        [Fact]
+        public void DirectoryFileSystem_StalledReaderIsBoundedAndItsLateAnswerIsDiscarded() {
+            string dir = NewDir();
+            using var release = new ManualResetEventSlim();
+            using var entered = new ManualResetEventSlim();
+            try {
+                int reads = 0, extraReads = 0;
+                bool refused = true;
+                var elapsed = Stopwatch.StartNew();
+                string late = ProbeDirectory(dir, path => {
+                    Interlocked.Increment(ref reads);
+                    entered.Set();
+                    if (!release.Wait(TimeSpan.FromSeconds(10))) throw new IOException();
+                    return File.GetAttributes(path);
+                }, out bool lateId, out bool offline, out string deadline);
+                long waited = elapsed.ElapsedMilliseconds;
+                Assert.True(entered.Wait(TimeSpan.FromSeconds(4)), "the held attribute read did not start");
+                for (int i = 0; i < 16; i++) {
+                    string name = ProbeDirectory(dir, path => {
+                        Interlocked.Increment(ref extraReads);
+                        return File.GetAttributes(path);
+                    }, out bool hasId, out bool unavailable, out string retry);
+                    refused &= name == null && !hasId && !unavailable && retry == "busy";
+                }
+                string other = LlamaGui.MoveProof.DirectoryFileSystem(dir, out bool id, out bool lost, out string busy);
+                bool legacy = LlamaGui.MoveProof.DirectoryFileSystem(dir, out bool oldId, out bool oldBusy) == null && !oldId && oldBusy;
+                bool responsive = elapsed.Elapsed < TimeSpan.FromSeconds(2);
+                release.Set();
+                WaitForReader();
+
+                // The late success must not hide a new failure on the same path.
+                int freshReads = 0;
+                string seen = null;
+                string denied = ProbeDirectory(dir, path => {
+                    seen = path;
+                    freshReads++;
+                    throw new UnauthorizedAccessException();
+                }, out bool deniedId, out bool missing, out string again);
+                Assert.Null(denied);
+                Assert.False(deniedId);
+                Assert.False(missing);
+                Assert.Null(again);
+                Assert.Equal(dir, seen);
+                Assert.Equal(1, freshReads);
+                CheckVolume(dir);
+                Assert.True(responsive, "the caller and retries must return while the reader is still blocked");
+                Assert.True(waited >= 200, "the caller refused before giving the held reader time to answer");
+                Assert.Null(late);
+                Assert.False(lateId);
+                Assert.Null(other);
+                Assert.False(id);
+                Assert.True(legacy, "the older overload must still refuse a busy reader");
+                Assert.Equal(1, reads);
+                Assert.Equal(0, extraReads);
+                Assert.True(deadline == "timeout" && !offline && busy == "busy" && !lost,
+                    $"held '{deadline}' offline={offline}, second '{busy}' offline={lost}");
+                Assert.True(refused, "each other request must report busy without starting another read");
+            } finally {
+                release.Set();
+                WaitForReader();
+                Directory.Delete(dir);
+            }
         }
 
-        static void RefuseVolume(string path) {
-            Assert.Null(LlamaGui.MoveProof.DirectoryFileSystem(path, out bool hasId));
-            Assert.False(hasId);
+        [Fact]
+        public void DirectoryFileSystem_AFaultReleasesTheSlotForAFreshRead() {
+            string dir = NewDir();
+            try {
+                int attempts = 0;
+                string child = Path.Combine(dir, "missing");
+                string ReadName(out bool id, out bool offline, out string retry) {
+                    return ProbeDirectory(child, path => {
+                        if (path == child && ++attempts == 1) throw new IOException("disconnected", unchecked((int)0x8007048f));
+                        return File.GetAttributes(path);
+                    }, out id, out offline, out retry);
+                }
+                Assert.Null(ReadName(out bool id, out bool offline, out string retry));
+                Assert.False(id);
+                Assert.True(offline);
+                Assert.Null(retry);
+                string name = ReadName(out id, out offline, out retry);
+                Assert.True(name == "NTFS" || name == "ReFS", "the retry did not reach the real parent");
+                Assert.True(id);
+                Assert.False(offline);
+                Assert.Null(retry);
+                Assert.Equal(2, attempts);
+                Assert.Empty(Directory.GetFileSystemEntries(dir));
+            } finally {
+                WaitForReader();
+                Directory.Delete(dir);
+            }
+        }
+
+        [Fact]
+        public void DirectoryFileSystem_PublicOverloadsReadTheParentAndRefuseAFile() {
+            string dir = NewDir();
+            try {
+                string child = Path.Combine(dir, "child");
+                string name = LlamaGui.MoveProof.DirectoryFileSystem(dir, out bool id);
+                Assert.True(name == "NTFS" || name == "ReFS", "the public reader needs a supported volume");
+                Assert.True(id);
+                Assert.Equal(name, LlamaGui.MoveProof.DirectoryFileSystem(child, out id, out bool unavailable));
+                Assert.True(id);
+                Assert.False(unavailable);
+                Assert.Empty(Directory.GetFileSystemEntries(dir));
+                File.WriteAllText(child, "keep");
+                Assert.Null(LlamaGui.MoveProof.DirectoryFileSystem(child, out id, out unavailable, out string retry));
+                Assert.False(id);
+                Assert.False(unavailable);
+                Assert.Null(retry);
+                Assert.Equal("keep", File.ReadAllText(child));
+            } finally {
+                WaitForReader();
+                Directory.Delete(dir, true);
+            }
         }
 
         [Fact]
