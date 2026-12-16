@@ -18,6 +18,7 @@ What changed in Forge, newest first. The short version, with pictures: [New in F
 
 ### Models folder
 
+- **Recover a damaged model list.** If `models.json` is empty or damaged, choose **Recover list** on **Models**. After you confirm, Forge keeps a dated backup. You lose favorites and the saved folder. Model files stay on disk. Use **Check it** to verify them again.
 - **Compatibility change from `main`.** Model and split downloads now require reliable file IDs. They no longer work on exFAT. Forge also refuses a network share if it cannot report its file system or supply reliable file IDs. Choose a models folder on NTFS or ReFS. Where offered, **Check it** can still verify an existing model file without file IDs or a download.
 - **Leave the download files alone.** In the model folder, `.part` holds downloaded data. `.forge-part` records the source and progress. `.forge-lock` prevents two downloads from writing the same file. `.forge-old` backs up the previous file during replacement. Forge needs these files to resume a download or restore a backup.
 - **Review leftover downloads.** Open **Models** > **On this computer** to see file sizes. Leave `.forge-work` files in place because a download may still be writing them. For a `.forge-kept` file, Forge offers **Remove this file** with confirmation only when it can verify the move. It cannot verify moves from an earlier session.

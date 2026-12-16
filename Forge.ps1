@@ -1011,6 +1011,10 @@ function Get-Models([string]$dir, [switch]$LocalList) {
               <Button x:Name="ModelsCancelBtn" DockPanel.Dock="Right" Content="Stop the download" Visibility="Collapsed" Margin="12,0,0,0" VerticalAlignment="Center"/>
               <TextBlock x:Name="ModelsText" Text="-" FontWeight="SemiBold" FontSize="14.5" VerticalAlignment="Center" TextWrapping="Wrap"/>
             </DockPanel>
+            <DockPanel>
+              <Button x:Name="ModelsRecoverBtn" DockPanel.Dock="Right" Content="Recover list" Visibility="Collapsed" IsEnabled="False" Margin="12,8,0,0" VerticalAlignment="Center"/>
+              <TextBlock x:Name="ModelsCatalogText" Foreground="#F2C14E" Visibility="Collapsed" TextWrapping="Wrap" Margin="0,8,0,0" VerticalAlignment="Center"/>
+            </DockPanel>
             <ProgressBar x:Name="ModelsProgress" Visibility="Collapsed" Height="6" Minimum="0" Maximum="100" Value="0" Background="#2E333D" Foreground="#FF8A3D" BorderThickness="0" Margin="0,9,0,0"/>
           </StackPanel>
         </Border>
@@ -1340,6 +1344,7 @@ function Show-Page([string]$name) {
         } catch { }
         $ui.ModelsDirText.Text = "Models folder: $ModelsDir"
         if (-not $script:mTab) { try { Open-ModelsTab 'Coding' } catch { $ui.ModelsText.Text = "Failed: $_" } }
+        else { Update-ModelCatalogNotice (Get-ModelOwnerSnapshot) }
     }
     # Open the first tab only when the Datasets page opens for the first time.
     if ($name -eq 'Datasets' -and -not $script:dTab) {
@@ -4610,6 +4615,10 @@ $script:mItems = @()
 $script:lastHash = ''
 $script:modelsFile = Join-Path $dataDir 'models.json'
 $script:modelTestLimit = 'A test run cannot update the saved model list.'
+$script:modelListDamaged = 'The model list in models.json is empty or damaged. On the Models page, choose Recover list.'
+$script:modelListUnavailable = 'Forge cannot read models.json safely. Check the drive and file permissions. Close programs using the file and try again.'
+$script:modelSaveClash = 'Another models.json appeared while Forge was saving. Check the model list before trying again.'
+$script:recoveringModels = $false
 $script:mTabs = [ordered]@{ Coding = 'Coding'; Trending = 'Trending'; Downloads = 'Most downloaded'; Likes = 'Most liked'; Updated = 'Updated'; Favorites = 'Favorites'; Local = 'On this computer' }
 
 # owner/name, with the characters that Hugging Face permits; nothing that can change the address
@@ -4738,10 +4747,14 @@ function Save-ModelsData($d, $parts, $files, [string]$favorite, [bool]$on, [stri
         if ((Get-ModelCatalogBytes $path) -cne $want) { throw 'Unconfirmed save.' }
     } catch {
         if ($moving) {
+            $cause = $_.Exception.GetBaseException()
             $actual = try { Get-ModelCatalogBytes $path } catch { $null }
             if ($actual -ceq $want) { return }
             if ($null -eq $actual -or $actual -cne $d.Original) {
                 $d.Uncertain = $true
+                # Only a first move refused by Windows with FILE_EXISTS or ALREADY_EXISTS proves a clash.
+                if ($created -and -not $d.Original -and $cause -is [IO.IOException] -and
+                    $cause.HResult -in 0x80070050, 0x800700B7) { throw $script:modelSaveClash }
                 throw 'Forge could not confirm the save. Check the saved model list.'
             }
         }
@@ -4760,7 +4773,7 @@ function Get-Favorites { return @((Get-ModelsData).favorites | ForEach-Object { 
 function Set-Favorite([string]$repo, [bool]$on) {
     if (-not (Test-HfName $repo)) { return }
     try { Save-ModelsData (Read-ModelOwners) -Favorite $repo -On $on }
-    catch { throw 'Forge could not save the favorite. Check the saved model list.' }
+    catch { throw (Get-ModelSaveProblem $_ 'favorite') }
 }
 
 function Set-PartSource([string]$partPath, [string]$repo, $data = (Read-ModelOwners)) {
@@ -4780,19 +4793,38 @@ function Get-ModelFields($element) {
     return $fields
 }
 
-$script:readModelCatalogBytes = { param([string]$path) Get-ModelCatalogBytes $path }
+# A missing list has no bytes. An empty file has a byte array of length zero.
+$script:readModelCatalogBytes = {
+    param([string]$path)
+    if (Get-TransferFacts $path) { return ,([IO.File]::ReadAllBytes($path)) }
+    # A missing directory can also mean a missing drive. Only the root must already exist.
+    $attr = & $script:readDatasetAttributes ([IO.Path]::GetPathRoot($path))
+    if (-not ($attr -band [IO.FileAttributes]::Directory) -or
+        ($attr -band [IO.FileAttributes]::ReparsePoint)) { throw $script:modelListUnavailable }
+}
 
 function Read-ModelOwners {
-    $data = @{ parts = @{}; files = @{}; Invalid = @{}; Text = $null; Path = $script:modelsFile; Original = '' }
-    $data.Original = & $script:readModelCatalogBytes $data.Path
-    if (-not $data.Original) { return $data }
-    $data.Text = [Text.UTF8Encoding]::new($false, $true).GetString([Convert]::FromBase64String($data.Original))
-    if ($data.Text[0] -eq [char]0xfeff) { $data.Text = $data.Text.Substring(1) }
-    $doc = [Text.Json.JsonDocument]::Parse($data.Text)
+    $path = $script:modelsFile
+    $bytes = & $script:readModelCatalogBytes $path
+    return ConvertFrom-ModelOwners $path $bytes
+}
+
+function ConvertFrom-ModelOwners([string]$path, [byte[]]$bytes) {
+    $data = @{ parts = @{}; files = @{}; Invalid = @{}; Text = $null; Path = $path; Original = '' }
+    if ($null -eq $bytes) { return $data }
+    if (-not $bytes.Length) { throw $script:modelListDamaged }
+    $data.Original = [Convert]::ToBase64String($bytes)
     try {
+        $data.Text = [Text.UTF8Encoding]::new($false, $true).GetString($bytes)
+        if ($data.Text[0] -eq [char]0xfeff) { $data.Text = $data.Text.Substring(1) }
+        $doc = [Text.Json.JsonDocument]::Parse($data.Text)
+    } catch [Text.DecoderFallbackException], [Text.Json.JsonException] { throw $script:modelListDamaged }
+    try {
+        if ($doc.RootElement.ValueKind -ne 'Object') { throw $script:modelListDamaged }
         $root = Get-ModelFields $doc.RootElement
         foreach ($section in 'parts', 'files') {
             if (-not $root.ContainsKey($section)) { continue }
+            if ($root[$section].ValueKind -ne 'Object') { throw $script:modelListDamaged }
             $entries = Get-ModelFields $root[$section]
             foreach ($path in $entries.psbase.Keys) {
                 try {
@@ -5364,10 +5396,34 @@ function Test-ModelOwner($data, [string]$path, [string]$repo, [bool]$legacy) {
     } catch { return $false }
 }
 
+# Recovery needs the actual catalog in a plain folder. Do not follow a link or move a read-only file.
+function Get-ModelRecoveryFacts([string]$path) {
+    if (-not $path.Equals($script:modelsFile) -or -not $path.Equals((ConvertTo-ModelsDir $path)) -or
+        -not [IO.Path]::GetFileName($path).Equals('models.json') -or
+        -not (Test-DatasetRootFolder ([IO.Path]::GetDirectoryName($path)) $null) -or
+        ([IO.File]::GetAttributes($path) -band [IO.FileAttributes]::ReadOnly)) { throw $script:modelListUnavailable }
+    $facts = Get-TransferFacts $path
+    if (-not $facts -or $facts.Size -gt [int]::MaxValue) { throw $script:modelListUnavailable }
+    return $facts
+}
+
 # A failed read applies to the whole draw, just as it does to a single plan.
 function Get-ModelOwnerSnapshot {
     try { return Read-ModelOwners }
-    catch { return @{ Unreadable = $true; files = @{}; parts = @{} } }
+    catch {
+        $problem = $script:modelListUnavailable
+        if ($_.Exception.Message -ceq $script:modelListDamaged) {
+            try {
+                $path = $script:modelsFile
+                if (-not (Test-UserFileBlocked $path) -and (Get-ModelFileProof $path (Get-ModelRecoveryFacts $path))) {
+                    $problem = $script:modelListDamaged
+                }
+            } catch { }
+        } elseif ($_.Exception.Message -ceq 'Duplicate model entry.') {
+            $problem = 'There are duplicate entries in models.json. Check the saved model list and try again.'
+        }
+        return @{ Unreadable = $true; Problem = $problem; files = @{}; parts = @{} }
+    }
 }
 
 $script:readModelFileFacts = { param([string]$path) Get-TransferFacts $path }
@@ -5409,7 +5465,8 @@ function Get-ModelFileState($model, [string]$repo, $claims = $null, $catalog = $
             if (-not (Test-ModelOwner $data $final $repo ($plan.Facts -and -not $plan.Mark))) { throw 'Uncertain source.' }
         } catch {
             $plan = [pscustomobject]@{ Action = 'blocked'; Have = 0L; Reason = 'Check the files or choose another folder.' }
-            if (Test-DriveUnavailable $_) { $plan.Reason = $script:unavailableDrive }
+            if ($data.Problem) { $plan.Reason = $data.Problem }
+            elseif (Test-DriveUnavailable $_) { $plan.Reason = $script:unavailableDrive }
         }
         $state = if (Test-Path -LiteralPath $final) { if ($record.repo -ceq $repo -and (Test-FileRecord $record $repo $f $final)) { 'verified' } else { 'unknown' } }
                  elseif ($plan.Action -in 'restart', 'check') { $plan.Action }
@@ -8499,6 +8556,120 @@ function Show-SelectedDetail([string]$repo) {
 
 function Set-ModelsStatus([string]$text) { $ui.ModelsText.Text = $text }
 
+function Test-ModelRecoveryReady {
+    return ($ui.PageModels.Visibility -eq 'Visible' -and -not $script:quitting -and -not $script:workQuestion -and
+        -not $script:dPending -and -not $script:dl -and -not (Test-WorkRuns) -and -not (Test-SetupRuns))
+}
+
+function Update-ModelRecoveryButton {
+    $b = $ui.ModelsRecoverBtn
+    $enabled = $b.Visibility -eq 'Visible' -and -not $script:recoveringModels -and (Test-ModelRecoveryReady)
+    if ($b.IsEnabled -ne $enabled) { $b.IsEnabled = $enabled }
+}
+
+# Keep the list warning separate from search progress. An idle tick changes only the button.
+function Update-ModelCatalogNotice($catalog) {
+    $offer = $catalog.Problem -ceq $script:modelListDamaged
+    $ui.ModelsCatalogText.Text = [string]$catalog.Problem
+    $ui.ModelsCatalogText.Visibility = if ($catalog.Problem) { 'Visible' } else { 'Collapsed' }
+    $ui.ModelsRecoverBtn.Tag = if ($offer) { $script:modelsFile } else { $null }
+    $ui.ModelsRecoverBtn.Visibility = if ($offer) { 'Visible' } else { 'Collapsed' }
+    Update-ModelRecoveryButton
+}
+
+function Get-ModelSaveProblem($failure, [string]$item) {
+    if ($failure.Exception.Message -ceq $script:modelSaveClash) { return $script:modelSaveClash }
+    $catalog = Get-ModelOwnerSnapshot
+    Update-ModelCatalogNotice $catalog
+    $advice = if ($catalog.Problem) { $catalog.Problem } else { 'Check the saved model list.' }
+    return "Forge could not save the $item. $advice"
+}
+
+# Use the same handle for the identity and the bytes. Block writes until the caller closes it.
+function Open-ModelRecoveryFile([string]$path, [string]$backup) {
+    if (-not (Test-ModelRecoveryReady) -or (Test-CatalogWriteBlocked $path $backup)) { throw $script:modelListUnavailable }
+    $facts = Get-ModelRecoveryFacts $path
+    if (Get-TransferFacts $backup) { throw 'The backup name is in use.' }
+    $stream = [IO.File]::Open($path, 'Open', 'Read', 'Read, Delete')
+    try {
+        $proof = [LlamaGui.MoveProof]::Capture($stream.SafeFileHandle, $facts.Size, $facts.Written, $facts.Created)
+        if (-not $proof) { throw $script:modelListUnavailable }
+        $reader = [IO.BinaryReader]::new($stream, [Text.Encoding]::UTF8, $true)
+        try { $bytes = $reader.ReadBytes([int]$facts.Size) } finally { $reader.Dispose() }
+        if ($bytes.Length -ne $facts.Size -or -not $proof.Matches($path)) { throw $script:modelListUnavailable }
+        return @{ Stream = $stream; Proof = $proof; Bytes = $bytes }
+    } catch {
+        $stream.Dispose()
+        throw
+    }
+}
+
+function Reset-ModelCatalog {
+    $button = $ui.ModelsRecoverBtn
+    if ($script:recoveringModels -or -not $button.IsEnabled -or $button.Visibility -ne 'Visible' -or
+        -not (Test-ModelRecoveryReady)) { return }
+    $script:recoveringModels = $true
+    $button.IsEnabled = $false
+    $path = $script:modelsFile
+    $backup = $null; $moved = $false
+    try {
+        if (-not $path.Equals($button.Tag)) { throw $script:modelListUnavailable }
+        $date = [datetime]::Now.ToString('yyyy-MM-dd-HHmmss', [Globalization.CultureInfo]::InvariantCulture)
+        $backup = "$path.$date.$([guid]::NewGuid().ToString('N')).bak"
+        $first = Open-ModelRecoveryFile $path $backup
+        $damaged = $false
+        try { $null = ConvertFrom-ModelOwners $path $first.Bytes }
+        catch { $damaged = $_.Exception.Message -ceq $script:modelListDamaged }
+        finally { $first.Stream.Dispose() }
+        if (-not $damaged -or -not $path.Equals($script:modelsFile) -or (Test-CatalogWriteBlocked $path $backup) -or
+            -not (Test-ModelRecoveryReady)) { throw $script:modelListUnavailable }
+
+        $question = "Start an empty model list? Forge will rename this file:`n$path`n`nBackup:`n$backup`n`n" +
+            'You will lose your favorites and the saved models folder. Model files stay on disk. ' +
+            'Forge will treat them as unknown until you use Check it.'
+        $answer = Confirm-WorkStart $question 'Recover list'
+        if ($answer -isnot [bool] -or -not $answer) {
+            Set-ModelsStatus "Close Forge. To start an empty list by hand, rename $path to an unused name in the same folder. Keep the file and open Forge again."
+            return
+        }
+
+        # No open file across the question. Compare the new handle, the name and every byte, even for an empty list.
+        $now = Open-ModelRecoveryFile $path $backup
+        try {
+            if (-not $first.Proof.MatchesHandle($now.Stream.SafeFileHandle) -or
+                -not [Collections.StructuralComparisons]::StructuralEqualityComparer.Equals($first.Bytes, $now.Bytes) -or
+                -not $path.Equals($button.Tag) -or -not $path.Equals($script:modelsFile) -or
+                (Test-CatalogWriteBlocked $path $backup) -or (Get-TransferFacts $backup) -or
+                -not (Get-ModelRecoveryFacts $path) -or -not (Test-ModelRecoveryReady) -or
+                -not $first.Proof.Matches($path)) { throw $script:modelListUnavailable }
+            [IO.File]::Move($path, $backup)
+            $moved = $true
+            if (-not $first.Proof.Matches($backup) -or (Get-TransferFacts $path)) { throw $script:modelListUnavailable }
+        } finally { $now.Stream.Dispose() }
+
+        # An absent list is empty. Leave the current folder in use and discard the old actions.
+        Set-ModelActionState $false
+        $script:mActionBtns.Clear()
+        Update-ModelCatalogNotice (Get-ModelOwnerSnapshot)
+        if ($script:mTab -eq 'Favorites') { Open-ModelsTab 'Favorites' }
+        else {
+            Show-ModelsTabs
+            Update-ModelsView
+            Update-ShownDetail
+        }
+        Set-ModelsStatus "The model list is empty. Use Check it for existing files. Forge kept the original at $backup"
+    } catch {
+        if ($moved) { Set-ModelsStatus "Check models.json and its backup before continuing. The backup is $backup" }
+        else {
+            if ((Test-ModelRecoveryReady) -and $path.Equals($script:modelsFile)) { Update-ModelCatalogNotice (Get-ModelOwnerSnapshot) }
+            Set-ModelsStatus 'Forge could not recover models.json. Check the file and folder permissions and try again when no task is running.'
+        }
+    } finally {
+        $script:recoveringModels = $false
+        Update-ModelRecoveryButton
+    }
+}
+
 function Show-ModelsBusy([bool]$on) {
     $ui.ModelsCancelBtn.Visibility = if ($on) { 'Visible' } else { 'Collapsed' }
     $ui.ModelsProgress.Visibility = if ($on) { 'Visible' } else { 'Collapsed' }
@@ -8544,6 +8715,7 @@ function Open-ModelsTab([string]$tab, [string]$query = '') {
     $ui.ModelsDetail.Children.Clear(); $script:mShown = ''; $script:mExcerpt = $null; $script:mExcerptRepo = ''; $script:mDetailSig = ''
     Show-ModelsTabs
     if ($tab -eq 'Local') { Update-ModelsView -ReadRetained; Set-ModelsStatus "The models in $ModelsDir."; return }
+    Update-ModelCatalogNotice (Get-ModelOwnerSnapshot)
     if ($tab -eq 'Favorites') {
         $script:mItems = @(Get-Favorites | ForEach-Object { [pscustomobject]@{ Repo = $_; Downloads = 0; Likes = 0; Updated = ''; Flags = $null } })
         foreach ($i in $script:mItems) { $script:fitQueue.Enqueue($i.Repo) }
@@ -8696,9 +8868,9 @@ function Update-ModelsView([switch]$ReadRetained) {
 function Get-LocalModels {
     $out = @()
     foreach ($m in @(Get-Models $ModelsDir -LocalList)) { $out += [pscustomobject]@{ Path = [string]$m.Path; Title = [string]$m.Label; State = 'ready'; Sub = (Split-Path (Split-Path $m.Path) -Leaf); Part = $false } }
+    $data = Get-ModelOwnerSnapshot
+    if ($script:mTab -eq 'Local') { Update-ModelCatalogNotice $data }
     if (Test-Path -LiteralPath $ModelsDir) {
-        try { $data = Read-ModelOwners }
-        catch { $data = @{ Unreadable = $true; files = @{}; parts = @{} } }
         $marked = @{}
         foreach ($f in @(Get-ChildItem -LiteralPath $ModelsDir -Recurse -Filter '*.forge-part' -File -ErrorAction Ignore)) {
             try {
@@ -8719,7 +8891,8 @@ function Get-LocalModels {
                 $advice = Get-CheckAdvice $plan
                 if ($advice) { $state = 'check files'; $note = $advice }
                 if (-not (Test-ModelOwner $data $path $t.Repo $false)) {
-                    $state = 'check files'; $note = 'Check the files or choose another folder.'
+                    $state = 'check files'
+                    $note = if ($data.Problem) { $data.Problem } else { 'Check the files or choose another folder.' }
                 }
                 $out += [pscustomobject]@{ Path = $key; Title = $leaf; State = $state; Sub = $t.Repo; Part = $true; Repo = $t.Repo; Note = $note }
             } catch { continue }
@@ -8732,7 +8905,8 @@ function Get-LocalModels {
                 elseif (-not (Test-ModelOwner $data $path $data.parts[$f.FullName] $true) -or
                     [IO.File]::Exists("$base.forge-part") -or [IO.File]::Exists("$base.forge-old")) { 'check files' }
                 else { 'stopped' }
-            $note = if ($state -eq 'check files') { 'Forge cannot confirm the source. Check the files or choose another folder.' } else { '' }
+            $note = if ($data.Problem) { $data.Problem }
+                elseif ($state -eq 'check files') { 'Forge cannot confirm the source. Check the files or choose another folder.' } else { '' }
             if ($state -eq 'stopped') {
                 $advice = Get-LocalCheckAdvice $path $data.parts[$f.FullName]
                 if ($advice) { $state = 'check files'; $note = $advice }
@@ -8818,6 +8992,7 @@ function Show-ModelDetail($d, $catalog = $null, $refresh = $null) {
     $fav = [Windows.Controls.Button]::new(); $fav.Content = if ($isFav) { '* Favorite: on' } else { 'Favorite' }; $fav.Margin = [Windows.Thickness]::new(10, 0, 0, 0); $fav.Tag = $d.Repo
     $fav.Add_Click({
         param($sender, $e)
+        if (-not $ui.ModelsDetail.Children.Contains($sender.Parent)) { return }
         if (Test-UserFileBlocked $script:modelsFile) { Set-ModelsStatus $script:modelTestLimit; return }
         try {
             $r = [string]$sender.Tag
@@ -8949,6 +9124,7 @@ function Show-ModelDetail($d, $catalog = $null, $refresh = $null) {
     if ($script:mExcerpt.Tag.Problem -and $ui.ModelsText.Text -ceq $script:mExcerpt.Tag.Problem) { Set-ModelsStatus '' }
     $script:mExcerpt = $ex; $script:mExcerptRepo = $d.Repo; $script:mShown = $d.Repo
     $script:mActionBtns = $actions
+    if ($catalog) { Update-ModelCatalogNotice $catalog }
     Set-ModelActionState (-not $busy)
 }
 
@@ -9132,6 +9308,7 @@ function Test-ModelDisplayChanged($view, $fresh) {
 # does for the buttons of the Setup page.
 function Update-DetailButtons {
     Update-DatasetButtons
+    Update-ModelRecoveryButton
     $on = -not (Test-WorkRuns)
     $draw = $script:mExcerpt.Tag
     if ($draw -and [object]::ReferenceEquals($draw.Actions, $script:mActionBtns)) {
@@ -9183,7 +9360,7 @@ function Set-ModelsDir([string]$dir) {
     try { $dir = ConvertTo-ModelsDir $dir }
     catch { Set-ModelsStatus 'Choose a valid models folder.'; return }
     try { Save-ModelsData (Read-ModelOwners) -Folder $dir }
-    catch { Set-ModelsStatus 'Forge could not save the folder. Check the saved model list.'; return }
+    catch { Set-ModelsStatus (Get-ModelSaveProblem $_ 'folder'); return }
     Clear-DatasetRequest
     $script:modelsEpoch = [long]$script:modelsEpoch + 1
     if ($script:keptMoves) { $script:keptMoves.Clear() }
@@ -9245,6 +9422,9 @@ function Assert-ModelPlan($view, $claims = $null, $stepNow = $null, [switch]$Spa
             -not [object]::ReferenceEquals($script:dl.View, $view)) { throw $changed }
     }
     $fresh = Get-ModelFileState $view.Model $repo $claims
+    if ($fresh.Blocked -and $fresh.Notice -cin $script:modelListDamaged, $script:modelListUnavailable) {
+        Update-ModelCatalogNotice @{ Problem = $fresh.Notice }
+    }
     if ($fresh.Blocked -and $fresh.Notice -ceq $script:unavailableDrive) { throw $script:unavailableDrive }
     if ($fresh.Blocked -or $fresh.Dir -cne $view.Dir -or $fresh.Rows.Count -ne $view.Rows.Count) { throw $changed }
     for ($i = 0; $i -lt $fresh.Rows.Count; $i++) {
@@ -9288,6 +9468,7 @@ function Set-ModelPartHint($s, [switch]$Rejected) {
         try { Set-PartSource $t.Part $t.Repo $data }
         catch {
             $s.Transfer.HintFailed = $true
+            if ($_.Exception.Message -ceq $script:modelSaveClash) { throw }
             throw 'Forge could not update the model list. Check the saved model list and folder permissions.'
         }
     }
@@ -9405,7 +9586,10 @@ function Complete-ModelSwap($dl) {
             Assert-ModelPublication $dl $catalog $moved
         }
     } catch {
-        if ($catalog.Uncertain) { throw 'Forge could not confirm the saved model list. Check the installed files and backups before trying again.' }
+        if ($catalog.Uncertain) {
+            if ($_.Exception.Message -ceq $script:modelSaveClash) { throw "$script:modelSaveClash Check the installed files and backups before trying again." }
+            throw 'Forge could not confirm the saved model list. Check the installed files and backups before trying again.'
+        }
         $lost = 0
         for ($i = $moved.Count - 1; $i -ge 0; $i--) {
             $m = $moved[$i]; $c = $m.C
@@ -9482,7 +9666,11 @@ function Start-ModelDownload($model, [string]$repo, [switch]$Confirmed, $View = 
     try {
         if ($View) { Assert-ModelPlan $View }
         $fs = Get-ModelFileState $model $repo
-        if ($fs.Blocked) { Set-ModelsStatus $fs.Notice; return }
+        if ($fs.Blocked) {
+            if ($fs.Notice -cin $script:modelListDamaged, $script:modelListUnavailable) { Update-ModelCatalogNotice @{ Problem = $fs.Notice } }
+            Set-ModelsStatus $fs.Notice
+            return
+        }
         Assert-ModelPlan $fs
     } catch {
         if (Test-DriveUnavailable $_) { Set-ModelsStatus $script:unavailableDrive }
@@ -9613,7 +9801,8 @@ function Start-ModelDownload($model, [string]$repo, [switch]$Confirmed, $View = 
         } {
             $reason = 'The download was stopped.'
             if ($script:dl.Transfer.HintFailed) {
-                $reason += ' Forge could not update the model list. Check the saved model list and folder permissions.'
+                if ($script:stepError -ceq $script:modelSaveClash) { $reason += " $script:modelSaveClash" }
+                else { $reason += ' Forge could not update the model list. Check the saved model list and folder permissions.' }
             }
             Stop-ModelDownload $reason
         }
@@ -9648,7 +9837,10 @@ function Start-ModelCheck($model, [string]$repo) {
                 $c = $script:dl.Assets[$script:dl.Index]
                 if ($script:lastHash -and $script:lastHash -ceq ([string]$c.Sha).ToLowerInvariant()) {
                     try { Set-FileRecord $c.Path $script:dl.Tag $c.Sha $c.Size }
-                    catch { throw 'Forge could not save the check. Check the saved model list.' }
+                    catch {
+                        if ($_.Exception.Message -ceq $script:modelSaveClash) { throw }
+                        throw 'Forge could not save the check. Check the saved model list.'
+                    }
                     [void]$script:otherSource.Remove($c.Path)
                     Add-UpdLog "$($c.Name): the SHA-256 is the one of $($script:dl.Tag)."
                 } else {
@@ -9669,7 +9861,7 @@ function Start-ModelCheck($model, [string]$repo) {
             Set-ModelsStatus 'The check is complete. The details show the result.'
         } {
             param($s, $code)
-            if ($script:stepError -eq 'Forge could not save the check. Check the saved model list.') { Stop-SetupWork $script:stepError }
+            if ($script:stepError -in 'Forge could not save the check. Check the saved model list.', $script:modelSaveClash) { Stop-SetupWork $script:stepError }
             else { Stop-SetupWork "Forge could not compute the checksum of the file (certutil code $code)." }
         } { Stop-SetupWork 'The check was stopped.' }
     } catch { Stop-SetupWork "The check could not start: $($_.Exception.Message)" }
@@ -10003,7 +10195,11 @@ function Start-TransferStep($s) {
             catch { if ($_.Exception.GetBaseException().GetType() -eq [InvalidOperationException]) { $run.Child = $null } }
         }
         if ($run.Child) { Stop-TransferChild $s; return }
-        try { Save-TransferPart $s -BeforeStart } catch { $script:stepError = 'Forge could not restore the part. Check the folder.' }
+        try { Save-TransferPart $s -BeforeStart }
+        catch {
+            $script:stepError = if ($_.Exception.Message -ceq $script:modelSaveClash) { $script:modelSaveClash }
+                else { 'Forge could not restore the part. Check the folder.' }
+        }
         Complete-TransferQueue $s -1
     } finally {
         $run.Starting = $false
@@ -11572,6 +11768,7 @@ $ui.DatasetsCancelBtn.Add_Click({
 $ui.ModelsCancelBtn.Add_Click({ Stop-Task })
 $ui.ModelsOpenBtn.Add_Click({ try { if (Test-Path -LiteralPath $ModelsDir) { Start-Process explorer.exe -ArgumentList ('"' + $ModelsDir + '"') } else { $ui.ModelsText.Text = "The folder $ModelsDir does not exist yet. A download makes it." } } catch { } })
 $ui.ModelsDirBtn.Add_Click({ try { Select-ModelsDir } catch { $ui.ModelsText.Text = "Failed: $_" } })
+$ui.ModelsRecoverBtn.Add_Click({ Reset-ModelCatalog })
 $ui.SetupNextBtn.Add_Click({
     try {
         # the state decides, not the text on the button
@@ -22677,6 +22874,360 @@ if ($SelfTest) {
                 }
             } finally { foreach ($lock in $locks) { $lock.Dispose() } }
             Assert-Check ($original -ceq (Get-CheckCatalogPrint $box)) "a failed read preserves the original files (P5Read-strict-kept-$badStore)"
+        }
+    }
+
+    # Only the temporary catalog and the real Models controls take part in these clicks.
+    function Invoke-WithCatalogCase([scriptblock]$exercise) {
+        Invoke-WithModelTransfer {
+            $log.Phase = "catalog $scenario"
+            $log.File = $script:modelsFile; $log.Folder = $box
+            $sentinel = { $script:transferTest.Callbacks++ }
+            $script:onDone = $script:onFail = $script:onCancel = $sentinel
+            $page = $ui.PageModels.Visibility
+            $button = $ui.ModelsRecoverBtn; $help = $ui.ModelsCatalogText
+            $beforeButton = $button.Visibility, $button.IsEnabled, $button.Tag, $help.Text, $help.Visibility
+            $pending = $script:dPending; $oldQuestion = $script:workQuestion
+            $log.Guard = (Get-Item function:Test-UserFileBlocked).ScriptBlock
+            try {
+                $ui.PageModels.Visibility = 'Visible'
+                $script:dPending = $null; $script:workQuestion = $false
+                $script:hfReadme[$repo] = 'Sample'
+                $file = $log.File
+                & $exercise
+            } finally {
+                if ($log.Held) { $log.Held.Dispose() }
+                Set-Item function:script:Test-UserFileBlocked $log.Guard
+                $script:workQuestion = $oldQuestion; $script:dPending = $pending
+                $ui.PageModels.Visibility = $page
+                if ($button) {
+                    $button.Visibility = $beforeButton[0]; $button.IsEnabled = $beforeButton[1]; $button.Tag = $beforeButton[2]
+                    $help.Text = $beforeButton[3]; $help.Visibility = $beforeButton[4]
+                }
+            }
+        }
+    }
+
+    function Test-CheckRecoveryOffer {
+        return ($ui.ModelsRecoverBtn -is [Windows.Controls.Button] -and $ui.ModelsRecoverBtn.Visibility -eq 'Visible' -and
+            $ui.ModelsRecoverBtn.IsEnabled -and $ui.ModelsRecoverBtn.Content -ceq 'Recover list' -and
+            $ui.ModelsCatalogText.Visibility -eq 'Visible' -and $ui.ModelsCatalogText.Text -match 'models\.json' -and
+            $ui.ModelsCatalogText.Text -match 'Recover list')
+    }
+
+    foreach ($scenario in 'empty', 'broken') {
+        Invoke-WithCatalogCase {
+            $raw = if ($scenario -eq 'empty') { '' } else { '{' }
+            [IO.File]::WriteAllText($file, $raw)
+            [IO.File]::WriteAllText($script:datasetsFile, 'unchanged')
+            $before = Get-CheckCatalogPrint $box
+            Open-ModelsTab 'Local'
+            $localOffer = Test-CheckRecoveryOffer
+            $script:mTab = 'Search'; $script:mSelected = $repo
+            Show-ModelDetail $detail
+            $download = Get-CheckAction
+            $blocked = $download -and $download.Tag.Blocked -and -not $download.IsEnabled -and
+                $download.Tag.Notice -match 'models\.json' -and (Get-CheckDetail) -match 'Recover list'
+            Invoke-CheckClick $download
+            Start-ModelDownload $model $repo
+            Assert-Check ($localOffer -and $blocked -and (Test-CheckRecoveryOffer) -and $ui.ModelsText.Text -match 'Recover list' -and
+                -not $log.Questions -and (Test-CheckCatalogIdle)) "Models offers recovery offline and keeps Download off (P5Catalog-offer-$scenario, local $localOffer, blocked $blocked)"
+            Invoke-CheckClick $ui.ModelsDetail.Children[0].Children[0]
+            $favorite = $ui.ModelsText.Text -match 'models\.json' -and $ui.ModelsText.Text -match 'Recover list'
+            Set-ModelsDir $dir
+            Assert-Check ($favorite -and $ui.ModelsText.Text -match 'models\.json' -and $ui.ModelsText.Text -match 'Recover list' -and
+                $script:ModelsDir -ceq $root -and -not $log.Questions -and (Test-CheckCatalogIdle)) "both failed changes name the file and recovery (P5Catalog-help-$scenario, favorite $favorite)"
+            $log.Answer = $false
+            Invoke-CheckClick $button
+            $text = [string]$log.Text
+            $asked = $text.Contains($file) -and $text -match 'models\.json\.\d{4}-\d\d-\d\d-[\w.-]+\.bak' -and
+                $text -match 'favorites' -and $text -match 'saved models folder' -and $text -match 'unknown' -and $text -match 'Check it'
+            Assert-Check ($asked -and $log.Questions -eq 1 -and (Test-CheckRecoveryOffer) -and $ui.ModelsText.Text.Contains($file) -and
+                $ui.ModelsText.Text -match 'Close Forge' -and $ui.ModelsText.Text -match 'move|rename' -and
+                $before -ceq (Get-CheckCatalogPrint $box) -and (Test-CheckCatalogIdle)) "No leaves the list intact and explains how to move it by hand (P5Catalog-no-$scenario, asked $asked)"
+        }
+
+        Invoke-WithCatalogCase {
+            $raw = if ($scenario -eq 'empty') { '' } else { '{"favorites":[{"repo":"old/Model"}],' }
+            [IO.File]::WriteAllText($file, $raw)
+            $original = Get-CheckIdentity $file
+            $older = Join-Path $box 'models.json.2020-01-02-old.bak'
+            [IO.File]::WriteAllText($older, 'older')
+            [IO.File]::WriteAllBytes($final, [byte[]]::new(40))
+            [IO.File]::WriteAllText($script:datasetsFile, 'unchanged')
+            Show-ModelDetail $detail
+            $old = Get-CheckAction
+            $log.During = {
+                $q = $script:transferTest
+                if ($q.Questions -eq 1) {
+                    Update-DetailButtons
+                    $q.Disabled = -not $ui.ModelsRecoverBtn.IsEnabled
+                    Invoke-CheckClick $ui.ModelsRecoverBtn
+                }
+            }
+            Invoke-CheckClick $button
+            $copies = @([IO.Directory]::GetFiles($box, 'models.json.*.bak') | Where-Object { $_ -cne $older })
+            $kept = $copies.Count -eq 1 -and $original.Matches($copies[0]) -and
+                [Convert]::ToHexString([IO.File]::ReadAllBytes($copies[0])) -ceq [Convert]::ToHexString([Text.Encoding]::UTF8.GetBytes($raw)) -and
+                $log.Text.Contains($copies[0]) -and $ui.ModelsText.Text.Contains($copies[0])
+            $gone = -not [IO.File]::Exists($file)
+            Assert-Check ($log.Questions -eq 1 -and $log.Disabled -and $kept -and $gone -and
+                [IO.File]::ReadAllText($older) -ceq 'older' -and [IO.File]::ReadAllText($script:datasetsFile) -ceq 'unchanged' -and
+                [Convert]::ToHexString([IO.File]::ReadAllBytes($final)) -ceq ('00' * 40) -and (Test-CheckCatalogIdle)) "Yes renames exactly one file with the bytes and name promised (P5Catalog-backup-$scenario, kept $kept, gone $gone)"
+            $fresh = Get-CheckAction
+            $check = $script:mActionBtns | Where-Object Content -eq 'Check it'
+            $clear = $gone -and -not (Get-ModelsData).modelsDir -and -not @(Get-Favorites).Count -and
+                -not (Read-ModelOwners).files.Count -and -not (Read-ModelOwners).parts.Count
+            Invoke-CheckClick $old
+            Assert-Check ($clear -and $button.Visibility -eq 'Collapsed' -and -not $script:mActionBtns.Contains($old) -and
+                $fresh.IsEnabled -and $fresh.Tag.Rows[0].State -ceq 'unknown' -and $check.IsEnabled -and
+                $log.Questions -eq 1 -and (Test-CheckCatalogIdle)) "recovery refreshes the actions without granting ownership or replaying a click (P5Catalog-refresh-$scenario)"
+            if ($gone) { Invoke-CheckClick $ui.ModelsDetail.Children[0].Children[0] }
+            Assert-Check ($gone -and $repo -cin @(Get-Favorites) -and -not (Read-ModelOwners).files.Count -and
+                $original.Matches($copies[0]) -and (Test-CheckCatalogIdle)) "the next favorite starts a fresh list without the old records (P5Catalog-fresh-$scenario)"
+        }
+    }
+
+    foreach ($scenario in 'missing', 'record', 'duplicate', 'locked', 'folder', 'junction', 'stale', 'busy') {
+        Invoke-WithCatalogCase {
+            $key = ConvertTo-Json -InputObject $final -Compress
+            $attributes = $script:readDatasetAttributes
+            try {
+                switch ($scenario) {
+                    'missing' { }
+                    'record' { [IO.File]::WriteAllText($file, '{"files":{' + $key + ':{"repo":"bad"}}}') }
+                    'duplicate' { [IO.File]::WriteAllText($file, '{"parts":{"x":"one/Small","X":"two/Small"}}') }
+                    'folder' { [void][IO.Directory]::CreateDirectory($file) }
+                    default { [IO.File]::WriteAllText($file, '{') }
+                }
+                if ($scenario -eq 'locked') { $log.Held = [IO.File]::Open($file, 'Open', 'Read', 'None') }
+                if ($scenario -eq 'junction') {
+                    $script:readDatasetAttributes = {
+                        param($path)
+                        if ($path -ceq $script:transferTest.Folder) { return [IO.FileAttributes]'Directory, ReparsePoint' }
+                        return [IO.File]::GetAttributes($path)
+                    }
+                }
+                Show-ModelDetail $detail
+                $action = Get-CheckAction
+                $wasOffered = Test-CheckRecoveryOffer
+                if ($scenario -eq 'stale') { [IO.File]::WriteAllText($file, '{"favorites":[]}') }
+                if ($scenario -eq 'busy') { $script:setupBusy = $true }
+                Update-DetailButtons
+                $off = -not $button.IsEnabled -or $button.Visibility -eq 'Collapsed'
+                Invoke-CheckClick $button
+                $script:setupBusy = $false
+                if ($log.Held) { $log.Held.Dispose() }
+                $right = switch ($scenario) {
+                    'missing' { $action.IsEnabled -and -not $action.Tag.Blocked -and -not [IO.File]::Exists($file) }
+                    'record' { (Read-ModelOwners).Invalid[$final] -and $action.Tag.Blocked }
+                    'duplicate' { (Get-ModelOwnerSnapshot).Unreadable -and $action.Tag.Blocked }
+                    'stale' { $wasOffered -and -not (Test-CheckRecoveryOffer) -and [IO.File]::ReadAllText($file) -ceq '{"favorites":[]}' }
+                    'busy' { $wasOffered -and $off -and [IO.File]::ReadAllText($file) -ceq '{' }
+                    default {
+                        $action.Tag.Blocked -and -not $action.IsEnabled -and $action.Tag.Notice -match 'models\.json' -and
+                            $action.Tag.Notice -match 'try again' -and $action.Tag.Notice -notmatch 'Recover list'
+                    }
+                }
+                Assert-Check ($right -and ($scenario -in 'stale', 'busy' -or (-not $wasOffered -and $off)) -and
+                    -not $log.Questions -and (Test-CheckCatalogIdle) -and -not [IO.Directory]::GetFiles($box, '*.bak').Count) "only a damaged whole list can reach a recovery question (P5Catalog-refuse-$scenario, offer $wasOffered, state $right)"
+            } finally { $script:readDatasetAttributes = $attributes }
+        }
+    }
+
+    foreach ($scenario in 'source', 'backup', 'late-source', 'late-backup', 'path', 'work', 'bytes', 'identity', 'collision', 'read', 'rename') {
+        Invoke-WithCatalogCase {
+            $log.Mode = $scenario
+            [IO.File]::WriteAllText($file, '{')
+            $log.Facts = Get-TransferFacts $file
+            $log.Other = Join-Path $box 'other.json'
+            [IO.File]::WriteAllText($log.Other, '{')
+            Show-ModelDetail $detail
+            $ready = Test-CheckRecoveryOffer
+            # Add a refusal only to a temporary path. Never replace a real refusal with permission.
+            Set-Item function:script:Test-UserFileBlocked {
+                param([string]$path)
+                $q = $script:transferTest
+                if (& $q.Guard $path) { return $true }
+                if ($path -ceq $q.File) { $which = 'source' }
+                elseif ([IO.Path]::GetDirectoryName($path) -ceq $q.Folder -and $path -like '*.bak') {
+                    $which = 'backup'; $q.Backup = $path
+                } else { return $false }
+                if ($q.Mode -ceq $which -or ($q.Mode -ceq "late-$which" -and $q.Questions)) {
+                    $q.Refused = $true
+                    return $true
+                }
+                return $false
+            }
+            $log.During = {
+                $q = $script:transferTest
+                switch ($q.Mode) {
+                    'path' { $script:modelsFile = $q.Other }
+                    'work' { $script:setupBusy = $true }
+                    'bytes' {
+                        [IO.File]::WriteAllText($q.File, '[')
+                        [IO.File]::SetLastWriteTimeUtc($q.File, [datetime]::new($q.Facts.Written, [DateTimeKind]::Utc))
+                        $q.SameFacts = (Get-TransferFacts $q.File).Key -ceq $q.Facts.Key
+                    }
+                    'identity' { Switch-CheckObject $q.File -Identical }
+                    'collision' {
+                        if ($q.Backup -and $q.Text.Contains($q.Backup) -and -not [IO.File]::Exists($q.Backup)) {
+                            [IO.File]::WriteAllText($q.Backup, 'earlier')
+                        }
+                    }
+                    'read' { $q.Held = [IO.File]::Open($q.File, 'Open', 'Read', 'None') }
+                    'rename' { $q.Held = [IO.File]::Open($q.File, 'Open', 'Read', 'Read') }
+                }
+            }
+            Invoke-CheckClick $button
+            if ($log.Held) { $log.Held.Dispose() }
+            $observed = switch ($scenario) {
+                'path' { $script:modelsFile -ceq $log.Other }
+                'work' { $script:setupBusy }
+                'bytes' { $log.SameFacts }
+                'identity' { Test-CheckObjects }
+                'collision' { $log.Backup -and [IO.File]::Exists($log.Backup) -and [IO.File]::ReadAllText($log.Backup) -ceq 'earlier' }
+                { $_ -in 'read', 'rename' } { $null -ne $log.Held }
+                default { $log.Refused }
+            }
+            $script:modelsFile = $file; $script:setupBusy = $false
+            $expected = if ($scenario -eq 'bytes') { '[' } else { '{' }
+            $intact = [IO.File]::Exists($file) -and [IO.File]::ReadAllText($file) -ceq $expected -and
+                [IO.File]::ReadAllText($log.Other) -ceq '{' -and [IO.Directory]::GetFiles($box, '*.bak').Count -eq [int]($scenario -eq 'collision')
+            Assert-Check ($ready -and $observed -and $intact -and (Test-CheckCatalogIdle) -and
+                $log.Questions -eq [int]($scenario -notin 'source', 'backup') -and $ui.ModelsText.Text -match 'models\.json|test run|task') "a refusal keeps both names safe (P5Catalog-guard-$scenario, observed $observed, intact $intact, questions $($log.Questions))"
+        }
+    }
+
+    # Let the real no-overwrite move meet a second writer after the last byte comparison.
+    foreach ($scenario in 'clash', 'favorite', 'folder', 'check', 'stop', 'install', 'same', 'uncertain', 'denied') {
+        Invoke-WithCatalogCase {
+            $log.Mode = $scenario; $log.Rival = '{"favorites":[{"repo":"other/Small"}]}'
+            $log.CanWrite = (Get-Item function:Test-CatalogWriteBlocked).ScriptBlock
+            $log.ReadBytes = (Get-Item function:Get-ModelCatalogBytes).ScriptBlock
+            try {
+                Set-Item function:script:Test-CatalogWriteBlocked {
+                    param([string]$path, [string]$temp)
+                    $q = $script:transferTest
+                    if (& $q.CanWrite $path $temp) { return $true }
+                    if ($path -ceq $q.File -and [IO.Path]::GetDirectoryName($temp) -ceq $q.Folder -and
+                        [IO.File]::Exists($temp) -and -not [IO.File]::Exists($path)) {
+                        $q.Seam++; $q.Temp = $temp
+                        switch ($q.Mode) {
+                            'same' { [IO.File]::Copy($temp, $path) }
+                            'uncertain' { }
+                            'denied' { $q.Held = [IO.File]::Open($temp, 'Open', 'Read', 'Read') }
+                            default { [IO.File]::WriteAllText($path, $q.Rival) }
+                        }
+                    }
+                    return $false
+                }
+                Set-Item function:script:Get-ModelCatalogBytes {
+                    param([string]$path)
+                    $q = $script:transferTest
+                    if ($q.Mode -eq 'uncertain' -and $q.Seam -and $path -ceq $q.File -and -not [IO.File]::Exists($q.Temp)) {
+                        $q.ReadFailures++
+                        throw [IO.IOException]::new('No confirmation.')
+                    }
+                    return & $q.ReadBytes $path
+                }
+                $owners = Read-ModelOwners
+                $message = ''
+                if ($scenario -in 'clash', 'same', 'uncertain', 'denied') {
+                    try { Save-ModelsData $owners -Favorite $repo -On $true }
+                    catch { $message = $_.Exception.Message }
+                } else {
+                    if ($scenario -eq 'check') { [IO.File]::WriteAllBytes($final, [byte[]]::new(40)) }
+                    if ($scenario -eq 'install') { [IO.File]::WriteAllBytes($part, [byte[]]::new(40)) }
+                    Show-ModelDetail $detail
+                    switch ($scenario) {
+                        'favorite' { Invoke-CheckClick $ui.ModelsDetail.Children[0].Children[0] }
+                        'folder' { Set-ModelsDir $dir }
+                        'check' { Invoke-CheckClick ($script:mActionBtns | Where-Object Content -eq 'Check it') }
+                        default { Invoke-CheckClick (Get-CheckAction) }
+                    }
+                    if ($log.Starts.Count -eq 1) {
+                        if ($scenario -eq 'stop') {
+                            [IO.File]::WriteAllBytes($log.Starts[0].Output, [byte[]]::new(35))
+                            Invoke-CheckClick $ui.ModelsCancelBtn
+                        }
+                        Complete-CheckRun $log.Starts[0] $sha
+                    }
+                    $message = $ui.ModelsText.Text
+                }
+                $clash = $message -match 'another models\.json appeared' -and $message -match 'check' -and
+                    $message -match 'try|retry' -and -not $message.Contains($box)
+                $kept = [IO.File]::Exists($file) -and [IO.File]::ReadAllText($file) -ceq $log.Rival
+                $right = switch ($scenario) {
+                    'same' { -not $message -and -not $owners.Uncertain -and $repo -cin @(Get-Favorites) }
+                    'uncertain' { $owners.Uncertain -and $log.ReadFailures -eq 2 -and $message -match 'could not confirm' -and
+                        -not $clash -and $repo -cin @(Get-Favorites) }
+                    'denied' { $log.Held -and -not $clash -and -not $owners.Uncertain -and $message -match 'permissions' -and -not [IO.File]::Exists($file) }
+                    'clash' { $owners.Uncertain -and $kept -and $clash }
+                    'install' { $kept -and $clash -and $message -match 'backups' -and [IO.File]::Exists($final) -and -not [IO.File]::Exists($part) }
+                    'stop' { $kept -and $clash -and [IO.FileInfo]::new($part).Length -eq 35 -and (Read-TransferMark $root $final).Phase -eq 'stable' }
+                    default { $kept -and $clash -and $script:ModelsDir -ceq $root }
+                }
+                $idle = -not $script:activeTransfer -and -not $script:step -and -not $script:setupBusy -and -not $log.Requests -and
+                    $log.Starts.Count -eq [int]($scenario -in 'stop', 'install', 'check') -and -not [IO.File]::Exists("$final.forge-lock")
+                Assert-Check ($log.Seam -eq 1 -and $right -and $idle -and ($scenario -eq 'denied' -or -not [IO.File]::Exists($log.Temp))) "only a first save clash names the other list and keeps its bytes (P5Catalog-save-$scenario, seam $($log.Seam), kept $kept, advice $clash, uncertain $([bool]$owners.Uncertain))"
+            } finally {
+                Set-Item function:script:Test-CatalogWriteBlocked $log.CanWrite
+                Set-Item function:script:Get-ModelCatalogBytes $log.ReadBytes
+            }
+        }
+    }
+
+    # An absent data folder can mean first use or an unreachable drive. Only the root reply differs.
+    foreach ($scenario in 'offline', 'new', 'present') {
+        Invoke-WithCatalogCase {
+            $log.Answer = $false
+            $log.Attributes = $script:readDatasetAttributes
+            $log.Drive = [IO.Path]::GetPathRoot($file)
+            $log.Offline = $scenario -eq 'offline'
+            $log.RootReads = 0
+            try {
+                if ($scenario -eq 'present') { [IO.File]::WriteAllText($file, '{"files":{}}') }
+                else { $script:modelsFile = [IO.Path]::Combine($box, 'new-data', 'models.json') }
+                $before = Get-CheckCatalogPrint $box
+                $script:readDatasetAttributes = {
+                    param($path)
+                    $q = $script:transferTest
+                    if ($path -ceq $q.Drive) {
+                        $q.RootReads++
+                        if ($q.Offline) { throw [IO.DirectoryNotFoundException]::new('The test root is unavailable.') }
+                    }
+                    & $q.Attributes $path
+                }
+                Show-ModelDetail $detail
+                $action = Get-CheckAction
+                $draw = $log.RootReads
+                Update-DetailButtons
+                $idle = $log.RootReads -eq $draw
+                $owners = Get-ModelOwnerSnapshot
+                $blocked = $action.Tag.Blocked -and -not $action.IsEnabled
+                Set-ModelsStatus ''
+                Invoke-CheckClick $button
+                if ($log.Offline) {
+                    Invoke-CheckClick $action
+                    Start-ModelDownload $model $repo
+                    $right = $blocked -and $owners.Unreadable -and $draw -eq 1 -and
+                        $action.Tag.Notice -match 'models\.json' -and $action.Tag.Notice -match 'try again' -and
+                        $ui.ModelsText.Text -match 'models\.json' -and $ui.ModelsText.Text -match 'try again' -and
+                        $ui.ModelsText.Text -notmatch 'Recover list' -and $ui.ModelsCatalogText.Text -match 'try again'
+                } else {
+                    Invoke-WithCatalogGuard $script:modelsFile { Invoke-CheckClick $action }
+                    $right = -not $owners.Unreadable -and $action.IsEnabled -and -not $action.Tag.Blocked -and
+                        $action.Tag.Rows[0].Plan.Action -ceq 'download' -and -not $action.Tag.Notice -and
+                        $ui.ModelsText.Text -ceq $modelReadOnly -and ($scenario -ne 'present' -or -not $log.RootReads)
+                }
+                Assert-Check ($right -and $draw -le 1 -and $idle -and $button.Visibility -eq 'Collapsed' -and
+                    -not $button.IsEnabled -and -not $log.Questions -and -not $owners.files.Count -and -not $owners.parts.Count -and
+                    (Test-CheckCatalogIdle) -and (Get-CheckCatalogPrint $box) -ceq $before) "a missing list needs a reachable drive (P5Catalog-root-$scenario, blocked $blocked, reads $draw, idle $idle, questions $($log.Questions))"
+            } finally {
+                $script:readDatasetAttributes = $log.Attributes
+                $script:modelsFile = $file
+            }
         }
     }
 
