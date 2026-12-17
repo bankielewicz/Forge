@@ -194,9 +194,23 @@ public class LlamaStats : IDisposable {
     }
 }
 
+public sealed class LlamaProcessLine {
+    public readonly string Text;
+    public readonly bool StandardError;
+
+    public LlamaProcessLine(string text, bool standardError) {
+        Text = text;
+        StandardError = standardError;
+    }
+}
+
 public class LlamaProcRunner {
     public Process P;
     public ConcurrentQueue<string> Lines = new ConcurrentQueue<string>();
+    // Set this before Start to receive each line here with its source. Leave it null for Lines.
+    public ConcurrentQueue<LlamaProcessLine> TaggedLines;
+    System.Threading.Tasks.Task<bool>[] readers;
+
     // Called right after each start, or null. Forge sets it for the server and the test server: it puts the
     // process in the job that ends it with Forge (LlamaKillJob, in an Add-Type of its own). It gives "" or why
     // not. The step runner has none: a build that the end of Forge kills in the middle is worse than one that
@@ -211,6 +225,11 @@ public class LlamaProcRunner {
     // env, if given, changes the environment of the child (the Visual Studio variables, the Setup test).
     // A null value removes the name, so the child does not get it from Forge's own environment.
     public void Start(string exe, string[] args, string cwd, string apiKey, System.Collections.IDictionary env) {
+        // Even a failed start must forget the previous result. Late lines keep their original queue.
+        readers = null;
+        bool split = SplitOnCr;
+        var lines = Lines;
+        var tagged = TaggedLines;
         var psi = new ProcessStartInfo(exe) {
             RedirectStandardOutput = true,
             RedirectStandardError = true,
@@ -232,43 +251,61 @@ public class LlamaProcRunner {
         P.Start();
         JobError = "";
         if (OnStart != null) { try { JobError = OnStart(P) ?? ""; } catch (Exception e) { JobError = e.Message; } }
-        var o = P.StandardOutput; var er = P.StandardError;
-        t1 = System.Threading.Tasks.Task.Run(() => Pump(o));
-        t2 = System.Threading.Tasks.Task.Run(() => Pump(er));
+        ReadOutput(P.StandardOutput, P.StandardError, split, lines, tagged);
     }
-
-    System.Threading.Tasks.Task t1, t2;
 
     // True: a line also ends at a carriage return alone (git and cmake draw progress that way).
     // False: a line ends only at a line feed. The server log needs this: one printed line then
     // stays one line here, whatever characters a value in it holds.
     public bool SplitOnCr = true;
 
-    void Pump(System.IO.StreamReader r) {
-        var sb = new StringBuilder();
+    void ReadOutput(System.IO.StreamReader stdout, System.IO.StreamReader stderr, bool split,
+                    ConcurrentQueue<string> lines, ConcurrentQueue<LlamaProcessLine> tagged) {
+        void Emit(StringBuilder sb, bool standardError) {
+            string s = sb.ToString();
+            sb.Clear();
+            if (s.EndsWith("\r")) s = s.Substring(0, s.Length - 1);
+            if (tagged == null) lines.Enqueue(s);
+            else tagged.Enqueue(new LlamaProcessLine(s, standardError));
+        }
+
+        bool Pump(System.IO.StreamReader r, bool standardError) {
+            var sb = new StringBuilder();
+            bool eof;
+            try {
+                int c;
+                while ((c = r.Read()) >= 0) {
+                    if (c == '\n' || (split && c == '\r')) {
+                        if (c == '\r' && r.Peek() == '\n') r.Read();
+                        Emit(sb, standardError);
+                    } else sb.Append((char)c);
+                }
+                eof = true;
+            } catch { eof = false; }
+            // Keep the last text for the log even if the stream failed.
+            if (sb.Length > 0) Emit(sb, standardError);
+            return eof;
+        }
+
+        readers = new[] {
+            System.Threading.Tasks.Task.Run(() => Pump(stdout, false)),
+            System.Threading.Tasks.Task.Run(() => Pump(stderr, true))
+        };
+    }
+
+    bool WaitForOutput(int ms) {
+        var pair = readers;
+        if (pair == null) return false;
         try {
-            int c;
-            while ((c = r.Read()) >= 0) {
-                if (c == '\n' || (SplitOnCr && c == '\r')) {
-                    if (c == '\r' && r.Peek() == '\n') r.Read();
-                    Emit(sb);
-                } else sb.Append((char)c);
-            }
-        } catch { }
-        if (sb.Length > 0) Emit(sb);
+            if (!System.Threading.Tasks.Task.WaitAll(pair, ms)) return false;
+            return pair[0].Result && pair[1].Result;
+        } catch { return false; }
     }
 
-    void Emit(StringBuilder sb) {
-        string s = sb.ToString();
-        sb.Clear();
-        if (s.EndsWith("\r")) s = s.Substring(0, s.Length - 1);
-        Lines.Enqueue(s);
-    }
-
-    // waits until both output streams are read to their end, ms at most
-    public void WaitOutput(int ms) {
-        try { if (t1 != null && t2 != null) System.Threading.Tasks.Task.WaitAll(new[] { t1, t2 }, ms); } catch { }
-    }
+    // True only after both streams reached their end and queued their last lines.
+    // Zero polls. Check the process exit separately and drain the queue after success.
+    public bool TryWaitOutput(int ms) { return ms >= 0 && WaitForOutput(ms); }
+    public void WaitOutput(int ms) { WaitForOutput(ms); }
 
     public bool Running { get { return P != null && !P.HasExited; } }
     public int ExitCode { get { return (P != null && P.HasExited) ? P.ExitCode : 0; } }

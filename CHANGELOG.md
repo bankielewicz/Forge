@@ -2,6 +2,27 @@
 
 What changed in Forge, newest first. The short version, with pictures: [New in Forge](https://bankielewicz.github.io/Forge/whats-new.html).
 
+## Datasets preview ([#5](https://github.com/bankielewicz/Forge/pull/5))
+
+- **Browse public datasets.** Open **Datasets** under **Models and data**. Search Hugging Face or try **Chat**, **Questions**, **Code** or **Most downloaded**. This draft cannot open gated datasets.
+- **Read a sample.** **Ready only** starts unchecked. When checked, it shows only datasets marked **ready**. Select one to see up to three rows when a preview is available.
+- **Pick two columns.** If **Ready only** is checked, clear it. Select a dataset marked **needs mapping**. Choose the question and answer columns. Forge remembers them. The preview shows the first pair.
+- **Keep a favorite.** Press **Favorite** to save the dataset name in **Favorites** without downloading the data.
+
+[See an example](https://bankielewicz.github.io/Forge/whats-new.html#datasets). The **Train** page cannot start a run yet.
+
+### Downloads
+
+- **Save a split.** Choose **Download** for a **ready** split. Forge saves it under `<models>\_train\datasets`. Here, `<models>` is your models folder. After a stop, choose **Continue** if offered.
+- **Quit during a download.** Choose **Quit** from the tray menu and confirm the stop. If the transfer has not stopped after 30 seconds, choose **Keep waiting** or **Quit anyway**. If Forge cannot confirm the stop, the file may have to start again.
+
+### Models folder
+
+- **Recover a damaged model list.** If `models.json` is empty or damaged, choose **Recover list** on **Models**. After you confirm, Forge keeps a dated backup. You lose favorites and the saved folder. Model files stay on disk. Use **Check it** to verify them again.
+- **Compatibility change from `main`.** Model and split downloads now require reliable file IDs. They no longer work on exFAT. Forge also refuses a network share if it cannot report its file system or supply reliable file IDs. Choose a models folder on NTFS or ReFS. Where offered, **Check it** can still verify an existing model file without file IDs or a download.
+- **Leave the download files alone.** In the model folder, `.part` holds downloaded data. `.forge-part` records the source and progress. `.forge-lock` prevents two downloads from writing the same file. `.forge-old` backs up the previous file during replacement. Forge needs these files to resume a download or restore a backup.
+- **Review leftover downloads.** Open **Models** > **On this computer** to see file sizes. Leave `.forge-work` files in place because a download may still be writing them. For a `.forge-kept` file, Forge offers **Remove this file** with confirmation only when it can verify the move. It cannot verify moves from an earlier session.
+
 ## Launch checks and placement ([#3](https://github.com/bankielewicz/Forge/pull/3))
 
 ### Added

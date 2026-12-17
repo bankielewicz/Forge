@@ -17,9 +17,29 @@ if (($BuildDir.TrimEnd('\') + '\').StartsWith($rootFull, [StringComparison]::Ord
 # process in an environment value, as data: a folder such as O'Brien does not break a command text (nit 4 of the
 # review of pull request #2). The self test of Forge.ps1 takes this function and the next one from this file.
 function Test-NativeDllLoads([string]$dll) {
-    $env:FORGE_NATIVE_DLL = $dll
+    $env:FORGE_NATIVE_DLL = [IO.Path]::GetFullPath($dll)
     try {
-        & (Get-Process -Id $PID).Path -NoProfile -Command "Add-Type -Path `$env:FORGE_NATIVE_DLL; foreach (`$t in 'LlamaProcRunner', 'LlamaLoadProgress', 'LlamaStats', 'LlamaKillJob', 'LlamaGui.FinalPath', 'FitReport', 'FitDevice', 'LoadDiagnosis', 'LoadLog', 'MemoryFacts', 'LaunchLimits', 'LaunchCheck', 'LaunchFacts', 'LaunchProblem', 'Severity', 'SpeedPlan', 'SpeedSet', 'SpeedRow') { if (-not (`$t -as [type])) { throw ""The DLL has no `$t."" } }; 'The DLL loads in a new process.'" | Out-Host
+        & (Get-Process -Id $PID).Path -NoProfile -Command @'
+Add-Type -LiteralPath $env:FORGE_NATIVE_DLL
+$ErrorActionPreference = 'Stop'
+$names = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+foreach ($t in 'LlamaProcRunner', 'LlamaLoadProgress', 'LlamaStats', 'LlamaProcessLine', 'LlamaKillJob',
+    'LlamaGui.FinalPath', 'LlamaGui.MoveProof', 'FitReport', 'FitDevice', 'LoadDiagnosis',
+    'LoadLog', 'LoadCause', 'LoadFailure', 'MemoryFacts', 'LaunchLimits', 'LaunchCheck',
+    'LaunchFacts', 'LaunchProblem', 'Severity', 'SpeedPlan', 'SpeedSet', 'SpeedRow',
+    'Column', 'DataMark', 'DatasetShape', 'Recipe', 'TrainPlan', 'TrainFit', 'TrainFitResult',
+    'TrainEnd', 'TrainProgress') {
+    $type = $t -as [type]
+    if (-not $type) { throw ('The DLL has no ' + $t + '.') }
+    if (-not $type.IsPublic -or $type.FullName -cne $t -or $type.Assembly.Location -ne $env:FORGE_NATIVE_DLL) {
+        throw ($t + ' did not load from this DLL.')
+    }
+    if (-not $names.Add($t)) { throw ('The load check repeats ' + $t + '.') }
+}
+$exports = [LlamaProcRunner].Assembly.GetExportedTypes()
+if (-not $names.SetEquals([string[]]$exports.FullName)) { throw 'The public types in the DLL do not match the load check.' }
+'The DLL loads in a new process.'
+'@ | Out-Host
         return ($LASTEXITCODE -eq 0)
     } finally { Remove-Item -LiteralPath Env:FORGE_NATIVE_DLL -ErrorAction Ignore }
 }

@@ -22,6 +22,7 @@
 
 ## New in Forge
 
+- **[Preview a dataset.](https://bankielewicz.github.io/Forge/whats-new.html#datasets)** In this draft build, read sample rows, pick question and answer columns and download a ready split. **Ready only** starts unchecked.
 - **Find the fastest settings.** One button measures your model and marks the best set. No more guessing GPU layers.
 - **Connect a coding tool.** A ready block for Claude Code, opencode or Continue.
 - **See it work.** Live speed, GPU memory, RAM and slots.
@@ -43,6 +44,7 @@ New computer? Forge opens **Setup** and takes you through the steps. Else pick a
 
 - Windows 10 or 11, PowerShell 7, WebView2 Runtime
 - GGUF models in `C:\Models`, or pass `-ModelsDir`
+- To download a model or dataset split, or continue a download, use NTFS or ReFS with reliable file IDs. Downloads do not work on exFAT. On the **Models** page, choose **Change folder**.
 - To build llama.cpp yourself: Git, Visual Studio C++ tools, CMake, Ninja, and the CUDA toolkit (NVIDIA) or the Vulkan SDK (AMD, Intel). Setup can install them, or download ready programs instead.
 
 ## Forge's C# part

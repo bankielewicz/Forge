@@ -1,0 +1,16 @@
+{
+  "features": [
+    {
+      "name": "question",
+      "type": {
+        "dtype": "string"
+      }
+    },
+    {
+      "name": "answer",
+      "type": {
+        "dtype": "string"
+      }
+    }
+  ]
+}
