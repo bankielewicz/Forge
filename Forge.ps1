@@ -729,16 +729,30 @@ function Get-Models([string]$dir, [switch]$LocalList) {
             <StackPanel><TextBlock Text="Performance settings" Style="{StaticResource H1}"/><TextBlock Text="Changes take effect at the next start of the server." Foreground="{StaticResource Muted}" Margin="0,3,0,0"/></StackPanel>
           </DockPanel>
           <Border Style="{StaticResource Card}" Margin="0,0,0,16">
-            <DockPanel>
-              <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Top">
-                <Button x:Name="SpeedTestBtn" Content="Find the fastest settings" Style="{StaticResource Pri}"/>
-                <Button x:Name="SpeedTestCancelBtn" Content="Cancel" Visibility="Collapsed"/>
-                <Button x:Name="SpeedTestUseBtn" Content="Use these settings" Visibility="Collapsed" Margin="0"/>
+            <StackPanel>
+              <DockPanel>
+                <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Top">
+                  <Button x:Name="SpeedTestBtn" Content="Find the fastest settings" Style="{StaticResource Pri}"/>
+                  <Button x:Name="SpeedTestCancelBtn" Content="Cancel" Visibility="Collapsed"/>
+                  <Button x:Name="SpeedTestUseBtn" Content="Use these settings" Visibility="Collapsed" Margin="0"/>
+                </StackPanel>
+                <StackPanel><TextBlock Text="FIND THE FASTEST SETTINGS" Style="{StaticResource Cap}"/>
+                  <TextBlock x:Name="SpeedTestText" Text="Loads the model one time for each set of values, at the context size of this page, and measures the speed. The context size does not change." Style="{StaticResource Hint}" TextWrapping="Wrap" Margin="0,6,0,0"/></StackPanel>
+              </DockPanel>
+              <!-- the rows, Copy and the plain text show when SpeedTestBox is Visible -->
+              <StackPanel Visibility="{Binding Visibility, ElementName=SpeedTestBox}" Margin="0,10,0,0">
+                <!-- the rows use the whole width below the controls; a long text wraps, and many rows scroll down, never to the side -->
+                <ScrollViewer x:Name="SpeedRowsScroll" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" MaxHeight="400" Focusable="False">
+                  <StackPanel x:Name="SpeedRowsPanel" Grid.IsSharedSizeScope="True"/>
+                </ScrollViewer>
+                <StackPanel Orientation="Horizontal" Margin="0,6,0,0">
+                  <Button x:Name="SpeedTestCopyBtn" Content="Copy" ToolTip="Copies all rows as plain text." Margin="0,0,12,0"/>
+                  <CheckBox x:Name="SpeedPlainCheck" Content="Plain text" ToolTip="Shows the rows as one text, where you can select any part with the keyboard or the mouse." VerticalAlignment="Center"/>
+                </StackPanel>
+                <!-- the rows as plain text: the source of the rows above and of Copy, and the plain text view when Plain text is on -->
+                <Border x:Name="SpeedPlainWrap" Visibility="Collapsed" Margin="0,8,0,0"><TextBox x:Name="SpeedTestBox" IsReadOnly="True" FontFamily="{StaticResource Mono}" FontSize="12" TextWrapping="Wrap" HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto" MaxHeight="240" Visibility="Collapsed"/></Border>
               </StackPanel>
-              <StackPanel><TextBlock Text="FIND THE FASTEST SETTINGS" Style="{StaticResource Cap}"/>
-                <TextBlock x:Name="SpeedTestText" Text="Loads the model one time for each set of values, at the context size of this page, and measures the speed. The context size does not change." Style="{StaticResource Hint}" TextWrapping="Wrap" Margin="0,6,0,0"/>
-                <TextBox x:Name="SpeedTestBox" IsReadOnly="True" FontFamily="{StaticResource Mono}" FontSize="12" TextWrapping="NoWrap" Visibility="Collapsed" MaxHeight="190" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Auto" Margin="0,8,0,0"/></StackPanel>
-            </DockPanel>
+            </StackPanel>
           </Border>
           <Grid>
             <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="16"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
@@ -4516,24 +4530,99 @@ function Stop-SpeedTest {
     try { if ($script:testCts) { $script:testCts.Cancel() } } catch { }
     Complete-SpeedTest 'The test was cancelled.' -Stopped
 }
+# The rows of the table, made one time: the cells of each row and its line of plain text. The rows on the page, the
+# plain text in SpeedTestBox and Copy all come from them. The mark is the sign "> " at the start of its line; the
+# other lines and the header start with two spaces, so the column of the sets stays straight in the plain text.
+$script:speedHead = '  set                                  generation (low to high)    prompt t/s   GPU       what llama.cpp did'
+$script:speedHeads = @('set', 'generation (low to high)', 'prompt t/s', 'GPU', 'what llama.cpp did')
+# the rows that Show-SpeedTable made last, with their plain text. A state that is kept and put back (Get-SampleKeep)
+# carries them, so its rows are drawn again as rows.
+$script:speedShown = $null
+function Get-SpeedTableRows($t) {
+    $best = Get-SpeedBest $t.Rows
+    $inv = [Globalization.CultureInfo]::InvariantCulture
+    $list = [System.Collections.Generic.List[object]]::new()
+    foreach ($r in $t.Rows) {
+        $head = $(if ($r -eq $best) { '> ' } else { '  ' }) + ('{0,-36}' -f $r.Label)
+        $values = @(); $reason = ''
+        if ($r.R.SamePlacement) { $line = "$head stopped: $($r.Why)" -replace 'stopped: stopped: ', 'stopped: ' }
+        elseif (-not $r.Loaded) { $line = "$head did not load: $($r.Why)" }
+        elseif ($r.Gen -le 0) { $line = "$head loaded, no speed: $($r.Why)" }
+        else {
+            $gpu = if ($r.R.GpuMiB -lt 0) { 'GPU not read' } else { [string]::Format($inv, '{0,4:N1} GB', $r.GpuGB) }
+            $line = [string]::Format($inv, '{0} {1,5:N1} t/s ({2:N1} to {3:N1})   {4,9:N1}   {5}   {6}', $head, $r.Gen, $r.R.GenLow, $r.R.GenHigh, $r.Prompt, $gpu, $r.Placement)
+            $values = @([string]::Format($inv, '{0:N1} t/s ({1:N1} to {2:N1})', $r.Gen, $r.R.GenLow, $r.R.GenHigh), [string]::Format($inv, '{0:N1}', $r.Prompt), $gpu.Trim(), [string]$r.Placement)
+        }
+        if (-not $values.Count) { $reason = $line.Substring($head.Length + 1) }
+        $list.Add([pscustomobject]@{ Marked = $r -eq $best; Label = [string]$r.Label; Values = $values; Reason = $reason; Line = $line })
+    }
+    return , $list
+}
+# Writes the status, and the rows when they changed. A call that changes only the status keeps the rows on the page
+# and a selection in the plain text as they are. The rows are drawn by the change of the text (Show-SpeedRows).
 function Show-SpeedTable([string]$status, $t = $script:speedTest) {
     if ($status) { $ui.SpeedTestText.Text = $status }
     if (-not $t) { return }
-    $best = Get-SpeedBest $t.Rows
-    $inv = [Globalization.CultureInfo]::InvariantCulture
-    $lines = [System.Collections.Generic.List[string]]::new()
-    # the mark is the sign "> " at the start of its row, so a narrow window shows it too; the other rows and the
-    # header start with two spaces, and the column of the labels stays straight
-    $lines.Add('  set                                  generation (low to high)    prompt t/s   GPU       what llama.cpp did')
-    foreach ($r in $t.Rows) {
-        $head = $(if ($r -eq $best) { '> ' } else { '  ' }) + ('{0,-36}' -f $r.Label)
-        $row = if ($r.R.SamePlacement) { "$head stopped: $($r.Why)" -replace 'stopped: stopped: ', 'stopped: ' }
-               elseif (-not $r.Loaded) { "$head did not load: $($r.Why)" }
-               elseif ($r.Gen -le 0) { "$head loaded, no speed: $($r.Why)" }
-               else { [string]::Format($inv, '{0} {1,5:N1} t/s ({2:N1} to {3:N1})   {4,9:N1}   {5}   {6}', $head, $r.Gen, $r.R.GenLow, $r.R.GenHigh, $r.Prompt, $(if ($r.R.GpuMiB -lt 0) { 'GPU not read' } else { [string]::Format($inv, '{0,4:N1} GB', $r.GpuGB) }), $r.Placement) }
-        $lines.Add($row)
+    $rows = Get-SpeedTableRows $t
+    $text = (@($script:speedHead) + @($rows | ForEach-Object { $_.Line })) -join "`r`n"
+    if ($text -ceq $ui.SpeedTestBox.Text -and $script:speedShown -and $text -ceq $script:speedShown.Text) { return }
+    $script:speedShown = [pscustomobject]@{ Text = $text; Rows = $rows }
+    if ($text -ceq $ui.SpeedTestBox.Text) { Show-SpeedRows } else { $ui.SpeedTestBox.Text = $text }
+}
+# one cell of the rows, in the font of the plain text
+function New-SpeedCell([string]$text, [int]$column, [switch]$Wrap, [switch]$Head, [switch]$Mark) {
+    $c = [Windows.Controls.TextBlock]::new()
+    $c.Text = $text; $c.FontFamily = $win.FindResource('Mono'); $c.FontSize = 12
+    if ($Wrap) { $c.TextWrapping = 'Wrap' }
+    if ($Head) { $c.Foreground = $win.FindResource('Muted') } elseif ($Mark) { $c.Foreground = $win.FindResource('Ember') }
+    $right = if ($Mark) { 6 } elseif ($Wrap) { 0 } else { 16 }
+    $c.Margin = [Windows.Thickness]::new(0, 0, $right, 2)
+    [Windows.Controls.Grid]::SetColumn($c, $column)
+    return $c
+}
+# one line of a row: the columns of the mark, the set and the values take the width of the widest cell of all rows
+# (SharedSizeGroup, one group for each column); the last column takes the rest of the width
+function New-SpeedRowGrid([string[]]$groups) {
+    $g = [Windows.Controls.Grid]::new()
+    foreach ($n in $groups) { $d = [Windows.Controls.ColumnDefinition]::new(); $d.Width = [Windows.GridLength]::Auto; $d.SharedSizeGroup = $n; $g.ColumnDefinitions.Add($d) }
+    $s = [Windows.Controls.ColumnDefinition]::new(); $s.Width = [Windows.GridLength]::new(1, [Windows.GridUnitType]::Star); $g.ColumnDefinitions.Add($s)
+    return $g
+}
+# Draws the rows from the plain text of SpeedTestBox: the rows that Show-SpeedTable made for this text, else each line
+# as it is. The first line of a row has the mark, the set, the speed and the prompt speed. A row of values has a second
+# line, from the column of the speed: the GPU memory and what llama.cpp did, which wraps in the rest of the width. A
+# reason starts at the column of the speed and wraps too. So the lines fit the small window.
+function Show-SpeedRows {
+    $panel = $ui.SpeedRowsPanel
+    $panel.Children.Clear()
+    $text = [string]$ui.SpeedTestBox.Text
+    if (-not $text) { return }
+    if (-not $script:speedShown -or $script:speedShown.Text -cne $text) {
+        foreach ($line in ($text -split "`r`n")) { $g = New-SpeedRowGrid @(); [void]$g.Children.Add((New-SpeedCell $line.Trim() 0 -Wrap)); [void]$panel.Children.Add($g) }
+        return
     }
-    $ui.SpeedTestBox.Text = $lines -join "`r`n"
+    $one = @('SpeedMark', 'SpeedSet', 'SpeedGen', 'SpeedPrompt'); $two = @('SpeedMark', 'SpeedSet', 'SpeedGpu')
+    $h = New-SpeedRowGrid $one
+    for ($i = 0; $i -lt 3; $i++) { [void]$h.Children.Add((New-SpeedCell $script:speedHeads[$i] ($i + 1) -Head)) }
+    [void]$panel.Children.Add($h)
+    $h2 = New-SpeedRowGrid $two; $h2.Margin = [Windows.Thickness]::new(0, 0, 0, 4)
+    [void]$h2.Children.Add((New-SpeedCell $script:speedHeads[3] 2 -Head))
+    [void]$h2.Children.Add((New-SpeedCell $script:speedHeads[4] 3 -Head -Wrap))
+    [void]$panel.Children.Add($h2)
+    foreach ($r in $script:speedShown.Rows) {
+        $g = New-SpeedRowGrid $(if ($r.Values.Count) { $one } else { @('SpeedMark', 'SpeedSet') })
+        if ($r.Marked) { [void]$g.Children.Add((New-SpeedCell '>' 0 -Mark)) }
+        [void]$g.Children.Add((New-SpeedCell $r.Label 1))
+        if ($r.Values.Count) { for ($i = 0; $i -lt 2; $i++) { [void]$g.Children.Add((New-SpeedCell $r.Values[$i] ($i + 2))) } }
+        else { [void]$g.Children.Add((New-SpeedCell $r.Reason 2 -Wrap)); $g.Margin = [Windows.Thickness]::new(0, 0, 0, 4) }
+        [void]$panel.Children.Add($g)
+        if ($r.Values.Count) {
+            $d = New-SpeedRowGrid $two; $d.Margin = [Windows.Thickness]::new(0, 0, 0, 4)
+            [void]$d.Children.Add((New-SpeedCell $r.Values[2] 2))
+            [void]$d.Children.Add((New-SpeedCell $r.Values[3] 3 -Wrap))
+            [void]$panel.Children.Add($d)
+        }
+    }
 }
 # the button follows the test of its click (Test-WorkRuns), and a server that runs
 function Update-SpeedTestBtn {
@@ -11638,6 +11727,12 @@ $ui.ConnectToolBox.Add_SelectionChanged({ param($sender, $e) $e.Handled = $true;
 $ui.ConnectCopyBtn.Add_Click({ Update-ConnectCard; if ((Get-ConnectFacts).Port) { & $script:setClipboard $ui.ConnectBox.Text } })
 $ui.SpeedTestBtn.Add_Click({ try { Start-SpeedTest } catch { $ui.SpeedTestText.Text = "Failed: $_" } })
 $ui.SpeedTestCancelBtn.Add_Click({ try { Stop-SpeedTest } catch { $ui.SpeedTestText.Text = "Failed: $_" } })
+# Copy gives the plain text of the rows, the same text that the rows on the page show
+$ui.SpeedTestCopyBtn.Add_Click({ if ($ui.SpeedTestBox.Text) { & $script:setClipboard $ui.SpeedTestBox.Text } })
+$ui.SpeedTestBox.Add_TextChanged({ try { Show-SpeedRows } catch { } })
+# the plain text view: the same text as the rows, in one text box where the keyboard selects any part
+$ui.SpeedPlainCheck.Add_Checked({ $ui.SpeedPlainWrap.Visibility = 'Visible' })
+$ui.SpeedPlainCheck.Add_Unchecked({ $ui.SpeedPlainWrap.Visibility = 'Collapsed' })
 $ui.ModelSetBtn.Add_Click({ try { Use-ModelSettings } catch { Add-Log "Failed: $_" } })
 $ui.SpeedTestUseBtn.Add_Click({ try { if (-not (Test-SpeedResultFits)) { $ui.SpeedTestText.Text = $script:speedUseOff; return }; $ui.SpeedTestText.Text = Use-SpeedResult $script:speedBest; $ui.SpeedTestUseBtn.Visibility = 'Collapsed' } catch { $ui.SpeedTestText.Text = "Failed: $_" } })
 $ui.ClearBtn.Add_Click({ $ui.LogBox.Clear(); $script:logLines.Clear() })
@@ -11856,7 +11951,7 @@ function Get-SampleKeep {
         LivePanel = $ui.LivePanel.Visibility; LiveText = $ui.LiveText.Text; SlotsText = $ui.SlotsText.Text; SpeedText = $ui.SpeedText.Text
         TookVis = $ui.GpuTookText.Visibility; TookText = $ui.GpuTookText.Text; FailPanel = $ui.FailPanel.Visibility; FailText = $ui.FailText.Text; FailRemedy = $ui.FailRemedy.Text
         SpeedTest = $script:speedTest; SpeedBest = $script:speedBest; SpeedFor = $script:speedFor; SpeedDone = $script:speedDoneText
-        SpeedTestText = $ui.SpeedTestText.Text; SpeedTestBox = $ui.SpeedTestBox.Text; BoxVis = $ui.SpeedTestBox.Visibility; UseVis = $ui.SpeedTestUseBtn.Visibility; UseOn = $ui.SpeedTestUseBtn.IsEnabled; CancelVis = $ui.SpeedTestCancelBtn.Visibility }
+        SpeedTestText = $ui.SpeedTestText.Text; SpeedShown = $script:speedShown; SpeedTestBox = $ui.SpeedTestBox.Text; BoxVis = $ui.SpeedTestBox.Visibility; UseVis = $ui.SpeedTestUseBtn.Visibility; UseOn = $ui.SpeedTestUseBtn.IsEnabled; CancelVis = $ui.SpeedTestCancelBtn.Visibility }
 }
 function Restore-SampleKeep($k) {
     $script:live = $k.Live; $script:gpuMem = $k.Gpu; $script:external = $k.External; $script:startFacts = $k.StartFacts; $script:loadModel = $k.LoadModel
@@ -11866,7 +11961,10 @@ function Restore-SampleKeep($k) {
     $ui.LivePanel.Visibility = $k.LivePanel; $ui.LiveText.Text = $k.LiveText; $ui.SlotsText.Text = $k.SlotsText; $ui.SpeedText.Text = $k.SpeedText
     $ui.GpuTookText.Visibility = $k.TookVis; $ui.GpuTookText.Text = $k.TookText; $ui.FailPanel.Visibility = $k.FailPanel; $ui.FailText.Text = $k.FailText; $ui.FailRemedy.Text = $k.FailRemedy
     $script:speedTest = $k.SpeedTest; $script:speedBest = $k.SpeedBest; $script:speedFor = $k.SpeedFor; $script:speedDoneText = $k.SpeedDone
-    $ui.SpeedTestText.Text = $k.SpeedTestText; $ui.SpeedTestBox.Text = $k.SpeedTestBox; $ui.SpeedTestBox.Visibility = $k.BoxVis; $ui.SpeedTestUseBtn.Visibility = $k.UseVis; $ui.SpeedTestUseBtn.IsEnabled = $k.UseOn; $ui.SpeedTestCancelBtn.Visibility = $k.CancelVis
+    # the rows come back with their own cells; a text that does not change draws them here, a new text by its change
+    $script:speedShown = $k.SpeedShown
+    if ($ui.SpeedTestBox.Text -ceq $k.SpeedTestBox) { Show-SpeedRows } else { $ui.SpeedTestBox.Text = $k.SpeedTestBox }
+    $ui.SpeedTestText.Text = $k.SpeedTestText; $ui.SpeedTestBox.Visibility = $k.BoxVis; $ui.SpeedTestUseBtn.Visibility = $k.UseVis; $ui.SpeedTestUseBtn.IsEnabled = $k.UseOn; $ui.SpeedTestCancelBtn.Visibility = $k.CancelVis
     $script:logLines.Clear(); $script:logLines.AddRange($k.LogLines); $ui.LogBox.Text = $k.LogText
 }
 # Ready: the live numbers of a card with 12 GB, the slots, and the GPU memory that the server took (Show-GpuTook,
@@ -29887,6 +29985,503 @@ if ($SelfTest) {
         NoGenField = ''; GenZero = '0' }
     $b3Diff = @($b3Want.Keys | Where-Object { [string]$b3[$_] -cne $b3Want[$_] } | ForEach-Object { "$_ [$($b3[$_])], want [$($b3Want[$_])]" })
     Assert-Check (-not $b3Err -and $b3Diff.Count -eq 0) "the summary of a speed test with no marked set says whether a set loaded, and why no set gave a speed (B3; differs: $($b3Diff -join ' ; ')$(if ($b3Err) { " | error: $b3Err" }))"
+    # Part S (plan rows 066 to 070): the speed results fit the Performance page. The real page, the sample of the
+    # speed test and normal layout passes at 1000 by 640 and 1344 by 861 content units; no window is shown. A value
+    # counts as shown only when all of its text box or text block is on screen: inside every clip above it, with no
+    # scroll inside it, its last glyph in view and no side scroll. The controls are found by their role in the card
+    # of the speed test, so the same checks measure the old box and any new view of the rows. The plain text of
+    # SpeedTestBox stays the source of the rows and of Copy.
+    $fitRoot = $win.Content
+    $fitHead = @('set', 'generation (low to high)', 'prompt t/s', 'GPU', 'what llama.cpp did')
+    function Get-SpeedFitCard {
+        $c = $ui.SpeedTestBtn
+        while ($c -and -not ($c -is [Windows.Controls.Border] -and [object]::ReferenceEquals($c.Style, $win.FindResource('Card')))) { $c = [Windows.Media.VisualTreeHelper]::GetParent($c) }
+        return $c
+    }
+    function Set-SpeedFitSize([double]$w, [double]$h) {
+        $fitRoot.Measure([Windows.Size]::new($w, $h)); $fitRoot.Arrange([Windows.Rect]::new(0, 0, $w, $h)); $fitRoot.UpdateLayout()
+    }
+    function Get-SpeedFitBounds($e) {
+        return $e.TransformToAncestor($fitRoot).TransformBounds([Windows.Rect]::new(0, 0, $e.ActualWidth, $e.ActualHeight))
+    }
+    # the part of an element that is on screen, in the coordinates of the window content: empty when it or a parent
+    # is hidden or has no size; each parent that clips (a layout clip, a clip, ClipToBounds, a scroll area) cuts it
+    function Get-SpeedFitClip($e) {
+        $p = $e
+        while ($p -and -not [object]::ReferenceEquals($p, $fitRoot)) {
+            if ($p -is [Windows.UIElement] -and ($p.Visibility -ne 'Visible' -or $p.Opacity -le 0)) { return [Windows.Rect]::Empty }
+            $p = [Windows.Media.VisualTreeHelper]::GetParent($p)
+        }
+        if (-not $p -or $e.ActualWidth -le 0 -or $e.ActualHeight -le 0) { return [Windows.Rect]::Empty }
+        $r = [Windows.Rect]::Intersect((Get-SpeedFitBounds $e), [Windows.Rect]::new(0, 0, $fitRoot.ActualWidth, $fitRoot.ActualHeight))
+        $p = [Windows.Media.VisualTreeHelper]::GetParent($e)
+        while (-not $r.IsEmpty -and $p -and -not [object]::ReferenceEquals($p, $fitRoot)) {
+            if ($p -is [Windows.FrameworkElement]) {
+                $boxes = @()
+                $lc = [Windows.Controls.Primitives.LayoutInformation]::GetLayoutClip($p); if ($lc) { $boxes += $lc.Bounds }
+                $own = [Windows.Media.VisualTreeHelper]::GetClip($p); if ($own) { $boxes += $own.Bounds }
+                if ($p.ClipToBounds -or $p -is [Windows.Controls.ScrollContentPresenter]) { $boxes += [Windows.Rect]::new(0, 0, $p.ActualWidth, $p.ActualHeight) }
+                foreach ($b in $boxes) { $r = [Windows.Rect]::Intersect($r, $p.TransformToAncestor($fitRoot).TransformBounds($b)) }
+            }
+            $p = [Windows.Media.VisualTreeHelper]::GetParent($p)
+        }
+        return $r
+    }
+    # the width and height of a text in the font of its element, measured with no limit (or with the width of the
+    # element when it wraps)
+    function Get-SpeedFitTextSize($e) {
+        $t = [Windows.Controls.TextBlock]::new()
+        $t.Text = [string]$e.Text; $t.FontFamily = $e.FontFamily; $t.FontSize = $e.FontSize; $t.FontWeight = $e.FontWeight; $t.FontStyle = $e.FontStyle
+        $t.TextWrapping = $e.TextWrapping
+        $limit = if ($e.TextWrapping -ne 'NoWrap') { [Math]::Max(1.0, $e.ActualWidth) } else { [double]::PositiveInfinity }
+        $t.Measure([Windows.Size]::new($limit, [double]::PositiveInfinity))
+        return $t.DesiredSize
+    }
+    # all of the element is on screen. A text box shows all of its text: no scroll inside it, its last glyph inside
+    # its view. A text block shows all of its text in its size.
+    function Test-SpeedFitWhole($e, $log) {
+        $r = Get-SpeedFitClip $e
+        if ($r.IsEmpty) { $log.Add('hidden or empty'); return $false }
+        $full = Get-SpeedFitBounds $e
+        if ($r.Width + 0.5 -lt $full.Width -or $r.Height + 0.5 -lt $full.Height) { $log.Add("cut by a parent: $([int]$r.Width)x$([int]$r.Height) of $([int]$full.Width)x$([int]$full.Height)"); return $false }
+        if ($e -is [Windows.Controls.TextBox]) {
+            $sv = $e.Template.FindName('PART_ContentHost', $e)
+            if (-not $sv) { $log.Add('no text view'); return $false }
+            if ($sv.ExtentWidth -gt $sv.ViewportWidth + 0.5 -or $sv.ExtentHeight -gt $sv.ViewportHeight + 0.5 -or $sv.HorizontalOffset -ne 0 -or $sv.VerticalOffset -ne 0) {
+                $log.Add("text $([int]$sv.ExtentWidth)x$([int]$sv.ExtentHeight) in a view of $([int]$sv.ViewportWidth)x$([int]$sv.ViewportHeight)"); return $false
+            }
+            if ($e.Text.Length) {
+                $g = $e.GetRectFromCharacterIndex($e.Text.Length - 1, $true)
+                $view = $sv.TransformToAncestor($e).TransformBounds([Windows.Rect]::new(0, 0, $sv.ViewportWidth, $sv.ViewportHeight))
+                if ($g.IsEmpty -or $g.Right -gt $view.Right + 0.5 -or $g.Bottom -gt $view.Bottom + 0.5 -or $g.Left -lt $view.Left - 0.5 -or $g.Top -lt $view.Top - 0.5) { $log.Add("last glyph outside the view: $g in $view"); return $false }
+            }
+            return $true
+        }
+        if ($e -isnot [Windows.Controls.TextBlock]) { return $true }
+        $need = Get-SpeedFitTextSize $e
+        if ($need.Width -gt $e.ActualWidth + 0.5 -or $need.Height -gt $e.ActualHeight + 0.5) { $log.Add("text block $([int]$need.Width)x$([int]$need.Height) in $([int]$e.ActualWidth)x$([int]$e.ActualHeight)"); return $false }
+        return $true
+    }
+    # the text boxes and text blocks of the card with a text (the text of a button belongs to its button)
+    function Get-SpeedFitHolders($card) {
+        $found = [System.Collections.Generic.List[object]]::new()
+        $walk = { param($o)
+            if (($o -is [Windows.Controls.TextBox] -or $o -is [Windows.Controls.TextBlock]) -and [string]$o.Text) {
+                $inButton = $false; $q = [Windows.Media.VisualTreeHelper]::GetParent($o)
+                while ($q -and -not [object]::ReferenceEquals($q, $card)) { if ($q -is [Windows.Controls.Primitives.ButtonBase]) { $inButton = $true; break }; $q = [Windows.Media.VisualTreeHelper]::GetParent($q) }
+                if (-not $inButton) { $found.Add($o) }
+                if ($o -is [Windows.Controls.TextBox]) { return }
+            }
+            for ($i = 0; $i -lt [Windows.Media.VisualTreeHelper]::GetChildrenCount($o); $i++) { & $walk ([Windows.Media.VisualTreeHelper]::GetChild($o, $i)) }
+        }
+        & $walk $card
+        return $found
+    }
+    # the rows of the plain text, cut into the mark, the set and either the measured values or the reason
+    function Get-SpeedFitRows {
+        $rows = [System.Collections.Generic.List[object]]::new()
+        foreach ($line in @($ui.SpeedTestBox.Text -split "`r`n" | Select-Object -Skip 1)) {
+            if ($line -notmatch '^(?<m>> |  )(?<l>.+?)\s+(?<r>(stopped: |did not load: |loaded, no speed: |[\d.,]+ t/s ).*)$') { $rows.Add([pscustomobject]@{ Line = $line; Bad = $true }); continue }
+            $row = [pscustomobject]@{ Line = $line; Bad = $false; Marked = $Matches.m -ceq '> '; Label = $Matches.l; Values = @(); Reason = ''; Gen = 0.0 }
+            $rest = $Matches.r
+            if ($rest -match '^(?<g>(?<n>[\d.,]+) t/s \([\d.,]+ to [\d.,]+\))\s+(?<p>[\d.,]+)\s+(?<u>GPU not read|[\d.,]+ GB)(\s+(?<d>.*))?$') {
+                $row.Values = @($Matches.g, $Matches.p, $Matches.u) + @(if ($Matches.d) { $Matches.d.Trim() })
+                $row.Gen = [double]::Parse($Matches.n, [Globalization.CultureInfo]::InvariantCulture)
+            } else { $row.Reason = $rest.Trim() }
+            $rows.Add($row)
+        }
+        return $rows
+    }
+    # where a value is shown: the first holder whose text is the value, or that holds it (the old box held all rows)
+    function Find-SpeedFitValue($holders, [string]$value) {
+        foreach ($h in $holders) { if (([string]$h.Text).Trim() -ceq $value) { return [pscustomobject]@{ Holder = $h; Exact = $true; Index = ([string]$h.Text).IndexOf($value, [StringComparison]::Ordinal) } } }
+        foreach ($h in $holders) { $i = ([string]$h.Text).IndexOf($value, [StringComparison]::Ordinal); if ($i -ge 0) { return [pscustomobject]@{ Holder = $h; Exact = $false; Index = $i } } }
+        return $null
+    }
+    # the left edge of the first glyph of a value, in the coordinates of the window content (NaN when not known)
+    function Get-SpeedFitLeft($hit) {
+        $b = Get-SpeedFitBounds $hit.Holder
+        if ($hit.Holder -is [Windows.Controls.TextBox]) {
+            $g = $hit.Holder.GetRectFromCharacterIndex($hit.Index, $false)
+            if ($g.IsEmpty) { return [double]::NaN }
+            return $b.X + $g.X
+        }
+        return $b.X + $hit.Holder.Padding.Left
+    }
+    # Speed width: every heading and every value of every row is shown, and nothing in the card or on the page
+    # scrolls to the side
+    function Test-SpeedFitWidth($card, $log) {
+        $holders = @(Get-SpeedFitHolders $card)
+        $ok = $true
+        if ($ui.PagePerf.ScrollableWidth -gt 0.5) { $log.Add("page side scroll $($ui.PagePerf.ScrollableWidth)"); $ok = $false }
+        $walk = { param($o)
+            if ($o -is [Windows.Controls.ScrollViewer] -and -not (Get-SpeedFitClip $o).IsEmpty -and ($o.ComputedHorizontalScrollBarVisibility -eq 'Visible' -or $o.ScrollableWidth -gt 0.5)) { $script:speedFitSide++ }
+            for ($i = 0; $i -lt [Windows.Media.VisualTreeHelper]::GetChildrenCount($o); $i++) { & $walk ([Windows.Media.VisualTreeHelper]::GetChild($o, $i)) }
+        }
+        $script:speedFitSide = 0; & $walk $card
+        if ($script:speedFitSide) { $log.Add("side scroll in $($script:speedFitSide) scroll area(s)"); $ok = $false }
+        $values = @($fitHead) + @(foreach ($r in Get-SpeedFitRows) { $r.Label; $r.Values; if ($r.Reason) { $r.Reason } })
+        foreach ($v in $values) {
+            $hit = Find-SpeedFitValue $holders $v
+            if (-not $hit) { $log.Add("not found: $v"); $ok = $false; continue }
+            $why = [System.Collections.Generic.List[string]]::new()
+            if (-not (Test-SpeedFitWhole $hit.Holder $why)) { $log.Add("not shown: $($v.Substring(0, [Math]::Min(24, $v.Length))) ($($why -join ', '))"); $ok = $false }
+        }
+        return $ok
+    }
+    # the top of a value on screen: the top of its cell, or of its line in a text box that holds many rows
+    function Get-SpeedFitTop($hit) {
+        $b = Get-SpeedFitBounds $hit.Holder
+        if ($hit.Exact -or $hit.Holder -isnot [Windows.Controls.TextBox]) { return $b.Y }
+        $g = $hit.Holder.GetRectFromCharacterIndex($hit.Index, $false)
+        if ($g.IsEmpty) { return [double]::NaN }
+        return $b.Y + $g.Y
+    }
+    # where a value of a row is shown: a cell whose text is the value and whose top is in the band of the row (from
+    # $top down to, not including, $bottom), or the value in the line of the row in a text box that holds many rows
+    function Find-SpeedFitInBand($holders, [string]$value, [double]$top, [double]$bottom, [string]$line) {
+        foreach ($h in $holders) {
+            if (([string]$h.Text).Trim() -cne $value) { continue }
+            $y = (Get-SpeedFitBounds $h).Y
+            if ($y -ge $top - 0.5 -and $y -lt $bottom - 0.5) { return [pscustomobject]@{ Holder = $h; Exact = $true; Index = ([string]$h.Text).IndexOf($value, [StringComparison]::Ordinal) } }
+        }
+        foreach ($h in $holders) {
+            $li = ([string]$h.Text).IndexOf($line, [StringComparison]::Ordinal)
+            if ($li -lt 0) { continue }
+            $vi = $line.IndexOf($value, [StringComparison]::Ordinal)
+            if ($vi -ge 0) { return [pscustomobject]@{ Holder = $h; Exact = $false; Index = $li + $vi } }
+        }
+        return $null
+    }
+    # Speed rows: the rows of the text, each shown one time, from the top down, with the set, the values and the
+    # complete reason; the columns start at one place, a reason starts at the column of the speed, and the rows fit
+    # with no scroll
+    function Test-SpeedFitRows($card, [int]$count, $log) {
+        $holders = @(Get-SpeedFitHolders $card)
+        $rows = @(Get-SpeedFitRows)
+        $ok = $rows.Count -eq $count -and -not @($rows | Where-Object { $_.Bad }).Count
+        if (-not $ok) { $log.Add("rows $($rows.Count), want $count") }
+        $cols = @{}; $lastY = -1.0
+        $add = { param($key, $x) if (-not $cols.ContainsKey($key)) { $cols[$key] = [System.Collections.Generic.List[double]]::new() }; $cols[$key].Add($x) }
+        # the band of each row: from the top of its set down to the top of the set of the next row. Each value and the
+        # reason of a row must be in the band of its own set, so a cell of another row with the same words does not count.
+        $tops = @(foreach ($r in $rows) { if ($r.Bad) { [double]::NaN; continue }; $hs = Find-SpeedFitValue $holders $r.Label; if ($hs) { Get-SpeedFitTop $hs } else { [double]::NaN } })
+        for ($ri = 0; $ri -lt $rows.Count; $ri++) {
+            $r = $rows[$ri]
+            if ($r.Bad) { continue }
+            $same = @($holders | Where-Object { ([string]$_.Text).Trim() -ceq $r.Label -or ([string]$_.Text).Trim() -ceq "> $($r.Label)" }).Count
+            if ($same -gt 1) { $log.Add("$same views of $($r.Label)"); $ok = $false }
+            $hit = Find-SpeedFitValue $holders $r.Label
+            $why = [System.Collections.Generic.List[string]]::new()
+            if (-not $hit -or -not (Test-SpeedFitWhole $hit.Holder $why)) { $log.Add("set not shown: $($r.Label) $($why -join ', ')"); $ok = $false; continue }
+            $y = Get-SpeedFitTop $hit
+            if ($y -le $lastY) { $log.Add("row out of order: $($r.Label)"); $ok = $false }
+            $lastY = $y
+            $below = [double]::PositiveInfinity
+            for ($rj = $ri + 1; $rj -lt $rows.Count; $rj++) { if (-not [double]::IsNaN($tops[$rj])) { $below = $tops[$rj]; break } }
+            & $add 'set' (Get-SpeedFitLeft $hit)
+            $parts = @(if ($r.Reason) { $r.Reason } else { $r.Values })
+            for ($i = 0; $i -lt $parts.Count; $i++) {
+                $v = Find-SpeedFitInBand $holders $parts[$i] $y $below $r.Line
+                $why = [System.Collections.Generic.List[string]]::new()
+                if (-not $v -or -not (Test-SpeedFitWhole $v.Holder $why)) { $log.Add("value not shown: $($parts[$i].Substring(0, [Math]::Min(24, $parts[$i].Length))) $($why -join ', ')"); $ok = $false; continue }
+                & $add $(if ($r.Reason) { 'v0' } else { "v$i" }) (Get-SpeedFitLeft $v)
+            }
+        }
+        for ($i = 0; $i -lt $fitHead.Count; $i++) {
+            $v = Find-SpeedFitValue $holders $fitHead[$i]
+            if ($v -and $i -gt 0) { & $add "v$($i - 1)" (Get-SpeedFitLeft $v) } elseif ($v) { & $add 'set' (Get-SpeedFitLeft $v) }
+        }
+        foreach ($key in @($cols.Keys)) {
+            $xs = @($cols[$key])
+            if (@($xs | Where-Object { [double]::IsNaN($_) }).Count -or (($xs | Measure-Object -Maximum).Maximum - ($xs | Measure-Object -Minimum).Minimum) -gt 1) {
+                $log.Add("column $key not aligned: $(($xs | ForEach-Object { if ([double]::IsNaN($_)) { 'NaN' } else { [int]$_ } }) -join ',')"); $ok = $false
+            }
+        }
+        $walk = { param($o)
+            if ($o -is [Windows.Controls.ScrollViewer] -and -not (Get-SpeedFitClip $o).IsEmpty -and $o.ScrollableHeight -gt 0.5) { $script:speedFitDown++ }
+            for ($i = 0; $i -lt [Windows.Media.VisualTreeHelper]::GetChildrenCount($o); $i++) { & $walk ([Windows.Media.VisualTreeHelper]::GetChild($o, $i)) }
+        }
+        $script:speedFitDown = 0; & $walk $card
+        if ($script:speedFitDown) { $log.Add("the rows scroll in $($script:speedFitDown) area(s)"); $ok = $false }
+        return $ok
+    }
+    # a button is shown whole, its caption fits, and the keyboard reaches it
+    function Test-SpeedFitButton($b, [bool]$enabled, $log) {
+        $why = [System.Collections.Generic.List[string]]::new()
+        if (-not (Test-SpeedFitWhole $b $why)) { $log.Add("$($b.Content): $($why -join ', ')"); return $false }
+        $t = [Windows.Controls.TextBlock]::new(); $t.Text = [string]$b.Content; $t.FontFamily = $b.FontFamily; $t.FontSize = $b.FontSize; $t.FontWeight = $b.FontWeight
+        $t.Measure([Windows.Size]::new([double]::PositiveInfinity, [double]::PositiveInfinity))
+        $room = $b.ActualWidth - $b.Padding.Left - $b.Padding.Right - $b.BorderThickness.Left - $b.BorderThickness.Right
+        $p = $b; $tabs = $true
+        while ($p -and -not [object]::ReferenceEquals($p, $fitRoot)) { if ([Windows.Input.KeyboardNavigation]::GetTabNavigation($p) -eq 'None' -and -not [object]::ReferenceEquals($p, $b)) { $tabs = $false }; $p = [Windows.Media.VisualTreeHelper]::GetParent($p) }
+        $ok = $room + 2 -ge $t.DesiredSize.Width -and $b.ActualHeight -ge $t.DesiredSize.Height -and $b.Focusable -and $b.IsTabStop -and $tabs -and $b.IsEnabled -eq $enabled
+        if (-not $ok) { $log.Add("$($b.Content): room $([int]$room) for $([int]$t.DesiredSize.Width), keyboard $($b.Focusable -and $b.IsTabStop -and $tabs), on $($b.IsEnabled) want $enabled") }
+        return $ok
+    }
+    # Speed actions: the buttons of the state are shown and reached by the keyboard, the others are hidden, and the
+    # rows can be copied: a Copy button that gives the plain text, or a text box that holds all of it
+    function Test-SpeedFitActions($card, [string[]]$shown, $log) {
+        $ok = $true
+        foreach ($b in @($ui.SpeedTestBtn, $ui.SpeedTestCancelBtn, $ui.SpeedTestUseBtn)) {
+            $want = $shown -ccontains $b.Name
+            if (-not $want) { if (-not (Get-SpeedFitClip $b).IsEmpty) { $log.Add("$($b.Content) is shown"); $ok = $false }; continue }
+            $on = if ($b.Name -ceq 'SpeedTestBtn') { (-not (Test-WorkRuns)) -and $script:state -notin 'Loading', 'Ready' } elseif ($b.Name -ceq 'SpeedTestUseBtn') { [bool](Test-SpeedResultFits) } else { $true }
+            if (-not (Test-SpeedFitButton $b $on $log)) { $ok = $false }
+        }
+        $walk = { param($o)
+            if ($o -is [Windows.Controls.Button] -and ([string]$o.Content) -ceq 'Copy' -and -not $script:speedFitCopy) { $script:speedFitCopy = $o }
+            for ($i = 0; $i -lt [Windows.Media.VisualTreeHelper]::GetChildrenCount($o); $i++) { & $walk ([Windows.Media.VisualTreeHelper]::GetChild($o, $i)) }
+        }
+        $script:speedFitCopy = $null; & $walk $card; $copy = $script:speedFitCopy
+        if ($copy) {
+            if (-not (Test-SpeedFitButton $copy $true $log)) { $ok = $false }
+            $keepClip = $script:setClipboard; $script:speedFitCopied = $null
+            try {
+                $script:setClipboard = { param([string]$text) $script:speedFitCopied = $text }
+                $copy.RaiseEvent([Windows.RoutedEventArgs]::new([Windows.Controls.Primitives.ButtonBase]::ClickEvent))
+            } finally { $script:setClipboard = $keepClip }
+            if ($script:speedFitCopied -cne $ui.SpeedTestBox.Text) { $log.Add('Copy does not give the plain text of the rows'); $ok = $false }
+        } else {
+            $box = @(Get-SpeedFitHolders $card | Where-Object { $_ -is [Windows.Controls.TextBox] -and $_.Text -ceq $ui.SpeedTestBox.Text -and $_.Focusable -and $_.IsTabStop -and -not (Get-SpeedFitClip $_).IsEmpty })
+            if (-not $box.Count) { $log.Add('no way to copy the rows'); $ok = $false }
+        }
+        return $ok
+    }
+    # Speed mark: one row has the mark, it is the set of 30.2 t/s, the fastest set (32.4 t/s) has none, and the mark
+    # is shown on the row of its set, left of the set
+    function Test-SpeedFitMark($card, $log) {
+        $rows = @(Get-SpeedFitRows | Where-Object { -not $_.Bad })
+        $marked = @($rows | Where-Object { $_.Marked })
+        $fast = @($rows | Sort-Object Gen -Descending)[0]
+        $ok = $marked.Count -eq 1 -and $marked[0].Values.Count -and $marked[0].Values[0].StartsWith('30.2 t/s') -and $fast.Gen -eq 32.4 -and -not $fast.Marked
+        if (-not $ok) { $log.Add("marked $($marked.Count): $(@($marked | ForEach-Object { $_.Label }) -join ',') | fastest $($fast.Gen) marked $($fast.Marked)"); return $false }
+        return (Test-SpeedFitMarkShown $card $marked[0].Label $log)
+    }
+    # the mark sign is shown on the row of the set, left of the set, and on no other row
+    function Test-SpeedFitMarkShown($card, [string]$label, $log) {
+        $holders = @(Get-SpeedFitHolders $card)
+        $set = Find-SpeedFitValue $holders $label
+        $why = [System.Collections.Generic.List[string]]::new()
+        if (-not $set -or -not (Test-SpeedFitWhole $set.Holder $why)) { $log.Add("the marked set is not shown $($why -join ', ')"); return $false }
+        if (([string]$set.Holder.Text).TrimStart().StartsWith('> ')) { return $true }
+        $band = Get-SpeedFitBounds $set.Holder
+        $signs = @($holders | Where-Object { ([string]$_.Text).Trim() -ceq '>' })
+        $hit = @($signs | Where-Object { $b = Get-SpeedFitBounds $_; $mid = $b.Y + $b.Height / 2; $mid -ge $band.Top -and $mid -le $band.Bottom -and $b.Right -le $band.Left + 1 -and (Test-SpeedFitWhole $_ ([System.Collections.Generic.List[string]]::new())) })
+        if ($hit.Count -ne 1 -or $signs.Count -ne 1) { $log.Add("mark signs $($signs.Count), on the row $($hit.Count)"); return $false }
+        return $true
+    }
+    function Invoke-SpeedFitChecks([string]$name, [string[]]$sizes, [int]$count, [string[]]$shown, [switch]$Mark, [string]$MarkSet = '') {
+        foreach ($size in $sizes) {
+            $wh = $size -split 'x'; Set-SpeedFitSize ([double]$wh[0]) ([double]$wh[1])
+            $ui.PagePerf.ScrollToVerticalOffset(0); $fitRoot.UpdateLayout()
+            $card = Get-SpeedFitCard
+            $lw = [System.Collections.Generic.List[string]]::new(); $lr = [System.Collections.Generic.List[string]]::new(); $la = [System.Collections.Generic.List[string]]::new(); $lm = [System.Collections.Generic.List[string]]::new()
+            $w = [bool]$card -and (Test-SpeedFitWidth $card $lw)
+            $r = [bool]$card -and (Test-SpeedFitRows $card $count $lr)
+            $a = [bool]$card -and (Test-SpeedFitActions $card $shown $la)
+            $m = (-not $Mark) -or ([bool]$card -and (Test-SpeedFitMark $card $lm))
+            $script:speedFitSeen.Add("$name $size width $w rows $r actions $a mark $m")
+            Assert-Check $w "S-width $($name) $($size): every heading and value of the speed rows is shown, with no side scroll ($(@($lw | Select-Object -First 6) -join ' | '))"
+            Assert-Check $r "S-rows $($name) $($size): $count rows from the top down, each shown one time, aligned, with the complete reason and no scroll ($(@($lr | Select-Object -First 6) -join ' | '))"
+            Assert-Check $a "S-actions $($name) $($size): the buttons of the state are shown and reached by the keyboard, and the rows can be copied ($(@($la | Select-Object -First 6) -join ' | '))"
+            if ($Mark) { Assert-Check $m "S-mark $($name) $($size): the mark is on the set of 30.2 t/s, not on the fastest set of 32.4 t/s, and it is shown on its row ($(@($lm | Select-Object -First 4) -join ' | '))" }
+            if ($MarkSet) {
+                $lk = [System.Collections.Generic.List[string]]::new()
+                $kept = @(Get-SpeedFitRows | Where-Object { -not $_.Bad -and $_.Marked } | ForEach-Object { $_.Label }) -join ','
+                $k = $kept -ceq $MarkSet -and [bool]$card -and (Test-SpeedFitMarkShown $card $MarkSet $lk)
+                Assert-Check $k "S-mark-kept $($name) $($size): as before, the mark stays on the best measured set ($MarkSet) and is shown on its row (marked [$kept] | $(@($lk | Select-Object -First 4) -join ' | '))"
+            }
+        }
+    }
+    $script:speedFitSeen = [System.Collections.Generic.List[string]]::new()
+    $fitKeep = [pscustomobject]@{ Pages = @{}; Offset = $ui.PagePerf.VerticalOffset; Ctx = $ui.CtxBox.Text; Ngl = $ui.NglBox.Text; Runner = $script:testRunner; Cts = $script:testCts
+        Clip = $script:setClipboard; Timer = $timer.IsEnabled; TaskTimer = $taskTimer.IsEnabled; Sel = $ui.SpeedTestBox.SelectionStart; SelLen = $ui.SpeedTestBox.SelectionLength
+        Btn = $ui.SpeedTestBtn.IsEnabled; Upd = $script:upd }
+    foreach ($pk in $script:pages.Keys) { $fitKeep.Pages[$script:pages[$pk]] = $ui[$script:pages[$pk]].Visibility }
+    $fitErr = ''; $fitSample = $null
+    try {
+        foreach ($pk in $script:pages.Keys) { $ui[$script:pages[$pk]].Visibility = if ($pk -eq 'Perf') { 'Visible' } else { 'Collapsed' } }
+        Update-SpeedTestBtn
+        # the complete sample: five rows, a resize to the small size and back
+        $fitSample = Show-SampleSpeedTest
+        Invoke-SpeedFitChecks 'sample' @('1344x861', '1000x640', '1344x861') 5 @('SpeedTestBtn', 'SpeedTestUseBtn') -Mark
+        # the plain text: a check box that the keyboard reaches shows the rows as one wrapped text box, off at first;
+        # the keyboard selects any text in it, across rows; off again, it is hidden and the rows stay
+        $plainLog = [System.Collections.Generic.List[string]]::new()
+        Set-SpeedFitSize 1000 640; $ui.PagePerf.ScrollToVerticalOffset(0); $fitRoot.UpdateLayout()
+        $plainCard = Get-SpeedFitCard
+        $script:speedFitToggle = $null
+        $walkT = { param($o)
+            if ($o -is [Windows.Controls.Primitives.ToggleButton] -and -not $script:speedFitToggle -and -not (Get-SpeedFitClip $o).IsEmpty) { $script:speedFitToggle = $o }
+            for ($i = 0; $i -lt [Windows.Media.VisualTreeHelper]::GetChildrenCount($o); $i++) { & $walkT ([Windows.Media.VisualTreeHelper]::GetChild($o, $i)) }
+        }
+        & $walkT $plainCard
+        $toggle = $script:speedFitToggle; $script:speedFitToggle = $null
+        $plainOk = $false
+        $plainBoxOf = { @(Get-SpeedFitHolders $plainCard | Where-Object { $_ -is [Windows.Controls.TextBox] -and $_.Text -ceq $ui.SpeedTestBox.Text -and -not (Get-SpeedFitClip $_).IsEmpty }) }
+        if (-not $toggle) { $plainLog.Add('no check box for the plain text') }
+        elseif (-not ($toggle.Focusable -and $toggle.IsTabStop -and $toggle.IsEnabled -and -not $toggle.IsChecked -and (Test-SpeedFitWhole $toggle $plainLog))) { $plainLog.Add("check box: keyboard $($toggle.Focusable -and $toggle.IsTabStop), on $($toggle.IsEnabled), checked $($toggle.IsChecked)") }
+        elseif (@(& $plainBoxOf).Count) { $plainLog.Add('the plain text shows before the check box is on') }
+        else {
+            try {
+                $toggle.IsChecked = $true; $fitRoot.UpdateLayout()
+                $pb = @(& $plainBoxOf)
+                if ($pb.Count -ne 1) { $plainLog.Add("plain text boxes shown: $($pb.Count)") }
+                else {
+                    $p = $pb[0]; $sv = $p.Template.FindName('PART_ContentHost', $p)
+                    $lines = @($p.Text -split "`r`n")
+                    $from = $lines[0].Length + 2; $len = $lines[1].Length + 2 + $lines[2].Length
+                    $p.Select($from, $len)
+                    $sel = $p.SelectedText -ceq $p.Text.Substring($from, $len) -and $p.SelectedText.Contains("`r`n")
+                    $keys = $p.Focusable -and $p.IsTabStop -and $p.IsReadOnly
+                    $side = $sv -and $sv.ComputedHorizontalScrollBarVisibility -ne 'Visible' -and $sv.ScrollableWidth -le 0.5 -and $p.TextWrapping -ne 'NoWrap'
+                    $p.Select(0, 0)
+                    if (-not ($sel -and $keys -and $side)) { $plainLog.Add("select across rows $sel | keyboard $keys | wraps with no side scroll $side") }
+                    $toggle.IsChecked = $false; $fitRoot.UpdateLayout()
+                    $hidden = -not @(& $plainBoxOf).Count
+                    $rowsLog = [System.Collections.Generic.List[string]]::new()
+                    $rowsStay = Test-SpeedFitRows $plainCard 5 $rowsLog
+                    if (-not ($hidden -and $rowsStay)) { $plainLog.Add("hidden again $hidden | rows stay $rowsStay $(@($rowsLog | Select-Object -First 2) -join ' | ')") }
+                    $plainOk = $sel -and $keys -and $side -and $hidden -and $rowsStay
+                }
+            } finally { $toggle.IsChecked = $false }
+        }
+        Assert-Check $plainOk "S-plain 1000x640: a check box that the keyboard reaches shows the rows as one wrapped plain text, off at first; the keyboard selects text across rows; off again the rows stay ($(@($plainLog | Select-Object -First 4) -join ' | '))"
+        # the sample a second time: the same five rows, not ten
+        Reset-SampleSpeedTest $fitSample; $fitSample = $null
+        $fitSample = Show-SampleSpeedTest
+        Invoke-SpeedFitChecks 'again' @('1000x640') 5 @('SpeedTestBtn', 'SpeedTestUseBtn') -Mark
+        # a sample state that is put back shows its rows again as rows, not as lines of text
+        $restoreKeep = Get-SampleKeep
+        $restoreBest = $script:speedBest
+        Show-SpeedTable 'x' ([pscustomobject]@{ Rows = @([pscustomobject]@{ R = $restoreBest.R; Label = "$($restoreBest.Label), other"; Loaded = $restoreBest.Loaded; Why = $restoreBest.Why; Gen = $restoreBest.Gen; Prompt = $restoreBest.Prompt; GpuGB = $restoreBest.GpuGB; Placement = $restoreBest.Placement }) })
+        $restoreOther = @($ui.SpeedTestBox.Text -split "`r`n").Count -eq 2 -and $ui.SpeedTestBox.Text -cne $restoreKeep.SpeedTestBox
+        Assert-Check $restoreOther "S-other-table: before the restore another table with one measured row is shown"
+        Restore-SampleKeep $restoreKeep
+        Invoke-SpeedFitChecks 'restored' @('1344x861') 5 @('SpeedTestBtn', 'SpeedTestUseBtn') -Mark
+        # the same after many other tables: twenty other tables, each a copy of the marked row with its own set name,
+        # are shown between the keep and the restore of the sample
+        $lateKeep = Get-SampleKeep
+        $lateBest = $script:speedBest
+        $lateTexts = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+        for ($li = 0; $li -lt 20; $li++) {
+            $lateRow = [pscustomobject]@{ R = $lateBest.R; Label = "$($lateBest.Label), other $li"; Loaded = $lateBest.Loaded; Why = $lateBest.Why; Gen = $lateBest.Gen; Prompt = $lateBest.Prompt; GpuGB = $lateBest.GpuGB; Placement = $lateBest.Placement }
+            Show-SpeedTable 'x' ([pscustomobject]@{ Rows = @($lateRow) })
+            [void]$lateTexts.Add($ui.SpeedTestBox.Text)
+        }
+        $lateOther = $lateTexts.Count -eq 20 -and -not $lateTexts.Contains($lateKeep.SpeedTestBox) -and @($lateTexts | Where-Object { ($_ -split "`r`n").Count -ne 2 -or $_ -notmatch ', other \d+ +[\d.]+ t/s' }).Count -eq 0
+        Assert-Check $lateOther "S-late-tables: twenty other tables with one measured row each, all different from the sample ($($lateTexts.Count) different)"
+        Restore-SampleKeep $lateKeep
+        Invoke-SpeedFitChecks 'restored-late' @('1344x861') 5 @('SpeedTestBtn', 'SpeedTestUseBtn') -Mark
+        # the widest row at the small size: a long set name, large speeds and "GPU not read" in the columns that do not wrap
+        $wideKeep = Get-SampleKeep
+        $wideMk = [SpeedSet]::new(); $wideMk.Kind = 'kv'; $wideMk.Ngl = '99'; $wideMk.Moe = '12'; $wideMk.UBatch = '2048'; $wideMk.Kv = 'q8_0'; $wideMk.FitTargetMiB = 1024
+        $wideRow = New-SpeedResultRow $wideMk $true '' 123.4 12345.6 -1 $script:speedBest.R.Fit @(5.0, 120.1, 125.0)
+        $wideRow.Label = 'auto, 1024 MiB free, -ub 2048, KV q8_0, moe 12'
+        Show-SpeedTable 'x' ([pscustomobject]@{ Rows = @($wideRow, $script:speedBest) })
+        $wideOk = $ui.SpeedTestBox.Text.Contains('GPU not read') -and $ui.SpeedTestBox.Text.Contains('12,345.6')
+        Assert-Check $wideOk "S-wide-table: the table has the long set name, the prompt speed 12,345.6 and GPU not read"
+        Invoke-SpeedFitChecks 'wide' @('1000x640') 2 @('SpeedTestBtn', 'SpeedTestUseBtn')
+        Restore-SampleKeep $wideKeep
+        # the same with a real name: a set of SpeedPlan.Next (the KV copy of the marked -ub copy of your values), named by
+        # New-SpeedResultRow, with GPU not read; the rows on the page and the text of Copy are checked
+        $realKeep = Get-SampleKeep
+        $realSet = [SpeedSet]::new(); $realSet.Kind = 'kv'; $realSet.Ngl = '999'; $realSet.Moe = '99'; $realSet.UBatch = '2048'; $realSet.Kv = 'q8_0'; $realSet.FitTargetMiB = -1
+        $realRow = New-SpeedResultRow $realSet $true '' 123.4 12345.6 -1 $script:speedBest.R.Fit @(5.0, 120.1, 125.0)
+        Show-SpeedTable 'x' ([pscustomobject]@{ Rows = @($realRow, $script:speedBest) })
+        $realLine = @($ui.SpeedTestBox.Text -split "`r`n" | Where-Object { $_.Contains($realRow.Label) })
+        $realOk = $realRow.Label -ceq 'yours: -ngl 999, moe 99, -ub 2048, KV q8_0' -and $realLine.Count -eq 1 -and $realLine[0].StartsWith('> ' + $realRow.Label) -and $realLine[0].Contains('GPU not read') -and $realLine[0].Contains('12,345.6')
+        Assert-Check $realOk "S-real-wide-table: the name of SpeedPlan for the KV copy of your -ub set is in one marked line with 12,345.6 and GPU not read (name [$($realRow.Label)] | lines $($realLine.Count))"
+        Invoke-SpeedFitChecks 'real-wide' @('1000x640') 2 @('SpeedTestBtn', 'SpeedTestUseBtn')
+        Restore-SampleKeep $realKeep
+        # another context size: Use these settings is off and says why, a click changes nothing; back again it is on
+        $ui.CtxBox.Text = if ($fitKeep.Ctx.Trim() -ceq '4096') { '8192' } else { '4096' }
+        Update-SpeedUseBtn
+        $staleLog = [System.Collections.Generic.List[string]]::new()
+        Set-SpeedFitSize 1000 640
+        $staleText = $ui.SpeedTestText.Text -ceq $script:speedUseOff -and (Test-SpeedFitWhole $ui.SpeedTestText $staleLog)
+        $staleBtn = Test-SpeedFitButton $ui.SpeedTestUseBtn $false $staleLog
+        $nglBefore = $ui.NglBox.Text
+        $ui.SpeedTestUseBtn.RaiseEvent([Windows.RoutedEventArgs]::new([Windows.Controls.Primitives.ButtonBase]::ClickEvent))
+        $staleClick = $ui.NglBox.Text -ceq $nglBefore -and $ui.SpeedTestText.Text -ceq $script:speedUseOff
+        $ui.CtxBox.Text = $fitKeep.Ctx; Update-SpeedUseBtn
+        $staleBack = $ui.SpeedTestUseBtn.IsEnabled -and $ui.SpeedTestText.Text -ceq $script:speedDoneText
+        Assert-Check ($staleText -and $staleBtn -and $staleClick -and $staleBack) "S-stale 1000x640: with another context size Use these settings is off, says why in full, and a click changes nothing; it is on again after (text $staleText | button $staleBtn | click $staleClick | back $staleBack | $(@($staleLog | Select-Object -First 4) -join ' | '))"
+        Reset-SampleSpeedTest $fitSample; $fitSample = $null
+        # a test that runs: Cancel is shown with the first three sample rows; after Cancel the rows stay and no set is
+        # offered. A stand-in runner starts nothing.
+        $fitSample = Get-SampleKeep
+        $script:testRunner = [pscustomobject]@{ Running = $false; ExitCode = 0; Lines = [System.Collections.Concurrent.ConcurrentQueue[string]]::new(); P = $null } |
+            Add-Member -MemberType ScriptMethod -Name Stop -Value { } -PassThru | Add-Member -MemberType ScriptMethod -Name WaitOutput -Value { param($ms) } -PassThru
+        $script:testCts = $null
+        $fitModel = if ($ui.ModelBox.SelectedItem) { [string]$ui.ModelBox.SelectedItem.Path } else { '' }
+        $script:speedTest = New-SpeedTestState 'llama-server.exe' $fitModel $ui.CtxBox.Text.Trim() @() '' $false $true 'auto' '0'
+        $script:speedBest = $null
+        $ui.SpeedTestUseBtn.Visibility = 'Collapsed'; $ui.SpeedTestCancelBtn.Visibility = 'Visible'; $ui.SpeedTestBox.Visibility = 'Visible'
+        $mkF = { param($kind, $ngl, $moe, $ub, $kv, $target) $x = [SpeedSet]::new(); $x.Kind = $kind; $x.Ngl = $ngl; $x.Moe = $moe; $x.UBatch = $ub; $x.Kv = $kv; $x.FitTargetMiB = $target; $x }
+        $fitF = [FitReport]::Parse([string[]]@('common_params_fit_impl:   - CUDA0 (NVIDIA GeForce RTX 4070): 41 layers (29 overflowing),  9929 MiB used,  1105 MiB free', 'load_tensors: offloaded 42/42 layers to GPU'))
+        Add-SpeedRow (& $mkF 'fitted' 'auto' '0' '512' 'f16' 1024) $true '' 31.0 600.2 9929 $fitF @(5.1, 30.5, 31.5)
+        Add-SpeedRow (& $mkF 'fitted' 'auto' '0' '512' 'f16' 512) $false 'the same placement as auto, 1024 MiB free: stopped, no measurement' 0 0 0 $fitF -Same
+        Add-SpeedRow (& $mkF 'yours' '99' '0' '512' 'f16' -1) $false (Format-LoadFailure (Get-SampleLoadFailure))
+        Show-SpeedTable 'Load 4 of at most 6...'
+        Update-SpeedTestBtn
+        Invoke-SpeedFitChecks 'running' @('1000x640') 3 @('SpeedTestBtn', 'SpeedTestCancelBtn')
+        $script:speedFitCancelRows = $script:speedTest.Rows
+        Stop-SpeedTest
+        Update-SpeedTestBtn
+        $cancelRows = @(Get-SpeedFitRows)
+        $cancelled = $ui.SpeedTestText.Text -ceq 'The test was cancelled.' -and -not $script:speedBest -and $ui.SpeedTestUseBtn.Visibility -ne 'Visible' -and $cancelRows.Count -eq 3
+        # a click on Use these settings after Cancel writes nothing: the cancelled test offers no set
+        $nglCancel = $ui.NglBox.Text; $moeCancel = $ui.MoeBox.Text
+        $ui.SpeedTestUseBtn.RaiseEvent([Windows.RoutedEventArgs]::new([Windows.Controls.Primitives.ButtonBase]::ClickEvent))
+        $cancelUse = $ui.NglBox.Text -ceq $nglCancel -and $ui.MoeBox.Text -ceq $moeCancel -and -not $script:speedBest
+        Show-SpeedTable 'The test was cancelled.' ([pscustomobject]@{ Rows = $script:speedFitCancelRows })
+        Assert-Check ($cancelled -and $cancelUse) "S-cancel: after Cancel the text says so, the three rows stay, no set is offered and a click on Use these settings writes nothing (text [$($ui.SpeedTestText.Text)] | rows $($cancelRows.Count) | offered $([bool]$script:speedBest) | Use $($ui.SpeedTestUseBtn.Visibility) | click $cancelUse)"
+        Invoke-SpeedFitChecks 'cancelled' @('1000x640', '1344x861') 3 @('SpeedTestBtn') -MarkSet 'auto, 1024 MiB free'
+        # a call that changes only the status draws no row again and keeps a selection in the plain text; new data draws
+        # the rows one time. A stand-in around Show-SpeedRows counts the times that the rows were made again.
+        $statusDraws = -1; $dataDraws = -1; $selKept = $false; $fourRows = $false
+        $selBox = if ($ui.SpeedPlainBox) { $ui.SpeedPlainBox } else { $ui.SpeedTestBox }
+        $script:speedFitKeepRows = Get-Item function:Show-SpeedRows -ErrorAction SilentlyContinue
+        if ($script:speedFitKeepRows) {
+            $script:speedFitKeepRows = $script:speedFitKeepRows.ScriptBlock
+            try {
+                Set-Item function:script:Show-SpeedRows {
+                    $before = @($ui.SpeedRowsPanel.Children)
+                    & $script:speedFitKeepRows
+                    $after = @($ui.SpeedRowsPanel.Children)
+                    if ($before.Count -ne $after.Count -or @(for ($i = 0; $i -lt $after.Count; $i++) { if (-not [object]::ReferenceEquals($before[$i], $after[$i])) { $i } }).Count) { $script:speedFitDraws++ }
+                }
+                $redrawRows = @($script:speedFitCancelRows)
+                Show-SpeedTable 'Load 4 of at most 6: 10 s' ([pscustomobject]@{ Rows = $redrawRows })
+                $selBox.Select(5, 20)
+                $script:speedFitDraws = 0
+                Show-SpeedTable 'Load 4 of at most 6: 11 s' ([pscustomobject]@{ Rows = $redrawRows })
+                $statusDraws = $script:speedFitDraws
+                $selKept = $selBox.SelectionStart -eq 5 -and $selBox.SelectionLength -eq 20 -and $ui.SpeedTestText.Text -ceq 'Load 4 of at most 6: 11 s'
+                $script:speedFitDraws = 0
+                Show-SpeedTable 'Load 5 of at most 6...' ([pscustomobject]@{ Rows = @($redrawRows) + @($redrawRows[0]) })
+                $dataDraws = $script:speedFitDraws
+                $fourRows = @(Get-SpeedFitRows).Count -eq 4
+            } finally { Set-Item function:script:Show-SpeedRows $script:speedFitKeepRows; $script:speedFitKeepRows = $null; $selBox.Select(0, 0) }
+        }
+        Assert-Check ($statusDraws -eq 0 -and $selKept -and $dataDraws -eq 1 -and $fourRows) "S-redraw: a new status draws no row again and keeps the selection; new data draws the rows one time (status: $statusDraws draws, selection kept $selKept | data: $dataDraws draws, four rows $fourRows)"
+    } catch { $fitErr = "$_ at $($_.InvocationInfo.ScriptLineNumber)" } finally {
+        if ($fitSample) { try { Reset-SampleSpeedTest $fitSample } catch { $fitErr += " | reset: $_" } }
+        $script:testRunner = $fitKeep.Runner; $script:testCts = $fitKeep.Cts; $script:setClipboard = $fitKeep.Clip; $script:upd = $fitKeep.Upd
+        $ui.CtxBox.Text = $fitKeep.Ctx; $ui.NglBox.Text = $fitKeep.Ngl
+        foreach ($pn in @($fitKeep.Pages.Keys)) { $ui[$pn].Visibility = $fitKeep.Pages[$pn] }
+        $ui.SpeedTestBox.Select([Math]::Min($fitKeep.Sel, $ui.SpeedTestBox.Text.Length), [Math]::Min($fitKeep.SelLen, [Math]::Max(0, $ui.SpeedTestBox.Text.Length - $fitKeep.Sel)))
+        $ui.SpeedTestBtn.IsEnabled = $fitKeep.Btn
+        $ui.PagePerf.ScrollToVerticalOffset($fitKeep.Offset)
+        if ($timer.IsEnabled -ne $fitKeep.Timer) { $timer.IsEnabled = $fitKeep.Timer }
+        if ($taskTimer.IsEnabled -ne $fitKeep.TaskTimer) { $taskTimer.IsEnabled = $fitKeep.TaskTimer }
+        $fitRoot.InvalidateMeasure()
+    }
+    $fitBack = $ui.CtxBox.Text -ceq $fitKeep.Ctx -and $ui.NglBox.Text -ceq $fitKeep.Ngl -and [object]::ReferenceEquals($script:testRunner, $fitKeep.Runner) -and [object]::ReferenceEquals($script:setClipboard, $fitKeep.Clip) -and
+        -not @($fitKeep.Pages.Keys | Where-Object { $ui[$_].Visibility -ne $fitKeep.Pages[$_] }).Count -and $timer.IsEnabled -eq $fitKeep.Timer -and $taskTimer.IsEnabled -eq $fitKeep.TaskTimer -and $ui.SpeedTestBtn.IsEnabled -eq $fitKeep.Btn
+    Assert-Check (-not $fitErr -and $fitBack) "S-restore: the checks of the speed rows ran with no error and put back the page, the boxes, the runner, Copy and the timers (back $fitBack$(if ($fitErr) { " | error: $fitErr" }) | $($script:speedFitSeen -join ' ; '))"
     # Part D (LC-1.6): at Ready the State card gives the GPU memory that the server took (Show-GpuTook, called by
     # Update-Status after Set-State Ready): the free GPU memory before the start minus at Ready. Under 85 percent of
     # TestGpuMiB of the record of the model it says that less of the model is on the GPU. The record of the last start
