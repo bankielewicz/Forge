@@ -656,7 +656,8 @@ function Get-Models([string]$dir, [switch]$LocalList) {
     </Border>
     <Grid>
       <!-- Server -->
-      <Grid x:Name="PageServer" Margin="26,22">
+      <ScrollViewer x:Name="PageServer" VerticalScrollBarVisibility="Auto">
+      <Grid x:Name="ServerGrid" Margin="26,22">
         <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
         <StackPanel Grid.Row="0" Margin="0,0,0,16"><TextBlock Text="Server" Style="{StaticResource H1}"/><TextBlock Text="Start the model, watch it load, and read what the server says." Foreground="{StaticResource Muted}" Margin="0,3,0,0"/></StackPanel>
         <Border Grid.Row="1" Style="{StaticResource Card}" Margin="0,0,0,14">
@@ -687,7 +688,8 @@ function Get-Models([string]$dir, [switch]$LocalList) {
             <Button x:Name="CopyBtn" DockPanel.Dock="Right" Content="Copy" Margin="12,0,8,0" VerticalAlignment="Bottom"/>
             <StackPanel><TextBlock Text="COMMAND LINE" Style="{StaticResource Cap}"/>
               <TextBox x:Name="CmdBox" IsReadOnly="True" FontFamily="{StaticResource Mono}" FontSize="12" TextWrapping="Wrap" MaxHeight="74" VerticalScrollBarVisibility="Auto" Margin="0,6,0,0"/>
-              <DockPanel x:Name="ModelSetPanel" Visibility="Collapsed" Margin="0,8,0,0"><Button x:Name="ModelSetBtn" DockPanel.Dock="Right" Content="Use them" Margin="8,0,0,0"/><TextBlock x:Name="ModelSetText" Text=" " Style="{StaticResource Hint}" TextWrapping="Wrap" VerticalAlignment="Center"/></DockPanel></StackPanel>
+              <DockPanel x:Name="ModelSetPanel" Visibility="Collapsed" Margin="0,8,0,0"><Button x:Name="ModelSetBtn" DockPanel.Dock="Right" Content="Use them" Margin="8,0,0,0"/><TextBlock x:Name="ModelSetText" Text=" " Style="{StaticResource Hint}" TextWrapping="Wrap" VerticalAlignment="Center"/></DockPanel>
+              <TextBlock x:Name="CmdCopyNote" Style="{StaticResource Hint}" TextWrapping="Wrap" Margin="0,6,0,0" Visibility="Collapsed" AutomationProperties.LiveSetting="Assertive"/></StackPanel>
           </DockPanel>
         </Border>
         <Border Grid.Row="3" Style="{StaticResource Card}" Margin="0,0,0,14">
@@ -695,6 +697,7 @@ function Get-Models([string]$dir, [switch]$LocalList) {
             <StackPanel DockPanel.Dock="Right" Margin="12,0,0,0" VerticalAlignment="Top">
               <ComboBox x:Name="ConnectToolBox" Width="160" SelectedIndex="0"><ComboBoxItem Content="Claude Code"/><ComboBoxItem Content="opencode"/><ComboBoxItem Content="Continue"/><ComboBoxItem Content="Other (OpenAI API)"/></ComboBox>
               <Button x:Name="ConnectCopyBtn" Content="Copy" Margin="0,8,0,0"/>
+              <TextBlock x:Name="ConnectCopyNote" Style="{StaticResource Hint}" TextWrapping="Wrap" MaxWidth="160" Margin="0,6,0,0" Visibility="Collapsed" AutomationProperties.LiveSetting="Assertive"/>
             </StackPanel>
             <StackPanel><TextBlock Text="CONNECT A CODING TOOL" Style="{StaticResource Cap}"/>
               <TextBlock x:Name="ConnectInfoText" Text=" " Style="{StaticResource Hint}" TextWrapping="Wrap" Margin="0,6,0,0"/>
@@ -710,10 +713,11 @@ function Get-Models([string]$dir, [switch]$LocalList) {
                 <TextBox x:Name="LogFilterBox" DockPanel.Dock="Right" Width="210" Padding="8,4" Margin="0,0,20,0" VerticalAlignment="Center" ToolTip="Show only the lines that hold each of these words. Empty: all lines."/>
                 <TextBlock DockPanel.Dock="Right" Text="Show lines with" Foreground="{StaticResource Muted}" VerticalAlignment="Center" Margin="0,0,8,0"/>
                 <TextBlock Text="Log" Style="{StaticResource H2}" Margin="0" VerticalAlignment="Center"/></DockPanel></Border>
-            <TextBox x:Name="LogBox" IsReadOnly="True" FontFamily="{StaticResource Mono}" FontSize="12" Background="Transparent" BorderThickness="0" Padding="14,10" TextWrapping="NoWrap" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Auto"/>
+            <TextBox x:Name="LogBox" UseLayoutRounding="False" IsReadOnly="True" FontFamily="{StaticResource Mono}" FontSize="12" Background="Transparent" BorderThickness="0" Padding="14,10" TextWrapping="NoWrap" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Auto"/>
           </DockPanel>
         </Border>
       </Grid>
+      </ScrollViewer>
 
       <!-- Performance -->
       <ScrollViewer x:Name="PagePerf" Visibility="Collapsed" VerticalScrollBarVisibility="Auto">
@@ -745,7 +749,7 @@ function Get-Models([string]$dir, [switch]$LocalList) {
                      page scrolls them, so the wheel and the keys of the page reach every row -->
                 <StackPanel x:Name="SpeedRowsPanel" Grid.IsSharedSizeScope="True"/>
                 <!-- the rows as plain text: the source of the rows and of Copy. With Plain text on, it shows in place of the rows -->
-                <Border x:Name="SpeedPlainWrap" Visibility="Collapsed"><TextBox x:Name="SpeedTestBox" IsReadOnly="True" FontFamily="{StaticResource Mono}" FontSize="12" TextWrapping="Wrap" HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto" MaxHeight="240" Visibility="Collapsed"/></Border>
+                <Border x:Name="SpeedPlainWrap" Visibility="Collapsed"><TextBox x:Name="SpeedTestBox" UseLayoutRounding="False" IsReadOnly="True" FontFamily="{StaticResource Mono}" FontSize="12" TextWrapping="Wrap" HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto" MaxHeight="240" Visibility="Collapsed"/></Border>
                 <DockPanel Margin="0,3,0,0">
                   <Button x:Name="SpeedTestCopyBtn" DockPanel.Dock="Left" Content="Copy" ToolTip="Copies all rows as plain text." Margin="0,0,12,0" MinHeight="28" VerticalAlignment="Top"/>
                   <CheckBox x:Name="SpeedPlainCheck" DockPanel.Dock="Left" Content="Plain text" ToolTip="Shows the results as one plain text in place of the rows. The keyboard or the mouse selects any part. Turn it off to see the rows again." VerticalAlignment="Center"/>
@@ -799,6 +803,7 @@ function Get-Models([string]$dir, [switch]$LocalList) {
 </StackPanel>
                 <DockPanel Margin="0,0,0,8"><Button x:Name="CopyKeyBtn" DockPanel.Dock="Right" Content="Copy key" Margin="0"/><Button x:Name="NewKeyBtn" DockPanel.Dock="Right" Content="New key"/>
                   <TextBlock x:Name="KeyPathText" Text="-" FontFamily="{StaticResource Mono}" FontSize="12" Foreground="{StaticResource Soft}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/></DockPanel>
+                <TextBlock x:Name="KeyCopyNote" Style="{StaticResource Hint}" TextWrapping="Wrap" Margin="0,0,0,8" Visibility="Collapsed" AutomationProperties.LiveSetting="Assertive"/>
                 <TextBlock Text="Forge sends the key only to the server that it started: for the loading progress, and for the speed and the slots while it runs." Style="{StaticResource Hint}"/>
               </StackPanel></Border>
             </StackPanel>
@@ -988,6 +993,7 @@ function Get-Models([string]$dir, [switch]$LocalList) {
           <Border Grid.Column="2" Style="{StaticResource Card}">
             <DockPanel>
               <DockPanel DockPanel.Dock="Top" Margin="0,0,0,8"><Button x:Name="CopyFixBtn" DockPanel.Dock="Right" Content="Copy the fix commands" Margin="0"/><TextBlock Text="Tools for clone and build" Style="{StaticResource H2}" Margin="0" VerticalAlignment="Center"/></DockPanel>
+              <TextBlock x:Name="FixCopyNote" DockPanel.Dock="Top" Style="{StaticResource Hint}" TextWrapping="Wrap" Margin="0,0,0,8" Visibility="Collapsed" AutomationProperties.LiveSetting="Assertive"/>
               <TextBox x:Name="PreBox" IsReadOnly="True" FontFamily="{StaticResource Mono}" FontSize="12" Background="Transparent" BorderThickness="0" Padding="0" Height="150" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Auto"/>
             </DockPanel>
           </Border>
@@ -1091,7 +1097,8 @@ function Get-Models([string]$dir, [switch]$LocalList) {
       </Grid>
 
       <!-- Setup -->
-      <Grid x:Name="PageSetup" Visibility="Collapsed" Margin="26,22">
+      <ScrollViewer x:Name="PageSetup" Visibility="Collapsed" VerticalScrollBarVisibility="Auto">
+      <Grid x:Name="SetupGrid" Margin="26,22">
         <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
         <DockPanel Grid.Row="0" Margin="0,0,0,14">
           <Button x:Name="SetupCheckBtn" DockPanel.Dock="Right" Content="Check again" VerticalAlignment="Bottom" Margin="0"/>
@@ -1113,7 +1120,7 @@ function Get-Models([string]$dir, [switch]$LocalList) {
           </DockPanel>
         </Border>
         <Border Grid.Row="3" Style="{StaticResource Card}" Padding="0">
-          <DockPanel>
+          <DockPanel x:Name="SetupCardDock">
             <StackPanel x:Name="SetupSourcePanel" DockPanel.Dock="Top" Visibility="Collapsed">
               <Grid Margin="18,14,18,6">
                 <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="14"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
@@ -1148,7 +1155,7 @@ function Get-Models([string]$dir, [switch]$LocalList) {
             <Border DockPanel.Dock="Top" BorderBrush="{StaticResource Line}" BorderThickness="0,0,0,1" Padding="18,12">
               <DockPanel><TextBlock DockPanel.Dock="Right" x:Name="SetupHwText" Text="-" FontFamily="{StaticResource Mono}" FontSize="12" Foreground="{StaticResource Soft}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
                 <TextBlock Text="This computer" Style="{StaticResource H2}" Margin="0,0,16,0" VerticalAlignment="Center"/></DockPanel></Border>
-            <ScrollViewer VerticalScrollBarVisibility="Auto"><StackPanel x:Name="SetupRows"/></ScrollViewer>
+            <ScrollViewer x:Name="SetupRowsScroll" VerticalScrollBarVisibility="Auto"><StackPanel x:Name="SetupRows"/></ScrollViewer>
           </DockPanel>
         </Border>
         <StackPanel Grid.Row="4">
@@ -1156,6 +1163,7 @@ function Get-Models([string]$dir, [switch]$LocalList) {
           <TextBlock x:Name="SetupDiskText" Text="" Style="{StaticResource Hint}" Margin="2,10,0,0"/>
         </StackPanel>
       </Grid>
+      </ScrollViewer>
 
       <!-- Chat and Code -->
       <Grid x:Name="PageChat" Visibility="Collapsed" Margin="26,22">
@@ -1329,12 +1337,53 @@ function Update-TrainPage {
     # Claim 3 will read the state of the page here.
 }
 
+# Copy on the Server, Performance, Setup and Update pages: the text goes to the clipboard by $script:setClipboard. When
+# the clipboard does not take it (another program can hold it), a fixed note by the button says so, with no value and no
+# text of the error, and UI Automation reads it out; the focus and the status stay, and Copy can be pressed again at once.
+# A Copy that works clears its own note, and a change of the page clears the notes of the other pages.
+$script:copyNotes = [System.Collections.Generic.List[object]]::new()
+$script:copyAnnounce = { param($note)
+    $p = [Windows.Automation.Peers.UIElementAutomationPeer]::CreatePeerForElement($note)
+    if ($p) { $p.RaiseAutomationEvent([Windows.Automation.Peers.AutomationEvents]::LiveRegionChanged) }
+}
+function Add-CopyNote($button, $note, [string]$page) { $script:copyNotes.Add([pscustomobject]@{ Button = $button; Note = $note; Page = $page }) }
+function Copy-Text($button, [string]$text) {
+    $ok = $true
+    try { $null = & $script:setClipboard $text } catch { $ok = $false }
+    $n = @($script:copyNotes | Where-Object { [object]::ReferenceEquals($_.Button, $button) })[0]
+    if (-not $n) { return $ok }
+    if ($ok) { $n.Note.Text = ''; $n.Note.Visibility = 'Collapsed'; return $true }
+    $n.Note.Text = 'Copy did not work. Press Copy again.'; $n.Note.Visibility = 'Visible'
+    try { $n.Note.UpdateLayout(); $button.BringIntoView(); $n.Note.BringIntoView() } catch { }
+    try { & $script:copyAnnounce $n.Note } catch { }
+    return $false
+}
+function Clear-CopyNotes([string]$page) {
+    foreach ($n in $script:copyNotes) { if ($n.Page -ne $page -and $n.Note.Text) { $n.Note.Text = ''; $n.Note.Visibility = 'Collapsed' } }
+}
+# The Server and Setup pages scroll as a whole only when the window is too small for them. The part that fills the
+# rest of the page (the log of the server, the rows of Setup) keeps its own scroll and at least a fixed height: it
+# takes what the other rows leave, and never grows with its text.
+function Set-PageFit($scroll, $grid, [int]$fillRow, [double]$fillMin, $fillDock = $null) {
+    if ($scroll.Visibility -ne 'Visible') { return }
+    $rows = @{}
+    foreach ($c in $grid.Children) { $r = [Windows.Controls.Grid]::GetRow($c); if ($r -ne $fillRow) { $rows[$r] = [Math]::Max([double]$rows[$r], $c.DesiredSize.Height) } }
+    $need = $fillMin; foreach ($h in $rows.Values) { $need += $h }
+    # panels docked at the top of the filling part (the panels above the rows of Setup) come on top of its minimum
+    if ($fillDock) { foreach ($c in $fillDock.Children) { if ([Windows.Controls.DockPanel]::GetDock($c) -eq 'Top') { $need += $c.DesiredSize.Height } } }
+    # ActualHeight, not ViewportHeight: SizeChanged comes before the scroll viewer gives its new view (in LayoutUpdated),
+    # and these viewers have no border, no padding and no side scroll bar, so the view is the whole height
+    $view = $scroll.ActualHeight - $grid.Margin.Top - $grid.Margin.Bottom
+    $want = [Math]::Max($view, $need)
+    if ([double]::IsNaN($grid.Height) -or [Math]::Abs($grid.Height - $want) -gt 0.5) { $grid.Height = $want }
+}
 function Show-Page([string]$name) {
     # Checking the entry calls Show-Page again. Let that call open the page once.
     if (-not $ui["Nav$name"].IsChecked) {
         $ui["Nav$name"].IsChecked = $true
         return
     }
+    Clear-CopyNotes $name
     if ($name -ne 'Datasets' -and $script:dPending) { Clear-DatasetRequest }
     foreach ($k in $script:pages.Keys) { $ui[$script:pages[$k]].Visibility = if ($k -eq $name) { 'Visible' } else { 'Collapsed' } }
     # the tools list fills when the Update page opens for the first time (it takes a few seconds)
@@ -3585,6 +3634,7 @@ $script:setupRowBtns = [System.Collections.Generic.List[object]]::new()     # th
 function Show-SetupRows($rows) {
     $brush = [Windows.Media.BrushConverter]::new()
     $ui.SetupRows.Children.Clear(); $script:setupRowBtns.Clear()
+    foreach ($n in @($script:copyNotes | Where-Object { $_.Page -eq 'Setup' })) { [void]$script:copyNotes.Remove($n) }
     foreach ($r in $rows) {
         $grid = [Windows.Controls.Grid]::new()
         foreach ($w in '92', '*', 'Auto') {
@@ -3620,11 +3670,17 @@ function Show-SetupRows($rows) {
             $b.IsEnabled = if ($canRun) { -not (Test-WorkRuns) } else { -not $script:setupBusy }
             if ($canRun) { $script:setupRowBtns.Add($b) }
             $b.Tag = $r
+            # a Copy that fails says so under the command of its row
+            if (-not $canRun -and $r.Command) {
+                $note = [Windows.Controls.TextBlock]::new(); $note.Style = $win.FindResource('Hint'); $note.TextWrapping = 'Wrap'; $note.Visibility = 'Collapsed'
+                $note.Margin = [Windows.Thickness]::new(0, 4, 12, 0); [Windows.Automation.AutomationProperties]::SetLiveSetting($note, 'Assertive')
+                $mid.Children.Add($note) | Out-Null; Add-CopyNote $b $note 'Setup'
+            }
             $b.Add_Click({
                 param($sender, $e)
                 $row = $sender.Tag
                 if ($row.Command -and $script:wingetExe) { Start-ToolInstall $row }
-                elseif ($row.Command) { [Windows.Clipboard]::SetText($row.Command); $ui.SetupText.Text = "The command for $($row.Name) is on the clipboard. Run it in a terminal, then press Check again." }
+                elseif ($row.Command) { if (Copy-Text $sender $row.Command) { $ui.SetupText.Text = "The command for $($row.Name) is on the clipboard. Run it in a terminal, then press Check again." } }
                 elseif ($row.Installer) {
                     if (Test-Path -LiteralPath $row.Installer) { Start-Process -FilePath $row.Installer; $ui.SetupText.Text = 'In the Visual Studio Installer, press Modify, select Desktop development with C++, and install. Then press Check again.' }
                     else { $ui.SetupText.Text = 'The Visual Studio Installer was not found. Open it from the Start menu, press Modify, and select Desktop development with C++.' }
@@ -4386,6 +4442,8 @@ function Start-SpeedTest {
     $exe = (Resolve-Path -LiteralPath $script:ServerExe).Path
     $script:speedTest = New-SpeedTestState $exe $model $ctx $base $(if ($mi -ge 0 -and $mi + 1 -lt $base.Count) { $base[$mi + 1] } else { '' }) (Test-ServerOption $exe '--no-agent') (Test-ServerOption $exe '--fit-target' '1024') (Get-LayersArg $ui.NglBox.Text) $ui.MoeBox.Text $script:launchProblems
     $script:speedBest = $null
+    # a new test: the note of an old Copy goes; the note of the rows stays until the rows are drawn
+    Clear-SpeedNote 'copy'
     $ui.SpeedTestUseBtn.Visibility = 'Collapsed'; $ui.SpeedTestCancelBtn.Visibility = 'Visible'; $ui.SpeedTestBox.Visibility = 'Visible'
     Start-NextSpeedLoad
 }
@@ -4645,6 +4703,18 @@ function Clear-SpeedNote([string]$kind) { Set-SpeedNote $kind '' }
 # Draws the rows. When that fails, no part of the rows stays: Plain text shows the same text, and a note says so and how
 # to try the rows again (Plain text off). The status and the text stay as they are.
 $script:speedRowsFailed = $false
+# The view that the user turns on or off, by any route (a click, Space, + or -, UI Automation), comes into view with
+# Copy and Plain text after layout: the smallest scroll of the page, and none when it is in view already. Only a change
+# by the user moves the page: Plain text that a failed draw turns on, a restore, a new draw and a new status do not.
+$script:speedViewAuto = 0
+function Show-SpeedView {
+    if ($script:speedViewAuto -gt 0) { return }
+    $foot = [Windows.Media.VisualTreeHelper]::GetParent($ui.SpeedPlainCheck)
+    if (-not $foot) { return }
+    $foot.UpdateLayout()
+    $above = $foot.Margin.Top + $(if ($ui.SpeedPlainCheck.IsChecked) { $ui.SpeedPlainWrap.ActualHeight } else { [Math]::Min($ui.SpeedRowsPanel.ActualHeight, 240) })
+    $foot.BringIntoView([Windows.Rect]::new(0, -$above, $foot.ActualWidth, $foot.ActualHeight + $above))
+}
 function Show-SpeedRows {
     try {
         Write-SpeedRows
@@ -4653,7 +4723,9 @@ function Show-SpeedRows {
         $ui.SpeedRowsPanel.Children.Clear()
         $script:speedRowsFailed = $true
         Set-SpeedNote 'rows' 'The rows could not be drawn, so Plain text shows the results. Turn off Plain text to try the rows again.'
-        $ui.SpeedPlainCheck.IsChecked = $true
+        # Forge turns on Plain text here, not the user: the page does not move
+        $script:speedViewAuto++
+        try { $ui.SpeedPlainCheck.IsChecked = $true } finally { $script:speedViewAuto-- }
     }
 }
 # the button follows the test of its click (Test-WorkRuns), and a server that runs
@@ -11746,17 +11818,30 @@ $ui.NewKeyBtn.Add_Click({
 $ui.CopyKeyBtn.Add_Click({
     $k = Get-ApiKey
     if (-not $k) { Add-Log 'There is no API key yet. Press New key.'; return }
-    [Windows.Clipboard]::SetText($k)
-    Add-Log 'The API key is on the clipboard.'
+    if (Copy-Text $ui.CopyKeyBtn $k) { Add-Log 'The API key is on the clipboard.' }
 })
 $ui.RescanBtn.Add_Click({ Update-ModelBox; Update-CommandLine })
 # Copy gives the command line as Start would run it now (secrets masked), not an older text of the box: a file
 # can change after the last update of the box, for example the picture file. The clipboard is one step, so the
 # self test can take the text and leave the clipboard of the user alone.
 $script:setClipboard = { param([string]$text) [Windows.Clipboard]::SetText($text) }
-$ui.CopyBtn.Add_Click({ Update-CommandLine; & $script:setClipboard $ui.CmdBox.Text })
+$ui.PageServer.Add_SizeChanged({ Set-PageFit $ui.PageServer $ui.ServerGrid 4 180 })
+foreach ($c in @($ui.ServerGrid.Children)) { if ([Windows.Controls.Grid]::GetRow($c) -ne 4) { $c.Add_SizeChanged({ Set-PageFit $ui.PageServer $ui.ServerGrid 4 180 }) } }
+# The rows of Setup are a list in the scroll of the page. A scroll viewer takes the wheel also when it cannot move,
+# so when the list fits, or is at its edge in the way of the wheel, the wheel goes on to the page.
+$ui.SetupRowsScroll.Add_PreviewMouseWheel({ param($s, $e)
+    $can = if ($e.Delta -gt 0) { $s.VerticalOffset -gt 0.5 } else { $s.VerticalOffset -lt $s.ScrollableHeight - 0.5 }
+    if ($can) { return }
+    $e.Handled = $true
+    $a = [Windows.Input.MouseWheelEventArgs]::new($e.MouseDevice, $e.Timestamp, $e.Delta); $a.RoutedEvent = [Windows.UIElement]::MouseWheelEvent; $a.Source = $s
+    $ui.PageSetup.RaiseEvent($a)
+})
+$ui.PageSetup.Add_SizeChanged({ Set-PageFit $ui.PageSetup $ui.SetupGrid 3 160 $ui.SetupCardDock })
+foreach ($c in @($ui.SetupGrid.Children) + @($ui.SetupCardDock.Children | Where-Object { [Windows.Controls.DockPanel]::GetDock($_) -eq 'Top' })) { if (-not ([Windows.Controls.Grid]::GetRow($c) -eq 3 -and [object]::ReferenceEquals([Windows.Media.VisualTreeHelper]::GetParent($c), $ui.SetupGrid))) { $c.Add_SizeChanged({ Set-PageFit $ui.PageSetup $ui.SetupGrid 3 160 $ui.SetupCardDock }) } }
+Add-CopyNote $ui.CopyBtn $ui.CmdCopyNote 'Server'; Add-CopyNote $ui.ConnectCopyBtn $ui.ConnectCopyNote 'Server'; Add-CopyNote $ui.CopyKeyBtn $ui.KeyCopyNote 'Perf'; Add-CopyNote $ui.CopyFixBtn $ui.FixCopyNote 'Update'
+$ui.CopyBtn.Add_Click({ Update-CommandLine; [void](Copy-Text $ui.CopyBtn $ui.CmdBox.Text) })
 $ui.ConnectToolBox.Add_SelectionChanged({ param($sender, $e) $e.Handled = $true; try { Update-ConnectCard } catch { } })
-$ui.ConnectCopyBtn.Add_Click({ Update-ConnectCard; if ((Get-ConnectFacts).Port) { & $script:setClipboard $ui.ConnectBox.Text } })
+$ui.ConnectCopyBtn.Add_Click({ Update-ConnectCard; if ((Get-ConnectFacts).Port) { [void](Copy-Text $ui.ConnectCopyBtn $ui.ConnectBox.Text) } })
 $ui.SpeedTestBtn.Add_Click({ try { Start-SpeedTest } catch { $ui.SpeedTestText.Text = "Failed: $_" } })
 $ui.SpeedTestCancelBtn.Add_Click({ try { Stop-SpeedTest } catch { $ui.SpeedTestText.Text = "Failed: $_" } })
 # Copy gives the plain text of the rows, the same text that the rows on the page show. When the clipboard does not take
@@ -11771,17 +11856,9 @@ $ui.SpeedTestCopyBtn.Add_Click({
 $ui.SpeedTestBox.Add_TextChanged({ try { Show-SpeedRows } catch { } })
 # Plain text: the same text as the rows, in one text box where the keyboard selects any part, in place of the rows. Off,
 # the rows show again, and rows that could not be drawn are drawn again.
-$ui.SpeedPlainCheck.Add_Checked({ $ui.SpeedPlainWrap.Visibility = 'Visible'; $ui.SpeedRowsPanel.Visibility = 'Collapsed' })
-$ui.SpeedPlainCheck.Add_Unchecked({ $ui.SpeedPlainWrap.Visibility = 'Collapsed'; $ui.SpeedRowsPanel.Visibility = 'Visible'; if ($script:speedRowsFailed) { Show-SpeedRows } })
-# A click on Plain text keeps the results where the user is: the view that now shows, just above Copy and Plain text,
-# comes into view with them (the smallest scroll of the page). Only the click of the user moves the page: Plain text
-# that a failed draw turns on, a new draw and a new status do not.
-$ui.SpeedPlainCheck.Add_Click({
-    $foot = [Windows.Media.VisualTreeHelper]::GetParent($ui.SpeedPlainCheck)
-    $foot.UpdateLayout()
-    $above = $foot.Margin.Top + $(if ($ui.SpeedPlainCheck.IsChecked) { $ui.SpeedPlainWrap.ActualHeight } else { [Math]::Min($ui.SpeedRowsPanel.ActualHeight, 240) })
-    $foot.BringIntoView([Windows.Rect]::new(0, -$above, $foot.ActualWidth, $foot.ActualHeight + $above))
-})
+# The state events, not Click: keys and UI Automation change the box with no Click (Show-SpeedView).
+$ui.SpeedPlainCheck.Add_Checked({ $ui.SpeedPlainWrap.Visibility = 'Visible'; $ui.SpeedRowsPanel.Visibility = 'Collapsed'; Show-SpeedView })
+$ui.SpeedPlainCheck.Add_Unchecked({ $ui.SpeedPlainWrap.Visibility = 'Collapsed'; $ui.SpeedRowsPanel.Visibility = 'Visible'; if ($script:speedRowsFailed) { Show-SpeedRows }; Show-SpeedView })
 $ui.ModelSetBtn.Add_Click({ try { Use-ModelSettings } catch { Add-Log "Failed: $_" } })
 $ui.SpeedTestUseBtn.Add_Click({ try { if (-not (Test-SpeedResultFits)) { $ui.SpeedTestText.Text = $script:speedUseOff; return }; $ui.SpeedTestText.Text = Use-SpeedResult $script:speedBest; $ui.SpeedTestUseBtn.Visibility = 'Collapsed' } catch { $ui.SpeedTestText.Text = "Failed: $_" } })
 $ui.ClearBtn.Add_Click({ $ui.LogBox.Clear(); $script:logLines.Clear() })
@@ -11944,7 +12021,7 @@ $ui.SetupNextBtn.Add_Click({
 })
 $ui.CopyFixBtn.Add_Click({
     $fix = @($script:pre | Where-Object { -not $_.Ok } | ForEach-Object { "$($_.Name): $($_.Fix)" })
-    if ($fix) { [Windows.Clipboard]::SetText(($fix -join "`r`n")); Add-UpdLog 'The fix commands are on the clipboard.' }
+    if ($fix) { if (Copy-Text $ui.CopyFixBtn ($fix -join "`r`n")) { Add-UpdLog 'The fix commands are on the clipboard.' } }
     else { Add-UpdLog 'No tool is missing.' }
 })
 
@@ -12000,7 +12077,8 @@ function Get-SampleKeep {
         LivePanel = $ui.LivePanel.Visibility; LiveText = $ui.LiveText.Text; SlotsText = $ui.SlotsText.Text; SpeedText = $ui.SpeedText.Text
         TookVis = $ui.GpuTookText.Visibility; TookText = $ui.GpuTookText.Text; FailPanel = $ui.FailPanel.Visibility; FailText = $ui.FailText.Text; FailRemedy = $ui.FailRemedy.Text
         SpeedTest = $script:speedTest; SpeedBest = $script:speedBest; SpeedFor = $script:speedFor; SpeedDone = $script:speedDoneText
-        SpeedTestText = $ui.SpeedTestText.Text; SpeedShown = $script:speedShown; SpeedTestBox = $ui.SpeedTestBox.Text; BoxVis = $ui.SpeedTestBox.Visibility; UseVis = $ui.SpeedTestUseBtn.Visibility; UseOn = $ui.SpeedTestUseBtn.IsEnabled; CancelVis = $ui.SpeedTestCancelBtn.Visibility }
+        SpeedTestText = $ui.SpeedTestText.Text; SpeedShown = $script:speedShown; SpeedTestBox = $ui.SpeedTestBox.Text; BoxVis = $ui.SpeedTestBox.Visibility; UseVis = $ui.SpeedTestUseBtn.Visibility; UseOn = $ui.SpeedTestUseBtn.IsEnabled; CancelVis = $ui.SpeedTestCancelBtn.Visibility
+        Plain = [bool]$ui.SpeedPlainCheck.IsChecked; RowsNote = [string]$script:speedNotes['rows']; CopyNote = [string]$script:speedNotes['copy']; RowsFailed = $script:speedRowsFailed }
 }
 function Restore-SampleKeep($k) {
     $script:live = $k.Live; $script:gpuMem = $k.Gpu; $script:external = $k.External; $script:startFacts = $k.StartFacts; $script:loadModel = $k.LoadModel
@@ -12010,9 +12088,21 @@ function Restore-SampleKeep($k) {
     $ui.LivePanel.Visibility = $k.LivePanel; $ui.LiveText.Text = $k.LiveText; $ui.SlotsText.Text = $k.SlotsText; $ui.SpeedText.Text = $k.SpeedText
     $ui.GpuTookText.Visibility = $k.TookVis; $ui.GpuTookText.Text = $k.TookText; $ui.FailPanel.Visibility = $k.FailPanel; $ui.FailText.Text = $k.FailText; $ui.FailRemedy.Text = $k.FailRemedy
     $script:speedTest = $k.SpeedTest; $script:speedBest = $k.SpeedBest; $script:speedFor = $k.SpeedFor; $script:speedDoneText = $k.SpeedDone
-    # the rows come back with their own cells; a text that does not change draws them here, a new text by its change
+    # the rows come back with their own cells; a text that does not change draws them here, a new text by its change.
+    # The view comes back before the draw, the failure and the notes after it: a draw that works does not clear a
+    # failure that the sample kept, and a draw that fails now keeps its own failure, note and Plain text. The page does
+    # not move.
     $script:speedShown = $k.SpeedShown
-    if ($ui.SpeedTestBox.Text -ceq $k.SpeedTestBox) { Show-SpeedRows } else { $ui.SpeedTestBox.Text = $k.SpeedTestBox }
+    $script:speedViewAuto++
+    try {
+        $script:speedRowsFailed = $false; $ui.SpeedPlainCheck.IsChecked = $k.Plain
+        if ($ui.SpeedTestBox.Text -ceq $k.SpeedTestBox) { Show-SpeedRows } else { $ui.SpeedTestBox.Text = $k.SpeedTestBox }
+        if (-not $script:speedRowsFailed) {
+            $script:speedRowsFailed = $k.RowsFailed; Set-SpeedNote 'rows' $k.RowsNote
+            if ([bool]$ui.SpeedPlainCheck.IsChecked -ne $k.Plain) { $ui.SpeedPlainCheck.IsChecked = $k.Plain }
+        }
+        Set-SpeedNote 'copy' $k.CopyNote
+    } finally { $script:speedViewAuto-- }
     $ui.SpeedTestText.Text = $k.SpeedTestText; $ui.SpeedTestBox.Visibility = $k.BoxVis; $ui.SpeedTestUseBtn.Visibility = $k.UseVis; $ui.SpeedTestUseBtn.IsEnabled = $k.UseOn; $ui.SpeedTestCancelBtn.Visibility = $k.CancelVis
     $script:logLines.Clear(); $script:logLines.AddRange($k.LogLines); $ui.LogBox.Text = $k.LogText
 }
@@ -27334,6 +27424,53 @@ if ($SelfTest) {
         }
         $argsBad = @($argsOk.Keys | Where-Object { -not $argsOk[$_] })
         Assert-Check ($a1.Count -gt 0 -and $argsBad.Count -eq 0) "a load of the speed test has the arguments of Start with the values of the set (not as wanted: [$($argsBad -join ', ')] | load 1: $($a1 -join ' '))"
+        # A new speed test clears only the old note of Copy, one time, when it is accepted
+        # and before its first load. A start that is refused (other work, or No at the question about memory) keeps both
+        # notes, a new status keeps the note of the rows, and a Copy that fails during the test keeps its note through a
+        # later load. The notes come by their own routes: rows that fail to draw and a Copy that fails. The stand-in
+        # runner keeps the notes that each load sees and starts nothing.
+        $snKeep = [pscustomobject]@{ Cell = ${function:New-SpeedCell}; Clip = $script:setClipboard; Run = $script:testRunner; Upd = $script:upd; Mem = ${function:Get-MemoryFacts}; Big = ${function:Get-LargestPrograms}; Plain = [bool]$ui.SpeedPlainCheck.IsChecked }
+        $snSeen = [ordered]@{}; $snErr = ''; $snOk = $false
+        $snRun = [pscustomobject]@{ Running = $false; ExitCode = 0; P = [pscustomobject]@{ Id = 4242 }; Lines = [System.Collections.Concurrent.ConcurrentQueue[string]]::new(); Calls = [System.Collections.Generic.List[object]]::new(); Seen = [System.Collections.Generic.List[string]]::new(); Stops = 0 }
+        $snRun | Add-Member -MemberType ScriptMethod -Name Start -Value { param($exe, $arguments, $cwd, $key, $envs) $this.Calls.Add([string[]]$arguments); $this.Seen.Add("rows [$($script:speedNotes['rows'])] copy [$($script:speedNotes['copy'])]"); $this.Running = $true }
+        $snRun | Add-Member -MemberType ScriptMethod -Name Stop -Value { $this.Stops++; $this.Running = $false }
+        $snNotes = { "rows [$($script:speedNotes['rows'])] copy [$($script:speedNotes['copy'])]" }
+        $snBoth = { [bool]$script:speedNotes['rows'] -and [bool]$script:speedNotes['copy'] }
+        $snCopy = { $ui.SpeedTestCopyBtn.RaiseEvent([Windows.RoutedEventArgs]::new([Windows.Controls.Primitives.ButtonBase]::ClickEvent)) }
+        try {
+            $script:testRunner = $snRun
+            ${function:New-SpeedCell} = { param([string]$text, [int]$column, [switch]$Wrap, [switch]$Head, [switch]$Mark) throw 'a drawing test' }
+            Show-SpeedTable 'Note test' ([pscustomobject]@{ Rows = @((New-SpeedResultRow $tf $true '' 31.0 600 9929)) })
+            $script:setClipboard = { param([string]$text) throw [Runtime.InteropServices.COMException]::new('OpenClipboard failed') }
+            & $snCopy
+            $snSeen.Set = & $snNotes; $snOk = & $snBoth
+            # refused: other work runs
+            $script:upd = 'building'; Start-SpeedTest; $script:upd = $snKeep.Upd
+            $snSeen.Work = "loads $($snRun.Calls.Count) $(& $snNotes)"; $snOk = $snOk -and $snRun.Calls.Count -eq 0 -and (& $snBoth)
+            # refused: No at the question about memory (little commit memory free; the answer is No in a test)
+            ${function:Get-MemoryFacts} = { $f = [MemoryFacts]::new(); $f.CommitFreeMiB = 100; $f.CommitLimitMiB = 127386; $f }
+            ${function:Get-LargestPrograms} = { @() }
+            $ui.SpeedTestText.Text = ''; Start-SpeedTest; ${function:Get-MemoryFacts} = $snKeep.Mem
+            $snAsked = $ui.SpeedTestText.Text -ceq 'Not started: the commit memory of Windows is low.'
+            $snSeen.Memory = "asked $snAsked, loads $($snRun.Calls.Count) $(& $snNotes)"; $snOk = $snOk -and $snAsked -and $snRun.Calls.Count -eq 0 -and (& $snBoth)
+            # accepted: the first load sees the note of the rows and no note of Copy
+            Start-SpeedTest
+            $snFirst = if ($snRun.Seen.Count) { $snRun.Seen[0] } else { '' }
+            $snSeen.First = "loads $($snRun.Calls.Count) $snFirst"; $snOk = $snOk -and $snRun.Calls.Count -eq 1 -and $snFirst -match '^rows \[.+\] copy \[\]$'
+            # a new status keeps the note of the rows
+            Show-SpeedTable 'Load 1 of at most 6: 5 s'
+            $snSeen.Status = & $snNotes; $snOk = $snOk -and [bool]$script:speedNotes['rows'] -and -not $script:speedNotes['copy']
+            # a Copy that fails during the test, then a later load: its note stays
+            & $snCopy
+            Start-NextSpeedLoad
+            $snLater = if ($snRun.Seen.Count -gt 1) { $snRun.Seen[1] } else { '' }
+            $snSeen.Later = "loads $($snRun.Calls.Count) $snLater"; $snOk = $snOk -and $snLater -match '^rows \[.+\] copy \[.+\]$'
+        } catch { $snErr = "$_ at $($_.InvocationInfo.ScriptLineNumber)" } finally {
+            if ($script:speedTest) { try { Stop-SpeedTest } catch { } }
+            ${function:New-SpeedCell} = $snKeep.Cell; $script:setClipboard = $snKeep.Clip; $script:testRunner = $snKeep.Run; $script:upd = $snKeep.Upd; ${function:Get-MemoryFacts} = $snKeep.Mem; ${function:Get-LargestPrograms} = $snKeep.Big
+            $script:speedRowsFailed = $false; Clear-SpeedNote 'rows'; Clear-SpeedNote 'copy'; $ui.SpeedPlainCheck.IsChecked = $snKeep.Plain
+        }
+        Assert-Check (-not $snErr -and $snOk) "S-note-start: a new speed test clears the note of Copy one time before its first load and keeps the note of the rows; a refused start (other work, No at the memory question) keeps both; a status keeps them; a later load keeps a new note of Copy ($(@($snSeen.Keys | ForEach-Object { "$_ $($snSeen[$_])" }) -join ' | ')$(if ($snErr) { " | error: $snErr" }))"
         # Part D (LC-1.3): each set asks 3 questions (each a new text, so no prompt comes from the cache); the first does
         # not count, and the speed is the median of the others. The next fitted set keeps less memory free. A fitted set
         # whose fit line has the MiB of an earlier set stops at once, with no measurement; then the boxes load.
@@ -30350,6 +30487,26 @@ if ($SelfTest) {
         Clip = $script:setClipboard; Timer = $timer.IsEnabled; TaskTimer = $taskTimer.IsEnabled; Sel = $ui.SpeedTestBox.SelectionStart; SelLen = $ui.SpeedTestBox.SelectionLength
         Btn = $ui.SpeedTestBtn.IsEnabled; Upd = $script:upd }
     foreach ($pk in $script:pages.Keys) { $fitKeep.Pages[$script:pages[$pk]] = $ui[$script:pages[$pk]].Visibility }
+    # The queue of the Models page ($script:fitQueue) and the server state ($script:state) are not test values: the
+    # checks below and their cleanup leave the same queue with the same repositories in the same order, and the same state.
+    $scopeModels = $script:fitQueue; $scopeModelItems = @(if ($scopeModels -is [System.Collections.Generic.Queue[string]]) { $scopeModels.ToArray() }); $scopeState = $script:state
+    $scopeKept = { [object]::ReferenceEquals($script:fitQueue, $scopeModels) -and $script:fitQueue -is [System.Collections.Generic.Queue[string]] -and (@($script:fitQueue.ToArray()) -join '|') -ceq ($scopeModelItems -join '|') -and $script:state -ceq $scopeState }
+    $scopeSaid = { "models queue $(if ($null -ne $script:fitQueue) { $script:fitQueue.GetType().Name }) same $([object]::ReferenceEquals($script:fitQueue, $scopeModels)) | state [$($script:state)] was [$scopeState]" }
+    # The step queue of Start-Steps (Update-Tasks reads $script:steps): the checks below leave the same list, with the
+    # same items in the same order. The rule is proved on a list of two test objects too; no task starts.
+    $stepQueue = $script:steps; $stepQueueItems = @(if ($stepQueue -is [System.Collections.Generic.List[object]]) { $stepQueue.ToArray() })
+    $queueIntact = { param($want, [object[]]$items, $now)
+        $ok = $now -is [System.Collections.Generic.List[object]] -and [object]::ReferenceEquals($want, $now) -and $items.Length -eq $now.Count
+        for ($qi = 0; $ok -and $qi -lt $items.Length; $qi++) { $ok = [object]::ReferenceEquals($items[$qi], $now[$qi]) }
+        return $ok
+    }
+    $qTwo = [System.Collections.Generic.List[object]]::new(); $qTwo.Add([pscustomobject]@{ Name = 'first' }); $qTwo.Add([pscustomobject]@{ Name = 'second' }); $qItems = $qTwo.ToArray()
+    $qSame = & $queueIntact $qTwo $qItems $qTwo
+    $qCopy = [System.Collections.Generic.List[object]]::new(); $qCopy.AddRange($qItems); $qNew = & $queueIntact $qTwo $qItems $qCopy
+    $qTwo.Reverse(); $qBack = & $queueIntact $qTwo $qItems $qTwo; $qTwo.Reverse()
+    $qNum = & $queueIntact $qTwo $qItems 2
+    Assert-Check ($qSame -and -not $qNew -and -not $qBack -and -not $qNum) "S-queue-rule: the test of the step queue holds for the same list of two test objects, and fails for a new list with the same items, for the items in reverse order and for a number in place of the list (same $qSame | new list $qNew | reversed $qBack | number $qNum)"
+    Assert-Check (& $scopeKept) "S-scope-queue: after the test of the step queue is set up, the queue of the Models page and the server state are as they were ($(& $scopeSaid))"
     $fitErr = ''; $fitSample = $null
     $fitHidden = $script:hidden
     try {
@@ -30577,6 +30734,8 @@ if ($SelfTest) {
         $endUp = if ($lastEnd.Count -eq 1) { & $wheelOf $lastEnd[0] 120 } else { 0 }
         $scrollEdges = $tall -gt 400 -and $lastEnd.Count -eq 1 -and $topDown -gt 0.5 -and $atEnd -gt 0.5 -and $endUp -lt -0.5
         Assert-Check $scrollEdges "S-scroll-edges 1000x640: with rows taller than 400 the wheel on a row scrolls the page down from the top and up from the end (rows $([int]$tall) high | down at the top $([int]$topDown) | up at the end $([int]$endUp) | end text $($lastEnd.Count))"
+        # a child scope: the counter $steps of these keys is a variable of this check, not the step queue $script:steps
+        & {
         $keyLog = [System.Collections.Generic.List[string]]::new()
         $want = @(@(Get-SpeedFitRows) | ForEach-Object { $_.Label }) + @('the end of set 3.')
         $targets = @{}
@@ -30604,6 +30763,10 @@ if ($SelfTest) {
         $missed = @($want | Where-Object { -not $seen[$_] })
         $keysOk = $tall -gt 400 -and $ui.PagePerf.Focusable -and $copyMove -gt 0.5 -and $targets.Count -eq $want.Count -and -not $missed.Count -and -not $keyLog.Count
         Assert-Check $keysOk "S-keys-long 1000x640: Page Down from Copy scrolls the page, and the arrow key of the page brings each row and the last text of the last long reason whole into view (page keys $($ui.PagePerf.Focusable) | from Copy $([int]$copyMove) | steps $steps | found $($targets.Count) of $($want.Count) | not reached: $($missed -join ', ') $($keyLog -join ' | '))"
+        }
+        $queueKeys = & $queueIntact $stepQueue $stepQueueItems $script:steps
+        Assert-Check $queueKeys "S-queue-keys: after the key check of the long rows the step queue is the same list with the same items in the same order (a list $($script:steps -is [System.Collections.Generic.List[object]]) | the same list $([object]::ReferenceEquals($script:steps, $stepQueue)))"
+        if (-not [object]::ReferenceEquals($script:steps, $stepQueue)) { $script:steps = $stepQueue }
         Restore-SampleKeep $scrollKeep
         $ui.PagePerf.ScrollToVerticalOffset(0)
         # Copy that fails: the click lets no error out, says what to do in plain words with no text of the error, and
@@ -30743,6 +30906,8 @@ if ($SelfTest) {
                 $k = [Windows.Input.KeyEventArgs]::new([Windows.Input.Keyboard]::PrimaryDevice, $viewSrc, 0, $key); $k.RoutedEvent = [Windows.Input.Keyboard]::KeyDownEvent
                 $from.RaiseEvent($k); $fitRoot.UpdateLayout(); $fitRoot.UpdateLayout()
             }
+            # a child scope: the counter $steps of each size is a variable of this check, not the step queue $script:steps
+            & {
             foreach ($size in @('1344x861', '1000x640', '984x601')) {
                 $wh = $size -split 'x'
                 $vlog = [System.Collections.Generic.List[string]]::new()
@@ -30797,6 +30962,9 @@ if ($SelfTest) {
                 # then the end of the last row is whole in view
                 $keysView = $endOut -and $steps -gt 0 -and $keyTo -gt $keyFrom + 0.5 -and $reach
                 Assert-Check $keysView "S-view-keys $($size): after the second click the end of the last row starts out of view, and $steps Down key events of the page move it from offset $([int]$keyFrom) to $([int]$keyTo) and bring it whole into view (out first $endOut | reached $reach)"
+                $queueView = & $queueIntact $stepQueue $stepQueueItems $script:steps
+                Assert-Check $queueView "S-queue-view $($size): after the key check of the view the step queue is the same list with the same items in the same order (a list $($script:steps -is [System.Collections.Generic.List[object]]) | the same list $([object]::ReferenceEquals($script:steps, $stepQueue)))"
+                if (-not [object]::ReferenceEquals($script:steps, $stepQueue)) { $script:steps = $stepQueue }
                 # no move and no focus by a new draw or a new status while the user is elsewhere: the top of the page, then the end
                 $focus0 = [Windows.Input.FocusManager]::GetFocusedElement($win)
                 $ui.PagePerf.ScrollToVerticalOffset(0); $fitRoot.UpdateLayout()
@@ -30808,6 +30976,7 @@ if ($SelfTest) {
                 Assert-Check $passive "S-view-passive $($size): a new draw and a new status leave the page where the user scrolled it and take no focus (top $([int]$atTop) | end $([int]$endOff) now $([int]$ui.PagePerf.VerticalOffset))"
                 $viewSeen.Add("$size fixture $fixture plain $plainView rows $rowsView keys $keysView (page up $ups, down $steps, offset $([int]$keyFrom) to $([int]$keyTo)) passive $passive")
             }
+            }
         } finally {
             if ($viewSrc) { $viewSrc.Dispose() }
             $ui.SpeedPlainCheck.IsChecked = $false
@@ -30815,9 +30984,559 @@ if ($SelfTest) {
             $ui.PagePerf.ScrollToVerticalOffset(0)
         }
         $script:speedFitSeen.Add("view: $($viewSeen -join ', ')")
+        # Plain text by each route: a click, Space, + and - (OemPlus and OemMinus, and Add
+        # and Subtract of the number pad) and Toggle of UI Automation. The rows are taller than the page view and the end of
+        # the results is in view. Each route changes the view one time and moves the page at most one time; after layout,
+        # Plain text, Copy and the view that shows (the plain text, or the end of the last row) are whole in view, and a
+        # new status keeps the page, the focus and a selection. A view that is in view already does not scroll. The key
+        # events come from a message-only source that never shows; no route sets IsChecked.
+        $routeKeep = Get-SampleKeep
+        $routeFocus = [Windows.Input.FocusManager]::GetFocusedElement($win)
+        $routeClip = $script:setClipboard
+        $routeSeen = [System.Collections.Generic.List[string]]::new()
+        $routes = @('Click', 'Space', 'OemPlus/OemMinus', 'Add/Subtract', 'IToggleProvider.Toggle')
+        $routeShort = @($script:speedBest)
+        $routeSrc = $null
+        $script:routeTurns = 0; $script:routeMoves = 0
+        $routeTurn = [Windows.RoutedEventHandler] { $script:routeTurns++ }
+        $routeMove = [Windows.RequestBringIntoViewEventHandler] { param($s, $e) if (-not [object]::ReferenceEquals($e.TargetObject, $ui.PagePerf)) { $script:routeMoves++ } }
+        try {
+            $ui.SpeedPlainCheck.AddHandler([Windows.Controls.Primitives.ToggleButton]::CheckedEvent, $routeTurn)
+            $ui.SpeedPlainCheck.AddHandler([Windows.Controls.Primitives.ToggleButton]::UncheckedEvent, $routeTurn)
+            $ui.PagePerf.AddHandler([Windows.FrameworkElement]::RequestBringIntoViewEvent, $routeMove, $true)
+            $hpR = [Windows.Interop.HwndSourceParameters]::new('Forge self test keys'); $hpR.WindowStyle = 0; $hpR.ParentWindow = [IntPtr]::new(-3)
+            $routeSrc = [Windows.Interop.HwndSource]::new($hpR)
+            $keyR = { param($from, $key, $ev)
+                $k = [Windows.Input.KeyEventArgs]::new([Windows.Input.Keyboard]::PrimaryDevice, $routeSrc, 0, $key); $k.RoutedEvent = $ev
+                $from.RaiseEvent($k)
+            }
+            $sendRoute = { param([string]$route, [bool]$on)
+                $c = $ui.SpeedPlainCheck
+                switch ($route) {
+                    'Click' { & $clickOf $c }
+                    'Space' { & $keyR $c ([Windows.Input.Key]::Space) ([Windows.Input.Keyboard]::KeyDownEvent); & $keyR $c ([Windows.Input.Key]::Space) ([Windows.Input.Keyboard]::KeyUpEvent) }
+                    'OemPlus/OemMinus' { & $keyR $c $(if ($on) { [Windows.Input.Key]::OemPlus } else { [Windows.Input.Key]::OemMinus }) ([Windows.Input.Keyboard]::KeyDownEvent) }
+                    'Add/Subtract' { & $keyR $c $(if ($on) { [Windows.Input.Key]::Add } else { [Windows.Input.Key]::Subtract }) ([Windows.Input.Keyboard]::KeyDownEvent) }
+                    'IToggleProvider.Toggle' { $p = [Windows.Automation.Peers.UIElementAutomationPeer]::CreatePeerForElement($c).GetPattern([Windows.Automation.Peers.PatternInterface]::Toggle); [void]$p.GetType().GetInterface('IToggleProvider').GetMethod('Toggle').Invoke($p, @()) }
+                }
+                $fitRoot.UpdateLayout(); $fitRoot.UpdateLayout()
+            }
+            # the rows of a size, Plain text off, and the end of the results in view (the bottom of Copy 8 units above the
+            # bottom of the page view)
+            $routeAt = { param([string]$size, $rows)
+                $wh = $size -split 'x'
+                Restore-SampleKeep $routeKeep
+                if ($ui.SpeedPlainCheck.IsChecked) { $ui.SpeedPlainCheck.IsChecked = $false }
+                Show-SpeedTable 'x' ([pscustomobject]@{ Rows = $rows })
+                Set-SpeedFitSize ([double]$wh[0]) ([double]$wh[1]); $ui.PagePerf.ScrollToVerticalOffset(0); $fitRoot.UpdateLayout()
+                $pv = Get-SpeedFitBounds $ui.PagePerf; $cb = Get-SpeedFitBounds $ui.SpeedTestCopyBtn
+                $ui.PagePerf.ScrollToVerticalOffset($ui.PagePerf.VerticalOffset + $cb.Bottom + 8 - ($pv.Y + $ui.PagePerf.ViewportHeight)); $fitRoot.UpdateLayout(); $fitRoot.UpdateLayout()
+            }
+            # the wheel over the text area of the plain text: a preview, and the event itself when no preview took it, as
+            # Windows input sends them. The page and the text are put at a place first.
+            $wheelText = { param([string]$at, [int]$delta)
+                $sv = $ui.SpeedTestBox.Template.FindName('PART_ContentHost', $ui.SpeedTestBox)
+                $ui.PagePerf.ScrollToVerticalOffset([Math]::Floor($ui.PagePerf.ScrollableHeight / 2))
+                switch ($at) { 'top' { $sv.ScrollToTop() } 'middle' { $sv.ScrollToVerticalOffset([Math]::Floor($sv.ScrollableHeight / 2)) } 'end' { $sv.ScrollToEnd() } }
+                $fitRoot.UpdateLayout(); $fitRoot.UpdateLayout()
+                $p0 = $ui.PagePerf.VerticalOffset; $t0 = $sv.VerticalOffset
+                $tMax = $sv.ScrollableHeight; $pMax = $ui.PagePerf.ScrollableHeight; $b = $null
+                $a = [Windows.Input.MouseWheelEventArgs]::new([Windows.Input.Mouse]::PrimaryDevice, 0, $delta); $a.RoutedEvent = [Windows.UIElement]::PreviewMouseWheelEvent
+                $sv.Content.RaiseEvent($a)
+                if (-not $a.Handled) { $b = [Windows.Input.MouseWheelEventArgs]::new([Windows.Input.Mouse]::PrimaryDevice, 0, $delta); $b.RoutedEvent = [Windows.UIElement]::MouseWheelEvent; $sv.Content.RaiseEvent($b) }
+                $fitRoot.UpdateLayout(); $fitRoot.UpdateLayout()
+                return [pscustomobject]@{ Page = $ui.PagePerf.VerticalOffset - $p0; Text = $sv.VerticalOffset - $t0; At = "$($t0.ToString('R')) of $($tMax.ToString('R')), page $($p0.ToString('R')) of $($pMax.ToString('R')) extent $($ui.PagePerf.ExtentHeight.ToString('R')), preview taken $($a.Handled), wheel taken $(if ($b) { $b.Handled } else { 'not sent' })" }
+            }
+            $wheelCase = { param([string]$at, [int]$delta, [string]$want, $log)
+                $m = & $wheelText $at $delta
+                $ok = if ($want -eq 'page') { [Math]::Abs($m.Page) -gt 0.5 -and [Math]::Sign($m.Page) -eq -[Math]::Sign($delta) -and [Math]::Abs($m.Text) -lt 0.5 }
+                      else { [Math]::Abs($m.Text) -gt 0.5 -and [Math]::Sign($m.Text) -eq -[Math]::Sign($delta) -and [Math]::Abs($m.Page) -lt 0.5 }
+                $log.Add("$at $(if ($delta -lt 0) { 'down' } else { 'up' }): page $([int]$m.Page) text $([int]$m.Text)$(if (-not $ok -or $at -eq 'end') { "$(if (-not $ok) { " want only the $want" }) (text $($m.At))" })")
+                return $ok
+            }
+            foreach ($size in @('984x601', '1000x640', '1344x861')) {
+                foreach ($route in $routes) {
+                    & $routeAt $size $viewRows
+                    $rlog = [System.Collections.Generic.List[string]]::new(); $rOk = $true; $rSaid = [System.Collections.Generic.List[string]]::new()
+                    foreach ($on in $true, $false) {
+                        [Windows.Input.FocusManager]::SetFocusedElement($win, $ui.SpeedPlainCheck)
+                        $script:routeTurns = 0; $script:routeMoves = 0
+                        try { & $sendRoute $route $on } catch { $rlog.Add("$($route): $_") }
+                        $routeState = [bool]$ui.SpeedPlainCheck.IsChecked -eq $on
+                        $turns = $script:routeTurns; $moves = $script:routeMoves
+                        $tog = Test-SpeedFitWhole $ui.SpeedPlainCheck $rlog; $copy = Test-SpeedFitWhole $ui.SpeedTestCopyBtn $rlog
+                        $end = @(& $endOf)
+                        $shown = if ($on) { & $inView $ui.SpeedTestBox } else { $end.Count -eq 1 -and (& $inView $end[0]) }
+                        $offS = $ui.PagePerf.VerticalOffset
+                        if ($on) { $ui.SpeedTestBox.Select(2, 10) }
+                        Show-SpeedTable 'Load 4 of at most 6: 13 s' ([pscustomobject]@{ Rows = $viewRows }); $fitRoot.UpdateLayout()
+                        $kept = $ui.PagePerf.VerticalOffset -eq $offS -and [object]::ReferenceEquals([Windows.Input.FocusManager]::GetFocusedElement($win), $ui.SpeedPlainCheck) -and (-not $on -or ($ui.SpeedTestBox.SelectionStart -eq 2 -and $ui.SpeedTestBox.SelectionLength -eq 10))
+                        $ui.SpeedTestBox.Select(0, 0)
+                        $rOk = $rOk -and $routeState -and $turns -eq 1 -and $moves -le 1 -and $tog -and $copy -and $shown -and $kept
+                        $rSaid.Add("$(if ($on) { 'on' } else { 'off' }): state $routeState, changes $turns, moves $moves, Plain text $tog, Copy $copy, view $shown, status kept $kept")
+                    }
+                    $routeSeen.Add("$size $route $rOk")
+                    Assert-Check $rOk "S-route $($size) $($route): Plain text turns on and off by this route; each time the view changes one time, the page moves at most one time, Plain text, Copy and the view that shows are whole in view, and a new status keeps the page, the focus and the selection ($($rSaid -join ' | ') $(@($rlog | Select-Object -First 2) -join ' | '))"
+                }
+                Assert-Check (& $scopeKept) "S-scope-route $($size): after the routes of Plain text the queue of the Models page and the server state are as they were ($(& $scopeSaid))"
+                # a view that is in view already: one short row, and no route scrolls the page
+                & $routeAt $size $routeShort
+                $stillMoved = [System.Collections.Generic.List[string]]::new()
+                foreach ($route in $routes) {
+                    foreach ($on in $true, $false) {
+                        $o = $ui.PagePerf.VerticalOffset
+                        try { & $sendRoute $route $on } catch { $stillMoved.Add("$route error $_") }
+                        if ([Math]::Abs($ui.PagePerf.VerticalOffset - $o) -ge 0.5 -or [bool]$ui.SpeedPlainCheck.IsChecked -ne $on) { $stillMoved.Add("$route $(if ($on) { 'on' } else { 'off' }) moved $([int]($ui.PagePerf.VerticalOffset - $o))") }
+                    }
+                }
+                Assert-Check (-not $stillMoved.Count) "S-route-still $($size): with one short row in view, no route of Plain text scrolls the page (moved: $($stillMoved -join ', '))"
+                # The wheel over the plain text, from its text area: a short text that cannot scroll leaves the wheel to the
+                # page both ways; a long text scrolls in its middle and leaves the wheel to the page at its top and its end.
+                $wlog = [System.Collections.Generic.List[string]]::new()
+                & $routeAt $size $routeShort; & $sendRoute 'Click' $true
+                $svW = $ui.SpeedTestBox.Template.FindName('PART_ContentHost', $ui.SpeedTestBox)
+                $shortFits = [bool]$svW -and $svW.ScrollableHeight -lt 0.5; $room = $ui.PagePerf.ScrollableHeight
+                $wr = @((& $wheelCase 'top' -120 'page' $wlog), (& $wheelCase 'top' 120 'page' $wlog))
+                & $sendRoute 'Click' $false
+                & $routeAt $size $viewRows; & $sendRoute 'Click' $true
+                $svW = $ui.SpeedTestBox.Template.FindName('PART_ContentHost', $ui.SpeedTestBox)
+                $longScrolls = [bool]$svW -and $svW.ScrollableHeight -gt 100
+                $wr += @((& $wheelCase 'top' 120 'page' $wlog), (& $wheelCase 'top' -120 'text' $wlog), (& $wheelCase 'middle' -120 'text' $wlog), (& $wheelCase 'middle' 120 'text' $wlog), (& $wheelCase 'end' -120 'page' $wlog), (& $wheelCase 'end' 120 'text' $wlog))
+                & $sendRoute 'Click' $false
+                Assert-Check ($shortFits -and $longScrolls -and $room -gt 100 -and $wr -notcontains $false) "S-plain-wheel $($size): the wheel over the text of Plain text moves only the page over a short text, both ways, and over a long text at its top and its end; in the middle of a long text it moves only the text (short fits $shortFits | long scrolls $longScrolls | page room $([int]$room) | $($wlog -join ', '))"
+            }
+            # Changes that Forge makes move nothing and keep the choice of the user: rows that fail to draw turn on Plain
+            # text; a click while they still fail turns it on again inside the change; the next click draws the rows and
+            # brings them into view; a draw that works keeps Plain text on, and off; a restore of the sample moves nothing.
+            $alog = [System.Collections.Generic.List[string]]::new(); $autoErr = ''
+            & $routeAt '1000x640' $viewRows
+            $ui.PagePerf.ScrollToVerticalOffset(0); $fitRoot.UpdateLayout()
+            $cellKeep = (Get-Item function:New-SpeedCell).ScriptBlock
+            $aFail = $false; $aNested = $false
+            try {
+                Set-Item function:script:New-SpeedCell { param([string]$text, [int]$column, [switch]$Wrap, [switch]$Head, [switch]$Mark) throw 'a drawing test' }
+                $script:routeMoves = 0
+                Show-SpeedTable 'Auto test a' ([pscustomobject]@{ Rows = @($viewFails[1]) + @($viewRows) }); $fitRoot.UpdateLayout()
+                $aFail = [bool]$ui.SpeedPlainCheck.IsChecked -and $script:routeMoves -eq 0 -and $ui.PagePerf.VerticalOffset -eq 0
+                $script:routeMoves = 0
+                try { & $clickOf $ui.SpeedPlainCheck } catch { $autoErr = "nested: $_" }
+                $fitRoot.UpdateLayout(); $fitRoot.UpdateLayout()
+                $aNested = -not $autoErr -and [bool]$ui.SpeedPlainCheck.IsChecked -and $script:routeMoves -le 1 -and $ui.SpeedNoteText.Text -match 'could not be drawn'
+                $alog.Add("nested moves $($script:routeMoves)")
+            } finally { Set-Item function:script:New-SpeedCell $cellKeep }
+            $ui.PagePerf.ScrollToVerticalOffset(0); $fitRoot.UpdateLayout(); $script:routeMoves = 0
+            & $clickOf $ui.SpeedPlainCheck; $fitRoot.UpdateLayout(); $fitRoot.UpdateLayout()
+            $end = @(& $endOf)
+            $aAfter = -not $ui.SpeedPlainCheck.IsChecked -and $script:routeMoves -eq 1 -and $end.Count -eq 1 -and (& $inView $end[0]) -and (Test-SpeedFitWhole $ui.SpeedPlainCheck $alog)
+            $alog.Add("next click: Plain text $($ui.SpeedPlainCheck.IsChecked), moves $($script:routeMoves), ends $($end.Count), end in view $($end.Count -eq 1 -and (& $inView $end[0])), rows $($ui.SpeedRowsPanel.Children.Count)")
+            & $clickOf $ui.SpeedPlainCheck; $fitRoot.UpdateLayout()
+            $script:routeMoves = 0; $o = $ui.PagePerf.VerticalOffset
+            Show-SpeedTable 'Auto test b' ([pscustomobject]@{ Rows = $viewRows }); $fitRoot.UpdateLayout()
+            $aKeepOn = [bool]$ui.SpeedPlainCheck.IsChecked -and $script:routeMoves -eq 0 -and $ui.PagePerf.VerticalOffset -eq $o
+            & $clickOf $ui.SpeedPlainCheck; $fitRoot.UpdateLayout()
+            $script:routeMoves = 0; $o = $ui.PagePerf.VerticalOffset
+            Show-SpeedTable 'Auto test c' ([pscustomobject]@{ Rows = @($viewRows) + @($viewFails[2]) }); $fitRoot.UpdateLayout()
+            $aKeepOff = -not $ui.SpeedPlainCheck.IsChecked -and $script:routeMoves -eq 0 -and $ui.PagePerf.VerticalOffset -eq $o
+            & $clickOf $ui.SpeedPlainCheck; $fitRoot.UpdateLayout(); $ui.PagePerf.ScrollToVerticalOffset(0); $fitRoot.UpdateLayout()
+            $script:routeMoves = 0
+            Restore-SampleKeep $routeKeep; $fitRoot.UpdateLayout()
+            $aRestore = $script:routeMoves -eq 0 -and $ui.PagePerf.VerticalOffset -eq 0
+            Assert-Check ($aFail -and $aNested -and $aAfter -and $aKeepOn -and $aKeepOff -and $aRestore) "S-view-auto 1000x640: rows that fail to draw turn on Plain text and move nothing, also inside a click; the next click draws the rows and brings their end into view; a draw that works keeps Plain text on, and off; a restore moves nothing (failed draw $aFail | in a click $aNested | next click $aAfter | kept on $aKeepOn | kept off $aKeepOff | restore $aRestore $autoErr | $(@($alog | Select-Object -First 3) -join ' | '))"
+            # the sample puts back its view and its notes: Plain text on and a note of Copy before the restore, as before after
+            & $routeAt '1000x640' $routeShort
+            $svPlain = [bool]$ui.SpeedPlainCheck.IsChecked; $svNote = [string]$ui.SpeedNoteText.Text; $svKeep = Get-SampleKeep
+            & $clickOf $ui.SpeedPlainCheck
+            try {
+                $script:setClipboard = { param([string]$t) throw [Runtime.InteropServices.COMException]::new('OpenClipboard failed') }
+                try { $ui.SpeedTestCopyBtn.RaiseEvent([Windows.RoutedEventArgs]::new([Windows.Controls.Primitives.ButtonBase]::ClickEvent)) } catch { }
+            } finally { $script:setClipboard = $routeClip }
+            $svChanged = [bool]$ui.SpeedPlainCheck.IsChecked -ne $svPlain -and [string]$ui.SpeedNoteText.Text -cne $svNote
+            Restore-SampleKeep $svKeep; $fitRoot.UpdateLayout()
+            $svBack = [bool]$ui.SpeedPlainCheck.IsChecked -eq $svPlain -and [string]$ui.SpeedNoteText.Text -ceq $svNote -and ($ui.SpeedNoteText.Visibility -eq 'Visible') -eq [bool]$svNote
+            Assert-Check ($svChanged -and $svBack) "S-sample-view 1000x640: a restore of the sample puts back Plain text and the notes as they were (changed before $svChanged | back $svBack | Plain text $($ui.SpeedPlainCheck.IsChecked) | note [$($ui.SpeedNoteText.Text)])"
+            # a sample saved with rows that failed to draw (a real failure of Show-SpeedRows), Plain text on, the note of the rows
+            # and a note of Copy: the restore puts back the failure, the view and both notes, also when it can draw the rows; the
+            # next draw of the user clears its own error; a restore of a good sample keeps a failure of the draw at the restore.
+            # Nothing scrolls the page and the focus stays.
+            $sfCell = ${function:New-SpeedCell}; $sfLog = [System.Collections.Generic.List[string]]::new(); $sfSaved = $false; $sfBack = $false; $sfUser = $false; $sfFresh = $false
+            try {
+                & $routeAt '1000x640' $routeShort
+                if ($ui.SpeedPlainCheck.IsChecked) { & $clickOf $ui.SpeedPlainCheck }
+                [Windows.Input.FocusManager]::SetFocusedElement($win, $ui.SpeedPlainCheck); $sfFocus = [Windows.Input.FocusManager]::GetFocusedElement($win)
+                ${function:New-SpeedCell} = { throw 'test: a cell that cannot be made' }
+                Show-SpeedRows
+                Set-SpeedNote 'copy' 'Copy did not work. Press Copy again, or select the rows in Plain text and press Ctrl+C.'
+                ${function:New-SpeedCell} = $sfCell
+                $fitRoot.UpdateLayout()
+                $sfNote = [string]$ui.SpeedNoteText.Text; $sfRows = [string]$script:speedNotes['rows']; $sfCopy = [string]$script:speedNotes['copy']
+                $sfSaved = $script:speedRowsFailed -and [bool]$ui.SpeedPlainCheck.IsChecked -and $sfRows -and $sfCopy
+                $sfK = Show-SampleSpeedTest; $fitRoot.UpdateLayout()
+                $sfChanged = -not $script:speedRowsFailed -or [string]$script:speedNotes['rows'] -cne $sfRows
+                $script:routeMoves = 0; $sfAt = $ui.PagePerf.VerticalOffset
+                Reset-SampleSpeedTest $sfK; $fitRoot.UpdateLayout()
+                $sfBack = $sfChanged -and $script:speedRowsFailed -and [bool]$ui.SpeedPlainCheck.IsChecked -and $ui.SpeedPlainWrap.Visibility -eq 'Visible' -and $ui.SpeedRowsPanel.Visibility -ne 'Visible' -and
+                    [string]$script:speedNotes['rows'] -ceq $sfRows -and [string]$script:speedNotes['copy'] -ceq $sfCopy -and [string]$ui.SpeedNoteText.Text -ceq $sfNote -and $ui.SpeedNoteText.Visibility -eq 'Visible' -and
+                    $script:routeMoves -eq 0 -and $ui.PagePerf.VerticalOffset -eq $sfAt -and [object]::ReferenceEquals([Windows.Input.FocusManager]::GetFocusedElement($win), $sfFocus) -and $script:speedViewAuto -eq 0
+                if (-not $sfBack) { $sfLog.Add("restore: changed $sfChanged, failed $($script:speedRowsFailed), Plain text $($ui.SpeedPlainCheck.IsChecked), rows note [$($script:speedNotes['rows'])], copy note kept $([string]$script:speedNotes['copy'] -ceq $sfCopy), moves $($script:routeMoves)") }
+                # the user turns Plain text off: the rows draw, and the error of the rows goes; the note of Copy stays
+                & $clickOf $ui.SpeedPlainCheck; $fitRoot.UpdateLayout()
+                $sfUser = -not $script:speedRowsFailed -and -not [string]$script:speedNotes['rows'] -and [string]$script:speedNotes['copy'] -ceq $sfCopy -and $ui.SpeedRowsPanel.Children.Count -gt 0
+                if (-not $sfUser) { $sfLog.Add("user draw: failed $($script:speedRowsFailed), rows note [$($script:speedNotes['rows'])], cells $($ui.SpeedRowsPanel.Children.Count)") }
+                # a good sample, and the draw fails at its restore: that failure stays, with its note and Plain text
+                Clear-SpeedNote 'copy'
+                $sgK = Show-SampleSpeedTest; $fitRoot.UpdateLayout()
+                $sgGood = -not $sgK.RowsFailed -and -not $sgK.Plain -and -not $sgK.RowsNote
+                $script:routeMoves = 0; $sfAt = $ui.PagePerf.VerticalOffset
+                ${function:New-SpeedCell} = { throw 'test: a cell that cannot be made' }
+                try { Reset-SampleSpeedTest $sgK } finally { ${function:New-SpeedCell} = $sfCell }
+                $fitRoot.UpdateLayout()
+                $sfFresh = $sgGood -and $script:speedRowsFailed -and [bool]$ui.SpeedPlainCheck.IsChecked -and [string]$script:speedNotes['rows'] -match 'could not be drawn' -and
+                    $script:routeMoves -eq 0 -and $ui.PagePerf.VerticalOffset -eq $sfAt -and $script:speedViewAuto -eq 0
+                if (-not $sfFresh) { $sfLog.Add("fresh failure: good sample $sgGood, failed $($script:speedRowsFailed), Plain text $($ui.SpeedPlainCheck.IsChecked), rows note [$($script:speedNotes['rows'])], moves $($script:routeMoves)") }
+                & $clickOf $ui.SpeedPlainCheck; $fitRoot.UpdateLayout()
+            } finally { ${function:New-SpeedCell} = $sfCell }
+            Assert-Check ($sfSaved -and $sfBack -and $sfUser -and $sfFresh) "S-sample-failed 1000x640: a sample saved with rows that failed to draw gets back the failure, Plain text and both notes, also when the rows can draw; the next draw of the user clears the error; a good sample keeps a failure at its restore; no scroll, the focus stays (saved $sfSaved | back $sfBack | user $sfUser | fresh $sfFresh$(if ($sfLog.Count) { ' | ' + ($sfLog -join ' | ') }))"
+        } finally {
+            $ui.SpeedPlainCheck.RemoveHandler([Windows.Controls.Primitives.ToggleButton]::CheckedEvent, $routeTurn)
+            $ui.SpeedPlainCheck.RemoveHandler([Windows.Controls.Primitives.ToggleButton]::UncheckedEvent, $routeTurn)
+            $ui.PagePerf.RemoveHandler([Windows.FrameworkElement]::RequestBringIntoViewEvent, $routeMove)
+            if ($routeSrc) { $routeSrc.Dispose() }
+            $script:setClipboard = $routeClip
+            if ($ui.SpeedPlainCheck.IsChecked) { $ui.SpeedPlainCheck.IsChecked = $false }
+            Restore-SampleKeep $routeKeep
+            [Windows.Input.FocusManager]::SetFocusedElement($win, $routeFocus)
+            $ui.PagePerf.ScrollToVerticalOffset(0)
+        }
+        $script:speedFitSeen.Add("routes: $($routeSeen -join ', ')")
+        # Copy on the Server, Performance, Setup and Update pages: the command line, the
+        # connect block, the key, the command of a Setup row and the fix commands. A Copy that fails lets no error out,
+        # shows one fixed note by its button, whole at each size, that UI Automation announces one time, with no value and
+        # no text of the error, and keeps the focus, the status texts and the logs. One more press writes the exact text
+        # one time and the note goes. A button with no input writes nothing. A Copy that works clears only its own note,
+        # and a change of the page clears the others. The handler of each button is read first: a button that still
+        # writes to the clipboard of Windows is not pressed. Stand-ins for the key, the tools, the fix lines, the writer
+        # and the announcement; the clipboard of the user is never read or written.
+        # The state of the page layout that the checks of Copy and of the layout touch: the scroll of the Server and Setup
+        # pages, of the rows of Setup and of the log (none while the log has no template yet), the selection and the text of
+        # the log, the height of the two grids (no local value, Auto, or a fixed number), the panels above the rows, the rows
+        # and the pages that show. The checks must leave it as they found it.
+        $layoutHeight = { param($x)
+            if ($x -eq [Windows.DependencyProperty]::UnsetValue) { 'none' } elseif ([double]::IsNaN([double]$x)) { 'Auto' } else { 'fixed ' + ([double]$x).ToString('0.0', [Globalization.CultureInfo]::InvariantCulture) }
+        }
+        $layoutGet = {
+            $lh = if ($ui.LogBox.Template) { $ui.LogBox.Template.FindName('PART_ContentHost', $ui.LogBox) }
+            [pscustomobject]@{ PageServer = $ui.PageServer.VerticalOffset; PageSetup = $ui.PageSetup.VerticalOffset; Rows = $ui.SetupRowsScroll.VerticalOffset
+                LogDown = $(if ($lh) { $lh.VerticalOffset }); LogSide = $(if ($lh) { $lh.HorizontalOffset })
+                # the size of the log box as its last layout left it (a page that does not show keeps it), so the scroll of the
+                # log can go back in the same view
+                BoxW = $ui.LogBox.ActualWidth; BoxH = $ui.LogBox.ActualHeight
+                SelStart = $ui.LogBox.SelectionStart; SelLength = $ui.LogBox.SelectionLength; Text = $ui.LogBox.Text
+                ServerHeight = $ui.ServerGrid.ReadLocalValue([Windows.FrameworkElement]::HeightProperty); SetupHeight = $ui.SetupGrid.ReadLocalValue([Windows.FrameworkElement]::HeightProperty)
+                Src = $ui.SetupSourcePanel.Visibility; Test = $ui.SetupTestPanel.Visibility; Model = $ui.SetupModelPanel.Visibility; RowItems = @($ui.SetupRows.Children)
+                Pages = @(foreach ($pk in @($script:pages.Keys | Sort-Object)) { "$pk=$($ui[$script:pages[$pk]].Visibility)" }) -join ',' }
+        }
+        $layoutDiff = { param($a, $b)
+            foreach ($n in 'PageServer', 'PageSetup', 'Rows', 'LogDown', 'LogSide') {
+                if (($null -eq $a.$n) -ne ($null -eq $b.$n)) { "$n $(if ($null -eq $a.$n) { 'none' } else { $a.$n }) not $(if ($null -eq $b.$n) { 'none' } else { $b.$n })" }
+                elseif ($null -ne $a.$n -and [Math]::Abs($a.$n - $b.$n) -gt 0.5) { "$n $($a.$n) not $($b.$n)" }
+            }
+            foreach ($n in 'SelStart', 'SelLength', 'Src', 'Test', 'Model', 'Pages') { if ("$($a.$n)" -cne "$($b.$n)") { "$n $($a.$n) not $($b.$n)" } }
+            if ($a.Text -cne $b.Text) { "log text ($($a.Text.Length) not $($b.Text.Length) characters)" }
+            foreach ($n in 'ServerHeight', 'SetupHeight') {
+                $x = & $layoutHeight $a.$n; $y = & $layoutHeight $b.$n
+                if (($x -split ' ')[0] -cne ($y -split ' ')[0] -or ($x -like 'fixed *' -and [Math]::Abs([double]$a.$n - [double]$b.$n) -gt 0.5)) { "$n $x not $y" }
+            }
+            if ($a.RowItems.Count -ne $b.RowItems.Count -or @(for ($ri = 0; $ri -lt $a.RowItems.Count; $ri++) { if (-not [object]::ReferenceEquals($a.RowItems[$ri], $b.RowItems[$ri])) { $ri } }).Count) { "rows $($a.RowItems.Count) not the same $($b.RowItems.Count)" }
+        }
+        # puts a state back at a size: each page shows in turn at that size with the heights of the grids, so each scroll
+        # can go back in the same view, then the pages that showed, then the heights again (the fit of a page that shows
+        # sets its height)
+        $layoutHeights = { param($v)
+            foreach ($gp in @(@($ui.ServerGrid, $v.ServerHeight), @($ui.SetupGrid, $v.SetupHeight))) {
+                if ($gp[1] -eq [Windows.DependencyProperty]::UnsetValue) { $gp[0].ClearValue([Windows.FrameworkElement]::HeightProperty) } else { $gp[0].Height = [double]$gp[1] }
+            }
+            $fitRoot.UpdateLayout()
+        }
+        $layoutPut = { param($v, [double]$w, [double]$h)
+            foreach ($pk in $script:pages.Keys) { $ui[$script:pages[$pk]].Visibility = if ($pk -eq 'Server') { 'Visible' } else { 'Collapsed' } }
+            if ($ui.LogBox.Text -cne $v.Text) { $ui.LogBox.Text = $v.Text }
+            Set-SpeedFitSize $w $h
+            & $layoutHeights $v
+            # the root at the width of the last layout of the Server page in the state (another check can leave it at another
+            # width), so the log has the same view for its scroll; the root goes back to this size when the page is hidden
+            if ($v.BoxW -gt 0 -and [Math]::Abs($ui.LogBox.ActualWidth - $v.BoxW) -gt 0.5) { Set-SpeedFitSize ($w + $v.BoxW - $ui.LogBox.ActualWidth) $h; & $layoutHeights $v }
+            $ui.LogBox.Select($v.SelStart, $v.SelLength)
+            $lh = if ($ui.LogBox.Template) { $ui.LogBox.Template.FindName('PART_ContentHost', $ui.LogBox) }
+            $ui.PageServer.ScrollToVerticalOffset($v.PageServer)
+            if ($lh -and $null -ne $v.LogDown) { $lh.ScrollToVerticalOffset($v.LogDown); $lh.ScrollToHorizontalOffset($v.LogSide) }
+            $fitRoot.UpdateLayout()
+            foreach ($pk in $script:pages.Keys) { $ui[$script:pages[$pk]].Visibility = if ($pk -eq 'Setup') { 'Visible' } else { 'Collapsed' } }
+            $ui.SetupSourcePanel.Visibility = $v.Src; $ui.SetupTestPanel.Visibility = $v.Test; $ui.SetupModelPanel.Visibility = $v.Model
+            $ui.SetupRows.Children.Clear(); foreach ($c in $v.RowItems) { [void]$ui.SetupRows.Children.Add($c) }
+            Set-SpeedFitSize $w $h
+            & $layoutHeights $v
+            $ui.PageSetup.ScrollToVerticalOffset($v.PageSetup); $ui.SetupRowsScroll.ScrollToVerticalOffset($v.Rows)
+            $fitRoot.UpdateLayout()
+            $want = @{}; foreach ($pv in $v.Pages -split ',') { $pp = $pv -split '='; $want[$pp[0]] = $pp[1] }
+            foreach ($pk in $script:pages.Keys) { $ui[$script:pages[$pk]].Visibility = $want[$pk] }
+            $fitRoot.UpdateLayout()
+            & $layoutHeights $v
+        }
+        # the state when the checks of Copy start, and its size
+        $layoutEntry = & $layoutGet; $layoutEntryW = $fitRoot.ActualWidth; $layoutEntryH = $fitRoot.ActualHeight
+        $copyKeep = [pscustomobject]@{ Sample = (Get-SampleKeep); Key = (Get-Item function:Get-ApiKey).ScriptBlock; Pre = $script:pre; Winget = $script:wingetExe; Rows = @($ui.SetupRows.Children); Btns = @($script:setupRowBtns)
+            Extra = $ui.ExtraBox.Text; Port = $ui.PortBox.Text; Setup = $ui.SetupText.Text; Upd = $ui.UpdLog.Text; Clip = $script:setClipboard; Say = $script:copyAnnounce
+            Focus = [Windows.Input.FocusManager]::GetFocusedElement($win); Nav = @($script:pages.Keys | Where-Object { $ui["Nav$_"].IsChecked })[0]
+            Notes = $script:copyNotes; NoteItems = @(if ($script:copyNotes) { $script:copyNotes.ToArray() }); NoteTexts = @(if ($script:copyNotes) { $script:copyNotes | ForEach-Object { "$($_.Note.Text)|$($_.Note.Visibility)" } }) }
+        $copySeen = [ordered]@{}; $copyErr = ''
+        $copyAst = [Management.Automation.Language.Parser]::ParseFile($PSCommandPath, [ref]$null, [ref]$null)
+        $handlerOf = { param($ast, [string]$on)
+            @($ast.FindAll({ param($n) $n -is [Management.Automation.Language.InvokeMemberExpressionAst] -and $n.Member.Value -ceq 'Add_Click' -and $n.Expression.Extent.Text -ceq $on }, $true) | ForEach-Object { $_.Arguments[0].Extent.Text }) -join "`n"
+        }
+        $copyCardOf = { param($b) $c = $b; while ($c -and -not ($c -is [Windows.Controls.Border] -and ([object]::ReferenceEquals($c.Style, $win.FindResource('Card')) -or $ui.SetupRows.Children.Contains($c)))) { $c = [Windows.Media.VisualTreeHelper]::GetParent($c) }; return $c }
+        $copyNoteOf = { param($b) @(Get-SpeedFitHolders (& $copyCardOf $b) | Where-Object { $_ -is [Windows.Controls.TextBlock] -and ([string]$_.Text) -match 'did not work' -and -not (Get-SpeedFitClip $_).IsEmpty }) }
+        $pressOf = { param($b) $e = ''; try { $b.RaiseEvent([Windows.RoutedEventArgs]::new([Windows.Controls.Primitives.ButtonBase]::ClickEvent)) } catch { $e = 'the error left the click' }; $fitRoot.UpdateLayout(); $fitRoot.UpdateLayout(); return $e }
+        $statusOf = { "$($ui.LogBox.Text)|$($ui.UpdLog.Text)|$($ui.SetupText.Text)|$($ui.SpeedTestText.Text)" }
+        $copyFails = { param([string]$text) $script:copyWrites++; throw [Runtime.InteropServices.COMException]::new('OpenClipboard failed for C:\Users\example\private.txt') }
+        $copyTakes = { param([string]$text) $script:copyWrites++; $script:copyGot = $text }
+        $copyCase = { param([string]$name, $b, [string]$page, [string]$want, [string]$handler, [scriptblock]$none, [string]$private, [bool]$masked)
+            $log = [System.Collections.Generic.List[string]]::new()
+            foreach ($pk in $script:pages.Keys) { $ui[$script:pages[$pk]].Visibility = if ($pk -eq $page) { 'Visible' } else { 'Collapsed' } }
+            if (-not $b) { $copySeen[$name] = 'no button'; return $false }
+            if (-not $handler) { $copySeen[$name] = 'no handler found: not pressed'; return $false }
+            if ($handler -match 'Clipboard\]::') { $copySeen[$name] = 'the handler writes to the clipboard of Windows: not pressed'; return $false }
+            $ok = $true
+            foreach ($size in @('984x601', '1000x640', '1344x861')) {
+                $wh = $size -split 'x'; Set-SpeedFitSize ([double]$wh[0]) ([double]$wh[1])
+                [Windows.Input.FocusManager]::SetFocusedElement($win, $b)
+                $before = & $statusOf
+                $script:copyWrites = 0; $script:copySaid = 0; $script:copyGot = $null; $script:setClipboard = $copyFails
+                $esc = & $pressOf $b
+                $w1 = $script:copyWrites
+                $notes = @(& $copyNoteOf $b); $text = if ($notes.Count -eq 1) { [string]$notes[0].Text } else { '' }
+                $fail = -not $esc -and $w1 -eq 1 -and $notes.Count -eq 1 -and $text -ceq 'Copy did not work. Press Copy again.' -and -not ($private -and $text.Contains($private)) -and
+                    [Windows.Automation.AutomationProperties]::GetLiveSetting($notes[0]) -ne 'Off' -and $script:copySaid -eq 1 -and (Test-SpeedFitWhole $notes[0] $log) -and (Test-SpeedFitWhole $b $log) -and
+                    [object]::ReferenceEquals([Windows.Input.FocusManager]::GetFocusedElement($win), $b) -and (& $statusOf) -ceq $before
+                $script:copyWrites = 0; $script:setClipboard = $copyTakes
+                $esc2 = & $pressOf $b
+                $retry = -not $esc2 -and $script:copyWrites -eq 1 -and $script:copyGot -ceq $want -and -not @(& $copyNoteOf $b).Count -and -not ($masked -and ([string]$script:copyGot).Contains($private)) -and -not ($private -and (& $statusOf).Contains($private))
+                if (-not $fail) { $all = @(Get-SpeedFitHolders (& $copyCardOf $b) | Where-Object { $_ -is [Windows.Controls.TextBlock] -and ([string]$_.Text) -match 'did not work' }); $log.Add("$size geometry: window $([int]$fitRoot.ActualHeight), card $(Get-SpeedFitBounds (& $copyCardOf $b)) clip $(Get-SpeedFitClip (& $copyCardOf $b)), button $(Get-SpeedFitBounds $b) clip $(Get-SpeedFitClip $b), notes $($all.Count) $(if ($all.Count) { "$(Get-SpeedFitBounds $all[0]) clip $(Get-SpeedFitClip $all[0])" })") }
+                if (-not ($fail -and $retry)) { $log.Add("$size failed Copy $fail ($esc, writes $w1, notes $($notes.Count) [$text], said $($script:copySaid)) | again $retry ($esc2, writes $($script:copyWrites), exact $($script:copyGot -ceq $want))") }
+                $ok = $ok -and $fail -and $retry
+            }
+            if ($none) {
+                & $none
+                $script:copyWrites = 0; $script:setClipboard = $copyTakes
+                $esc3 = & $pressOf $b
+                $refused = -not $esc3 -and $script:copyWrites -eq 0 -and -not @(& $copyNoteOf $b).Count
+                if (-not $refused) { $log.Add("no input: $esc3, writes $($script:copyWrites)") }
+                $ok = $ok -and $refused
+            }
+            $copySeen[$name] = "$ok $(@($log | Select-Object -First 6) -join ' | ')"
+            return $ok
+        }
+        $cCmd = $false; $cConn = $false; $cKey = $false; $cSetup = $false; $cFix = $false; $cOwn = $false
+        try {
+            $script:copyAnnounce = { param($note) $script:copySaid++ }
+            Set-Item function:script:Get-ApiKey { param([string]$path) 'forge-made-up-copy-key-0001' }
+            # Server: the command line, with a made-up token in the extra options that the mask hides
+            $ui.ExtraBox.Text = '--seed 5 --hf-token hf_forgeMadeUpCopyToken0001'; Update-CommandLine
+            $cmdMasked = -not $ui.CmdBox.Text.Contains('hf_forgeMadeUpCopyToken0001')
+            $cCmd = $cmdMasked -and (& $copyCase 'command' $ui.CopyBtn 'Server' $ui.CmdBox.Text (& $handlerOf $copyAst '$ui.CopyBtn') $null 'hf_forgeMadeUpCopyToken0001' $true)
+            Assert-Check $cCmd "S-copy-command: Copy of the command line (private values masked $cmdMasked) on the Server page: a failure shows one fixed note by Copy, whole at each size, announced one time, and keeps the focus and the status; one more press writes the exact text one time ($($copySeen['command']))"
+            $ui.PortBox.Text = '8099'; Update-ConnectCard
+            $cConn = & $copyCase 'connect' $ui.ConnectCopyBtn 'Server' $ui.ConnectBox.Text (& $handlerOf $copyAst '$ui.ConnectCopyBtn') { $ui.PortBox.Text = '' } ''
+            $ui.PortBox.Text = '8099'; Update-ConnectCard
+            Assert-Check $cConn "S-copy-connect: Copy of the connect block on the Server page: as Copy of the command line, and with no port it writes nothing ($($copySeen['connect']))"
+            $cKey = & $copyCase 'key' $ui.CopyKeyBtn 'Perf' 'forge-made-up-copy-key-0001' (& $handlerOf $copyAst '$ui.CopyKeyBtn') { Set-Item function:script:Get-ApiKey { param([string]$path) '' } } 'forge-made-up-copy-key-0001'
+            Assert-Check $cKey "S-copy-key: Copy key on the Performance page: a failure shows one fixed note with no key and no log line, whole at each size; one more press writes the key one time; with no key it writes nothing ($($copySeen['key']))"
+            # Setup: a missing tool with a command and no winget, so its button copies the command
+            $script:wingetExe = $null
+            Show-SetupRows @([pscustomobject]@{ Name = 'Forge test tool'; State = 'missing'; Needed = $true; Command = 'winget install --id Forge.MadeUpTool'; Page = ''; Installer = ''; Version = ''; Min = ''; SizeGB = 0 })
+            $setupBtn = @(foreach ($row in $ui.SetupRows.Children) { foreach ($c in $row.Child.Children) { if ($c -is [Windows.Controls.Button] -and [string]$c.Content -ceq 'Copy the command') { $c } } })
+            $cSetup = $setupBtn.Count -eq 1 -and (& $copyCase 'setup' $setupBtn[0] 'Setup' 'winget install --id Forge.MadeUpTool' (& $handlerOf (Get-Item function:Show-SetupRows).ScriptBlock.Ast '$b') $null '')
+            Assert-Check $cSetup "S-copy-setup: Copy the command of a Setup row with no winget: a failure shows one fixed note in the row and keeps the Setup text; one more press writes the command one time (buttons $($setupBtn.Count) | $($copySeen['setup']))"
+            # Update: two tools with a fix and one without
+            $script:pre = @([pscustomobject]@{ Name = 'Git'; Ok = $false; Fix = 'winget install --id Git.Git' }, [pscustomobject]@{ Name = 'CMake'; Ok = $true; Fix = '' }, [pscustomobject]@{ Name = 'Ninja'; Ok = $false; Fix = 'winget install --id Ninja-build.Ninja' })
+            $cFix = & $copyCase 'fix' $ui.CopyFixBtn 'Update' "Git: winget install --id Git.Git`r`nNinja: winget install --id Ninja-build.Ninja" (& $handlerOf $copyAst '$ui.CopyFixBtn') { $script:pre = @([pscustomobject]@{ Name = 'Git'; Ok = $true; Fix = '' }) } ''
+            Assert-Check $cFix "S-copy-fix: Copy the fix commands on the Update page: a failure shows one fixed note and keeps the log; one more press writes the two fix lines one time; with no tool missing it writes nothing ($($copySeen['fix']))"
+            # one note for each button: a Copy that works clears only its own note, and a change of the page clears the other
+            foreach ($pk in $script:pages.Keys) { $ui[$script:pages[$pk]].Visibility = if ($pk -eq 'Server') { 'Visible' } else { 'Collapsed' } }
+            Set-SpeedFitSize 1000 640
+            $ownLog = ''
+            if (-not $cCmd -or -not $cConn) { $ownLog = 'not pressed: Copy of the command or of the connect block failed above' }
+            else {
+                $script:setClipboard = $copyFails
+                $o1 = & $pressOf $ui.CopyBtn; $o2 = & $pressOf $ui.ConnectCopyBtn
+                $connNote = @(& $copyNoteOf $ui.ConnectCopyBtn)
+                $script:setClipboard = $copyTakes
+                $o3 = & $pressOf $ui.CopyBtn
+                $own = -not "$o1$o2$o3" -and -not @(& $copyNoteOf $ui.CopyBtn).Count -and $connNote.Count -eq 1 -and @(& $copyNoteOf $ui.ConnectCopyBtn).Count -eq 1
+                Show-Page 'Perf'; Show-Page 'Server'; $fitRoot.UpdateLayout()
+                $gone = $connNote.Count -eq 1 -and -not @(& $copyNoteOf $ui.ConnectCopyBtn).Count -and -not [string]$connNote[0].Text
+                $cOwn = $own -and $gone; $ownLog = "own $own | page change $gone"
+            }
+            Assert-Check $cOwn "S-copy-own: a Copy that works clears only its own note, and a change of the page clears the note of the other button ($ownLog)"
+            # The log of the server and the rows of Setup keep their own scroll at each size: a long log does not make the
+            # log or the page longer, and the rows of Setup keep a height to use when the panels above them show.
+            # the checks of the layout below start from the state after Copy; it comes back in finally, also on an error
+            $layoutO = & $layoutGet; $layoutOW = $fitRoot.ActualWidth; $layoutOH = $fitRoot.ActualHeight; $layoutSetDiff = @('not set'); $layoutKeptDiff = @('not run')
+            try {
+            # a state that is not the default, set before the checks: the pages scrolled, the log long and scrolled down and to
+            # the side with a selection, the rows of Setup long and scrolled, the panels shown, the grids with fixed heights
+            $layoutSet = [pscustomobject]@{ PageServer = 40.0; PageSetup = 30.0; Rows = 60.0; LogDown = 120.0; LogSide = 30.0; SelStart = 50; SelLength = 20
+                Text = (1..300 | ForEach-Object { if ($_ % 10) { "test line $_ of a long log" } else { "test line $_ " + ('x' * 300) } }) -join "`r`n"
+                ServerHeight = 1234.0; SetupHeight = 1111.0; Src = 'Visible'; Test = 'Visible'; Model = 'Visible'
+                RowItems = @(foreach ($ri in 1..30) { $tb = [Windows.Controls.TextBlock]::new(); $tb.Text = "test row $ri"; $tb.Height = 30; $tb }); Pages = $layoutO.Pages }
+            & $layoutPut $layoutSet 984 601
+            $layoutN = & $layoutGet
+            $layoutSetDiff = @(& $layoutDiff $layoutN $layoutSet)
+            # the state when these checks start, and its size: it comes back in finally
+            $layoutStart = & $layoutGet; $layoutStartW = $fitRoot.ActualWidth; $layoutStartH = $fitRoot.ActualHeight
+            $layoutKeep = @{ Log = $ui.LogBox.Text; Src = $ui.SetupSourcePanel.Visibility; Test = $ui.SetupTestPanel.Visibility; Model = $ui.SetupModelPanel.Visibility }
+            $logOk = $true; $rowsOk = $true; $growOk = $false; $wheelOk = $false; $rowsHost = $null; $layoutSeen = [System.Collections.Generic.List[string]]::new()
+            try {
+                foreach ($size in @('984x601', '1000x640', '1344x861')) {
+                    $wh = $size -split 'x'
+                    foreach ($pk in $script:pages.Keys) { $ui[$script:pages[$pk]].Visibility = if ($pk -eq 'Server') { 'Visible' } else { 'Collapsed' } }
+                    $ui.LogBox.Text = 'one test line'; Set-SpeedFitSize ([double]$wh[0]) ([double]$wh[1])
+                    # the page: its whole height, the same for a short and a long log; where it is scrolled to
+                    $pageTall = { if ($ui.PageServer -is [Windows.Controls.ScrollViewer]) { $ui.PageServer.ExtentHeight } else { $ui.PageServer.DesiredSize.Height } }
+                    $pageAt = { if ($ui.PageServer -is [Windows.Controls.ScrollViewer]) { $ui.PageServer.VerticalOffset } else { 0.0 } }
+                    $logShort = $ui.LogBox.ActualHeight; $pageShort = & $pageTall
+                    $ui.LogBox.Text = (1..400 | ForEach-Object { "test line $_ of a long log" }) -join "`r`n"; $win.UpdateLayout()
+                    $logHost = $ui.LogBox.Template.FindName('PART_ContentHost', $ui.LogBox)
+                    $ui.LogBox.BringIntoView(); $win.UpdateLayout()
+                    # the box of the log is on screen whole (its own bounds and the part that the parents leave, to 0.5), and
+                    # is not smaller than 120; the text is longer than the box, so it scrolls inside it
+                    $full = Get-SpeedFitBounds $ui.LogBox; $seen = Get-SpeedFitClip $ui.LogBox
+                    $whole = -not $seen.IsEmpty -and $seen.Width + 0.5 -ge $full.Width -and $seen.Height + 0.5 -ge $full.Height -and $full.Height -ge 120
+                    $over = $logHost -and $logHost.ScrollableHeight -gt 0.5
+                    $same = [Math]::Abs($ui.LogBox.ActualHeight - $logShort) -lt 0.5 -and [Math]::Abs((& $pageTall) - $pageShort) -lt 0.5
+                    # the text moves inside the box, and the box and the page stay where they are
+                    $moved = $false; $o0 = $null; $o1 = $null
+                    if ($over) {
+                        $logHost.ScrollToVerticalOffset(0); $win.UpdateLayout()
+                        $o0 = $logHost.VerticalOffset; $y0 = (Get-SpeedFitBounds $ui.LogBox).Y; $p0 = & $pageAt
+                        $logHost.ScrollToVerticalOffset([Math]::Min(200.0, $logHost.ScrollableHeight)); $win.UpdateLayout()
+                        $o1 = $logHost.VerticalOffset
+                        $moved = $o1 -gt $o0 + 1 -and [Math]::Abs((Get-SpeedFitBounds $ui.LogBox).Y - $y0) -lt 0.5 -and [Math]::Abs((& $pageAt) - $p0) -lt 0.5
+                        $logHost.ScrollToVerticalOffset(0); $win.UpdateLayout()
+                    }
+                    $one = $whole -and $over -and $same -and $moved
+                    if (-not $one) { $layoutSeen.Add("$size log box $([int]$full.Width)x$([int]$full.Height) seen $(if ($seen.IsEmpty) { 'nothing' } else { "$([int]$seen.Width)x$([int]$seen.Height)" }), height $([int]$logShort) then $([int]$ui.LogBox.ActualHeight), page $([int]$pageShort) then $([int](& $pageTall)), text scroll $(if ($logHost) { [int]$logHost.ScrollableHeight }), offset $o0 to $o1, moved $moved") }
+                    $logOk = $logOk -and $one
+                    foreach ($pk in $script:pages.Keys) { $ui[$script:pages[$pk]].Visibility = if ($pk -eq 'Setup') { 'Visible' } else { 'Collapsed' } }
+                    $ui.SetupSourcePanel.Visibility = 'Visible'; $ui.SetupTestPanel.Visibility = 'Visible'; $ui.SetupModelPanel.Visibility = 'Visible'
+                    Set-SpeedFitSize ([double]$wh[0]) ([double]$wh[1])
+                    $rowsHost = $ui.SetupRows; while ($rowsHost -and $rowsHost -isnot [Windows.Controls.ScrollViewer]) { $rowsHost = [Windows.Media.VisualTreeHelper]::GetParent($rowsHost) }
+                    $rowsView = [System.Collections.Generic.List[string]]::new()
+                    if ($rowsHost) { $rowsHost.BringIntoView(); $win.UpdateLayout() }
+                    $one = $rowsHost -and $rowsHost.ActualHeight -ge 120 -and (Test-SpeedFitWhole $rowsHost $rowsView)
+                    if (-not $one) { $layoutSeen.Add("$size rows of Setup $(if ($rowsHost) { [int]$rowsHost.ActualHeight }) high $(@($rowsView) -join ' ')") }
+                    $rowsOk = $rowsOk -and $one
+                }
+                # a resize of the height only, above the height that the pages need: the log and the rows of Setup take the
+                # new height, and give it back, with no scroll range of the page left from the size before
+                $growOk = $true
+                foreach ($gp in @(@{ Page = 'Server'; Fill = $ui.LogBox }, @{ Page = 'Setup'; Fill = $rowsHost })) {
+                    foreach ($pk in $script:pages.Keys) { $ui[$script:pages[$pk]].Visibility = if ($pk -eq $gp.Page) { 'Visible' } else { 'Collapsed' } }
+                    $gv = $ui[$script:pages[$gp.Page]]
+                    $gh = foreach ($h in 1350, 1600, 1350) { Set-SpeedFitSize 1344 $h; [pscustomobject]@{ H = $h; Fill = $gp.Fill.ActualHeight; Range = $gv.ScrollableHeight } }
+                    $one = $gp.Fill -and $gh[1].Fill -ge $gh[0].Fill + 200 -and [Math]::Abs($gh[2].Fill - $gh[0].Fill) -lt 0.5 -and -not @($gh | Where-Object { $_.Range -gt 0.5 }).Count
+                    if (-not $one) { $layoutSeen.Add("grow $($gp.Page): $(@($gh | ForEach-Object { "1344x$($_.H) fill $([int]$_.Fill) page range $([int]$_.Range)" }) -join ', ')") }
+                    $growOk = $growOk -and $one
+                }
+                # The wheel over a list inside a page that can scroll both ways: a list that fits, or that is at its edge in
+                # the way of the wheel, lets the page move; a list partway through moves alone. The rows of Setup (a list in
+                # the scroll of the page) and the log of the server (a text box in it).
+                $nestWheel = { param($page, $inner, $target, [string]$at, [int]$delta)
+                    $page.ScrollToVerticalOffset([Math]::Floor($page.ScrollableHeight / 2))
+                    switch ($at) { 'top' { $inner.ScrollToTop() } 'middle' { $inner.ScrollToVerticalOffset([Math]::Floor($inner.ScrollableHeight / 2)) } 'end' { $inner.ScrollToEnd() } }
+                    $fitRoot.UpdateLayout(); $fitRoot.UpdateLayout()
+                    $p0 = $page.VerticalOffset; $t0 = $inner.VerticalOffset; $pr = $page.ScrollableHeight; $tr = $inner.ScrollableHeight
+                    $a = [Windows.Input.MouseWheelEventArgs]::new([Windows.Input.Mouse]::PrimaryDevice, 0, $delta); $a.RoutedEvent = [Windows.UIElement]::PreviewMouseWheelEvent
+                    $target.RaiseEvent($a)
+                    if (-not $a.Handled) { $b = [Windows.Input.MouseWheelEventArgs]::new([Windows.Input.Mouse]::PrimaryDevice, 0, $delta); $b.RoutedEvent = [Windows.UIElement]::MouseWheelEvent; $target.RaiseEvent($b) }
+                    $fitRoot.UpdateLayout(); $fitRoot.UpdateLayout()
+                    [pscustomobject]@{ Page = $page.VerticalOffset - $p0; Inner = $inner.VerticalOffset - $t0; At = "list $($t0.ToString('R')) of $($tr.ToString('R')), page $($p0.ToString('R')) of $($pr.ToString('R'))" }
+                }
+                $nestCase = { param([string]$name, $page, $inner, $target, [string]$at, [int]$delta, [string]$want)
+                    $m = & $nestWheel $page $inner $target $at $delta
+                    $one = $page.ScrollableHeight -gt 1 -and $(if ($want -eq 'page') { [Math]::Abs($m.Page) -gt 0.5 -and [Math]::Sign($m.Page) -eq -[Math]::Sign($delta) -and [Math]::Abs($m.Inner) -lt 0.5 }
+                        else { [Math]::Abs($m.Inner) -gt 0.5 -and [Math]::Sign($m.Inner) -eq -[Math]::Sign($delta) -and [Math]::Abs($m.Page) -lt 0.5 })
+                    if (-not $one) { $layoutSeen.Add("wheel $name $at $(if ($delta -lt 0) { 'down' } else { 'up' }): page $([int]$m.Page) list $([int]$m.Inner), want only the $want ($($m.At))") }
+                    return $one
+                }
+                $wheelOk = $true; $rowsKept = @($ui.SetupRows.Children)
+                try {
+                    foreach ($pk in $script:pages.Keys) { $ui[$script:pages[$pk]].Visibility = if ($pk -eq 'Setup') { 'Visible' } else { 'Collapsed' } }
+                    Set-SpeedFitSize 984 601
+                    $rowsHost = $ui.SetupRows; while ($rowsHost -and $rowsHost -isnot [Windows.Controls.ScrollViewer]) { $rowsHost = [Windows.Media.VisualTreeHelper]::GetParent($rowsHost) }
+                    # a list that fits: one short row
+                    $ui.SetupRows.Children.Clear(); $short = [Windows.Controls.TextBlock]::new(); $short.Text = 'one test row'; $short.Height = 30; [void]$ui.SetupRows.Children.Add($short)
+                    $fitRoot.UpdateLayout()
+                    foreach ($d in -120, 120) { $wheelOk = (& $nestCase 'Setup rows that fit' $ui.PageSetup $rowsHost $short 'top' $d 'page') -and $wheelOk }
+                    # a list longer than its view
+                    $ui.SetupRows.Children.Clear()
+                    foreach ($i in 1..40) { $t = [Windows.Controls.TextBlock]::new(); $t.Text = "test row $i"; $t.Height = 30; [void]$ui.SetupRows.Children.Add($t) }
+                    $fitRoot.UpdateLayout(); $mid = $ui.SetupRows.Children[20]
+                    $wheelOk = (& $nestCase 'long Setup rows' $ui.PageSetup $rowsHost $mid 'top' 120 'page') -and $wheelOk
+                    $wheelOk = (& $nestCase 'long Setup rows' $ui.PageSetup $rowsHost $mid 'end' -120 'page') -and $wheelOk
+                    foreach ($d in -120, 120) { $wheelOk = (& $nestCase 'long Setup rows' $ui.PageSetup $rowsHost $mid 'middle' $d 'list') -and $wheelOk }
+                } finally { $ui.SetupRows.Children.Clear(); foreach ($c in $rowsKept) { [void]$ui.SetupRows.Children.Add($c) } }
+                foreach ($pk in $script:pages.Keys) { $ui[$script:pages[$pk]].Visibility = if ($pk -eq 'Server') { 'Visible' } else { 'Collapsed' } }
+                $ui.LogBox.Text = (1..400 | ForEach-Object { "test line $_ of a long log" }) -join "`r`n"; Set-SpeedFitSize 984 601
+                $logHost = $ui.LogBox.Template.FindName('PART_ContentHost', $ui.LogBox)
+                $wheelOk = (& $nestCase 'long log' $ui.PageServer $logHost $logHost.Content 'top' 120 'page') -and $wheelOk
+                $wheelOk = (& $nestCase 'long log' $ui.PageServer $logHost $logHost.Content 'end' -120 'page') -and $wheelOk
+                foreach ($d in -120, 120) { $wheelOk = (& $nestCase 'long log' $ui.PageServer $logHost $logHost.Content 'middle' $d 'list') -and $wheelOk }
+            } finally {
+                $ui.LogBox.Text = $layoutKeep.Log; $ui.SetupSourcePanel.Visibility = $layoutKeep.Src; $ui.SetupTestPanel.Visibility = $layoutKeep.Test; $ui.SetupModelPanel.Visibility = $layoutKeep.Model
+                & $layoutPut $layoutStart $layoutStartW $layoutStartH
+            }
+            # after the checks and their cleanup: the state from before them, with the layout that WPF still owes done
+            $fitRoot.UpdateLayout()
+            $layoutKeptDiff = @(& $layoutDiff (& $layoutGet) $layoutN)
+            } finally { & $layoutPut $layoutO $layoutOW $layoutOH }
+            Assert-Check (-not $layoutSetDiff.Count -and -not $layoutKeptDiff.Count) "S-layout-kept: the checks of the log, the rows of Setup, the size and the wheel leave the scroll of both pages, of the rows and of the log, the selection and text of the log, the heights of both grids, the panels, the rows and the pages as they found them (state set: $(if ($layoutSetDiff.Count) { $layoutSetDiff -join ', ' } else { 'as asked' }) | after: $(if ($layoutKeptDiff.Count) { $layoutKeptDiff -join ', ' } else { 'the same' }))"
+            $layoutBackDiff = @(& $layoutDiff (& $layoutGet) $layoutO)
+            Assert-Check (-not $layoutBackDiff.Count) "S-layout-back: the state from before the test of the layout is back ($(if ($layoutBackDiff.Count) { $layoutBackDiff -join ', ' } else { 'the same' }))"
+            Assert-Check $logOk "S-server-log: at 984x601, 1000x640 and 1344x861 the log box is whole in view and at least 120 high, a long log keeps the height of a short one and of the page, and its text scrolls in the box while the box and the page stay ($(@($layoutSeen | Where-Object { $_ -match ' log ' }) -join ' | '))"
+            Assert-Check $growOk "S-page-grow: at a width of 1344 the Server and Setup pages grow from 1350 to 1600 high and back: the log and the rows of Setup take the height and give it back, and the page has no scroll range ($(@($layoutSeen | Where-Object { $_ -match '^grow ' }) -join ' | '))"
+            Assert-Check $wheelOk "S-page-wheel: at 984x601, with the page partway, the wheel over the rows of Setup and over the log moves the page when the list fits or is at its edge, and moves only the list partway through ($(@($layoutSeen | Where-Object { $_ -match '^wheel ' }) -join ' | '))"
+            Assert-Check $rowsOk "S-setup-rows: at 984x601, 1000x640 and 1344x861, with the panels of the source, the test and the model shown, the rows of Setup are at least 120 high and whole in view ($(@($layoutSeen | Where-Object { $_ -match 'rows of Setup' }) -join ' | '))"
+        } catch { $copyErr = "$_ at $($_.InvocationInfo.ScriptLineNumber)" } finally {
+            $script:setClipboard = $copyKeep.Clip; $script:copyAnnounce = $copyKeep.Say; Set-Item function:script:Get-ApiKey $copyKeep.Key
+            $script:pre = $copyKeep.Pre; $script:wingetExe = $copyKeep.Winget
+            if ($copyKeep.Notes) {
+                $script:copyNotes = $copyKeep.Notes; $script:copyNotes.Clear()
+                for ($ni = 0; $ni -lt $copyKeep.NoteItems.Count; $ni++) { $script:copyNotes.Add($copyKeep.NoteItems[$ni]); $nt = $copyKeep.NoteTexts[$ni] -split '\|'; $copyKeep.NoteItems[$ni].Note.Text = $nt[0]; $copyKeep.NoteItems[$ni].Note.Visibility = $nt[1] }
+            }
+            $ui.SetupRows.Children.Clear(); foreach ($c in $copyKeep.Rows) { [void]$ui.SetupRows.Children.Add($c) }
+            $script:setupRowBtns.Clear(); foreach ($c in $copyKeep.Btns) { $script:setupRowBtns.Add($c) }
+            $ui.ExtraBox.Text = $copyKeep.Extra; $ui.PortBox.Text = $copyKeep.Port; Update-CommandLine
+            $ui.SetupText.Text = $copyKeep.Setup; $ui.UpdLog.Text = $copyKeep.Upd
+            if ($copyKeep.Nav) { Show-Page $copyKeep.Nav }
+            [Windows.Input.FocusManager]::SetFocusedElement($win, $copyKeep.Focus)
+            foreach ($pk in $script:pages.Keys) { $ui[$script:pages[$pk]].Visibility = if ($pk -eq 'Perf') { 'Visible' } else { 'Collapsed' } }
+            Restore-SampleKeep $copyKeep.Sample
+            try { & $layoutPut $layoutEntry $layoutEntryW $layoutEntryH } catch { $copyErr += " | layout: $_" }
+        }
+        $fitRoot.UpdateLayout()
+        $layoutEntryDiff = @(& $layoutDiff (& $layoutGet) $layoutEntry)
+        Assert-Check (-not $layoutEntryDiff.Count) "S-layout-entry: after the checks of Copy and their cleanup the scroll of both pages, of the rows and of the log, the selection and text of the log, the heights of both grids, the panels, the rows and the pages are as before Copy ($(if ($layoutEntryDiff.Count) { $layoutEntryDiff -join ', ' } else { 'the same' }) | heights before: $(& $layoutHeight $layoutEntry.ServerHeight), $(& $layoutHeight $layoutEntry.SetupHeight) | log scroll before: $(if ($null -eq $layoutEntry.LogDown) { 'no template' } else { $layoutEntry.LogDown }))"
+        # the list of the Copy notes after the checks and their cleanup: the same list with the same entries in the same order,
+        # and each note with the text and the visibility it had
+        $notesNow = $script:copyNotes
+        $notesKept = [object]::ReferenceEquals($notesNow, $copyKeep.Notes) -and $null -ne $notesNow -and $notesNow.Count -eq $copyKeep.NoteItems.Count
+        for ($ni = 0; $notesKept -and $ni -lt $copyKeep.NoteItems.Count; $ni++) { $notesKept = [object]::ReferenceEquals($notesNow[$ni], $copyKeep.NoteItems[$ni]) -and "$($notesNow[$ni].Note.Text)|$($notesNow[$ni].Note.Visibility)" -ceq $copyKeep.NoteTexts[$ni] }
+        Assert-Check $notesKept "S-copy-notes: after the checks of Copy and their cleanup the list of the Copy notes is the same list with the same entries, and each note is as it was (entries now $(if ($null -ne $notesNow) { $notesNow.Count }) | before $($copyKeep.NoteItems.Count))"
+        Assert-Check (-not $copyErr) "S-copy-run: the checks of Copy on the four pages ran with no error and put back the key reader, the writer, the Setup rows, the fix lines and the boxes ($copyErr)"
     } catch { $fitErr = "$_ at $($_.InvocationInfo.ScriptLineNumber)" } finally {
         if ($fitSample) { try { Reset-SampleSpeedTest $fitSample } catch { $fitErr += " | reset: $_" } }
         $script:testRunner = $fitKeep.Runner; $script:testCts = $fitKeep.Cts; $script:setClipboard = $fitKeep.Clip; $script:upd = $fitKeep.Upd
+        if (-not [object]::ReferenceEquals($script:steps, $stepQueue)) { $script:steps = $stepQueue }
         try { $ui.SpeedPlainCheck.IsChecked = $false } catch { $fitErr += " | plain: $_" }
         $ui.CtxBox.Text = $fitKeep.Ctx; $ui.NglBox.Text = $fitKeep.Ngl
         foreach ($pn in @($fitKeep.Pages.Keys)) { $ui[$pn].Visibility = $fitKeep.Pages[$pn] }
@@ -30832,6 +31551,10 @@ if ($SelfTest) {
         -not @($fitKeep.Pages.Keys | Where-Object { $ui[$_].Visibility -ne $fitKeep.Pages[$_] }).Count -and $timer.IsEnabled -eq $fitKeep.Timer -and $taskTimer.IsEnabled -eq $fitKeep.TaskTimer -and $ui.SpeedTestBtn.IsEnabled -eq $fitKeep.Btn
     Assert-Check (-not $fitErr -and $fitBack) "S-restore: the checks of the speed rows ran with no error and put back the page, the boxes, the runner, Copy and the timers (back $fitBack$(if ($fitErr) { " | error: $fitErr" }) | $($script:speedFitSeen -join ' ; '))"
     Assert-Check ($script:hidden -is [int] -and $script:hidden -eq $fitHidden) "S-hidden-back: after the checks of the speed rows the count of hidden log lines is as it was (now [$($script:hidden)], before [$fitHidden])"
+    # the step queue after all checks of the speed rows and their cleanup, whatever check failed before
+    $queueBack = & $queueIntact $stepQueue $stepQueueItems $script:steps
+    Assert-Check $queueBack "S-queue-back: after the checks of the speed rows and their cleanup the step queue is the list it was, with the same items in the same order"
+    Assert-Check (& $scopeKept) "S-scope-back: after the checks of the speed rows and their cleanup the queue of the Models page and the server state are as they were ($(& $scopeSaid))"
     # Part D (LC-1.6): at Ready the State card gives the GPU memory that the server took (Show-GpuTook, called by
     # Update-Status after Set-State Ready): the free GPU memory before the start minus at Ready. Under 85 percent of
     # TestGpuMiB of the record of the model it says that less of the model is on the GPU. The record of the last start

@@ -69,14 +69,23 @@ Add a failing test before a behavior change. Record the expected assertion failu
 
 - Add offline `Assert-Check` cases to `-SelfTest`. Use temporary files and restore state in `finally`. Guard writes and deletes under `%LOCALAPPDATA%\Forge` with `Test-UserFileBlocked`. Keep the registry guard. A skipped data folder comparison cannot prove isolation.
 - Put xUnit cases in `tests/Forge.Native.Tests/*Tests.cs`. Name tests by behavior, such as `Loaded_WithNoStages_KeepsIndexZero`. Review analyzer warnings. Coverlet must measure at least 95% total line coverage across `src/`.
-- Use standard-library tests for the trainer. Run the commands below separately. Inspect each exit code before the next command. Use the same `$buildDir` as above. CI uses Python 3.12. If Windows lacks Python, use `python3` in WSL for both Python commands. The last command checks both guides offline. It reads the examples without running them.
+- Use standard-library tests for the trainer. Run the commands below separately. Inspect each exit code before the next command. Use the same `$buildDir` as above. CI uses Python 3.12.
 
 ```powershell
 pwsh -NoProfile -STA -ExecutionPolicy Bypass -File .\Forge.ps1 -SelfTest
 pwsh -NoProfile -ExecutionPolicy Bypass -File .\tools\Test-Native.ps1 -BuildDir $buildDir -Threshold 95
 python -B -m unittest discover -s train -p "test_*.py"
-python -B .\tools\test_guides.py
+python -B ./tools/test_guides.py
 ```
+
+If Windows lacks Python, run these two checks separately in Bash from the worktree root in WSL. The guide test reads the examples without running them.
+
+```bash
+python3 -B -m unittest discover -s train -p "test_*.py"
+python3 -B ./tools/test_guides.py
+```
+
+The `trainer-tests` job reports trainer and guide results in separate steps. Report both. A failure in either step fails the job.
 
 Report each criterion as PASS, FAIL, NOT_RUN or BLOCKED. Cite the revision or working tree, commands, exit codes, counts, skips and remaining gaps. For PRs report `selftest`, `unit-tests`, `trainer-tests` and `trainer-smoke` separately. The PR smoke job exercises CPU training and conversion. GPU and real UI evidence require separate trials.
 

@@ -12,7 +12,7 @@ COMMANDS = (
     r"pwsh -NoProfile -STA -ExecutionPolicy Bypass -File .\Forge.ps1 -SelfTest",
     r"pwsh -NoProfile -ExecutionPolicy Bypass -File .\tools\Test-Native.ps1 -BuildDir $buildDir -Threshold 95",
     'python -B -m unittest discover -s train -p "test_*.py"',
-    r"python -B .\tools\test_guides.py",
+    "python -B ./tools/test_guides.py",
 )
 SOURCES = (
     "github.com/ggml-org/llama.cpp/discussions/16578",
@@ -29,8 +29,9 @@ def research_rules(text):
     return text.partition("## Resolve ambiguity\n")[2].partition("\n## ")[0]
 
 
-def commands(text):
-    blocks = re.findall(r"^```powershell\n(.*?)^```$", text, re.MULTILINE | re.DOTALL)
+def commands(text, shell="powershell"):
+    pattern = rf"^```{re.escape(shell)}\n(.*?)^```$"
+    blocks = re.findall(pattern, text, re.MULTILINE | re.DOTALL)
     return [line.strip() for block in blocks for line in block.splitlines()]
 
 
@@ -81,6 +82,15 @@ class GuideTests(unittest.TestCase):
                 lines = commands(text)
                 steps = [line for line in lines if line.startswith(("pwsh ", "python "))]
                 self.assertEqual(steps, list(COMMANDS))
+
+    def test_wsl_commands(self):
+        expected = [
+            'python3 -B -m unittest discover -s train -p "test_*.py"',
+            "python3 -B ./tools/test_guides.py",
+        ]
+        for name, text in self.guides.items():
+            with self.subTest(guide=name):
+                self.assertEqual(commands(text, "bash"), expected)
 
 
 if __name__ == "__main__":

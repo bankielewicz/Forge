@@ -33,12 +33,21 @@ pwsh -NoProfile -File .\tools\Build-Native.ps1 -BuildDir $buildDir
 pwsh -NoProfile -STA -ExecutionPolicy Bypass -File .\Forge.ps1 -SelfTest
 pwsh -NoProfile -ExecutionPolicy Bypass -File .\tools\Test-Native.ps1 -BuildDir $buildDir -Threshold 95
 python -B -m unittest discover -s train -p "test_*.py"
-python -B .\tools\test_guides.py
+python -B ./tools/test_guides.py
 ```
+
+If Windows lacks Python, run these two checks separately in Bash from the worktree root in WSL. The guide test reads the examples without running them.
+
+```bash
+python3 -B -m unittest discover -s train -p "test_*.py"
+python3 -B ./tools/test_guides.py
+```
+
+The `trainer-tests` job reports trainer and guide results in separate steps. Report both. A failure in either step fails the job.
 
 Add a failing regression test before a behavior change. Record the intended assertion failure, fix it and rerun affected gates on the exact candidate. Preserve all checks. Add native xUnit cases by behavior under `tests/Forge.Native.Tests/*Tests.cs`. Review analyzer warnings. Coverlet must measure at least 95% total line coverage across `src/`. Update the public type lists in both load checks. Rebuild and include `lib/Forge.Native.dll` and `lib/Forge.Native.sha256` with source changes. Confirm both hashes and test the source fallback.
 
-Use `pwsh.exe` in WSL for Windows commands. CI uses Python 3.12. If Windows lacks Python, use `python3` in WSL for the offline trainer and guide checks. The guide check reads both files without running the examples. Report the Windows jobs `selftest`, `unit-tests`, `trainer-tests` and the PR-only `trainer-smoke` separately. CPU training and conversion do not prove NVIDIA behavior. Report PASS, FAIL, NOT_RUN or BLOCKED per criterion with the commit or local changes, commands, actual exits, counts, skips and gaps.
+Use `pwsh.exe` in WSL for Windows commands. CI uses Python 3.12. Report the Windows jobs `selftest`, `unit-tests`, `trainer-tests` and the PR-only `trainer-smoke` separately. CPU training and conversion do not prove NVIDIA behavior. Report PASS, FAIL, NOT_RUN or BLOCKED per criterion with the commit or local changes, commands, actual exits, counts, skips and gaps.
 
 A normal start requires permission. The launcher accepts `.\Start-Forge.cmd [-RepoDir <llama.cpp folder>] [-ModelsDir <folder>]`.
 
