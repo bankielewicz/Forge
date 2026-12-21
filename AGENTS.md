@@ -1,45 +1,94 @@
 # Repository Guidelines
 
-## Project Structure
+## Work in the assigned checkout
 
-Forge is a Windows desktop app for managing llama.cpp. `Start-Forge.cmd` launches `Forge.ps1`, which contains the WPF window, inline XAML, event handlers, and self-tests. The C# helpers in `src/` handle processes, load progress, and Windows APIs. `lib/` ships the compiled helpers and WebView2 libraries. The project site lives in `docs/index.html`, with README images in `docs/screenshots/`.
+Start each part and each push from the assigned worktree. Confirm its root, branch, HEAD, changes and current GitHub `main`. Use `git merge-base --is-ancestor <live-main-sha> HEAD`. If it fails, stop for integration. Preserve other worktrees, uncommitted files and previous captures. A helper with a fixed checkout path can test the wrong revision.
 
-## Run and Build
+Follow the current brief and acceptance criteria. On the coordinated Forge build, Worker 1 owns Windows builds and self-tests. Run them one at a time. Check free disk, available RAM, Windows commit headroom and GPU use before and after each run. Leave other processes alone. Keep compact logs outside the checkout.
 
-Run commands from the repository root on Windows 10 or 11 with the WebView2 Runtime. Use PowerShell 7.4 or newer to load the .NET 8 DLL. Start Forge with the folder containing your GGUF models.
+## Resolve ambiguity
+
+When a requirement, result or design choice is unclear, state what is uncertain and which decision it affects. Check the current request, acceptance criteria, code and tests first. Approach it as a member of an AI lab training models. Choose the role closest to the decision. Use its methods without claiming credentials or affiliation.
+
+- An NVIDIA hardware or firmware engineer checks GPU limits, drivers, memory pressure and data transfer.
+- A graphics designer checks layout, legibility, keyboard access and the next action at each window size.
+- A data scientist checks the data split, training method, baseline and quality measures.
+- A senior architect checks ownership, permissions, component boundaries and recovery.
+- A senior developer traces the failing path and writes the smallest test that distinguishes the options.
+
+For technical uncertainty, search the web with public terms only. Prefer version-matched open-source code, maintainer articles and reproducible measurements. Check vendor documentation for hardware limits. Seek articles by AI MVPs and practitioners who built or measured the system. Verify the author, date and setup. Keep private paths, data, logs and credentials out of queries. If search is unavailable or prohibited, state the gap.
+
+Start with the sources that fit the question. Check for newer evidence.
+
+- For engine behavior, read the source and documentation for the build in use. The [Basalt GPU guide](https://github.com/jesdga95/basalt/blob/main/docs/configuration/gpus.md) covers GPU configuration.
+- For a hardware benchmark, see [Georgi Gerganov on llama.cpp performance on NVIDIA DGX Spark](https://github.com/ggml-org/llama.cpp/discussions/16578). Keep results for each engine and device separate.
+- For model design and training, see [SmolLM3 experiments](https://huggingface.co/blog/smollm3), [Unsloth on RTX and B200](https://unsloth.ai/docs/blog/fine-tuning-llms-with-blackwell-rtx-50-series-and-unsloth) and [AI MVP Sebastiano Galazzo on fine-tuning](https://www.infoq.com/presentations/mixture-expert-models/).
+- For inference tuning, see [AI MVP Hazem Ali on model architecture](https://techcommunity.microsoft.com/blog/educatordeveloperblog/the-hidden-architecture-of-nano-architectures/4493391) and [NVIDIA on AIPerf at scale](https://developer.nvidia.com/blog/benchmarking-llm-inference-at-scale-with-aiperf/).
+
+Separate consumer and lab hardware. Match the engine version, GPU, driver, model, precision, context, batch and concurrency. Report prompt processing and generation separately. Distinguish VRAM, free RAM and Windows commit. Label estimates and published results separately from Forge measurements.
+
+Cite the sources that affect the choice. State the tradeoff, recommendation and local check. Ask the owner about unresolved choices that change scope, cost, data access or acceptance. Continue independent work. Research grants no new approval for installs, runs, publication or changes to safeguards.
+
+## Project structure
+
+`Start-Forge.cmd` launches `Forge.ps1` on Windows 10 or 11 with the WebView2 Runtime. Use PowerShell 7.4 or newer for the .NET 8 DLL. The script holds the WPF window, inline XAML, handlers and headless checks. `src/` holds the native helpers and rules. `lib/` ships Forge.Native and WebView2. `train/` holds the Python trainer, requirements and tests. `tools/` holds the build and test scripts. The site uses `docs/index.html` and `docs/whats-new.html`. The README and site use `docs/screenshots/`.
+
+Build the live UI from the approved mockups. As each view ships, update its README and `docs/whats-new.html` pictures with approved captures of the working app. Follow the accepted plan for the current part. Keep one set of actions, data and work checks across Simple, Normal and Developer. A layout switch must keep the task and selection. Use sample data only in tests and approved captures. A mockup proves no runtime behavior.
+
+## Run and build
+
+Only plain `-SelfTest` is preapproved among app switches. Ask first for a normal start, `-SmokeTest`, `-BuildTest`, `-SetupTest`, `-Tray` or each `-Snapshot`. A snapshot replaces tracked pictures. Confirm the exact revision, inputs and effects. Get separate approval for installs, live requests, weight downloads, model loads, real training and publication. The example starts a real window.
 
 ```powershell
 .\Start-Forge.cmd -ModelsDir C:\Models
 ```
 
-After editing `src/`, close Forge and any running self-test to release the DLL. The build and unit tests require .NET SDK 8 or newer and a build directory outside the checkout.
+Run from the worktree root on Windows. From WSL use `pwsh.exe` for Windows commands. The native scripts require .NET SDK 8 or newer.
+
+Use one exclusive folder under `C:\Projects\_buildtmp` per worktree. Derive its name from the full path. Checkouts in different folders can share a name. The markers in `forge-native-build` and `forge-native-tests` identify only the script that made the folder. Check the output path and its owner before reuse. Stop if ownership is unclear, a folder is in use, a path contains a link or an existing output lacks its marker. Never empty the parent. If Forge or a self-test holds the DLL, wait for it to close.
 
 ```powershell
-pwsh -NoProfile -File .\tools\Build-Native.ps1 -BuildDir "$env:TEMP\ForgeDev"
+$worktree = (Get-Item -LiteralPath .).FullName
+$bytes = [Text.Encoding]::UTF8.GetBytes($worktree)
+$worktreeId = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($bytes))
+$buildDir = Join-Path 'C:\Projects\_buildtmp' ('forge-' + $worktreeId.Substring(0, 24))
+pwsh -NoProfile -File .\tools\Build-Native.ps1 -BuildDir $buildDir
 ```
 
-Commit the rebuilt `lib/Forge.Native.dll` and `lib/Forge.Native.sha256` with the source changes. The self-test verifies the source and DLL hashes.
+Rebuild after changes in `src/`. Keep the DLL load lists in the build and self-test in sync with public types. Commit `lib/Forge.Native.dll` and `lib/Forge.Native.sha256` with the source. The self-test compares both hashes. Check source fallback separately.
 
-## Coding Style and Naming
+## Coding style and safety
 
-Indent PowerShell and C# with four spaces and keep opening braces on the same line. Keep `Forge.ps1` ASCII. Follow `.gitattributes` for LF text and CRLF batch files. Review xUnit analyzer warnings in the `Test-Native.ps1` output.
+Use four spaces and same-line opening braces in PowerShell and C#. Keep `Forge.ps1` ASCII. Follow `.gitattributes` for LF text and CRLF batch files. Use short, plain sentences without contractions. Name functions Verb-Noun, such as `Start-Server`. Define them above top-level calls. Access named controls through `$ui` and shared state through `$script:`.
 
-Name PowerShell functions with Verb-Noun pairs such as `Start-Server`. Define them before top-level calls. Access named XAML controls through `$ui` and use `$script:` for shared state.
+Keep WPF changes on the dispatcher. Use the existing .NET queues for background work. Apply `Test-WorkRuns` to buttons and actions. Recheck ownership after a prompt or reply. Protect file identity, rollback and confirmed deletion. Never include keys or tokens in commands, logs, settings, screenshots or reports.
 
-## Testing
+## Tests and evidence
 
-Write a failing regression test before changing behavior. Run the same two checks as Windows CI.
+Add a failing test before a behavior change. Record the expected assertion failure on unchanged production code. Fix the behavior, rerun the test, refactor and repeat affected gates on the final candidate. Preserve existing checks and thresholds.
+
+- Add offline `Assert-Check` cases to `-SelfTest`. Use temporary files and restore state in `finally`. Guard writes and deletes under `%LOCALAPPDATA%\Forge` with `Test-UserFileBlocked`. Keep the registry guard. A skipped data folder comparison cannot prove isolation.
+- Put xUnit cases in `tests/Forge.Native.Tests/*Tests.cs`. Name tests by behavior, such as `Loaded_WithNoStages_KeepsIndexZero`. Review analyzer warnings. Coverlet must measure at least 95% total line coverage across `src/`.
+- Use standard-library tests for the trainer. Run the commands below separately. Inspect each exit code before the next command. Use the same `$buildDir` as above. CI uses Python 3.12.
 
 ```powershell
 pwsh -NoProfile -STA -ExecutionPolicy Bypass -File .\Forge.ps1 -SelfTest
-pwsh -NoProfile -ExecutionPolicy Bypass -File .\tools\Test-Native.ps1 -BuildDir "$env:TEMP\ForgeDev" -Threshold 95
+pwsh -NoProfile -ExecutionPolicy Bypass -File .\tools\Test-Native.ps1 -BuildDir $buildDir -Threshold 95
+python -B -m unittest discover -s train -p "test_*.py"
+python -B ./tools/test_guides.py
 ```
 
-- Add offline `Assert-Check` calls to the headless `-SelfTest` block in `Forge.ps1`. Use temporary files and restore state in `finally`. Guard writes to `%LOCALAPPDATA%\Forge` with `Test-UserFileBlocked`. Check the exit code and report skipped parts separately.
-- Put xUnit tests in `tests/Forge.Native.Tests/*Tests.cs`. Name methods by behavior, such as `Loaded_WithNoStages_KeepsIndexZero`. Coverlet must measure at least 95% total line coverage across `src/`.
+If Windows lacks Python, run these two checks separately in Bash from the worktree root in WSL. The guide test reads the examples without running them.
 
-## Commits and Pull Requests
+```bash
+python3 -B -m unittest discover -s train -p "test_*.py"
+python3 -B ./tools/test_guides.py
+```
 
-Prefix commit subjects with the area, as in `Server: after a stop the address follows the port box`. Explain the cause and fix in the body, with test results before and after the change.
+The `trainer-tests` job reports trainer and guide results in separate steps. Report both. A failure in either step fails the job.
 
-In pull requests, describe the user-visible change and summarize both CI checks. Link related issues and include screenshots for UI changes.
+Report each criterion as PASS, FAIL, NOT_RUN or BLOCKED. Cite the revision or working tree, commands, exit codes, counts, skips and remaining gaps. For PRs report `selftest`, `unit-tests`, `trainer-tests` and `trainer-smoke` separately. The PR smoke job exercises CPU training and conversion. GPU and real UI evidence require separate trials.
+
+## Commits and pull requests
+
+Use an area-first subject, such as `Server: after a stop the address follows the port box`. Give the cause, fix and before/after evidence in the body. Omit tool and worker credits. Link related issues. Describe user-visible changes and include approved, actual screenshots for UI changes. Keep private plans and mockups outside Git. Push only an approved feature branch. Never force push, push to `main` or rebase published history. Leave merge and review resolution to the owner.
