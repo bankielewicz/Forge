@@ -8,31 +8,37 @@ Read the shared rules in `AGENTS.md` in this worktree before you act. This file 
 
 Follow the shared research rules and source links in `AGENTS.md`. State the uncertainty and check the active brief, code and tests. Take the perspective of an AI lab specialist training models. Choose an NVIDIA hardware or firmware engineer for GPU limits, a graphics designer for usability, a data scientist for training quality, a senior architect for system boundaries or a senior developer for implementation.
 
-For unresolved technical questions, search the web with public terms only. Prefer open-source maintainers, reproducible evidence and relevant AI MVP articles. Check the exact llama.cpp or Basalt version and NVIDIA hardware. Separate consumer results from lab benchmarks and local measurements. Cite what changed your recommendation and name the test that can verify it. Report any search limits. Ask about unresolved changes to scope, cost, access or acceptance. Research grants no new approval.
+For unresolved technical questions, search the web with public terms only. Prefer open-source maintainers, reproducible evidence and relevant AI MVP articles. Check the exact llama.cpp or Basalt version and NVIDIA hardware. Separate consumer results from lab benchmarks and local measurements. The llama.cpp benchmark in `AGENTS.md` measures NVIDIA DGX Spark. Check the source for the engine version in use. Cite what changed your recommendation and name the test that can verify it. Report any search limits. Ask about unresolved changes to scope, cost, access or acceptance. Research grants no new approval.
 
 ## What this is
 
 Forge is a Windows GUI for llama.cpp's `llama-server`. It starts and stops the server, tunes its options, browses and downloads GGUF models from Hugging Face, sets up a new computer (tools, llama.cpp, a first model, a test), and updates and builds llama.cpp. The main window is in the PowerShell 7 script `Forge.ps1`: a WPF window whose Chat page shows the server's own web page in WebView2. `Start-Forge.cmd` launches it. `lib/` holds the vendored WebView2 SDK DLLs. `docs/` holds the landing page (`index.html`) and the screenshots that the README shows.
 
-Forge ships `lib/Forge.Native.dll` for .NET 8 and the sources in `src/`. The Datasets page can preview public data and download a split. `docs/whats-new.html` covers user-visible changes. The trainer and its tests live in `train/`. The Train page is a placeholder at this base. Follow the accepted plan for each part. The approved mockups show the target. Never use them as real screenshots or proof of a feature. Keep actions, selection and task state consistent across Simple, Normal and Developer.
+Forge ships `lib/Forge.Native.dll` for .NET 8 and the sources in `src/`. The Datasets page can preview public data and download a split. `docs/whats-new.html` covers user-visible changes. The trainer and its tests live in `train/`. The Train page is a placeholder at this base. Follow the accepted plan for each part. Build the live UI from the approved mockups. As each view ships, replace its README and `docs/whats-new.html` pictures with approved captures of the working app. Never use mockups as real screenshots or proof of a feature. Keep actions, selection and task state consistent across Simple, Normal and Developer.
 
 Use Windows 10 or 11, WebView2 Runtime and PowerShell 7.4 or newer for the DLL. The models folder is `-ModelsDir`, else the folder saved by "Change folder" on the Models page, else `C:\Models`.
 
 ## Commands and verification
 
-On the coordinated build only Worker 1 runs Windows builds and self-tests. Serialize them. Measure free disk, RAM, Windows commit headroom and GPU use first and after each run. Leave other processes alone. Use one exclusive directory under `C:\Projects\_buildtmp` per worktree. Confirm its path and ownership before reuse. Let the scripts replace only their marked `forge-native-build` and `forge-native-tests` directories. Stop on a link, missing marker in an existing directory or conflicting use. Never empty the parent. Use .NET SDK 8 or newer. Run these commands individually from the assigned worktree root. Inspect each exit code. The build command applies after changes to `src/`. Wait until Forge and self-tests release the DLL.
+On the coordinated build only Worker 1 runs Windows builds and self-tests. Serialize them. Measure free disk, RAM, Windows commit headroom and GPU use first and after each run. Leave other processes alone.
+
+Use one exclusive folder under `C:\Projects\_buildtmp` per worktree. Derive its name from the full path. Checkouts in different folders can share a name. The markers in `forge-native-build` and `forge-native-tests` identify only the script that made the folder. Check the output path and its owner before reuse. Stop if ownership is unclear, a folder is in use, a path contains a link or an existing output lacks its marker. Never empty the parent. Use .NET SDK 8 or newer. Run these commands individually from the assigned worktree root. Inspect each exit code. The build command applies after changes to `src/`. Wait until Forge and self-tests release the DLL.
 
 ```powershell
-$buildDir = Join-Path 'C:\Projects\_buildtmp' (Get-Item -LiteralPath .).Name
+$worktree = (Get-Item -LiteralPath .).FullName
+$bytes = [Text.Encoding]::UTF8.GetBytes($worktree)
+$worktreeId = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($bytes))
+$buildDir = Join-Path 'C:\Projects\_buildtmp' ('forge-' + $worktreeId.Substring(0, 24))
 pwsh -NoProfile -File .\tools\Build-Native.ps1 -BuildDir $buildDir
 pwsh -NoProfile -STA -ExecutionPolicy Bypass -File .\Forge.ps1 -SelfTest
 pwsh -NoProfile -ExecutionPolicy Bypass -File .\tools\Test-Native.ps1 -BuildDir $buildDir -Threshold 95
 python -B -m unittest discover -s train -p "test_*.py"
+python -B .\tools\test_guides.py
 ```
 
 Add a failing regression test before a behavior change. Record the intended assertion failure, fix it and rerun affected gates on the exact candidate. Preserve all checks. Add native xUnit cases by behavior under `tests/Forge.Native.Tests/*Tests.cs`. Review analyzer warnings. Coverlet must measure at least 95% total line coverage across `src/`. Update the public type lists in both load checks. Rebuild and include `lib/Forge.Native.dll` and `lib/Forge.Native.sha256` with source changes. Confirm both hashes and test the source fallback.
 
-Use `pwsh.exe` in WSL for Windows commands. CI uses Python 3.12. If Windows lacks Python, run the offline trainer tests with `python3` in WSL. Report the Windows jobs `selftest`, `unit-tests`, `trainer-tests` and the PR-only `trainer-smoke` separately. CPU training and conversion do not prove NVIDIA behavior. Report PASS, FAIL, NOT_RUN or BLOCKED per criterion with the commit or local changes, commands, actual exits, counts, skips and gaps.
+Use `pwsh.exe` in WSL for Windows commands. CI uses Python 3.12. If Windows lacks Python, use `python3` in WSL for the offline trainer and guide checks. The guide check reads both files without running the examples. Report the Windows jobs `selftest`, `unit-tests`, `trainer-tests` and the PR-only `trainer-smoke` separately. CPU training and conversion do not prove NVIDIA behavior. Report PASS, FAIL, NOT_RUN or BLOCKED per criterion with the commit or local changes, commands, actual exits, counts, skips and gaps.
 
 A normal start requires permission. The launcher accepts `.\Start-Forge.cmd [-RepoDir <llama.cpp folder>] [-ModelsDir <folder>]`.
 
