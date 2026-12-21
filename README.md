@@ -4,7 +4,7 @@
 
 <p align="center"><a href="https://bankielewicz.github.io/Forge/">Website</a> &middot; <a href="https://bankielewicz.github.io/Forge/whats-new.html">New in Forge</a> &middot; <a href="CHANGELOG.md">Changelog</a></p>
 
-<p align="center"><img src="docs/screenshots/Loading-Server.png" alt="Forge while a model loads, with its progress bar"></p>
+<p align="center"><a href="docs/screenshots/Loading-Server.png"><img src="docs/screenshots/Loading-Server.png" alt="Server page while a sample model loads, with the progress bar and the message both at 84 percent"></a></p>
 
 ## Why
 
@@ -16,14 +16,44 @@
 - **Chat and code inside.** The server's own chat page, in the same window.
 - **Keys kept safe.** One click makes an API key. It stays out of logs and saved settings.
 
-| Performance | Update |
-| :---: | :---: |
-| ![Performance settings page](docs/screenshots/Perf.png) | ![Update page](docs/screenshots/Update.png) |
+## Screenshots
+
+The screenshots use sample data. Open a group, then select a picture to see it at full size.
+
+<details>
+<summary>Run the server and chat</summary>
+<p>Stopped, with the start command.<br><a href="docs/screenshots/Server.png"><img src="docs/screenshots/Server.png" alt="Server page when stopped, with the sample model, the local address 127.0.0.1:8080 and the full start command"></a></p>
+<p>Chat and Code while a model loads.<br><a href="docs/screenshots/Loading-Chat.png"><img src="docs/screenshots/Loading-Chat.png" alt="Chat and Code page during the same load, with a matching progress bar and no conversation"></a></p>
+<p>Running, with live speed and memory.<br><a href="docs/screenshots/Ready-Server.png"><img src="docs/screenshots/Ready-Server.png" alt="Server page while the server runs, with speed, GPU memory, RAM and slots on the State card (sample numbers)"></a></p>
+<p>A failed load, with its cause and remedy.<br><a href="docs/screenshots/Failed-Server.png"><img src="docs/screenshots/Failed-Server.png" alt="Server page after a failed load. The State card names the cause and a remedy (sample)"></a></p>
+<p>Chat and Code before the server starts.<br><a href="docs/screenshots/Chat.png"><img src="docs/screenshots/Chat.png" alt="Chat and Code page with an empty chat that asks you to start the server"></a></p>
+</details>
+
+<details>
+<summary>Tune the settings</summary>
+<p>Performance settings.<br><a href="docs/screenshots/Perf.png"><img src="docs/screenshots/Perf.png" alt="Performance page with the card Find the fastest settings and the first sampling settings"></a></p>
+<p>Speed test results.<br><a href="docs/screenshots/Perf-SpeedTest.png"><img src="docs/screenshots/Perf-SpeedTest.png" alt="Five sample settings with three measured speeds, one stopped test and one failed load. Forge marks the set that used 9.1 GB of GPU memory."></a></p>
+<p>Sampling and reply settings.<br><a href="docs/screenshots/Perf-Generation.png"><img src="docs/screenshots/Perf-Generation.png" alt="Performance page at the sampling, reply and reasoning settings"></a></p>
+</details>
+
+<details>
+<summary>Models and datasets</summary>
+<p>Choose a model that fits.<br><a href="docs/screenshots/Models.png"><img src="docs/screenshots/Models.png" alt="Models page with the Coding list, sample/code-7b-GGUF and two download choices"></a></p>
+<p>Preview a dataset.<br><a href="docs/screenshots/Datasets.png"><img src="docs/screenshots/Datasets.png" alt="Datasets page with sample/support-desk, two question and answer pairs, the train split and Download"></a></p>
+</details>
+
+<details>
+<summary>Set up and update</summary>
+<p>Get ready programs.<br><a href="docs/screenshots/Setup.png"><img src="docs/screenshots/Setup.png" alt="Setup page with ready programs chosen and three missing tools, with the whole Visual Studio command"></a></p>
+<p>Build llama.cpp from source.<br><a href="docs/screenshots/Setup-Source.png"><img src="docs/screenshots/Setup-Source.png" alt="Setup page with Build for this computer chosen, the llama.cpp folder and the tool list"></a></p>
+<p>Get your first model.<br><a href="docs/screenshots/Setup-Model.png"><img src="docs/screenshots/Setup-Model.png" alt="Setup model step with no model chosen, the link Open the Models page and all nine tool rows"></a></p>
+<p>Update llama.cpp or go back.<br><a href="docs/screenshots/Update.png"><img src="docs/screenshots/Update.png" alt="Update page with a sample release, its build number and the button Go back"></a></p>
+</details>
 
 ## New in Forge
 
-- **[Preview a dataset.](https://bankielewicz.github.io/Forge/whats-new.html#datasets)** In this draft build, read sample rows, pick question and answer columns and download a ready split. **Ready only** starts unchecked.
-- **Find the fastest settings.** One button measures your model and marks the best set. No more guessing GPU layers.
+- **[Preview a dataset.](https://bankielewicz.github.io/Forge/whats-new.html#datasets)** Read sample rows, pick question and answer columns and download a ready split. **Ready only** starts unchecked.
+- **Find the fastest settings.** One button measures your model and marks a recommended set. The mark can favor lower GPU memory over the highest speed. No more guessing GPU layers.
 - **Connect a coding tool.** A ready block for Claude Code, opencode or Continue.
 - **See it work.** Live speed, GPU memory, RAM and slots.
 - **Go back.** One button puts the previous build back.
