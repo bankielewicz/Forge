@@ -12953,6 +12953,57 @@ if ($SelfTest) {
             @($got | Where-Object { $_ -ceq '>' }).Count -eq 1 -and $controls.SpeedTestText.Text -match 'marked set')
     }
 
+    # Why a person cannot see all of an element in the window: '' when all of it shows. Its bounds must be inside each area
+    # that cuts it on the way up: the view of each scroll viewer (without the scroll bars), each layout clip and the window.
+    # $viewers are the scroll viewers that must be on the way. An action must also be the top element at its middle.
+    function Get-CheckViewProblem($element, $root, [object[]]$viewers, [switch]$Action) {
+        if (-not (Test-CheckShown $element $root)) { return 'not shown' }
+        $box = [Windows.Rect]::new(0, 0, $element.ActualWidth, $element.ActualHeight); $passed = [Collections.Generic.List[object]]::new()
+        $node = $element
+        while ($node) {
+            $at = if ([object]::ReferenceEquals($node, $element)) { $box } else { $element.TransformToAncestor($node).TransformBounds($box) }
+            $areas = [Collections.Generic.List[object]]::new()
+            if ($node -is [Windows.FrameworkElement]) {
+                $clip = [Windows.Controls.Primitives.LayoutInformation]::GetLayoutClip($node); if ($clip) { $areas.Add($clip.Bounds) }
+                if ($node -is [Windows.Controls.ScrollContentPresenter]) { $passed.Add($node.TemplatedParent) }
+                if ($node -is [Windows.Controls.ScrollContentPresenter] -or $node.ClipToBounds -or [object]::ReferenceEquals($node, $root)) { $areas.Add([Windows.Rect]::new(0, 0, $node.ActualWidth, $node.ActualHeight)) }
+            }
+            if ($node -is [Windows.UIElement]) { if ($node.Clip) { $areas.Add($node.Clip.Bounds) }; if ($node.Opacity -le 0) { return 'not visible' } }
+            foreach ($a in $areas) {
+                if ($a.IsEmpty -or $at.Left -lt $a.Left - 0.5 -or $at.Top -lt $a.Top - 0.5 -or $at.Right -gt $a.Right + 0.5 -or $at.Bottom -gt $a.Bottom + 0.5) { return "cut by $($node.GetType().Name)" }
+            }
+            if ([object]::ReferenceEquals($node, $root)) { break }
+            $node = [Windows.Media.VisualTreeHelper]::GetParent($node)
+        }
+        foreach ($v in $viewers) { if (-not $passed.Contains($v)) { return 'outside its page' } }
+        if ($Action) {
+            $hit = [Windows.Media.VisualTreeHelper]::HitTest($root, $element.TranslatePoint([Windows.Point]::new($element.ActualWidth / 2, $element.ActualHeight / 2), $root))
+            $node = if ($hit) { $hit.VisualHit }
+            while ($node -and -not [object]::ReferenceEquals($node, $element)) { $node = [Windows.Media.VisualTreeHelper]::GetParent($node) }
+            if (-not $node) { return 'covered' }
+        }
+        return ''
+    }
+    # Where a label of the Performance page shows, by two readings that do not use each other: Layout is its place in the
+    # page, the sum of the places that each parent gives to its child, and Top is its place in the view after the scroll.
+    function Get-CheckPerfPlace($scroll, $label) {
+        $layout = $scroll.Content.Margin.Top; $node = $label
+        while ($node -and -not [object]::ReferenceEquals($node, $scroll.Content)) { $layout += [Windows.Media.VisualTreeHelper]::GetOffset($node).Y; $node = [Windows.Media.VisualTreeHelper]::GetParent($node) }
+        [pscustomobject]@{ Label = [string]$label.Text; Layout = $layout; Top = $label.TranslatePoint([Windows.Point]::new(0, 0), $scroll).Y
+            Offset = $scroll.VerticalOffset; Range = $scroll.ScrollableHeight; Inset = $scroll.Content.Margin.Top }
+    }
+    # What is wrong with that place at the handoff of a picture. Perf asks for an offset of 12 and Perf-SpeedTest for 0, and
+    # Perf-Generation asks for its heading 6 units below the inset. No height of a text is written here: fonts differ.
+    function Get-CheckPerfProblems([string]$name, $seen) {
+        $ask = switch ($name) { 'Perf' { 12 } 'Perf-SpeedTest' { 0 } 'Perf-Generation' { $seen.Layout - $seen.Inset - 6 } }
+        if ($seen.Label -cne 'Generation defaults') { 'label' }
+        if ($seen.Layout -lt $seen.Inset + 100) { 'layout' }                              # the test panel and more stand above it
+        if ($null -eq $ask -or $ask -gt $seen.Range + 0.5) { 'range' }
+        elseif ([Math]::Abs($seen.Offset - $ask) -gt 0.5) { 'offset' }
+        if ([Math]::Abs($seen.Top - ($seen.Layout - $seen.Offset)) -gt 0.5) { 'place' }
+        if ($name -eq 'Perf-Generation' -and [Math]::Abs($seen.Top - $seen.Inset - 6) -gt 0.5) { 'alignment' }
+    }
+
     function Get-PictureProblems($name, $root, $controls) {
         $page = $tourPages[$name]
         $state = switch -Wildcard ($name) { 'Loading-*' { 'Loading' } 'Ready-*' { 'Ready' } 'Failed-*' { 'Failed' } default { 'Stopped' } }
@@ -13090,6 +13141,252 @@ if ($SelfTest) {
         foreach ($control in $required) {
             if (-not $control) { 'Bounds-missing' }
             elseif (-not (Test-PictureBounds $control $root)) { "Bounds-$($control.Name)-$($control.GetType().Name)" }
+        }
+    }
+
+    # File moves still need real IDs. Choose the parent once, before installing any volume stand-in.
+    function Select-CheckTransferTemp([string]$configured, [string]$fallback) {
+        foreach ($candidate in $configured, $fallback) {
+            $path = $candidate.TrimEnd('\')
+            if ($path -cnotmatch '^[A-Za-z]:\\[^\\]' -or (Test-UserFileBlocked $path)) { continue }
+            try {
+                $drive = [IO.DriveInfo]::new([IO.Path]::GetPathRoot($path))
+                if ($drive.DriveType -notin 'Fixed', 'Removable', 'Ram' -or [IO.Path]::GetFullPath($path) -cne $path) { continue }
+                $comparison = [StringComparison]::OrdinalIgnoreCase
+                if (($path + '\').StartsWith($PSScriptRoot + '\', $comparison) -or
+                    ($path + '\').StartsWith($checkLocalData + '\Forge\', $comparison)) { continue }
+                if (-not (Test-DatasetFolders $path) -or -not [IO.Directory]::Exists($path) -or
+                    -not $path.Equals([LlamaGui.FinalPath]::Get($path), $comparison)) { continue }
+                if (-not (Get-TransferVolumeProblem $path)) { return $path }
+            } catch { continue }
+        }
+        throw 'No safe local temporary folder with file IDs.'
+    }
+    function Get-CheckTransferPath([string]$child) {
+        $path = [IO.Path]::Combine($checkTransferTemp, [IO.Path]::GetFileName($child))
+        if ((Test-UserFileBlocked $path) -or -not (Test-DatasetFolders $checkTransferTemp) -or
+            -not [IO.Directory]::Exists($checkTransferTemp)) { throw 'Unsafe transfer test folder.' }
+        return $path
+    }
+    $checkLocalData = [Environment]::GetFolderPath('LocalApplicationData', 'DoNotVerify')
+    $checkUserHome = [Environment]::GetFolderPath('UserProfile', 'DoNotVerify')
+    $checkTempFallback = ''
+    if ($checkUserHome -and $checkLocalData -eq [IO.Path]::Combine($checkUserHome, 'AppData', 'Local')) {
+        $checkTempFallback = [IO.Path]::Combine($checkLocalData, 'Temp')
+    }
+    $checkTransferTemp = Select-CheckTransferTemp ([IO.Path]::GetTempPath()) $checkTempFallback
+    $checkFixtureVolume = { param($folder) return @{ Name = 'NTFS'; HasId = $true } }
+
+    # The picture files of the checks go in one new folder below that parent, and in new folders in it. A small file in each
+    # folder stays open, and its file ID tells the folder from another one that took its name. A picture file belongs to the
+    # test only when the test created it as a new file and read the file ID from that open file. Each later look needs that ID
+    # and exactly the bytes that the test wrote, both read from one open file. Anything else there stays.
+    # The work on the disk goes through $disk, so a check can use one in memory that only notes what it was asked.
+    $checkPictureFiles = 'Update.png', 'Chat.png'
+    $checkPictureFolders = 'cross', 'mutate', 'sealed'
+    $checkPictureDisk = @{
+        Kind = { param($path)
+            try { $attr = [IO.File]::GetAttributes($path) } catch [IO.FileNotFoundException], [IO.DirectoryNotFoundException] { return 'absent' }
+            if ($attr -band [IO.FileAttributes]::ReparsePoint) { 'link' } elseif ($attr -band [IO.FileAttributes]::Directory) { 'folder' } else { 'file' } }
+        Blocked = { param($path) Test-UserFileBlocked $path }
+        Plain = { param($path) Test-DatasetFolders $path }
+        Same = { param($path) $path.Equals([LlamaGui.FinalPath]::Get($path), [StringComparison]::OrdinalIgnoreCase) }
+        Names = { param($path) [IO.Directory]::GetFileSystemEntries($path) | ForEach-Object { [IO.Path]::GetFileName($_) } }
+        MakeFolder = { param($path) [void][IO.Directory]::CreateDirectory($path) }
+        OpenMark = { param($path) [IO.File]::Open($path, [IO.FileMode]::CreateNew, [IO.FileAccess]::ReadWrite, [IO.FileShare]::Read) }
+        ReadMark = { param($path) Get-TransferFacts $path }
+        ProveMark = { param($file, $facts) [LlamaGui.MoveProof]::Capture($file.SafeFileHandle, 0, $facts.Written, $facts.Created) }
+        # The proof of a file with this size and hash, else nothing. The size is compared first, and the hash reads the open
+        # file in small parts, so a file of any size needs no memory of its own. No other program can write meanwhile.
+        ReadProof = { param($path, $want)
+            $file = [IO.File]::Open($path, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::Read); $hash = [Security.Cryptography.SHA256]::Create()
+            try {
+                if ($file.Length -eq $want.Size -and [Convert]::ToHexString($hash.ComputeHash($file)) -eq $want.Sha) {
+                    $facts = Get-TransferFacts $path; [LlamaGui.MoveProof]::Capture($file.SafeFileHandle, $want.Size, $facts.Written, $facts.Created)
+                }
+            } finally { $hash.Dispose(); $file.Dispose() } }
+        # the drive and file ID alone, which stay the same when the content changes
+        IdOf = { param($proof)
+            $flags = [Reflection.BindingFlags]'Instance,Public,NonPublic'
+            $facts = $proof.GetType().GetField('original', $flags).GetValue($proof); $id = $facts.GetType().GetField('Id', $flags).GetValue($facts)
+            @(foreach ($n in 'Volume', 'Low', 'High') { $id.GetType().GetField($n, $flags).GetValue($id) }) -join '|' }
+        Fits = { param($mark, $path) $mark.Proof -and $mark.Proof.Matches($path) }
+        Free = { param($mark) $mark.File.Dispose() }
+        DropFile = { param($path) [IO.File]::Delete($path) }
+        DropFolder = { param($path) [IO.Directory]::Delete($path) }     # Windows refuses this for a folder with files
+    }
+    # Is this still the folder that the test made, in the folder that the test made?
+    function Test-CheckPictureFolder($own) {
+        $disk = $own.Disk
+        return ((-not $own.Parent -or (Test-CheckPictureFolder $own.Parent)) -and -not (& $disk.Blocked $own.Root) -and (& $disk.Plain $own.Root) -and
+            (& $disk.Kind $own.Root) -eq 'folder' -and (& $disk.Same $own.Root) -and $own.Mark -and (& $disk.Fits $own.Mark ([IO.Path]::Combine($own.Root, 'owner'))))
+    }
+    function Get-CheckPictureWant([byte[]]$bytes) { @{ Size = $bytes.Length; Sha = Get-PictureSha $bytes } }
+    # The present proof of a file that the test made, with the bytes in $want, else nothing. It changes no record.
+    function Read-CheckPictureFile($own, [string]$leaf, $want) {
+        $disk = $own.Disk; $path = [IO.Path]::Combine($own.Root, $leaf)
+        if (-not $own.Made.Contains($leaf) -or (& $disk.Blocked $path) -or -not (Test-CheckPictureFolder $own) -or (& $disk.Kind $path) -ne 'file') { return }
+        $proof = & $disk.ReadProof $path $want
+        if ($proof -and (& $disk.IdOf $proof) -ceq $own.Made[$leaf].Id) { $proof }
+    }
+    # The path of a planned file, only when it is not there yet or is the file that the test made, with the bytes it wrote.
+    function Get-CheckPictureTarget($own, [string]$leaf) {
+        $disk = $own.Disk; $path = [IO.Path]::Combine($own.Root, $leaf)
+        $safe = $leaf -cin $checkPictureFiles -and (Test-CheckPictureFolder $own) -and -not (& $disk.Blocked $path) -and
+            $(if ($own.Made.Contains($leaf)) { (Read-CheckPictureFile $own $leaf $own.Made[$leaf].Want) -and (& $disk.Fits $own.Made[$leaf] $path) } else { (& $disk.Kind $path) -eq 'absent' })
+        if (-not $safe) { throw 'Unsafe picture test folder.' }
+        return $path
+    }
+    # $file is the open file that the test created just now under this name, with CreateNew: its ID comes from that handle.
+    function Add-CheckPictureFile($own, [string]$leaf, $file) {
+        $disk = $own.Disk; $path = [IO.Path]::Combine($own.Root, $leaf)
+        if ($leaf -cnotin $checkPictureFiles -or $own.Made.Contains($leaf) -or (& $disk.Blocked $path) -or -not (Test-CheckPictureFolder $own)) { throw 'Unsafe picture test folder.' }
+        $proof = & $disk.ProveMark $file (& $disk.ReadMark $path)
+        $mark = @{ Proof = $proof; Id = $(if ($proof) { & $disk.IdOf $proof }); Want = Get-CheckPictureWant @() }
+        if (-not $mark.Id -or -not (& $disk.Fits $mark $path)) { throw 'Unsafe picture test folder.' }
+        $own.Made[$leaf] = $mark
+    }
+    # After a write of $bytes into such a file. A refusal leaves the record as it was, so the cleanup refuses too.
+    function Update-CheckPictureFile($own, [string]$leaf, [byte[]]$bytes) {
+        $want = Get-CheckPictureWant $bytes; $proof = Read-CheckPictureFile $own $leaf $want
+        if (-not $proof) { throw 'Unsafe picture test folder.' }
+        $own.Made[$leaf] = @{ Proof = $proof; Id = $own.Made[$leaf].Id; Want = $want }
+    }
+    # Runs one write of the test and updates the record only when it was completed. The writer gives the error below only after
+    # it wrote the whole picture; after any other error nobody knows what is in the file, so the old record stays.
+    function Invoke-CheckPictureWrite($own, [string]$leaf, [byte[]]$bytes, [scriptblock]$write) {
+        try { $out = & $write } catch {
+            if ($_.Exception.Message -ceq 'The picture on disk differs from the picture that was made.') { Update-CheckPictureFile $own $leaf $bytes }
+            throw
+        }
+        Update-CheckPictureFile $own $leaf $bytes
+        $out
+    }
+    # Asks if the file holds these bytes, where the test wrote others. It only reads: Update-CheckPictureFile is for a real
+    # write of the test, because the cleanup trusts the record.
+    function Test-CheckPictureOther($own, [string]$leaf, [byte[]]$bytes) {
+        try { if (Read-CheckPictureFile $own $leaf (Get-CheckPictureWant $bytes)) { 'accepted' } else { 'refused' } } catch { 'not read' }
+    }
+    function New-CheckPictureMark([string]$path, $disk) {
+        $file = & $disk.OpenMark $path
+        try {
+            $facts = & $disk.ReadMark $path
+            return @{ File = $file; Proof = & $disk.ProveMark $file $facts }
+        } catch {
+            $file.Dispose()     # the caller gets no mark to close; a file that is not proved stays where it is
+            throw
+        }
+    }
+    function New-CheckPictureFolder([string]$root, $disk, $parent = $null) {
+        $own = @{ Root = $root; Disk = $disk; Mark = $null; Parent = $parent; Made = [ordered]@{}; Kids = [ordered]@{} }; $leaf = [IO.Path]::GetFileName($root)
+        $markPath = [IO.Path]::Combine($root, 'owner'); $files = @('owner') + $checkPictureFiles
+        if ($parent -and ($leaf -cnotin $checkPictureFolders -or [IO.Path]::GetDirectoryName($root) -cne $parent.Root -or -not (Test-CheckPictureFolder $parent))) { throw 'Unsafe picture test folder.' }
+        $plan = @($root) + @(foreach ($n in $files) { [IO.Path]::Combine($root, $n) })
+        if (-not $parent) { $plan += @(foreach ($d in $checkPictureFolders) { [IO.Path]::Combine($root, $d); foreach ($n in $files) { [IO.Path]::Combine($root, $d, $n) } }) }
+        foreach ($path in $plan) { if (& $disk.Blocked $path) { throw 'Unsafe picture test folder.' } }
+        if (-not (& $disk.Plain $root)) { throw 'Unsafe picture test folder.' }
+        if ((& $disk.Kind $root) -ne 'absent') { throw 'The picture test folder is in use.' }
+        & $disk.MakeFolder $root
+        $own.Mark = New-CheckPictureMark $markPath $disk
+        try {
+            if (-not (Test-CheckPictureFolder $own)) { throw 'Unsafe picture test folder.' }
+            if ((@(& $disk.Names $root) -join '|') -cne 'owner') { throw 'The picture test folder is in use.' }
+        } catch {
+            # another program made the folder at the same moment: only the file of this test goes
+            & $disk.Free $own.Mark
+            if (& $disk.Fits $own.Mark $markPath) { & $disk.DropFile $markPath }
+            throw
+        }
+        if ($parent) { $parent.Kids[$leaf] = $own }
+        return $own
+    }
+    # Each name in the folder and below it must be a mark, a file or a folder that the test made, and none may be missing.
+    function Confirm-CheckPictureTree($own) {
+        if (-not (Test-CheckPictureFolder $own)) { throw 'Unsafe picture test folder.' }
+        $want = @('owner') + @($own.Made.Keys) + @($own.Kids.Keys) | Sort-Object
+        if ((@(& $own.Disk.Names $own.Root) | Sort-Object) -join '|' -cne ($want -join '|')) { throw 'The picture test folder holds another file.' }
+        foreach ($leaf in $own.Made.Keys) { [void](Get-CheckPictureTarget $own $leaf) }
+        foreach ($kid in $own.Kids.Values) { Confirm-CheckPictureTree $kid }
+    }
+    function Close-CheckPictureTree($own) { foreach ($kid in $own.Kids.Values) { Close-CheckPictureTree $kid }; if ($own.Mark) { & $own.Disk.Free $own.Mark } }
+    # The folders below go first, then each file, the mark and the empty folder.
+    function Clear-CheckPictureTree($own) {
+        $disk = $own.Disk; $markPath = [IO.Path]::Combine($own.Root, 'owner')
+        foreach ($leaf in @($own.Kids.Keys)) { Clear-CheckPictureTree $own.Kids[$leaf]; $own.Kids.Remove($leaf) }
+        foreach ($leaf in @($own.Made.Keys)) { & $disk.DropFile (Get-CheckPictureTarget $own $leaf); $own.Made.Remove($leaf) }
+        Confirm-CheckPictureTree $own
+        & $disk.Free $own.Mark
+        if (-not (Test-CheckPictureFolder $own)) { throw 'Unsafe picture test folder.' }
+        & $disk.DropFile $markPath
+        if ((& $disk.Kind $own.Root) -ne 'folder' -or -not (& $disk.Same $own.Root) -or @(& $disk.Names $own.Root).Count) { throw 'Unsafe picture test folder.' }
+        & $disk.DropFolder $own.Root
+    }
+    # Looks at everything first: with any doubt it removes nothing and returns why.
+    function Remove-CheckPictureFolder($own) {
+        try { Confirm-CheckPictureTree $own; Clear-CheckPictureTree $own; return '' }
+        catch { return $_.Exception.Message } finally { Close-CheckPictureTree $own }
+    }
+
+    # What is wrong with the start of the script text, from its first line to the self test. The text is parsed and never
+    # run, so a comment, a text in quotes, a function body or a later block is not taken for a call at startup.
+    function Get-CheckStartupProblems([string]$text) {
+        $errors = $null
+        $tree = [Management.Automation.Language.Parser]::ParseInput($text, [ref]$null, [ref]$errors)
+        if ($errors.Count) { return 'the text does not parse' }
+        $top = @($tree.EndBlock.Statements)
+        $isCall = { param($s, [string]$want) $s -is [Management.Automation.Language.PipelineAst] -and $s.Extent.Text -ceq $want }
+        $isGuard = { param($e) $e = if ($e -is [Management.Automation.Language.PipelineAst]) { $e.GetPureExpression() } else { $e }
+            $e -is [Management.Automation.Language.UnaryExpressionAst] -and $e.TokenKind -eq 'Not' -and
+                $e.Child -is [Management.Automation.Language.VariableExpressionAst] -and $e.Child.VariablePath.UserPath -ceq 'script:pictureMode' }
+        # the blocks 'if (-not $script:pictureMode) { ... }' of the start, by the statement that each one must hold
+        $blockOf = { param([string]$want)
+            @(for ($i = 0; $i -lt $top.Count; $i++) {
+                $s = $top[$i]
+                if ($s -is [Management.Automation.Language.IfStatementAst] -and $s.Clauses.Count -eq 1 -and -not $s.ElseClause -and (& $isGuard $s.Clauses[0].Item1)) {
+                    $body = @($s.Clauses[0].Item2.Statements)
+                    if (@($body | Where-Object { & $isCall $_ $want }).Count -eq 1) { [pscustomobject]@{ At = $i; Body = $body } }
+                }
+            }) }
+        $orderOf = { param($body, [string]$want) for ($i = 0; $i -lt $body.Count; $i++) { if (& $isCall $body[$i] $want) { return $i } } }
+        # the old folder is set first, in the same block as its copy
+        $data = @(& $blockOf 'Copy-PrototypeData $oldDataDir $dataDir')
+        $first = if ($data.Count -eq 1) { $data[0].Body[0] }
+        if ($first -isnot [Management.Automation.Language.AssignmentStatementAst] -or $first.Extent.Text -cne '$oldDataDir = Join-Path $env:LOCALAPPDATA ''LlamaServerGui''') { 'the copy of the old data' }
+        $repo = @(& $blockOf '[void](Set-RepoDir ([string]$found))')
+        $first = if ($repo.Count -eq 1) { $repo[0].Body[0] }
+        if ($first -isnot [Management.Automation.Language.AssignmentStatementAst] -or $first.Left.Extent.Text -cne '$found' -or -not $first.Right.Extent.Text.StartsWith('@($RepoDir,')) { 'the search for the llama.cpp folder' }
+        $start = @(& $blockOf 'Restore-Settings')
+        if ($start.Count -ne 1) { 'the settings' }
+        else {
+            $body = $start[0].Body; $models = & $orderOf $body 'Update-Models'
+            if ($body[0] -isnot [Management.Automation.Language.IfStatementAst] -or
+                $body[0].Extent.Text -cne 'if (-not $PSBoundParameters.ContainsKey(''ModelsDir'')) { $ModelsDir = Get-StartupModelsDir }') { 'the models folder' }
+            if (-not $models -or $models -gt (& $orderOf $body 'Restore-Settings')) { 'the search for models' }
+            # these two follow the block, and each one looks for the picture mode at its own entry
+            if (-not (& $isCall $top[$start[0].At + 1] 'Repair-ProgramsCopy -AtStart') -or -not (& $isCall $top[$start[0].At + 2] 'Update-Versions')) { 'the calls after the block' }
+        }
+        foreach ($name in 'Repair-ProgramsCopy', 'Update-Versions') {
+            $made = @($top | Where-Object { $_ -is [Management.Automation.Language.FunctionDefinitionAst] -and $_.Name -ceq $name })
+            $entry = if ($made.Count -eq 1) { $made[0].Body.EndBlock.Statements[0] }
+            if ($entry -isnot [Management.Automation.Language.IfStatementAst] -or $entry.Extent.Text -cne 'if ($script:pictureMode -or $script:pictureActive) { return }') { "the entry of $name" }
+        }
+        # no other call at startup reads or writes for the user without the guard in front
+        $isRisky = { param($n) $n -is [Management.Automation.Language.CommandAst] -and
+            $n.GetCommandName() -in 'Copy-PrototypeData', 'Set-RepoDir', 'Get-StartupModelsDir', 'Update-Models', 'Restore-Settings' }
+        foreach ($call in @($top | Where-Object { $_ -isnot [Management.Automation.Language.FunctionDefinitionAst] } | ForEach-Object { $_.FindAll($isRisky, $true) })) {
+            $guarded = $false; $child = $call; $node = $call.Parent
+            while ($node -and -not $guarded) {
+                # a function or a handler runs later, not at startup
+                if ($node -is [Management.Automation.Language.FunctionDefinitionAst] -or
+                    ($node -is [Management.Automation.Language.ScriptBlockExpressionAst] -and $node.Parent -isnot [Management.Automation.Language.CommandAst])) { $guarded = $true }
+                elseif ($node -is [Management.Automation.Language.IfStatementAst] -and [object]::ReferenceEquals($child, $node.Clauses[0].Item2)) {
+                    $ask = $node.Clauses[0].Item1.GetPureExpression()
+                    while ($ask -is [Management.Automation.Language.BinaryExpressionAst] -and $ask.Operator -eq 'And') { $ask = $ask.Left }
+                    $guarded = & $isGuard $ask
+                }
+                $child = $node; $node = $node.Parent
+            }
+            if (-not $guarded) { "$($call.GetCommandName()) with no guard" }
         }
     }
 
@@ -13353,9 +13650,12 @@ if ($SelfTest) {
             }
 
             # Write real pictures of two views into a temporary folder, with the same checks as a capture.
-            $folder = Join-Path ([IO.Path]::GetTempPath()) ('forge-picture-test-' + [guid]::NewGuid().ToString('N'))
+            $folder = Get-CheckTransferPath ('forge-picture-test-' + [guid]::NewGuid().ToString('N'))
+            $pictureOwn = $null; $pictureLeft = 'not made'
+            # each write below asks again for its files, and reads the file again after it; a refusal stops the tour, so its checks fail
+            $askFor = { param($own, [string[]]$names) foreach ($n in $names) { [void](Get-CheckPictureTarget $own $n) } }
             $missingA2 = @(Get-MissingFunctions @('ConvertTo-PicturePng', 'Write-PictureFile', 'Format-PictureReceipt'))
-            $rc = @{ R = @{}; Lines = @{}; Bytes = @{}; Shot = @{}; Swap = $false; Read = $false; Locked = $false; Stop = ''; Detached = $false; Again = @{} }
+            $rc = @{ R = @{}; Lines = @{}; Bytes = @{}; Shot = @{}; Swap = $false; Read = $false; Locked = $false; Stop = ''; Detached = $false; Again = @{}; Create = '' }
             $realRead = $script:readPicture
             try {
                 if ($missingA2.Count) {
@@ -13363,25 +13663,40 @@ if ($SelfTest) {
                         Assert-Check $false "the picture records need their functions (TourA2-$case, missing [$($missingA2 -join ',')])"
                     }
                 } else {
-                    [void][IO.Directory]::CreateDirectory($folder)
+                    $pictureOwn = New-CheckPictureFolder $folder $checkPictureDisk
                     $record = {
                         param($name, $root, $controls, $shot)
                         if ($name -cnotin 'Update', 'Chat') { return }
                         $bytes = ConvertTo-PicturePng $root
+                        & $askFor $pictureOwn 'Update.png', 'Chat.png'
                         $path = Join-Path $folder "$name.png"
                         if ($name -ceq 'Update') {
                             try { [void](Write-PictureFile $folder 'Chat' $bytes $shot) } catch { $rc.Swap = -not (Test-Path -LiteralPath (Join-Path $folder 'Chat.png')) }
+                            # the test creates the file, so it knows the file. A writer that takes this name for a free one must
+                            # not touch the file: its own CreateNew refuses it
+                            $new = & $checkPictureDisk.OpenMark (Get-CheckPictureTarget $pictureOwn 'Update.png')
+                            try { Add-CheckPictureFile $pictureOwn 'Update.png' $new } finally { $new.Dispose() }
+                            $rc.Create = & {
+                                function Get-TransferFacts { }
+                                try { [void](Write-PictureFile $folder $name $bytes $shot); 'written' } catch { if ($_.Exception.GetBaseException() -is [IO.IOException]) { 'refused' } else { $_.Exception.Message } }
+                            }
+                            $rc.Create += " $(([IO.FileInfo]::new($path)).Length)"
+                            & $askFor $pictureOwn 'Update.png'
                             $script:readPicture = { param($p) $b = [IO.File]::ReadAllBytes($p); $b[100] = $b[100] -bxor 1; , $b }
-                            try { [void](Write-PictureFile $folder $name $bytes $shot) }
+                            try { [void](Invoke-CheckPictureWrite $pictureOwn 'Update.png' $bytes { Write-PictureFile $folder $name $bytes $shot }) }
                             catch { $rc.Read = $_.Exception.Message -ceq 'The picture on disk differs from the picture that was made.' }
                             finally { $script:readPicture = $realRead }
                         } else {
                             $lock = [IO.File]::Open($path, [IO.FileMode]::CreateNew, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None)
-                            try { [void](Write-PictureFile $folder $name $bytes $shot) } catch { $rc.Locked = $true } finally { $lock.Dispose() }
+                            try {
+                                Add-CheckPictureFile $pictureOwn 'Chat.png' $lock
+                                try { [void](Write-PictureFile $folder $name $bytes $shot) } catch { $rc.Locked = $true }
+                            } finally { $lock.Dispose() }
                             $rc.Locked = $rc.Locked -and ([IO.FileInfo]::new($path)).Length -eq 0
                         }
                         $rc.Bytes[$name] = $bytes; $rc.Shot[$name] = $shot
-                        $rc.R[$name] = Write-PictureFile $folder $name $bytes $shot
+                        & $askFor $pictureOwn "$name.png"
+                        $rc.R[$name] = Invoke-CheckPictureWrite $pictureOwn "$name.png" $bytes { Write-PictureFile $folder $name $bytes $shot }
                         $rc.Lines[$name] = Format-PictureReceipt $rc.R[$name]
                         if ($name -ceq 'Chat') { throw 'picture test stop' }
                     }
@@ -13407,12 +13722,16 @@ if ($SelfTest) {
                     Assert-Check $rc.Read 'a picture that reads back different gives no record (TourA2-readback)'
                     Assert-Check $rc.Locked 'a picture that cannot be written gives no record and leaves the file alone (TourA2-write-fail)'
                     $kept = & $sha ([IO.File]::ReadAllBytes((Join-Path $folder 'Update.png')))
+                    & $askFor $pictureOwn 'Update.png'
                     try { [void](Write-PictureFile $folder 'Update' $rc.Bytes.Chat $rc.Shot.Update) }
                     catch { $rc.Detached = $_.Exception.Message -ceq 'The picture has no current record.' }
                     Assert-Check ($rc.Detached -and $kept -ceq (& $sha ([IO.File]::ReadAllBytes((Join-Path $folder 'Update.png'))))) 'a writer called after its tour cannot record a picture (TourA2-detached)'
                     try {
                         Invoke-PictureTour { param($name, $root, $controls, $shot)
-                            if ($name -ceq 'Update') { $rc.Again.R = Write-PictureFile $folder $name (ConvertTo-PicturePng $root) $shot; throw 'picture test stop' } }
+                            if ($name -ceq 'Update') {
+                                & $askFor $pictureOwn 'Update.png'; $bytes = ConvertTo-PicturePng $root
+                                $rc.Again.R = Invoke-CheckPictureWrite $pictureOwn 'Update.png' $bytes { Write-PictureFile $folder $name $bytes $shot }
+                                throw 'picture test stop' } }
                     } catch { $rc.Again.Stop = $_.Exception.Message }
                     $one = $rc.R.Update; $two = $rc.Again.R
                     Assert-Check ($one -and $two -and $rc.Again.Stop -ceq 'picture test stop' -and $two.sha256 -ceq $one.sha256 -and
@@ -13420,41 +13739,40 @@ if ($SelfTest) {
                         $two.sha256 -ceq (& $sha ([IO.File]::ReadAllBytes((Join-Path $folder 'Update.png'))))) "a second run with the same pixels replaces the file and gets a new record (TourA2-again, same $($two.sha256 -ceq $one.sha256))"
                     # Within one tour, pixels of one view cannot be recorded as another, and a shot cannot be used after its handoff.
                     $cross = @{ Shot = $null; Bytes = $null; AsChat = $false; Late = $false; Stop = '' }
-                    $crossDir = Join-Path $folder 'cross'
-                    [void][IO.Directory]::CreateDirectory($crossDir)
+                    $crossDir = (New-CheckPictureFolder ([IO.Path]::Combine($folder, 'cross')) $checkPictureDisk $pictureOwn).Root
                     try {
                         Invoke-PictureTour { param($name, $root, $controls, $shot)
                             if ($name -ceq 'Update') { $cross.Shot = $shot; $cross.Bytes = ConvertTo-PicturePng $root }
                             if ($name -ceq 'Chat') {
+                                & $askFor $pictureOwn.Kids['cross'] 'Chat.png', 'Update.png'
                                 try { [void](Write-PictureFile $crossDir 'Chat' $cross.Bytes $shot) } catch { $cross.AsChat = $true }
                                 try { [void](Write-PictureFile $crossDir 'Update' (ConvertTo-PicturePng $root) $cross.Shot) } catch { $cross.Late = $true }
                                 throw 'picture test stop'
                             }
                         }
                     } catch { $cross.Stop = $_.Exception.Message }
-                    $crossFiles = @(Get-ChildItem -LiteralPath $crossDir -Force)
+                    $crossFiles = @(Get-ChildItem -LiteralPath $crossDir -Force | Where-Object { $_.Name -cne 'owner' })     # the mark of the folder
                     Assert-Check ($cross.Stop -ceq 'picture test stop' -and $cross.AsChat -and $cross.Late -and -not $crossFiles.Count) "the pixels of one view cannot be recorded as another in the same tour (TourA2-cross, as Chat $($cross.AsChat), late shot $($cross.Late), files $($crossFiles.Count))"
                     # A writer that changes the view during its handoff cannot record the changed pixels.
                     $mutate = @{ Refused = $false; Stop = '' }
-                    $mutateDir = Join-Path $folder 'mutate'
-                    [void][IO.Directory]::CreateDirectory($mutateDir)
+                    $mutateDir = (New-CheckPictureFolder ([IO.Path]::Combine($folder, 'mutate')) $checkPictureDisk $pictureOwn).Root
                     try {
                         Invoke-PictureTour { param($name, $root, $controls, $shot)
                             if ($name -ceq 'Update') {
                                 $controls.RepoBox.Text = 'C:\Users\changed\llama.cpp'
                                 Wait-PictureLayout $root
+                                & $askFor $pictureOwn.Kids['mutate'] 'Update.png'
                                 try { [void](Write-PictureFile $mutateDir 'Update' (ConvertTo-PicturePng $root) $shot) }
                                 catch { $mutate.Refused = $_.Exception.Message -ceq 'The picture does not show its view.' }
                                 throw 'picture test stop'
                             }
                         }
                     } catch { $mutate.Stop = $_.Exception.Message }
-                    $mutateFiles = @(Get-ChildItem -LiteralPath $mutateDir -Force)
+                    $mutateFiles = @(Get-ChildItem -LiteralPath $mutateDir -Force | Where-Object { $_.Name -cne 'owner' })     # the mark of the folder
                     Assert-Check ($mutate.Stop -ceq 'picture test stop' -and $mutate.Refused -and -not $mutateFiles.Count) "a view changed after its check cannot be recorded (TourA2-mutate, refused $($mutate.Refused), files $($mutateFiles.Count))"
                     # A writer cannot replace the pixels or the run of its shot.
                     $seal = @{ Pixels = $false; Run = $false; Refused = $false; Stop = '' }
-                    $sealDir = Join-Path $folder 'sealed'
-                    [void][IO.Directory]::CreateDirectory($sealDir)
+                    $sealDir = (New-CheckPictureFolder ([IO.Path]::Combine($folder, 'sealed')) $checkPictureDisk $pictureOwn).Root
                     try {
                         Invoke-PictureTour { param($name, $root, $controls, $shot)
                             if ($name -ceq 'Update') {
@@ -13466,20 +13784,27 @@ if ($SelfTest) {
                                 $seal.Pixels = -not [object]::ReferenceEquals($shot.Pixels, $null) -and $shot.Pixels.IsFrozen -and
                                     (Get-PictureSha (ConvertTo-PicturePng $shot.Pixels)) -cne (Get-PictureSha (ConvertTo-PicturePng $root))
                                 $seal.Run = $shot.Run.Id -ceq $id
+                                & $askFor $pictureOwn.Kids['sealed'] 'Update.png'
                                 try { [void](Write-PictureFile $sealDir 'Update' (ConvertTo-PicturePng $root) $shot) }
                                 catch { $seal.Refused = $_.Exception.Message -ceq 'The picture does not show its view.' }
                                 throw 'picture test stop'
                             }
                         }
                     } catch { $seal.Stop = $_.Exception.Message }
-                    $sealFiles = @(Get-ChildItem -LiteralPath $sealDir -Force)
+                    $sealFiles = @(Get-ChildItem -LiteralPath $sealDir -Force | Where-Object { $_.Name -cne 'owner' })     # the mark of the folder
                     Assert-Check ($seal.Stop -ceq 'picture test stop' -and $seal.Pixels -and $seal.Run -and $seal.Refused -and -not $sealFiles.Count) "a writer cannot replace the pixels or the run of its shot (TourA2-sealed, pixels kept $($seal.Pixels), run kept $($seal.Run), refused $($seal.Refused), files $($sealFiles.Count))"
+                    # the right file with other bytes, also of the same size: something else wrote into it. The record stays.
+                    $pictureKept = $pictureOwn.Made['Update.png']; $same = [byte[]]$rc.Bytes.Update.Clone(); $same[100] = $same[100] -bxor 1
+                    $pictureOther = @(foreach ($b in $rc.Bytes.Chat, $same) { Test-CheckPictureOther $pictureOwn 'Update.png' $b }) -join ','
+                    Assert-Check ($pictureOther -ceq 'refused,refused' -and [object]::ReferenceEquals($pictureKept, $pictureOwn.Made['Update.png'])) "a picture file of this test with other bytes is not accepted after a write (A8R-folder-bytes, $pictureOther)"
+                    Assert-Check ($rc.Create -ceq 'refused 0') "a picture written as a new file does not touch a file that is there already (A8R-folder-create, $($rc.Create))"
                 }
             } finally {
                 if (-not $missingA2.Count) { $script:readPicture = $realRead }
-                if (Test-Path -LiteralPath $folder) { Remove-Item -LiteralPath $folder -Recurse -Force }
+                if ($pictureOwn) { $pictureLeft = Remove-CheckPictureFolder $pictureOwn }
             }
             Assert-Check (-not (Test-Path -LiteralPath $folder)) 'the picture checks leave no file behind (TourA2-clean)'
+            Assert-Check ($pictureLeft -ceq '' -and [IO.Path]::GetDirectoryName($folder) -ceq $checkTransferTemp) "the picture files were in a new folder below the checked parent, and this test removed it (A8R-folder-real, $pictureLeft)"
 
             # The pictures with the Performance and Copy work of the window. The writer sees the rows that the page shows,
             # the pages fitted as the window fits them, a sample without the notes of the window, and controls that do nothing.
@@ -14001,9 +14326,10 @@ if ($SelfTest) {
             $smBack = $smSeen.Geo.Count -eq 2 -and $smSeen.Geo[0] -ceq $smSeen.Geo[1]
             Assert-Check ($smSeen.Text -ceq '' -and $smBack) "the Setup-Model view ends its rows at a whole row at rest at 984x601, 1000x640, 1344x861 and 1600x1000, and Open the Models page and the last status can be reached; the same rows come back after a resize (TourI-setup-model, $($smSeen.Text), geometry $($smSeen.Geo -join '; '))"
 
-            # Setup on the ordinary page: the command of a missing tool shows whole at each supported size and after a resize
-            # back, for the Install row and for the row with no winget; Copy writes the command only, and a failed Copy has
-            # room for its note. Only the stand-in clipboard is used; no Install is pressed.
+            # Setup on the ordinary page, at step 2 with the source panel above the rows: the command of a missing tool and its
+            # button show whole after a scroll, at each supported size and after each resize back, for the Install row and for the
+            # row with no winget. The same controls live through all sizes of a mode. Copy writes the command only, and a failed
+            # Copy has room for its note. Only the stand-in clipboard is used; no Install is pressed.
             $vsTool = @($script:setupTools | Where-Object { $_.Name -eq 'Visual Studio C++ tools' })[0]
             $vsCmd = "winget install --id $($vsTool.Winget) -e --source winget" + ' --override "--passive --wait --add Microsoft.VisualStudio.Workload.VCTools --includeRecommended"'
             $cmRows = @(foreach ($tool in $script:setupTools) {
@@ -14015,25 +14341,40 @@ if ($SelfTest) {
             $cmKeep = @{ Rows = $script:setupRows; Winget = $script:wingetExe; Clip = $script:setClipboard; Ann = $script:copyAnnounce; Text = $ui.SetupText.Text
                 Height = $ui.SetupGrid.Height; Pages = @{}; Checked = @{}
                 Notes = $script:copyNotes; NoteItems = @($script:copyNotes); Btns = $script:setupRowBtns; BtnItems = @($script:setupRowBtns)
-                Children = @($ui.SetupRows.Children); Offset = $ui.SetupRowsScroll.VerticalOffset; PageOffset = $ui.PageSetup.VerticalOffset }
+                Children = @($ui.SetupRows.Children); Offset = $ui.SetupRowsScroll.VerticalOffset; PageOffset = $ui.PageSetup.VerticalOffset
+                RowsHeight = $ui.SetupRowsScroll.Height; Next = $script:setupNext; Calls = $calls.Count; Key = [Windows.Input.Keyboard]::FocusedElement; Focus = [Windows.Input.FocusManager]::GetFocusedElement($win) }
+            # what the overview of a step writes in the controls of the page
+            $cmUi = [ordered]@{}
+            foreach ($n in 'SetupText.Text', 'SetupHwText.Text', 'SetupDiskText.Text', 'SetupTestBtn.Visibility', 'SetupTestBtn.IsEnabled', 'SetupAllBtn.Visibility', 'SetupAllBtn.Content', 'SetupAllBtn.IsEnabled',
+                'SetupModelPanel.Visibility', 'SetupModelHint.Text', 'SetupSourcePanel.Visibility', 'SetupSrcBuild.IsEnabled', 'SetupSrcBuild.IsChecked', 'SetupSrcBuildText.Text', 'SetupSrcDownload.IsChecked', 'SetupSrcDownloadText.Text',
+                'SetupFolderBox.IsEnabled', 'SetupFolderBox.Text', 'SetupNextBtn.Content', 'SetupNextBtn.Visibility', 'SetupNextBtn.IsEnabled', 'SetupCheckBtn.IsEnabled', 'SetupUseBtn.IsEnabled',
+                'SetupStep1.Background', 'SetupStep2.Background', 'SetupStep3.Background', 'SetupStep4.Background', 'SetupStepText1.Foreground', 'SetupStepText2.Foreground', 'SetupStepText3.Foreground', 'SetupStepText4.Foreground') {
+                $c, $p = $n.Split('.'); $cmUi[$n] = $ui[$c].$p
+            }
+            $cmHw = @{ Maker = 'nvidia'; GpuName = 'NVIDIA GeForce RTX 4070'; VramMiB = 12227; RamGB = 64; FreeGB = 100; Shared = $false; Offload = $true }
             # Copy writes into a list of this test only
             $cmGot = [Collections.Generic.List[string]]::new()
             $cmTake = { param($t) $cmGot.Add([string]$t) }.GetNewClosure()
             $cmRefuse = { param($t) throw 'stand-in clipboard refused' }
             foreach ($k in $script:pages.Keys) { $cmKeep.Pages[$k] = $ui[$script:pages[$k]].Visibility; $cmKeep.Checked[$k] = $ui["Nav$k"].IsChecked }
             $cmLog = [Collections.Generic.List[string]]::new(); $cmGeo = [Collections.Generic.List[string]]::new()
+            $cmFacts = [Collections.Generic.List[object]]::new(); $cmAll = [Collections.Generic.List[string]]::new()
             $inRect = { param($e, $holder, $w, $h) $r = $e.TransformToAncestor($holder).TransformBounds([Windows.Rect]::new(0, 0, $e.ActualWidth, $e.ActualHeight))
                 $r.Left -ge -0.5 -and $r.Top -ge -0.5 -and $r.Right -le $w + 0.5 -and $r.Bottom -le $h + 0.5 }
             try {
                 $script:copyAnnounce = { param($note) }
                 $script:copyNotes = [Collections.Generic.List[object]]::new(); $script:setupRowBtns = [Collections.Generic.List[object]]::new()
                 Set-PageVisibility 'Setup'
-                foreach ($sz in @(@(984, 601), @(1000, 640), @(1344, 861), @(1600, 1000), @(1344, 861))) {
-                    foreach ($mode in 'winget', 'none') {
-                        $script:wingetExe = if ($mode -eq 'winget') { 'winget.exe' } else { '' }
-                        Show-SetupRows $cmRows
+                foreach ($mode in 'winget', 'none') {
+                    $script:wingetExe = if ($mode -eq 'winget') { 'winget.exe' } else { '' }
+                    Show-SetupOverview $cmRows $cmHw '' $false 0
+                    $cmFirst = @($ui.SetupRows.Children); $cmParts = $null
+                    # smaller, larger and smaller again, with the rows of this one overview
+                    foreach ($sz in @(@(1600, 1000), @(1344, 861), @(1000, 640), @(984, 601), @(1600, 1000), @(1344, 861), @(1000, 640), @(984, 601))) {
                         $lay = { $win.Content.Measure([Windows.Size]::new($sz[0], $sz[1])); $win.Content.Arrange([Windows.Rect]::new(0, 0, $sz[0], $sz[1])); $win.Content.UpdateLayout() }
-                        & $lay; Set-PageFit $ui.PageSetup $ui.SetupGrid 3 160 $ui.SetupCardDock; & $lay; & $lay
+                        # the window fits the page and the rows again after each layout
+                        $fit = { & $lay; Set-PictureFit 'Setup'; & $lay; Set-PictureFit 'Setup'; & $lay }
+                        $ui.PageSetup.ScrollToVerticalOffset(0); $ui.SetupRowsScroll.ScrollToVerticalOffset(0); & $fit
                         $bad = @()
                         if ([double]::IsNaN($ui.SetupGrid.Height) -or $ui.SetupGrid.Height -lt $ui.PageSetup.ActualHeight - $ui.SetupGrid.Margin.Top - $ui.SetupGrid.Margin.Bottom - 0.5) { $bad += 'fit' }
                         $line = @($ui.SetupRows.Children | Where-Object { $m = @($_.Child.Children | Where-Object { [Windows.Controls.Grid]::GetColumn($_) -eq 1 })[0]; $m.Children[0].Text -ceq 'Visual Studio C++ tools' })[0]
@@ -14049,6 +14390,31 @@ if ($SelfTest) {
                         # the row, its detail and its button show with a size, the button can be used and reached by Tab
                         foreach ($e in $line, $dt, $btn) { if (-not (Test-CheckShown $e $ui.PageSetup) -or $e.ActualWidth -le 0 -or $e.ActualHeight -le 0) { $bad += 'shown' } }
                         if (-not $btn.IsEnabled -or -not $btn.Focusable -or -not $btn.IsTabStop) { $bad += 'usable' }
+                        # a person scrolls to the row: its command and its button are whole in the view of the rows, of the page and of
+                        # the window. Before that, the same test refuses them where they are cut or covered.
+                        $viewers = @($ui.SetupRowsScroll, $ui.PageSetup)
+                        $see = { @(foreach ($e in $dt, $btn) { $w = Get-CheckViewProblem $e $win.Content $viewers -Action:($e -eq $btn); if ($w) { "$($e.GetType().Name) $w" } }) -join ' and ' }
+                        $goTo = { param($e) $e.BringIntoView(); & $lay }
+                        $fact = [pscustomobject]@{ At = "$($sz -join 'x') $mode"; Same = $true; Source = $true; Rest = & $see; Reach = ''; Cut = [Collections.Generic.List[string]]::new(); Note = '' }
+                        $parts = @($line, $dt, $btn) + @($ui.SetupRows.Children)
+                        if (-not $cmParts) { $cmParts = @($line, $dt, $btn) + $cmFirst }
+                        $fact.Same = $parts.Count -eq $cmParts.Count -and -not @(for ($i = 0; $i -lt $parts.Count; $i++) { if (-not [object]::ReferenceEquals($parts[$i], $cmParts[$i])) { $i } }).Count
+                        $fact.Source = (Test-CheckShown $ui.SetupSrcBuild $win.Content) -and (Test-CheckShown $ui.SetupSrcDownload $win.Content) -and (Test-CheckShown $ui.SetupFolderBox $win.Content) -and
+                            $ui.SetupSrcDownload.IsChecked -and -not $ui.SetupSrcBuild.IsEnabled -and $ui.SetupSrcBuildText.Text -match 'Visual Studio C\+\+ tools' -and $script:setupNext -ceq 'Start'
+                        $lid = [Windows.Controls.Border]::new(); $lid.Background = [Windows.Media.Brushes]::Black; [Windows.Controls.Grid]::SetRowSpan($lid, 5)
+                        $cuts = [ordered]@{
+                            rows = @({ $ui.SetupRowsScroll.MaxHeight = 12 }, { $ui.SetupRowsScroll.ClearValue([Windows.FrameworkElement]::MaxHeightProperty) })
+                            page = @({ $ui.PageSetup.MaxHeight = 12 }, { $ui.PageSetup.ClearValue([Windows.FrameworkElement]::MaxHeightProperty) })
+                            clip = @({ $line.Clip = [Windows.Media.RectangleGeometry]::new([Windows.Rect]::new(0, 0, 20, 20)) }, { $line.Clip = $null })
+                            cover = @({ [void]$ui.SetupGrid.Children.Add($lid) }, { $ui.SetupGrid.Children.Remove($lid) })
+                        }
+                        foreach ($cut in $cuts.Keys) {
+                            & $goTo $line; $was = & $see       # whole before the cut, else the cut proves nothing
+                            try { & $cuts[$cut][0]; & $lay; $fact.Cut.Add("$cut=$(if (-not $was) { Get-CheckViewProblem $btn $win.Content $viewers -Action })") } finally { & $cuts[$cut][1]; & $fit }
+                        }
+                        & $goTo $line
+                        $fact.Reach = & $see
+                        $cmFacts.Add($fact)
                         if ($mode -eq 'none') {
                             $cmGot.Clear(); $script:setClipboard = $cmTake
                             $btn.RaiseEvent([Windows.RoutedEventArgs]::new([Windows.Controls.Primitives.ButtonBase]::ClickEvent))
@@ -14056,6 +14422,10 @@ if ($SelfTest) {
                             $script:setClipboard = $cmRefuse
                             $btn.RaiseEvent([Windows.RoutedEventArgs]::new([Windows.Controls.Primitives.ButtonBase]::ClickEvent)); & $lay
                             $note = @($mid.Children | Where-Object { $_.Visibility -eq 'Visible' -and $_.Text -ceq 'Copy did not work. Press Copy again.' })
+                            if ($note.Count -eq 1) {
+                                & $fit
+                                $fact.Note = @(foreach ($e in $note[0], $btn) { & $goTo $e; Get-CheckViewProblem $e $win.Content $viewers -Action:($e -eq $btn) } ) -join ''
+                            } else { $fact.Note = 'no note' }
                             if ($note.Count -ne 1 -or [string](& $labelShort $note[0]) -or -not (& $inRect $note[0] $line $line.ActualWidth $line.ActualHeight)) { $bad += 'note' }
                             # the note can be read by a normal scroll of the rows
                             if ($note.Count) {
@@ -14066,6 +14436,7 @@ if ($SelfTest) {
                             $script:setClipboard = $cmTake
                             $btn.RaiseEvent([Windows.RoutedEventArgs]::new([Windows.Controls.Primitives.ButtonBase]::ClickEvent)); & $lay
                             if ($cmGot.Count -ne 2 -or $cmGot[1] -cne $vsCmd -or @($mid.Children | Where-Object { $_.Visibility -eq 'Visible' -and $_.Text -like 'Copy did not work*' }).Count) { $bad += 'again' }
+                            & $fit
                         }
                         # the first heading and Check again show at the top; the last row is whole after a scroll to the end
                         $h1 = @(Get-PictureLabels $ui.SetupGrid | Where-Object { $_.Text -ceq 'Setup' })[0]
@@ -14084,6 +14455,7 @@ if ($SelfTest) {
                         if (-not (& $inRect $last $ui.SetupRowsScroll $ui.SetupRowsScroll.ViewportWidth $ui.SetupRowsScroll.ViewportHeight)) { $bad += 'last' }
                         $ui.SetupRowsScroll.ScrollToVerticalOffset(0); & $lay
                         if ($bad.Count) { $cmLog.Add("$($sz -join 'x') $mode $($bad -join '+') (detail $([Math]::Round($dt.ActualWidth))x$([Math]::Round($dt.ActualHeight)) $(& $labelShort $dt))") }
+                        $cmAll.Add("$($sz -join 'x') $mode $($dt.ActualWidth.ToString('F2'))x$($dt.ActualHeight.ToString('F2')) $($ui.SetupGrid.Height.ToString('F2')) $($ui.SetupRowsScroll.ViewportHeight.ToString('F2'))")
                         if ($sz[0] -eq 1344) { $cmGeo.Add("$mode $([Math]::Round($dt.ActualWidth, 2))x$([Math]::Round($dt.ActualHeight, 2)) grid $([Math]::Round($ui.SetupGrid.Height, 2)) view $([Math]::Round($ui.SetupRowsScroll.ViewportHeight, 2))") }
                     }
                 }
@@ -14094,6 +14466,10 @@ if ($SelfTest) {
                 $script:copyNotes = $cmKeep.Notes; $script:copyNotes.Clear(); foreach ($n in $cmKeep.NoteItems) { $script:copyNotes.Add($n) }
                 $script:setupRowBtns = $cmKeep.Btns; $script:setupRowBtns.Clear(); foreach ($b in $cmKeep.BtnItems) { $script:setupRowBtns.Add($b) }
                 $script:setupRows = $cmKeep.Rows; $ui.SetupText.Text = $cmKeep.Text; $ui.SetupGrid.Height = $cmKeep.Height
+                foreach ($n in $cmUi.Keys) { $c, $p = $n.Split('.'); $ui[$c].$p = $cmUi[$n] }
+                $script:setupNext = $cmKeep.Next; $ui.SetupRowsScroll.Height = $cmKeep.RowsHeight
+                # the overview asks to save the step: the stand-in of this window only noted it
+                $cmCalls = @(for ($i = $cmKeep.Calls; $i -lt $calls.Count; $i++) { $calls[$i] }); $calls.RemoveRange($cmKeep.Calls, $calls.Count - $cmKeep.Calls)
                 foreach ($k in $script:pages.Keys) { $ui[$script:pages[$k]].Visibility = $cmKeep.Pages[$k] }
                 $win.Content.Measure([Windows.Size]::new(1344, 861)); $win.Content.Arrange([Windows.Rect]::new(0, 0, 1344, 861)); $win.Content.UpdateLayout()
                 $ui.SetupRowsScroll.ScrollToVerticalOffset($cmKeep.Offset); $ui.PageSetup.ScrollToVerticalOffset($cmKeep.PageOffset); $win.Content.UpdateLayout()
@@ -14107,8 +14483,22 @@ if ($SelfTest) {
                 $script:wingetExe -ceq $cmKeep.Winget -and [object]::ReferenceEquals($script:setupRows, $cmKeep.Rows) -and $ui.SetupText.Text -ceq $cmKeep.Text -and
                 -not (Test-Path -LiteralPath 'variable:script:cmGot') -and -not @($script:pages.Keys | Where-Object { $ui[$script:pages[$_]].Visibility -ne $cmKeep.Pages[$_] }).Count
             Assert-Check $cmState "the Setup command test puts back the rows, the Copy notes, the row buttons, the clipboard, winget, the status and the page of the window (TourI-setup-state, notes $($cmKeep.NoteItems.Count), buttons $($cmKeep.BtnItems.Count), rows $($cmKeep.Children.Count))"
-            $cmBack = $cmGeo.Count -eq 4 -and $cmGeo[0] -ceq $cmGeo[2] -and $cmGeo[1] -ceq $cmGeo[3]
+            $cmBack = $cmGeo.Count -eq 4 -and $cmGeo[0] -ceq $cmGeo[1] -and $cmGeo[2] -ceq $cmGeo[3]
             Assert-Check (-not $cmLog.Count -and $cmBack) "Setup shows the whole command of a missing tool at 984x601, 1000x640, 1344x861 and 1600x1000 and after a resize back, with Install, with Copy the command and its note, and Copy writes the command only (TourI-setup-command, $($cmLog -join '; '), geometry $($cmGeo -join '; '))"
+            $cmWrong = { param([scriptblock]$test) @($cmFacts | Where-Object $test | ForEach-Object { $_.At }) -join '; ' }
+            $cmFull = $cmFacts.Count -eq 16
+            Assert-Check ($cmFull -and -not (& $cmWrong { -not $_.Source })) "the command of a missing tool is checked at step 2, below the choice of a build or a download (A8R-setup-source, sizes $($cmFacts.Count), wrong [$(& $cmWrong { -not $_.Source })])"
+            Assert-Check ($cmFull -and -not (& $cmWrong { -not $_.Same })) "the same rows and the same button live through every resize of a mode (A8R-setup-same, wrong [$(& $cmWrong { -not $_.Same })])"
+            $cmAway = @($cmFacts | Where-Object Rest).Count
+            Assert-Check ($cmFull -and $cmAway -and -not (& $cmWrong { $_.Reach })) "a scroll brings the whole command and its button into the view of the rows, of the page and of the window (A8R-setup-reach, out of view before the scroll $cmAway of $($cmFacts.Count), wrong [$(@($cmFacts | Where-Object Reach | ForEach-Object { "$($_.At) $($_.Reach)" }) -join '; ')])"
+            Assert-Check ($cmFull -and -not (& $cmWrong { $_.Cut.Count -ne 4 -or $_.Cut -match '=$' })) "a button that is cut by the rows, by the page or by a clip, or that is covered, is refused (A8R-setup-clipped, $(if ($cmFull) { $cmFacts[3].Cut -join ', ' }), wrong [$(& $cmWrong { $_.Cut.Count -ne 4 -or $_.Cut -match '=$' })])"
+            Assert-Check ($cmFull -and -not (& $cmWrong { $_.Note })) "a scroll brings the note of a failed Copy, and then its button, whole into the same views (A8R-setup-note, wrong [$(@($cmFacts | Where-Object Note | ForEach-Object { "$($_.At) $($_.Note)" }) -join '; ')])"
+            $cmTwice = @(foreach ($k in 0, 1, 2, 3, 8, 9, 10, 11) { if ($cmAll.Count -ne 16 -or $cmAll[$k] -cne $cmAll[$k + 4]) { $k } })
+            $cmLeft = @(foreach ($n in $cmUi.Keys) { $c, $p = $n.Split('.'); if (-not [object]::Equals($ui[$c].$p, $cmUi[$n])) { $n } }) +
+                @(if ($script:setupNext -cne $cmKeep.Next) { 'next' }) + @(if (-not [object]::Equals($ui.SetupRowsScroll.Height, $cmKeep.RowsHeight)) { 'height' }) +
+                @(if (-not [object]::ReferenceEquals([Windows.Input.Keyboard]::FocusedElement, $cmKeep.Key) -or -not [object]::ReferenceEquals([Windows.Input.FocusManager]::GetFocusedElement($win), $cmKeep.Focus)) { 'focus' }) +
+                @(if ([Math]::Abs($ui.PageSetup.VerticalOffset - $cmKeep.PageOffset) -gt 0.5 -or [Math]::Abs($ui.SetupRowsScroll.VerticalOffset - $cmKeep.Offset) -gt 0.5) { 'scroll' })
+            Assert-Check (-not $cmTwice.Count -and -not $cmLeft.Count -and ($cmCalls -join ',') -ceq 'save,save') "each size has the same layout the second time, no Install started, and the controls, scroll and focus of the page are back (A8R-setup-back, other layouts $($cmTwice.Count), not back [$($cmLeft -join ', ')], calls $($cmCalls -join ','))"
 
             # The Performance page is one picture at its top, one at the Generation defaults heading, and no other.
             $perfDetail = [ordered]@{}
@@ -14118,7 +14508,9 @@ if ($SelfTest) {
                     $sv = $controls.PagePerf; $old = $sv.VerticalOffset
                     $heading = Find-GenerationHeading $sv
                     # the view at handoff, before any test moves it: the offset and the heading in the view of the page
-                    $perfDetail["$name at handoff"] = "offset $([Math]::Round($old, 1)) heading $([Math]::Round($heading.TranslatePoint([Windows.Point]::new(0, 0), $sv).Y))"
+                    $place = Get-CheckPerfPlace $sv $heading
+                    $perfDetail["$name at handoff"] = "offset $([Math]::Round($place.Offset, 1)) heading $([Math]::Round($place.Top, 1)) layout $([Math]::Round($place.Layout, 1)) range $([Math]::Round($place.Range, 1))"
+                    $perfDetail["$name place"] = @(Get-CheckPerfProblems $name $place) -join '+'
                     $y = $heading.TranslatePoint([Windows.Point]::new(0, 0), $sv.Content).Y
                     # each move is checked: the page must be at the offset asked, as far as its range goes
                     $moveTo = { param($o) $sv.ScrollToVerticalOffset($o); $root.UpdateLayout()
@@ -14153,11 +14545,49 @@ if ($SelfTest) {
                 'Perf-SpeedTest mid' = 'Other'; 'Perf-Generation now' = 'Generation'; 'Perf-Generation below' = 'Other'; 'Perf-Generation top' = ''
                 'shot Perf 12' = 'record Perf'; 'shot Perf mid as Perf' = 'refused'; 'shot Perf mid as Perf-Generation' = 'refused'
                 'shot Generation' = 'record Perf-Generation'; 'shot Generation below' = 'refused'
-                'Perf at handoff' = 'offset 12 heading 590'; 'Perf-SpeedTest at handoff' = 'offset 0 heading 870' }
-            # the Generation defaults heading is 6 units below the top inset of the page (its outer margin of 22)
-            $perfBad = @(if ([string]$perfDetail['Perf-Generation at handoff'] -notmatch ' heading 28$') { 'Perf-Generation at handoff' })
-            $perfBad += @(foreach ($k in $perfWant.Keys) { if (-not $perfDetail.Contains($k) -or [string]$perfDetail[$k] -cne $perfWant[$k]) { $k } })
+                'Perf place' = ''; 'Perf-SpeedTest place' = ''; 'Perf-Generation place' = '' }
+            $perfBad = @(foreach ($k in $perfWant.Keys) { if (-not $perfDetail.Contains($k) -or [string]$perfDetail[$k] -cne $perfWant[$k]) { $k } })
             Assert-Check (-not $perfBad.Count -and -not $perfDetail.Contains('Stop') -and $perfDetail['Perf heading'] -gt 100) "the Performance pictures are told apart by what shows at the top, not by any scroll (TourI-perf-detail, $(@(foreach ($k in $perfDetail.Keys) { "$k=$($perfDetail[$k])" }) -join '; '), wrong [$($perfBad -join ',')])"
+            # The same rule with a taller title above the heading, as other fonts can give: the right place passes, and an old
+            # offset, a wrong offset, no scroll, another label and the place of another picture do not.
+            $plSeen = [ordered]@{}
+            try {
+                Invoke-PictureTour { param($name, $root, $controls)
+                    if ($name -notin 'Perf', 'Perf-SpeedTest', 'Perf-Generation') { return }
+                    $sv = $controls.PagePerf; $old = $sv.VerticalOffset; $heading = Find-GenerationHeading $sv
+                    $labels = @(Get-PictureLabels $sv.Content)
+                    $title = @($labels | Where-Object { $_.Text -ceq 'Performance settings' })[0]; $cap = @($labels | Where-Object { $_.Text -ceq 'FIND THE FASTEST SETTINGS' })[0]
+                    $was = (Get-CheckPerfPlace $sv $heading).Layout
+                    $readAt = { param([double]$offset, $label) $sv.ScrollToVerticalOffset($offset); $root.UpdateLayout(); Get-CheckPerfPlace $sv $label }
+                    $ruleAt = { param([double]$offset, $label, [string]$as) @(Get-CheckPerfProblems $as (& $readAt $offset $label)) -join '+' }
+                    try {
+                        $title.FontSize = $title.FontSize + 12; $root.UpdateLayout()
+                        $now = Get-CheckPerfPlace $sv $heading
+                        $right = if ($name -eq 'Perf-Generation') { $now.Layout - $now.Inset - 6 } else { $old }
+                        $seen = [ordered]@{ Moved = $now.Layout - $was; Right = & $ruleAt $right $heading $name; Detail = [string](Get-PicturePerfDetail $controls) }
+                        $seen.Offset = & $ruleAt ($right + 40) $heading $name
+                        $seen.Label = & $ruleAt $right $cap $name
+                        $seen.View = & $ruleAt $right $heading $(if ($name -eq 'Perf-Generation') { 'Perf' } else { 'Perf-Generation' })
+                        if ($name -ne 'Perf-SpeedTest') { $seen.Unscrolled = & $ruleAt 0 $heading $name }     # that picture asks for no scroll
+                        if ($name -eq 'Perf-Generation') {
+                            $seen.Stale = & $ruleAt $old $heading $name
+                            $seen.Other = & $ruleAt ((Get-CheckPerfPlace $sv $cap).Layout - $now.Inset - 6) $cap $name
+                        }
+                        $plSeen[$name] = $seen
+                    } finally {
+                        $title.ClearValue([Windows.Controls.TextBlock]::FontSizeProperty); $root.UpdateLayout()
+                        $sv.ScrollToVerticalOffset($old); $root.UpdateLayout()
+                    }
+                }
+            } catch { $plSeen['stop'] = @{ Right = $_.Exception.Message } }
+            foreach ($name in 'Perf', 'Perf-SpeedTest', 'Perf-Generation') {
+                $seen = $plSeen[$name]; $text = if ($seen) { @(foreach ($k in $seen.Keys) { "$k [$($seen[$k])]" }) -join ', ' } else { "not reached $($plSeen['stop'].Right)" }
+                $detail = switch ($name) { 'Perf' { '' } 'Perf-SpeedTest' { 'SpeedTest' } default { 'Generation' } }
+                Assert-Check ($seen -and $seen.Moved -gt 5 -and $seen.Right -ceq '' -and $seen.Detail -ceq $detail) "a page with a taller title above the heading is accepted in its right place (A8R-perf-taller-$name, $text)"
+                $passed = @(if ($seen) { foreach ($k in $seen.Keys) { if ($k -notin 'Moved', 'Right', 'Detail' -and -not $seen[$k]) { $k } } })
+                Assert-Check ($seen -and $seen.Count -eq $(switch ($name) { 'Perf' { 7 } 'Perf-SpeedTest' { 6 } default { 9 } }) -and -not $passed.Count) "a wrong offset, label or view of that page is refused (A8R-perf-wrong-$name, passed [$($passed -join ',')])"
+            }
+            Assert-Check ($plSeen['Perf-Generation'] -and $plSeen['Perf-Generation'].Other -match 'label') "another label in the place of the heading is refused (A8R-perf-label, $($plSeen['Perf-Generation'].Other))"
         } finally {
             $timer.Stop(); $taskTimer.Stop()
             foreach ($key in $script:pages.Keys) { $ui["Nav$key"].Remove_Checked($navHandler) }
@@ -14183,12 +14613,11 @@ if ($SelfTest) {
     finally { $tourStream.Dispose() }
     Assert-Check $tourClosed 'a failed encoder closes its stream (TourA1-close)'
     $pictureStart = $tourSource.Substring(0, $tourSource.IndexOf('    # Exercise the handoff without showing'))
+    $startText = $pictureStart.Substring(0, $pictureStart.IndexOf("`nif (`$SelfTest) {", [StringComparison]::Ordinal))
     $pictureTail = $tourSource.Substring($tourSource.LastIndexOf("`nif (`$Snapshot) {"))
     $isolated = $pictureStart.Contains('$script:pictureMode = [bool]$Snapshot') -and
-        $pictureStart -match '(?s)if \(-not \$script:pictureMode\) \{\s*\$oldDataDir = .*?Copy-PrototypeData .*?\n\}' -and
+        -not @(Get-CheckStartupProblems $startText).Count -and
         $pictureStart -match '(?s)\$saved = if \(-not \$script:pictureMode\) \{ try \{ Get-Content \$settingsFile' -and
-        $pictureStart -match '(?s)if \(-not \$script:pictureMode\) \{\s*\$found = @\(\$RepoDir,.*?Set-RepoDir .*?\n\}' -and
-        $pictureStart -match '(?s)if \(-not \$script:pictureMode\) \{\s*if \(-not \$PSBoundParameters.ContainsKey\(''ModelsDir''\).*?Update-Models.*?Restore-Settings.*?Update-Versions.*?\n\}' -and
         $pictureStart -match '(?m)^function Repair-ProgramsCopy\([^\n]*\) \{\s*if \(\$script:pictureMode -or \$script:pictureActive\) \{ return \}' -and
         $pictureStart -match '(?m)^function Update-Versions \{\s*if \(\$script:pictureMode -or \$script:pictureActive\) \{ return \}' -and
         $pictureStart -match '(?m)^\}\r?\nRepair-ProgramsCopy -AtStart\r?\nUpdate-Versions\r?$' -and
@@ -14197,6 +14626,213 @@ if ($SelfTest) {
         $pictureTail -match '(?s)^.?\s*if \(\$Snapshot\) \{\s+Invoke-PictureTour .*?return\s*\}' -and
         $pictureTail -notmatch 'New-Item|Update-HfJobs|Get-Content|Select-Model|Start-Sleep'
     Assert-Check $isolated 'plain pictures bypass settings, discovery, live startup, the normal loop and compilation (TourA1-start)'
+
+    # The startup rule on changed copies of the script text. Each copy has one change; no copy is run.
+    $startReal = @(Get-CheckStartupProblems $startText)
+    Assert-Check (-not $startReal.Count) "the startup rule accepts the script as it is (A8R-start-real, $($startReal -join '; '))"
+    $startModels = "    Update-Models`n"; $startRestore = "    Restore-Settings`n"; $startRepo = "    [void](Set-RepoDir ([string]`$found))`n"
+    $startEnd = "`n}`nRepair-ProgramsCopy -AtStart`nUpdate-Versions`n"; $startOpen = "if (-not `$script:pictureMode) {`n"
+    $startEntry = "function Update-Versions {`n    if (`$script:pictureMode -or `$script:pictureActive) { return }`n"
+    $startAsk = '    if (-not $PSBoundParameters.ContainsKey(''ModelsDir'')) { $ModelsDir = Get-StartupModelsDir }' + "`n"
+    $startOld = "    `$oldDataDir = Join-Path `$env:LOCALAPPDATA 'LlamaServerGui'`n"; $startCopy = "    Copy-PrototypeData `$oldDataDir `$dataDir`n"
+    # a name, the text to change (its last place), and the new text
+    $startCases = @(
+        @('data', ($startOpen + $startOld), ($startOld.TrimStart() + $startOpen)), @('data-order', ($startOld + $startCopy), ($startCopy + $startOld)),
+        @('data-comment', $startOld, ('    # ' + $startOld.TrimStart())),
+        @('models', $startModels, ("}`nUpdate-Models`n" + $startOpen)), @('restore', $startRestore, ("}`nRestore-Settings`n" + $startOpen)),
+        @('repo', $startRepo, ("}`n[void](Set-RepoDir ([string]`$found))`n" + $startOpen)), @('comment', $startRestore, "    # Restore-Settings`n"),
+        @('quotes', $startRestore, "    'Restore-Settings'`n"), @('function', $startRestore, "    function Restore-Later { Restore-Settings }`n"),
+        @('handler', $startRestore, "    `$later = { Restore-Settings }`n"), @('nested', $startRestore, "    if (`$false) { Restore-Settings }`n"),
+        @('later', $startRestore, ''), @('again', $startEnd, ($startEnd + "Restore-Settings`n")), @('block', $startEnd, ($startEnd + "& { Update-Models }`n")),
+        @('folder', $startAsk, "    `$ModelsDir = Get-StartupModelsDir`n"), @('turned', ($startOpen + $startAsk), ("if (`$script:pictureMode) {`n" + $startAsk)),
+        @('call', $startEnd, "`n}`nRepair-ProgramsCopy -AtStart`n# Update-Versions`n"), @('entry', $startEntry, "function Update-Versions {`n    # if (`$script:pictureMode -or `$script:pictureActive) { return }`n"))
+    foreach ($case in $startCases) {
+        $at = $startText.LastIndexOf($case[1], [StringComparison]::Ordinal)
+        $copy = if ($at -ge 0) { $startText.Remove($at, $case[1].Length).Insert($at, $case[2]) } else { '' }
+        if ($case[0] -eq 'later') { $copy = $copy.Replace($startEnd, $startEnd + $startOpen + $startRestore + "}`n") }
+        $why = if ($copy) { @(Get-CheckStartupProblems $copy) } else { @() }
+        Assert-Check ($why.Count -and $why[0] -cne 'the text does not parse') "a changed startup is refused (A8R-start-$($case[0]), $($why -join '; '))"
+    }
+
+    # The folder of the picture files: where it goes, and what its cleanup touches. Stand-ins answer for the guard, the
+    # drive and the disk: nothing is made or removed here.
+    $pfPick = @(${function:Invoke-CheckPictureTour}.Ast.FindAll({ param($n) $n -is [Management.Automation.Language.AssignmentStatementAst] -and $n.Left.Extent.Text -ceq '$folder' -and $n.Right.Extent.Text.Contains("'forge-picture-test-'") }, $true))
+    $pfAsk = { param([string]$checkTransferTemp, [bool]$blocked)
+        $log = @{ Asked = 0; Path = '' }
+        function Test-UserFileBlocked { $log.Asked++; $blocked }
+        try { $log.Path = [string](& ([scriptblock]::Create($pfPick[0].Right.Extent.Text))) } catch { $log.Path = 'refused' }
+        $log
+    }
+    $pfOther = $env:SystemRoot
+    $pfGood = & $pfAsk $pfOther $false
+    Assert-Check ($pfPick.Count -eq 1 -and [IO.Path]::GetDirectoryName($pfGood.Path) -ceq $pfOther) "the picture folder goes below the parent that the checks chose (A8R-folder-parent, in it $([IO.Path]::GetDirectoryName($pfGood.Path) -ceq $pfOther), guard asked $($pfGood.Asked))"
+    $pfStop = & $pfAsk $pfOther $true
+    Assert-Check ($pfPick.Count -eq 1 -and $pfStop.Path -ceq 'refused' -and $pfStop.Asked) "a protected path gets no picture folder (A8R-folder-blocked, refused $($pfStop.Path -ceq 'refused'), guard asked $($pfStop.Asked))"
+    # the parent: the first folder with file IDs, else the second, else none. Both are only read; the drive answers are stand-ins.
+    $pfVolume = $script:readTransferVolume; $pfReads = [Collections.Generic.List[string]]::new(); $pfChoice = [ordered]@{}
+    try {
+        $script:readTransferVolume = { param($folder) $pfReads.Add($folder); @{ Name = 'NTFS'; HasId = $folder -cin $pfIds } }
+        foreach ($case in 'first', 'second', 'none', 'protected') {
+            $pfIds = switch ($case) { 'first' { $checkTransferTemp, $pfOther } 'none' { } default { , $pfOther } }
+            $want = if ($case -eq 'protected') { $script:userDataDir.TrimEnd('\') } else { $checkTransferTemp }
+            $pfReads.Clear()
+            $got = try { Select-CheckTransferTemp $want $pfOther } catch { $_.Exception.Message }
+            $pfChoice[$case] = "$(switch -CaseSensitive ($got) { $checkTransferTemp { 'first' } $pfOther { 'second' } 'No safe local temporary folder with file IDs.' { 'refused' } default { 'other' } }) $($pfReads.Count)"
+        }
+    } finally { $script:readTransferVolume = $pfVolume }
+    Assert-Check ((@($pfChoice.Values) -join ',') -ceq 'first 1,second 2,refused 2,second 1') "the parent of the picture folder is the configured folder, else the safe one, else none, and a protected folder is not even asked (A8R-folder-choice, $(@($pfChoice.Values) -join ','))"
+
+    # A disk in memory: it notes each change that it is asked for, and holds only what a case puts there.
+    function New-CheckMemoryDisk {
+        $m = @{ Has = @{}; Log = [Collections.Generic.List[string]]::new(); Blocked = @(); Plain = $true; Same = $true; Next = 1; Race = ''; Fault = ''; File = $null }
+        $m.Put = { param($path, $kind) $m.Has[$path] = @{ Kind = $kind; Id = $m.Next++; Bytes = [byte[]]@() } }.GetNewClosure()
+        $m.Disk = @{
+            Kind = { param($path) if ($m.Has.ContainsKey($path)) { $m.Has[$path].Kind } else { 'absent' } }.GetNewClosure()
+            Blocked = { param($path) $path -cin $m.Blocked }.GetNewClosure()
+            Plain = { param($path) $m.Plain }.GetNewClosure()
+            Same = { param($path) $m.Same }.GetNewClosure()
+            Names = { param($path) foreach ($k in @($m.Has.Keys)) { if ([IO.Path]::GetDirectoryName($k) -ceq $path) { [IO.Path]::GetFileName($k) } } }.GetNewClosure()
+            MakeFolder = { param($path) $m.Log.Add('make'); & $m.Put $path 'folder'; if ($m.Race) { & $m.Put ([IO.Path]::Combine($path, $m.Race)) 'file' } }.GetNewClosure()
+            OpenMark = { param($path) $m.Log.Add('make'); & $m.Put $path 'file'
+                $m.File = [IO.MemoryStream]::new(); $m.File | Add-Member -NotePropertyName Id -NotePropertyValue $m.Has[$path].Id; $m.File }.GetNewClosure()
+            ReadMark = { param($path) if ($m.Fault -eq 'facts') { throw 'no facts' }; @{ Id = $m.Has[$path].Id } }.GetNewClosure()
+            ProveMark = { param($file, $facts) if ($m.Fault -eq 'proof') { throw 'no proof' }; if ($m.Fault -ne 'empty proof' -and $file.Id -eq $facts.Id) { $facts.Id } }.GetNewClosure()
+            ReadProof = { param($path, $want) $b = [byte[]]$m.Has[$path].Bytes
+                if ($b.Length -eq $want.Size -and [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($b)) -eq $want.Sha) { $m.Has[$path].Id } }.GetNewClosure()
+            IdOf = { param($proof) [string]$proof }
+            Fits = { param($mark, $path) $mark.Proof -and $m.Has.ContainsKey($path) -and $m.Has[$path].Id -eq $mark.Proof }.GetNewClosure()
+            Free = { param($mark) $mark.File.Dispose() }
+            DropFile = { param($path) $m.Log.Add('drop ' + [IO.Path]::GetFileName($path)); $m.Has.Remove($path) }.GetNewClosure()
+            DropFolder = { param($path) $m.Log.Add('drop ' + [IO.Path]::GetFileName($path)); $m.Has.Remove($path) }.GetNewClosure()
+        }
+        return $m
+    }
+    $pfRoot = Get-CheckTransferPath ('forge-picture-test-' + [guid]::NewGuid().ToString('N'))
+    $pfAt = { param($n) [IO.Path]::Combine($pfRoot, $n) }
+    $pfMade = [ordered]@{}
+    foreach ($case in 'in use', 'link in use', 'root protected', 'file protected', 'linked parent', 'made by another') {
+        $m = New-CheckMemoryDisk
+        switch ($case) {
+            'in use' { & $m.Put $pfRoot 'folder' }
+            'link in use' { & $m.Put $pfRoot 'link' }
+            'root protected' { $m.Blocked = @($pfRoot) }
+            'file protected' { $m.Blocked = @(& $pfAt 'sealed\Update.png') }
+            'linked parent' { $m.Plain = $false }
+            'made by another' { $m.Race = 'other.txt' }
+        }
+        $why = try { [void](New-CheckPictureFolder $pfRoot $m.Disk); 'made' } catch { $_.Exception.Message }
+        $pfMade[$case] = "$(switch ($why) { 'The picture test folder is in use.' { 'in use' } 'Unsafe picture test folder.' { 'unsafe' } default { $why } })|$($m.Log -join '+')"
+    }
+    $pfWant = 'in use|,in use|,unsafe|,unsafe|,unsafe|,in use|make+make+drop owner'
+    Assert-Check ((@($pfMade.Values) -join ',') -ceq $pfWant) "a used, linked or protected place gets no picture folder, and nothing of another program is touched (A8R-folder-make, $(@(foreach ($k in $pfMade.Keys) { "$k $($pfMade[$k])" }) -join '; '))"
+    # The mark of the folder is open before it is proved. When that fails, the stream is closed and nothing is removed.
+    $pfFault = [ordered]@{}
+    foreach ($case in 'facts', 'proof', 'empty proof') {
+        $m = New-CheckMemoryDisk; $m.Fault = $case
+        $why = try { [void](New-CheckPictureFolder $pfRoot $m.Disk); 'made' } catch { $_.Exception.Message }
+        $pfFault[$case] = "$why|$($m.Log -join '+')|$(if ($m.File -and -not $m.File.CanWrite) { 'closed' } else { 'open' })|$($m.Has.Count)"
+    }
+    $pfWant = 'no facts|make+make|closed|2,no proof|make+make|closed|2,Unsafe picture test folder.|make+make|closed|2'
+    Assert-Check ((@($pfFault.Values) -join ',') -ceq $pfWant) "a mark that cannot be proved is closed and its file stays (A8R-folder-fault, $(@(foreach ($k in $pfFault.Keys) { "$k $($pfFault[$k])" }) -join '; '))"
+    # A planned name is no proof: a file or a folder that this test did not make stays, also under such a name.
+    $pfForeign = [ordered]@{}
+    # 'replaced at once' takes the name while the test still holds its new file, 'replaced later' after a write; 'written
+    # into' and 'used again' keep the file, its ID, size and times, with one other byte: found after a write, and before one.
+    foreach ($case in 'Update.png', 'cross', 'read as made', 'replaced at once', 'replaced later', 'written into', 'used again') {
+        $m = New-CheckMemoryDisk
+        $own = New-CheckPictureFolder $pfRoot $m.Disk
+        $path = & $pfAt $(if ($case -eq 'cross') { 'cross' } else { 'Update.png' })
+        if ($case -match '^(replaced|written|used)') { $new = & $m.Disk.OpenMark $path }
+        if ($case -in 'replaced later', 'written into', 'used again') {
+            Add-CheckPictureFile $own 'Update.png' $new; $m.Has[$path].Bytes = [byte[]]@(1); Update-CheckPictureFile $own 'Update.png' @(1)
+        }
+        if ($case -notin 'written into', 'used again') { & $m.Put $path $(if ($case -eq 'cross') { 'folder' } else { 'file' }) }
+        if ($case -ne 'cross') { $m.Has[$path].Bytes = [byte[]]@($(if ($case -in 'written into', 'used again') { 2 } else { 1 })) }
+        $record = $own.Made['Update.png']
+        $m.Log.Clear()
+        $use = try {
+            switch ($case) {
+                { $_ -in 'Update.png', 'used again' } { [void](Get-CheckPictureTarget $own 'Update.png') }
+                'cross' { [void](New-CheckPictureFolder $path $m.Disk $own) }
+                'replaced at once' { Add-CheckPictureFile $own 'Update.png' $new }
+                default { Update-CheckPictureFile $own 'Update.png' @(1) }
+            }
+            'used'
+        } catch { 'refused' }
+        if (-not [object]::ReferenceEquals($record, $own.Made['Update.png'])) { $use += ' new record' }
+        $left = Remove-CheckPictureFolder $own
+        $pfForeign[$case] = "$use|$(if ($left) { 'kept' } else { 'removed' })|$($m.Log -join '+')"
+    }
+    Assert-Check ((@($pfForeign.Values) -join ',') -ceq (@('refused|kept|') * 7 -join ',')) "a file or folder of another program under a planned name stays, and so does the rest (A8R-folder-unmade, $(@(foreach ($k in $pfForeign.Keys) { "$k $($pfForeign[$k])" }) -join '; '))"
+    # The file changed to just the bytes that a comparison asks for: the comparison says so, and the record of the test stays.
+    $m = New-CheckMemoryDisk
+    $own = New-CheckPictureFolder $pfRoot $m.Disk
+    $path = & $pfAt 'Update.png'; $new = & $m.Disk.OpenMark $path
+    Add-CheckPictureFile $own 'Update.png' $new; $m.Has[$path].Bytes = [byte[]]@(1); Update-CheckPictureFile $own 'Update.png' @(1)
+    $record = $own.Made['Update.png']; $want = $record.Want; $sha = $want.Sha
+    $m.Has[$path].Bytes = [byte[]]@(2); $m.Log.Clear()
+    $use = Test-CheckPictureOther $own 'Update.png' @(2)
+    $kept = [object]::ReferenceEquals($record, $own.Made['Update.png']) -and [object]::ReferenceEquals($want, $own.Made['Update.png'].Want) -and $want.Size -eq 1 -and $want.Sha -ceq $sha
+    $left = Remove-CheckPictureFolder $own
+    $pfCompare = "$use|$(if ($kept) { 'same record' } else { 'new record' })|$(if ($left) { 'kept' } else { 'removed' })|$($m.Log -join '+')"
+    Assert-Check ($pfCompare -ceq 'accepted|same record|kept|') "a comparison with other bytes never changes the record that the cleanup uses (A8R-folder-compare, $pfCompare)"
+    # Only a write that was completed gives a new record. 'failed, same bytes' stops before it writes, while another program
+    # puts just the wanted bytes into the file; after 'read back' the picture was written and only its check failed.
+    $pfWrites = [ordered]@{}
+    foreach ($case in 'written', 'read back', 'failed', 'failed, same bytes', 'failed, part written') {
+        $m = New-CheckMemoryDisk
+        $own = New-CheckPictureFolder $pfRoot $m.Disk
+        $path = & $pfAt 'Update.png'; $new = & $m.Disk.OpenMark $path
+        Add-CheckPictureFile $own 'Update.png' $new; $m.Has[$path].Bytes = [byte[]]@(1); Update-CheckPictureFile $own 'Update.png' @(1)
+        $record = $own.Made['Update.png']
+        $use = try {
+            Invoke-CheckPictureWrite $own 'Update.png' @(2, 3) {
+                if ($case -ne 'failed') { $m.Has[$path].Bytes = [byte[]]$(if ($case -eq 'failed, part written') { @(2, 0) } else { @(2, 3) }) }
+                if ($case -eq 'read back') { throw 'The picture on disk differs from the picture that was made.' }
+                if ($case -like 'failed*') { throw 'The existing picture could not be verified.' }
+                'receipt'
+            }
+        } catch { $_.Exception.Message.Split(' ')[2] }
+        $kept = [object]::ReferenceEquals($record, $own.Made['Update.png'])
+        $left = Remove-CheckPictureFolder $own
+        $pfWrites[$case] = "$use|$(if ($kept) { 'same record' } else { 'new record' })|$(if ($left) { 'kept' } else { 'removed' })"
+    }
+    $pfWant = 'receipt|new record|removed', 'on|new record|removed', 'picture|same record|removed', 'picture|same record|kept', 'picture|same record|kept'
+    Assert-Check ((@($pfWrites.Values) -join ',') -ceq ($pfWant -join ',')) "a write that failed never changes the record that the cleanup uses (A8R-folder-failed, $(@(foreach ($k in $pfWrites.Keys) { "$k $($pfWrites[$k])" }) -join '; '))"
+    $pfGone = [ordered]@{}; $pfAsked = [ordered]@{}
+    foreach ($case in 'own', 'other file', 'other file below', 'linked folder', 'linked file', 'replaced', 'replaced below', 'file replaced', 'file changed', 'file gone', 'no mark', 'root is a link', 'moved', 'protected') {
+        $m = New-CheckMemoryDisk
+        $own = New-CheckPictureFolder $pfRoot $m.Disk
+        foreach ($o in @($own) + @(foreach ($n in $checkPictureFolders) { New-CheckPictureFolder (& $pfAt $n) $m.Disk $own })) {
+            foreach ($n in $checkPictureFiles) { $new = & $m.Disk.OpenMark (Get-CheckPictureTarget $o $n); Add-CheckPictureFile $o $n $new; $m.Has[[IO.Path]::Combine($o.Root, $n)].Bytes = [byte[]]@(1); Update-CheckPictureFile $o $n @(1) }
+        }
+        switch ($case) {
+            'other file' { & $m.Put (& $pfAt 'other.txt') 'file' }
+            'other file below' { & $m.Put (& $pfAt 'cross\other.txt') 'file' }
+            'linked folder' { & $m.Put (& $pfAt 'cross') 'link' }
+            'linked file' { & $m.Put (& $pfAt 'Chat.png') 'link' }
+            'replaced' { & $m.Put (& $pfAt 'owner') 'file' }
+            'replaced below' { & $m.Put (& $pfAt 'cross\owner') 'file' }
+            'file replaced' { & $m.Put (& $pfAt 'cross\Chat.png') 'file'; $m.Has[(& $pfAt 'cross\Chat.png')].Bytes = [byte[]]@(1) }
+            'file changed' { $m.Has[(& $pfAt 'cross\Chat.png')].Bytes = [byte[]]@(2) }
+            'file gone' { $m.Has.Remove((& $pfAt 'Chat.png')) }
+            'no mark' { $m.Has.Remove((& $pfAt 'owner')) }
+            'root is a link' { & $m.Put $pfRoot 'link' }
+            'moved' { $m.Same = $false }
+            'protected' { $m.Blocked = @(& $pfAt 'Chat.png') }
+        }
+        $m.Log.Clear(); $count = $m.Has.Count
+        $pfAsked[$case] = try { [void](Get-CheckPictureTarget $own 'Chat.png'); [void](Get-CheckPictureTarget $own.Kids['cross'] 'Chat.png'); 'allowed' } catch { 'refused' }
+        $left = Remove-CheckPictureFolder $own
+        $pfGone[$case] = "$(if ($left) { 'kept' } else { 'removed' }) $($m.Log.Count) $($m.Has.Count - $count)"
+    }
+    $pfBad = @(foreach ($k in $pfGone.Keys) { if ($pfGone[$k] -cne $(if ($k -eq 'own') { 'removed 16 -16' } else { 'kept 0 0' })) { "$k $($pfGone[$k])" } })
+    Assert-Check (-not $pfBad.Count -and $pfGone.Count -eq 14) "the cleanup removes the files that this test made, and nothing at all from a changed, linked, moved or protected folder (A8R-folder-foreign, own $($pfGone['own']), wrong [$($pfBad -join '; ')])"
+    $pfOpen = @($pfAsked.Keys | Where-Object { $pfAsked[$_] -eq 'allowed' }) -join ','
+    Assert-Check ($pfOpen -ceq 'own,other file,other file below') "a picture file is written only while the folder is the one of this test and nothing in its way is a link (A8R-folder-write, allowed $pfOpen)"
+    $pfName = try { [void](Get-CheckPictureTarget (New-CheckPictureFolder $pfRoot (New-CheckMemoryDisk).Disk) 'other.png'); 'allowed' } catch { 'refused' }
+    $pfWild = @(${function:Invoke-CheckPictureTour}.Ast.FindAll({ param($n) $n -is [Management.Automation.Language.CommandAst] -and $n.GetCommandName() -in 'Remove-Item', 'New-Item' }, $true))
+    Assert-Check ($pfName -ceq 'refused' -and -not $pfWild.Count -and -not (Test-Path -LiteralPath $pfRoot)) "a file outside the plan is refused, the picture checks remove no folder with its content, and the cases in memory touched no disk (A8R-folder-plan, commands $($pfWild.Count))"
     $tourTicks = @([regex]::Matches($pictureStart, '(?m)^\$(?:taskT|t)imer\.Add_Tick\(\{ if \(\$script:pictureActive\) \{ return \}'))
     Assert-Check ($tourTicks.Count -eq 2 -and $pictureStart.Contains('$script:onActivated = { if ($script:pictureActive) { return }')) 'both ticks and activation ignore queued work during a picture (TourA1-ticks)'
 
@@ -17006,39 +17642,6 @@ if ($SelfTest) {
             Assert-Check ($clean -eq 4) "real text in the $dsFixSide needs no note even past the cut (C2b-fix-note-valid-$dsFixSide, clean $clean of 4)"
         }
     }
-
-    # File moves still need real IDs. Choose the parent once, before installing any volume stand-in.
-    function Select-CheckTransferTemp([string]$configured, [string]$fallback) {
-        foreach ($candidate in $configured, $fallback) {
-            $path = $candidate.TrimEnd('\')
-            if ($path -cnotmatch '^[A-Za-z]:\\[^\\]' -or (Test-UserFileBlocked $path)) { continue }
-            try {
-                $drive = [IO.DriveInfo]::new([IO.Path]::GetPathRoot($path))
-                if ($drive.DriveType -notin 'Fixed', 'Removable', 'Ram' -or [IO.Path]::GetFullPath($path) -cne $path) { continue }
-                $comparison = [StringComparison]::OrdinalIgnoreCase
-                if (($path + '\').StartsWith($PSScriptRoot + '\', $comparison) -or
-                    ($path + '\').StartsWith($checkLocalData + '\Forge\', $comparison)) { continue }
-                if (-not (Test-DatasetFolders $path) -or -not [IO.Directory]::Exists($path) -or
-                    -not $path.Equals([LlamaGui.FinalPath]::Get($path), $comparison)) { continue }
-                if (-not (Get-TransferVolumeProblem $path)) { return $path }
-            } catch { continue }
-        }
-        throw 'No safe local temporary folder with file IDs.'
-    }
-    function Get-CheckTransferPath([string]$child) {
-        $path = [IO.Path]::Combine($checkTransferTemp, [IO.Path]::GetFileName($child))
-        if ((Test-UserFileBlocked $path) -or -not (Test-DatasetFolders $checkTransferTemp) -or
-            -not [IO.Directory]::Exists($checkTransferTemp)) { throw 'Unsafe transfer test folder.' }
-        return $path
-    }
-    $checkLocalData = [Environment]::GetFolderPath('LocalApplicationData', 'DoNotVerify')
-    $checkUserHome = [Environment]::GetFolderPath('UserProfile', 'DoNotVerify')
-    $checkTempFallback = ''
-    if ($checkUserHome -and $checkLocalData -eq [IO.Path]::Combine($checkUserHome, 'AppData', 'Local')) {
-        $checkTempFallback = [IO.Path]::Combine($checkLocalData, 'Temp')
-    }
-    $checkTransferTemp = Select-CheckTransferTemp ([IO.Path]::GetTempPath()) $checkTempFallback
-    $checkFixtureVolume = { param($folder) return @{ Name = 'NTFS'; HasId = $true } }
 
     # Split index checks. Use the held card directly. No routes, prompts or steps.
     function Invoke-WithDatasetIndex([scriptblock]$casesForIndex) {
