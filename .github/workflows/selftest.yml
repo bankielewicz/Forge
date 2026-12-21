@@ -242,7 +242,7 @@ jobs:
           label = f"{role} Python {sys.version.split()[0]} {sysconfig.get_platform()}"
           if role != "convert":
               raw = Path(lock).read_bytes().replace(b"\r\n", b"\n")
-              need(hashlib.sha256(raw).hexdigest() == "e55316ef05d53d6fd6c3b965d62d29648d8356c62ad758eecda5fa52559deb6d")
+              need(hashlib.sha256(raw).hexdigest() == "15194787fbb29a1912659580141bd37361b1f3e84fc2ecedd34eb7142c3b8625")
           if role == "setup":
               print(label)
               raise SystemExit(0)
@@ -252,7 +252,7 @@ jobs:
           if role == "train":
               pins = dict(re.findall(r"(?m)^([a-z0-9-]+)==(\S+) ", raw.decode("ascii")))
               need(len(pins) == 47)
-              need(pins["torch"] == "2.11.0+cpu")
+              need(pins["torch"] == "2.13.0+cpu")
               need(pins["transformers"] == "5.27.1")
           else:
               pins = {"torch": "2.11.0+cpu", "transformers": "4.57.6"}
@@ -266,7 +266,7 @@ jobs:
               import transformers
 
               available = torch.cuda.is_available()
-              need(torch.__version__ == "2.11.0+cpu")
+              need(torch.__version__ == pins["torch"])
               need(torch.version.cuda is None)
               need(available is False)
               need(transformers.__version__ == pins["transformers"])
@@ -304,7 +304,7 @@ jobs:
           $null = Invoke-Checked 'check-convert' $uv ($uvFlags + @('--offline', 'pip', 'check', '--python', $convertPython))
 
           $trainReport = Invoke-Checked 'measure-train' $trainPython ($probe + @('train', $trainPython))
-          if ($trainReport -cnotmatch '^train Python 3\.12\.\d+ win-amd64 backend=cpu torch=2\.11\.0\+cpu CUDA=False runtime=None transformers=5\.27\.1 bitsandbytes=imported$') { throw 'Wrong train versions' }
+          if ($trainReport -cnotmatch '^train Python 3\.12\.\d+ win-amd64 backend=cpu torch=2\.13\.0\+cpu CUDA=False runtime=None transformers=5\.27\.1 bitsandbytes=imported$') { throw 'Wrong train versions' }
           Write-Host $trainReport
           $convertReport = Invoke-Checked 'measure-convert' $convertPython ($probe + @('convert', $convertPython))
           if ($convertReport -cnotmatch '^convert Python 3\.12\.\d+ win-amd64 backend=cpu torch=2\.11\.0\+cpu CUDA=False runtime=None transformers=4\.57\.6$') { throw 'Wrong convert versions' }
