@@ -2,6 +2,10 @@
 
 What changed in Forge, newest first. The short version, with pictures: [New in Forge](https://bankielewicz.github.io/Forge/whats-new.html).
 
+## Trainer packages
+
+- **Separate lists for NVIDIA and CPU.** The NVIDIA list of the trainer uses PyTorch with CUDA 13.0 and needs a compatible driver. The CPU list is for checks. Both are for CPython 3.12 on Windows x64. The converter keeps its own packages. The **Train** page cannot start a run yet.
+
 ## Datasets preview ([#5](https://github.com/bankielewicz/Forge/pull/5))
 
 - **Browse public datasets.** Open **Datasets** under **Models and data**. Search Hugging Face or try **Chat**, **Questions**, **Code** or **Most downloaded**. This draft cannot open gated datasets.

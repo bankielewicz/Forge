@@ -1,4 +1,5 @@
 import argparse
+import ast
 import builtins
 import hashlib
 import io
@@ -8,6 +9,7 @@ import os
 import re
 import sys
 import tempfile
+import textwrap
 import unittest
 from contextlib import chdir, redirect_stderr, redirect_stdout
 from contextlib import contextmanager
@@ -2231,7 +2233,7 @@ TRAINER_VERSIONS = {
     "rich": "15.0.0",
     "safetensors": "0.8.0",
     "sentencepiece": "0.2.3",
-    "setuptools": "81.0.0",
+    "setuptools": "84.1.0",
     "shellingham": "1.5.4",
     "sympy": "1.14.0",
     "tokenizers": "0.23.3",
@@ -2298,16 +2300,16 @@ class TrainerListTests(unittest.TestCase):
 
     def test_cuda_list_matches_the_reviewed_pins_and_hashes(self):
         self.check_list(
-            "requirements-train.txt", torch="2.11.0+cu128", hashes=861,
-            wheel="7c78215c3af4f62e63f2b2e360f1722fc719b0853c7ac22666483d9810613a4c",
-            digest="a2463bd072e6397b674d51cbf34df1388037afd3d11e8c4154e1bcb9c393977f",
+            "requirements-train.txt", torch="2.13.0+cu130", hashes=841,
+            wheel="2efab1e83604ca628c6d85b9e188c153690980498d1297081a9dad704919303c",
+            digest="3dd6aa0d8f04336ca46f18f2c5c22b52a7a83ea077f7feffa4e91843bac5794f",
         )
 
     def test_cpu_list_matches_the_reviewed_pins_and_hashes(self):
         self.check_list(
-            "requirements-train-cpu.txt", torch="2.11.0+cpu", hashes=868,
-            wheel="1abeaa46fa7532ed35ed79146f4de5d7a9d4b30462c98052ea4ddfe781ea3eca",
-            digest="e55316ef05d53d6fd6c3b965d62d29648d8356c62ad758eecda5fa52559deb6d",
+            "requirements-train-cpu.txt", torch="2.13.0+cpu", hashes=841,
+            wheel="a8b450c1e58e5800e5b4691dac412f8d2d65a1dc3298166f91596603a3531e6f",
+            digest="15194787fbb29a1912659580141bd37361b1f3e84fc2ecedd34eb7142c3b8625",
         )
 
     def test_single_and_continued_pins_keep_all_hashes(self):
@@ -2366,6 +2368,101 @@ class TrainerListTests(unittest.TestCase):
         data = b"My._-Name==1 " + field + b"\nmy-name==2 \\\r\n  " + field
         with self.assertRaisesRegex(ValueError, "Duplicate package my-name"):
             parse_trainer_list(data)
+
+
+SMOKE_JOB = Path(__file__).resolve().parents[1] / ".github" / "workflows" / "selftest.yml"
+
+
+def read_trainer_list(filename):
+    return Path(__file__).with_name(filename).read_bytes().replace(b"\r\n", b"\n")
+
+
+def read_smoke_job():
+    return SMOKE_JOB.read_text(encoding="utf-8")
+
+
+def probe_checks(job):
+    """Read the version probe of the smoke job as data. Nothing in it runs."""
+    programs = re.findall(r"^ *\$measure = @'\n(.*?)\n *'@$", job, re.M | re.S)
+    if len(programs) != 1:
+        raise AssertionError("Expected one version probe")
+    checks, converter = {}, []
+    for node in ast.walk(ast.parse(textwrap.dedent(programs[0]))):
+        if isinstance(node, ast.Assign) and ast.unparse(node.targets[0]) == "pins":
+            if isinstance(node.value, ast.Dict):
+                converter.append({key.value: value.value for key, value
+                                  in zip(node.value.keys, node.value.values)})
+        elif isinstance(node, ast.Call) and ast.unparse(node.func) == "need":
+            check = node.args[0]
+            if isinstance(check, ast.Compare) and isinstance(check.ops[0], (ast.Eq, ast.Is)):
+                checks.setdefault(ast.unparse(check.left), []).append(ast.unparse(check.comparators[0]))
+    return checks, converter
+
+
+def probe_report(role, torch, transformers, extra="", cuda="False", runtime="None"):
+    return (f"{role} Python 3.12.10 win-amd64 backend=cpu torch={torch} CUDA={cuda} "
+            f"runtime={runtime} transformers={transformers}{extra}")
+
+
+class TrainerBackendTests(unittest.TestCase):
+    def test_each_list_allows_one_wheel_of_its_own_build(self):
+        cuda = parse_trainer_list(read_trainer_list("requirements-train.txt"))
+        cpu = parse_trainer_list(read_trainer_list("requirements-train-cpu.txt"))
+        gpu_version, gpu_wheels = cuda.pop("torch")
+        cpu_version, cpu_wheels = cpu.pop("torch")
+        self.assertRegex(gpu_version, r"\A[0-9.]+\+cu[0-9]+\Z")
+        self.assertRegex(cpu_version, r"\A[0-9.]+\+cpu\Z")
+        self.assertEqual(gpu_version.split("+")[0], cpu_version.split("+")[0])
+        self.assertEqual((len(gpu_wheels), len(cpu_wheels)), (1, 1))
+        self.assertNotEqual(gpu_wheels, cpu_wheels)
+        self.assertEqual(cuda, cpu)
+
+    def test_smoke_probe_expects_the_cpu_list_and_a_separate_converter(self):
+        data = read_trainer_list("requirements-train-cpu.txt")
+        pins = parse_trainer_list(data)
+        checks, converter = probe_checks(read_smoke_job())
+        for left, right in {
+            "hashlib.sha256(raw).hexdigest()": repr(hashlib.sha256(data).hexdigest()),
+            "len(pins)": str(len(pins)),
+            "pins['torch']": repr(pins["torch"][0]),
+            "pins['transformers']": repr(pins["transformers"][0]),
+            "dist.version": "version",
+            # Each environment must import the version from its own pins.
+            "torch.__version__": "pins['torch']",
+            "transformers.__version__": "pins['transformers']",
+            "torch.version.cuda": "None",
+            "available": "False",
+        }.items():
+            with self.subTest(check=left):
+                self.assertEqual(checks.get(left), [right])
+        self.assertEqual(converter, [{"torch": "2.11.0+cpu", "transformers": "4.57.6"}])
+
+    def test_smoke_job_accepts_only_the_report_of_each_environment(self):
+        found = re.findall(r"\$(train|convert)Report -cnotmatch '([^']+)'", read_smoke_job())
+        self.assertEqual([role for role, _ in found], ["train", "convert"])
+        patterns = dict(found)
+        pins = parse_trainer_list(read_trainer_list("requirements-train-cpu.txt"))
+        gpu = parse_trainer_list(read_trainer_list("requirements-train.txt"))["torch"][0]
+        good = {
+            "train": (pins["torch"][0], pins["transformers"][0], " bitsandbytes=imported"),
+            "convert": ("2.11.0+cpu", "4.57.6", ""),
+        }
+        for role, (torch, transformers, extra) in good.items():
+            other_torch, other_transformers, _ = good["convert" if role == "train" else "train"]
+            with self.subTest(role=role):
+                self.assertRegex(probe_report(role, torch, transformers, extra), patterns[role])
+            for name, report in {
+                "other torch": probe_report(role, other_torch, transformers, extra),
+                "other transformers": probe_report(role, torch, other_transformers, extra),
+                "generic torch": probe_report(role, torch.split("+")[0], transformers, extra),
+                "NVIDIA torch": probe_report(role, gpu, transformers, extra),
+                "CUDA available": probe_report(role, torch, transformers, extra, cuda="True"),
+                "CUDA runtime": probe_report(role, torch, transformers, extra, runtime="13.0"),
+                "trailing text": probe_report(role, torch, transformers, extra + " more"),
+            }.items():
+                with self.subTest(role=role, wrong=name):
+                    self.assertNotRegex(report, patterns[role])
+        self.assertNotRegex(probe_report("train", *good["train"][:2]), patterns["train"])
 
 
 SMOKE_TOOL = Path(__file__).resolve().parents[1] / "tools" / "Test-Trainer.ps1"
@@ -3196,7 +3293,7 @@ class SmokeJob:
         self.cpu, self.fault = cpu, fault
         self.events, self.commands, self.caches = [], [], []
         self.env = {"SYSTEMROOT": "system", "WINDIR": "windows"}
-        self.versions = dict(torch="2.11.0+cpu" if cpu else "2.11.0+cu128", peft="0.22.0",
+        self.versions = dict(torch="2.13.0+cpu" if cpu else "2.13.0+cu130", peft="0.22.0",
                              transformers="5.27.1", tokenizers="0.23.3", safetensors="0.8.0",
                              pyarrow="26.0.1")
         self.args = [str(SMOKE_TOOL), str(test.source), str(test.train), str(test.convert),
