@@ -3,3 +3,6 @@ bin/
 obj/
 TestResults/
 __pycache__/
+
+# Optional local guidance
+/ADD.md
