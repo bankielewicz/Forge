@@ -519,8 +519,14 @@ function Get-Models([string]$dir, [switch]$LocalList) {
       <Setter Property="FontWeight" Value="SemiBold"/><Setter Property="MinHeight" Value="16"/>
       <Setter Property="Margin" Value="12,12,0,4"/>
     </Style>
+    <!-- the frame that shows where the keyboard is, in the header, the menu, Home and the view of the layouts -->
+    <Style x:Key="ShellFocus">
+      <Setter Property="Control.Template"><Setter.Value><ControlTemplate>
+        <Rectangle Margin="-3" Stroke="#FFC79A" StrokeThickness="2" RadiusX="10" RadiusY="10" SnapsToDevicePixels="True"/>
+      </ControlTemplate></Setter.Value></Setter>
+    </Style>
     <Style x:Key="Nav" TargetType="RadioButton">
-      <Setter Property="Foreground" Value="{StaticResource Soft}"/><Setter Property="Margin" Value="0,0,0,4"/><Setter Property="Cursor" Value="Hand"/>
+      <Setter Property="FocusVisualStyle" Value="{StaticResource ShellFocus}"/><Setter Property="Foreground" Value="{StaticResource Soft}"/><Setter Property="Margin" Value="0,0,0,4"/><Setter Property="Cursor" Value="Hand"/>
       <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="RadioButton">
         <Border x:Name="b" CornerRadius="8" Padding="12,10" Background="Transparent">
           <StackPanel Orientation="Horizontal">
@@ -615,22 +621,135 @@ function Get-Models([string]$dir, [switch]$LocalList) {
         </Trigger>
       </Style.Triggers>
     </Style>
+
+    <!-- the header, the menu of the other layouts, Home and the view of the layouts -->
+    <Style x:Key="ShellBtn" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}"><Setter Property="FocusVisualStyle" Value="{StaticResource ShellFocus}"/></Style>
+    <Style x:Key="ShellPri" TargetType="Button" BasedOn="{StaticResource Pri}"><Setter Property="FocusVisualStyle" Value="{StaticResource ShellFocus}"/></Style>
+    <Style x:Key="ShellLink" TargetType="Button">
+      <Setter Property="FocusVisualStyle" Value="{StaticResource ShellFocus}"/><Setter Property="Foreground" Value="{StaticResource Ember}"/><Setter Property="Cursor" Value="Hand"/><Setter Property="MinHeight" Value="28"/>
+      <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="Button">
+        <Border Background="Transparent" Padding="6,0"><ContentPresenter VerticalAlignment="Center"/></Border>
+      </ControlTemplate></Setter.Value></Setter>
+      <Style.Triggers><Trigger Property="IsMouseOver" Value="True"><Setter Property="Foreground" Value="#FFC79A"/></Trigger></Style.Triggers>
+    </Style>
+    <Style x:Key="HomeCard" TargetType="Button">
+      <Setter Property="FocusVisualStyle" Value="{StaticResource ShellFocus}"/><Setter Property="Foreground" Value="{StaticResource Text}"/><Setter Property="Cursor" Value="Hand"/><Setter Property="Width" Value="250"/><Setter Property="Margin" Value="0,0,14,14"/>
+      <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="Button">
+        <Border x:Name="bd" Background="{StaticResource Panel}" BorderBrush="{StaticResource Line}" BorderThickness="1" CornerRadius="12" Padding="16,12"><ContentPresenter VerticalAlignment="Top"/></Border>
+        <ControlTemplate.Triggers>
+          <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="bd" Property="BorderBrush" Value="#596170"/></Trigger>
+          <Trigger Property="IsPressed" Value="True"><Setter TargetName="bd" Property="Background" Value="{StaticResource Raised}"/></Trigger>
+        </ControlTemplate.Triggers>
+      </ControlTemplate></Setter.Value></Setter>
+    </Style>
+    <Style x:Key="LayoutTab" TargetType="RadioButton">
+      <Setter Property="FocusVisualStyle" Value="{StaticResource ShellFocus}"/><Setter Property="Foreground" Value="{StaticResource Soft}"/><Setter Property="Cursor" Value="Hand"/><Setter Property="FontSize" Value="12"/>
+      <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="RadioButton">
+        <Border x:Name="b" Background="Transparent" CornerRadius="7" Padding="9,6"><ContentPresenter VerticalAlignment="Center"/></Border>
+        <ControlTemplate.Triggers>
+          <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="b" Property="Background" Value="#20242B"/></Trigger>
+          <Trigger Property="IsChecked" Value="True"><Setter TargetName="b" Property="Background" Value="{StaticResource Ember}"/><Setter Property="Foreground" Value="{StaticResource EmberText}"/><Setter Property="FontWeight" Value="SemiBold"/></Trigger>
+        </ControlTemplate.Triggers>
+      </ControlTemplate></Setter.Value></Setter>
+    </Style>
+    <Style x:Key="LayoutOption" TargetType="RadioButton">
+      <Setter Property="FocusVisualStyle" Value="{StaticResource ShellFocus}"/><Setter Property="Foreground" Value="{StaticResource Text}"/><Setter Property="Cursor" Value="Hand"/><Setter Property="FontWeight" Value="Medium"/>
+      <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="RadioButton">
+        <Border x:Name="b" Background="{StaticResource Raised}" BorderBrush="{StaticResource Line2}" BorderThickness="1" CornerRadius="8" Padding="16,9"><ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/></Border>
+        <ControlTemplate.Triggers>
+          <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="b" Property="Background" Value="#2D323C"/></Trigger>
+          <Trigger Property="IsChecked" Value="True"><Setter TargetName="b" Property="Background" Value="#3A2617"/><Setter TargetName="b" Property="BorderBrush" Value="{StaticResource Ember}"/><Setter Property="Foreground" Value="#FFD9B8"/></Trigger>
+        </ControlTemplate.Triggers>
+      </ControlTemplate></Setter.Value></Setter>
+    </Style>
+    <!-- an entry of Quick actions, and a row of Choose a model -->
+    <Style x:Key="ActionRow" TargetType="Button">
+      <Setter Property="FocusVisualStyle" Value="{StaticResource ShellFocus}"/><Setter Property="Foreground" Value="{StaticResource Text}"/><Setter Property="Cursor" Value="Hand"/>
+      <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="Button">
+        <Border x:Name="b" Background="{StaticResource Panel}" BorderBrush="{StaticResource Line}" BorderThickness="0,0,0,1" Padding="6,11"><ContentPresenter VerticalAlignment="Center"/></Border>
+        <ControlTemplate.Triggers>
+          <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="b" Property="Background" Value="{StaticResource Raised}"/></Trigger>
+          <Trigger Property="IsPressed" Value="True"><Setter TargetName="b" Property="Background" Value="{StaticResource Bg}"/></Trigger>
+          <Trigger Property="IsEnabled" Value="False"><Setter Property="Foreground" Value="{StaticResource Muted}"/></Trigger>
+        </ControlTemplate.Triggers>
+      </ControlTemplate></Setter.Value></Setter>
+    </Style>
+    <Style x:Key="ChoiceRow" TargetType="ListBoxItem">
+      <Setter Property="FocusVisualStyle" Value="{StaticResource ShellFocus}"/><Setter Property="Foreground" Value="{StaticResource Text}"/><Setter Property="Margin" Value="0,0,0,8"/>
+      <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="ListBoxItem">
+        <Border x:Name="b" Background="{StaticResource Raised}" BorderBrush="{StaticResource Line2}" BorderThickness="1" CornerRadius="8" Padding="12,10">
+          <DockPanel>
+            <Path x:Name="tick" DockPanel.Dock="Right" Data="M4 10.5l4 4 8-9" Stroke="{StaticResource Ember}" StrokeThickness="2" Width="20" Height="20" Margin="10,0,0,0" VerticalAlignment="Center" Visibility="Hidden"/>
+            <ContentPresenter VerticalAlignment="Center"/>
+          </DockPanel></Border>
+        <ControlTemplate.Triggers>
+          <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="b" Property="BorderBrush" Value="#596170"/></Trigger>
+          <Trigger Property="IsSelected" Value="True"><Setter TargetName="b" Property="Background" Value="#3A2617"/><Setter TargetName="b" Property="BorderBrush" Value="{StaticResource Ember}"/><Setter TargetName="tick" Property="Visibility" Value="Visible"/></Trigger>
+        </ControlTemplate.Triggers>
+      </ControlTemplate></Setter.Value></Setter>
+    </Style>
+    <Style x:Key="NavTop" TargetType="RadioButton">
+      <Setter Property="FocusVisualStyle" Value="{StaticResource ShellFocus}"/><Setter Property="Foreground" Value="{StaticResource Soft}"/><Setter Property="Cursor" Value="Hand"/>
+      <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="RadioButton">
+        <Border x:Name="b" Background="Transparent" BorderBrush="Transparent" BorderThickness="0,0,0,2" Padding="11,9,11,8"><ContentPresenter VerticalAlignment="Center"/></Border>
+        <ControlTemplate.Triggers>
+          <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="b" Property="Background" Value="#20242B"/></Trigger>
+          <Trigger Property="IsChecked" Value="True"><Setter TargetName="b" Property="BorderBrush" Value="{StaticResource Ember}"/><Setter Property="Foreground" Value="{StaticResource Ember}"/><Setter Property="FontWeight" Value="SemiBold"/></Trigger>
+        </ControlTemplate.Triggers>
+      </ControlTemplate></Setter.Value></Setter>
+    </Style>
+    <Style x:Key="NavRail" TargetType="RadioButton">
+      <Setter Property="FocusVisualStyle" Value="{StaticResource ShellFocus}"/><Setter Property="Foreground" Value="{StaticResource Soft}"/><Setter Property="Cursor" Value="Hand"/><Setter Property="FontSize" Value="11"/><Setter Property="Margin" Value="0,0,0,2"/>
+      <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="RadioButton">
+        <Border x:Name="b" CornerRadius="8" Padding="2,6" Background="Transparent">
+          <StackPanel>
+            <Path x:Name="ico" Data="{Binding Tag, RelativeSource={RelativeSource TemplatedParent}}" Stroke="{StaticResource Soft}" StrokeThickness="1.6" StrokeLineJoin="Round" StrokeStartLineCap="Round" StrokeEndLineCap="Round" Width="20" Height="20" Margin="0,0,0,2" HorizontalAlignment="Center"/>
+            <ContentPresenter HorizontalAlignment="Center"/>
+          </StackPanel></Border>
+        <ControlTemplate.Triggers>
+          <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="b" Property="Background" Value="#20242B"/></Trigger>
+          <Trigger Property="IsChecked" Value="True"><Setter TargetName="b" Property="Background" Value="#2A2F38"/><Setter TargetName="ico" Property="Stroke" Value="{StaticResource Ember}"/><Setter Property="Foreground" Value="#FFFFFF"/></Trigger>
+        </ControlTemplate.Triggers>
+      </ControlTemplate></Setter.Value></Setter>
+    </Style>
+    <Style x:Key="NavMore" TargetType="ToggleButton">
+      <Setter Property="FocusVisualStyle" Value="{StaticResource ShellFocus}"/><Setter Property="Foreground" Value="{StaticResource Soft}"/><Setter Property="Cursor" Value="Hand"/>
+      <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="ToggleButton">
+        <Border x:Name="b" Background="Transparent" Padding="11,9,11,10">
+          <StackPanel Orientation="Horizontal"><ContentPresenter VerticalAlignment="Center"/><Path x:Name="arrow" Data="M0 0 4 4 8 0" Stroke="{StaticResource Soft}" StrokeThickness="1.6" Margin="7,2,0,0" VerticalAlignment="Center"/></StackPanel></Border>
+        <ControlTemplate.Triggers>
+          <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="b" Property="Background" Value="#20242B"/></Trigger>
+          <Trigger Property="IsChecked" Value="True"><Setter TargetName="arrow" Property="Data" Value="M0 4 4 0 8 4"/></Trigger>
+        </ControlTemplate.Triggers>
+      </ControlTemplate></Setter.Value></Setter>
+    </Style>
   </Window.Resources>
 
   <DockPanel Background="{StaticResource Bg}">
     <Border DockPanel.Dock="Top" Background="{StaticResource Panel}" BorderBrush="{StaticResource Line}" BorderThickness="0" Padding="18,11">
       <DockPanel>
-        <StackPanel DockPanel.Dock="Left" Orientation="Horizontal" Margin="0,0,24,0" VerticalAlignment="Center">
+        <StackPanel DockPanel.Dock="Left" Orientation="Horizontal" Margin="0,0,16,0" VerticalAlignment="Center">
           <Border Width="28" Height="28" CornerRadius="7" Background="{StaticResource Ember}"><Path Fill="#1A1206" Data="M7 10h14v3h-4v2.5c0 1.4 1.1 2.5 2.5 2.5H21v2H9v-2h1.5c1.4 0 2.5-1.1 2.5-2.5V13H7z"/></Border>
           <TextBlock Text="Forge" FontFamily="{StaticResource Head}" FontSize="20" FontWeight="Bold" Margin="10,0,0,0" VerticalAlignment="Center"/>
         </StackPanel>
+        <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center" Margin="14,0,0,0">
+          <Button x:Name="ActionsBtn" Style="{StaticResource ShellBtn}" Padding="7,0" Margin="0,0,6,0" AutomationProperties.Name="Quick actions" AutomationProperties.HelpText="Shows all tasks with a search. Ctrl+K does the same." ToolTip="Quick actions (Ctrl+K)"><Path Data="M8.5 3a5.5 5.5 0 1 1 0 11a5.5 5.5 0 1 1 0-11M12.6 12.6 17 17" Stroke="{StaticResource Soft}" StrokeThickness="1.6" StrokeStartLineCap="Round" StrokeEndLineCap="Round" Width="20" Height="20"/></Button>
+          <Border Background="{StaticResource Bg}" BorderBrush="{StaticResource Line2}" BorderThickness="1" CornerRadius="9" Padding="2" VerticalAlignment="Center">
+            <StackPanel Orientation="Horizontal">
+              <RadioButton x:Name="LayoutSimple" GroupName="layout" Style="{StaticResource LayoutTab}" Content="Simple" AutomationProperties.Name="Simple layout" AutomationProperties.HelpText="A guide for each task."/>
+              <RadioButton x:Name="LayoutNormal" GroupName="layout" Style="{StaticResource LayoutTab}" Content="Normal" IsChecked="True" AutomationProperties.Name="Normal layout" AutomationProperties.HelpText="Your everyday workspace."/>
+              <RadioButton x:Name="LayoutDeveloper" GroupName="layout" Style="{StaticResource LayoutTab}" Content="Developer" AutomationProperties.Name="Developer layout" AutomationProperties.HelpText="Details beside your work."/>
+            </StackPanel>
+          </Border>
+          <Button x:Name="LayoutViewBtn" Style="{StaticResource ShellBtn}" Padding="7,0" Margin="6,0,0,0" AutomationProperties.Name="Workspace layout" AutomationProperties.HelpText="Shows the three layouts side by side." ToolTip="Workspace layout"><Path Data="M2.5 3.5h15v13h-15zM8 3.5v13M8 9h9.5" Stroke="{StaticResource Soft}" StrokeThickness="1.6" StrokeLineJoin="Round" Width="20" Height="20"/></Button>
+        </StackPanel>
         <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
           <Border x:Name="StatePill" Background="#2A2F38" CornerRadius="14" Padding="12,5" Margin="0,0,12,0" VerticalAlignment="Center"><TextBlock x:Name="StateText" Text="Stopped" FontWeight="Medium"/></Border>
-          <Button x:Name="StartBtn" Content="Start" Style="{StaticResource Pri}"/>
-          <Button x:Name="StopBtn" Content="Stop" IsEnabled="False" Margin="0"/>
+          <Button x:Name="StartBtn" Content="Start" Style="{StaticResource ShellPri}"/>
+          <Button x:Name="StopBtn" Content="Stop" Style="{StaticResource ShellBtn}" IsEnabled="False" Margin="0"/>
         </StackPanel>
-        <Button x:Name="RescanBtn" DockPanel.Dock="Right" Content="Rescan" Margin="8,0,20,0"/>
-        <ComboBox x:Name="ModelBox" DisplayMemberPath="Label" VerticalAlignment="Center" MaxWidth="560" HorizontalAlignment="Stretch"/>
+        <Button x:Name="RescanBtn" DockPanel.Dock="Right" Content="Rescan" Style="{StaticResource ShellBtn}" Margin="8,0,12,0"/>
+        <ComboBox x:Name="ModelBox" DisplayMemberPath="Label" AutomationProperties.Name="Model" FocusVisualStyle="{StaticResource ShellFocus}" VerticalAlignment="Center" MaxWidth="560" HorizontalAlignment="Stretch"/>
       </DockPanel>
     </Border>
     <ProgressBar x:Name="TopLoadBar" DockPanel.Dock="Top" Height="3" Minimum="0" Maximum="100" Value="0" Background="{StaticResource Line}" Foreground="{StaticResource Ember}" BorderThickness="0"/>
@@ -651,7 +770,10 @@ function Get-Models([string]$dir, [switch]$LocalList) {
         <TextBlock x:Name="SpeedText" Text="Speed: -"/>
       </DockPanel>
     </Border>
-    <Border DockPanel.Dock="Left" Width="212" BorderBrush="{StaticResource Line}" BorderThickness="0,0,1,0" Padding="12,16">
+    <Border x:Name="NavSide" DockPanel.Dock="Left" Width="212" BorderBrush="{StaticResource Line}" BorderThickness="0,0,1,0" Padding="12,10">
+      <ScrollViewer VerticalScrollBarVisibility="Auto" Focusable="False">
+      <StackPanel x:Name="NavStack">
+      <RadioButton x:Name="NavHome" GroupName="nav" Style="{StaticResource Nav}" Tag="M3.5 9.5 10 4l6.5 5.5M5.5 8.5V16h9V8.5" Content="Home"/>
       <StackPanel x:Name="NavList">
         <TextBlock Text="RUN" Style="{StaticResource NavGroup}" Margin="12,2,0,4"/>
         <RadioButton x:Name="NavServer" GroupName="nav" Style="{StaticResource Nav}" Tag="M3 4h14v5H3zM3 11h14v5H3zM6 6.5h.1M6 13.5h.1" Content="Server" IsChecked="True"/>
@@ -665,6 +787,9 @@ function Get-Models([string]$dir, [switch]$LocalList) {
         <RadioButton x:Name="NavUpdate" GroupName="nav" Style="{StaticResource Nav}" Tag="M10 3v9M6.5 8.5 10 12l3.5-3.5M4 16h12" Content="Update"/>
         <RadioButton x:Name="NavSetup" GroupName="nav" Style="{StaticResource Nav}" Tag="M4 10.5l4 4 8-9" Content="Setup"/>
       </StackPanel>
+      <ToggleButton x:Name="MoreBtn" Style="{StaticResource NavMore}" Content="More" Visibility="Collapsed" AutomationProperties.HelpText="Shows the entries Server and Update."/>
+      </StackPanel>
+      </ScrollViewer>
     </Border>
     <Grid>
       <!-- Server -->
@@ -1192,6 +1317,229 @@ function Get-Models([string]$dir, [switch]$LocalList) {
           </Grid>
         </Border>
       </Grid>
+
+      <!-- Home: the next step, with the parts of the three layouts (Set-WorkspaceLayout, Update-Home) -->
+      <ScrollViewer x:Name="PageHome" Visibility="Collapsed" VerticalScrollBarVisibility="Auto" Focusable="False" Background="{StaticResource Bg}">
+        <Grid Margin="26,22,12,8">
+          <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+          <StackPanel x:Name="HomeMain">
+            <TextBlock x:Name="HomeTitle" Text="Workspace" Style="{StaticResource H1}" TextWrapping="Wrap"/>
+            <TextBlock x:Name="HomeLead" Text="Your model, your server and your next task." Foreground="{StaticResource Muted}" TextWrapping="Wrap" Margin="0,3,14,0"/>
+            <Border Style="{StaticResource Card}" Padding="24,20" Margin="0,16,14,18">
+              <Grid>
+                <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                <StackPanel VerticalAlignment="Center">
+                  <Border x:Name="HomeChip" HorizontalAlignment="Left" CornerRadius="12" Padding="11,4" Background="#2A2F38"><TextBlock x:Name="HomeChipText" Text="Stopped" FontSize="12.5" TextWrapping="Wrap"/></Border>
+                  <TextBlock x:Name="HomeModelName" Text="No model yet" FontFamily="{StaticResource Head}" FontSize="22" FontWeight="SemiBold" TextWrapping="Wrap" Margin="0,12,0,0"/>
+                  <TextBlock x:Name="HomeModelFacts" Text="" Foreground="{StaticResource Soft}" TextWrapping="Wrap" Margin="0,4,0,0" Visibility="Collapsed"/>
+                  <TextBlock x:Name="HomeNext" Text="" Foreground="{StaticResource Muted}" TextWrapping="Wrap" Margin="0,8,0,0"/>
+                  <TextBlock x:Name="HomeReason" Text="" Foreground="#FFB27D" TextWrapping="Wrap" Margin="0,8,0,0" Visibility="Collapsed" AutomationProperties.LiveSetting="Assertive"/>
+                  <WrapPanel Margin="0,8,0,0">
+                    <!-- One button for each action, in the same place: Update-Home shows one of them -->
+                    <Button x:Name="HomeStartBtn" Content="Start server" Style="{StaticResource ShellPri}" Margin="0,8,8,0"/>
+                    <Button x:Name="HomeFindBtn" Content="Find a model" Style="{StaticResource ShellPri}" Margin="0,8,8,0" Visibility="Collapsed"/>
+                    <Button x:Name="HomeChatBtn" Content="Open chat" Style="{StaticResource ShellPri}" Margin="0,8,8,0" Visibility="Collapsed"/>
+                    <Button x:Name="HomeServerBtn" Content="View server" Style="{StaticResource ShellPri}" Margin="0,8,8,0" Visibility="Collapsed"/>
+                    <Button x:Name="HomeModelBtn" Content="Change model" Style="{StaticResource ShellBtn}" Margin="0,8,8,0"/>
+                    <Button x:Name="HomeActionsBtn" Content="All actions" Style="{StaticResource ShellBtn}" Margin="0,8,8,0" AutomationProperties.HelpText="Shows all tasks with a search. Ctrl+K does the same."/>
+                  </WrapPanel>
+                </StackPanel>
+                <Image x:Name="ArtInference" Grid.Column="1" Width="200" Height="200" Margin="16,0,0,0" Stretch="Uniform" VerticalAlignment="Center" AutomationProperties.Name="A drawing of a computer chip"/>
+              </Grid>
+            </Border>
+            <DockPanel Margin="0,0,14,10">
+              <Button x:Name="HomeSetupBtn" DockPanel.Dock="Right" Content="Set up a new computer" Style="{StaticResource ShellLink}" Visibility="Collapsed" AutomationProperties.HelpText="Opens the Setup page."/>
+              <TextBlock x:Name="HomeMore" Text="Tasks" Style="{StaticResource H2}" Margin="0" TextWrapping="Wrap" VerticalAlignment="Center"/>
+            </DockPanel>
+            <WrapPanel x:Name="HomeCards">
+            <Button x:Name="HomeCardChat" Tag="Normal Developer" Style="{StaticResource HomeCard}" AutomationProperties.Name="Open chat" AutomationProperties.HelpText="Write to the model on the Chat page.">
+              <StackPanel>
+                <Image x:Name="ArtDialogue" Width="92" Height="92" HorizontalAlignment="Left" Stretch="Uniform" AutomationProperties.Name="A drawing of two speech bubbles"/>
+                <TextBlock Text="Open chat" FontFamily="{StaticResource Head}" FontSize="15.5" FontWeight="SemiBold" TextWrapping="Wrap" Margin="0,8,0,0"/>
+                <TextBlock Text="Write to the model on the Chat page." Foreground="{StaticResource Muted}" FontSize="12.5" TextWrapping="Wrap" Margin="0,4,0,0"/>
+              </StackPanel>
+            </Button>
+            <Button x:Name="HomeCardModels" Tag="Simple Normal Developer" Style="{StaticResource HomeCard}" AutomationProperties.Name="Find a model" AutomationProperties.HelpText="Choose one that fits this computer.">
+              <StackPanel>
+                <Image x:Name="ArtDataset" Width="92" Height="92" HorizontalAlignment="Left" Stretch="Uniform" AutomationProperties.Name="A drawing of stacked data"/>
+                <TextBlock Text="Find a model" FontFamily="{StaticResource Head}" FontSize="15.5" FontWeight="SemiBold" TextWrapping="Wrap" Margin="0,8,0,0"/>
+                <TextBlock Text="Choose one that fits this computer." Foreground="{StaticResource Muted}" FontSize="12.5" TextWrapping="Wrap" Margin="0,4,0,0"/>
+              </StackPanel>
+            </Button>
+            <Button x:Name="HomeCardLearn" Tag="Simple" Style="{StaticResource HomeCard}" AutomationProperties.Name="Train with examples" AutomationProperties.HelpText="See the Train page. Training is not ready yet.">
+              <StackPanel>
+                <Image x:Name="ArtLearning" Width="92" Height="92" HorizontalAlignment="Left" Stretch="Uniform" AutomationProperties.Name="A drawing of a folded ribbon"/>
+                <TextBlock Text="Train with examples" FontFamily="{StaticResource Head}" FontSize="15.5" FontWeight="SemiBold" TextWrapping="Wrap" Margin="0,8,0,0"/>
+                <TextBlock Text="See the Train page. Training is not ready yet." Foreground="{StaticResource Muted}" FontSize="12.5" TextWrapping="Wrap" Margin="0,4,0,0"/>
+              </StackPanel>
+            </Button>
+            <Button x:Name="HomeCardTrain" Tag="Normal Developer" Style="{StaticResource HomeCard}" AutomationProperties.Name="Train adapter" AutomationProperties.HelpText="See the Train page. Training is not ready yet.">
+              <StackPanel>
+                <Image x:Name="ArtAdapter" Width="92" Height="92" HorizontalAlignment="Left" Stretch="Uniform" AutomationProperties.Name="A drawing of a part on a model"/>
+                <TextBlock Text="Train adapter" FontFamily="{StaticResource Head}" FontSize="15.5" FontWeight="SemiBold" TextWrapping="Wrap" Margin="0,8,0,0"/>
+                <TextBlock Text="See the Train page. Training is not ready yet." Foreground="{StaticResource Muted}" FontSize="12.5" TextWrapping="Wrap" Margin="0,4,0,0"/>
+              </StackPanel>
+            </Button>
+            <Button x:Name="HomeCardSpeed" Tag="Simple" Style="{StaticResource HomeCard}" AutomationProperties.Name="Improve speed" AutomationProperties.HelpText="Compare settings on the Performance page.">
+              <StackPanel>
+                <Image x:Name="ArtTuning" Width="92" Height="92" HorizontalAlignment="Left" Stretch="Uniform" AutomationProperties.Name="A drawing of a speed dial"/>
+                <TextBlock Text="Improve speed" FontFamily="{StaticResource Head}" FontSize="15.5" FontWeight="SemiBold" TextWrapping="Wrap" Margin="0,8,0,0"/>
+                <TextBlock Text="Compare settings on the Performance page." Foreground="{StaticResource Muted}" FontSize="12.5" TextWrapping="Wrap" Margin="0,4,0,0"/>
+              </StackPanel>
+            </Button>
+            <Button x:Name="HomeCardTest" Tag="Normal Developer" Style="{StaticResource HomeCard}" AutomationProperties.Name="Test speed" AutomationProperties.HelpText="Compare settings on the Performance page.">
+              <StackPanel>
+                <Image x:Name="ArtTuning2" Width="92" Height="92" HorizontalAlignment="Left" Stretch="Uniform" AutomationProperties.Name="A drawing of a speed dial"/>
+                <TextBlock Text="Test speed" FontFamily="{StaticResource Head}" FontSize="15.5" FontWeight="SemiBold" TextWrapping="Wrap" Margin="0,8,0,0"/>
+                <TextBlock Text="Compare settings on the Performance page." Foreground="{StaticResource Muted}" FontSize="12.5" TextWrapping="Wrap" Margin="0,4,0,0"/>
+              </StackPanel>
+            </Button>
+            </WrapPanel>
+          </StackPanel>
+          <Border x:Name="HomeDetails" Grid.Column="1" Style="{StaticResource Card}" Width="248" Margin="0,0,14,14" VerticalAlignment="Top" Visibility="Collapsed">
+            <StackPanel>
+              <TextBlock Text="Server context" Style="{StaticResource H2}" Margin="0,0,0,4"/>
+              <TextBlock Text="The next start uses these values." Style="{StaticResource Hint}"/>
+            <DockPanel Margin="0,8,0,0"><TextBlock Text="llama.cpp" DockPanel.Dock="Left" Foreground="{StaticResource Muted}" Margin="0,0,10,0"/><TextBlock x:Name="HomeEngine" Text="-" TextWrapping="Wrap" TextAlignment="Right"/></DockPanel>
+            <DockPanel Margin="0,8,0,0"><TextBlock Text="Context" DockPanel.Dock="Left" Foreground="{StaticResource Muted}" Margin="0,0,10,0"/><TextBlock x:Name="HomeCtx" Text="-" TextWrapping="Wrap" TextAlignment="Right"/></DockPanel>
+            <DockPanel Margin="0,8,0,0"><TextBlock Text="GPU layers" DockPanel.Dock="Left" Foreground="{StaticResource Muted}" Margin="0,0,10,0"/><TextBlock x:Name="HomeLayers" Text="-" TextWrapping="Wrap" TextAlignment="Right"/></DockPanel>
+            <DockPanel Margin="0,8,0,0"><TextBlock Text="Threads" DockPanel.Dock="Left" Foreground="{StaticResource Muted}" Margin="0,0,10,0"/><TextBlock x:Name="HomeThreads" Text="-" TextWrapping="Wrap" TextAlignment="Right"/></DockPanel>
+            <DockPanel Margin="0,8,0,0"><TextBlock Text="Slots" DockPanel.Dock="Left" Foreground="{StaticResource Muted}" Margin="0,0,10,0"/><TextBlock x:Name="HomeSlots" Text="-" TextWrapping="Wrap" TextAlignment="Right"/></DockPanel>
+            <DockPanel Margin="0,8,0,0"><TextBlock Text="Port" DockPanel.Dock="Left" Foreground="{StaticResource Muted}" Margin="0,0,10,0"/><TextBlock x:Name="HomePort" Text="-" TextWrapping="Wrap" TextAlignment="Right"/></DockPanel>
+              <Button x:Name="HomeEditBtn" Content="Edit settings" Style="{StaticResource ShellBtn}" Margin="0,16,0,0" HorizontalAlignment="Left" AutomationProperties.HelpText="Opens the Performance page."/>
+            </StackPanel>
+          </Border>
+        </Grid>
+      </ScrollViewer>
+
+      <!-- The view of the three layouts. It lies over the open page, which stays as it is (Open-LayoutView) -->
+      <Grid x:Name="LayoutView" Visibility="Collapsed" Background="{StaticResource Bg}" KeyboardNavigation.TabNavigation="Cycle">
+        <ScrollViewer VerticalScrollBarVisibility="Auto" Focusable="False">
+          <StackPanel Margin="26,22,12,8">
+            <DockPanel Margin="0,0,14,16">
+              <Button x:Name="LayoutDoneBtn" DockPanel.Dock="Right" Content="Done" Style="{StaticResource ShellPri}" Margin="16,0,0,0" VerticalAlignment="Top" AutomationProperties.HelpText="Goes back to the open page. The Escape key does the same."/>
+              <StackPanel>
+                <TextBlock Text="Workspace layout" Style="{StaticResource H1}" TextWrapping="Wrap"/>
+                <TextBlock Text="Change the level of detail. The page you are on stays open." Foreground="{StaticResource Muted}" TextWrapping="Wrap" Margin="0,3,0,0"/>
+              </StackPanel>
+            </DockPanel>
+            <WrapPanel>
+          <Border x:Name="LayoutCardSimple" Style="{StaticResource Card}" Width="268" Margin="0,0,14,14">
+            <StackPanel>
+              <TextBlock Text="Simple" Style="{StaticResource H2}" Margin="0,0,0,10"/>
+              <Border Background="#0F1116" BorderBrush="{StaticResource Line}" BorderThickness="1" CornerRadius="8" HorizontalAlignment="Left"><Canvas Width="230" Height="110"><Rectangle Canvas.Left="8" Canvas.Top="8" Width="214" Height="10" RadiusX="3" RadiusY="3" Fill="#2E333D"/><Rectangle Canvas.Left="8" Canvas.Top="26" Width="214" Height="40" RadiusX="3" RadiusY="3" Fill="#2E333D"/><Rectangle Canvas.Left="16" Canvas.Top="34" Width="90" Height="7" RadiusX="3" RadiusY="3" Fill="#4A5160"/><Rectangle Canvas.Left="16" Canvas.Top="48" Width="46" Height="10" RadiusX="3" RadiusY="3" Fill="#FF8A3D"/><Rectangle Canvas.Left="8" Canvas.Top="74" Width="66" Height="28" RadiusX="3" RadiusY="3" Fill="#2E333D"/><Rectangle Canvas.Left="82" Canvas.Top="74" Width="66" Height="28" RadiusX="3" RadiusY="3" Fill="#2E333D"/><Rectangle Canvas.Left="156" Canvas.Top="74" Width="66" Height="28" RadiusX="3" RadiusY="3" Fill="#2E333D"/></Canvas></Border>
+              <TextBlock Text="A guide for each task." FontWeight="SemiBold" TextWrapping="Wrap" Margin="0,12,0,4"/>
+              <TextBlock Text="One clear next step" Foreground="{StaticResource Soft}" FontSize="12.5" TextWrapping="Wrap" Margin="0,4,0,0"/>
+              <TextBlock Text="Plain language" Foreground="{StaticResource Soft}" FontSize="12.5" TextWrapping="Wrap" Margin="0,4,0,0"/>
+              <TextBlock Text="A short menu, with More for the rest" Foreground="{StaticResource Soft}" FontSize="12.5" TextWrapping="Wrap" Margin="0,4,0,0"/>
+              <TextBlock x:Name="LayoutNowSimple" Text="Current layout" Foreground="{StaticResource Ember}" FontSize="12.5" Margin="0,12,0,6" Visibility="Hidden"/>
+              <RadioButton x:Name="UseSimple" GroupName="layoutview" Style="{StaticResource LayoutOption}" Content="Use Simple" AutomationProperties.HelpText="A guide for each task."/>
+            </StackPanel>
+          </Border>
+          <Border x:Name="LayoutCardNormal" Style="{StaticResource Card}" Width="268" Margin="0,0,14,14">
+            <StackPanel>
+              <TextBlock Text="Normal" Style="{StaticResource H2}" Margin="0,0,0,10"/>
+              <Border Background="#0F1116" BorderBrush="{StaticResource Line}" BorderThickness="1" CornerRadius="8" HorizontalAlignment="Left"><Canvas Width="230" Height="110"><Rectangle Canvas.Left="8" Canvas.Top="8" Width="214" Height="10" RadiusX="3" RadiusY="3" Fill="#2E333D"/><Rectangle Canvas.Left="8" Canvas.Top="26" Width="48" Height="76" RadiusX="3" RadiusY="3" Fill="#2E333D"/><Rectangle Canvas.Left="14" Canvas.Top="34" Width="36" Height="6" RadiusX="3" RadiusY="3" Fill="#FF8A3D"/><Rectangle Canvas.Left="14" Canvas.Top="46" Width="36" Height="6" RadiusX="3" RadiusY="3" Fill="#4A5160"/><Rectangle Canvas.Left="14" Canvas.Top="58" Width="36" Height="6" RadiusX="3" RadiusY="3" Fill="#4A5160"/><Rectangle Canvas.Left="14" Canvas.Top="70" Width="36" Height="6" RadiusX="3" RadiusY="3" Fill="#4A5160"/><Rectangle Canvas.Left="64" Canvas.Top="26" Width="158" Height="38" RadiusX="3" RadiusY="3" Fill="#2E333D"/><Rectangle Canvas.Left="72" Canvas.Top="44" Width="40" Height="10" RadiusX="3" RadiusY="3" Fill="#FF8A3D"/><Rectangle Canvas.Left="64" Canvas.Top="72" Width="34" Height="30" RadiusX="3" RadiusY="3" Fill="#2E333D"/><Rectangle Canvas.Left="105" Canvas.Top="72" Width="34" Height="30" RadiusX="3" RadiusY="3" Fill="#2E333D"/><Rectangle Canvas.Left="146" Canvas.Top="72" Width="34" Height="30" RadiusX="3" RadiusY="3" Fill="#2E333D"/><Rectangle Canvas.Left="187" Canvas.Top="72" Width="35" Height="30" RadiusX="3" RadiusY="3" Fill="#2E333D"/></Canvas></Border>
+              <TextBlock Text="Your everyday workspace." FontWeight="SemiBold" TextWrapping="Wrap" Margin="0,12,0,4"/>
+              <TextBlock Text="A menu at the side" Foreground="{StaticResource Soft}" FontSize="12.5" TextWrapping="Wrap" Margin="0,4,0,0"/>
+              <TextBlock Text="Model and next step together" Foreground="{StaticResource Soft}" FontSize="12.5" TextWrapping="Wrap" Margin="0,4,0,0"/>
+              <TextBlock Text="Four tasks close at hand" Foreground="{StaticResource Soft}" FontSize="12.5" TextWrapping="Wrap" Margin="0,4,0,0"/>
+              <TextBlock x:Name="LayoutNowNormal" Text="Current layout" Foreground="{StaticResource Ember}" FontSize="12.5" Margin="0,12,0,6" Visibility="Visible"/>
+              <RadioButton x:Name="UseNormal" GroupName="layoutview" Style="{StaticResource LayoutOption}" Content="Use Normal" IsChecked="True" AutomationProperties.HelpText="Your everyday workspace."/>
+            </StackPanel>
+          </Border>
+          <Border x:Name="LayoutCardDeveloper" Style="{StaticResource Card}" Width="268" Margin="0,0,14,14">
+            <StackPanel>
+              <TextBlock Text="Developer" Style="{StaticResource H2}" Margin="0,0,0,10"/>
+              <Border Background="#0F1116" BorderBrush="{StaticResource Line}" BorderThickness="1" CornerRadius="8" HorizontalAlignment="Left"><Canvas Width="230" Height="110"><Rectangle Canvas.Left="8" Canvas.Top="8" Width="214" Height="10" RadiusX="3" RadiusY="3" Fill="#2E333D"/><Rectangle Canvas.Left="8" Canvas.Top="26" Width="18" Height="76" RadiusX="3" RadiusY="3" Fill="#2E333D"/><Rectangle Canvas.Left="12" Canvas.Top="32" Width="10" Height="8" RadiusX="3" RadiusY="3" Fill="#FF8A3D"/><Rectangle Canvas.Left="12" Canvas.Top="46" Width="10" Height="8" RadiusX="3" RadiusY="3" Fill="#4A5160"/><Rectangle Canvas.Left="12" Canvas.Top="60" Width="10" Height="8" RadiusX="3" RadiusY="3" Fill="#4A5160"/><Rectangle Canvas.Left="12" Canvas.Top="74" Width="10" Height="8" RadiusX="3" RadiusY="3" Fill="#4A5160"/><Rectangle Canvas.Left="34" Canvas.Top="26" Width="128" Height="38" RadiusX="3" RadiusY="3" Fill="#2E333D"/><Rectangle Canvas.Left="42" Canvas.Top="44" Width="36" Height="10" RadiusX="3" RadiusY="3" Fill="#FF8A3D"/><Rectangle Canvas.Left="34" Canvas.Top="72" Width="60" Height="30" RadiusX="3" RadiusY="3" Fill="#2E333D"/><Rectangle Canvas.Left="102" Canvas.Top="72" Width="60" Height="30" RadiusX="3" RadiusY="3" Fill="#2E333D"/><Rectangle Canvas.Left="170" Canvas.Top="26" Width="52" Height="76" RadiusX="3" RadiusY="3" Fill="#2E333D"/><Rectangle Canvas.Left="176" Canvas.Top="34" Width="40" Height="5" RadiusX="3" RadiusY="3" Fill="#4A5160"/><Rectangle Canvas.Left="176" Canvas.Top="45" Width="40" Height="5" RadiusX="3" RadiusY="3" Fill="#4A5160"/><Rectangle Canvas.Left="176" Canvas.Top="56" Width="40" Height="5" RadiusX="3" RadiusY="3" Fill="#4A5160"/><Rectangle Canvas.Left="176" Canvas.Top="67" Width="40" Height="5" RadiusX="3" RadiusY="3" Fill="#4A5160"/></Canvas></Border>
+              <TextBlock Text="Details beside your work." FontWeight="SemiBold" TextWrapping="Wrap" Margin="0,12,0,4"/>
+              <TextBlock Text="A narrow menu" Foreground="{StaticResource Soft}" FontSize="12.5" TextWrapping="Wrap" Margin="0,4,0,0"/>
+              <TextBlock Text="The server settings beside the model" Foreground="{StaticResource Soft}" FontSize="12.5" TextWrapping="Wrap" Margin="0,4,0,0"/>
+              <TextBlock Text="The same four tasks" Foreground="{StaticResource Soft}" FontSize="12.5" TextWrapping="Wrap" Margin="0,4,0,0"/>
+              <TextBlock x:Name="LayoutNowDeveloper" Text="Current layout" Foreground="{StaticResource Ember}" FontSize="12.5" Margin="0,12,0,6" Visibility="Hidden"/>
+              <RadioButton x:Name="UseDeveloper" GroupName="layoutview" Style="{StaticResource LayoutOption}" Content="Use Developer" AutomationProperties.HelpText="Details beside your work."/>
+            </StackPanel>
+          </Border>
+            </WrapPanel>
+            <Border Background="#14261E" BorderBrush="#2B5A44" BorderThickness="1" CornerRadius="12" Padding="18,12" Margin="0,0,14,14">
+              <StackPanel>
+                <TextBlock Text="Switch at any time" FontWeight="SemiBold" TextWrapping="Wrap"/>
+                <TextBlock Text="Your model, your settings and work that runs stay as they are. A change of layout starts nothing." Foreground="{StaticResource Soft}" TextWrapping="Wrap" Margin="0,4,0,0"/>
+              </StackPanel>
+            </Border>
+          </StackPanel>
+        </ScrollViewer>
+      </Grid>
+
+      <!-- Choose a model and Quick actions lie over the open page too, one of the three views at a time (Open-HomeView) -->
+      <Grid x:Name="ModelView" Visibility="Collapsed" Background="{StaticResource Bg}">
+        <Grid x:Name="ModelViewPart" Margin="26,22,12,8">
+          <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
+          <Grid.ColumnDefinitions><ColumnDefinition Width="3*"/><ColumnDefinition Width="2*"/></Grid.ColumnDefinitions>
+          <DockPanel Grid.ColumnSpan="2" Margin="0,0,14,16">
+            <Border x:Name="ModelBrowseHold" DockPanel.Dock="Right" Margin="16,0,0,0" VerticalAlignment="Top"/>
+            <StackPanel>
+              <TextBlock Text="Choose a model" Style="{StaticResource H1}" TextWrapping="Wrap"/>
+              <TextBlock Text="Mark a model, then use it for the next start. This starts nothing." Foreground="{StaticResource Muted}" TextWrapping="Wrap" Margin="0,3,0,0"/>
+            </StackPanel>
+          </DockPanel>
+          <Border Grid.Row="1" Style="{StaticResource Card}" Margin="0,0,14,14" VerticalAlignment="Top">
+            <Grid>
+              <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
+              <DockPanel><Path DockPanel.Dock="Left" Data="M8.5 3a5.5 5.5 0 1 1 0 11a5.5 5.5 0 1 1 0-11M12.6 12.6 17 17" Stroke="{StaticResource Muted}" StrokeThickness="1.6" StrokeStartLineCap="Round" StrokeEndLineCap="Round" Width="20" Height="20" Margin="0,0,10,0" VerticalAlignment="Center"/>
+                <TextBox x:Name="ModelFind" AutomationProperties.Name="Search models" AutomationProperties.HelpText="Shows the models that hold these words." ToolTip="Search models"/></DockPanel>
+              <TextBlock Grid.Row="1" Text="INSTALLED" Style="{StaticResource Cap}" Margin="4,14,0,6"/>
+              <TextBlock x:Name="ModelNone" Grid.Row="2" Text="" Foreground="{StaticResource Soft}" TextWrapping="Wrap" Margin="4,4,0,8" Visibility="Collapsed"/>
+              <ListBox x:Name="ModelList" Grid.Row="2" AutomationProperties.Name="Installed models" AutomationProperties.HelpText="The arrows mark a model. They change nothing else." Background="Transparent" BorderThickness="0" Foreground="{StaticResource Text}" FocusVisualStyle="{StaticResource ShellFocus}" SelectionMode="Single" IsTabStop="True" KeyboardNavigation.TabNavigation="Once">
+                <ListBox.Template><ControlTemplate TargetType="ListBox"><ScrollViewer Focusable="False" CanContentScroll="False" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"><ItemsPresenter Margin="4,4,8,0"/></ScrollViewer></ControlTemplate></ListBox.Template>
+                <ListBox.ItemsPanel><ItemsPanelTemplate><StackPanel/></ItemsPanelTemplate></ListBox.ItemsPanel>
+              </ListBox>
+            </Grid>
+          </Border>
+          <Border Grid.Row="1" Grid.Column="1" Style="{StaticResource Card}" Margin="0,0,14,14" VerticalAlignment="Top">
+            <DockPanel>
+              <WrapPanel DockPanel.Dock="Bottom" Margin="0,8,0,0">
+                <Border x:Name="ModelUseHold" Margin="0,8,8,0"/>
+                <Border x:Name="ModelCancelHold" Margin="0,8,0,0"/>
+              </WrapPanel>
+              <ScrollViewer VerticalScrollBarVisibility="Auto" Focusable="False">
+                <StackPanel>
+                  <Image x:Name="ArtInference2" Width="112" Height="112" HorizontalAlignment="Left" Stretch="Uniform" AutomationProperties.Name="A drawing of a computer chip"/>
+                  <TextBlock Text="MARKED" Foreground="#7FA8FF" FontSize="11.5" FontWeight="SemiBold" Margin="0,8,0,0"/>
+                  <TextBlock x:Name="ModelViewName" Text="Mark a model" FontFamily="{StaticResource Head}" FontSize="17" FontWeight="SemiBold" TextWrapping="Wrap" Margin="0,4,0,0"/>
+                  <TextBlock x:Name="ModelViewFacts" Text="" Foreground="{StaticResource Soft}" TextWrapping="Wrap" Margin="0,4,0,0" Visibility="Collapsed"/>
+                  <TextBlock x:Name="ModelViewText" Text="" Foreground="{StaticResource Muted}" TextWrapping="Wrap" Margin="0,8,0,0" AutomationProperties.LiveSetting="Assertive"/>
+                  <TextBlock x:Name="ModelViewTech" Text="" Style="{StaticResource Hint}" Margin="0,12,0,0" Visibility="Collapsed"/>
+                </StackPanel>
+              </ScrollViewer>
+            </DockPanel>
+          </Border>
+        </Grid>
+      </Grid>
+      <Grid x:Name="ActionsView" Visibility="Collapsed" Background="{StaticResource Bg}">
+        <ScrollViewer x:Name="ActionsScroll" VerticalScrollBarVisibility="Auto" Focusable="False">
+          <StackPanel x:Name="ActionsViewPart" Margin="26,22,12,8">
+            <DockPanel Margin="0,0,14,16">
+              <Border x:Name="ActionsBackHold" DockPanel.Dock="Right" Margin="16,0,0,0" VerticalAlignment="Top"/>
+              <StackPanel>
+                <TextBlock Text="Quick actions" Style="{StaticResource H1}" TextWrapping="Wrap"/>
+                <TextBlock Text="Go to a task without leaving the keyboard." Foreground="{StaticResource Muted}" TextWrapping="Wrap" Margin="0,3,0,0"/>
+              </StackPanel>
+            </DockPanel>
+            <Border Style="{StaticResource Card}" Margin="0,0,14,14">
+              <StackPanel>
+                <DockPanel><Path DockPanel.Dock="Left" Data="M8.5 3a5.5 5.5 0 1 1 0 11a5.5 5.5 0 1 1 0-11M12.6 12.6 17 17" Stroke="{StaticResource Muted}" StrokeThickness="1.6" StrokeStartLineCap="Round" StrokeEndLineCap="Round" Width="20" Height="20" Margin="0,0,10,0" VerticalAlignment="Center"/>
+                  <TextBox x:Name="ActionsFind" AutomationProperties.Name="Search actions" AutomationProperties.HelpText="Shows the actions that hold these words. Return opens the one that is left." ToolTip="Search actions"/></DockPanel>
+                <TextBlock x:Name="ActionsNote" Text="" Foreground="#FFB27D" TextWrapping="Wrap" Margin="4,12,0,0" Visibility="Collapsed" AutomationProperties.LiveSetting="Assertive"/>
+                <TextBlock x:Name="ActionsNone" Text="No action fits this search." Foreground="{StaticResource Soft}" TextWrapping="Wrap" Margin="4,16,0,8" Visibility="Collapsed"/>
+                <WrapPanel x:Name="ActionsGroups" Margin="0,16,0,0"/>
+                <TextBlock x:Name="ActionsTech" Text="" Style="{StaticResource Hint}" Margin="4,8,0,0" Visibility="Collapsed"/>
+                <TextBlock Text="Select an action to open it. Typed words only search." Style="{StaticResource Hint}" Margin="4,8,0,0"/>
+              </StackPanel>
+            </Border>
+          </StackPanel>
+        </ScrollViewer>
+      </Grid>
     </Grid>
   </DockPanel>
 </Window>
@@ -1411,6 +1759,8 @@ function Add-PageAction($button, [scriptblock]$action) {
 
 function Set-PageVisibility([string]$name) {
     foreach ($k in $script:pages.Keys) { $ui[$script:pages[$k]].Visibility = if ($k -eq $name) { 'Visible' } else { 'Collapsed' } }
+    # Home is no page of a task, so it is not in the table of the pages
+    $ui.PageHome.Visibility = if ($name -eq 'Home') { 'Visible' } else { 'Collapsed' }
 }
 
 function Show-Page([string]$name) {
@@ -1420,9 +1770,15 @@ function Show-Page([string]$name) {
         $ui["Nav$name"].IsChecked = $true
         return
     }
+    $script:startPageShown = $true      # a page that was opened before the first look at the window stays
     Clear-CopyNotes $name
     if ($name -ne 'Datasets' -and $script:dPending) { Clear-DatasetRequest }
     Set-PageVisibility $name
+    if ($ui.MoreBtn.IsChecked) { $ui.MoreBtn.IsChecked = $false }
+    Update-MoreEntries
+    Close-LayoutView -Leave
+    Close-HomeView -Leave
+    if ($name -eq 'Home') { Update-Home }
     # the tools list fills when the Update page opens for the first time (it takes a few seconds)
     if ($name -eq 'Update' -and -not $script:preShown) {
         $script:preShown = $true
@@ -1461,6 +1817,673 @@ function Show-Page([string]$name) {
     if ($name -eq 'Setup' -and -not $script:setupShown) {
         $script:setupShown = $true
         try { Update-Setup } catch { $ui.SetupText.Text = "The check failed: $_" }
+    }
+}
+
+# ---- the Workspace: Home and its three layouts ----
+# One window has three layouts: Simple, Normal and Developer. A layout changes the menu and the parts of Home. It keeps the
+# open page, its edits and the work that runs, and it asks and starts nothing. The XAML shows Normal.
+$script:layoutNames = 'Simple', 'Normal', 'Developer'
+$script:workspaceLayout = 'Normal'
+$script:startPageShown = $false      # a page was opened, so the first look at the window opens no other one
+# what a button of Home opens
+$script:homePages = @{ HomeSetupBtn = 'Setup'; HomeEditBtn = 'Perf'; HomeCardChat = 'Chat'; HomeCardModels = 'Models'
+    HomeCardLearn = 'Train'; HomeCardTrain = 'Train'; HomeCardSpeed = 'Perf'; HomeCardTest = 'Perf' }
+# The first button of Home: one button for each action, and only the one of now shows (Get-HomeAction).
+$script:homeActions = @{ HomeStartBtn = 'start'; HomeFindBtn = 'models'; HomeChatBtn = 'chat'; HomeServerBtn = 'server' }
+
+# The pictures of Home: only these six files, from lib\art. Each is read one time into memory, so no file stays open. A
+# picture that is missing or damaged leaves its place empty, and the words and the buttons are the same.
+# Two of the pictures have a second place.
+function Set-HomeArt([string]$dir = (Join-Path $PSScriptRoot 'lib\art')) {
+    foreach ($name in 'Adapter', 'Dataset', 'Dialogue', 'Inference', 'Learning', 'Tuning') {
+        $memory = $null
+        try {
+            $memory = [System.IO.MemoryStream]::new([System.IO.File]::ReadAllBytes([System.IO.Path]::Combine($dir, "$name.png")))
+            $picture = [Windows.Media.Imaging.BitmapImage]::new()
+            $picture.BeginInit(); $picture.CacheOption = 'OnLoad'; $picture.DecodePixelWidth = 400; $picture.StreamSource = $memory; $picture.EndInit()
+            $picture.Freeze()
+            $ui["Art$name"].Source = $picture
+            if ($name -in 'Inference', 'Tuning') { $ui["Art$($name)2"].Source = $picture }
+        } catch { } finally { if ($memory) { $memory.Dispose() } }
+    }
+}
+
+# True when a part of the window and all that holds it is visible. IsVisible is false for each part of a hidden window.
+function Test-ShellShown($item) {
+    for ($node = $item; $node; ) {
+        if ([object]::ReferenceEquals($node, $win)) { return $true }
+        if ($node -is [Windows.UIElement] -and $node.Visibility -ne 'Visible') { return $false }
+        $up = [Windows.LogicalTreeHelper]::GetParent($node)
+        if (-not $up -and $node -is [Windows.Media.Visual]) { $up = [Windows.Media.VisualTreeHelper]::GetParent($node) }
+        $node = $up
+    }
+    return $false
+}
+function Set-ShellFocus($item) {
+    [Windows.Input.FocusManager]::SetFocusedElement($win, $item)
+    if ($win.IsActive) { [void]$item.Focus() }
+}
+# When the control with the focus is hidden, the focus goes to the entry of the open page, else to the choice of the layout.
+function Repair-ShellFocus {
+    $now = [Windows.Input.FocusManager]::GetFocusedElement($win)
+    if (-not $now -or (Test-ShellShown $now)) { return }
+    foreach ($k in @($script:pages.Keys) + 'Home') { if ($ui["Nav$k"].IsChecked -and (Test-ShellShown $ui["Nav$k"])) { Set-ShellFocus $ui["Nav$k"]; return } }
+    Set-ShellFocus $ui["Layout$($script:workspaceLayout)"]
+}
+
+# The short menu of Simple shows Server and Update after More, and while their page is open.
+function Update-MoreEntries {
+    $short = $script:workspaceLayout -ceq 'Simple'
+    $ui.MoreBtn.Visibility = if ($short) { 'Visible' } else { 'Collapsed' }
+    foreach ($entry in $ui.NavServer, $ui.NavUpdate) { $entry.Visibility = if (-not $short -or $ui.MoreBtn.IsChecked -or $entry.IsChecked) { 'Visible' } else { 'Collapsed' } }
+}
+
+# Draws the window in a layout. It saves nothing: a choice of the user goes through Select-WorkspaceLayout.
+function Set-WorkspaceLayout([string]$name) {
+    if ($name -cnotin $script:layoutNames) { $name = 'Normal' }
+    $script:workspaceLayout = $name      # first, so the choices below change nothing again
+    foreach ($n in $script:layoutNames) {
+        $on = $n -ceq $name
+        foreach ($choice in $ui["Layout$n"], $ui["Use$n"]) { if ($choice.IsChecked -ne $on) { $choice.IsChecked = $on } }
+        $ui["LayoutNow$n"].Visibility = if ($on) { 'Visible' } else { 'Hidden' }
+        $ui["LayoutCard$n"].BorderBrush = $win.FindResource($(if ($on) { 'Ember' } else { 'Line' }))
+    }
+    $look = switch ($name) {
+        'Simple' { @{ Dock = 'Top'; Way = 'Horizontal'; Width = [double]::NaN; Line = '0,0,0,1'; Pad = '14,0'; Entry = 'NavTop'; Main = 912; Card = 290
+            Title = 'What would you like to do?'; Lead = 'Start a conversation, or pick a task below.'; More = 'More ways to use Forge' } }
+        'Developer' { @{ Dock = 'Left'; Way = 'Vertical'; Width = 108; Line = '0,0,1,0'; Pad = '6,10'; Entry = 'NavRail'; Main = [double]::PositiveInfinity; Card = 210
+            Title = 'Workspace overview'; Lead = 'The next start and the server, at a glance.'; More = 'Tasks' } }
+        default { @{ Dock = 'Left'; Way = 'Vertical'; Width = 212; Line = '0,0,1,0'; Pad = '12,10'; Entry = 'Nav'; Main = [double]::PositiveInfinity; Card = 250
+            Title = 'Workspace'; Lead = 'Your model, your server and your next task.'; More = 'Tasks' } }
+    }
+    [Windows.Controls.DockPanel]::SetDock($ui.NavSide, $look.Dock)
+    $ui.NavSide.Width = $look.Width; $ui.NavSide.BorderThickness = $look.Line; $ui.NavSide.Padding = $look.Pad
+    $ui.NavStack.Orientation = $look.Way; $ui.NavList.Orientation = $look.Way
+    $style = $win.FindResource($look.Entry)
+    $ui.NavHome.Style = $style
+    foreach ($entry in $ui.NavList.Children) {
+        if ($entry -is [Windows.Controls.RadioButton]) { $entry.Style = $style }
+        else { $entry.Visibility = if ($name -ceq 'Normal') { 'Visible' } else { 'Collapsed' } }
+    }
+    Update-MoreEntries
+    $ui.HomeTitle.Text = $look.Title; $ui.HomeLead.Text = $look.Lead; $ui.HomeMore.Text = $look.More
+    foreach ($part in $ui.HomeMain, $ui.ModelViewPart, $ui.ActionsViewPart) { $part.MaxWidth = $look.Main }
+    $ui.HomeSetupBtn.Visibility = if ($name -ceq 'Simple') { 'Visible' } else { 'Collapsed' }
+    $ui.HomeDetails.Visibility = if ($name -ceq 'Developer') { 'Visible' } else { 'Collapsed' }
+    foreach ($card in $ui.HomeCards.Children) {
+        $card.Width = $look.Card
+        $card.Visibility = if ($name -cin ([string]$card.Tag -split ' ')) { 'Visible' } else { 'Collapsed' }
+    }
+    Update-Home
+    Repair-ShellFocus
+}
+# A choice of the user: draw it, then save only its name.
+function Select-WorkspaceLayout([string]$name) {
+    if ($script:pictureActive -or $name -ceq $script:workspaceLayout) { return }
+    Set-WorkspaceLayout $name
+    try { Save-WorkspaceLayout } catch { Add-Log 'The new layout is on, but it was not saved: Forge could not read or write the settings file.' }
+}
+
+# The view of the three layouts lies over the open page. The page stays open, but Tab does not go into it. The page of the
+# server in Chat is a window of its own and would show over this view, so its holder is hidden until the view closes.
+$script:layoutViewPage = $null
+$script:layoutViewKeep = $null      # the own values that the open view changed, as they were: a value that was not set is cleared again
+function Set-LayoutViewValue($item, $property, $value) {
+    $script:layoutViewKeep += , @($item, $property, $item.ReadLocalValue($property))
+    $item.SetValue($property, $value)
+}
+# Each view over the page uses these two: this one, Choose a model and Quick actions.
+function Set-ViewRules {
+    $script:layoutViewKeep = @()
+    Set-LayoutViewValue $ui.ChatHost ([Windows.UIElement]::VisibilityProperty) ([Windows.Visibility]::Hidden)
+    $script:layoutViewPage = @(@($script:pages.Values) + 'PageHome' | Where-Object { $ui[$_].Visibility -eq 'Visible' } | ForEach-Object { $ui[$_] })[0]
+    if ($script:layoutViewPage) { Set-LayoutViewValue $script:layoutViewPage ([Windows.Input.KeyboardNavigation]::TabNavigationProperty) ([Windows.Input.KeyboardNavigationMode]::None) }
+}
+function Reset-ViewRules {
+    foreach ($part in $script:layoutViewKeep) {
+        if ([object]::ReferenceEquals($part[2], [Windows.DependencyProperty]::UnsetValue)) { $part[0].ClearValue($part[1]) } else { $part[0].SetValue($part[1], $part[2]) }
+    }
+    $script:layoutViewKeep = $null; $script:layoutViewPage = $null
+}
+function Open-LayoutView {
+    if ($ui.LayoutView.Visibility -eq 'Visible') { Close-LayoutView; return }
+    Hide-HomeView
+    $ui.LayoutView.Visibility = 'Visible'
+    Set-ViewRules
+    Set-ShellFocus $ui["Use$($script:workspaceLayout)"]
+}
+# -Leave: another page opens now, so the focus does not go back to the button of the view.
+function Close-LayoutView([switch]$Leave) {
+    if ($ui.LayoutView.Visibility -ne 'Visible') { return }
+    $ui.LayoutView.Visibility = 'Collapsed'
+    Reset-ViewRules
+    if ($Leave) { Repair-ShellFocus } else { Set-ShellFocus $ui.LayoutViewBtn }
+}
+
+# What the first button of Home does now.
+function Get-HomeAction {
+    if ($script:state -in 'Loading', 'Ready') { return $(if ($script:workspaceLayout -ceq 'Simple') { 'chat' } else { 'server' }) }
+    if (-not $ui.ModelBox.Items.Count) { return 'models' }
+    return 'start'
+}
+# The format and the size of a model, from its name and from the label that the scan of the models folder gave it.
+function Get-HomeModelFacts($model) {
+    $facts = @(
+        if ([string]$model.Name -match '(?i)(?:^|[-_.])((?:I?Q\d(?:_[0-9A-Z]+)*)|BF16|F16|F32)$') { $Matches[1] }
+        if ([string]$model.Label -match '\(([\d.,]+ GB), \d+ parts?(, vision)?\)') { $Matches[1]; if ($Matches[2]) { 'reads pictures' } }
+    )
+    return ($facts -join ', ')
+}
+# A number of a box for the details of Developer. A text that is no number is not shown as it was typed.
+function Get-HomeNumber([string]$text, [string]$empty = 'default', [string]$words = '') {
+    $text = $text.Trim()
+    if (-not $text) { return $empty }
+    if ($text -match '^-?\d{1,9}$' -or ($words -and $text -match "^($words)$")) { return $text }
+    return 'not valid'
+}
+# Draws Home from values that the window has already: no request, no file and no program. The timer calls it too, so a
+# reason goes away when its work ends.
+function Update-Home {
+    Update-HomeView
+    if ($ui.PageHome.Visibility -ne 'Visible') { return }
+    $simple = $script:workspaceLayout -ceq 'Simple'
+    $model = $ui.ModelBox.SelectedItem; $any = [bool]$ui.ModelBox.Items.Count
+    $action = Get-HomeAction; $runs = $action -in 'chat', 'server'
+    $busy = if ($action -eq 'start') { Get-StartConflict } else { '' }
+    $note = $script:startNote
+    # Work that began after a refusal has a reason of its own, so the older one goes away.
+    if ($note -and (($busy -and $note.Text -cne "Not started. $busy") -or ($note.Work -and -not $busy) -or $note.Model -cne [string]$model.Path -or $note.Port -cne $ui.PortBox.Text)) { $note = $script:startNote = $null }
+    $why = if ($action -ne 'start') { '' } elseif ($note) { $note.Text } elseif ($busy) { $busy } elseif ($any -and -not $model) { 'Select a model first.' } else { '' }
+
+    $chip, $color = if ($script:state -ne 'Stopped') { $ui.StateText.Text; @{ Loading = '#3D3013'; Ready = '#173A2B'; Failed = '#421C19' }[$script:state] }
+        elseif ($busy) { 'Busy'; '#3D3013' } elseif (-not $any) { 'No model yet'; '#2A2F38' } elseif (-not $model) { 'No model selected'; '#2A2F38' } else { 'Ready to start'; '#173A2B' }
+    $ui.HomeChipText.Text = $chip
+    if ([string]$ui.HomeChip.Background -ne "#FF$($color.Substring(1))") { $ui.HomeChip.Background = [Windows.Media.BrushConverter]::new().ConvertFromString($color) }
+    $ui.HomeModelName.Text = if ($model) { if ($model.Name) { [string]$model.Name } else { [string]$model.Label } } elseif ($any) { 'No model selected' } else { 'No model yet' }
+    $facts = Get-HomeModelFacts $model
+    $ui.HomeModelFacts.Text = $facts; $ui.HomeModelFacts.Visibility = if ($facts) { 'Visible' } else { 'Collapsed' }
+    $next = switch ($action) {
+        'models' { 'Find a model that fits this computer and download it. Then Forge can start it.' }
+        'start' {
+            if ($script:state -eq 'Failed') { 'The Server page shows what happened. You can start again, or change the model.' }
+            elseif ($simple) { 'This starts the server on this PC and opens the Chat page.' }
+            else { 'This starts the server on this PC with the settings of the Performance page.' }
+        }
+        default {
+            $(if ($script:external) { 'Another program started this server.' } elseif ($script:state -eq 'Loading') { 'The model loads now.' } else { 'The server is ready.' }) + ' Stop the server to change the model.'
+        }
+    }
+    $ui.HomeNext.Text = $next
+    $told = $ui.HomeReason.Text
+    $ui.HomeReason.Text = $why; $ui.HomeReason.Visibility = if ($why) { 'Visible' } else { 'Collapsed' }
+
+    # Each action has a button of its own, so a click that was meant for one action never reaches another one
+    $name = @($script:homeActions.Keys | Where-Object { $script:homeActions[$_] -ceq $action })[0]
+    $focus = [Windows.Input.FocusManager]::GetFocusedElement($win); $onStart = [object]::ReferenceEquals($focus, $ui.HomeStartBtn)
+    $button = $ui[$name]
+    # The start belongs to one object of the list. A rescan makes new objects, also for the same file. Another object gets a new
+    # button, so a click that waits for the old one starts nothing.
+    if ($action -eq 'start' -and -not [object]::ReferenceEquals($button.Tag, $model)) {
+        $button = Reset-HomeStart
+        $button.Tag = $model
+    }
+    $new = $button.Visibility -ne 'Visible'
+    if ($action -eq 'start') {
+        $text = if ($simple) { 'Start a chat' } else { 'Start server' }
+        if ($button.Content -cne $text) { $button.Content = $text; $new = $true }
+        $button.IsEnabled = $model -and -not $busy
+    }
+    if ($new) {
+        $held = $false
+        foreach ($other in $script:homeActions.Keys) {
+            if ($other -ceq $name) { continue }
+            if ([object]::ReferenceEquals($focus, $ui[$other])) { $held = $true }
+            $ui[$other].Visibility = 'Collapsed'
+        }
+        $button.Visibility = 'Visible'
+        $script:homeShownAt = [Environment]::TickCount
+        # The focus never comes to the start by itself: a key that is still held down would press it.
+        if ($held) { if ($action -eq 'start') { Repair-ShellFocus } else { Set-ShellFocus $button } }
+    }
+    [Windows.Automation.AutomationProperties]::SetHelpText($button, $(if ($why) { $why } else { $next }))
+    $ui.HomeModelBtn.IsEnabled = $any -and -not $runs
+    [Windows.Automation.AutomationProperties]::SetHelpText($ui.HomeModelBtn, $(if ($runs) { 'Stop the server to change the model.' } elseif ($any) { 'Shows the installed models. A choice there starts nothing.' } else { 'There is no model to change yet.' }))
+    # A start that is turned off or replaced gives the focus to Change model, never to another start.
+    if ($action -eq 'start' -and $onStart -and -not ($button.IsEnabled -and [object]::ReferenceEquals($focus, $button))) {
+        Set-ShellFocus $ui.HomeModelBtn
+        # Only a real move counts: a drawing that leaves the focus where it is does not change the time.
+        if ([object]::ReferenceEquals([Windows.Input.FocusManager]::GetFocusedElement($win), $ui.HomeModelBtn)) { $script:homeFocusAt = [Environment]::TickCount }
+    }
+    # with no model the first button is the way to find one
+    $ui.HomeCardModels.Visibility = if ($any) { 'Visible' } else { 'Collapsed' }
+    # A screen reader reads a new reason, after all that it is about is drawn. An error of the reader changes nothing here.
+    if ($why -and $why -cne $told) { try { & $script:copyAnnounce $ui.HomeReason } catch { } }
+
+    if ($ui.HomeDetails.Visibility -ne 'Visible') { return }
+    $ui.HomeEngine.Text = $ui.VerText.Text -replace '^llama\.cpp: '
+    $ui.HomeCtx.Text = Get-HomeNumber $ui.CtxBox.Text
+    $ui.HomeLayers.Text = Get-HomeNumber $ui.NglBox.Text 'default' 'auto|all'
+    $ui.HomeThreads.Text = Get-HomeNumber $ui.ThreadsBox.Text
+    $ui.HomeSlots.Text = Get-HomeNumber $ui.T_Parallel.Text
+    $port = Get-PortNumber
+    $ui.HomePort.Text = if ($port) { [string]$port } else { 'not valid' }
+}
+function Open-HomePage([string]$name) {
+    Show-Page $name
+    Repair-ShellFocus
+}
+# A click counts only while Home is in view: not after the user left it, not under a view that lies over it, and not while
+# Forge is hidden in the tray.
+function Test-HomeOpen { return $ui.PageHome.Visibility -eq 'Visible' -and $ui.LayoutView.Visibility -ne 'Visible' -and -not $script:homeView -and -not (Test-WindowHidden) }
+# A task or another entry of Home counts only while the user can see and use it: a change of the layout can hide it.
+function Test-HomeSource($source) { return (Test-HomeOpen) -and $source.IsEnabled -and (Test-ShellShown $source) }
+# The first button of Home, each with its own action. The state can change while a click waits, so all is read again: a click for
+# an action that is no longer there only draws Home again. A chat opens only after this click started the server.
+function Invoke-HomeAction([string]$action) {
+    if (-not (Test-HomeOpen) -or (Get-HomeAction) -cne $action) { Update-Home; return }
+    switch ($action) {
+        'models' { Open-HomePage 'Models' }
+        'chat' { Open-HomePage 'Chat' }
+        'server' { Open-HomePage 'Server' }
+        'start' {
+            if (-not [object]::ReferenceEquals($ui.HomeStartBtn.Tag, $ui.ModelBox.SelectedItem)) { Update-Home; return }
+            $chat = $script:workspaceLayout -ceq 'Simple'
+            if ((Invoke-ServerStart -FromHome) -and $chat -and (Test-HomeOpen)) { Open-HomePage 'Chat' }
+        }
+    }
+}
+# A press can wait while the window is busy. One from before the button came to this place was meant for the button before it, and
+# so was a key that is still held down. Both times are the 32-bit milliseconds of Windows, which start again at the smallest
+# number. So the way from the change to the press counts: none, or more than half of the round, is a press from before.
+# A Home that did not change for more than half of the round is longer than that way itself: a press inside its time is a new one.
+$script:homeShownAt = $null
+$script:homeHiddenAt = $null      # the last time that Forge went to the tray: a press from before it counts for no button of Home
+$script:homeFocusAt = $null       # the last time that Home moved the focus from a start to Change model: a key from before it was meant for the start
+$script:readHomeTick = { [Environment]::TickCount }      # the time of now for this comparison only
+function Test-LatePress([int]$pressed, $since = $script:homeShownAt) {
+    if ($null -eq $since) { return $false }
+    $way = ([long]$pressed - [long]$since) -band 4294967295
+    $age = ([long](& $script:readHomeTick) - [long]$since) -band 4294967295
+    return $way -eq 0 -or ($way -ge 2147483648 -and $way -gt $age)
+}
+function Stop-LateKey($e, $since = $script:homeShownAt) {
+    if ($e.Key -in 'Return', 'Space' -and ($e.IsRepeat -or (Test-LatePress $e.Timestamp $since))) { $e.Handled = $true }
+}
+# The handlers of a first button. A button that another one replaced does nothing, and so does one in a hidden part.
+function Connect-HomeAction($button) {
+    $button.Add_Click({ param($sender, $e) if ([object]::ReferenceEquals($sender, $ui[$sender.Name]) -and (Test-ShellShown $sender)) { Invoke-HomeAction $script:homeActions[$sender.Name] } })
+    $button.Add_PreviewMouseLeftButtonDown({ param($sender, $e) if (Test-LatePress $e.Timestamp) { $e.Handled = $true } })
+    $button.Add_PreviewKeyDown({ param($sender, $e) Stop-LateKey $e })
+}
+# A new start in the place of the old one. It is hidden until Update-Home shows it as it shows each other button.
+function Reset-HomeStart {
+    $old = $ui.HomeStartBtn; $new = [Windows.Controls.Button]::new()
+    $new.Name = $old.Name; $new.Content = $old.Content; $new.Style = $old.Style; $new.Margin = $old.Margin; $new.Visibility = 'Collapsed'
+    Connect-HomeAction $new
+    $row = $old.Parent.Children; $at = $row.IndexOf($old); $row.RemoveAt($at); $row.Insert($at, $new)
+    $ui.HomeStartBtn = $new
+    return $new
+}
+# Change model: the view of the installed models.
+function Show-ModelChoice {
+    if (-not $ui.ModelBox.IsEnabled -or -not $ui.ModelBox.Items.Count) { Update-Home; return }
+    Open-HomeView 'model' $ui.HomeModelBtn
+}
+
+# ---- the two views of the next step: Choose a model, and Quick actions ----
+# Both lie over the open page like the view of the layouts, and only one of the three is open. A view holds no model and no
+# setting of its own: the box at the top keeps the model, and each action goes the same way as its button elsewhere. A search,
+# a mark and a new drawing read only values that the window has: no file, no request and no program. All that is made here for
+# one state (a row, an entry, the button of the choice) is made new for the next one, so a click that waited does nothing.
+$script:homeView = ''             # the open view: 'model', 'actions' or none
+$script:homeViewId = $null        # a new object each time that a view opens, with the time: an answer, a button and Escape count only for the same one
+$script:homeViewFrom = $null      # the control that gets the focus back
+$script:homeViewAt = $null        # the last time that a button of the view came or changed: a press from before it does nothing
+$script:homeViewRows = $null      # what the open view was drawn from
+$script:homeViewDraws = $false    # the list is drawn now, so a change of its mark is not from the user
+$script:homeViewMark = $null      # the marked model: the object of the box at the top
+$script:homeViewUse = $null       # the button [Use this model] of now, with its model
+$script:homeViewEntries = @()     # the buttons of Quick actions of now, each with its action and the model of that time
+# The actions, in the order of the view. Find: more words for the search. Do: what Invoke-ViewDeed does, or the page.
+$script:homeDeeds = @(
+    [pscustomobject]@{ Group = 'Use a model'; Name = 'Run a local model'; Find = 'start server'; Do = 'start'; Help = 'Starts the server with the model at the top.'; Icon = 'M6 4l10 6-10 6z' }
+    [pscustomobject]@{ Group = 'Use a model'; Name = 'Open chat'; Find = 'code write'; Do = 'Chat'; Help = 'Opens the Chat page.'; Icon = 'M3.5 4.5h13v9h-7l-3.5 3v-3h-2.5z' }
+    [pscustomobject]@{ Group = 'Use a model'; Name = 'Connect a coding tool'; Find = 'claude opencode continue address'; Do = 'connect'; Help = 'Shows the settings for a coding tool on the Server page.'; Icon = 'M7 6 3 10l4 4M13 6l4 4-4 4' }
+    [pscustomobject]@{ Group = 'Use a model'; Name = 'Tune performance'; Find = 'speed test settings'; Do = 'Perf'; Help = 'Opens the Performance page.'; Icon = 'M4 14a6 6 0 1 1 12 0M10 14l3-4' }
+    [pscustomobject]@{ Group = 'Use a model'; Name = 'Change model'; Find = 'choose switch'; Do = 'model'; Help = 'Shows the installed models. A choice there starts nothing.'; Icon = 'M10 3l6 3.5v7L10 17l-6-3.5v-7zM4 6.5l6 3.5 6-3.5M10 10v7' }
+    [pscustomobject]@{ Group = 'Build a skill'; Name = 'Browse models'; Find = 'find download hugging face'; Do = 'Models'; Help = 'Opens the Models page.'; Icon = 'M4 6l6-3 6 3-6 3zM4 10l6 3 6-3M4 14l6 3 6-3' }
+    [pscustomobject]@{ Group = 'Build a skill'; Name = 'Use a dataset'; Find = 'examples data'; Do = 'Datasets'; Help = 'Opens the Datasets page.'; Icon = 'M4 5.5C4 4.1 6.7 3 10 3s6 1.1 6 2.5S13.3 8 10 8 4 6.9 4 5.5zM4 5.5v9C4 15.9 6.7 17 10 17s6-1.1 6-2.5v-9M4 10c0 1.4 2.7 2.5 6 2.5s6-1.1 6-2.5' }
+    [pscustomobject]@{ Group = 'Manage Forge'; Name = 'Set up the computer'; Find = 'setup install tools'; Do = 'Setup'; Help = 'Opens the Setup page.'; Icon = 'M4 10.5l4 4 8-9' }
+    [pscustomobject]@{ Group = 'Manage Forge'; Name = 'Update llama.cpp'; Find = 'build version'; Do = 'Update'; Help = 'Opens the Update page. It updates nothing by itself.'; Icon = 'M10 3v9M6.5 8.5 10 12l3.5-3.5M4 16h12' }
+    [pscustomobject]@{ Group = 'Manage Forge'; Name = 'Change layout'; Find = 'simple normal developer workspace'; Do = 'layout'; Help = 'Shows the three layouts side by side.'; Icon = 'M2.5 3.5h15v13h-15zM8 3.5v13M8 9h9.5' }
+    [pscustomobject]@{ Group = 'Manage Forge'; Name = 'Review downloads'; Find = 'files on this computer'; Do = 'downloads'; Help = 'Shows the models on this computer on the Models page.'; Icon = 'M3 5.5h5l1.5 2H17v8.5H3z' }
+)
+$script:homeDeedColors = @{ 'Use a model' = '#FF8A3D'; 'Build a skill' = '#7FA8FF'; 'Manage Forge' = '#5FDDA0' }
+
+function Test-QuestionWaits { return [bool]($script:startQuestion -or $script:workQuestion -or $script:dQuestion) }
+# True while the view that got this object is still the open one, and the user can see it.
+function Test-ViewOpen($id) { return $script:homeViewId -and [object]::ReferenceEquals($id, $script:homeViewId) -and -not (Test-WindowHidden) }
+# A button of a view counts only while the user can see and use it, and no question waits.
+function Test-ViewSource($source) { return $script:homeView -and -not (Test-WindowHidden) -and -not (Test-QuestionWaits) -and $source.IsEnabled -and (Test-ShellShown $source) }
+# Each word of the search is in the text.
+function Test-FindWords([string]$words, [string]$text) {
+    foreach ($word in $words.Trim() -split '\s+') { if ($text.IndexOf($word, [StringComparison]::OrdinalIgnoreCase) -lt 0) { return $false } }
+    return $true
+}
+function Test-SameItems($one, $other) {
+    if ($one.Count -ne $other.Count) { return $false }
+    for ($i = 0; $i -lt $one.Count; $i++) { if (-not [object]::ReferenceEquals($one[$i], $other[$i])) { return $false } }
+    return $true
+}
+function New-ShellIcon([string]$data, [string]$color) {
+    $icon = [Windows.Shapes.Path]::new()
+    $icon.Data = [Windows.Media.Geometry]::Parse($data); $icon.Stroke = [Windows.Media.BrushConverter]::new().ConvertFromString($color)
+    $icon.StrokeThickness = 1.6; $icon.StrokeLineJoin = 'Round'; $icon.StrokeStartLineCap = 'Round'; $icon.StrokeEndLineCap = 'Round'
+    $icon.Width = 20; $icon.Height = 20; $icon.VerticalAlignment = 'Center'
+    return $icon
+}
+function New-ViewText([string]$text, [string]$color = '', [double]$size = 13.5) {
+    $line = [Windows.Controls.TextBlock]::new(); $line.Text = $text; $line.TextWrapping = 'Wrap'; $line.FontSize = $size
+    if ($color) { $line.Foreground = $win.FindResource($color) }
+    return $line
+}
+# A press or a key from before the button came, or one that is still held down, was not meant for it.
+function Connect-ViewButton($button) {
+    $button.Add_PreviewMouseLeftButtonDown({ param($sender, $e) if (Test-LatePress $e.Timestamp $script:homeViewAt) { $e.Handled = $true } })
+    $button.Add_PreviewKeyDown({ param($sender, $e) Stop-LateKey $e $script:homeViewAt })
+}
+# The way out of a view, or to the Models page. Each time that a view opens it gets new ones, so a click that waited for the
+# button of an earlier view does nothing. A screen reader sends no time with its click.
+function Add-ViewWay($hold, [string]$do, [string]$name, [string]$help, [string]$icon = '') {
+    $button = [Windows.Controls.Button]::new(); $button.Style = $win.FindResource('ShellBtn'); $button.Margin = '0'; $button.Content = $name
+    if ($icon) {
+        $line = [Windows.Controls.StackPanel]::new(); $line.Orientation = 'Horizontal'
+        $mark = New-ShellIcon $icon '#C9CDD6'; $mark.Margin = '0,0,8,0'; [void]$line.Children.Add($mark)
+        $text = [Windows.Controls.TextBlock]::new(); $text.Text = $name; $text.VerticalAlignment = 'Center'; [void]$line.Children.Add($text)
+        $button.Content = $line
+    }
+    [Windows.Automation.AutomationProperties]::SetName($button, $name); [Windows.Automation.AutomationProperties]::SetHelpText($button, $help)
+    $button.Tag = @{ Id = $script:homeViewId; Do = $do }
+    Connect-ViewButton $button
+    $button.Add_Click({ param($sender, $e) Invoke-ViewWay $sender })
+    $hold.Child = $button
+}
+# The way out counts also while the question of a start waits: the start then ends (Test-ViewOpen in Start-Server).
+function Invoke-ViewWay($source) {
+    if (-not (Test-ViewOpen $source.Tag.Id) -or -not $source.IsEnabled -or -not (Test-ShellShown $source)) { return }
+    if ($source.Tag.Do -ceq 'close') { Close-HomeView } elseif (Test-ViewSource $source) { Open-HomePage 'Models' }
+}
+# Escape closes only the view that it was pressed in: not a later one, not by a key that is still held down, and not in the tray.
+function Invoke-ViewEscape($e, [string]$kind) {
+    if ([string]$e.Key -cne 'Escape' -or $script:homeView -cne $kind) { return }
+    $e.Handled = $true
+    if (-not $e.IsRepeat -and (Test-ViewOpen $script:homeViewId) -and -not (Test-LatePress $e.Timestamp $script:homeViewId.Since)) { Close-HomeView }
+}
+
+# $from: the control that gets the focus back. A view that takes the place of another one keeps the control of that one.
+function Open-HomeView([string]$kind, $from = $null) {
+    if ($script:pictureActive -or (Test-WindowHidden) -or (Test-QuestionWaits)) { return }
+    $first = if ($kind -ceq 'model') { $ui.ModelBox } else { $ui.ActionsFind }
+    if ($script:homeView -ceq $kind) { Set-ShellFocus $first; return }
+    if ($script:homeView) { $from = $script:homeViewFrom; Hide-HomeView }
+    elseif ($ui.LayoutView.Visibility -eq 'Visible') { $from = $ui.LayoutViewBtn; $ui.LayoutView.Visibility = 'Collapsed'; Reset-ViewRules }
+    elseif (-not $from) { $from = [Windows.Input.FocusManager]::GetFocusedElement($win) }
+    if ($kind -ceq 'model') { $ui.ModelBox.IsDropDownOpen = $false }      # also a list that was only asked for
+    $script:homeView = $kind; $script:homeViewAt = [Environment]::TickCount; $script:homeViewId = [pscustomobject]@{ Since = $script:homeViewAt }; $script:homeViewFrom = $from
+    Set-ViewRules
+    if ($kind -ceq 'model') {
+        $ui.ModelView.Visibility = 'Visible'
+        Add-ViewWay $ui.ModelBrowseHold 'browse' 'Browse models' 'Opens the Models page. It changes no model.' 'M4 6l6-3 6 3-6 3zM4 10l6 3 6-3M4 14l6 3 6-3'
+        Add-ViewWay $ui.ModelCancelHold 'close' 'Cancel' 'Keeps the model and goes back. The Escape key does the same.'
+        # A letter on the box would choose a model. The keys and the wheel are stopped in Stop-ModelBoxKey and its neighbor.
+        Set-LayoutViewValue $ui.ModelBox ([Windows.Controls.ItemsControl]::IsTextSearchEnabledProperty) $false
+        $script:homeViewMark = $ui.ModelBox.SelectedItem
+    } else {
+        $ui.ActionsView.Visibility = 'Visible'; $ui.ActionsScroll.ScrollToVerticalOffset(0)
+        Add-ViewWay $ui.ActionsBackHold 'close' 'Back to workspace' 'Goes back to the open page. The Escape key does the same.' 'M16 10H4M9 5l-5 5 5 5'
+    }
+    Update-HomeView
+    Set-ShellFocus $first
+}
+# Takes the open view away with all that was made for it. It moves no focus.
+function Hide-HomeView {
+    if (-not $script:homeView) { return }
+    $script:homeView = ''; $script:homeViewId = $null; $script:homeViewFrom = $null
+    $ui.ModelView.Visibility = 'Collapsed'; $ui.ActionsView.Visibility = 'Collapsed'
+    Reset-ViewRules
+    $script:homeViewRows = $null; $script:homeViewMark = $null; $script:homeViewUse = $null; $script:homeViewEntries = @()
+    $ui.ModelFind.Text = ''; $ui.ActionsFind.Text = ''; Set-ViewNote ''
+    $script:homeViewDraws = $true
+    try { $ui.ModelList.Items.Clear() } finally { $script:homeViewDraws = $false }
+    foreach ($hold in $ui.ModelUseHold, $ui.ModelBrowseHold, $ui.ModelCancelHold, $ui.ActionsBackHold) { $hold.Child = $null }
+    $ui.ActionsGroups.Children.Clear()
+}
+# -Leave: a page opens now, so the focus does not go back.
+function Close-HomeView([switch]$Leave) {
+    if (-not $script:homeView) { return }
+    $from = $script:homeViewFrom
+    Hide-HomeView
+    if (-not $Leave) {
+        # the control from before can be gone or off now: another model gives Home a new start
+        foreach ($item in $from, $ui.HomeModelBtn) { if ($item -and $item.IsEnabled -and (Test-ShellShown $item)) { Set-ShellFocus $item; return } }
+    }
+    Repair-ShellFocus
+}
+# Why the start from Quick actions did not go on. A screen reader reads it.
+function Set-ViewNote([string]$text) {
+    $ui.ActionsNote.Text = $text; $ui.ActionsNote.Visibility = if ($text) { 'Visible' } else { 'Collapsed' }
+    if ($text) { try { & $script:copyAnnounce $ui.ActionsNote } catch { } }
+}
+# Draws the open view again when something that it shows changed. Update-Home calls it, so the timer, a new model, a new state
+# and a new layout all come here.
+function Update-HomeView {
+    if (-not $script:homeView) { return }
+    $port = Get-PortNumber
+    $tech = if ($script:workspaceLayout -cne 'Developer') { '' } else {
+        "Next start: context $(Get-HomeNumber $ui.CtxBox.Text), GPU layers $(Get-HomeNumber $ui.NglBox.Text 'default' 'auto|all'), threads $(Get-HomeNumber $ui.ThreadsBox.Text), port $(if ($port) { $port } else { 'not valid' })."
+    }
+    foreach ($line in $ui.ModelViewTech, $ui.ActionsTech) { $line.Text = $tech; $line.Visibility = if ($tech) { 'Visible' } else { 'Collapsed' } }
+    if ($script:homeView -ceq 'model') { Update-ModelRows } else { Update-ActionRows }
+}
+
+# What the view says about each model of the box: the full name, the facts of the scan and the folder that the scan writes for
+# models with one name. A folder can hold brackets too, so it is all that comes after the name and the facts. It shows no path. Models that
+# still have the same words get a number, by their place in the box, so a search does not change it.
+function Get-ModelWords($models) {
+    $words = @(foreach ($model in $models) {
+        $name = [string]$model.Name; $label = [string]$model.Label; $folder = ''
+        if ($name -and $label.StartsWith($name, [StringComparison]::Ordinal) -and $label.Substring($name.Length) -match '^\s+(?:\([^()]*\)\s+)?\[([^:\\][^:]*)\]$') { $folder = "folder $($Matches[1])" }
+        [pscustomobject]@{ Model = $model; Name = $(if ($name) { $name } else { $label }); Facts = (@(Get-HomeModelFacts $model; $folder) | Where-Object { $_ }) -join ', '; Heard = '' }
+    })
+    foreach ($group in $words | Group-Object { "$($_.Name)|$($_.Facts)" } | Where-Object Count -GT 1) {
+        $i = 0; foreach ($one in $group.Group) { $i++; $one.Facts = (@($one.Facts; "$i of $($group.Count) with these words") | Where-Object { $_ }) -join ', ' }
+    }
+    # a screen reader hears the facts in the name when the name alone does not tell
+    foreach ($group in $words | Group-Object Name) { foreach ($one in $group.Group) { $one.Heard = if ($group.Count -gt 1 -and $one.Facts) { "$($one.Name), $($one.Facts)" } else { $one.Name } } }
+    return $words
+}
+function New-ModelRow($about, [bool]$current) {
+    $name = $about.Name; $facts = $about.Facts
+    $words = [Windows.Controls.StackPanel]::new(); $words.VerticalAlignment = 'Center'
+    $line = New-ViewText $name; $line.FontWeight = 'SemiBold'; [void]$words.Children.Add($line)
+    if ($facts) { $line = New-ViewText $facts 'Soft' 12.5; $line.Margin = '0,3,0,0'; [void]$words.Children.Add($line) }
+    if ($current) { $line = New-ViewText 'Current model' 'Ember' 12.5; $line.Margin = '0,3,0,0'; [void]$words.Children.Add($line) }
+    $tile = [Windows.Controls.Border]::new(); $tile.Width = 34; $tile.Height = 34; $tile.CornerRadius = '8'; $tile.Margin = '0,0,12,0'; $tile.VerticalAlignment = 'Center'
+    $tile.Background = $win.FindResource('Bg'); $tile.Child = New-ShellIcon 'M10 3l6 3.5v7L10 17l-6-3.5v-7zM4 6.5l6 3.5 6-3.5M10 10v7' $(if ($current) { '#FF8A3D' } else { '#C9CDD6' }); $tile.Child.HorizontalAlignment = 'Center'
+    $all = [Windows.Controls.DockPanel]::new(); [void]$all.Children.Add($tile); [void]$all.Children.Add($words)
+    $row = [Windows.Controls.ListBoxItem]::new(); $row.Style = $win.FindResource('ChoiceRow'); $row.Content = $all; $row.Tag = $about.Model
+    [Windows.Automation.AutomationProperties]::SetName($row, $about.Heard)
+    [Windows.Automation.AutomationProperties]::SetHelpText($row, (@(if ($about.Heard -ceq $name) { $facts }; if ($current) { 'the current model' }) | Where-Object { $_ }) -join ', ')
+    [Windows.Controls.TextSearch]::SetText($row, $name)
+    return $row
+}
+# The list of the installed models. The rows are made again only when the models, the search or the current model changed. A
+# mark belongs to one object: it goes away when a rescan or the search took that object away.
+function Update-ModelRows {
+    $all = @($ui.ModelBox.Items); $now = $ui.ModelBox.SelectedItem; $list = $ui.ModelList
+    $shown = @($all | Where-Object { Test-FindWords $ui.ModelFind.Text "$($_.Name) $($_.Label)" })
+    $old = $script:homeViewRows
+    if (-not $old -or -not [object]::ReferenceEquals($old.Now, $now) -or -not (Test-SameItems $old.All $all) -or -not (Test-SameItems $old.Shown $shown)) {
+        $script:homeViewRows = @{ All = $all; Shown = $shown; Now = $now; Words = @(Get-ModelWords $all) }
+        $focus = [Windows.Input.FocusManager]::GetFocusedElement($win); $held = $focus -is [Windows.Controls.ListBoxItem] -and $list.Items.Contains($focus)
+        $mark = $script:homeViewMark; $script:homeViewMark = $null
+        $script:homeViewDraws = $true
+        try {
+            $list.Items.Clear()
+            foreach ($about in $script:homeViewRows.Words) {
+                $model = $about.Model; if (-not @($shown | Where-Object { [object]::ReferenceEquals($_, $model) }).Count) { continue }
+                $at = $list.Items.Add((New-ModelRow $about ([object]::ReferenceEquals($model, $now))))
+                if ($mark -and [object]::ReferenceEquals($model, $mark)) { $list.SelectedIndex = $at; $script:homeViewMark = $mark }
+            }
+        } finally { $script:homeViewDraws = $false }
+        if ($held) { Set-ShellFocus $list }
+        $none = if (-not $all.Count) { 'No model yet. Browse models finds one that fits this computer.' } elseif (-not $shown.Count) { 'No model fits this search.' } else { '' }
+        $ui.ModelNone.Text = $none; $ui.ModelNone.Visibility = if ($none) { 'Visible' } else { 'Collapsed' }; $list.Visibility = if ($none) { 'Collapsed' } else { 'Visible' }
+    }
+    $mark = $script:homeViewMark; $free = $ui.ModelBox.IsEnabled
+    $why = if (-not $free) { 'A server runs now. Stop the server to change the model.' } elseif (-not $all.Count) { 'There is nothing to choose yet.' }
+        elseif (-not $mark) { 'Mark a model in the list first.' } elseif ([object]::ReferenceEquals($mark, $now)) { 'The next start uses this model already.' } else { '' }
+    $about = @($script:homeViewRows.Words | Where-Object { $mark -and [object]::ReferenceEquals($_.Model, $mark) })[0]; $facts = [string]$about.Facts
+    $ui.ModelViewName.Text = if ($about) { $about.Name } else { 'Mark a model' }
+    $ui.ModelViewFacts.Text = $facts; $ui.ModelViewFacts.Visibility = if ($facts) { 'Visible' } else { 'Collapsed' }
+    $told = $ui.ModelViewText.Text; $ui.ModelViewText.Text = if ($why) { $why } else { 'Use this model makes it the model of the next start.' }
+
+    $use = $script:homeViewUse
+    if (-not $use -or $use.On -ne (-not $why) -or -not [object]::ReferenceEquals($use.Model, $mark) -or -not [object]::ReferenceEquals($use.Now, $now)) {
+        $held = $use -and [object]::ReferenceEquals([Windows.Input.FocusManager]::GetFocusedElement($win), $use.Button)
+        $button = [Windows.Controls.Button]::new(); $button.Content = 'Use this model'; $button.Style = $win.FindResource('ShellPri'); $button.Margin = '0'; $button.IsEnabled = -not $why
+        [Windows.Automation.AutomationProperties]::SetHelpText($button, $ui.ModelViewText.Text)
+        Connect-ViewButton $button
+        $button.Add_Click({ param($sender, $e) Invoke-ModelUse $sender })
+        $ui.ModelUseHold.Child = $button
+        $script:homeViewUse = @{ Button = $button; Model = $mark; Now = $now; On = -not $why }
+        $script:homeViewAt = [Environment]::TickCount
+        if ($held) { Set-ShellFocus $ui.ModelFind }
+    }
+    if (-not $free) {
+        if ([object]::ReferenceEquals([Windows.Input.FocusManager]::GetFocusedElement($win), $ui.ModelBox)) { Set-ShellFocus $ui.ModelFind }
+        if ($why -cne $told) { try { & $script:copyAnnounce $ui.ModelViewText } catch { } }
+    }
+}
+# The keys that move the mark. A list of WPF takes them only from a row that has the keyboard, and with no row marked it starts
+# at none, so they are read here one time. All other keys stay as they are.
+function Move-ModelMark($e) {
+    # as numbers: PowerShell does not read the word None for these flags
+    if ([string]$e.Key -notin 'Up', 'Down', 'Home', 'End' -or [int]$e.KeyboardDevice.Modifiers) { return }
+    $e.Handled = $true
+    $list = $ui.ModelList; $last = $list.Items.Count - 1; $at = $list.SelectedIndex
+    if ($last -lt 0) { return }
+    $to = switch ([string]$e.Key) { 'Home' { 0 } 'End' { $last } 'Down' { [Math]::Min($last, $at + 1) } 'Up' { [Math]::Max(0, $at - 1) } }
+    if ($to -ne $at) { $list.SelectedIndex = $to }
+    $row = $list.Items[$to]; $row.BringIntoView()
+    if ($list.IsKeyboardFocusWithin) { [void]$row.Focus() }
+}
+# While Choose a model is open its list is the place to choose, so the box at the top changes no model and opens no list of its own.
+# What would open that list goes to the list of the view. Windows gives a key with Alt as System, with the real key beside it. The box
+# takes the directions also with Shift and Ctrl. All other keys stay as they are, Alt+F4 too.
+function Stop-ModelBoxKey($e) {
+    if ($script:homeView -cne 'model') { return }
+    $with = [int]$e.KeyboardDevice.Modifiers; $system = [string]$e.Key -ceq 'System'
+    $key = [string]$(if ($system) { $e.SystemKey } else { $e.Key }); $alt = $system -or ($with -band 1)
+    if ($key -in $(if ($alt) { 'Up', 'Down' } else { 'F4' })) { $e.Handled = $true; Set-ModelListFocus }
+    elseif ($alt) { return }
+    elseif ($key -in 'Up', 'Down', 'Left', 'Right', 'Home', 'End', 'PageUp', 'Prior', 'PageDown', 'Next') { $e.Handled = $true }
+    elseif ($with) { return }
+    elseif ($key -ceq 'Tab') { $e.Handled = $true; Set-ShellFocus $ui.ModelFind }
+    else { Invoke-ViewEscape $e 'model' }
+}
+function Set-ModelListFocus { Set-ShellFocus $(if ($ui.ModelList.Visibility -eq 'Visible') { $ui.ModelList } else { $ui.ModelFind }) }
+# The choice: only the button of now, for an object that is still in the box. The box does the rest, as after a choice there.
+function Invoke-ModelUse($source) {
+    $use = $script:homeViewUse
+    if (-not $use -or -not [object]::ReferenceEquals($source, $use.Button) -or -not (Test-ViewSource $source) -or -not $ui.ModelBox.IsEnabled) { return }
+    $at = -1
+    for ($i = 0; $i -lt $ui.ModelBox.Items.Count; $i++) { if ([object]::ReferenceEquals($ui.ModelBox.Items[$i], $use.Model)) { $at = $i; break } }
+    if ($at -lt 0 -or $at -eq $ui.ModelBox.SelectedIndex) { return }
+    Close-HomeView
+    $ui.ModelBox.SelectedIndex = $at
+}
+
+# Why an action is off, or ''.
+function Get-DeedReason([string]$do) {
+    switch ($do) {
+        'start' {
+            if (-not $ui.ModelBox.Items.Count) { return 'There is no model yet. Browse models finds one.' }
+            $busy = Get-StartConflict
+            if ($busy) { return $busy }
+            if (-not $ui.ModelBox.SelectedItem) { return 'Select a model first.' }
+        }
+        'model' {
+            if (-not $ui.ModelBox.IsEnabled) { return 'Stop the server to change the model.' }
+            if (-not $ui.ModelBox.Items.Count) { return 'There is no model to change yet.' }
+        }
+    }
+    return ''
+}
+function New-ActionRow($deed, [string]$why) {
+    $icon = New-ShellIcon $deed.Icon $(if ($why) { '#A3A9B5' } else { $script:homeDeedColors[$deed.Group] }); $icon.Margin = '0,0,12,0'
+    $go = New-ShellIcon 'M8 5l5 5-5 5' '#A3A9B5'; $go.Margin = '8,0,0,0'; [Windows.Controls.DockPanel]::SetDock($go, 'Right')
+    $words = [Windows.Controls.StackPanel]::new(); $words.VerticalAlignment = 'Center'; [void]$words.Children.Add((New-ViewText $deed.Name))
+    if ($why) { $line = New-ViewText $why '' 12; $line.Margin = '0,3,0,0'; [void]$words.Children.Add($line) }
+    $all = [Windows.Controls.DockPanel]::new(); foreach ($part in $icon, $go, $words) { [void]$all.Children.Add($part) }
+    $button = [Windows.Controls.Button]::new(); $button.Style = $win.FindResource('ActionRow'); $button.Content = $all; $button.IsEnabled = -not $why
+    [Windows.Automation.AutomationProperties]::SetName($button, $deed.Name)
+    [Windows.Automation.AutomationProperties]::SetHelpText($button, $(if ($why) { $why } else { $deed.Help }))
+    Connect-ViewButton $button
+    $button.Add_Click({ param($sender, $e) Invoke-ViewDeed $sender })
+    return $button
+}
+# The entries. Each search, another model and another reason make new buttons.
+function Update-ActionRows {
+    $words = $ui.ActionsFind.Text; $model = $ui.ModelBox.SelectedItem
+    $rows = @(foreach ($deed in $script:homeDeeds) { if (Test-FindWords $words "$($deed.Name) $($deed.Find)") { [pscustomobject]@{ Deed = $deed; Why = (Get-DeedReason $deed.Do) } } })
+    $text = (@($words) + @($rows | ForEach-Object { "$($_.Deed.Name)|$($_.Why)" })) -join "`n"; $old = $script:homeViewRows
+    if ($old -and $old.Text -ceq $text -and [object]::ReferenceEquals($old.Model, $model)) { return }
+    $script:homeViewRows = @{ Text = $text; Model = $model }
+    $focus = [Windows.Input.FocusManager]::GetFocusedElement($win); $held = [bool]@($script:homeViewEntries | Where-Object { [object]::ReferenceEquals($_.Button, $focus) }).Count
+    $ui.ActionsGroups.Children.Clear(); $group = $null; $title = ''
+    $script:homeViewEntries = @(foreach ($row in $rows) {
+        if ($row.Deed.Group -cne $title) {
+            $title = $row.Deed.Group; $group = [Windows.Controls.StackPanel]::new(); $group.Width = 262; $group.Margin = '0,0,16,14'
+            $head = New-ViewText $title.ToUpperInvariant() '' 11.5; $head.FontWeight = 'SemiBold'; $head.Margin = '6,0,0,4'
+            $head.Foreground = [Windows.Media.BrushConverter]::new().ConvertFromString($script:homeDeedColors[$title])
+            [Windows.Automation.AutomationProperties]::SetName($head, $title)
+            [void]$group.Children.Add($head); [void]$ui.ActionsGroups.Children.Add($group)
+        }
+        $button = New-ActionRow $row.Deed $row.Why; [void]$group.Children.Add($button)
+        [pscustomobject]@{ Button = $button; Deed = $row.Deed; Model = $model }
+    })
+    $ui.ActionsNone.Visibility = if ($rows.Count) { 'Collapsed' } else { 'Visible' }
+    $script:homeViewAt = [Environment]::TickCount
+    if ($held) { Set-ShellFocus $ui.ActionsFind }
+}
+# One action: only an entry of now, for the model of now, and only when nothing stops it at this moment.
+function Invoke-ViewDeed($source) {
+    $entry = @($script:homeViewEntries | Where-Object { [object]::ReferenceEquals($_.Button, $source) })[0]
+    if (-not $entry -or -not (Test-ViewSource $source) -or -not [object]::ReferenceEquals($entry.Model, $ui.ModelBox.SelectedItem) -or (Get-DeedReason $entry.Deed.Do)) { return }
+    switch -CaseSensitive ($entry.Deed.Do) {
+        'start' {
+            $id = $script:homeViewId; $chat = $script:workspaceLayout -ceq 'Simple'; Set-ViewNote ''
+            $on = Invoke-ServerStart -FromView $id
+            if (-not (Test-ViewOpen $id)) { return }
+            if (-not $on) { Set-ViewNote $(if ($script:startNote) { $script:startNote.Text } else { 'Not started. The log on the Server page says why.' }) }
+            elseif ($chat) { Open-HomePage 'Chat' }
+            else { Close-HomeView }
+        }
+        'model' { Show-ModelChoice }
+        'layout' { Open-LayoutView }
+        'connect' {
+            Show-Page 'Server'
+            $ui.PageServer.UpdateLayout(); $ui.ConnectToolBox.BringIntoView()
+            Set-ShellFocus $ui.ConnectToolBox
+        }
+        'downloads' {
+            # the list of this computer first, so the page does not ask Hugging Face for its first list
+            try { Open-ModelsTab 'Local' } catch { $ui.ModelsText.Text = "Failed: $_" }
+            Open-HomePage 'Models'
+        }
+        default { Open-HomePage $_ }
     }
 }
 
@@ -1827,6 +2850,9 @@ function Set-State([string]$s, [string]$text) {
     # the live numbers: only while Ready; each other state ends the requests for them (plan AC-3.5)
     if ($s -ne 'Ready') { Stop-Monitor }
     Show-Live
+    # the reason of an earlier start says nothing about the new state
+    $script:startNote = $null
+    Update-Home
 }
 
 # A line that the server printed. The reader ends a server line only at a line feed, so a value
@@ -2407,15 +3433,59 @@ function Get-SettingsJson {
         Model = $ui.ModelBox.SelectedItem.Path; Moe = $ui.MoeBox.Text; Ctx = $ui.CtxBox.Text; Ngl = $ui.NglBox.Text
         Threads = $ui.ThreadsBox.Text; Port = $ui.PortBox.Text; Extra = (Get-ExtraToSave)
         Vision = [bool]$ui.VisionChk.IsChecked; Fa = [bool]$ui.FaChk.IsChecked; Tools = [bool]$ui.ToolsChk.IsChecked; Mtp = [bool]$ui.MtpChk.IsChecked; Key = [bool]$ui.KeyChk.IsChecked
-        RepoDir = $script:RepoDir; CheckAtStart = [bool]$ui.CheckStartChk.IsChecked; LastCheck = $script:lastCheck
+        RepoDir = $script:RepoDir; CheckAtStart = [bool]$ui.CheckStartChk.IsChecked; LastCheck = $script:lastCheck; Layout = $script:workspaceLayout
         Channel = (Get-Channel); LoadTimes = $script:loadTimes; PerModel = $script:modelSettings; LoadModeSet = $true; Tune = (Get-TuneValues); Profile = [string]$ui.ProfileBox.SelectedItem; Advanced = [bool]$ui.AdvChk.IsChecked
     } | ConvertTo-Json
 }
 
-function Restore-Settings {
-    if (-not (Test-Path $settingsFile)) { return }
+# The saved layout: one of the three names as a text. Each other value gives Normal.
+function Get-SavedLayout($s) {
+    if ($s -and $s.Layout -is [string] -and $s.Layout -cin $script:layoutNames) { return $s.Layout }
+    return 'Normal'
+}
+# A choice of a layout can make the settings file before anything else was saved. Such a file has no value for a box.
+function Test-OnlyLayout($s) { return [bool]($s -and -not @($s.PSObject.Properties | Where-Object { $_.Name -ne 'Layout' }).Count) }
+function Test-FirstSettings {
+    if (-not (Test-Path $settingsFile)) { return $true }
+    try { return (Test-OnlyLayout (Get-Content $settingsFile -Raw -ErrorAction Stop | ConvertFrom-Json)) } catch { return $false }
+}
+# A choice of a layout changes only its own value in the settings file. It reads no box, so an edit that is not saved
+# stays only in the window. A file that cannot be read stays as it is. An old key in the extra options is not written back.
+function Save-WorkspaceLayout {
+    if (Test-UserFileBlocked $settingsFile) { return }     # a test run does not write the file of the user
+    $doc = $null; $memory = [System.IO.MemoryStream]::new(); $writer = $null
     try {
-        $s = Get-Content $settingsFile -Raw | ConvertFrom-Json
+        if (Test-Path $settingsFile) {
+            $doc = [System.Text.Json.JsonDocument]::Parse([string](Get-Content $settingsFile -Raw -ErrorAction Stop))
+            if ($doc.RootElement.ValueKind -ne 'Object') { throw 'The settings are not an object.' }
+        }
+        $options = [System.Text.Json.JsonWriterOptions]::new(); $options.Indented = $true
+        $options.Encoder = [System.Text.Encodings.Web.JavaScriptEncoder]::UnsafeRelaxedJsonEscaping
+        $writer = [System.Text.Json.Utf8JsonWriter]::new($memory, $options)
+        $writer.WriteStartObject()
+        if ($doc) {
+            foreach ($part in $doc.RootElement.EnumerateObject()) {
+                if ($part.Name -eq 'Layout') { continue }
+                if ($part.Name -eq 'Extra' -and (Test-HasSecret ([string]$part.Value))) { $writer.WriteString($part.Name, '') } else { $part.WriteTo($writer) }
+            }
+        }
+        $writer.WriteString('Layout', $script:workspaceLayout)
+        $writer.WriteEndObject(); $writer.Flush()
+        [System.Text.Encoding]::UTF8.GetString($memory.ToArray()) | Set-Content -Path $settingsFile -Encoding utf8 -ErrorAction Stop
+    } finally {
+        if ($writer) { $writer.Dispose() }
+        if ($doc) { $doc.Dispose() }
+        $memory.Dispose()
+    }
+}
+
+function Restore-Settings {
+    if (-not (Test-Path $settingsFile)) { Set-WorkspaceLayout 'Normal'; return }      # the XAML shows the parts of all layouts
+    $s = $null
+    try { $s = Get-Content $settingsFile -Raw | ConvertFrom-Json } catch { }
+    Set-WorkspaceLayout (Get-SavedLayout $s)
+    if (-not $s -or (Test-OnlyLayout $s)) { return }
+    try {
         $ui.MoeBox.Text = $s.Moe; $ui.CtxBox.Text = $s.Ctx; $ui.NglBox.Text = $s.Ngl
         $ui.ThreadsBox.Text = $s.Threads; $ui.PortBox.Text = $s.Port; $ui.ExtraBox.Text = $s.Extra
         # an older or hand-changed file can hold a key in its extra options: do not keep it to write back
@@ -2535,15 +3605,76 @@ function Test-LaunchRefused([string]$For, [string]$Step, [string]$modelPath = ''
     }
     # a file that is gone: the box shows the models folder as it is now
     if ($p.Id -in 'model file', 'model part', 'picture file') { Update-Models }
+    if ($For -eq 'Start') {
+        $why = Get-StartConflict
+        if ($why) { Set-StartNote "Not started. $why" -Work }
+        elseif ($p.Id -eq 'no model') { Set-StartNote 'Not started. Select a model first.' }
+        elseif ($p.State) { Set-StartNote "$($p.State). The log on the Server page says more." }
+        else { Set-StartNote 'Not started. The log on the Server page says why.' }
+    }
     return $true
 }
 
-function Start-Server {
+# Why a server cannot start now, or ''. Start asks this before it reads a key or the memory, and again after the question
+# about the memory, because other work can start in that time. Home shows the same text.
+$script:startQuestion = $false      # the question about the memory of a start is open
+function Get-StartConflict {
+    if ($script:forgeEnded) { return 'Forge is closing.' }
+    if ($script:downloadQuit) { return 'Forge waits until a download stops.' }
+    if ($script:speedTest) { return 'The speed test runs now. Wait until it is complete, or cancel it on the Performance page.' }
+    if ($script:test) { return 'The Setup test runs now. Wait until it is complete, or cancel it on the Setup page.' }
+    if ($script:activeTransfer.Dataset) { return 'A dataset download runs now. Wait until it is complete.' }
+    if ($script:activeTransfer) { return 'A model download runs now. Wait until it is complete.' }
+    if ($script:upd -in $script:updBusy) { return 'A check, an update or a build of llama.cpp runs now. Wait until it is complete.' }
+    if ($script:setupBusy) { return 'Setup runs other work now. Wait until it is complete.' }
+    if ($script:startQuestion -or $script:workQuestion -or $script:dQuestion) { return 'A question waits for your answer.' }
+    if (Test-WorkRuns) { return 'Other work runs now. Wait until it is complete.' }
+    if ($script:state -in 'Loading', 'Ready') { return 'A server already runs.' }
+    return ''
+}
+function Test-StartConflict {
+    $why = Get-StartConflict
+    if (-not $why) { return $false }
+    Add-Log "Not started. $why"
+    Set-StartNote "Not started. $why" -Work
+    return $true
+}
+function Test-PortTaken([string]$port) {
+    if ((Get-LlamaHealth $port) -eq 'none') { return $false }
+    Add-Log "A llama-server already runs on port $port."
+    Set-StartNote 'Not started. A llama-server already runs on this port. Stop it where it was started, or use another port.'
+    return $true
+}
+# The reason of the last start that did not go on, for Home. It holds no path and no option. It goes away with the state,
+# the model or the port that it was about, and a reason of other work goes away with that work.
+$script:startNote = $null
+function Set-StartNote([string]$text, [switch]$Work) {
+    $script:startNote = [pscustomobject]@{ Text = $text; Work = [bool]$Work; Model = [string]$ui.ModelBox.SelectedItem.Path; Port = $ui.PortBox.Text }
+    Update-Home
+}
+# The one way to start the server, for the button at the top and for Home. True when this call started one, and it loads.
+$script:startAttempt = $null
+function Invoke-ServerStart([switch]$FromHome, $FromView = $null) {
+    $before = $script:startAttempt
+    try { [void](Start-Server -FromHome:$FromHome -FromView $FromView) }
+    catch {
+        Add-Log "Start failed: $_"; Set-State 'Failed' 'Start failed'
+        Set-StartNote 'The start failed. The log on the Server page says why.'
+    }
+    return [bool]($script:startAttempt -and -not [object]::ReferenceEquals($script:startAttempt, $before) -and $script:state -eq 'Loading' -and -not $script:external)
+}
+
+# -FromHome: the start came from Home, so its answer to the question counts only while Home is still in view.
+# -FromView: the same for Quick actions, with the object of the view that was open then (Test-ViewOpen).
+function Start-Server([switch]$FromHome, $FromView = $null) {
     if (Test-WorkBlocked) { return }
     $script:launchProblems = @()     # a start that ended early leaves no question for this one
     # the work that runs, the port, the program, a key in the extra options (the command line can repeat it, so the
     # key must come from a file) and the settings: the gate, in the order of before
     if (Test-LaunchRefused 'Start' 'work') { return }
+    # the other work and a server that runs, which the gate does not stop
+    if (Test-StartConflict) { return }
+    $script:startNote = $null
     # A ticked box must never give a server without a key. The key is read into memory one time;
     # that value is what the server gets, so a later change to the file cannot remove it.
     $script:keyRequired = [bool]$ui.KeyChk.IsChecked
@@ -2556,6 +3687,7 @@ function Start-Server {
         if (-not $script:startKey) {
             Add-Log "Not started: an API key is required, and $keyFile holds no usable key. Press New key to replace the file."
             Set-State 'Failed' 'Not started: no API key'
+            Set-StartNote 'Not started. There is no usable API key. Press New key on the Performance page.'
             return
         }
     }
@@ -2569,6 +3701,7 @@ function Start-Server {
     if ($problem) {
         Add-Log "Not started: $problem Use a key of normal characters."
         Set-State 'Failed' 'Not started: key not usable'
+        Set-StartNote 'Not started. The API key is not usable. Use a key of normal characters.'
         return
     }
     if (Test-LaunchRefused 'Start' 'model') { return }
@@ -2576,9 +3709,38 @@ function Start-Server {
     Save-Settings
     $script:stopAsked = $false
     $port = [string](Get-PortNumber)
-    if ((Get-LlamaHealth $port) -ne 'none') { Add-Log "A llama-server already runs on port $port."; return }
-    if (-not (Confirm-LaunchMemory 'Start')) { return }
+    if (Test-PortTaken $port) { return }
+    $chosen = @([string]$ui.ModelBox.SelectedItem.Path, $port, [string]$ServerExe) -join '|'
+    $picked = $ui.ModelBox.SelectedItem
+    $script:startQuestion = $true
+    try { $go = Confirm-LaunchMemory 'Start' } finally { $script:startQuestion = $false }
     if (Test-WorkBlocked) { return }
+    if (-not $go) { Set-StartNote 'Not started. The commit memory of Windows is low. Close other programs, or change the model.'; return }
+    if (Test-StartConflict) { return }
+    if ($FromHome -and -not (Test-HomeOpen)) {
+        Add-Log 'Not started. Home was not in view any more when the question got its answer. Press Start again.'
+        Set-StartNote 'Not started. Home was not in view any more when the question got its answer. Start again.'
+        return
+    }
+    if ($FromView -and -not (Test-ViewOpen $FromView)) {
+        Add-Log 'Not started. Quick actions was not in view any more when the question got its answer. Press Start again.'
+        Set-StartNote 'Not started. Quick actions was not in view any more when the question got its answer. Start again.'
+        return
+    }
+    # The question waits for the user, so all that can change in that time is read again. No question: nothing waited.
+    if (@($script:launchProblems).Count) {
+        # Home and Quick actions started one object of the list. After a rescan the same path is another object, so they ask for
+        # a new start.
+        $other = ($FromHome -or $FromView) -and -not [object]::ReferenceEquals($ui.ModelBox.SelectedItem, $picked)
+        if ($other -or $chosen -cne (@([string]$ui.ModelBox.SelectedItem.Path, [string](Get-PortNumber), [string]$ServerExe) -join '|')) {
+            Add-Log 'Not started. The model, the port or the program changed during the question. Press Start again.'
+            Set-StartNote 'Not started. The model, the port or the program changed during the question. Start again.'
+            return
+        }
+        if (Test-LaunchRefused 'Start' 'work') { return }
+        if (Test-LaunchRefused 'Start' 'model') { return }
+        if (Test-PortTaken $port) { return }
+    }
     $script:external = $false
     $script:activePort = $port
     $script:warnedPort = $false
@@ -2616,6 +3778,7 @@ function Start-Server {
     $script:feedStarted = $false
     if (-not $script:keyRequired -and $port -match '^\d{1,5}$') { $loadProg.Start("http://127.0.0.1:$port/models/sse"); $script:feedStarted = $true }
     Set-State 'Loading' 'Loading model...'
+    $script:startAttempt = [object]::new()
     Update-LoadBar
 }
 
@@ -11585,7 +12748,14 @@ function Invoke-Closing($e, $w = $win) {
     Stop-ForgeRun -Closing
 }
 
-function Hide-ForgeWindow($w = $win) { $w.Hide(); Show-TrayTip }
+function Hide-ForgeWindow($w = $win) {
+    $w.Hide()
+    # a press that waited since before now was not meant for the window that comes back
+    $script:homeShownAt = [Environment]::TickCount
+    $script:homeHiddenAt = $script:homeShownAt
+    $script:homeViewAt = $script:homeShownAt
+    Show-TrayTip
+}
 
 # Quit (the tray menu): ask as Close asks, then end. The questions need the window, and WPF refuses Show inside
 # Closing, so the window shows first when a job runs. With no job, a window in the tray closes as it is.
@@ -11808,7 +12978,7 @@ function Update-GpuNumbers {
 if (-not $script:pictureMode) {
     if (-not $PSBoundParameters.ContainsKey('ModelsDir')) { $ModelsDir = Get-StartupModelsDir }
     Update-Models
-    if (-not (Test-Path $settingsFile)) {
+    if (Test-FirstSettings) {
         $cores = try { [int]((Get-CimInstance Win32_Processor -ErrorAction Stop | Measure-Object NumberOfCores -Sum).Sum) } catch { 0 }
         if ($cores -ge 1) { $ui.ThreadsBox.Text = [string]$cores }
         # A new user: llama.cpp fits the model to the memory itself. The values in the window (99 layers,
@@ -11837,7 +13007,7 @@ Update-Versions
 # remember the folder, so the window still finds it after the GUI moves out of the repository
 if (-not $script:pictureMode -and $script:RepoDir -and $script:RepoDir -ne [string]$saved.RepoDir) { Save-Settings }
 
-foreach ($name in 'MoeBox', 'CtxBox', 'NglBox', 'ThreadsBox', 'PortBox', 'ExtraBox') { $ui[$name].Add_TextChanged({ Update-CommandLine }) }
+foreach ($name in 'MoeBox', 'CtxBox', 'NglBox', 'ThreadsBox', 'PortBox', 'ExtraBox') { $ui[$name].Add_TextChanged({ Update-CommandLine; Update-Home }) }
 $ui.PortBox.Add_TextChanged({
     if ($script:external -and [string](Get-PortNumber) -ne $script:activePort) {
         Add-Log "Let go of the outside server on port $($script:activePort)."
@@ -11853,7 +13023,7 @@ $ui.PortBox.Add_TextChanged({
     }
 })
 foreach ($name in 'VisionChk', 'FaChk', 'ToolsChk', 'MtpChk') { $ui[$name].Add_Click({ Update-CommandLine }) }
-$ui.ModelBox.Add_SelectionChanged({ Update-CommandLine })
+$ui.ModelBox.Add_SelectionChanged({ Update-CommandLine; Update-Home })
 $ui.KeyChk.Add_Click({
     if ($ui.KeyChk.IsChecked -and (Test-KeyFileEmpty $keyFile)) { New-ApiKey; Add-Log "Created an API key in $keyFile" }
     if ($script:state -in 'Loading', 'Ready') { Add-Log 'The API key setting takes effect at the next start.' }
@@ -11920,7 +13090,7 @@ $ui.SpeedTestUseBtn.Add_Click({ try { if (-not (Test-SpeedResultFits)) { $ui.Spe
 $ui.ClearBtn.Add_Click({ $ui.LogBox.Clear(); $script:logLines.Clear() })
 $ui.CopyStartBtn.Add_Click({ try { Copy-LastLaunch } catch { Add-Log "Copy failed: $_" } })
 $ui.LogFilterBox.Add_TextChanged({ try { Show-LogLines } catch { } })
-$ui.StartBtn.Add_Click({ try { Start-Server } catch { Add-Log "Start failed: $_"; Set-State 'Failed' 'Start failed' } })
+$ui.StartBtn.Add_Click({ [void](Invoke-ServerStart) })
 $ui.StopBtn.Add_Click({ Stop-Server })
 $ui.CheckBtn.Add_Click({ try { Start-Check } catch { Add-UpdLog "Check failed: $_"; Update-Versions } })
 $ui.UpdBtn.Add_Click({
@@ -11945,7 +13115,57 @@ if ($SelfTest) {
     $dsBootJob = ${function:Start-HfJob}; $script:dsBootCalls = @()
     ${function:Start-HfJob} = { param($kind, $uri) $script:dsBootCalls += "$kind $uri" }
 }
-foreach ($k in $script:pages.Keys) { $ui["Nav$k"].Add_Checked({ param($sender, $e) Show-Page ($sender.Name.Substring(3)) }) }
+foreach ($k in @($script:pages.Keys) + 'Home') { $ui["Nav$k"].Add_Checked({ param($sender, $e) Show-Page ($sender.Name.Substring(3)) }) }
+# Home and the three layouts. The state events of the choices, not Click: a screen reader changes them with no Click.
+if (-not $script:pictureMode) { Set-HomeArt }
+foreach ($n in $script:layoutNames) { foreach ($part in 'Layout', 'Use') { $ui["$part$n"].Add_Checked({ param($sender, $e) Select-WorkspaceLayout ($sender.Name -creplace '^(Layout|Use)') }) } }
+$ui.MoreBtn.Add_Checked({ Update-MoreEntries })
+$ui.MoreBtn.Add_Unchecked({ Update-MoreEntries })
+$ui.LayoutViewBtn.Add_Click({ Open-LayoutView })
+$ui.LayoutDoneBtn.Add_Click({ Close-LayoutView })
+$ui.LayoutView.Add_KeyDown({ param($sender, $e) if ($e.Key -eq 'Escape') { $e.Handled = $true; Close-LayoutView } })
+foreach ($n in $script:homeActions.Keys) {
+    Connect-HomeAction $ui[$n]
+}
+$ui.HomeModelBtn.Add_Click({ param($sender, $e) if (Test-HomeSource $sender) { Show-ModelChoice } })
+foreach ($n in $script:homePages.Keys) { $ui[$n].Add_Click({ param($sender, $e) if (Test-HomeSource $sender) { Open-HomePage $script:homePages[$sender.Name] } }) }
+$ui.HomeActionsBtn.Add_Click({ param($sender, $e) if (Test-HomeSource $sender) { Open-HomeView 'actions' $sender } })
+foreach ($n in @($script:homePages.Keys) + 'HomeModelBtn' + 'HomeActionsBtn') {
+    $ui[$n].Add_PreviewMouseLeftButtonDown({ param($sender, $e) if (Test-LatePress $e.Timestamp $script:homeHiddenAt) { $e.Handled = $true } })
+    $ui[$n].Add_PreviewKeyDown({ param($sender, $e) Stop-LateKey $e $script:homeHiddenAt })
+}
+# Only the keys: a click goes to what is under the mouse, not to what has the focus.
+$ui.HomeModelBtn.Add_PreviewKeyDown({ param($sender, $e) Stop-LateKey $e $script:homeFocusAt })
+# Choose a model and Quick actions
+$ui.ActionsBtn.Add_Click({ param($sender, $e) if ($script:homeView -ceq 'actions') { Close-HomeView } else { Open-HomeView 'actions' $sender } })
+$ui.ModelView.Add_KeyDown({ param($sender, $e) Invoke-ViewEscape $e 'model' })
+$ui.ActionsView.Add_KeyDown({ param($sender, $e) Invoke-ViewEscape $e 'actions' })
+$ui.ModelFind.Add_TextChanged({ Update-HomeView })
+$ui.ModelList.Add_PreviewKeyDown({ param($sender, $e) Move-ModelMark $e })
+$ui.ModelList.Add_SelectionChanged({ param($sender, $e)
+    if ($script:homeViewDraws -or $script:homeView -cne 'model') { return }
+    $script:homeViewMark = $sender.SelectedItem.Tag
+    Update-HomeView
+})
+$ui.ModelBox.Add_PreviewKeyDown({ param($sender, $e) Stop-ModelBoxKey $e })
+$ui.ModelBox.Add_PreviewMouseWheel({ param($sender, $e) if ($script:homeView -ceq 'model') { $e.Handled = $true } })
+$ui.ModelBox.Add_PreviewMouseLeftButtonDown({ param($sender, $e) if ($script:homeView -ceq 'model') { $e.Handled = $true; Set-ModelListFocus } })
+# a list that opened in another way, such as by a screen reader
+$ui.ModelBox.Add_DropDownOpened({ param($sender, $e) if ($script:homeView -ceq 'model') { $sender.IsDropDownOpen = $false; Set-ModelListFocus } })
+$ui.ActionsFind.Add_TextChanged({ if ($script:homeView) { Set-ViewNote ''; Update-HomeView } })
+# Return in the search opens the one entry that is left. A space there is a part of the words, so only Return can come too late.
+$ui.ActionsFind.Add_PreviewKeyDown({ param($sender, $e) if ($e.Key -eq 'Return') { Stop-LateKey $e $script:homeViewAt } })
+$ui.ActionsFind.Add_KeyDown({ param($sender, $e)
+    if ($e.Key -ne 'Return') { return }
+    $e.Handled = $true
+    if ($script:homeViewEntries.Count -eq 1) { Invoke-ViewDeed $script:homeViewEntries[0].Button }
+})
+# Ctrl+K opens Quick actions from each page while this window has the keyboard. The page of the server in Chat keeps the key for itself.
+$script:homeViewKey = [Windows.Input.RoutedCommand]::new()
+[void]$win.InputBindings.Add([Windows.Input.KeyBinding]::new($script:homeViewKey, [Windows.Input.Key]::K, [Windows.Input.ModifierKeys]::Control))
+[void]$win.CommandBindings.Add([Windows.Input.CommandBinding]::new($script:homeViewKey,
+    [Windows.Input.ExecutedRoutedEventHandler]{ param($sender, $e) $e.Handled = $true; Open-HomeView 'actions' },
+    [Windows.Input.CanExecuteRoutedEventHandler]{ param($sender, $e) $e.CanExecute = -not $script:pictureActive -and -not (Test-WindowHidden) -and -not (Test-QuestionWaits) -and -not $ui.ChatHost.IsKeyboardFocusWithin }))
 $ui.OpenChatBtn.Add_Click({ Show-Page 'Chat' })
 $ui.GoPerfBtn.Add_Click({ Show-Page 'Perf' })
 $openBrowser = {
@@ -12086,7 +13306,7 @@ $timer.Interval = [TimeSpan]::FromSeconds(1)
 $timer.Add_Tick({ if ($script:pictureActive) { return }; try { Update-Status } catch { }; try { Update-TrayText } catch { } })
 $taskTimer = [Windows.Threading.DispatcherTimer]::new()
 $taskTimer.Interval = [TimeSpan]::FromMilliseconds(300)
-$taskTimer.Add_Tick({ if ($script:pictureActive) { return }; try { Update-Tasks } catch { Add-UpdLog "Task error: $_" }; try { Update-LoadBar } catch { }; try { Update-SetupProgress } catch { }; try { Update-SetupTest } catch { }; try { Update-HfJobs } catch { }; try { Clear-StaleBusy } catch { }; try { Update-SetupNext } catch { }; try { Update-DetailButtons } catch { }; try { Update-GoBackBtn -Timer } catch { }; try { Update-SpeedTest } catch { $ui.SpeedTestText.Text = "Failed: $_" }; try { Update-SpeedTestBtn } catch { }; try { [void](Receive-ShowSignal) } catch { } })
+$taskTimer.Add_Tick({ if ($script:pictureActive) { return }; try { Update-Tasks } catch { Add-UpdLog "Task error: $_" }; try { Update-LoadBar } catch { }; try { Update-SetupProgress } catch { }; try { Update-SetupTest } catch { }; try { Update-HfJobs } catch { }; try { Clear-StaleBusy } catch { }; try { Update-SetupNext } catch { }; try { Update-DetailButtons } catch { }; try { Update-Home } catch { }; try { Update-GoBackBtn -Timer } catch { }; try { Update-SpeedTest } catch { $ui.SpeedTestText.Text = "Failed: $_" }; try { Update-SpeedTestBtn } catch { }; try { [void](Receive-ShowSignal) } catch { } })
 # The docs (README.md, CHANGELOG.md, docs\): the local targets of the links and pictures of a Markdown or HTML text.
 # Markdown [text](target) and ![text](target), and HTML href="..." and src="...". A web link (http:, https:,
 # mailto:) and a link to a place on the page (#name) are not local.
@@ -31679,6 +32899,3711 @@ if ($SelfTest) {
         while ($runner.Lines.TryDequeue([ref]$line)) { if ($n++ -lt 2) { "server says: $line" } }
         "exit code: $($runner.ExitCode)"
     } else { Skip-SelfPart 'llama-server --version' 'no server program' }
+    # W: the Workspace home and its three layouts, on the real window, the real settings code and the real Start and Stop.
+    # No window shows. Each case gives the list of what is wrong. A part that is not there yet is named as that, and an
+    # error of a case itself is a fixture error, never a proof. The settings, the key and the program are only in memory:
+    # their paths hold a sign that Windows does not permit in a name, so a leak could not make a file either.
+    & {
+        $root = $win.Content
+        $layouts = 'Simple', 'Normal', 'Developer'
+        $primary = @{ Simple = 'Start a chat'; Normal = 'Start server'; Developer = 'Start server' }
+        $lines = @{ Simple = 'A guide for each task.'; Normal = 'Your everyday workspace.'; Developer = 'Details beside your work.' }
+        $longName = 'Made-Up-Long-Model-Name-' + ('With-Many-Words-' * 9) + 'Q4_K_M'
+        $wBox = 'C:\forge-check|memory\'
+        $wSettings = $wBox + 'settings.json'; $wBlocked = $wBox + 'blocked\settings.json'; $wKey = $wBox + 'key.txt'; $wProgram = $wBox + 'llama-server.exe'
+        # the named flag of the first page is part of the agreed surface, so each made-up start can begin without it
+        $wVars = 'runner','loadProg','settingsFile','keyFile','ServerExe','RepoDir','state','external','adopted','activePort','stopAsked','startPageShown','pictureMode',
+            'step','activeTransfer','speedTest','setupBusy','upd','dPending','dTab','mTab','mShown','mListSig','setupShown','preShown','setupHw','hwKey','web','Tray','trayOn',
+            'loadTimes','modelSettings','lastCheck','savedExtra','extraNoteShown','loadModeSet','savedProfile','keyRequired','startKey','secretValues','hidden',
+            'toolsWarned','statsSleepOld','startFacts','startSnapshot','loadStart','loadModel','loadMarks','feedStarted','lastLaunch','launchProblems','warnedPort',
+            'speedBlocked','logLines','gitExe','dQuestion','test','dl','profileLoading','gpuMem','live','statsNext','slotsOff','loadLog','stats','statsRound',
+            'startAttempt','startQuestion','startNote','workspaceLayout','layoutViewPage','layoutViewKeep','homeShownAt','homeHiddenAt','homeFocusAt',
+            'homeView','homeViewId','homeViewFrom','homeViewAt','homeViewRows','homeViewDraws','homeViewMark','homeViewUse','homeViewEntries'
+        # What a layout change, a visit to Home and a start of Forge must not call. Each stand-in only writes its name.
+        $wQuiet = 'Start-HfJob','Get-Text','Start-Steps','Start-Check','Start-Update','Start-Build','Update-Versions','Update-Models','Update-Setup','Update-TrainPage',
+            'Update-DatasetButtons','Update-ModelsView','Show-ModelDetail','Open-ModelsTab','Open-DatasetsTab','Open-Chat','Get-Prerequisites','Get-LargestPrograms',
+            'Start-SpeedTest','Start-SetupTest','Start-ModelDownload','Confirm-WorkStart','Save-Profile','Save-ModelsData','Save-SetupState','New-ApiKey',
+            'Get-ToolOutput','Get-BuiltVersion','Show-StartCommand'
+        $wEdge = @{
+            'Confirm-User' = { $script:wLog.Calls.Add('Confirm-User'); if ($script:wLog.During) { & $script:wLog.During }; return $script:wLog.Answer }
+            'Get-LlamaHealth' = { $script:wLog.Calls.Add('Get-LlamaHealth'); return $script:wLog.Health }
+            'Get-MemoryFacts' = { $script:wLog.Calls.Add('Get-MemoryFacts'); $f = [MemoryFacts]::new(); if ($script:wLog.Ask) { $f.CommitFreeMiB = 100; $f.CommitLimitMiB = 127386 }; return $f }
+            'Get-Hardware' = { $script:wLog.Calls.Add('Get-Hardware'); return @{ Maker = 'nvidia'; FreeGB = 100; RamGB = 32; Offload = $true } }
+            'Get-ModelOwnerSnapshot' = { return @{ files = @{}; parts = @{} } }
+            'Remove-UnknownFitTarget' = { param($arguments) return $arguments }
+            'Test-ServerOption' = { return $false }
+            'Get-ProgramKey' = { return '' }
+            'Test-KeyFileEmpty' = { return $false }
+            'Get-KeyFileProblem' = { return '' }
+            'Get-ApiKey' = { $script:wLog.Calls.Add('Get-ApiKey'); return 'made-up-key-0001' }
+            # The real facts for the real gate. The list shows only that the gate was asked. The next three would open a file.
+            'Get-LaunchFacts' = { param([string]$For, [string]$modelPath = '') $script:wLog.Gate.Add($For); return & $script:wLog.Facts $For $modelPath }
+            'Test-ProgramFile' = { return $true }
+            'Test-RestoreNeeded' = { return $false }
+            'Get-ModelMmproj' = { return $null }
+        }
+        # The four commands that touch a file. They answer only from memory and never go on to the real command. A path that is
+        # not in the made-up folder is refused and written down, and only the two made-up settings files can be written.
+        $wDisk = @{
+            'Test-Path' = { [CmdletBinding()] param([Parameter(Position = 0)][string[]]$Path, [string[]]$LiteralPath, [object]$PathType, [switch]$IsValid)
+                $name = [string](@($LiteralPath) + @($Path) | Where-Object { $_ } | Select-Object -First 1)
+                if (-not $name.StartsWith($script:wLog.Box, [StringComparison]::Ordinal)) { $script:wLog.Foreign.Add('test') }
+                return $script:wLog.Files.ContainsKey($name)
+            }
+            'Get-Content' = { [CmdletBinding()] param([Parameter(Position = 0)][string[]]$Path, [string[]]$LiteralPath, [switch]$Raw, [object]$Encoding, [long]$TotalCount, [int]$Tail)
+                $name = [string](@($LiteralPath) + @($Path) | Where-Object { $_ } | Select-Object -First 1)
+                if (-not $name.StartsWith($script:wLog.Box, [StringComparison]::Ordinal)) { $script:wLog.Foreign.Add('read') }
+                if (-not $script:wLog.Files.ContainsKey($name)) { Write-Error 'The made-up file is not there.'; return }
+                $text = [Text.UTF8Encoding]::new($false).GetString($script:wLog.Files[$name])
+                if ($Raw) { return $text }
+                return ($text -replace '\r?\n$') -split '\r?\n'
+            }
+            'Set-Content' = { [CmdletBinding()] param([Parameter(Position = 0)][string[]]$Path, [string[]]$LiteralPath, [Parameter(Position = 1, ValueFromPipeline)][object[]]$Value, [object]$Encoding, [switch]$NoNewline, [switch]$Force)
+                begin { $parts = [Collections.Generic.List[string]]::new() }
+                process { foreach ($part in $Value) { $parts.Add([string]$part) } }
+                end {
+                    $name = [string](@($LiteralPath) + @($Path) | Where-Object { $_ } | Select-Object -First 1)
+                    if (-not $script:wLog.Known.Contains($name)) { $script:wLog.Foreign.Add('write'); Write-Error 'A case may write only its made-up files.'; return }
+                    $text = $parts -join "`r`n"; if (-not $NoNewline) { $text += "`r`n" }
+                    $script:wLog.Files[$name] = [Text.UTF8Encoding]::new($false).GetBytes($text)
+                    $script:wLog.Writes.Add([pscustomobject]@{ Path = $name; Encoding = [string]$Encoding; Text = $text })
+                }
+            }
+            'Resolve-Path' = { [CmdletBinding()] param([Parameter(Position = 0)][string[]]$Path, [string[]]$LiteralPath)
+                $name = [string](@($LiteralPath) + @($Path) | Where-Object { $_ } | Select-Object -First 1)
+                if (-not $name.StartsWith($script:wLog.Box, [StringComparison]::Ordinal)) { $script:wLog.Foreign.Add('resolve') }
+                if (-not $script:wLog.Files.ContainsKey($name)) { Write-Error 'The made-up file is not there.'; return }
+                return [pscustomobject]@{ Path = $name }
+            }
+        }
+        $keep = @{ Vars = @{}; Functions = @{}; Text = @{}; Checked = @{}; Index = @{}; Slide = @{}; Inside = @{}; Drawn = @(); Taskbar = $null; Layout = ''; Items = @($ui.ModelBox.Items); Model = $ui.ModelBox.SelectedIndex
+            Focus = [Windows.Input.FocusManager]::GetFocusedElement($win); Width = $root.ActualWidth; Height = $root.ActualHeight; Perf = $ui.PagePerf.VerticalOffset; Chat = @($ui.ChatHost.Children)
+            TestRun = $script:testRun; UserDir = $script:userDataDir; Ready = $false; Isolated = $false; Status = $null }
+        # The objects whose contents an effect could empty or change while the object stays the same one.
+        $wInside = 'loadLog', 'stats', 'statsRound', 'lastLaunch', 'launchProblems', 'loadTimes', 'modelSettings', 'logLines'
+
+        # ---- the made-up settings file ----
+        function Set-WFile([string]$name, [string]$text) { $script:wLog.Files[$name] = [Text.UTF8Encoding]::new($false).GetBytes($text) }
+        function Get-WFile { if ($script:wLog.Files.ContainsKey($wSettings)) { return [Text.UTF8Encoding]::new($false).GetString($script:wLog.Files[$wSettings]) }; return '' }
+        # Made-up values for the settings, one name that Forge does not know, and one time text with seven digits.
+        function Get-WSeed([string]$layoutJson, [string]$extra = '--slots') {
+            return '{"Port":"8123","Ctx":"8192","Moe":"0","Ngl":"auto","Threads":"3","Extra":"' + $extra + '","Vision":false,"Fa":true,"Tools":false,"Mtp":false,"Key":true,' +
+                '"RepoDir":"","CheckAtStart":false,"LastCheck":"","Channel":"release","LoadTimes":{},"PerModel":{},"LoadModeSet":true,"Tune":{"Temp":"0.35"},"Profile":"","Advanced":false,' +
+                '"MadeUp":{"Time":"2026-12-09T10:00:00.0000000Z","One":{"Two":{"Three":{"Four":[1,2]}}}}' + $(if ($layoutJson) { ',"Layout":' + $layoutJson }) + '}'
+        }
+        # one text for one content: the names in order, no space, each value as the file has it
+        function Get-WPlain($element) {
+            switch ([string]$element.ValueKind) {
+                'Object' { return '{' + (@(foreach ($part in $element.EnumerateObject()) { "$($part.Name):$(Get-WPlain $part.Value)" }) | Sort-Object | Join-String -Separator ',') + '}' }
+                'Array' { return '[' + (@(foreach ($part in $element.EnumerateArray()) { Get-WPlain $part }) -join ',') + ']' }
+                default { return $element.GetRawText() }
+            }
+        }
+        # the saved settings without the layout, and the saved layout as the file has it
+        function Get-WOther([string]$text, [string]$without = '') {
+            return @(foreach ($part in [Text.Json.JsonDocument]::Parse($text).RootElement.EnumerateObject()) { if ($part.Name -cne 'Layout' -and $part.Name -cne $without) { "$($part.Name):$(Get-WPlain $part.Value)" } }) | Sort-Object | Join-String -Separator ','
+        }
+        function Get-WSavedLayout([string]$text) { foreach ($part in [Text.Json.JsonDocument]::Parse($text).RootElement.EnumerateObject()) { if ($part.Name -ceq 'Layout') { return $part.Value.GetRawText() } } }
+
+        # ---- what a person or a screen reader finds in the window ----
+        function Test-WShown($item, $top = $root) {
+            for ($node = $item; $node; ) {
+                if ($node -is [Windows.UIElement] -and $node.Visibility -ne 'Visible') { return $false }
+                if ([object]::ReferenceEquals($node, $top)) { return $true }
+                $up = [Windows.LogicalTreeHelper]::GetParent($node)
+                if (-not $up -and $node -is [Windows.Media.Visual]) { $up = [Windows.Media.VisualTreeHelper]::GetParent($node) }
+                $node = $up
+            }
+            return $false
+        }
+        function Get-WPeer($item) { if ($item -is [Windows.UIElement]) { return [Windows.Automation.Peers.UIElementAutomationPeer]::CreatePeerForElement($item) } }
+        function Get-WName($item) { $peer = Get-WPeer $item; if ($peer) { return [string]$peer.GetName() }; return '' }
+        function Get-WHelp($item) { $peer = Get-WPeer $item; if ($peer) { return [string]$peer.GetHelpText() }; return '' }
+        # A control with no name is told by its kind and by the control or part of the page that holds it.
+        function Get-WLabel($item) {
+            $name = Get-WName $item; if ($name) { return $name }
+            for ($node = $item; $node; $node = [Windows.LogicalTreeHelper]::GetParent($node)) { if ($node.Name) { return "$($item.GetType().Name) with no name, at $($node.Name)" } }
+            return "$($item.GetType().Name) with no name"
+        }
+        # the shown controls of a kind, in the order of the page, with the name that UI Automation gives
+        function Get-WControls($from, [type]$kind, $top = $root) {
+            if (-not $from -or -not (Test-WShown $from $top)) { return }
+            $walk = [Collections.Generic.Stack[object]]::new(); $walk.Push($from)
+            while ($walk.Count) {
+                $item = $walk.Pop()
+                if ($item -is [Windows.UIElement] -and $item.Visibility -ne 'Visible') { continue }
+                if ($item -is $kind) { [pscustomobject]@{ Control = $item; Name = (Get-WName $item) } }
+                $children = @([Windows.LogicalTreeHelper]::GetChildren($item))
+                for ($i = $children.Count - 1; $i -ge 0; $i--) { if ($children[$i] -is [Windows.DependencyObject]) { $walk.Push($children[$i]) } }
+            }
+        }
+        function Find-WControl($from, [type]$kind, [string]$name) {
+            $found = @(Get-WControls $from $kind | Where-Object Name -CEQ $name)
+            if ($found.Count -eq 1) { return $found[0].Control }
+        }
+        function Find-WButton([string]$name, $from = $ui.PageHome) { return Find-WControl $from ([Windows.Controls.Button]) $name }
+        function Get-WHomeText {
+            return @(@(Get-WControls $ui.PageHome ([Windows.Controls.TextBlock]) | ForEach-Object Name)
+                @(Get-WControls $ui.PageHome ([Windows.Controls.TextBox]) | ForEach-Object { $_.Control.Text })
+                @(Get-WControls $ui.PageHome ([Windows.Controls.Primitives.ButtonBase]) | ForEach-Object { $_.Name; Get-WHelp $_.Control })) -join ' | '
+        }
+        function Get-WPages { return @(@($script:pages.Values) + 'PageHome' | Where-Object { $ui[$_] -and $ui[$_].Visibility -eq 'Visible' }) -join ',' }
+        function Get-WMarks { return @(@($script:pages.Keys) + 'Home' | Where-Object { $ui["Nav$_"] -and $ui["Nav$_"].IsChecked }) -join ',' }
+        function Get-WLayout { return [string](Get-SettingsJson | ConvertFrom-Json).Layout }
+        function Get-WFocus { return [Windows.Input.FocusManager]::GetFocusedElement($win) }
+        function Set-WFocus($item) { [Windows.Input.FocusManager]::SetFocusedElement($win, $item) }
+
+        # ---- what a person does ----
+        # OnClick is what WPF runs for the mouse, for Space and for Enter. Real keys and a real display are not part of this test.
+        $onClick = [Windows.Controls.Primitives.ButtonBase].GetMethod('OnClick', [Reflection.BindingFlags]'Instance,NonPublic')
+        # A disabled control gets no click.
+        function Invoke-WPress($button) { if ($button -and $button.IsEnabled) { [void]$onClick.Invoke($button, $null) } }
+        # by the pattern that a screen reader uses, or by the action of the key
+        function Select-WRadio($radio, [string]$by = 'peer') {
+            if ($by -eq 'key') { Invoke-WPress $radio } else { (Get-WPeer $radio).GetPattern([Windows.Automation.Peers.PatternInterface]::SelectionItem).Select() }
+        }
+        function Open-WPage([string]$name) {
+            if ($name -ceq 'Home' -and (-not $ui.PageHome -or -not $ui.NavHome)) { return 'not there yet: Home' }
+            Show-Page $name
+            if ((Get-WPages) -cne "Page$name" -or (Get-WMarks) -cne $name) { "$name shows [$(Get-WPages)] with the mark [$(Get-WMarks)]" }
+        }
+        function Select-WLayout([string]$name, [string]$by = 'peer') {
+            $radio = Find-WControl $root ([Windows.Controls.RadioButton]) "$name layout"
+            if (-not $radio) { return "not there yet: the choice [$name layout]" }
+            Select-WRadio $radio $by
+            if ((Get-WLayout) -cne $name -or -not $radio.IsChecked) { "the layout is [$(Get-WLayout)], want $name" }
+        }
+        function Enter-WHome([string]$layout) { Select-WLayout $layout; Open-WPage 'Home' }
+        function Set-WSize([double]$width, [double]$height, $what = $root) {
+            $what.Measure([Windows.Size]::new($width, $height)); $what.Arrange([Windows.Rect]::new(0, 0, $width, $height)); $what.UpdateLayout()
+        }
+        function Clear-WCalls { $script:wLog.Calls.Clear(); $script:wLog.Gate.Clear(); $script:wLog.Starts.Clear(); $script:wLog.Writes.Clear(); $script:wLog.Stops = 0 }
+        # the values that the handlers of the window read: no work, no server and no window page of the user
+        function Clear-WValues {
+            foreach ($name in 'step', 'activeTransfer', 'speedTest', 'dPending', 'adopted', 'test', 'dl', 'web', 'startPageShown', 'gpuMem') { Set-Variable $name $null -Scope Script }
+            $script:setupBusy = $false; $script:dQuestion = $false; $script:upd = 'unknown'; $script:external = $false; $script:stopAsked = $false; $script:Tray = $false; $script:trayOn = $false
+            $script:pictureMode = $keep.Vars.pictureMode.Value; $script:settingsFile = $wSettings; $script:RepoDir = 'C:\forge-check|memory\llama'
+            $script:mTab = ''; $script:dTab = ''; $script:setupShown = $true; $script:preShown = $true; $script:modelSettings = @{}; $script:loadTimes = @{}; $script:savedExtra = ''; $script:extraNoteShown = $false
+            $script:state = 'Stopped'; $script:activePort = ''
+        }
+        function Reset-WState {
+            Clear-WHidden; Clear-WValues
+            $script:wLog.Ask = $false; $script:wLog.Answer = $true; $script:wLog.During = $null; $script:wLog.Health = 'none'; $script:wLog.Throw = $false
+            Set-State 'Stopped' 'Stopped'
+            $ui.ModelBox.SelectedIndex = 0; $ui.KeyChk.IsChecked = $true; $ui.FaChk.IsChecked = $false
+            foreach ($entry in @{ PortBox = '8080'; CtxBox = '4096'; NglBox = 'auto'; MoeBox = '0'; ThreadsBox = '2'; ExtraBox = ''; T_Temp = ''; ModelsSearchBox = '' }.GetEnumerator()) { $ui[$entry.Key].Text = $entry.Value }
+            Set-WFocus $null
+            Show-Page 'Server'; [void]@(Select-WLayout 'Normal')
+            $script:wLog.Files.Clear(); Set-WFile $wSettings (Get-WSeed '"Normal"'); Set-WFile $wKey "made-up-key-0001`n"; Set-WFile $wProgram 'made-up'
+            foreach ($name in 'Made-Up-Model-Q4_K_M', $longName) { Set-WFile ($wBox + "models\$name.gguf") 'made-up' }
+            $script:logLines.Clear(); Clear-WCalls
+        }
+        # Forge catches some errors itself and only writes them on a page. The texts from before this block are taken away one
+        # time, before the first case, and come back at the end as they were. So each error that shows here is a new one, also
+        # when it has the same words as an old one. No text is emptied before its errors are written down.
+        $wPageTexts = 'SetupText', 'TrainText', 'DatasetsText', 'ModelsText', 'SpeedTestText', 'UpdLog'
+        function Get-WHidden {
+            foreach ($name in $wPageTexts) { if ($ui[$name].Text -match '(?m)^(Failed|The check failed|The install could not|Check failed|Could not|Not built|Forge could not)\b') { "an error is written in $name" } }
+        }
+        function Clear-WStatus { foreach ($name in $wPageTexts) { $ui[$name].Text = '' } }
+        function Clear-WHidden { foreach ($text in Get-WHidden) { $script:wLog.Seen.Add($text) }; Clear-WStatus }
+        # the errors since the last reading, also those from before a reset
+        function Read-WHidden { Clear-WHidden; $found = @($script:wLog.Seen | Select-Object -Unique); $script:wLog.Seen.Clear(); return $found }
+        function Get-WStatus {
+            $status = @{}
+            foreach ($name in $wPageTexts) { $status[$name] = if ($ui[$name] -is [Windows.Controls.TextBox]) { $ui[$name].Text } else { $ui[$name].ReadLocalValue([Windows.Controls.TextBlock]::TextProperty) } }
+            return $status
+        }
+        function Set-WStatus($status) {
+            foreach ($name in $wPageTexts) {
+                if ($ui[$name] -is [Windows.Controls.TextBox]) { $ui[$name].Text = $status[$name] }
+                elseif ([object]::ReferenceEquals($status[$name], [Windows.DependencyProperty]::UnsetValue)) { $ui[$name].ClearValue([Windows.Controls.TextBlock]::TextProperty) }
+                else { $ui[$name].SetValue([Windows.Controls.TextBlock]::TextProperty, $status[$name]) }
+            }
+        }
+        function Test-WCase([string]$id, [string]$what, [scriptblock]$body) {
+            $wrong = @(
+                try { Reset-WState; & $body } catch { $script:wLog.Errors.Add($id); "FIXTURE ERROR: $($_.Exception.GetType().Name) at $($_.InvocationInfo.ScriptLineNumber)" }
+                Read-WHidden
+            )
+            $wrong = @($wrong | Where-Object { $_ } | Select-Object -Unique)
+            Assert-Check (-not $wrong.Count) "$what ($id$(if ($wrong.Count) { ", saw: $($wrong -join ' ; ')" }))"
+        }
+        function Use-WStandIn([hashtable]$blocks, [scriptblock]$body) {
+            $before = @{}; foreach ($name in $blocks.Keys) { $before[$name] = (Get-Item "function:$name").ScriptBlock }
+            try { foreach ($name in $blocks.Keys) { Set-Item "function:script:$name" $blocks[$name] }; & $body }
+            finally { foreach ($name in $before.Keys) { Set-Item "function:script:$name" $before[$name] } }
+        }
+        # No call, start, stop or write. A choice of a layout may write its own name, and nothing else in the file may change.
+        function Get-WCallProblems([string]$choice = '', [string]$before = '') {
+            if ($script:wLog.Calls.Count) { "calls: $($script:wLog.Calls -join ',')" }
+            if ($script:wLog.Starts.Count -or $script:wLog.Stops) { "starts $($script:wLog.Starts.Count), stops $($script:wLog.Stops)" }
+            if (-not $choice) { if ($script:wLog.Writes.Count) { "writes $($script:wLog.Writes.Count)" }; return }
+            if ($script:wLog.Writes.Count -ne 1) { "the choice wrote $($script:wLog.Writes.Count) times" }
+            foreach ($write in $script:wLog.Writes) { if ($write.Path -cne $wSettings -or (Get-WOther $write.Text) -cne (Get-WOther $before)) { 'the choice saved more than the layout' } }
+            if ((Get-WSavedLayout (Get-WFile)) -cne ('"' + $choice + '"')) { 'the choice is not in the settings file' }
+        }
+
+        # ---- what fits, and what a person can read and reach ----
+        # Text is cut when it needs more room than it has. A tip is no excuse: a person must see the label.
+        function Test-WTextCut($text) {
+            if (-not $text.Text) { return $false }
+            $copy = [Windows.Controls.TextBlock]::new()
+            foreach ($name in 'Text', 'FontFamily', 'FontSize', 'FontWeight', 'FontStyle', 'FontStretch', 'TextWrapping', 'LineHeight', 'Padding') { $copy.$name = $text.$name }
+            $wide = if ($text.TextWrapping -eq 'NoWrap') { [double]::PositiveInfinity } else { $text.ActualWidth + 0.5 }
+            $copy.Measure([Windows.Size]::new($wide, [double]::PositiveInfinity))
+            if ($copy.DesiredSize.Height -gt $text.ActualHeight + 1.5 -or [Windows.Controls.Primitives.LayoutInformation]::GetLayoutClip($text)) { return $true }
+            return $copy.DesiredSize.Width -gt $text.ActualWidth + 1.5
+        }
+        # The place of a control in the window: '', 'height' when it is cut above or below, or 'side' when it is cut at a side,
+        # has no size, is not to be seen or is not in the window. Each part that holds it can cut it, in four ways.
+        function Get-WPlace($item, $top) {
+            if ($item.ActualWidth -lt 1 -or $item.ActualHeight -lt 1) { return 'side' }
+            $box = [Windows.Rect]::new(0, 0, $item.ActualWidth, $item.ActualHeight); $place = ''
+            for ($node = $item; $node; $node = [Windows.Media.VisualTreeHelper]::GetParent($node)) {
+                if ($node -isnot [Windows.FrameworkElement]) { continue }
+                if ($node.Visibility -ne 'Visible' -or $node.Opacity -lt 0.1) { return 'side' }
+                $last = [object]::ReferenceEquals($node, $top); $clip = [Windows.Controls.Primitives.LayoutInformation]::GetLayoutClip($node)
+                $at = if ([object]::ReferenceEquals($node, $item)) { $box } else { $item.TransformToAncestor($node).TransformBounds($box) }
+                $rooms = @(
+                    if ($last -or $node.ClipToBounds -or $node -is [Windows.Controls.ScrollContentPresenter]) { [Windows.Rect]::new(0, 0, $node.ActualWidth, $node.ActualHeight) }
+                    if ($clip) { $clip.Bounds }
+                )
+                foreach ($room in $rooms) {
+                    if ($at.Left -lt $room.Left - 1 -or $at.Right -gt $room.Right + 1) { return 'side' }
+                    if ($at.Top -lt $room.Top - 1 -or $at.Bottom -gt $room.Bottom + 1) { $place = 'height' }
+                }
+                if ($node.Clip) {
+                    $inner = [Windows.Rect]::new($at.X + 1, $at.Y + 1, [Math]::Max(0, $at.Width - 2), [Math]::Max(0, $at.Height - 2))
+                    if (-not $node.Clip.FillContains([Windows.Media.RectangleGeometry]::new($inner))) { return 'side' }
+                }
+                if ($last) { return $place }
+            }
+            return 'side'
+        }
+        # all that is drawn in a part of the window, also what comes from a template
+        function Get-WVisuals($from) {
+            $walk = [Collections.Generic.Stack[object]]::new(); $walk.Push($from)
+            while ($walk.Count) {
+                $node = $walk.Pop()
+                if ($node -is [Windows.UIElement] -and $node.Visibility -ne 'Visible') { continue }
+                $node
+                for ($i = [Windows.Media.VisualTreeHelper]::GetChildrenCount($node) - 1; $i -ge 0; $i--) { $walk.Push([Windows.Media.VisualTreeHelper]::GetChild($node, $i)) }
+            }
+        }
+        # how solid an item is, with the fading of all that holds it
+        function Get-WSolid($item, $top) {
+            $solid = 1.0
+            for ($node = $item; $node; $node = [Windows.Media.VisualTreeHelper]::GetParent($node)) {
+                if ($node -is [Windows.UIElement]) {
+                    $solid *= $node.Opacity
+                    if ($node.OpacityMask -is [Windows.Media.SolidColorBrush]) { $solid *= $node.OpacityMask.Color.A / 255 * $node.OpacityMask.Opacity }
+                    elseif ($node.OpacityMask -is [Windows.Media.GradientBrush]) { $solid *= (@($node.OpacityMask.GradientStops | ForEach-Object { $_.Color.A }) | Measure-Object -Average).Average / 255 * $node.OpacityMask.Opacity }
+                }
+                if ([object]::ReferenceEquals($node, $top)) { break }
+            }
+            return $solid
+        }
+        # the colors of a picture, or of a part of it, from a small copy in memory
+        function Get-WPoints($source, $part) {
+            if ($source -isnot [Windows.Media.Imaging.BitmapSource]) { return }
+            if ($part) { $source = [Windows.Media.Imaging.CroppedBitmap]::new($source, $part) }
+            $small = [Windows.Media.Imaging.TransformedBitmap]::new($source, [Windows.Media.ScaleTransform]::new([Math]::Min(1.0, 16.0 / $source.PixelWidth), [Math]::Min(1.0, 16.0 / $source.PixelHeight)))
+            $plain = [Windows.Media.Imaging.FormatConvertedBitmap]::new($small, [Windows.Media.PixelFormats]::Bgra32, $null, 0)
+            $bytes = [byte[]]::new($plain.PixelWidth * $plain.PixelHeight * 4); $plain.CopyPixels($bytes, $plain.PixelWidth * 4, 0)
+            for ($i = 0; $i -lt $bytes.Length; $i += 4) { @{ R = $bytes[$i + 2]; G = $bytes[$i + 1]; B = $bytes[$i]; A = $bytes[$i + 3] / 255 } }
+        }
+        # What a part of the window paints behind or over an item: its colors, nothing, or the word unknown.
+        function Get-WPaint($visual, $item, $top) {
+            $solid = Get-WSolid $visual $top
+            if ($visual -is [Windows.Controls.Image]) {
+                if ($visual.Source -isnot [Windows.Media.Imaging.BitmapSource]) { if ($visual.Source) { 'unknown' }; return }
+                # only the points of the picture where the item is
+                $at = $item.TransformToVisual($visual).TransformBounds([Windows.Rect]::new(0, 0, $item.ActualWidth, $item.ActualHeight))
+                $at = [Windows.Rect]::Intersect($at, [Windows.Rect]::new(0, 0, $visual.ActualWidth, $visual.ActualHeight)); if ($at.IsEmpty) { return }
+                $wide = $visual.Source.PixelWidth; $high = $visual.Source.PixelHeight
+                $x = [Math]::Min($wide - 1, [int][Math]::Floor($at.X / $visual.ActualWidth * $wide)); $y = [Math]::Min($high - 1, [int][Math]::Floor($at.Y / $visual.ActualHeight * $high))
+                $w = [Math]::Max(1, [Math]::Min($wide - $x, [int][Math]::Ceiling($at.Width / $visual.ActualWidth * $wide))); $h = [Math]::Max(1, [Math]::Min($high - $y, [int][Math]::Ceiling($at.Height / $visual.ActualHeight * $high)))
+                foreach ($point in Get-WPoints $visual.Source ([Windows.Int32Rect]::new($x, $y, $w, $h))) { $point.A *= $solid; $point }
+                return
+            }
+            $brush = if ($visual -is [Windows.Controls.Border] -or $visual -is [Windows.Controls.Panel]) { $visual.Background } elseif ($visual -is [Windows.Shapes.Shape]) { $visual.Fill }
+            if (-not $brush) { return }
+            $colors = if ($brush -is [Windows.Media.SolidColorBrush]) { , $brush.Color } elseif ($brush -is [Windows.Media.GradientBrush]) { @($brush.GradientStops | ForEach-Object Color) } else { return 'unknown' }
+            foreach ($color in $colors) { @{ R = $color.R; G = $color.G; B = $color.B; A = $color.A / 255 * $brush.Opacity * $solid } }
+        }
+        # All parts at a place, from the top down. The hit test of WPF also gives parts that are hidden or collapsed, at the
+        # place that they had before, so such a part is left out with all that is in it. What is disabled or lets clicks through
+        # still counts. IsVisible says nothing here, because this window is never shown.
+        function Get-WHits($top, $at) {
+            $script:wLog.Hits = [Collections.Generic.List[object]]::new()
+            $filter = [Windows.Media.HitTestFilterCallback]{ param($node)
+                if ($node -is [Windows.UIElement] -and $node.Visibility -ne 'Visible') { return [Windows.Media.HitTestFilterBehavior]::ContinueSkipSelfAndChildren }
+                return [Windows.Media.HitTestFilterBehavior]::Continue
+            }
+            [Windows.Media.VisualTreeHelper]::HitTest($top, $filter, [Windows.Media.HitTestResultCallback]{ param($hit) $script:wLog.Hits.Add($hit.VisualHit); return [Windows.Media.HitTestResultBehavior]::Continue }, [Windows.Media.PointHitTestParameters]::new($at))
+            return , $script:wLog.Hits
+        }
+        # What is painted at one place of an item, from the top down: the parts over it and the parts behind it.
+        function Get-WStack($item, $top, [double]$across = 0.5) {
+            $at = $item.TransformToAncestor($top).Transform([Windows.Point]::new($item.ActualWidth * $across, $item.ActualHeight / 2))
+            $hits = Get-WHits $top $at
+            $over = [Collections.Generic.List[object]]::new(); $behind = [Collections.Generic.List[object]]::new(); $found = $false
+            foreach ($visual in $hits) {
+                if ([object]::ReferenceEquals($visual, $item)) { $found = $true } elseif ($found) { $behind.Add($visual) } elseif (-not $item.IsAncestorOf($visual)) { $over.Add($visual) }
+            }
+            # an item that a scroll must bring into view first: then what holds it is known, but not what lies over it
+            if (-not $found) {
+                $over.Clear()
+                for ($node = [Windows.Media.VisualTreeHelper]::GetParent($item); $node; $node = [Windows.Media.VisualTreeHelper]::GetParent($node)) { $behind.Add($node); if ([object]::ReferenceEquals($node, $top)) { break } }
+            }
+            return [pscustomobject]@{ Over = $over; Behind = $behind }
+        }
+        # A person can see this share of the item: it is drawn, not faded away, not cut away and not covered. What is below in
+        # a part that really scrolls counts, because a person can go there.
+        function Test-WSeen($item, $top, [double]$share) {
+            if ($item.ActualWidth -lt 1 -or $item.ActualHeight -lt 1 -or -not $top.IsAncestorOf($item) -or (Get-WSolid $item $top) -lt 0.3) { return $false }
+            $whole = $item.TransformToAncestor($top).TransformBounds([Windows.Rect]::new(0, 0, $item.ActualWidth, $item.ActualHeight)); $part = $whole; $scrolls = $false
+            for ($node = $item; $node; $node = [Windows.Media.VisualTreeHelper]::GetParent($node)) {
+                $last = [object]::ReferenceEquals($node, $top)
+                if ($node -is [Windows.FrameworkElement]) {
+                    if ($node.Visibility -ne 'Visible') { return $false }
+                    $clip = [Windows.Controls.Primitives.LayoutInformation]::GetLayoutClip($node); $holder = $node.TemplatedParent
+                    if ($node -is [Windows.Controls.ScrollContentPresenter] -and $holder -is [Windows.Controls.ScrollViewer] -and $holder.ScrollableHeight -gt 0 -and $holder.VerticalScrollBarVisibility -notin 'Hidden', 'Disabled') { $scrolls = $true }
+                    $rooms = @(
+                        if ($last -or $node.ClipToBounds -or $node -is [Windows.Controls.ScrollContentPresenter]) { [Windows.Rect]::new(0, 0, $node.ActualWidth, $node.ActualHeight) }
+                        if ($clip) { $clip.Bounds }
+                        if ($node.Clip) { $node.Clip.Bounds }
+                    )
+                    foreach ($room in $rooms) {
+                        if ($room.IsEmpty) { return $false }
+                        if (-not $last) { $room = $node.TransformToAncestor($top).TransformBounds($room) }
+                        if ($scrolls) { $room = [Windows.Rect]::new($room.X, -1000000, $room.Width, 2000000) }
+                        $part = [Windows.Rect]::Intersect($part, $room); if ($part.IsEmpty) { return $false }
+                    }
+                }
+                if ($last) { break }
+            }
+            if ($whole.Width -lt 1 -or $whole.Height -lt 1 -or $part.Width * $part.Height -lt $share * $whole.Width * $whole.Height) { return $false }
+            $covered = 0
+            foreach ($across in 0.2, 0.5, 0.8) {
+                foreach ($visual in (Get-WStack $item $top $across).Over) {
+                    $paint = @(Get-WPaint $visual $item $top); if (-not $paint.Count) { continue }
+                    if ($paint -contains 'unknown' -or ($paint | ForEach-Object { $_.A } | Measure-Object -Average).Average -ge 0.5) { $covered++; break }
+                }
+            }
+            return $covered / 3 -le 1 - $share
+        }
+        # The contrast of a text at one place against all that is painted behind it there, or nothing when a color is not known.
+        function Get-WRatioAt($text, $top, [double]$across) {
+            $front = $text.Foreground; if ($front -isnot [Windows.Media.SolidColorBrush]) { return }
+            $layers = [Collections.Generic.List[object]]::new(); $closed = $false
+            $own = if ($text.Background -is [Windows.Media.SolidColorBrush]) { @{ R = $text.Background.Color.R; G = $text.Background.Color.G; B = $text.Background.Color.B; A = $text.Background.Color.A / 255 * $text.Background.Opacity * (Get-WSolid $text $top) } } elseif ($text.Background) { return }
+            if ($null -ne $own) { $layers.Add(@($own)); $closed = $own.A -ge 0.99 }
+            foreach ($visual in (Get-WStack $text $top $across).Behind) {
+                if ($closed) { break }
+                $paint = @(Get-WPaint $visual $text $top); if (-not $paint.Count) { continue }
+                if ($paint -contains 'unknown') { return }
+                $layers.Add($paint); $closed = -not @($paint | Where-Object { $_.A -lt 0.99 }).Count
+            }
+            if (-not $closed) { return }
+            # from the back to the front, with the lightest and the darkest color that can be there
+            $back = @($layers[$layers.Count - 1])
+            for ($i = $layers.Count - 1; $i -ge 0; $i--) {
+                $next = if ($i -eq $layers.Count - 1) { $back } else { foreach ($color in $layers[$i]) { foreach ($under in $back) { @{ R = $color.A * $color.R + (1 - $color.A) * $under.R; G = $color.A * $color.G + (1 - $color.A) * $under.G; B = $color.A * $color.B + (1 - $color.A) * $under.B } } } }
+                $sorted = @($next | Sort-Object { Get-WLight $_ }); $back = @($sorted[0], $sorted[-1])
+            }
+            $solid = $front.Color.A / 255 * $front.Opacity * (Get-WSolid $text $top)
+            $first = $null
+            $ratios = foreach ($under in $back) {
+                $one = Get-WLight @{ R = $solid * $front.Color.R + (1 - $solid) * $under.R; G = $solid * $front.Color.G + (1 - $solid) * $under.G; B = $solid * $front.Color.B + (1 - $solid) * $under.B }; $two = Get-WLight $under
+                ([Math]::Max($one, $two) + 0.05) / ([Math]::Min($one, $two) + 0.05)
+                # the text is lighter than one color behind it and darker than another: between them it cannot be read
+                $side = [Math]::Sign($one - $two); if ($null -ne $first -and $side -ne $first) { 1.0 }; $first = $side
+            }
+            return ($ratios | Measure-Object -Minimum).Minimum
+        }
+        # the lowest of three places. One place that is not known makes the whole not known.
+        function Get-WRatio($text, $top) {
+            $low = $null
+            foreach ($across in 0.2, 0.5, 0.8) { $ratio = Get-WRatioAt $text $top $across; if ($null -eq $ratio) { return }; if ($null -eq $low -or $ratio -lt $low) { $low = $ratio } }
+            return $low
+        }
+        # A part of the window as its kind, its fixed name in this file and its place. Its text is never given.
+        function Get-WMark($visual, $top) {
+            $name = 'no name'
+            for ($node = $visual; $node; $node = [Windows.Media.VisualTreeHelper]::GetParent($node)) { if ($node -is [Windows.FrameworkElement] -and $node.Name -and -not $node.TemplatedParent) { $name = $node.Name; break } }
+            $place = ''
+            if ($visual -is [Windows.UIElement]) {
+                $box = [Windows.Rect]::new(0, 0, $visual.RenderSize.Width, $visual.RenderSize.Height)
+                if (-not [object]::ReferenceEquals($visual, $top)) { $box = $visual.TransformToAncestor($top).TransformBounds($box) }
+                $place = " ($([int]$box.X),$([int]$box.Y) $([int]$box.Width)x$([int]$box.Height))"
+            }
+            return "$($visual.GetType().Name) of $name$place"
+        }
+        # What a hit is for a control: the control or a part of it, nothing, or a part that does not belong to it.
+        function Get-WHitKind($visual, $item) {
+            if (-not $visual) { return 'no hit' }
+            $kind = 'a part of no control'
+            for ($node = $visual; $node; $node = [Windows.Media.VisualTreeHelper]::GetParent($node)) {
+                if ([object]::ReferenceEquals($node, $item)) { return 'own' }
+                if ($node.IsAncestorOf($item)) { break }
+                # a control on the way up can still be a part of the item, so the search goes on
+                if ($node -is [Windows.Controls.Control]) { $kind = 'another control' }
+            }
+            return $kind
+        }
+        # The first part at three places of a control: its middle and near its two ends.
+        function Get-WCover($item, $top) {
+            $point = 0
+            foreach ($part in 0.12, 0.5, 0.88) {
+                $point++; $at = $item.TransformToAncestor($top).Transform([Windows.Point]::new($item.ActualWidth * $part, $item.ActualHeight / 2))
+                $hits = Get-WHits $top $at; $first = if ($hits.Count) { $hits[0] }
+                [pscustomobject]@{ Point = $point; At = $at; Hit = $first; Kind = (Get-WHitKind $first $item) }
+            }
+        }
+        function Test-WCovered($item, $top) { return [bool]@(Get-WCover $item $top | Where-Object Kind -CNE 'own').Count }
+        # For a person to read: the first part of all, as WPF gives it, beside the first part that is not hidden.
+        function Get-WCoverNotes($item, $top) {
+            foreach ($cover in Get-WCover $item $top) {
+                $all = [Windows.Media.VisualTreeHelper]::HitTest($top, $cover.At); $all = if ($all) { $all.VisualHit }
+                $hidden = ''
+                for ($node = $all; $node; $node = [Windows.Media.VisualTreeHelper]::GetParent($node)) { if ($node -is [Windows.UIElement] -and $node.Visibility -ne 'Visible') { $hidden = ", $($node.Visibility) by $(Get-WMark $node $top)"; break } }
+                "$(Get-WMark $item $top), point $($cover.Point) at $([int]$cover.At.X),$([int]$cover.At.Y): of all $(Get-WHitKind $all $item)$(if ($all) { ", $(Get-WMark $all $top)" })$hidden; not hidden $($cover.Kind)$(if ($cover.Hit) { ", $(Get-WMark $cover.Hit $top)" })"
+            }
+        }
+        # A control or text outside the view must really come into view when its part of the page scrolls there.
+        function Get-WFitProblems($page, $top = $root) {
+            $items = @(@(Get-WControls $page ([Windows.Controls.Primitives.ButtonBase]) $top); @(Get-WControls $page ([Windows.Controls.ComboBox]) $top); @(Get-WControls $page ([Windows.Controls.TextBlock]) $top | Where-Object Name))
+            if (-not $items.Count) { return 'nothing in view' }
+            foreach ($entry in $items) {
+                $item = $entry.Control; $label = Get-WLabel $item; $isText = $item -is [Windows.Controls.TextBlock]
+                if ($item.ActualWidth -lt 1 -or $item.ActualHeight -lt 1) { "[$label] has no size"; continue }
+                $moved = [Collections.Generic.List[object]]::new()
+                try {
+                    if ((Get-WPlace $item $top) -eq 'height') {
+                        for ($node = [Windows.Media.VisualTreeHelper]::GetParent($item); $node -and -not [object]::ReferenceEquals($node, $top); $node = [Windows.Media.VisualTreeHelper]::GetParent($node)) {
+                            if ($node -isnot [Windows.Controls.ScrollViewer] -or $node.ScrollableHeight -le 0 -or $node.VerticalScrollBarVisibility -in 'Hidden', 'Disabled') { continue }
+                            $at = $item.TransformToAncestor($node).TransformBounds([Windows.Rect]::new(0, 0, $item.ActualWidth, $item.ActualHeight))
+                            $by = if ($at.Top -lt 0) { $at.Top - 4 } elseif ($at.Bottom -gt $node.ActualHeight) { [Math]::Min($at.Bottom - $node.ActualHeight + 4, $at.Top) } else { 0 }
+                            if ($by) { $moved.Add(@($node, $node.VerticalOffset)); $node.ScrollToVerticalOffset($node.VerticalOffset + $by); $top.UpdateLayout() }
+                        }
+                    }
+                    switch (Get-WPlace $item $top) { 'side' { "[$label] is cut or not in view" } 'height' { "[$label] cannot be scrolled into view" } default { if (-not $isText -and $item.IsHitTestVisible) { Get-WCover $item $top | Where-Object Kind -CNE 'own' | ForEach-Object { "$(Get-WMark $item $top) is covered at point $($_.Point): $($_.Kind)$(if ($_.Hit) { ", $(Get-WMark $_.Hit $top)" })" } } } }
+                } finally { for ($i = $moved.Count - 1; $i -ge 0; $i--) { $moved[$i][0].ScrollToVerticalOffset($moved[$i][1]) }; if ($moved.Count) { $top.UpdateLayout() } }
+                if ($isText) { if (Test-WTextCut $item) { "[$label] is cut" }; continue }
+                if ($item -isnot [Windows.Controls.Primitives.ButtonBase]) { continue }
+                $walk = [Collections.Generic.Stack[object]]::new(); $walk.Push($item)
+                while ($walk.Count) {
+                    $node = $walk.Pop()
+                    if ($node -is [Windows.UIElement] -and $node.Visibility -ne 'Visible') { continue }
+                    if ($node -is [Windows.Controls.TextBlock]) { if (Test-WTextCut $node) { "the text of [$label] is cut" } }
+                    for ($i = 0; $i -lt [Windows.Media.VisualTreeHelper]::GetChildrenCount($node); $i++) { $walk.Push([Windows.Media.VisualTreeHelper]::GetChild($node, $i)) }
+                }
+            }
+        }
+        function Get-WLight($color) {
+            $part = foreach ($value in $color.R, $color.G, $color.B) { $v = $value / 255; if ($v -le 0.04045) { $v / 12.92 } else { [Math]::Pow(($v + 0.055) / 1.055, 2.4) } }
+            return 0.2126 * $part[0] + 0.7152 * $part[1] + 0.0722 * $part[2]
+        }
+        # the lowest contrast that normal text can have is 4.5 to 1. A disabled control has no limit.
+        function Get-WContrastProblems($page) {
+            $count = 0
+            foreach ($text in Get-WVisuals $page | Where-Object { $_ -is [Windows.Controls.TextBlock] -and $_.Text.Trim() -and $_.IsEnabled }) {
+                $count++; $ratio = Get-WRatio $text $root
+                if ($null -eq $ratio) { "[$($text.Text)]: the colors are not known" } elseif ($ratio -lt 4.5) { "[$($text.Text)]: $([Math]::Round($ratio, 1))" }
+            }
+            if (-not $count) { 'no text in view' }
+        }
+        # A frame that shows for the keyboard: a trigger that changes a border or a line, or an own focus style.
+        # The normal focus style of WPF is a thin black line, and Forge is dark.
+        function Test-WFocusCue($item) {
+            $source = [Windows.DependencyPropertyHelper]::GetValueSource($item, [Windows.FrameworkElement]::FocusVisualStyleProperty).BaseValueSource
+            if ($item.FocusVisualStyle -and $source -notin 'Default', 'DefaultStyle') { return $true }
+            $triggers = @(if ($item.Template) { $item.Template.Triggers }; for ($style = $item.Style; $style; $style = $style.BasedOn) { $style.Triggers })
+            foreach ($trigger in $triggers) {
+                if ($trigger -is [Windows.Trigger] -and $trigger.Property.Name -in 'IsKeyboardFocused', 'IsKeyboardFocusWithin' -and
+                    @($trigger.Setters | Where-Object { $_.Property.Name -in 'BorderBrush', 'BorderThickness', 'Stroke', 'Visibility', 'Effect' }).Count) { return $true }
+            }
+            return $false
+        }
+        # The controls that act and that Tab stops at, in the order of the page, from the public rules of WPF. Parts of a
+        # template and text that does nothing do not count. Only a holder can keep Tab out: the rule None that a text box
+        # has for its own inside does not hide the box.
+        function Get-WTabPath($from = $root) {
+            foreach ($entry in Get-WControls $from ([Windows.Controls.Control])) {
+                $item = $entry.Control
+                if ($item -isnot [Windows.Controls.Primitives.ButtonBase] -and $item -isnot [Windows.Controls.Primitives.Selector] -and $item -isnot [Windows.Controls.Primitives.TextBoxBase] -and $item -isnot [Windows.Controls.Primitives.RangeBase]) { continue }
+                if ($item.TemplatedParent -or $item -is [Windows.Controls.ProgressBar] -or -not $item.IsEnabled) { continue }
+                $why = if (-not $item.Focusable) { 'takes no focus' } elseif (-not $item.IsTabStop) { 'is no Tab stop' } elseif ($item.TabIndex -ne [int]::MaxValue) { 'leaves the order of the page' } else { '' }
+                for ($node = [Windows.LogicalTreeHelper]::GetParent($item); $node -and -not $why; $node = [Windows.LogicalTreeHelper]::GetParent($node)) { if ([Windows.Input.KeyboardNavigation]::GetTabNavigation($node) -eq 'None') { $why = 'is in a part that Tab skips' } }
+                [pscustomobject]@{ Control = $item; Name = $entry.Name; Label = (Get-WLabel $item); Why = $why }
+            }
+        }
+        function Get-WKeyProblems($path) {
+            foreach ($stop in $path) {
+                if (-not $stop.Name) { "$($stop.Label)" }
+                if ($stop.Why) { "[$($stop.Label)] $($stop.Why)" }
+                if ($stop.Control -is [Windows.Controls.Primitives.ButtonBase] -and -not (Test-WFocusCue $stop.Control)) { "[$($stop.Label)] shows no focus" }
+            }
+        }
+        # What a layout change must leave as it is. The objects count by identity.
+        function Get-WWork {
+            $now = [ordered]@{ Page = (Get-WPages); Mark = (Get-WMarks); Model = $ui.ModelBox.SelectedItem; State = $script:state; StateText = $ui.StateText.Text
+                Step = $script:step; Transfer = $script:activeTransfer; Pending = $script:dPending; Runner = $script:runner; External = $script:external; Web = $script:web; WebHost = $ui.ChatHost.Children[-1]
+                Start = $ui.StartBtn.IsEnabled; Stop = $ui.StopBtn.IsEnabled; ModelEnabled = $ui.ModelBox.IsEnabled; Log = $script:logLines.Count }
+            foreach ($name in @($ui.Keys | Sort-Object)) {
+                $item = $ui[$name]
+                if ($item -is [Windows.Controls.TextBox]) { $now["box $name"] = "$($item.Text)|$($item.SelectionStart)|$($item.SelectionLength)" }
+                elseif ($item -is [Windows.Controls.CheckBox]) { $now["box $name"] = $item.IsChecked }
+                elseif ($item -is [Windows.Controls.ComboBox]) { $now["box $name"] = $item.SelectedIndex }
+            }
+            return $now
+        }
+        function Compare-WWork($before) {
+            $after = Get-WWork
+            foreach ($name in $before.Keys) { if (-not [object]::Equals($before[$name], $after[$name])) { "$name changed" } }
+        }
+
+        # The contents of an object, one level deep, with the parts of each list in it. Nothing of this is ever shown.
+        function Get-WInside($thing) {
+            $seen = [ordered]@{}
+            if ($null -eq $thing) { return $seen }
+            $parts = [ordered]@{}
+            if ($thing -is [Collections.IDictionary]) { foreach ($key in $thing.Keys) { $parts["key $key"] = $thing[$key] } }
+            elseif ($thing -is [Collections.IList]) { $parts['list'] = $thing }
+            elseif ($thing -is [Management.Automation.PSCustomObject]) { foreach ($part in $thing.PSObject.Properties) { $parts[$part.Name] = $part.Value } }
+            else {
+                foreach ($field in $thing.GetType().GetFields([Reflection.BindingFlags]'Instance,Public,NonPublic')) {
+                    $value = $field.GetValue($thing); $parts[$field.Name] = $value
+                    # a client that was closed is the same object, so its own mark is read too
+                    if ($value -is [Net.Http.HttpMessageInvoker]) {
+                        $mark = [Net.Http.HttpMessageInvoker].GetField('_disposed', [Reflection.BindingFlags]'Instance,NonPublic')
+                        if ($mark) { $parts["$($field.Name) closed"] = $mark.GetValue($value) }
+                    }
+                }
+            }
+            foreach ($name in $parts.Keys) {
+                $value = $parts[$name]; $seen[$name] = $value
+                if ($value -is [Collections.IList]) { $seen["$name count"] = $value.Count; for ($i = 0; $i -lt $value.Count; $i++) { $seen["$name at $i"] = $value[$i] } }
+            }
+            return $seen
+        }
+        # What the named parts of the window show, as their own values. A part that has no own value is written down as that.
+        function Get-WDrawn {
+            foreach ($name in $ui.Keys) {
+                $item = $ui[$name]; if ($item -isnot [Windows.FrameworkElement]) { continue }
+                $properties = @([Windows.UIElement]::VisibilityProperty; [Windows.UIElement]::IsEnabledProperty; [Windows.FrameworkElement]::ToolTipProperty; [Windows.FrameworkElement]::TagProperty
+                    if ($item -is [Windows.Controls.TextBlock]) { [Windows.Controls.TextBlock]::TextProperty; [Windows.Controls.TextBlock]::ForegroundProperty }
+                    if ($item -is [Windows.Controls.Border]) { [Windows.Controls.Border]::BackgroundProperty; [Windows.Controls.Border]::BorderBrushProperty }
+                    if ($item -is [Windows.Controls.Control]) { [Windows.Controls.Control]::BackgroundProperty; [Windows.Controls.Control]::ForegroundProperty; [Windows.Controls.Control]::BorderBrushProperty }
+                    if ($item -is [Windows.Controls.ContentControl]) { [Windows.Controls.ContentControl]::ContentProperty }
+                    if ($item -is [Windows.Controls.ProgressBar]) { [Windows.Controls.Primitives.RangeBase]::ValueProperty; [Windows.Controls.ProgressBar]::IsIndeterminateProperty })
+                foreach ($property in $properties) { [pscustomobject]@{ Name = $name; Item = $item; Property = $property; Value = $item.ReadLocalValue($property) } }
+            }
+        }
+
+        # Home has values of its own that the list above does not name. They are looked at apart, so W-restore keeps its meaning. A
+        # new object marks the last start, so it shows when a made-up start stays behind. The outer finally puts all of
+        # this back after the check has told what it found, also when a part of this block stops.
+        $wOwnNames = { @(Get-Variable -Scope Script | Where-Object { $_.Name -cmatch '^(start|home|layout|workspace|copyAnnounce)' } | ForEach-Object Name | Sort-Object) }
+        $wOwn = @{}; foreach ($name in & $wOwnNames) { $wOwn[$name] = (Get-Variable -Name $name -Scope Script).Value }
+        $wMark = [object]::new(); $wTabRules = @{}
+        foreach ($name in @($script:pages.Values) + 'PageHome') { $wTabRules[$name] = @(, $ui[$name].ReadLocalValue([Windows.Input.KeyboardNavigation]::TabNavigationProperty)) }
+        $wOpen = $ui.LayoutView.ReadLocalValue([Windows.UIElement]::VisibilityProperty)
+        try {
+        $script:startAttempt = $wMark
+        # each problem is added, so none can take the place of an earlier one
+        $wErr = [Collections.Generic.List[string]]::new()
+        try {
+            foreach ($name in $wVars) { $var = Get-Variable -Name $name -Scope Script -ErrorAction Ignore; if ($var) { $keep.Vars[$name] = @{ Value = $var.Value } } }
+            foreach ($name in $wQuiet + @($wEdge.Keys) + 'Show-Page', 'Get-SetupState', 'Test-UserFileBlocked') { $keep.Functions[$name] = (Get-Item "function:$name" -ErrorAction Stop).ScriptBlock }
+            foreach ($name in $wDisk.Keys) { if (Get-Command $name -CommandType Function -ErrorAction Ignore) { throw 'a file command has a stand-in already' } }
+            foreach ($name in $ui.Keys) {
+                $item = $ui[$name]
+                if ($item -is [Windows.Controls.TextBox]) { $keep.Text[$name] = $item.Text }
+                elseif ($item -is [Windows.Controls.Primitives.ToggleButton]) { $keep.Checked[$name] = $item.IsChecked }
+                elseif ($item -is [Windows.Controls.ComboBox] -and $name -ne 'ModelBox') { $keep.Index[$name] = $item.SelectedIndex }
+                elseif ($item -is [Windows.Controls.Slider]) { $keep.Slide[$name] = $item.Value }
+            }
+            foreach ($name in $wInside) { if ($keep.Vars.ContainsKey($name)) { $keep.Inside[$name] = Get-WInside $keep.Vars[$name].Value } }
+            $keep.HomeStart = @($ui.HomeStartBtn, $ui.HomeStartBtn.Tag)      # another model gives Home a new start
+            $keep.Drawn = @(Get-WDrawn); $keep.Taskbar = @($win.TaskbarItemInfo.ProgressState, $win.TaskbarItemInfo.ProgressValue)
+            $script:wLog = @{ Calls = [Collections.Generic.List[string]]::new(); Gate = [Collections.Generic.List[string]]::new(); Starts = [Collections.Generic.List[object]]::new(); Stops = 0
+                Seen = [Collections.Generic.List[string]]::new(); Notes = [Collections.Generic.List[string]]::new()
+                Errors = [Collections.Generic.List[string]]::new(); Foreign = [Collections.Generic.List[string]]::new(); Writes = [Collections.Generic.List[object]]::new()
+                Files = [Collections.Generic.Dictionary[string, byte[]]]::new(); Known = [Collections.Generic.HashSet[string]]::new([string[]]@($wSettings, $wBlocked)); Box = $wBox; Idle = ''; Facts = $keep.Functions['Get-LaunchFacts']
+                Ask = $false; Answer = $true; During = $null; Health = 'none'; Throw = $false; New = $null; Blocked = $wBox + 'blocked\'; Guard = $keep.Functions['Test-UserFileBlocked'] }
+            $keep.Ready = $true      # from here on there is something to put back
+            # The paths change before a stand-in or a box does, so no write of this block can name a real file.
+            $script:settingsFile = $wSettings; $script:keyFile = $wKey; $script:ServerExe = $wProgram; $script:profileLoading = $true
+            # Set-State, Start and Stop empty or close these. They get new ones, so the real ones are never touched.
+            $script:logLines = [Collections.Generic.List[string]]::new(); $script:loadLog = [LoadLog]::new(); $script:stats = $null; $script:statsRound = $null; $script:live = $null
+            $script:lastLaunch = $null; $script:launchProblems = @(); $script:loadTimes = @{}; $script:modelSettings = @{}
+            foreach ($name in $wDisk.Keys) { Set-Item "function:script:$name" $wDisk[$name] }
+            foreach ($name in $wQuiet) { Set-Item "function:script:$name" ([scriptblock]::Create("`$script:wLog.Calls.Add('$name')")) }
+            foreach ($name in $wEdge.Keys) { Set-Item "function:script:$name" $wEdge[$name] }
+            $script:runner = [pscustomobject]@{ JobError = ''; Running = $false; P = $null; ExitCode = 0; Lines = [Collections.Concurrent.ConcurrentQueue[string]]::new() }
+            $script:runner | Add-Member ScriptMethod Start { if ($script:wLog.Throw) { throw 'a made-up failure' }; $script:wLog.Starts.Add([pscustomobject]@{ Program = [string]$args[0]; Arguments = [string[]]$args[1]; Folder = [string]$args[2]; Key = [string]$args[3] }) }
+            $script:runner | Add-Member ScriptMethod Stop { $script:wLog.Stops++ }
+            $script:loadProg = [pscustomobject]@{ Status = 0; StageCount = 0; StageIndex = 0; Value = 0.0; Stage = '' }
+            $script:loadProg | Add-Member ScriptMethod Start { $script:wLog.Calls.Add('progress') }
+            $script:loadProg | Add-Member ScriptMethod Stop { }
+            $script:lastCheck = ''; $script:gitExe = 'made-up-git'; $script:savedProfile = ''
+            Clear-WValues
+            $keep.Status = Get-WStatus; $keep.Isolated = $true      # only from here on may a box or a handler of the window run
+            Clear-WStatus      # the old texts are kept; what comes from now on is new
+            $keep.Layout = Get-WLayout
+            # made-up values for each setting, so no value of the user can reach a text of this block
+            foreach ($name in $keep.Text.Keys) { if (-not $ui[$name].IsReadOnly) { $ui[$name].Text = '' } }
+            foreach ($name in $keep.Index.Keys) { $ui[$name].SelectedIndex = if ($name -ceq 'ProfileBox') { -1 } else { 0 } }
+            foreach ($name in 'VisionChk', 'FaChk', 'ToolsChk', 'MtpChk', 'CheckStartChk', 'AdvChk') { $ui[$name].IsChecked = $false }
+            $web = [Windows.Controls.Border]::new(); [void]$ui.ChatHost.Children.Add($web)      # stands in for the page of the server: no WebView2 starts
+            $ui.VramText.Text = 'GPU memory: -'
+            $ui.ModelBox.Items.Clear()
+            foreach ($name in 'Made-Up-Model-Q4_K_M', $longName) { [void]$ui.ModelBox.Items.Add([pscustomobject]@{ Label = "$name  (4.2 GB, 1 part)"; Path = "${wBox}models\$name.gguf"; Mmproj = $null; Name = $name }) }
+            Set-WSize 1344 861
+            foreach ($text in Read-WHidden) { $wErr.Add("the setup: $text") }
+
+            Test-WCase 'W-files' 'the made-up files are only in memory: a write keeps its place, text and encoding, a read gives it back, and no other place can be written' {
+                'one', 'two' | Set-Content -Path $wSettings -Encoding utf8
+                if ($script:wLog.Writes.Count -ne 1 -or $script:wLog.Writes[0].Path -cne $wSettings -or $script:wLog.Writes[0].Encoding -cne 'utf8') { 'the write is not as asked' }
+                if ((Get-Content $wSettings -Raw) -cne "one`r`ntwo`r`n" -or (@(Get-Content -LiteralPath $wSettings) -join '+') -cne 'one+two') { 'the read is not the write' }
+                if (-not (Test-Path $wSettings) -or (Test-Path -LiteralPath $wBlocked)) { 'a file is seen wrongly' }
+                $stopped = $false; try { [void](Get-Content $wBlocked -Raw -ErrorAction Stop) } catch { $stopped = $true }
+                if (-not $stopped) { 'a file that is not there can be read' }
+                $before = $script:wLog.Foreign.Count
+                'x' | Set-Content -Path ($wBox + 'other.txt') -ErrorAction SilentlyContinue
+                if ($script:wLog.Foreign.Count -ne $before + 1 -or $script:wLog.Writes.Count -ne 1 -or (Test-Path -LiteralPath ($wBox + 'other.txt'))) { 'another place was not refused' }
+                if ($script:wLog.Foreign.Count -gt $before) { $script:wLog.Foreign.RemoveAt($before) }      # only the one that this case made
+                if (-not $script:testRun -or -not (Test-UserFileBlocked (Join-Path $script:userDataDir 'settings.json'))) { 'the guard of the user files is off' }
+            }
+
+            Test-WCase 'W-status' 'an old error on a page does not count and comes back as it was, and a new one counts, also the same error again and one from before a reset' {
+                $line = 'Check failed: a made-up old error'; $page = 'The check failed: a made-up old error'
+                $ui.UpdLog.Text = "a made-up start`r`n$line`r`n"; $ui.SetupText.Text = $page; $old = Get-WStatus
+                foreach ($kind in 'none', 'again', 'reset') {
+                    Clear-WStatus
+                    if ($kind -cne 'none') { Add-UpdLog $line; $ui.SetupText.Text = $page }
+                    if ($kind -ceq 'reset') { Reset-WState }
+                    $seen = @(Read-WHidden) -join ', '; $want = if ($kind -ceq 'none') { '' } else { 'an error is written in SetupText, an error is written in UpdLog' }
+                    if ($seen -cne $want) { "$($kind): found [$seen], want [$want]" }
+                    Set-WStatus $old; $now = Get-WStatus
+                    foreach ($name in $wPageTexts) { if (-not [object]::Equals($now[$name], $old[$name])) { "$($kind): $name is not as it was" } }
+                }
+                Clear-WStatus
+            }
+
+            # ---- 1. the first page. The handlers come from this file, so the cases run the real wiring. ----
+            $tokens = $null; $parseErrors = $null
+            $statements = [Management.Automation.Language.Parser]::ParseInput($tourSource, [ref]$tokens, [ref]$parseErrors).EndBlock.Statements
+            $rendered = @(foreach ($statement in $statements) {
+                if ($statement -isnot [Management.Automation.Language.IfStatementAst] -or $statement.Clauses[0].Item1.Extent.Text -notmatch 'SmokeTest') { continue }
+                foreach ($call in $statement.FindAll({ param($node) $node -is [Management.Automation.Language.InvokeMemberExpressionAst] -and $node.Member.Extent.Text -ceq 'Add_ContentRendered' }, $true)) {
+                    [pscustomobject]@{ If = [scriptblock]::Create($statement.Clauses[0].Item1.Extent.Text); Do = $call.Arguments[0].ScriptBlock }
+                }
+            })
+            # One made-up start: the handler of a normal start, with these inputs, for a number of renders.
+            $openPages = { param([string]$SetupTest, [string]$repo, $setup, [bool]$check, [int]$renders)
+                $SmokeTest = $false; $Snapshot = $false; $shown = [Collections.Generic.List[string]]::new()
+                $before = $script:RepoDir, $ui.CheckStartChk.IsChecked, $script:startPageShown
+                try {
+                    $script:RepoDir = $repo; $ui.CheckStartChk.IsChecked = $check; $script:startPageShown = $null
+                    Use-WStandIn @{ 'Show-Page' = { param([string]$name) $shown.Add($name) }; 'Get-SetupState' = { return $setup } } {
+                        foreach ($n in 1..$renders) { foreach ($entry in $rendered) { if (& $entry.If) { [void](& $entry.Do.GetScriptBlock()) } } }
+                    }
+                } finally { $script:RepoDir = $before[0]; $ui.CheckStartChk.IsChecked = $before[1]; $script:startPageShown = $before[2] }
+                return $shown -join ','
+            }
+            $setupDone = [pscustomobject]@{ done = $true }; $repoSample = 'C:\forge-check|memory\llama'
+            foreach ($case in @(
+                @{ Id = 'upgrade'; What = 'an upgrade with a llama.cpp folder opens Home'; Set = ''; Repo = $repoSample; Setup = $null; Want = 'Home' }
+                @{ Id = 'programs'; What = 'an upgrade with the ready programs and a finished Setup opens Home'; Set = ''; Repo = ''; Setup = $setupDone; Want = 'Home' }
+                @{ Id = 'empty'; What = 'a computer that is set up but has no model opens Home too'; Set = ''; Repo = $repoSample; Setup = $setupDone; Want = 'Home'; None = $true }
+                @{ Id = 'new'; What = 'a new computer opens Setup'; Set = ''; Repo = ''; Setup = $null; Want = 'Setup' }
+                @{ Id = 'setuptest'; What = 'a start with -SetupTest opens Setup'; Set = 'Git=old'; Repo = $repoSample; Setup = $setupDone; Want = 'Setup' })) {
+                Test-WCase "W-open-$($case.Id)" $case.What {
+                    $items = @($ui.ModelBox.Items)
+                    try {
+                        if ($case.None) { $ui.ModelBox.Items.Clear() }
+                        $got = & $openPages $case.Set $case.Repo $case.Setup $false 1
+                    } finally { if ($case.None) { foreach ($item in $items) { [void]$ui.ModelBox.Items.Add($item) } } }
+                    if ($got -cne $case.Want) { "opened [$got], want [$($case.Want)]" }
+                    Get-WCallProblems
+                }
+            }
+            Test-WCase 'W-open-once' 'a later render opens no page again, so it cannot take the user away' {
+                foreach ($case in @{ Repo = ''; Want = 'Setup' }, @{ Repo = $repoSample; Want = 'Home' }) {
+                    $got = & $openPages '' $case.Repo $null $false 3
+                    if ($got -cne $case.Want) { "three renders opened [$got], want [$($case.Want)]" }
+                }
+            }
+            Test-WCase 'W-open-hidden' 'a start in the tray opens no page while it is hidden, and the first look opens Home one time' {
+                $script:Tray = $true; $script:trayOn = $true
+                if (-not (Test-StartHidden)) { 'the start is not hidden' }
+                # The first render is the first look. While the window is hidden the timers and the other handlers run already. So
+                # only the render of the window, an action of the user and a test switch may open a page, directly or through a
+                # function. The name of such a function in quotes counts as a call. A change of a value is no action of the user.
+                $may = { param($call)
+                    $member = $call.Member.Extent.Text; $target = $call.Expression.Extent.Text
+                    return $member -cin 'Add_Click', 'Add_MouseClick', 'Add_KeyDown', 'Add_PreviewMouseWheel' -or ($member -ceq 'Add_ContentRendered' -and $target -ceq '$win') -or
+                        ($member -ceq 'Add_Checked' -and $target -cmatch '^\$ui(\.Nav\w+|\["Nav\$\w+"\])$')
+                }
+                $openers = [Collections.Generic.HashSet[string]]::new([string[]]@('Show-Page'), [StringComparer]::OrdinalIgnoreCase)
+                $opens = { param($part)
+                    foreach ($node in $part.FindAll({ param($n) $n -is [Management.Automation.Language.StringConstantExpressionAst] -or $n -is [Management.Automation.Language.VariableExpressionAst] -or $n -is [Management.Automation.Language.AssignmentStatementAst] }, $true)) {
+                        $hit = if ($node -is [Management.Automation.Language.StringConstantExpressionAst]) { $openers.Contains($node.Value) }
+                            elseif ($node -is [Management.Automation.Language.VariableExpressionAst]) { $openers.Contains(($node.VariablePath.UserPath -replace '^function:(script:|global:)?')) -and $node.VariablePath.UserPath -like 'function:*' }
+                            else { $node.Left.Extent.Text -cmatch '\bNav.*\.IsChecked$|(\bPage[A-Z$]|script:pages).*\.Visibility$' }
+                        for ($up = $node.Parent; $hit -and $up; $up = $up.Parent) { if ($up -is [Management.Automation.Language.InvokeMemberExpressionAst] -and (& $may $up)) { $hit = $false } }
+                        if ($hit) { return $true }
+                    }
+                    return $false
+                }
+                $functions = @($statements | Where-Object { $_ -is [Management.Automation.Language.FunctionDefinitionAst] })
+                do {
+                    $size = $openers.Count; $words = '(?<![\w-])(' + ($openers -join '|') + ')(?![\w-])|\.IsChecked|\.Visibility'
+                    foreach ($made in $functions) { if (-not $openers.Contains($made.Name) -and $made.Extent.Text -match $words -and (& $opens $made)) { [void]$openers.Add($made.Name) } }
+                } while ($openers.Count -gt $size)
+                foreach ($statement in $statements) {
+                    if ($statement -is [Management.Automation.Language.FunctionDefinitionAst]) { continue }
+                    # of a test switch only its own part is left out, not what runs without the switch
+                    $parts = @($statement)
+                    if ($statement -is [Management.Automation.Language.IfStatementAst] -and $statement.Clauses[0].Item1.Extent.Text -cin '$SelfTest', '$BuildTest', '$Snapshot', '$SmokeTest') {
+                        $parts = @(for ($i = 1; $i -lt $statement.Clauses.Count; $i++) { $statement.Clauses[$i].Item1; $statement.Clauses[$i].Item2 }; if ($statement.ElseClause) { $statement.ElseClause })
+                    }
+                    foreach ($part in $parts) { if (& $opens $part) { "a page opens with no render, at line $($part.Extent.StartLineNumber)" } }
+                }
+                if (-not $functions.Count -or -not $rendered.Count) { 'the start was not found' }
+                $got = & $openPages '' $repoSample $null $false 2
+                if ($got -cne 'Home') { "the first look opened [$got], want [Home]" }
+            }
+            Test-WCase 'W-open-check' 'only the choice of the user starts the check for a new llama.cpp' {
+                foreach ($choice in $false, $true) {
+                    Clear-WCalls; [void](& $openPages '' $repoSample $null $choice 1)
+                    if (($script:wLog.Calls -join ',') -cne $(if ($choice) { 'Start-Check' } else { '' })) { "choice $choice called [$($script:wLog.Calls -join ',')]" }
+                }
+            }
+            Test-WCase 'W-open-tests' 'the smoke test and the picture run do not take the page of a normal start' {
+                foreach ($route in @{ Smoke = $true; Picture = $false; Want = 'Chat' }, @{ Smoke = $false; Picture = $true; Want = '' }) {
+                    $SmokeTest = $route.Smoke; $Snapshot = $route.Picture
+                    $names = @(foreach ($entry in $rendered) { if (& $entry.If) { [regex]::Matches($entry.Do.Extent.Text, "Show-Page '(\w+)'").ForEach({ $_.Groups[1].Value }) } }) -join ','
+                    if ($names -cne $route.Want) { "opened [$names], want [$($route.Want)]" }
+                }
+            }
+
+            # ---- 2. the saved layout, through the real reader, writer and guard, with the made-up file ----
+            foreach ($case in @(@{ Id = 'absent'; Json = '' }, @{ Id = 'unknown'; Json = '"Expert"' }, @{ Id = 'empty'; Json = '""' }, @{ Id = 'null'; Json = 'null' }, @{ Id = 'number'; Json = '1' },
+                @{ Id = 'boolean'; Json = 'true' }, @{ Id = 'list'; Json = '["Simple"]' }, @{ Id = 'object'; Json = '{"Name":"Simple"}' })) {
+                Test-WCase "W-layout-read-$($case.Id)" "a saved layout that is not one of the three gives Normal, the other settings come back, and nothing is written" {
+                    [void]@(Select-WLayout 'Developer'); Set-WFile $wSettings (Get-WSeed $case.Json); $script:wLog.Writes.Clear()
+                    Restore-Settings
+                    if ((Get-WLayout) -cne 'Normal') { "the layout is [$(Get-WLayout)]" }
+                    if ("$($ui.PortBox.Text) $($ui.CtxBox.Text) $($ui.ExtraBox.Text) $($ui.T_Temp.Text) $($ui.FaChk.IsChecked)" -cne '8123 8192 --slots 0.35 True') { 'another setting did not come back' }
+                    Get-WCallProblems
+                }
+            }
+            foreach ($layout in $layouts) {
+                Test-WCase "W-layout-keep-$layout" "the $layout layout comes back from the settings file, also in the control" {
+                    $other = if ($layout -eq 'Simple') { 'Developer' } else { 'Simple' }
+                    $no = @(Select-WLayout $other; Select-WLayout $layout); if ($no) { return $no }
+                    Save-Settings
+                    $write = $script:wLog.Writes[-1]; if ($write.Path -cne $wSettings -or $write.Encoding -cne 'utf8' -or (Get-WSavedLayout $write.Text) -cne ('"' + $layout + '"')) { 'the save has another place, encoding or layout' }
+                    Select-WLayout $other; Set-WFile $wSettings $write.Text; $script:wLog.Writes.Clear()
+                    Restore-Settings
+                    if ((Get-WLayout) -cne $layout) { "after a restore the layout is [$(Get-WLayout)]" }
+                    $marked = @(Get-WControls $root ([Windows.Controls.RadioButton]) | Where-Object { $_.Name -clike '* layout' -and $_.Control.IsChecked } | ForEach-Object Name) -join ','
+                    if ($marked -cne "$layout layout") { "the control marks [$marked]" }
+                    Get-WCallProblems
+                }
+            }
+            Test-WCase 'W-layout-broken' 'a settings file that cannot be read leaves Normal, does not stop the start, and stays as it is after a choice' {
+                $broken = '{"Port":"8123","Layout":'; Set-WFile $wSettings $broken
+                Restore-Settings
+                if ((Get-WLayout) -cne 'Normal') { "the layout is [$(Get-WLayout)]" }
+                Select-WLayout 'Simple'
+                if ((Get-WFile) -cne $broken -or $script:wLog.Writes.Count) { 'the damaged file was written' }
+            }
+            Test-WCase 'W-layout-private' 'the settings gain only the name of the layout' {
+                $ui.ExtraBox.Text = '--api-key made-up-secret-77'
+                $text = Get-SettingsJson; $names = @(($text | ConvertFrom-Json).PSObject.Properties.Name | Sort-Object) -join ','
+                $want = @('Advanced,Channel,CheckAtStart,Ctx,Extra,Fa,Key,LastCheck,Layout,LoadModeSet,LoadTimes,Model,Moe,Mtp,Ngl,PerModel,Port,Profile,RepoDir,Threads,Tools,Tune,Vision'.Split(',') | Sort-Object) -join ','
+                if ($names -cne $want) { "the names are [$names]" }
+                if ($text.Contains('made-up-secret-77')) { 'the file would hold the key' }
+            }
+            Test-WCase 'W-layout-draft' 'a choice saves its layout and no edit, and the usual save keeps the layout with the edits' {
+                $before = Get-WFile; $ui.PortBox.Text = '8199'
+                $no = @(Select-WLayout 'Simple'); if ($no) { return $no }
+                Get-WCallProblems 'Simple' $before
+                Save-Settings; $text = Get-WFile
+                if ((Get-WSavedLayout $text) -cne '"Simple"' -or [string]($text | ConvertFrom-Json).Port -cne '8199') { 'the usual save does not hold the layout and the edit' }
+            }
+            Test-WCase 'W-layout-alone' 'a file that holds only a layout, as after a first choice, keeps the usual values of the boxes at the next start' {
+                Set-WFile $wSettings '{"Layout":"Simple"}'; $before = Get-WWork
+                Restore-Settings
+                if ((Get-WLayout) -cne 'Simple') { "the layout is [$(Get-WLayout)]" }
+                Compare-WWork $before; Get-WCallProblems
+            }
+            Test-WCase 'W-layout-first' 'with no settings file, a choice makes a file with only the layout' {
+                [void]$script:wLog.Files.Remove($wSettings); $ui.PortBox.Text = '8199'
+                $no = @(Select-WLayout 'Developer'); if ($no) { return $no }
+                if ($script:wLog.Writes.Count -ne 1 -or $script:wLog.Writes[0].Encoding -cne 'utf8') { "writes $($script:wLog.Writes.Count)" }
+                if ((Get-WSavedLayout (Get-WFile)) -cne '"Developer"' -or (Get-WOther (Get-WFile))) { 'the file holds more or less than the layout' }
+            }
+            Test-WCase 'W-layout-secret' 'a choice neither writes back nor shows a key that an old settings file holds, and keeps the other settings' {
+                Set-WFile $wSettings (Get-WSeed '"Normal"' '--api-key made-up-old-secret-88'); $before = Get-WFile
+                $no = @(Select-WLayout 'Simple'); if ($no) { return $no }
+                if ($script:wLog.Writes.Count -ne 1 -or (Get-WSavedLayout (Get-WFile)) -cne '"Simple"') { 'the choice was not saved one time' }
+                if ((Get-WFile).Contains('made-up-old-secret-88') -or ($script:logLines -join ' ').Contains('made-up-old-secret-88')) { 'the old key was written or shown' }
+                if ((Get-WOther (Get-WFile) 'Extra') -cne (Get-WOther $before 'Extra')) { 'another setting changed' }
+            }
+            Test-WCase 'W-layout-implicit' 'a restore, a start and a visit to a page write no layout' {
+                foreach ($json in '"Developer"', '"Expert"', '') {
+                    Set-WFile $wSettings (Get-WSeed $json); $script:wLog.Writes.Clear()
+                    Restore-Settings; [void](& $openPages '' $repoSample $null $false 1); $no = @(Open-WPage 'Home'); if ($no) { return $no }; Open-WPage 'Perf'
+                    if ($script:wLog.Writes.Count) { "writes $($script:wLog.Writes.Count)" }
+                }
+            }
+            Test-WCase 'W-layout-guard' 'the real guard comes first: a choice and a usual save write nothing in a blocked folder or in a picture run' {
+                # The wrapper adds one more blocked folder. Each other path goes to the real guard, which stays as it is.
+                Use-WStandIn @{ 'Test-UserFileBlocked' = { param([string]$path) if ($path.StartsWith($script:wLog.Blocked, [StringComparison]::OrdinalIgnoreCase)) { return $true }; return & $script:wLog.Guard $path } } {
+                    if (-not (Test-UserFileBlocked (Join-Path $script:userDataDir 'settings.json')) -or (Test-UserFileBlocked $wSettings)) { 'the wrapper changed the real guard' }
+                    $script:settingsFile = $wBlocked; Save-Settings; $no = @(Select-WLayout 'Developer')
+                    if ($script:wLog.Writes.Count -or $script:wLog.Files.ContainsKey($wBlocked)) { 'a blocked file was written' }
+                    $script:settingsFile = $wSettings; $script:pictureMode = $true; $before = Get-WFile
+                    Save-Settings; $no += @(Select-WLayout 'Simple')
+                    if ($script:wLog.Writes.Count -or (Get-WFile) -cne $before) { 'a picture run wrote' }
+                    $no
+                }
+            }
+
+            # ---- 3. Home and the control of the layouts ----
+            Test-WCase 'W-home-view' 'Home and the eight pages: one view and one mark at a time, and a way back' {
+                $no = @(Open-WPage 'Home'); if ($no) { return $no }
+                foreach ($page in @($script:pages.Keys | Sort-Object)) { Open-WPage $page; Open-WPage 'Home' }
+                $entry = Find-WControl $root ([Windows.Controls.RadioButton]) 'Home'
+                foreach ($by in 'peer', 'key') { Show-Page 'Perf'; if ($entry) { Select-WRadio $entry $by }; if ((Get-WPages) -cne 'PageHome') { "the Home entry shows [$(Get-WPages)] ($by)" } }
+            }
+            Test-WCase 'W-home-quiet' 'a visit to Home asks, starts, saves and reads nothing' {
+                foreach ($layout in $layouts) { $no = @(Select-WLayout $layout); Clear-WCalls; $no += @(Open-WPage 'Home'); if ($no) { return $no }; Get-WCallProblems; Show-Page 'Server' }
+            }
+            foreach ($layout in $layouts) {
+                Test-WCase "W-nav-$layout" "each of the eight pages can be opened with the keyboard in $layout, directly or through More" {
+                    $no = @(Enter-WHome $layout); if ($no) { return $no }
+                    foreach ($page in @($script:pages.Keys | Sort-Object)) {
+                        Open-WPage 'Home'; $entry = $ui["Nav$page"]
+                        if (-not (Test-WShown $entry)) { Invoke-WPress (@(Get-WControls $root ([Windows.Controls.Primitives.ButtonBase]) | Where-Object Name -CEQ 'More')[0].Control) }
+                        if (-not (Test-WShown $entry) -or -not (Get-WName $entry) -or -not $entry.IsTabStop) { "no entry for $page"; continue }
+                        Select-WRadio $entry 'key'
+                        if ((Get-WPages) -cne "Page$page") { "the entry of $page shows [$(Get-WPages)]" }
+                    }
+                }
+                Test-WCase "W-home-$layout" "Home in $layout shows the model, the state of the server, the next step and the way to change the model" {
+                    $no = @(Enter-WHome $layout); if ($no) { return $no }
+                    foreach ($name in $primary[$layout], 'Change model') { $button = Find-WButton $name; if (-not $button) { "no button [$name]" } elseif (-not $button.IsEnabled) { "[$name] is off" } }
+                    if (-not (Get-WHomeText).Contains('Made-Up-Model-Q4_K_M')) { 'the model is not named' }
+                    # a later state and a later model, with no new visit to the page
+                    $ui.ModelBox.SelectedIndex = 1; Set-State 'Failed' 'Made-up failure'; $text = Get-WHomeText
+                    if (-not $text.Contains($longName)) { 'the new model is not named in full' }
+                    if (-not $text.Contains('Made-up failure')) { 'the new state is not shown' }
+                }
+                Test-WCase "W-home-empty-$layout" "Home in $layout with no model gives one honest next step: find a model" {
+                    $items = @($ui.ModelBox.Items); $ui.ModelBox.Items.Clear()
+                    try {
+                        $no = @(Enter-WHome $layout); if ($no) { return $no }
+                        $start = Find-WButton $primary[$layout]; if ($start -and $start.IsEnabled) { "[$($primary[$layout])] can be pressed" }
+                        $find = Find-WButton 'Find a model'; if (-not $find) { return 'no button [Find a model]' }
+                        Invoke-WPress $find
+                        if ((Get-WPages) -cne 'PageModels' -or $script:wLog.Starts.Count) { "Find a model shows [$(Get-WPages)], starts $($script:wLog.Starts.Count)" }
+                    } finally { foreach ($item in $items) { [void]$ui.ModelBox.Items.Add($item) } }
+                }
+                Test-WCase "W-home-busy-$layout" "Home in $layout starts nothing while other work runs, says why, and leaves that work alone" {
+                    foreach ($kind in 'build', 'step', 'dataset') {
+                        Reset-WState; $owner = @{ Dataset = $true; Name = 'made-up' }
+                        $no = @(Enter-WHome $layout); if ($no) { return $no }; $idle = (Get-WHomeText) -split ' \| '; Show-Page 'Server'
+                        switch ($kind) { 'build' { $script:upd = 'building' } 'step' { $script:step = $owner } 'dataset' { $script:activeTransfer = $owner } }
+                        $no = @(Enter-WHome $layout); if ($no) { return $no }
+                        $button = Find-WButton $primary[$layout]; if (-not $button) { return "no button [$($primary[$layout])]" }
+                        Invoke-WPress $button
+                        if ($script:wLog.Starts.Count -or $script:wLog.Calls -ccontains 'Confirm-User' -or $script:wLog.Calls -ccontains 'Get-ApiKey') { "$($kind): a start went on" }
+                        if (-not @((Get-WHomeText) -split ' \| ' | Where-Object { $_ -cnotin $idle -and $_ -match 'runs|running|wait|complete' }).Count) { "$($kind): Home gives no reason" }
+                        if ((Get-WPages) -cne 'PageHome') { "$($kind): the page is [$(Get-WPages)]" }
+                        $still = switch ($kind) { 'build' { $script:upd -ceq 'building' } 'step' { [object]::ReferenceEquals($script:step, $owner) } 'dataset' { [object]::ReferenceEquals($script:activeTransfer, $owner) } }
+                        if (-not $still) { "$($kind): the work lost its owner" }
+                    }
+                }
+                Test-WCase "W-stop-$layout" "Stop is in view in $layout on Home and on a task page at the smallest size, while loading and ready, and stops the own server once" {
+                    $no = @(Enter-WHome $layout); if ($no) { return $no }
+                    foreach ($page in 'Home', 'Perf') { foreach ($now in 'Loading', 'Ready') {
+                        Open-WPage $page; Set-State $now $now; $script:wLog.Stops = 0; Set-WSize 984 601
+                        if (-not (Test-WShown $ui.StopBtn) -or (Get-WPlace $ui.StopBtn $root) -or (Test-WCovered $ui.StopBtn $root)) { "$page hides Stop ($now)" }
+                        Invoke-WPress $ui.StopBtn
+                        if ($script:wLog.Stops -ne 1 -or $script:state -cne 'Stopped') { "$page stopped $($script:wLog.Stops) times ($now)" }
+                    } }
+                }
+            }
+            Test-WCase 'W-home-change' 'Change model opens the choice of models and starts nothing' {
+                foreach ($layout in $layouts) {
+                    $no = @(Enter-WHome $layout); if ($no) { return $no }
+                    $button = Find-WButton 'Change model'; if (-not $button) { return 'no button [Change model]' }
+                    Invoke-WPress $button
+                    if ((Get-WPages) -cne 'PageModels' -and -not [object]::ReferenceEquals((Get-WFocus), $ui.ModelBox)) { "$layout stays on [$(Get-WPages)] with no choice" }
+                    if ($script:wLog.Starts.Count) { "$layout started a server" }
+                }
+            }
+            Test-WCase 'W-home-differs' 'the three layouts differ: a compact menu, a side menu, and a narrow menu with details' {
+                foreach ($layout in $layouts) {
+                    $no = @(Enter-WHome $layout); if ($no) { return $no }
+                    $ui.PortBox.Text = '8123'; $ui.CtxBox.Text = '12345'; Set-WSize 1344 861
+                    $side = $ui.NavList.Parent; $width = if (Test-WShown $side) { $side.ActualWidth } else { 0 }; $tall = $side.ActualHeight -gt $width
+                    $fits = switch ($layout) { 'Simple' { -not ($tall -and $width -ge 180) } 'Normal' { $tall -and $width -ge 180 } 'Developer' { $tall -and $width -ge 40 -and $width -le 120 } }
+                    if (-not $fits) { "$layout has a menu of $([int]$width) by $([int]$side.ActualHeight)" }
+                    $pages = if ($layout -eq 'Simple') { 'Home', 'Chat', 'Models', 'Datasets', 'Train', 'Perf', 'Setup' } else { @('Home') + @($script:pages.Keys) }
+                    foreach ($page in $pages) { if (-not (Test-WShown $ui["Nav$page"]) -or -not (Get-WName $ui["Nav$page"])) { "$layout has no named entry for $page" } }
+                    $details = (Get-WHomeText) -match '\b8123\b' -and (Get-WHomeText) -match '\b12,?345\b'
+                    if ($layout -eq 'Developer' -and -not $details) { 'Developer does not show the port and the context' }
+                    if ($layout -eq 'Simple' -and (Get-WHomeText) -match '\b8123\b|\b12,?345\b') { 'Simple shows details of the server' }
+                }
+            }
+            Test-WCase 'W-home-secret' 'the details in Developer show chosen facts, and never a key, a path or an option as it was typed' {
+                $ui.PortBox.Text = '8123'; $ui.CtxBox.Text = '12345'; $ui.ExtraBox.Text = '--api-key made-up-secret-77 --made-up-option made-up-value-66'
+                $no = @(Enter-WHome 'Developer'); if ($no) { return $no }
+                $text = Get-WHomeText
+                if ($text -notmatch '\b8123\b' -or $text -notmatch '\b12,?345\b') { 'the port or the context is not shown' }
+                if ($text.Contains('made-up-secret-77')) { 'the key is shown' }
+                if ($text.Contains('made-up-value-66')) { 'an option is shown as typed' }
+                if ($text -match '[A-Za-z]:\\' -or $text.Contains('forge-check')) { 'a path is shown' }
+            }
+            Test-WCase 'W-home-unknown' 'a reading that is not there is not a number on Home' {
+                foreach ($layout in $layouts) {
+                    $no = @(Enter-WHome $layout); if ($no) { return $no }
+                    foreach ($entry in Get-WControls $ui.PageHome ([Windows.Controls.TextBlock])) { if ($entry.Name -match '\b(GPU|RAM|VRAM|memory|t/s|tokens)\b' -and $entry.Name -match '\d') { "$layout shows [$($entry.Name)]" } }
+                }
+            }
+            Test-WCase 'W-home-art' 'Home shows its picture, and without its pictures it keeps its texts and actions with words to see, and an action that is off gives its reason' {
+                # each place that draws a picture file: an Image, or a brush with a picture
+                $look = { param($from)
+                    foreach ($node in Get-WVisuals $from) {
+                        foreach ($name in 'Source', 'Background', 'Fill') {
+                            $value = if ($name -ne 'Source' -or $node -is [Windows.Controls.Image]) { $node.$name }
+                            $source = if ($name -eq 'Source') { $value } elseif ($value -is [Windows.Media.ImageBrush]) { $value.ImageSource }
+                            if (-not $source) { continue }
+                            $property = [ComponentModel.DependencyPropertyDescriptor]::FromName($name, $node.GetType(), $node.GetType()).DependencyProperty
+                            [pscustomobject]@{ Item = $node; Property = $property; Value = $value; Source = $source }
+                        }
+                    }
+                }
+                # A picture with nothing but clear points is no picture, and a brush can fade it too.
+                $drawn = { param($picture)
+                    if ($picture.Value -is [Windows.Media.ImageBrush] -and $picture.Value.Opacity -lt 0.3) { return $false }
+                    if ($picture.Source -isnot [Windows.Media.Imaging.BitmapSource]) { return $picture.Source.Width -ge 1 -and $picture.Source.Height -ge 1 }
+                    return [bool]@(Get-WPoints $picture.Source | Where-Object { $_.A -ge 0.3 }).Count
+                }
+                # The words that a person can read in a button. The name for a screen reader is no such word. A button that is off
+                # may be pale, so only its words that are on need the contrast.
+                $label = { param($button)
+                    foreach ($node in Get-WVisuals $button) {
+                        if ($node -isnot [Windows.Controls.TextBlock] -or -not $node.Text.Trim() -or -not (Test-WSeen $node $root 0.95)) { continue }
+                        $ratio = Get-WRatio $node $root
+                        if ($null -ne $ratio -and $ratio -ge $(if ($node.IsEnabled) { 4.5 } else { 1.5 })) { $node.Text.Trim() }
+                    }
+                }
+                foreach ($layout in $layouts) {
+                    $no = @(Enter-WHome $layout); if ($no) { return $no }
+                    Set-WSize 1344 861
+                    $pictures = @(& $look $ui.PageHome); $words = @((Get-WHomeText) -split ' \| ' | Where-Object { $_ })
+                    if (-not @($pictures | Where-Object { $_.Item.ActualWidth -ge 100 -and $_.Item.ActualHeight -ge 100 -and (Test-WSeen $_.Item $root 0.5) -and (& $drawn $_) }).Count) { "$($layout): no picture to see that is larger than an icon" }
+                    # An icon that is drawn as lines does not need a file. So words are asked of an action that had words or a picture.
+                    $actions = @(foreach ($entry in Get-WControls $ui.PageHome ([Windows.Controls.Primitives.ButtonBase])) {
+                        [pscustomobject]@{ Control = $entry.Control; Name = $entry.Name; Help = (Get-WHelp $entry.Control); On = $entry.Control.IsEnabled
+                            Words = [bool](@(& $label $entry.Control).Count -or @(& $look $entry.Control).Count) }
+                    })
+                    foreach ($name in $primary[$layout], 'Change model') { if (@($actions | ForEach-Object Name) -cnotcontains $name) { "$($layout): no button [$name]" } }
+                    try {
+                        foreach ($picture in $pictures) { $picture.Item.SetCurrentValue($picture.Property, $null) }
+                        $root.UpdateLayout()
+                        if (@($pictures | Where-Object { [object]::ReferenceEquals($_.Item.GetValue($_.Property), $_.Value) }).Count) { "$($layout): a picture is still there" }
+                        # a text that takes the place of a picture may come, but none may go
+                        $now = @((Get-WHomeText) -split ' \| ')
+                        if (@($words | Where-Object { $_ -cnotin $now }).Count) { "$($layout): a text of Home went away with its picture" }
+                        foreach ($action in $actions) {
+                            if (-not $action.Name) { "$($layout): $(Get-WLabel $action.Control)"; continue }
+                            if (-not (Test-WShown $action.Control) -or (Get-WName $action.Control) -cne $action.Name -or -not (Get-WHelp $action.Control).Contains($action.Help) -or $action.Control.IsEnabled -ne $action.On) { "$($layout): [$($action.Name)] needs its picture" }
+                            if ($action.Control.ActualWidth -lt 24 -or $action.Control.ActualHeight -lt 24) { "$($layout): [$($action.Name)] is too small to press" }
+                            $seen = @(& $label $action.Control)
+                            if ($action.Name -cin $primary[$layout], 'Change model') { if (@($seen | Where-Object { $_.Contains($action.Name) }).Count -eq 0) { "$($layout): [$($action.Name)] does not show its name" } }
+                            elseif ($action.Words -and -not $seen.Count) { "$($layout): [$($action.Name)] has no words to see without its picture" }
+                        }
+                        Get-WFitProblems $ui.PageHome | ForEach-Object { "$($layout): $_" }
+                        # with no model a start is off or not there, and each action that is off says why
+                        $ui.ModelBox.SelectedIndex = -1; Show-Page 'Home'; $root.UpdateLayout()
+                        foreach ($entry in Get-WControls $ui.PageHome ([Windows.Controls.Primitives.ButtonBase])) {
+                            if ($entry.Control.IsEnabled) { if ($entry.Name -ceq $primary[$layout]) { "$($layout): [$($entry.Name)] can be pressed with no model" } }
+                            elseif (-not (Get-WHelp $entry.Control)) { "$($layout): no reason for [$($entry.Name)]" }
+                        }
+                    } finally {
+                        foreach ($picture in $pictures) { $picture.Item.SetCurrentValue($picture.Property, $picture.Value) }
+                        $ui.ModelBox.SelectedIndex = 0
+                    }
+                    if (@($pictures | Where-Object { -not [object]::ReferenceEquals($_.Item.GetValue($_.Property), $_.Value) }).Count) { "$($layout): a picture did not come back" }
+                }
+            }
+            Test-WCase 'W-control' 'the control of the layouts is one group of three with names, and marks the current one after a key and after a screen reader' {
+                $no = @(Select-WLayout 'Normal'); if ($no) { return $no }
+                foreach ($page in 'Home', 'Perf') {
+                    Open-WPage $page
+                    foreach ($step in @('Simple', 'key'), @('Developer', 'peer'), @('Normal', 'key')) {
+                        Select-WLayout $step[0] $step[1]
+                        $radios = @(Get-WControls $root ([Windows.Controls.RadioButton]) | Where-Object Name -CLike '* layout')
+                        if ((@($radios | ForEach-Object Name) -join ',') -cne 'Simple layout,Normal layout,Developer layout') { "$page has [$(@($radios | ForEach-Object Name) -join ',')]" }
+                        if (@($radios | ForEach-Object { $_.Control.GroupName } | Select-Object -Unique).Count -ne 1) { "$page has no one group" }
+                        $marked = @($radios | Where-Object { $_.Control.IsChecked } | ForEach-Object Name) -join ','
+                        if ($marked -cne "$($step[0]) layout") { "$page marks [$marked]" }
+                    }
+                }
+            }
+            # the open view of the layouts: the smallest part of the window that holds Done and an option
+            $openChooser = { $open = Find-WButton 'Workspace layout' $root; if (-not $open) { return }; Set-WFocus $open; Invoke-WPress $open; $open }
+            $chooserPart = {
+                $done = Find-WButton 'Done' $root; $option = Find-WControl $root ([Windows.Controls.RadioButton]) 'Use Simple'
+                if ($done -and $option) { for ($node = $done; $node; $node = [Windows.LogicalTreeHelper]::GetParent($node)) { for ($up = $option; $up; $up = [Windows.LogicalTreeHelper]::GetParent($up)) { if ([object]::ReferenceEquals($up, $node)) { return $node } } } }
+            }
+            foreach ($page in 'Home', 'Perf') {
+                Test-WCase "W-chooser-$page" "the Workspace layout view opens over $page, explains the three layouts, and Done goes back with the focus" {
+                    $no = @(Open-WPage $page); if ($no) { return $no }
+                    $ui.CtxBox.Text = '7777'; $before = Get-WFile; $open = & $openChooser
+                    if (-not $open) { return 'not there yet: the button [Workspace layout]' }
+                    if ($script:wLog.Writes.Count) { 'opening the view wrote a file' }
+                    foreach ($layout in $layouts) {
+                        $option = Find-WControl $root ([Windows.Controls.RadioButton]) "Use $layout"
+                        if (-not $option) { "no option for $layout"; continue }
+                        if (-not (Get-WHelp $option).Contains($lines[$layout])) { "$layout is not explained" }
+                        if ($option.IsChecked -ne ($layout -eq 'Normal')) { "$layout has the wrong mark" }
+                    }
+                    if ((Get-WMarks) -cne $page) { "the mark went to [$(Get-WMarks)]" }
+                    $option = Find-WControl $root ([Windows.Controls.RadioButton]) 'Use Developer'; $done = Find-WButton 'Done' $root
+                    if (-not $option -or -not $done) { return 'the view is not complete' }
+                    Select-WRadio $option 'key'
+                    if ((Get-WLayout) -cne 'Developer') { "the layout is [$(Get-WLayout)]" }
+                    Invoke-WPress $done
+                    if (Find-WButton 'Done' $root) { 'Done leaves the view open' }
+                    if ((Get-WPages) -cne "Page$page" -or $ui.CtxBox.Text -cne '7777') { "back on [$(Get-WPages)] with context [$($ui.CtxBox.Text)]" }
+                    if (-not [object]::ReferenceEquals((Get-WFocus), $open)) { 'the focus is not back on the button' }
+                    Get-WCallProblems 'Developer' $before
+                }
+            }
+
+            # ---- the start from Home, through the real Start-Server and its real gate ----
+            $pressHome = { param([string]$layout, [string]$name) $no = @(Enter-WHome $layout); if ($no) { return $no }; $button = Find-WButton $name; if (-not $button) { return "no button [$name]" }; $script:wLog.Idle = Get-WHomeText; Clear-WCalls; Invoke-WPress $button }
+            Test-WCase 'W-chat-accepted' 'Start a chat goes to Chat after the start is accepted' {
+                $no = @(& $pressHome 'Simple' 'Start a chat'); if ($no) { return $no }
+                if ($script:wLog.Starts.Count -ne 1 -or (Get-WPages) -cne 'PageChat') { "starts $($script:wLog.Starts.Count), page [$(Get-WPages)]" }
+            }
+            foreach ($case in @(@{ Id = 'no'; What = 'after the answer No'; Do = { $script:wLog.Ask = $true; $script:wLog.Answer = $false }; Say = 'Not started'; Asked = 1 }
+                @{ Id = 'failed'; What = 'after a failed start'; Do = { $script:wLog.Throw = $true }; Say = 'failed'; Asked = 0 }
+                @{ Id = 'owner'; What = 'when another server has the port'; Do = { $script:wLog.Health = 'ready' }; Say = 'already runs'; Asked = 0 }
+                @{ Id = 'taken'; What = 'when other work starts during the question'; Do = { $script:wLog.Ask = $true; $script:wLog.During = { $script:step = @{ Name = 'made-up' } } }; Say = 'Not started'; Asked = 1 }
+                @{ Id = 'replaced'; What = 'when another model is selected during the question'; Do = { $script:wLog.Ask = $true; $script:wLog.During = { $ui.ModelBox.SelectedIndex = 1 } }; Say = 'Not started'; Asked = 1 })) {
+                Test-WCase "W-chat-$($case.Id)" "Start a chat stays on Home $($case.What), with the reason and a next step" {
+                    & $case.Do; $no = @(& $pressHome 'Simple' 'Start a chat'); if ($no) { return $no }
+                    $asked = @($script:wLog.Calls | Where-Object { $_ -ceq 'Confirm-User' }).Count; if ($asked -ne $case.Asked) { "asked $asked times" }
+                    if ($script:wLog.Starts.Count) { "starts $($script:wLog.Starts.Count)" }
+                    if ((Get-WPages) -cne 'PageHome') { "the page is [$(Get-WPages)]" }
+                    if ($script:wLog.Idle -match $case.Say) { "Home said [$($case.Say)] before the press" }
+                    if ((Get-WHomeText) -notmatch $case.Say) { "Home does not say [$($case.Say)]" }
+                    if (-not @(Get-WControls $ui.PageHome ([Windows.Controls.Button]) | Where-Object { $_.Control.IsEnabled }).Count) { 'no next step' }
+                }
+            }
+            Test-WCase 'W-chat-open' 'with a server that runs, Simple offers its chat and starts nothing' {
+                Set-State 'Ready' 'Ready'; $no = @(& $pressHome 'Simple' 'Open chat'); if ($no) { return $no }
+                if ($script:wLog.Starts.Count -or (Get-WPages) -cne 'PageChat') { "starts $($script:wLog.Starts.Count), page [$(Get-WPages)]" }
+            }
+            foreach ($layout in 'Normal', 'Developer') {
+                Test-WCase "W-server-$layout" "Start server in $layout starts once by the usual path and stays on Home" {
+                    $no = @(& $pressHome $layout 'Start server'); if ($no) { return $no }
+                    if ($script:wLog.Starts.Count -ne 1 -or $script:state -cne 'Loading' -or (Get-WPages) -cne 'PageHome' -or -not $script:wLog.Gate.Count) { "starts $($script:wLog.Starts.Count), state $script:state, page [$(Get-WPages)], gate $($script:wLog.Gate.Count)" }
+                }
+            }
+            Test-WCase 'W-home-late' 'a late click of a start that was replaced does nothing' {
+                foreach ($layout in $layouts) { foreach ($later in 'server', 'work') {
+                    Reset-WState; $no = @(Enter-WHome $layout); if ($no) { return $no }
+                    $button = Find-WButton $primary[$layout]; if (-not $button) { return "no button [$($primary[$layout])]" }
+                    # the state changes with no new drawing, as when the click waits in the queue
+                    if ($later -eq 'server') { $script:state = 'Ready'; $script:external = $true } else { $script:step = @{ Name = 'made-up' } }
+                    [void]$onClick.Invoke($button, $null)
+                    if ($script:wLog.Starts.Count) { "$layout started $($script:wLog.Starts.Count) ($later)" }
+                } }
+            }
+            Test-WCase 'W-home-external' 'Home offers no Stop for a server of someone else' {
+                foreach ($layout in $layouts) {
+                    $no = @(Enter-WHome $layout); if ($no) { return $no }
+                    $script:external = $true; Set-State 'Ready' 'Ready'
+                    if (@(Get-WControls $ui.PageHome ([Windows.Controls.Button]) | Where-Object { $_.Name -match 'Stop' -and $_.Control.IsEnabled }).Count) { "$layout offers Stop" }
+                }
+            }
+            # With no adopted process the real Stop looks at no process and asks nothing.
+            Test-WCase 'W-stop-external' 'the usual Stop leaves a server alone that is not the one Forge adopted' {
+                $script:external = $true; Set-State 'Ready' 'Ready'; Invoke-WPress $ui.StopBtn
+                if ($script:wLog.Stops -or $script:state -cne 'Ready' -or -not $script:external) { "stops $($script:wLog.Stops), state $script:state" }
+            }
+            # The question about memory waits for the user. Other work can start in that time, and Start must look again.
+            Test-WCase 'W-start-yes' 'the answer Yes starts one server, with its program, options and key' {
+                $script:wLog.Ask = $true; Invoke-WPress $ui.StartBtn
+                if ($script:wLog.Starts.Count -ne 1) { return "starts $($script:wLog.Starts.Count)" }
+                $start = $script:wLog.Starts[0]; $options = $start.Arguments -join ' '
+                if ($start.Key -cne 'made-up-key-0001' -or $start.Program -cne $wProgram -or $start.Folder -cne $wBox.TrimEnd('\')) { 'the program, its folder or the key is not the made-up one' }
+                foreach ($part in "-m $($ui.ModelBox.Items[0].Path)", '--host 127.0.0.1', '--port 8080', "--api-key-file $wKey") { if (-not " $options ".Contains(" $part ")) { "the options do not hold [$($part.Split(' ')[0])]" } }
+                if ($options.Contains('made-up-key-0001')) { 'the options hold the key' }
+                if (@($script:wLog.Calls | Where-Object { $_ -ceq 'Confirm-User' }).Count -ne 1) { 'the question was not asked one time' }
+                if ($script:wLog.Writes.Count -ne 1 -or $script:wLog.Writes[0].Path -cne $wSettings) { "writes $($script:wLog.Writes.Count)" }
+            }
+            Test-WCase 'W-start-no' 'the answer No starts nothing' {
+                $script:wLog.Ask = $true; $script:wLog.Answer = $false; Invoke-WPress $ui.StartBtn
+                if ($script:wLog.Starts.Count -or $script:wLog.Calls -ccontains 'Show-StartCommand' -or $script:state -cne 'Stopped') { "starts $($script:wLog.Starts.Count), state $script:state" }
+                if (@($script:wLog.Calls | Where-Object { $_ -ceq 'Confirm-User' }).Count -ne 1) { 'the question was not asked one time' }
+            }
+            # What a start that is refused before its question must not have done.
+            $noStart = {
+                if (-not $script:wLog.Gate.Count) { 'the usual gate was not asked' }
+                if ($script:wLog.Starts.Count) { "starts $($script:wLog.Starts.Count)" }
+                foreach ($name in 'Get-ApiKey', 'New-ApiKey', 'Get-LlamaHealth', 'Get-MemoryFacts', 'Confirm-User', 'Show-StartCommand', 'progress') { if ($script:wLog.Calls -ccontains $name) { "went on to $name" } }
+                if ($script:wLog.Writes.Count) { 'saved the settings' }
+                if ($script:state -cne 'Stopped') { "the state went to $script:state" }
+            }
+            Test-WCase 'W-start-same' 'Start asks its usual gate during a transfer and then starts nothing, and the same button starts one server when the transfer is complete' {
+                $owner = @{ Dataset = $true; Name = 'made-up' }; $script:activeTransfer = $owner; $script:wLog.Ask = $true
+                if (-not $ui.StartBtn.IsEnabled) { 'the button is off, so the gate cannot be asked' }
+                Invoke-WPress $ui.StartBtn; & $noStart
+                if (-not [object]::ReferenceEquals($script:activeTransfer, $owner)) { 'the transfer lost its owner' }
+                $script:activeTransfer = $null; $before = $script:wLog.Starts.Count; Invoke-WPress $ui.StartBtn
+                if ($script:wLog.Starts.Count - $before -ne 1) { "after the transfer: starts $($script:wLog.Starts.Count - $before)" }
+            }
+            Test-WCase 'W-start-busy' 'Start asks its usual gate and starts nothing while a step, Setup, a speed test, a build or a model download runs' {
+                foreach ($kind in 'step', 'setupBusy', 'speedTest', 'upd', 'activeTransfer') {
+                    Reset-WState; $script:wLog.Ask = $true; $owner = switch ($kind) { 'setupBusy' { $true } 'upd' { 'building' } default { @{ Name = 'made-up' } } }
+                    Set-Variable -Name $kind -Value $owner -Scope Script; Invoke-WPress $ui.StartBtn
+                    & $noStart | ForEach-Object { "$($kind): $_" }
+                    if (-not [object]::Equals((Get-Variable -Name $kind -Scope Script -ValueOnly), $owner)) { "$($kind): the work changed" }
+                }
+            }
+            foreach ($case in @(@{ Id = 'step'; Var = 'step'; Do = { $script:step = $script:wLog.New } }, @{ Id = 'transfer'; Var = 'activeTransfer'; Do = { $script:activeTransfer = $script:wLog.New } }
+                @{ Id = 'dataset'; Var = 'activeTransfer'; Do = { $script:wLog.New.Dataset = $true; $script:activeTransfer = $script:wLog.New } }, @{ Id = 'speed'; Var = 'speedTest'; Do = { $script:speedTest = $script:wLog.New } }
+                @{ Id = 'setup'; Do = { $script:setupBusy = $true } }, @{ Id = 'update'; Do = { $script:upd = 'building' } }, @{ Id = 'server'; Do = { $script:external = $true; Set-State 'Ready' 'Ready' } }
+                @{ Id = 'port'; Do = { $script:wLog.Health = 'ready' } }, @{ Id = 'model'; Do = { $ui.ModelBox.SelectedIndex = 1 } })) {
+                Test-WCase "W-start-again-$($case.Id)" "work, a server or another choice of model that comes during the question about memory stops the start ($($case.Id))" {
+                    $during = @{ Name = 'made-up' }; $script:wLog.New = $during; $script:wLog.Ask = $true; $script:wLog.During = $case.Do; Invoke-WPress $ui.StartBtn
+                    $asked = @($script:wLog.Calls | Where-Object { $_ -ceq 'Confirm-User' }).Count; if ($asked -ne 1) { "asked $asked times" }
+                    if ($script:wLog.Starts.Count) { "starts $($script:wLog.Starts.Count), with a key $(@($script:wLog.Starts | Where-Object Key).Count)" }
+                    if ($script:wLog.Calls -ccontains 'Show-StartCommand') { 'the command was shown as started' }
+                    if ($case.Var -and -not [object]::ReferenceEquals((Get-Variable -Name $case.Var -Scope Script -ValueOnly), $during)) { 'the new work lost its owner' }
+                    if ($case.Id -eq 'server' -and ($script:state -cne 'Ready' -or -not $script:external)) { 'the other server lost its state' }
+                }
+            }
+
+            # ---- 4. all six changes of layout, at rest, with edits and with work ----
+            foreach ($from in $layouts) { foreach ($to in $layouts) { if ($from -eq $to) { continue }
+                foreach ($context in 'idle', 'edited', 'busy') {
+                    Test-WCase "W-layout-$from-to-$to-$context" "the change from $from to $to ($context) keeps the work, the page, the edits and the focus, starts nothing and saves only the layout" {
+                        $no = @(Select-WLayout $from); if ($no) { return $no }
+                        Set-WSize 1344 861; $offset = 0
+                        switch ($context) {
+                            'idle' { $no = @(Open-WPage 'Home'); if ($no) { return $no }; $focus = Find-WButton 'Change model' }
+                            'edited' {
+                                Open-WPage 'Perf'; $focus = $ui.T_Temp; $ui.T_Temp.Text = '0.45'; $ui.CtxBox.Text = '12345'; $ui.ExtraBox.Text = '--metrics'; $ui.ModelsSearchBox.Text = 'made-up words'
+                                $ui.CtxBox.Select(1, 3); $root.UpdateLayout(); $ui.PagePerf.ScrollToVerticalOffset(100); $root.UpdateLayout(); $offset = $ui.PagePerf.VerticalOffset
+                                if ($offset -lt 50) { 'the page did not scroll' }
+                            }
+                            'busy' {
+                                Open-WPage 'Datasets'; $focus = $ui.StopBtn; Set-State 'Ready' 'Ready'; $script:web = $web
+                                $script:step = @{ Name = 'made-up' }; $script:activeTransfer = @{ Dataset = $true; Name = 'made-up' }; $script:dPending = @{ Name = 'made-up question' }
+                            }
+                        }
+                        Set-WFocus $focus; $before = Get-WWork; $file = Get-WFile; Clear-WCalls
+                        Select-WLayout $to $(if ($context -eq 'edited') { 'key' } else { 'peer' }); $root.UpdateLayout()
+                        Compare-WWork $before; Get-WCallProblems $to $file
+                        $now = Get-WFocus
+                        if ($context -eq 'idle') { if (-not $now -or (Get-WName $now) -cne 'Change model' -or -not (Test-WShown $now)) { 'the focus is not on Change model' } }
+                        elseif (-not [object]::ReferenceEquals($now, $focus)) { 'the focus moved' }
+                        if ($context -eq 'edited' -and [Math]::Abs($ui.PagePerf.VerticalOffset - [Math]::Min($offset, $ui.PagePerf.ScrollableHeight)) -gt 1) { "the page scrolled from $offset to $($ui.PagePerf.VerticalOffset)" }
+                    }
+                }
+            } }
+            Test-WCase 'W-focus-fallback' 'when a layout hides the control with the focus, the focus goes to a control in view' {
+                foreach ($to in 'Simple', 'Developer') { foreach ($name in 'NavServer', 'NavUpdate') {
+                    $no = @(Select-WLayout 'Normal'); if ($no) { return $no }
+                    Open-WPage $name.Substring(3); Set-WFocus $ui[$name]; Select-WLayout $to; $now = Get-WFocus
+                    if (-not $now -or -not (Test-WShown $now) -or -not $now.Focusable -or -not $now.IsEnabled) { "$to loses the focus of $name" }
+                    elseif ((Test-WShown $ui[$name]) -and -not [object]::ReferenceEquals($now, $ui[$name])) { "$to moves the focus of $name, which is in view" }
+                    if ((Get-WPages) -cne "Page$($name.Substring(3))") { "$to shows [$(Get-WPages)]" }
+                } }
+            }
+
+            # ---- sizes, both ways, and what a person can read and reach ----
+            $sizes = @(984, 601), @(1000, 640), @(1344, 861), @(1440, 920), @(1344, 861), @(1000, 640), @(984, 601)
+            # The checks of what lies over a control, on parts that are only in memory and not in the window.
+            Test-WCase 'W-cover' 'a part over a control counts at each of the three points, also when it is disabled or lets clicks through, and one that is hidden, itself or by its holder, does not, also for the contrast' {
+                $solid = { param($color) [Windows.Media.SolidColorBrush]::new($color) }
+                $board = [Windows.Controls.Grid]::new(); $board.Background = & $solid ([Windows.Media.Colors]::Black)
+                $button = [Windows.Controls.Button]::new(); $button.Name = 'CoverButton'; $button.Width = 100; $button.Height = 40; $button.Content = 'made-up'; $button.Background = & $solid ([Windows.Media.Colors]::Gray)
+                $holder = [Windows.Controls.Grid]::new(); $holder.Name = 'CoverHolder'
+                $over = [Windows.Controls.Border]::new(); $over.Name = 'CoverPart'; $over.Background = & $solid ([Windows.Media.Colors]::White)
+                [void]$board.Children.Add($button); Set-WSize 200 100 $board
+                $points = { (Get-WCover $button $board | ForEach-Object Kind) -join ',' }
+                $see = { param([string]$what, [string]$want)
+                    Set-WSize 200 100 $board; $got = & $points
+                    if ($got -cne $want) { "$($what): [$got], want [$want]" }
+                    if ((Test-WCovered $button $board) -ne ($want -cne 'own,own,own')) { "$($what): the answer is wrong" }
+                    foreach ($note in Get-WCoverNotes $button $board) { $script:wLog.Notes.Add("in memory, $($what): $note") }
+                }
+                $free = 'own,own,own'; $full = 'a part of no control,a part of no control,a part of no control'
+                & $see 'no cover' $free
+                [void]$holder.Children.Add($over); [void]$board.Children.Add($holder)
+                & $see 'a cover' $full
+                $over.IsEnabled = $false; & $see 'a disabled cover' $full; $over.IsEnabled = $true
+                $over.IsHitTestVisible = $false; & $see 'a cover that lets clicks through' $full; $over.IsHitTestVisible = $true
+                foreach ($state in 'Hidden', 'Collapsed') {
+                    $over.Visibility = $state; & $see "the cover is $state" $free; $over.Visibility = 'Visible'
+                    & $see "the cover is back after $state" $full
+                    $holder.Visibility = $state; & $see "the holder is $state" $free; $holder.Visibility = 'Visible'
+                    & $see "the holder is back after $state" $full
+                }
+                $over.HorizontalAlignment = 'Left'; $over.Width = 75; & $see 'a cover over the first end' 'a part of no control,own,own'
+                $holder.Children.Clear()
+                $other = [Windows.Controls.Button]::new(); $other.Name = 'CoverOther'; $other.Background = & $solid ([Windows.Media.Colors]::Gray); [void]$holder.Children.Add($other)
+                & $see 'another button' 'another control,another control,another control'
+                # nothing at all is drawn at the place of the control
+                $bare = [Windows.Controls.Canvas]::new(); $empty = [Windows.Controls.Border]::new(); $empty.Width = 100; $empty.Height = 40; [void]$bare.Children.Add($empty); Set-WSize 200 100 $bare
+                $got = (Get-WCover $empty $bare | ForEach-Object Kind) -join ','
+                if ($got -cne 'no hit,no hit,no hit' -or -not (Test-WCovered $empty $bare)) { "nothing drawn: [$got]" }
+                # white text on black, with one white part behind it and one over it
+                $page = [Windows.Controls.Grid]::new(); $page.Background = & $solid ([Windows.Media.Colors]::Black)
+                $back = [Windows.Controls.Border]::new(); $back.Background = & $solid ([Windows.Media.Colors]::White); $front = [Windows.Controls.Border]::new(); $front.Background = & $solid ([Windows.Media.Colors]::White)
+                $text = [Windows.Controls.TextBlock]::new(); $text.Text = 'made-up'; $text.Foreground = & $solid ([Windows.Media.Colors]::White)
+                foreach ($part in $back, $text, $front) { [void]$page.Children.Add($part) }
+                foreach ($state in 'Visible', 'Hidden', 'Visible', 'Collapsed') {
+                    $back.Visibility = $state; $front.Visibility = 'Collapsed'; Set-WSize 200 100 $page; $ratio = Get-WRatio $text $page
+                    if ($null -eq $ratio -or ($ratio -ge 4.5) -ne ($state -cne 'Visible')) { "white behind white text, $($state): contrast [$ratio]" }
+                    $back.Visibility = 'Collapsed'; $front.Visibility = $state; Set-WSize 200 100 $page
+                    if ((Test-WSeen $text $page 0.9) -ne ($state -cne 'Visible')) { "a part over a text, $($state): the text is seen wrongly" }
+                }
+            }
+            # A combo box has a button of its own inside. That button belongs to the combo box, and a button over it does not.
+            Test-WCase 'W-cover-child' 'a button inside the template of a control is its own part, and a separate button over the same control is another control' {
+                $board = [Windows.Controls.Grid]::new(); $board.Name = 'ChildBoard'; $board.Background = [Windows.Media.Brushes]::Black
+                $combo = [Windows.Controls.ComboBox]::new(); $combo.Name = 'ChildCombo'; $combo.Width = 100; $combo.Height = 40
+                $combo.Template = [Windows.Markup.XamlReader]::Parse('<ControlTemplate xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" TargetType="ComboBox"><Grid><ToggleButton x:Name="ChildToggle" Focusable="False"><ToggleButton.Template><ControlTemplate TargetType="ToggleButton"><Border Background="Gray"/></ControlTemplate></ToggleButton.Template></ToggleButton></Grid></ControlTemplate>')
+                [void]$board.Children.Add($combo); Set-WSize 200 100 $board
+                $toggle = $combo.Template.FindName('ChildToggle', $combo)
+                if ($toggle -isnot [Windows.Controls.Primitives.ToggleButton] -or -not $combo.IsAncestorOf($toggle)) { return 'the combo box has no button of its own' }
+                $look = { param([string]$what, $holder, [string]$want)
+                    $covers = @(Get-WCover $combo $board); $answer = Test-WCovered $combo $board
+                    foreach ($cover in $covers) {
+                        $inside = [bool]$cover.Hit -and ([object]::ReferenceEquals($cover.Hit, $holder) -or $holder.IsAncestorOf($cover.Hit))
+                        $line = for ($node = $cover.Hit; $node; $node = [Windows.Media.VisualTreeHelper]::GetParent($node)) { "$($node.GetType().Name)$(if ($node -is [Windows.FrameworkElement] -and $node.Name) { " $($node.Name)" })"; if ([object]::ReferenceEquals($node, $board)) { break } }
+                        $script:wLog.Notes.Add("in memory, $($what), point $($cover.Point): $($line -join ' < '); in $($holder.Name): $inside; in ChildCombo: $([bool]$cover.Hit -and $combo.IsAncestorOf($cover.Hit)); kind: $($cover.Kind); covered: $answer")
+                        if (-not $inside) { "$($what): point $($cover.Point) is not in $($holder.Name)" }
+                    }
+                    $got = ($covers | ForEach-Object Kind) -join ','
+                    if ($got -cne "$want,$want,$want") { "$($what): [$got], want [$want] at each point" }
+                    if ($answer -ne ($want -cne 'own')) { "$($what): covered is $answer" }
+                }
+                & $look 'a free combo box' $toggle 'own'
+                $other = [Windows.Controls.Button]::new(); $other.Name = 'ChildOther'; $other.Background = [Windows.Media.Brushes]::Gray
+                [void]$board.Children.Add($other); Set-WSize 200 100 $board
+                & $look 'a button over the combo box' $other 'another control'
+            }
+            $shellFit = { param([int]$model)
+                $ui.ModelBox.SelectedIndex = $model
+                foreach ($size in $sizes) { Set-WSize $size[0] $size[1]; foreach ($part in $ui.NavList, $ui.StopBtn.Parent.Parent) { Get-WFitProblems $part | ForEach-Object { "$($size -join 'x'): $_" } } }
+            }
+            Test-WCase 'W-fit-short' 'the menu and the header that are here today fit at the four sizes, growing and shrinking, with a short model name' { & $shellFit 0 }
+            Test-WCase 'W-fit-shell' 'the menu and the header that are here today fit at the four sizes, growing and shrinking, with a long model name' {
+                & $shellFit 1
+                foreach ($size in @(1344, 861), @(984, 601)) {
+                    Set-WSize $size[0] $size[1]
+                    foreach ($item in $ui.StartBtn, $ui.ModelBox, $ui.NavServer) { foreach ($note in Get-WCoverNotes $item $root) { $script:wLog.Notes.Add("$($size -join 'x'), $note") } }
+                }
+            }
+            foreach ($note in $script:wLog.Notes) { "what lies over a control: $note" }
+            foreach ($layout in $layouts) {
+                Test-WCase "W-fit-$layout" "each control and text in $layout fits or scrolls into view at the four sizes, growing and shrinking, with a long model name" {
+                    $ui.ModelBox.SelectedIndex = 1; $no = @(Enter-WHome $layout); if ($no) { return $no }
+                    foreach ($size in $sizes) { Set-WSize $size[0] $size[1]; Get-WFitProblems $root | ForEach-Object { "$($size -join 'x'): $_" } }
+                }
+                Test-WCase "W-chooser-fit-$layout" "the Workspace layout view in $layout fits or scrolls into view at the four sizes, and the keyboard reaches all of it" {
+                    $no = @(Enter-WHome $layout); if ($no) { return $no }
+                    if (-not (& $openChooser)) { return 'not there yet: the button [Workspace layout]' }
+                    $part = & $chooserPart; if (-not $part) { return 'the view is not complete' }
+                    foreach ($size in $sizes) { Set-WSize $size[0] $size[1]; Get-WFitProblems $part | ForEach-Object { "$($size -join 'x'): $_" } }
+                    $path = @(Get-WTabPath $part); Get-WKeyProblems $path
+                    foreach ($name in 'Use Simple', 'Use Normal', 'Use Developer', 'Done') { if (@($path | ForEach-Object Name) -cnotcontains $name) { "the keyboard cannot reach [$name]" } }
+                }
+                Test-WCase "W-read-$layout" "the text of Home in $layout has a contrast of 4.5 or more, also after a failure" {
+                    $no = @(Enter-WHome $layout); if ($no) { return $no }
+                    Set-WSize 1344 861; Get-WContrastProblems $ui.PageHome
+                    Set-State 'Failed' 'Made-up failure'; $root.UpdateLayout(); Get-WContrastProblems $ui.PageHome
+                }
+                Test-WCase "W-keys-$layout" "Tab reaches the layouts, the menu, Stop and the actions of Home in $layout in the order of the page, each with a name and a visible focus" {
+                    $no = @(Enter-WHome $layout)
+                    # The part of the window that is here today is looked at also when Home is not there yet.
+                    if ($no) { return @($no; Get-WKeyProblems @(@(Get-WTabPath $ui.NavList) + @(Get-WTabPath $ui.StopBtn.Parent.Parent))) }
+                    $path = @(Get-WTabPath); Get-WKeyProblems $path; $names = @($path | ForEach-Object Name)
+                    foreach ($name in "$layout layout", 'Workspace layout', 'Home', $primary[$layout], 'Change model') { if ($names -cnotcontains $name) { "the keyboard cannot reach [$name]" } }
+                    if ([array]::IndexOf($names, $primary[$layout]) -gt [array]::IndexOf($names, 'Change model')) { 'the next step comes after Change model' }
+                    Set-State 'Ready' 'Ready'
+                    if (@(Get-WTabPath | ForEach-Object Name) -cnotcontains 'Stop') { 'the keyboard cannot reach [Stop]' }
+                }
+            }
+            # A second window in memory, never shown, with a made-up scale. This is no trial on a real display.
+            foreach ($percent in 100, 150, 200) {
+                Test-WCase "W-scale-$percent" "at a made-up scale of $percent percent the controls of Home fit in each layout" {
+                    if (-not $ui.PageHome -or -not (Get-Command Set-WorkspaceLayout -CommandType Function -ErrorAction Ignore)) { return 'not there yet: Home and Set-WorkspaceLayout' }
+                    $shown = $ui
+                    & {
+                        $doc = $xaml.CloneNode($true)
+                        foreach ($group in $doc.SelectNodes('//*[@GroupName]')) { $group.SetAttribute('GroupName', 'scale-' + $group.GroupName) }
+                        $win = [Windows.Markup.XamlReader]::Load([Xml.XmlNodeReader]::new($doc)); $ui = @{}; $root = $win.Content
+                        foreach ($node in $doc.SelectNodes('//*[@*[local-name()="Name"]]')) { $ui[$node.Name] = $win.FindName($node.Name) }
+                        foreach ($page in @($script:pages.Keys) + 'Home') { $ui["Nav$page"].Add_Checked({ param($sender, $e) Show-Page ($sender.Name.Substring(3)) }) }
+                        [void]$ui.ModelBox.Items.Add($shown.ModelBox.Items[0]); $ui.ModelBox.SelectedIndex = 0
+                        $root.LayoutTransform = [Windows.Media.ScaleTransform]::new($percent / 100, $percent / 100)
+                        try {
+                            foreach ($layout in $layouts) {
+                                Set-WorkspaceLayout $layout; Open-WPage 'Home'
+                                foreach ($size in @(1000, 640), @(1440, 920)) {
+                                    Set-WSize ($size[0] * $percent / 100) ($size[1] * $percent / 100) $root
+                                    Get-WFitProblems $root $root | ForEach-Object { "$layout $($size -join 'x'): $_" }
+                                }
+                            }
+                        } finally { Set-WorkspaceLayout 'Normal' }      # as the real window has it
+                    }
+                }
+            }
+
+            # ---- 5. what the reviews of the first Home found: the first start, the spoken reason, the open view and late presses ----
+            # A start with no settings file, on a new window in memory with nothing pressed and no layout chosen. The steps are
+            # those of the start: the first-use test, the settings, the state, then the first page.
+            $firstWindow = { param([bool]$model)
+                $shown = $ui
+                & {
+                    $doc = $xaml.CloneNode($true)
+                    foreach ($group in $doc.SelectNodes('//*[@GroupName]')) { $group.SetAttribute('GroupName', 'first-' + $group.GroupName) }
+                    $win = [Windows.Markup.XamlReader]::Load([Xml.XmlNodeReader]::new($doc)); $ui = @{}; $root = $win.Content
+                    $win.TaskbarItemInfo = [Windows.Shell.TaskbarItemInfo]::new()
+                    foreach ($node in $doc.SelectNodes('//*[@*[local-name()="Name"]]')) { $ui[$node.Name] = $win.FindName($node.Name) }
+                    if ($model) { [void]$ui.ModelBox.Items.Add($shown.ModelBox.Items[0]); $ui.ModelBox.SelectedIndex = 0 }
+                    $new = Test-FirstSettings; Restore-Settings; Set-State 'Stopped' 'Stopped'
+                    foreach ($page in @($script:pages.Keys) + 'Home') { $ui["Nav$page"].Add_Checked({ param($sender, $e) Show-Page ($sender.Name.Substring(3)) }) }
+                    $wrong = @(Open-WPage 'Home')
+                    [pscustomobject]@{ New = $new; Wrong = $wrong; Text = (Get-WHomeText); Names = (@(Get-WControls $ui.PageHome ([Windows.Controls.Button]) | ForEach-Object Name) -join ',')
+                        Marked = (@(Get-WControls $root ([Windows.Controls.RadioButton]) | Where-Object { $_.Name -clike '* layout' -and $_.Control.IsChecked } | ForEach-Object Name) -join ',') }
+                }
+            }
+            foreach ($case in @(@{ Id = 'model'; What = 'with a model'; Model = $true; Names = 'Start server,Change model,All actions,Open chat,Find a model,Train adapter,Test speed' }
+                @{ Id = 'empty'; What = 'with no model'; Model = $false; Names = 'Find a model,Change model,All actions,Open chat,Train adapter,Test speed' })) {
+                Test-WCase "W-first-$($case.Id)" "a first start with no settings file $($case.What) shows Home in Normal, as after a choice of Normal, and starts, asks and writes nothing" {
+                    $items = @($ui.ModelBox.Items)
+                    try {
+                        if (-not $case.Model) { $ui.ModelBox.Items.Clear() }
+                        $no = @(Enter-WHome 'Normal'); if ($no) { return $no }
+                        $names = @(Get-WControls $ui.PageHome ([Windows.Controls.Button]) | ForEach-Object Name) -join ','; $text = Get-WHomeText
+                        if ($names -cne $case.Names) { "after a choice Normal has [$names]" }
+                        [void]$script:wLog.Files.Remove($wSettings); Clear-WCalls
+                        $first = & $firstWindow $case.Model
+                        $first.Wrong
+                        if (-not $first.New) { 'the start does not count as the first' }
+                        if ($first.Marked -cne 'Normal layout') { "the first start marks [$($first.Marked)]" }
+                        if ($first.Names -cne $case.Names) { "the first start has [$($first.Names)], want [$($case.Names)]" }
+                        if ($first.Text.Contains('Server context')) { 'the first start shows the details of Developer' }
+                        if ($first.Text -cne $text) { 'the texts are not those of a chosen Normal' }
+                        Get-WCallProblems
+                        if ($script:wLog.Files.ContainsKey($wSettings)) { 'the first start made a settings file' }
+                        $got = & $openPages '' '' $null $false 1; if ($got -cne 'Setup') { "a new computer opened [$got], want [Setup]" }
+                    } finally { if (-not $case.Model) { $ui.ModelBox.Items.Clear(); foreach ($item in $items) { [void]$ui.ModelBox.Items.Add($item) } } }
+                }
+            }
+
+            # The reason on Home goes to a screen reader by the same small block as the notes of Copy. A stand-in writes down
+            # what it gets, and can fail as UI Automation can. An error that comes out of Home is a finding of the case.
+            $withSay = { param([bool]$broken, [scriptblock]$body)
+                $real = $script:copyAnnounce; $script:wLog.Told = [Collections.Generic.List[object]]::new(); $script:wLog.Broken = $broken
+                try {
+                    $script:copyAnnounce = { param($note) $script:wLog.Told.Add([pscustomobject]@{ Text = [string]$note.Text; Shown = (Test-WShown $note) }); if ($script:wLog.Broken) { throw 'a made-up failure' } }
+                    & $body
+                } finally { $script:copyAnnounce = $real }
+            }
+            foreach ($layout in $layouts) {
+                Test-WCase "W-announce-$layout" "in $layout a new reason on Home is spoken one time, also when other work takes the place of the first, and not when it stays or goes" {
+                    & $withSay $false {
+                        $no = @(Enter-WHome $layout); if ($no) { return $no }
+                        $script:wLog.Told.Clear(); Clear-WCalls
+                        $count = { param([string]$what, [int]$want) Update-Home; Update-Home; Update-Home; if ($script:wLog.Told.Count -ne $want) { "$($what): spoken $($script:wLog.Told.Count) times, want $want" } }
+                        $right = { param([string]$what)
+                            $one = $script:wLog.Told | Select-Object -Last 1; $button = Find-WButton $primary[$layout]
+                            if (-not $one -or -not $one.Text) { return "$($what): no reason was spoken" }
+                            if (-not $one.Shown -or $one.Text -cne (Get-StartConflict)) { "$($what): the spoken reason is not the one of the work, or not in view" }
+                            if (-not $button -or $button.IsEnabled -or (Get-WHelp $button) -cne $one.Text) { "$($what): the button does not give the reason" }
+                            if ($one.Text -match '[A-Za-z]:\\' -or $one.Text.Contains('forge-check')) { "$($what): a path was spoken" }
+                        }
+                        & $count 'at rest' 0
+                        $script:step = @{ Name = 'made-up' }; & $count 'a step' 1; & $right 'a step'
+                        $script:step = $null; $script:upd = 'building'; & $count 'a build after the step' 2; & $right 'a build after the step'
+                        $reason = Get-StartConflict; $script:upd = 'unknown'; & $count 'after the work' 2
+                        $button = Find-WButton $primary[$layout]
+                        if (-not $button -or -not $button.IsEnabled -or (Get-WHomeText).Contains($reason)) { 'the reason stays after the work' }
+                        $script:step = @{ Name = 'made-up' }; & $count 'a step again' 3; & $right 'a step again'
+                        Get-WCallProblems
+                    }
+                }
+                Test-WCase "W-announce-error-$layout" "in $layout an error of the screen reader does not come out of Home, and the reason and the button are right" {
+                    & $withSay $true {
+                        $no = @(Enter-WHome $layout); if ($no) { return $no }
+                        Clear-WCalls
+                        foreach ($kind in 'step', 'build') {
+                            if ($kind -ceq 'step') { $script:step = @{ Name = 'made-up' } } else { $script:step = $null; $script:upd = 'building' }
+                            try { Update-Home } catch { "$($kind): the error came out of Home" }
+                            $reason = Get-StartConflict; $button = Find-WButton $primary[$layout]
+                            if (-not $reason -or -not @(Get-WControls $ui.PageHome ([Windows.Controls.TextBlock]) | Where-Object Name -CEQ $reason).Count) { "$($kind): the reason is not in view" }
+                            if (-not $button) { "$($kind): no button"; continue }
+                            if ($button.IsEnabled) { "$($kind): the button can still be pressed" }
+                            if ((Get-WHelp $button) -cne $reason) { "$($kind): the button does not give the reason" }
+                        }
+                        $script:upd = 'unknown'; try { Update-Home } catch { 'after the work: the error came out of Home' }
+                        $button = Find-WButton $primary[$layout]; if (-not $button -or -not $button.IsEnabled -or (Get-WHelp $button) -ceq $reason) { 'after the work: the button did not come back' }
+                        Get-WCallProblems
+                    }
+                }
+            }
+            Test-WCase 'W-announce-start' 'an error of the screen reader does not make a refused Start a failed one' {
+                & $withSay $true {
+                    $no = @(Enter-WHome 'Normal'); if ($no) { return $no }
+                    Clear-WCalls; $script:step = @{ Name = 'made-up' }
+                    try { Invoke-WPress $ui.StartBtn } catch { 'the error left the click' }
+                    if ($script:state -cne 'Stopped') { "the state went to $script:state" }
+                    if ($script:wLog.Starts.Count) { "starts $($script:wLog.Starts.Count)" }
+                }
+            }
+
+            # Real event objects for the real handlers, with a source that has no window, as the checks of the wheel and the keys
+            # below use. Nothing goes to Windows. The start of a press is the preview event. When no handler stops it, WPF ends
+            # the press in OnClick, and so does a screen reader.
+            $wSource = $null
+            try {
+                $wPlace = [Windows.Interop.HwndSourceParameters]::new('Forge self test home'); $wPlace.WindowStyle = 0; $wPlace.ParentWindow = [IntPtr]::new(-3)
+                $wSource = [Windows.Interop.HwndSource]::new($wPlace)
+                $wRepeat = [Windows.Input.KeyEventArgs].GetMethod('SetRepeat', [Reflection.BindingFlags]'Instance,NonPublic')
+                # the clock of Windows has 32 bits and goes from its largest to its smallest number
+                $wClock = { param([long]$value) [BitConverter]::ToInt32([BitConverter]::GetBytes($value), 0) }
+                $keyEvent = { param([string]$key, [long]$time, $kind)
+                    $made = [Windows.Input.KeyEventArgs]::new([Windows.Input.Keyboard]::PrimaryDevice, $wSource, (& $wClock $time), [Windows.Input.Key]$key); $made.RoutedEvent = $kind; return $made
+                }
+                $press = { param($button, [string]$by, [long]$time)
+                    if ($by -ceq 'mouse') {
+                        $made = [Windows.Input.MouseButtonEventArgs]::new([Windows.Input.Mouse]::PrimaryDevice, (& $wClock $time), [Windows.Input.MouseButton]::Left); $made.RoutedEvent = [Windows.Input.Mouse]::PreviewMouseDownEvent
+                    } else {
+                        $made = & $keyEvent ($by.Split(' ')[-1]) $time ([Windows.Input.Keyboard]::PreviewKeyDownEvent)
+                        if ($by.StartsWith('held')) { if ($wRepeat) { [void]$wRepeat.Invoke($made, @($true)) }; if (-not $made.IsRepeat) { return 'a held key could not be made' } }
+                    }
+                    $button.RaiseEvent($made)
+                    if (-not $made.Handled) { [void]$onClick.Invoke($button, $null) }
+                }
+
+                # The view of the layouts over Chat. A text box stands in for the page of the server, with a draft in it.
+                $overChat = { param([string]$by, [bool]$own)
+                    $page = $ui.PageChat; $draft = [Windows.Controls.TextBox]::new(); $draft.Text = 'made-up draft'
+                    $values = @(@($ui.ChatHost, [Windows.UIElement]::VisibilityProperty, 'the visibility of the page of the server'), @($page, [Windows.Input.KeyboardNavigation]::TabNavigationProperty, 'the Tab rule of the page'))
+                    $was = @(foreach ($part in $values) { , @($part[0].ReadLocalValue($part[1])) })
+                    try {
+                        [void]$ui.ChatHost.Children.Add($draft); $draft.Select(2, 3); $children = @($ui.ChatHost.Children)
+                        $no = @(Open-WPage 'Chat'); if ($no) { return $no }
+                        if ($own) { $ui.ChatHost.Visibility = 'Hidden'; [Windows.Input.KeyboardNavigation]::SetTabNavigation($page, 'Once') }
+                        # the window is not shown, so the own value of the holder counts, not IsVisible
+                        if (-not $own -and $ui.ChatHost.Visibility -ne 'Visible') { 'the page of the server is hidden before the view opens' }
+                        $before = @(foreach ($part in $values) { , @($part[0].ReadLocalValue($part[1])) })
+                        $script:step = @{ Name = 'made-up' }; $work = Get-WWork; Clear-WCalls
+                        $open = & $openChooser; if (-not $open -or -not (Find-WButton 'Done' $root)) { return 'the view did not open' }
+                        if ($ui.ChatHost.Visibility -eq 'Visible') { 'the page of the server is not hidden while the view is open' }
+                        $same = { $ui.ChatHost.Children.Count -eq $children.Count -and -not @(for ($i = 0; $i -lt $children.Count; $i++) { if (-not [object]::ReferenceEquals($ui.ChatHost.Children[$i], $children[$i])) { $i } }).Count }
+                        if (-not (& $same)) { 'the open view took a part of Chat away' }
+                        $path = @(Get-WTabPath)
+                        foreach ($stop in $path) { if ($stop.Why) { continue }; for ($node = $stop.Control; $node; $node = [Windows.LogicalTreeHelper]::GetParent($node)) { if ([object]::ReferenceEquals($node, $page)) { "Tab still goes to [$($stop.Label)] behind the view" } } }
+                        foreach ($name in 'Use Simple', 'Use Normal', 'Use Developer', 'Done') { if (-not @($path | Where-Object { $_.Name -ceq $name -and -not $_.Why }).Count) { "Tab does not reach [$name]" } }
+                        switch ($by) {
+                            'Done' { Invoke-WPress (Find-WButton 'Done' $root) }
+                            'Escape' { (Get-WFocus).RaiseEvent((& $keyEvent 'Escape' ([Environment]::TickCount) ([Windows.Input.Keyboard]::KeyDownEvent))) }
+                            'page' { Show-Page 'Perf' }
+                        }
+                        if (Find-WButton 'Done' $root) { "$by leaves the view open" }
+                        if (-not (& $same) -or $draft.Text -cne 'made-up draft' -or $draft.SelectionStart -ne 2 -or $draft.SelectionLength -ne 3) { 'the parts or the draft of Chat changed' }
+                        for ($i = 0; $i -lt $values.Count; $i++) { if (-not [object]::Equals($values[$i][0].ReadLocalValue($values[$i][1]), $before[$i][0])) { "$($values[$i][2]) did not come back" } }
+                        if ($by -cne 'page') {
+                            Compare-WWork $work
+                            if (-not [object]::ReferenceEquals((Get-WFocus), $open)) { 'the focus is not back on the button' }
+                        }
+                        Get-WCallProblems
+                    } finally {
+                        $ui.ChatHost.Children.Remove($draft)
+                        for ($i = 0; $i -lt $values.Count; $i++) { if ([object]::ReferenceEquals($was[$i][0], [Windows.DependencyProperty]::UnsetValue)) { $values[$i][0].ClearValue($values[$i][1]) } else { $values[$i][0].SetValue($values[$i][1], $was[$i][0]) } }
+                    }
+                }
+                foreach ($by in 'Done', 'Escape') {
+                    Test-WCase "W-chooser-Chat-$by" "the view of the layouts lies over Chat, keeps its parts, its draft and the work, takes Tab, and $by goes back with the focus" { & $overChat $by $false }
+                }
+                foreach ($by in 'Done', 'Escape', 'page') {
+                    Test-WCase "W-chooser-own-$by" "a page of the server that was hidden before, and an own Tab rule of the page, are as before after the view closed ($by)" { & $overChat $by $true }
+                }
+
+                # Late presses. The old button is kept, and its click runs by the real wiring after the window changed. The question
+                # about memory would come, so a start that goes on also shows as a question.
+                $running = @{ Simple = 'Open chat'; Normal = 'View server'; Developer = 'View server' }
+                $noLate = { param([string]$what, [string]$page)
+                    if ($script:wLog.Starts.Count) { "$($what): starts $($script:wLog.Starts.Count)" }
+                    foreach ($name in 'Get-ApiKey', 'Confirm-User') { if ($script:wLog.Calls -ccontains $name) { "$($what): went on to $name" } }
+                    if ((Get-WPages) -cne $page) { "$($what): the page is [$(Get-WPages)], want [$page]" }
+                }
+                foreach ($layout in $layouts) {
+                    Test-WCase "W-late-open-$layout" "in $layout a click that was meant for the server that ran does nothing after it stopped" {
+                        $script:wLog.Ask = $true; $no = @(Enter-WHome $layout); if ($no) { return $no }
+                        Set-State 'Ready' 'Ready'; $old = Find-WButton $running[$layout]; if (-not $old) { return "no button [$($running[$layout])]" }
+                        Set-State 'Stopped' 'Stopped'; Clear-WCalls
+                        [void]$onClick.Invoke($old, $null); & $noLate 'the old click' 'PageHome'
+                    }
+                    Test-WCase "W-late-start-$layout" "in $layout a click that was meant for a start opens no page and starts nothing after a server came" {
+                        $script:wLog.Ask = $true; $no = @(Enter-WHome $layout); if ($no) { return $no }
+                        $old = Find-WButton $primary[$layout]; if (-not $old) { return "no button [$($primary[$layout])]" }
+                        $script:external = $true; Set-State 'Ready' 'Ready'; Clear-WCalls
+                        [void]$onClick.Invoke($old, $null); & $noLate 'the old click' 'PageHome'
+                        if ($script:state -cne 'Ready' -or -not $script:external) { 'the server lost its state' }
+                    }
+                    Test-WCase "W-late-find-$layout" "in $layout a click that was meant for Find a model does nothing after a model came, and after another was selected" {
+                        $script:wLog.Ask = $true; $items = @($ui.ModelBox.Items); $ui.ModelBox.Items.Clear()
+                        try {
+                            $no = @(Enter-WHome $layout); if ($no) { return $no }
+                            $old = Find-WButton 'Find a model'; if (-not $old) { return 'no button [Find a model]' }
+                            foreach ($item in $items) { [void]$ui.ModelBox.Items.Add($item) }
+                            foreach ($index in 0, 1) { $ui.ModelBox.SelectedIndex = $index; Clear-WCalls; [void]$onClick.Invoke($old, $null); & $noLate "model $($index + 1)" 'PageHome' }
+                        } finally { $ui.ModelBox.Items.Clear(); foreach ($item in $items) { [void]$ui.ModelBox.Items.Add($item) } }
+                    }
+                    Test-WCase "W-late-focus-$layout" "in $layout the first button has the right words, action and focus when a server comes and goes" {
+                        $no = @(Enter-WHome $layout); if ($no) { return $no }
+                        foreach ($now in 'Ready', 'Stopped', 'Ready', 'Stopped') {
+                            $name, $gone = if ($now -ceq 'Ready') { $running[$layout]; $primary[$layout] } else { $primary[$layout]; $running[$layout] }
+                            Set-WFocus (Find-WButton $gone); Set-State $now $now
+                            $button = Find-WButton $name; $focus = Get-WFocus
+                            if (-not $button -or -not $button.IsEnabled -or -not (Get-WHelp $button)) { "$($now): [$name] is not ready" }
+                            if (Find-WButton $gone) { "$($now): [$gone] is still there" }
+                            if (-not $focus -or -not (Test-WShown $focus) -or -not $focus.Focusable -or -not $focus.IsEnabled) { "$($now): the focus is on no control in view" }
+                            if ($now -ceq 'Stopped' -and [object]::ReferenceEquals($focus, $button)) { 'the focus came to the start by itself' }
+                        }
+                    }
+                }
+                foreach ($case in @(@{ Id = 'away'; What = 'after the user left Home'; Go = { Show-Page 'Perf' }; Page = 'PagePerf' }, @{ Id = 'view'; What = 'after the view of the layouts opened'; Go = { [void](& $openChooser) }; Page = 'PageHome' })) {
+                    foreach ($kind in 'start', 'open') {
+                        Test-WCase "W-late-$($case.Id)-$kind" "a click of $(if ($kind -ceq 'start') { 'the start' } else { 'the button for the server that runs' }) that comes $($case.What) starts nothing and opens no page" {
+                            foreach ($layout in $layouts) {
+                                Reset-WState; $script:wLog.Ask = $true; $no = @(Enter-WHome $layout); if ($no) { return $no }
+                                if ($kind -ceq 'open') { Set-State 'Ready' 'Ready' }
+                                $name = if ($kind -ceq 'open') { $running[$layout] } else { $primary[$layout] }; $old = Find-WButton $name; if (-not $old) { return "no button [$name]" }
+                                & $case.Go; Clear-WCalls; [void]$onClick.Invoke($old, $null); & $noLate $layout $case.Page
+                                if ($case.Id -ceq 'view' -and -not (Find-WButton 'Done' $root)) { "$($layout): the view closed" }
+                            }
+                        }
+                    }
+                }
+                Test-WCase 'W-late-same' 'a press that was meant for Find a model opens nothing when a server took its place before the press was handled' {
+                    $items = @($ui.ModelBox.Items)
+                    try {
+                        foreach ($by in 'mouse', 'Return', 'Space', 'held Return', 'held Space') {
+                            Reset-WState; $ui.ModelBox.Items.Clear(); $no = @(Enter-WHome 'Simple'); if ($no) { return $no }
+                            if (-not (Find-WButton 'Find a model')) { return 'no button [Find a model]' }
+                            $time = [Environment]::TickCount; $script:external = $true; Set-State 'Ready' 'Ready'; Clear-WCalls
+                            $button = Find-WButton 'Open chat'; if (-not $button) { return 'no button [Open chat]' }
+                            & $press $button $by $time; & $noLate $by 'PageHome'
+                            foreach ($item in $items) { [void]$ui.ModelBox.Items.Add($item) }
+                        }
+                    } finally { $ui.ModelBox.Items.Clear(); foreach ($item in $items) { [void]$ui.ModelBox.Items.Add($item) } }
+                }
+                Test-WCase 'W-late-press' 'a press from before the change does not reach the new button, also after quick changes, and a new press does, one time' {
+                    foreach ($by in 'mouse', 'Return', 'Space') { foreach ($turns in 1, 3) {
+                        Reset-WState; $no = @(Enter-WHome 'Simple'); if ($no) { return $no }
+                        $time = [long][Environment]::TickCount
+                        for ($i = 0; $i -lt $turns; $i++) { Set-State 'Ready' 'Ready'; Set-State 'Stopped' 'Stopped' }
+                        $button = Find-WButton 'Start a chat'; if (-not $button) { return 'no button [Start a chat]' }
+                        Clear-WCalls; & $press $button $by ($time - 1000); & $noLate "$by, $turns, an old press on the start" 'PageHome'
+                        if ($script:state -cne 'Stopped') { continue }
+                        & $press $button $by ($time + 60000)
+                        if ($script:wLog.Starts.Count -ne 1 -or (Get-WPages) -cne 'PageChat') { "$by, $turns, a new press: starts $($script:wLog.Starts.Count), page [$(Get-WPages)]" }
+                        & $press $button $by ($time + 61000)
+                        if ($script:wLog.Starts.Count -gt 1) { "$by, $($turns): a second press started again" }
+                    }
+                        Reset-WState; [void]@(Enter-WHome 'Simple'); $time = [long][Environment]::TickCount
+                        Set-State 'Ready' 'Ready'; $button = Find-WButton 'Open chat'; if (-not $button) { return 'no button [Open chat]' }
+                        Clear-WCalls; & $press $button $by ($time - 1000); & $noLate "$by, an old press on Open chat" 'PageHome'
+                        & $press $button $by ($time + 60000); & $noLate "$by, a new press on Open chat" 'PageChat'
+                    }
+                }
+                Test-WCase 'W-late-held' 'a key that is held down while the first button changes does nothing, and the next press works one time' {
+                    foreach ($key in 'Return', 'Space') {
+                        Reset-WState; $no = @(Enter-WHome 'Simple'); if ($no) { return $no }
+                        Set-State 'Ready' 'Ready'; Set-WFocus (Find-WButton 'Open chat'); Set-State 'Stopped' 'Stopped'; Clear-WCalls
+                        $time = [long][Environment]::TickCount + 60000; $button = Find-WButton 'Start a chat'; if (-not $button) { return 'no button [Start a chat]' }
+                        $focus = Get-WFocus
+                        foreach ($target in $focus, $button) { if ($target -is [Windows.Controls.Primitives.ButtonBase]) { & $press $target "held $key" $time; & $noLate "held $key, then a start" 'PageHome' } }
+                        if ($script:state -cne 'Stopped') { continue }
+                        & $press $button $key $time; if ($script:wLog.Starts.Count -ne 1) { "$key again: starts $($script:wLog.Starts.Count)" }
+                        Reset-WState; [void]@(Enter-WHome 'Simple'); Set-WFocus (Find-WButton 'Start a chat'); Set-State 'Ready' 'Ready'; Clear-WCalls
+                        $button = Find-WButton 'Open chat'; if (-not $button) { return 'no button [Open chat]' }
+                        & $press $button "held $key" $time; & $noLate "held $key, then a server" 'PageHome'
+                    }
+                }
+                Test-WCase 'W-late-fresh' 'with nothing that changed before, a click, each key and a screen reader start one server' {
+                    foreach ($by in 'mouse', 'Return', 'Space', 'reader') {
+                        Reset-WState; $no = @(Enter-WHome 'Normal'); if ($no) { return $no }
+                        $button = Find-WButton 'Start server'; if (-not $button) { return 'no button [Start server]' }
+                        Clear-WCalls; if ($by -ceq 'reader') { [void]$onClick.Invoke($button, $null) } else { & $press $button $by ([long][Environment]::TickCount + 60000) }
+                        if ($script:wLog.Starts.Count -ne 1 -or $script:state -cne 'Loading') { "$($by): starts $($script:wLog.Starts.Count), state $script:state" }
+                    }
+                }
+                # The same with no event: a click that WPF or a screen reader held back runs on the button that it was meant for, after the
+                # next button was drawn and can be pressed. Nobody asks first if the old button is still in view. The button is tried
+                # one time before the change, so its old action is a real one. The new button is tried in a case of its own.
+                $opens = @{ 'Find a model' = 'PageModels'; 'Open chat' = 'PageChat'; 'View server' = 'PageServer' }
+                $serverIs = { param([bool]$on) $script:external = $on; if ($on) { Set-State 'Ready' 'Ready' } else { Set-State 'Stopped' 'Stopped' } }
+                # While one click runs, the real change of the page also writes down which page it shows. The names are in the list of
+                # this block, so the real handler of the window reaches them. The facts of the hardware are made cold, so a visit to
+                # Models reads them one time, or warm, so it does not read them. All is put back at once, also after an error.
+                # The way from Change model to the list of models: each call of the two real functions of it is written down, with the
+                # control that was used, and goes on to the real function with all it was given. Both come back with the watch.
+                $relayOn = {
+                    $script:wLog.RelayReal = @{ Open = (Get-Item 'function:Show-ModelChoice').ScriptBlock; Focus = (Get-Item 'function:Set-ShellFocus').ScriptBlock }; $script:wLog.Relay = [Collections.Generic.List[string]]::new()
+                    Set-Item 'function:script:Show-ModelChoice' { $script:wLog.Relay.Add("Show-ModelChoice by $((Get-Variable -Name sender -ValueOnly -ErrorAction Ignore).Name)"); & $script:wLog.RelayReal.Open @args }
+                    Set-Item 'function:script:Set-ShellFocus' { foreach ($relayItem in $args) { if ([object]::ReferenceEquals($relayItem, $ui.ModelBox)) { $script:wLog.Relay.Add('Set-ShellFocus') } }; & $script:wLog.RelayReal.Focus @args }
+                }
+                $relayOff = {
+                    if (-not $script:wLog.ContainsKey('RelayReal')) { return }
+                    Set-Item 'function:script:Show-ModelChoice' $script:wLog.RelayReal.Open; Set-Item 'function:script:Set-ShellFocus' $script:wLog.RelayReal.Focus
+                    $script:wLog.RelayWas = @($script:wLog.Relay); $script:wLog.Remove('Relay'); $script:wLog.Remove('RelayReal')
+                }
+                $relayIs = { param([string]$relayWant, [string]$what)
+                    $relayGot = $script:wLog.RelayWas -join ','; $script:wLog.Remove('RelayWas')
+                    if ($relayGot -cne $relayWant) { "$($what): the way to the list of models was [$relayGot], want [$relayWant]" }
+                }
+                $relayOnce = 'Show-ModelChoice by HomeModelBtn,Set-ShellFocus'
+                $watchOn = { param([bool]$warm)
+                    & $relayOn
+                    $script:wLog.RouteReal = (Get-Item 'function:Set-PageVisibility').ScriptBlock; $script:wLog.RouteHw = @($script:setupHw, $script:hwKey); $script:wLog.Route = [Collections.Generic.List[string]]::new()
+                    $script:setupHw = if ($warm) { @{ Maker = 'nvidia'; FreeGB = 100; RamGB = 32; Offload = $true } } else { $null }; $script:hwKey = ''
+                    Set-Item 'function:script:Set-PageVisibility' { param([string]$name) $script:wLog.Route.Add($name); & $script:wLog.RouteReal $name }
+                }
+                $watchOff = {
+                    & $relayOff
+                    Set-Item 'function:script:Set-PageVisibility' $script:wLog.RouteReal; $script:setupHw = $script:wLog.RouteHw[0]; $script:hwKey = $script:wLog.RouteHw[1]
+                    $script:wLog.Route
+                    foreach ($name in 'Route', 'RouteReal', 'RouteHw') { $script:wLog.Remove($name) }
+                }
+                $routeIs = { param([string[]]$route, [string]$want, [int]$reads, [string]$what)
+                    if (($route -join ',') -cne $want) { "$($what): showed the pages [$($route -join ',')], want [$want]" }
+                    $read = @($script:wLog.Calls | Where-Object { $_ -ceq 'Get-Hardware' }).Count
+                    if ($read -ne $reads) { "$($what): read the hardware $read times, want $reads" }
+                }
+                $direct = { param($case, [bool]$late)
+                    $items = @($ui.ModelBox.Items); $script:wLog.Ask = $true
+                    try {
+                        if ($case.Empty) { $ui.ModelBox.Items.Clear() }
+                        & $serverIs $case.On
+                        $no = @(Enter-WHome $case.From); if ($no) { return $no }
+                        $old = Find-WButton $case.Now; if (-not $old) { return "no button [$($case.Now)]" }
+                        [void]$onClick.Invoke($old, $null)
+                        if ((Get-WPages) -cne $opens[$case.Now]) { return "before the change [$($case.Now)] opens [$(Get-WPages)]" }
+                        $no = @(Open-WPage 'Home'); if ($no) { return $no }
+                        $old = Find-WButton $case.Now; if (-not $old) { return "no button [$($case.Now)] on the second visit" }
+                        if ($case.To -cne $case.From) { $no = @(Select-WLayout $case.To); if ($no) { return $no } } else { & $serverIs (-not $case.On) }
+                        $new = Find-WButton $case.Next; if (-not $new -or -not $new.IsEnabled) { return "the button [$($case.Next)] is not ready after the change" }
+                        Clear-WCalls; $work = Get-WWork
+                        if ($late) {
+                            & $watchOn ([bool]$case.Warm); try {
+                            [void]$onClick.Invoke($old, $null)
+                            } finally { $route = @(& $watchOff) }
+                            if ((Get-WPages) -cne 'PageHome') { "the old click of [$($case.Now)] opened [$(Get-WPages)]" }
+                            Compare-WWork $work; Get-WCallProblems
+                            & $routeIs $route '' 0 'the old click'
+                        } else {
+                            & $watchOn ([bool]$case.Warm); try {
+                            [void]$onClick.Invoke($new, $null)
+                            } finally { $route = @(& $watchOff) }
+                            if ((Get-WPages) -cne $opens[$case.Next] -or "Page$(Get-WMarks)" -cne $opens[$case.Next]) { "[$($case.Next)] opened [$(Get-WPages)] with the mark [$(Get-WMarks)]" }
+                            Compare-WWork $work | Where-Object { $_ -cnotin 'Page changed', 'Mark changed' }
+                            # the first visit to the Models page opens its first list, here only by its stand-in
+                            $lists = @($script:wLog.Calls | Where-Object { $_ -ceq 'Open-ModelsTab' }).Count; $want = if ($case.Next -ceq 'Find a model') { 1 } else { 0 }
+                            if ($lists -ne $want) { "the list of models opened $lists times, want $want" }
+                            $more = @($script:wLog.Calls | Where-Object { $_ -cnotin 'Open-ModelsTab', 'Get-Hardware' }); if ($more.Count) { "calls: $($more -join ',')" }
+                            if ($script:wLog.Starts.Count -or $script:wLog.Stops -or $script:wLog.Writes.Count) { "starts $($script:wLog.Starts.Count), stops $($script:wLog.Stops), writes $($script:wLog.Writes.Count)" }
+                            & $routeIs $route $opens[$case.Next].Substring(4) $(if ($case.Next -ceq 'Find a model' -and -not $case.Warm) { 1 } else { 0 }) 'the new click'
+                        }
+                    } finally { $ui.ModelBox.Items.Clear(); foreach ($item in $items) { [void]$ui.ModelBox.Items.Add($item) } }
+                }
+                $directCases = @(
+                    foreach ($layout in $layouts) {
+                        @{ Id = "find-run-$layout"; From = $layout; To = $layout; Empty = $true; On = $false; Now = 'Find a model'; Next = $running[$layout] }
+                        @{ Id = "run-find-$layout"; From = $layout; To = $layout; Empty = $true; On = $true; Now = $running[$layout]; Next = 'Find a model' }
+                    }
+                    foreach ($layout in 'Normal', 'Developer') {
+                        @{ Id = "Simple-$layout"; From = 'Simple'; To = $layout; Empty = $false; On = $true; Now = 'Open chat'; Next = 'View server' }
+                        @{ Id = "$layout-Simple"; From = $layout; To = 'Simple'; Empty = $false; On = $true; Now = 'View server'; Next = 'Open chat' }
+                    }
+                )
+                foreach ($case in $directCases) {
+                    Test-WCase "W-late-direct-$($case.Id)" "a held back click of [$($case.Now)] does nothing after [$($case.Next)] took its place" { & $direct $case $true }
+                    Test-WCase "W-fresh-direct-$($case.Id)" "a new click of [$($case.Next)] that took the place of [$($case.Now)] opens its page and does no more" { & $direct $case $false }
+                }
+                foreach ($case in $directCases) {
+                    if ($case.Next -cne 'Find a model') { continue }
+                    $warm = $case.Clone(); $warm.Warm = $true
+                    Test-WCase "W-fresh-warm-$($case.From)" "in $($case.From) a new click of [Find a model] reads no hardware when its facts are known and right" { & $direct $warm $false }
+                }
+                # The other way of a held key, each key and layout from a new start: the key went down on the start, and then a server came.
+                $heldRun = { param([string]$key, [bool]$late)
+                    foreach ($layout in $layouts) {
+                        Reset-WState; $script:wLog.Ask = $true; $no = @(Enter-WHome $layout); if ($no) { return $no }
+                        $old = Find-WButton $primary[$layout]; if (-not $old) { return "no button [$($primary[$layout])]" }
+                        Set-WFocus $old; if (-not [object]::ReferenceEquals((Get-WFocus), $old)) { return "$($layout): the start did not take the focus" }
+                        & $serverIs $true
+                        $button = Find-WButton $running[$layout]; if (-not $button -or -not $button.IsEnabled) { return "the button [$($running[$layout])] is not ready after the change" }
+                        $time = [long][Environment]::TickCount + 60000; $target = $opens[$running[$layout]]
+                        if ($late) {
+                            Clear-WCalls; $work = Get-WWork
+                            & $watchOn $false; try { & $press $button "held $key" $time } finally { $route = @(& $watchOff) }
+                            & $routeIs $route '' 0 "$layout, held $key"; & $noLate "$layout, held $key" 'PageHome'
+                            Compare-WWork $work; Get-WCallProblems
+                            if ((Get-WPages) -cne 'PageHome') { continue }      # the new press has a case of its own
+                        }
+                        Clear-WCalls; $work = Get-WWork
+                        & $watchOn $false; try { & $press $button $key ($time + 1000) } finally { $route = @(& $watchOff) }
+                        & $routeIs $route $target.Substring(4) 0 "$layout, a new $key"
+                        if ((Get-WPages) -cne $target -or "Page$(Get-WMarks)" -cne $target) { "$layout, a new $($key): opened [$(Get-WPages)] with the mark [$(Get-WMarks)]" }
+                        Compare-WWork $work | Where-Object { $_ -cnotin 'Page changed', 'Mark changed' }; Get-WCallProblems
+                    }
+                }
+                foreach ($key in 'Return', 'Space') {
+                    Test-WCase "W-late-held-run-$key" "$key that is held down on the start while a server comes opens nothing, and a new press opens the page one time" { & $heldRun $key $true }
+                    Test-WCase "W-fresh-held-run-$key" "a new press of $key after a server took the place of the start opens the page one time" { & $heldRun $key $false }
+                }
+                # The case below makes facts of the hardware of its own. The next case must find the ones that were there: the same
+                # object, and the same key, where nothing and an empty text are not the same. The outer finally puts them back after the check has told what it found.
+                $cacheWas = @($script:setupHw, $script:hwKey)
+                try {
+                Test-WCase 'W-count-self' 'the count of the pages and of the hardware sees each call, also a second one, and puts all back after an error' {
+                    $hadCache = @($script:setupHw, $script:hwKey)
+                    try {
+                    $real = (Get-Item 'function:Set-PageVisibility').ScriptBlock.ToString(); $facts = @{ Maker = 'made-up'; Offload = $true }; $script:setupHw = $facts; $script:hwKey = 'made-up'
+                    & $watchOn $false; try { Show-Page 'Chat'; Show-Page 'Chat'; Show-Page 'Models' } finally { $route = @(& $watchOff) }
+                    & $routeIs $route 'Chat,Chat,Models' 1 'cold'
+                    Clear-WCalls; $route = @(); $stopped = $false
+                    try { & $watchOn $true; try { Show-Page 'Server'; Show-Page 'Models'; throw 'a made-up failure' } finally { $route = @(& $watchOff) } } catch { $stopped = $_.Exception.Message -ceq 'a made-up failure' }
+                    & $routeIs $route 'Server,Models' 0 'warm'
+                    if (-not $stopped) { 'the made-up failure did not come out' }
+                    if ((Get-Item 'function:Set-PageVisibility').ScriptBlock.ToString() -cne $real) { 'the real function did not come back' }
+                    if (-not [object]::ReferenceEquals($script:setupHw, $facts) -or $script:hwKey -cne 'made-up') { 'the facts of the hardware did not come back' }
+                    if (@('Route', 'RouteReal', 'RouteHw' | Where-Object { $script:wLog.ContainsKey($_) }).Count) { 'a name of the count stayed' }
+                    } finally { $script:setupHw = $hadCache[0]; $script:hwKey = $hadCache[1] }
+                }
+                $cacheLeft = @(if (-not [object]::ReferenceEquals($script:setupHw, $cacheWas[0])) { 'the facts' }; if (-not [object]::Equals($script:hwKey, $cacheWas[1])) { 'the key' })
+                Assert-Check (-not $cacheLeft.Count) "the case of the count leaves the facts of the hardware and their key as they were before it (W-count-back, left [$($cacheLeft -join ', ')])"
+                } finally { $script:setupHw = $cacheWas[0]; $script:hwKey = $cacheWas[1] }
+                # The time of the last change is set by hand here, so the ends of the clock can be tried with no wait. A Forge that
+                # tells an old press in another way has no such value, and then the cases above are the proof.
+                if (Get-Variable -Name homeShownAt -Scope Script -ErrorAction Ignore) {
+                    Test-WCase 'W-late-clock' 'the times of the press and of the change are compared rightly: near, equal, after a long wait, over the end of the clock and before any change' {
+                        $entry = $script:homeShownAt      # the time that the cases before this one left; it comes back, also after an error
+                        try {
+                        $begin = foreach ($statement in $statements) { if ($statement -is [Management.Automation.Language.AssignmentStatementAst] -and $statement.Left.Extent.Text -ceq '$script:homeShownAt') { $statement.Right.Extent.Text } }
+                        $begin = if ([string]$begin -match '^-?\d+$') { [int][string]$begin } else { $null }
+                        foreach ($pair in @(@{ What = 'just before'; Shown = 5000000; Press = 4999999; Go = 0 }, @{ What = 'just after'; Shown = 5000000; Press = 5000001; Go = 1 }, @{ What = 'the same tick'; Shown = 5000000; Press = 5000000; Go = 0 }
+                            @{ What = 'one minute before'; Shown = 5000000; Press = 4940000; Go = 0 }, @{ What = 'one hour before'; Shown = 5000000; Press = 1400000; Go = 0 }
+                            @{ What = 'before, over the end of the clock'; Shown = [int]::MinValue + 5; Press = [int]::MaxValue - 5; Go = 0 }, @{ What = 'after, over the end of the clock'; Shown = [int]::MaxValue - 5; Press = [int]::MinValue + 5; Go = 1 }
+                            @{ What = 'the first press of all, with a clock below zero'; Shown = $begin; Press = -1000; Go = 1; First = $true })) {
+                            foreach ($by in 'mouse', 'Return') {
+                                Reset-WState; $no = @(Enter-WHome 'Simple'); if ($no) { return $no }
+                                if (-not $pair.First) { Set-State 'Ready' 'Ready'; Set-State 'Stopped' 'Stopped' }
+                                $button = Find-WButton 'Start a chat'; if (-not $button) { return 'no button [Start a chat]' }
+                                $script:homeShownAt = $pair.Shown; Clear-WCalls
+                                # The time of now for this pair: just after the later one of the two, on the line that goes over the end of the clock.
+                                $clockHad = [bool](Get-Variable -Name readHomeTick -Scope Script -ErrorAction Ignore); $clockWas = if ($clockHad) { $script:readHomeTick }
+                                $clockLast = if ($null -eq $pair.Shown -or (& $wClock ([long]$pair.Press - [long]$pair.Shown)) -gt 0) { $pair.Press } else { $pair.Shown }
+                                try {
+                                $script:wLog.Tick = & $wClock ([long]$clockLast + 100); $script:readHomeTick = { $script:wLog.Tick }
+                                & $press $button $by $pair.Press
+                                } finally { if ($clockHad) { $script:readHomeTick = $clockWas } else { Remove-Variable -Name readHomeTick -Scope Script -ErrorAction Ignore }; $script:wLog.Remove('Tick') }
+                                if ([bool](Get-Variable -Name readHomeTick -Scope Script -ErrorAction Ignore) -ne $clockHad -or ($clockHad -and -not [object]::ReferenceEquals($script:readHomeTick, $clockWas))) { "$by, $($pair.What): the reader of the time did not come back" }
+                                if ($script:wLog.Starts.Count -ne $pair.Go) { "$by, $($pair.What): starts $($script:wLog.Starts.Count), want $($pair.Go)" }
+                            }
+                        }
+                        } finally { if (Get-Variable -Name homeShownAt -Scope Script -ErrorAction Ignore) { $script:homeShownAt = $entry } }
+                    }
+                } else { 'late presses: this Forge keeps no time of the last change, so W-late-clock was not run' }
+
+                # ---- 6. the entries of Home: a hidden window, a question, another model, the reason of now, and a window that stays open for long ----
+                # A made-up window for the two real functions that hide and show Forge. The real one is never shown, so with the tray on
+                # it counts as hidden, and with the tray off again as seen. Each case puts back what it touches.
+                $entryCase = { param([scriptblock]$body)
+                    $entryItems = @($ui.ModelBox.Items); $savedEntryTrayOn = $script:trayOn
+                    $entryTimes = @{}; foreach ($name in & $entryTimeNames) { $entryTimes[$name] = (Get-Variable -Name $name -Scope Script).Value }
+                    try { & $body } finally {
+                        $script:trayOn = $savedEntryTrayOn; $script:wLog.Remove('Shade'); $script:wLog.Remove('Before'); & $entryFill
+                        foreach ($name in $entryTimes.Keys) { Set-Variable -Name $name -Value $entryTimes[$name] -Scope Script }
+                    }
+                }
+                $entryTimeNames = { @(Get-Variable -Scope Script | Where-Object { $_.Name -cmatch '^home\w*At$' } | ForEach-Object Name) }
+                $entryFill = { $ui.ModelBox.Items.Clear(); foreach ($item in $entryItems) { [void]$ui.ModelBox.Items.Add($item) }; $ui.ModelBox.SelectedIndex = 0 }
+                # the time of the last change of Home, set by hand
+                $entryShown = { param([long]$time) $names = @(& $entryTimeNames); if (-not $names.Count) { return 'this Forge keeps no time of the last change' }; foreach ($name in $names) { Set-Variable -Name $name -Value (& $wClock $time) -Scope Script } }
+                $entryHide = {
+                    if ($script:trayIcon) { return 'there is a tray icon in a test' }
+                    if (-not $script:wLog.ContainsKey('Shade')) {
+                        $shade = [pscustomobject]@{ WindowState = 'Normal'; Topmost = $false; Seen = $true }
+                        $shade | Add-Member ScriptMethod Hide { $this.Seen = $false }; $shade | Add-Member ScriptMethod Show { $this.Seen = $true }; $shade | Add-Member ScriptMethod Activate { return $true }
+                        $script:wLog.Shade = $shade
+                    }
+                    $script:trayOn = $true; [void]@(Hide-ForgeWindow $script:wLog.Shade)
+                    if ($script:wLog.Shade.Seen -or -not (Test-WindowHidden)) { 'the window does not count as hidden' }
+                }
+                $entryShow = { [void]@(Show-ForgeWindow $script:wLog.Shade); $script:trayOn = $false; if (-not $script:wLog.Shade.Seen -or (Test-WindowHidden)) { 'the window does not count as seen' } }
+                # Home from a new start, with the first button for a start, for a server that runs, or for no model
+                $entryReady = { param([string]$layout, [string]$kind)
+                    & $entryFill; $script:trayOn = $false; Reset-WState; $script:wLog.Ask = $true
+                    if ($kind -ceq 'find') { $ui.ModelBox.Items.Clear() }
+                    if ($kind -ceq 'open') { & $serverIs $true }
+                    Enter-WHome $layout
+                }
+                $entryWords = { param([string]$layout, [string]$kind) switch ($kind) { 'start' { $primary[$layout] } 'open' { $running[$layout] } 'find' { 'Find a model' } } }
+                # One activation that may do nothing: no page, reading, call, start or write, and no other focus or work
+                $entryNothing = { param([scriptblock]$act, [string]$what)
+                    Clear-WCalls; $entryWork = Get-WWork; $entryFocus = Get-WFocus
+                    & $watchOn $false; try { & $act } finally { $entryRoute = @(& $watchOff) }
+                    & $routeIs $entryRoute '' 0 $what
+                    & $relayIs '' $what
+                    foreach ($text in @(Compare-WWork $entryWork) + @(Get-WCallProblems)) { "$($what): $text" }
+                    if (-not [object]::ReferenceEquals((Get-WFocus), $entryFocus)) { "$($what): the focus moved" }
+                    if ($ui.ModelBox.IsDropDownOpen) { "$($what): the list of models opened" }
+                }
+                # One activation of the first button that must do its work, one time
+                $entryWorks = { param([scriptblock]$act, [string]$layout, [string]$kind, [string]$what)
+                    Clear-WCalls; $entryWork = Get-WWork; $entryModel = [string]$ui.ModelBox.SelectedItem.Path
+                    & $watchOn $false; try { & $act } finally { $entryRoute = @(& $watchOff) }
+                    $page = switch ($kind) { 'find' { 'Models' } 'open' { $opens[$running[$layout]].Substring(4) } 'start' { if ($layout -ceq 'Simple') { 'Chat' } else { '' } } }
+                    & $routeIs $entryRoute $page $(if ($kind -ceq 'find') { 1 } else { 0 }) $what
+                    if ($kind -ceq 'start') {
+                        if ($script:wLog.Starts.Count -ne 1 -or $script:state -cne 'Loading') { "$($what): starts $($script:wLog.Starts.Count), state $script:state"; return }
+                        if ($script:wLog.Starts[0].Arguments -cnotcontains $entryModel) { "$($what): the start has another model" }
+                        foreach ($name in 'Get-ApiKey', 'Confirm-User') { $count = @($script:wLog.Calls | Where-Object { $_ -ceq $name }).Count; if ($count -ne 1) { "$($what): $name $count times, want 1" } }
+                    } else {
+                        Compare-WWork $entryWork | Where-Object { $_ -cnotin 'Page changed', 'Mark changed' } | ForEach-Object { "$($what): $_" }
+                        $calls = $script:wLog.Calls -join ','; if ($calls -cne $(if ($kind -ceq 'find') { 'Get-Hardware,Open-ModelsTab' } else { '' })) { "$($what): calls $calls" }
+                        if ($script:wLog.Starts.Count -or $script:wLog.Stops -or $script:wLog.Writes.Count) { "$($what): a start, a stop or a write" }
+                    }
+                }
+                $entryCards = @{ Simple = 'HomeSetupBtn', 'HomeCardModels', 'HomeCardLearn', 'HomeCardSpeed', 'HomeModelBtn'; Normal = 'HomeCardChat', 'HomeCardModels', 'HomeCardTrain', 'HomeCardTest', 'HomeModelBtn'
+                    Developer = 'HomeCardChat', 'HomeCardModels', 'HomeCardTrain', 'HomeCardTest', 'HomeEditBtn', 'HomeModelBtn' }
+                $entryCardWorks = { param([scriptblock]$act, [string]$card, [string]$what)
+                    Clear-WCalls; $entryWork = Get-WWork; $page = if ($card -ceq 'HomeModelBtn') { '' } else { [string]$script:homePages[$card] }
+                    & $watchOn $false; try { & $act } finally { $entryRoute = @(& $watchOff) }
+                    & $routeIs $entryRoute $page $(if ($page -ceq 'Models') { 1 } else { 0 }) $what
+                    & $relayIs $(if ($card -ceq 'HomeModelBtn') { $relayOnce } else { '' }) $what
+                    if ($card -ceq 'HomeModelBtn' -and -not [object]::ReferenceEquals((Get-WFocus), $ui.ModelBox)) { "$($what): the focus is not on the list of models" }
+                    Compare-WWork $entryWork | Where-Object { $_ -cnotin 'Page changed', 'Mark changed' } | ForEach-Object { "$($what): $_" }
+                    $calls = $script:wLog.Calls -join ','; $want = switch ($page) { 'Models' { 'Get-Hardware,Open-ModelsTab' } 'Train' { 'Update-TrainPage' } default { '' } }
+                    if ($calls -cne $want) { "$($what): calls [$calls], want [$want]" }
+                    if ($script:wLog.Starts.Count -or $script:wLog.Stops -or $script:wLog.Writes.Count) { "$($what): a start, a stop or a write" }
+                }
+
+                # 6a. a click that comes late, on the button from before
+                foreach ($kind in 'start', 'open', 'find') {
+                    foreach ($layout in $layouts) {
+                        Test-WCase "W-hide-$kind-$layout" "in $layout a late click of [$(& $entryWords $layout $kind)] does nothing while Forge is hidden in the tray" { & $entryCase {
+                            $no = @(& $entryReady $layout $kind); if ($no) { return $no }
+                            $late = Find-WButton (& $entryWords $layout $kind); if (-not $late -or -not $late.IsEnabled) { return 'the button is not ready before' }
+                            $no = @(& $entryHide); if ($no) { return $no }
+                            & $entryNothing { [void]$onClick.Invoke($late, $null) } 'hidden'
+                        } }
+                    }
+                    Test-WCase "W-seen-$kind" "the same click does its work one time in each layout while the window is seen ($kind)" { & $entryCase {
+                        foreach ($layout in $layouts) {
+                            $no = @(& $entryReady $layout $kind); if ($no) { return $no }
+                            $late = Find-WButton (& $entryWords $layout $kind); if (-not $late -or -not $late.IsEnabled) { return "$($layout): the button is not ready" }
+                            & $entryWorks { [void]$onClick.Invoke($late, $null) } $layout $kind $layout
+                        }
+                    } }
+                }
+                foreach ($place in @(@{ Id = 'hide'; What = 'while Forge is hidden in the tray'; Go = { & $entryHide } }, @{ Id = 'away'; What = 'after another page opened'; Go = { Open-WPage 'Update' } }
+                    @{ Id = 'view'; What = 'under the view of the layouts'; Go = { if (-not (& $openChooser)) { 'the view did not open' } } })) {
+                    foreach ($layout in $layouts) {
+                        Test-WCase "W-$($place.Id)-cards-$layout" "in $layout a late click of each task, of Change model and of the other entries of Home does nothing $($place.What)" { & $entryCase {
+                            foreach ($card in $entryCards[$layout]) {
+                                $no = @(& $entryReady $layout 'start'); if ($no) { return $no }
+                                $late = $ui[$card]; if (-not (Test-WShown $late) -or -not $late.IsEnabled) { return "$card is not ready before" }
+                                $no = @(& $place.Go); if ($no) { return $no }
+                                & $entryNothing { [void]$onClick.Invoke($late, $null) } $card
+                                if ($place.Id -ceq 'view' -and -not (Find-WButton 'Done' $root)) { "$($card): the view closed" }
+                            }
+                        } }
+                    }
+                }
+                foreach ($layout in $layouts) {
+                    Test-WCase "W-seen-cards-$layout" "in $layout each task, Change model and the other entries of Home do their work one time" { & $entryCase {
+                        foreach ($card in $entryCards[$layout]) {
+                            $no = @(& $entryReady $layout 'start'); if ($no) { return $no }
+                            $late = $ui[$card]; if (-not (Test-WShown $late) -or -not $late.IsEnabled) { return "$card is not ready" }
+                            & $entryCardWorks { [void]$onClick.Invoke($late, $null) } $card $card
+                        }
+                    } }
+                }
+
+                # 6b. the question about the memory, with something that happens before its answer Yes
+                $entryAsk = { param([string]$layout, $button, [scriptblock]$during, [bool]$go, [string]$page)
+                    $script:wLog.Before = -1; $script:wLog.Meanwhile = $during; $script:wLog.Trouble = @()
+                    $script:wLog.During = { $script:wLog.Before = $script:wLog.Calls.Count; if ($script:wLog.Meanwhile) { $script:wLog.Trouble = @(& $script:wLog.Meanwhile) } }
+                    Clear-WCalls
+                    try {
+                        & $watchOn $false; try {
+                        [void]$onClick.Invoke($button, $null)
+                        } finally { $entryRoute = @(& $watchOff) }
+                        & $routeIs $entryRoute $(if ($page -ceq 'PageChat') { 'Chat' } else { '' }) 0 'the question'
+                        $script:wLog.Trouble
+                        $asked = @($script:wLog.Calls | Where-Object { $_ -ceq 'Confirm-User' }).Count; if ($asked -ne 1) { return "asked $asked times, want 1" }
+                        $first = @($script:wLog.Calls | Select-Object -First $script:wLog.Before | Where-Object { $_ -ceq 'Get-ApiKey' }).Count; if ($first -ne 1) { "read the key $first times before the question, want 1" }
+                        if (@($script:wLog.Calls | Select-Object -Skip $script:wLog.Before | Where-Object { $_ -ceq 'Get-ApiKey' }).Count) { 'read a key after the answer' }
+                        if ($script:wLog.Starts.Count -ne [int]$go) { "starts $($script:wLog.Starts.Count), want $([int]$go)" }
+                        if ($script:state -cne $(if ($go) { 'Loading' } else { 'Stopped' })) { "the state is $script:state" }
+                        if ((Get-WPages) -cne $page) { "the page is [$(Get-WPages)], want [$page]" }
+                        if ($script:wLog.Stops) { 'a server was stopped' }
+                    } finally { foreach ($name in 'Meanwhile', 'Trouble') { $script:wLog.Remove($name) }; $script:wLog.During = $null }
+                }
+                $entryCover = { $ui.LayoutViewBtn.RaiseEvent([Windows.RoutedEventArgs]::new([Windows.Controls.Primitives.ButtonBase]::ClickEvent)); if ($ui.LayoutView.Visibility -ne 'Visible') { 'the view did not open' } }
+                $entryTray = { $script:trayOn = $true; [void]@(Hide-ForgeWindow $script:wLog.Shade); if (-not (Test-WindowHidden)) { 'the window does not count as hidden' } }
+                # the made-up window is made before the click, so the block that runs in the question needs nothing of the case
+                $entryShade = { & $entryHide; & $entryShow }
+                foreach ($layout in $layouts) {
+                    Test-WCase "W-ask-hide-$layout" "in $layout a Yes that comes after Forge went to the tray starts no server and opens no page" { & $entryCase {
+                        $no = @(& $entryReady $layout 'start'; & $entryShade); if ($no) { return $no }
+                        & $entryAsk $layout (Find-WButton $primary[$layout]) $entryTray $false 'PageHome'
+                    } }
+                    Test-WCase "W-ask-view-$layout" "in $layout a Yes that comes after the view of the layouts covered Home starts no server and opens no page" { & $entryCase {
+                        $no = @(& $entryReady $layout 'start'); if ($no) { return $no }
+                        & $entryAsk $layout (Find-WButton $primary[$layout]) $entryCover $false 'PageHome'
+                        if (-not (Find-WButton 'Done' $root)) { 'the view closed' }
+                    } }
+                    Test-WCase "W-ask-yes-$layout" "in $layout a Yes in the window that is seen starts one server" { & $entryCase {
+                        $no = @(& $entryReady $layout 'start'); if ($no) { return $no }
+                        & $entryAsk $layout (Find-WButton $primary[$layout]) $null $true $(if ($layout -ceq 'Simple') { 'PageChat' } else { 'PageHome' })
+                    } }
+                }
+                foreach ($case in @(@{ Id = 'hide'; What = 'Forge went to the tray'; Do = $entryTray }, @{ Id = 'view'; What = 'the view of the layouts opened'; Do = $entryCover })) {
+                    Test-WCase "W-ask-top-$($case.Id)" "Start at the top does not depend on Home: its Yes counts also after $($case.What)" { & $entryCase {
+                        $no = @(& $entryReady 'Normal' 'start'; & $entryShade); if ($no) { return $no }
+                        & $entryAsk 'Normal' $ui.StartBtn $case.Do $true 'PageHome'
+                    } }
+                }
+                Test-WCase 'W-ask-work' 'a Yes on Home after other work began starts no server, and that work stays as it is' { & $entryCase {
+                    $no = @(& $entryReady 'Normal' 'start'); if ($no) { return $no }
+                    $during = @{ Name = 'made-up' }; $script:wLog.New = $during
+                    & $entryAsk 'Normal' (Find-WButton $primary.Normal) { $script:step = $script:wLog.New } $false 'PageHome'
+                    if (-not [object]::ReferenceEquals($script:step, $during)) { 'the other work changed' }
+                } }
+
+                # 6c. a press that waited while the model, the words or the window changed. The last change of Home was ten seconds before,
+                # the press five seconds before, and what comes between them and the handler happens now.
+                $entryWait = { param([scriptblock]$change)
+                    $entryNow = [long][Environment]::TickCount
+                    & $entryShown ($entryNow - 10000); & $change
+                }
+                $entryOther = { $ui.ModelBox.SelectedIndex = 1; if ($ui.ModelBox.SelectedIndex -ne 1) { 'the other model was not selected' } }
+                foreach ($layout in $layouts) {
+                    Test-WCase "W-model-press-$layout" "in $layout a press of the start from before another model was selected does not start that model" { & $entryCase {
+                        foreach ($by in 'mouse', 'Return', 'Space') {
+                            $no = @(& $entryReady $layout 'start'); if ($no) { return $no }
+                            $late = Find-WButton $primary[$layout]; $time = [long][Environment]::TickCount - 5000
+                            $no = @(& $entryWait $entryOther); if ($no) { return $no }
+                            $late = Find-WButton $primary[$layout]; if (-not $late -or -not $late.IsEnabled) { return 'the start is not ready after the change' }
+                            & $entryNothing { & $press $late $by $time } $by
+                        }
+                    } }
+                    Test-WCase "W-model-old-$layout" "in $layout a late click of the start that was drawn for one model does not start another one" { & $entryCase {
+                        $no = @(& $entryReady $layout 'start'); if ($no) { return $no }
+                        $late = Find-WButton $primary[$layout]; if (-not $late -or -not $late.IsEnabled) { return 'the start is not ready before' }
+                        $no = @(& $entryOther); if ($no) { return $no }
+                        & $entryNothing { [void]$onClick.Invoke($late, $null) } 'the old start'
+                    } }
+                    Test-WCase "W-model-fresh-$layout" "in $layout a new click, press or key after another model was selected starts that model one time" { & $entryCase {
+                        foreach ($by in 'mouse', 'Return', 'Space', 'reader') {
+                            $no = @(& $entryReady $layout 'start'; & $entryOther); if ($no) { return $no }
+                            $late = Find-WButton $primary[$layout]; $time = [long][Environment]::TickCount + 60000
+                            & $entryWorks { if ($by -ceq 'reader') { [void]$onClick.Invoke($late, $null) } else { & $press $late $by $time } } $layout 'start' $by
+                        }
+                    } }
+                }
+                Test-WCase 'W-model-twin' 'a press from before the change does not start the other model, also when both have the same name and size on Home' { & $entryCase {
+                    foreach ($by in 'mouse', 'Return') {
+                        $no = @(& $entryReady 'Normal' 'start'); if ($no) { return $no }
+                        $ui.ModelBox.Items.Clear(); foreach ($item in $entryItems) { [void]$ui.ModelBox.Items.Add([pscustomobject]@{ Label = $entryItems[0].Label; Path = $item.Path; Mmproj = $null; Name = $entryItems[0].Name }) }
+                        $ui.ModelBox.SelectedIndex = 0; $text = Get-WHomeText; $time = [long][Environment]::TickCount - 5000
+                        $no = @(& $entryWait $entryOther); if ($no) { return $no }
+                        if ((Get-WHomeText) -cne $text) { 'Home tells the two models apart' }
+                        $late = Find-WButton $primary.Normal; & $entryNothing { & $press $late $by $time } $by
+                    }
+                } }
+                Test-WCase 'W-words-press' 'a press from before the words of the start changed with the layout starts nothing, and a new one starts one server' { & $entryCase {
+                    foreach ($way in @('Simple', 'Normal'), @('Developer', 'Simple')) { foreach ($by in 'mouse', 'Return', 'Space') {
+                        $no = @(& $entryReady $way[0] 'start'); if ($no) { return $no }
+                        $time = [long][Environment]::TickCount - 5000
+                        $no = @(& $entryWait { Select-WLayout $way[1] }); if ($no) { return $no }
+                        $late = Find-WButton $primary[$way[1]]; if (-not $late) { return 'the words did not change' }
+                        & $entryNothing { & $press $late $by $time } "$($way -join ' to '), $by"
+                        if ($script:state -cne 'Stopped') { continue }
+                        $time = [long][Environment]::TickCount + 60000
+                        & $entryWorks { & $press $late $by $time } $way[1] 'start' "$($way -join ' to '), a new $by"
+                    } }
+                } }
+                $entryTurn = { & $entryHide; & $entryShow }
+                foreach ($kind in 'start', 'open', 'find') {
+                    Test-WCase "W-return-press-$kind" "a press from before Forge went to the tray does nothing after the window came back ($kind)" { & $entryCase {
+                        foreach ($layout in $layouts) { foreach ($by in 'mouse', 'Return', 'Space') {
+                            $no = @(& $entryReady $layout $kind); if ($no) { return $no }
+                            $time = [long][Environment]::TickCount - 5000; $no = @(& $entryWait $entryTurn); if ($no) { return $no }
+                            $late = Find-WButton (& $entryWords $layout $kind); if (-not $late -or -not $late.IsEnabled) { return "$($layout): the button is not ready" }
+                            & $entryNothing { & $press $late $by $time } "$layout, $by"
+                        } }
+                    } }
+                    Test-WCase "W-return-fresh-$kind" "a new press after the window came back does its work one time ($kind)" { & $entryCase {
+                        foreach ($layout in $layouts) { foreach ($by in 'mouse', 'Return', 'Space') {
+                            $no = @(& $entryReady $layout $kind; & $entryTurn); if ($no) { return $no }
+                            $late = Find-WButton (& $entryWords $layout $kind); if (-not $late) { return "$($layout): the button is not ready" }
+                            $time = [long][Environment]::TickCount + 60000
+                            & $entryWorks { & $press $late $by $time } $layout $kind "$layout, $by"
+                        } }
+                    } }
+                }
+                foreach ($layout in $layouts) {
+                    Test-WCase "W-return-press-cards-$layout" "in $layout a press of a task or of another entry from before Forge went to the tray does nothing after the window came back" { & $entryCase {
+                        foreach ($card in $entryCards[$layout]) {
+                            $no = @(& $entryReady $layout 'start'); if ($no) { return $no }
+                            $time = [long][Environment]::TickCount - 5000; $no = @(& $entryWait $entryTurn); if ($no) { return $no }
+                            $late = $ui[$card]; & $entryNothing { & $press $late 'mouse' $time } $card
+                        }
+                    } }
+                    Test-WCase "W-return-fresh-cards-$layout" "in $layout a new press of each task and entry after the window came back does its work one time" { & $entryCase {
+                        foreach ($card in $entryCards[$layout]) {
+                            $no = @(& $entryReady $layout 'start'; & $entryTurn); if ($no) { return $no }
+                            $late = $ui[$card]; $time = [long][Environment]::TickCount + 60000; & $entryCardWorks { & $press $late 'mouse' $time } $card $card
+                        }
+                    } }
+                }
+
+                # 6d. the reason on Home is the one of now, also when it takes the place of a refusal
+                $entryReason = { param([string]$what, [int]$told)
+                    foreach ($i in 1..3) { Update-Home }
+                    $now = Get-StartConflict; $text = [string]$ui.HomeReason.Text; $button = Find-WButton $primary[$layout]
+                    if (-not $now) { return "$($what): no work runs" }
+                    if (-not $text.EndsWith($now, [StringComparison]::Ordinal) -or -not (Test-WShown $ui.HomeReason)) { "$($what): the reason in view is not the one of the work that runs" }
+                    if (-not $button -or $button.IsEnabled) { "$($what): the start can be pressed" }
+                    if ($button -and -not (Get-WHelp $button).EndsWith($now, [StringComparison]::Ordinal)) { "$($what): the start gives another reason" }
+                    if ($script:wLog.Told.Count -ne $told) { "$($what): spoken $($script:wLog.Told.Count) times, want $told" }
+                    $last = $script:wLog.Told | Select-Object -Last 1; if (-not $last -or -not $last.Text.EndsWith($now, [StringComparison]::Ordinal)) { "$($what): the last spoken reason is not the one of the work that runs" }
+                    if ($text -match '[A-Za-z]:\\' -or $text.Contains('forge-check') -or $text.Contains('--')) { "$($what): a path or an option is in the reason" }
+                }
+                $entryIdle = { param([string]$what, [string]$gone)
+                    foreach ($i in 1..3) { Update-Home }
+                    $button = Find-WButton $primary[$layout]
+                    if (-not $button -or -not $button.IsEnabled) { "$($what): the start did not come back" }
+                    if ($gone -and (Get-WHomeText).Contains($gone)) { "$($what): the reason stays after the work" }
+                }
+                $entryNo = { # a question about the memory that gets the answer No
+                    $script:wLog.Answer = $false; $script:wLog.Told.Clear(); Invoke-WPress (Find-WButton $primary[$layout])
+                    if ($script:wLog.Starts.Count -or $script:wLog.Calls -cnotcontains 'Confirm-User') { 'the No did not come' }
+                    if ($ui.HomeReason.Text -cnotmatch 'commit memory') { 'Home does not tell the No' }
+                }
+                foreach ($layout in $layouts) {
+                    Test-WCase "W-reason-keep-$layout" "in $layout the reason of a No to the question stays while it holds, is spoken one time, and a new start is possible" { & $entryCase { & $withSay $false {
+                        $no = @(& $entryReady $layout 'start'; & $entryNo); if ($no) { return $no }
+                        & $entryIdle 'after the No' ''
+                        if ($ui.HomeReason.Text -cnotmatch 'commit memory' -or -not (Test-WShown $ui.HomeReason)) { 'the reason went away' }
+                        if ($script:wLog.Told.Count -ne 1) { "spoken $($script:wLog.Told.Count) times, want 1" }
+                        $script:wLog.Answer = $true; $late = Find-WButton $primary[$layout]; & $entryWorks { [void]$onClick.Invoke($late, $null) } $layout 'start' 'a new start'
+                    } } }
+                    Test-WCase "W-reason-memory-$layout" "in $layout an update that begins after a No to the question gives its own reason, one time" { & $entryCase { & $withSay $false {
+                        $no = @(& $entryReady $layout 'start'; & $entryNo); if ($no) { return $no }
+                        $script:upd = 'building'; & $entryReason 'the update' 2
+                        $gone = Get-StartConflict; $script:upd = 'unknown'; & $entryIdle 'after the update' $gone
+                        $script:wLog.Answer = $true; $late = Find-WButton $primary[$layout]; & $entryWorks { [void]$onClick.Invoke($late, $null) } $layout 'start' 'a new start'
+                    } } }
+                    Test-WCase "W-reason-swap-$layout" "in $layout a refusal for one work gives way to the reason of the next work, in both directions" { & $entryCase { & $withSay $false {
+                        $works = @{ Name = 'the download'; Set = { $script:upd = 'unknown'; $script:activeTransfer = @{ Name = 'made-up' } } }, @{ Name = 'the update'; Set = { $script:activeTransfer = $null; $script:upd = 'building' } }
+                        foreach ($way in @(0, 1), @(1, 0)) {
+                            $no = @(& $entryReady $layout 'start'); if ($no) { return $no }
+                            $script:wLog.Told.Clear(); & $works[$way[0]].Set; Invoke-WPress $ui.StartBtn
+                            if ($script:wLog.Starts.Count) { return 'the refused start went on' }
+                            if ($ui.HomeReason.Text -cnotmatch '^Not started\.') { return 'the start was not refused' }
+                            & $entryReason "$($works[$way[0]].Name) first" 1
+                            & $works[$way[1]].Set; & $entryReason "$($works[$way[1]].Name) next" 2
+                            $gone = Get-StartConflict; $script:upd = 'unknown'; $script:activeTransfer = $null; & $entryIdle "after $($works[$way[1]].Name)" $gone
+                        }
+                    } } }
+                    Test-WCase "W-reason-focus-$layout" "in $layout the focus goes from a start that is turned off to a control in view, never to a start, and a new press works when the work is over" { & $entryCase {
+                        $no = @(& $entryReady $layout 'start'); if ($no) { return $no }
+                        $late = Find-WButton $primary[$layout]; Set-WFocus $late; if (-not [object]::ReferenceEquals((Get-WFocus), $late)) { return 'the start did not take the focus' }
+                        $script:step = @{ Name = 'made-up' }; Update-Home; $focus = Get-WFocus
+                        if ($late.IsEnabled) { 'the start can be pressed' }
+                        if (-not $focus -or -not (Test-WShown $focus) -or -not $focus.Focusable -or -not $focus.IsEnabled) { 'the focus is on no control that can be used' }
+                        if ([object]::ReferenceEquals($focus, $ui.StartBtn)) { 'the focus went to Start at the top' }
+                        $script:step = $null; Update-Home
+                        if ([object]::ReferenceEquals((Get-WFocus), (Find-WButton $primary[$layout]))) { 'the focus is on the start when the work is over' }
+                        $late = Find-WButton $primary[$layout]; $time = [long][Environment]::TickCount + 60000
+                        & $entryWorks { & $press $late 'Return' $time } $layout 'start' 'a new key'
+                    } }
+                }
+
+                # 6e. A window that did not change for a little more than half of the round of the clock. The time of the change is set by
+                # hand at that distance, and the press has the time of now. No clock of Windows is touched, and nothing waits.
+                $entryLong = { param([string]$kind, [string]$by, [long]$age, [long]$press32, [bool]$good)
+                    $no = @(& $entryReady 'Simple' $kind); if ($no) { return $no }
+                    $late = Find-WButton (& $entryWords 'Simple' $kind); if (-not $late -or -not $late.IsEnabled) { return 'the button is not ready' }
+                    $now = [long][Environment]::TickCount; $no = @(& $entryShown ($now - $age)); if ($no) { return $no }
+                    $time = $now - $press32; $act = { if ($by -ceq 'reader') { [void]$onClick.Invoke($late, $null) } else { & $press $late $by $time } }
+                    if ($good) { & $entryWorks $act 'Simple' $kind $by } else { & $entryNothing $act $by }
+                }
+                $entryFar = 2147483648 + 5000
+                foreach ($kind in 'start', 'open') {
+                    Test-WCase "W-long-$kind" "a new press counts in a window that did not change for more than 24 days ($kind)" { & $entryCase { foreach ($by in 'mouse', 'Return', 'Space') { & $entryLong $kind $by $entryFar 0 $true } } }
+                    Test-WCase "W-long-near-$kind" "a new press counts in a window that did not change for a little less than half of the round ($kind)" { & $entryCase { foreach ($by in 'mouse', 'Return', 'Space') { & $entryLong $kind $by (2147483648 - 5000) 0 $true } } }
+                    Test-WCase "W-long-reader-$kind" "a click of a screen reader counts in a window that did not change for more than 24 days ($kind)" { & $entryCase { & $entryLong $kind 'reader' $entryFar 0 $true } }
+                    Test-WCase "W-long-old-$kind" "a press from before the change, or of the same time, does nothing, also a long time after it ($kind)" { & $entryCase { foreach ($by in 'mouse', 'Return', 'Space') { foreach ($more in 1000, 0) { & $entryLong $kind $by $entryFar ($entryFar + $more) $false } } } }
+                    Test-WCase "W-long-held-$kind" "a key that is held down does nothing, also a long time after the change ($kind)" { & $entryCase { foreach ($by in 'held Return', 'held Space') { & $entryLong $kind $by $entryFar 0 $false } } }
+                }
+
+                # ---- 7. one timeline for the clock, a new model with the same path, and a task that is no longer in view ----
+                # 7a. A press, the change of Home and the time of now, all made by hand and on one line. Forge can take the time of now from
+                # $script:readHomeTick when there is such a reader. A Forge that does not ask it compares with the real clock.
+                $tickHad = [bool](Get-Variable -Name readHomeTick -Scope Script -ErrorAction Ignore); $tickWas = if ($tickHad) { $script:readHomeTick }
+                $tickPress = { param([string]$tickKind, [string]$tickBy, [long]$tickShown, [long]$tickPressed, [long]$tickNow, [bool]$tickGood)
+                    $no = @(& $entryReady 'Simple' $(if ($tickKind -ceq 'card') { 'start' } else { $tickKind })); if ($no) { return $no }
+                    $tickButton = if ($tickKind -ceq 'card') { $ui.HomeCardSpeed } else { Find-WButton (& $entryWords 'Simple' $tickKind) }
+                    if (-not $tickButton -or -not $tickButton.IsEnabled -or -not (Test-WShown $tickButton)) { return 'the button is not ready' }
+                    $no = @(& $entryShown $tickShown); if ($no) { return $no }
+                    try {
+                        $script:wLog.Tick = & $wClock $tickNow; $script:readHomeTick = { $script:wLog.Tick }
+                        $tickAct = { & $press $tickButton $tickBy $tickPressed }
+                        if (-not $tickGood) { & $entryNothing $tickAct $tickBy }
+                        elseif ($tickKind -ceq 'card') { & $entryCardWorks $tickAct 'HomeCardSpeed' $tickBy }
+                        else { & $entryWorks $tickAct 'Simple' $tickKind $tickBy }
+                    } finally {
+                        if ($tickHad) { $script:readHomeTick = $tickWas } else { Remove-Variable -Name readHomeTick -Scope Script -ErrorAction Ignore }
+                        $script:wLog.Remove('Tick')
+                    }
+                }
+                # Shown, Pressed and Now of one line. The first change lies 50 minutes ahead of the real clock, and its press 10 minutes behind.
+                $tickLines = {
+                    $tickShift = [long][Environment]::TickCount - 2000000; $tickFar = 2147483648 + 60000
+                    @{ Id = 'hour'; What = 'a press from one hour before the change does nothing'; Good = $false; Shown = $tickShift + 5000000; Pressed = $tickShift + 1400000; Now = $tickShift + 5000100 }
+                    @{ Id = 'new'; What = 'a press just after the change counts'; Good = $true; Shown = $tickShift + 5000000; Pressed = $tickShift + 5000050; Now = $tickShift + 5000100 }
+                    @{ Id = 'tie'; What = 'a press of the same time as the change does nothing'; Good = $false; Shown = $tickShift + 5000000; Pressed = $tickShift + 5000000; Now = $tickShift + 5000100 }
+                    @{ Id = 'edge-old'; What = 'a press from one hour before a change that came after the end of the clock does nothing'; Good = $false; Shown = 2147483648 + 1000000; Pressed = 2147483648 - 2600000; Now = 2147483648 + 1000100 }
+                    @{ Id = 'edge-new'; What = 'a press after the end of the clock counts when the change came before it'; Good = $true; Shown = 2147483648 - 50; Pressed = 2147483648 + 10; Now = 2147483648 + 50 }
+                    @{ Id = 'far-new'; What = 'a new press counts more than half of the round after the change'; Good = $true; Shown = $tickShift + 5000000; Pressed = $tickShift + 5000000 + $tickFar - 50; Now = $tickShift + 5000000 + $tickFar }
+                    @{ Id = 'far-old'; What = 'a press from one hour before the change does nothing more than half of the round after it'; Good = $false; Shown = $tickShift + 5000000; Pressed = $tickShift + 1400000; Now = $tickShift + 5000000 + $tickFar }
+                }
+                foreach ($tickCase in @(& $tickLines)) {
+                    foreach ($tickOn in 'start', 'open', 'card') {
+                        Test-WCase "W-tick-$($tickCase.Id)-$tickOn" "on one made-up line of time $($tickCase.What) ($tickOn)" { & $entryCase {
+                            foreach ($tickKey in 'mouse', 'Return', 'Space') {
+                                $tickSpot = @(& $tickLines | Where-Object { $_.Id -ceq $tickCase.Id })[0]
+                                & $tickPress $tickOn $tickKey $tickSpot.Shown $tickSpot.Pressed $tickSpot.Now $tickSpot.Good
+                            }
+                        } }
+                    }
+                }
+                $tickNowHas = [bool](Get-Variable -Name readHomeTick -Scope Script -ErrorAction Ignore)
+                Assert-Check ($tickNowHas -eq $tickHad -and (-not $tickHad -or [object]::ReferenceEquals($script:readHomeTick, $tickWas))) 'the cases of the clock leave no reader of the time behind, or the one from before (W-tick-back)'
+
+                # 7b. A rescan gives a new object for the same file. The real Update-Models runs with a made-up list, so no folder is read: the
+                # signature is given, and the list is a copy of each model. A question runs in the window, so its block uses only $script: values.
+                $twinOuter = @((Get-Item 'function:Get-Models').ScriptBlock.ToString(), $script:modelsSignature, $script:modelsBoxDir)
+                $twinCase = { param([scriptblock]$twinBody)
+                    & $entryCase {
+                        $twinList = (Get-Item 'function:Get-Models').ScriptBlock; $twinMarks = @($script:modelsSignature, $script:modelsBoxDir)
+                        try {
+                            $script:wLog.Scan = $keep.Functions['Update-Models']; $script:wLog.Next = @()
+                            Set-Item 'function:script:Get-Models' { return $script:wLog.Next }
+                            & $twinBody
+                        } finally {
+                            Set-Item 'function:script:Get-Models' $twinList; $script:modelsSignature = $twinMarks[0]; $script:modelsBoxDir = $twinMarks[1]
+                            foreach ($twinName in 'Scan', 'Next', 'Was') { $script:wLog.Remove($twinName) }
+                        }
+                    }
+                }
+                $twinScan = {
+                    $script:wLog.Was = $ui.ModelBox.SelectedItem
+                    if (-not [object]::ReferenceEquals($ui.ModelBox.SelectedItem, $script:wLog.Was)) { 'one model does not count as the same object' }
+                    $script:wLog.Next = @(foreach ($m in $ui.ModelBox.Items) { [pscustomobject]@{ Label = $m.Label; Path = $m.Path; Mmproj = $m.Mmproj; Name = $m.Name } })
+                    [void]@(& $script:wLog.Scan '')
+                    $now = $ui.ModelBox.SelectedItem
+                    if (-not $now -or [object]::ReferenceEquals($now, $script:wLog.Was)) { 'the rescan did not give a new object' }
+                    foreach ($part in 'Path', 'Label', 'Name') { if ([string]$now.$part -cne [string]$script:wLog.Was.$part) { "the new object has another $part" } }
+                }
+                $twinAway = { Open-WPage 'Update'; & $twinScan; Open-WPage 'Home' }
+                $twinReady = { param($twinButton, [string]$twinWhat) if (-not $twinButton -or -not (Test-WShown $twinButton) -or -not $twinButton.IsEnabled) { "$($twinWhat): the start is not there, not in view or turned off" } }
+                foreach ($layout in $layouts) {
+                    foreach ($twinWay in @(@{ Id = 'open'; What = 'while Home is open'; Go = $twinScan }, @{ Id = 'away'; What = 'while another page is open'; Go = $twinAway })) {
+                        Test-WCase "W-same-old-$($twinWay.Id)-$layout" "in $layout a late click of the start from before a rescan $($twinWay.What) does not start the new object of the same file" { & $twinCase {
+                            $no = @(& $entryReady $layout 'start'); if ($no) { return $no }
+                            $late = Find-WButton $primary[$layout]; if (-not $late -or -not $late.IsEnabled) { return 'the start is not ready before' }
+                            $no = @(& $twinWay.Go); if ($no) { return $no }
+                            & $entryNothing { [void]$onClick.Invoke($late, $null) } 'the old start'
+                        } }
+                        Test-WCase "W-same-press-$($twinWay.Id)-$layout" "in $layout a press from before a rescan $($twinWay.What) does not start the new object of the same file" { & $twinCase {
+                            foreach ($by in 'mouse', 'Return', 'Space') {
+                                $no = @(& $entryReady $layout 'start'); if ($no) { return $no }
+                                $time = [long][Environment]::TickCount - 5000; $no = @(& $entryWait $twinWay.Go); if ($no) { return $no }
+                                $late = Find-WButton $primary[$layout]; if (-not $late -or -not $late.IsEnabled) { return 'the start is not ready after the rescan' }
+                                & $entryNothing { & $press $late $by $time } $by
+                            }
+                        } }
+                        Test-WCase "W-same-fresh-$($twinWay.Id)-$layout" "in $layout a new click, press or key after a rescan $($twinWay.What) starts one server" { & $twinCase {
+                            foreach ($by in 'mouse', 'Return', 'Space', 'reader') {
+                                $no = @(& $entryReady $layout 'start'; & $twinWay.Go); if ($no) { return $no }
+                                $late = Find-WButton $primary[$layout]; $time = [long][Environment]::TickCount + 60000; $no = @(& $twinReady $late $by); if ($no) { return $no }
+                                & $entryWorks { if ($by -ceq 'reader') { [void]$onClick.Invoke($late, $null) } else { & $press $late $by $time } } $layout 'start' $by
+                            }
+                        } }
+                    }
+                    Test-WCase "W-same-ask-$layout" "in $layout a Yes that comes after a rescan gave a new object of the same file starts nothing and opens no page, and a new start works one time" { & $twinCase {
+                        $no = @(& $entryReady $layout 'start'); if ($no) { return $no }
+                        $late = Find-WButton $primary[$layout]; $no = @(& $twinReady $late 'before the question'); if ($no) { return $no }
+                        & $entryAsk $layout $late $twinScan $false 'PageHome'
+                        if ($script:state -cne 'Stopped') { return }
+                        $late = Find-WButton $primary[$layout]; $no = @(& $twinReady $late 'a new start'); if ($no) { return $no }
+                        & $entryWorks { [void]$onClick.Invoke($late, $null) } $layout 'start' 'a new start'
+                    } }
+                    Test-WCase "W-same-keep-$layout" "in $layout Home keeps the start and its focus while the same object stays selected, also after another page, and that start works one time" { & $twinCase {
+                        $no = @(& $entryReady $layout 'start'); if ($no) { return $no }
+                        $late = Find-WButton $primary[$layout]; $no = @(& $twinReady $late 'before the redraw'); if ($no) { return $no }
+                        Set-WFocus $late
+                        foreach ($i in 1..3) { Update-Home }
+                        if (-not [object]::ReferenceEquals((Find-WButton $primary[$layout]), $late)) { 'a redraw replaced the start' }
+                        if (-not [object]::ReferenceEquals((Get-WFocus), $late)) { 'a redraw moved the focus' }
+                        $no = @(Open-WPage 'Update'; Open-WPage 'Home'); if ($no) { return $no }
+                        if (-not [object]::ReferenceEquals((Find-WButton $primary[$layout]), $late)) { 'another page replaced the start' }
+                        $no = @(& $twinReady $late 'the kept start'); if ($no) { return $no }
+                        & $entryWorks { [void]$onClick.Invoke($late, $null) } $layout 'start' 'the kept start'
+                    } }
+                    Test-WCase "W-same-focus-$layout" "in $layout the focus on the start goes to a control in view after a rescan, never to a start" { & $twinCase {
+                        foreach ($twinGo in $twinScan, $twinAway) {
+                            $no = @(& $entryReady $layout 'start'); if ($no) { return $no }
+                            $twinPath = if ([object]::ReferenceEquals($twinGo, $twinScan)) { 'Home open' } else { 'another page open' }
+                            $late = Find-WButton $primary[$layout]; $no = @(& $twinReady $late "$twinPath, before the rescan"); if ($no) { return $no }
+                            Set-WFocus $late; if (-not [object]::ReferenceEquals((Get-WFocus), $late)) { return "$($twinPath): the start did not take the focus" }
+                            $no = @(& $twinGo); if ($no) { return $no }
+                            $focus = Get-WFocus; $late = Find-WButton $primary[$layout]; & $twinReady $late "$twinPath, after the rescan"
+                            if ([object]::ReferenceEquals($focus, $late)) { "$($twinPath): the focus is on the start in view" }
+                            if (-not $focus -or -not (Test-WShown $focus) -or -not $focus.Focusable -or -not $focus.IsEnabled) { 'the focus is on no control that can be used' }
+                            if ([object]::ReferenceEquals($focus, $ui.StartBtn)) { 'the focus went to Start at the top' }
+                        }
+                    } }
+                    Test-WCase "W-same-back-$layout" "in $layout a late click of the start does nothing after another model was selected and the first one came back" { & $twinCase {
+                        $no = @(& $entryReady $layout 'start'); if ($no) { return $no }
+                        $late = Find-WButton $primary[$layout]; $twinFirst = $ui.ModelBox.SelectedItem
+                        $ui.ModelBox.SelectedIndex = 1; $ui.ModelBox.SelectedIndex = 0
+                        if (-not [object]::ReferenceEquals($ui.ModelBox.SelectedItem, $twinFirst)) { return 'the first model did not come back' }
+                        & $entryNothing { [void]$onClick.Invoke($late, $null) } 'the old start'
+                        $late = Find-WButton $primary[$layout]; $no = @(& $twinReady $late 'the start in view'); if ($no) { return $no }
+                        & $entryWorks { [void]$onClick.Invoke($late, $null) } $layout 'start' 'the start in view'
+                    } }
+                }
+                Test-WCase 'W-same-ask-top' 'Start at the top does not depend on Home: its Yes counts also after a rescan gave a new object of the same file' { & $twinCase {
+                    $no = @(& $entryReady 'Normal' 'start'); if ($no) { return $no }
+                    $no = @(& $twinReady $ui.StartBtn 'Start at the top'); if ($no) { return $no }
+                    & $entryAsk 'Normal' $ui.StartBtn $twinScan $true 'PageHome'
+                } }
+                $twinLeft = @(if ((Get-Item 'function:Get-Models').ScriptBlock.ToString() -cne $twinOuter[0]) { 'the list of models' }; if (-not [object]::Equals($script:modelsSignature, $twinOuter[1])) { 'the signature' }; if (-not [object]::Equals($script:modelsBoxDir, $twinOuter[2])) { 'the folder of the box' })
+                Assert-Check (-not $twinLeft.Count) "the cases of the rescan put back the list of models and what the box remembers of its folder (W-same-restore, left [$($twinLeft -join ', ')])"
+
+                # 7c. a task or another entry of Home that the user cannot see any more
+                $goneBy = { param($goneButton, [string]$goneHow, [long]$goneTime) if ($goneHow -ceq 'reader') { [void]$onClick.Invoke($goneButton, $null) } else { & $press $goneButton $goneHow $goneTime } }
+                foreach ($gonePair in @(@{ From = 'Simple'; To = 'Normal' }, @{ From = 'Simple'; To = 'Developer' }, @{ From = 'Normal'; To = 'Simple' }, @{ From = 'Developer'; To = 'Simple' }, @{ From = 'Developer'; To = 'Normal' })) {
+                    Test-WCase "W-gone-$($gonePair.From)-$($gonePair.To)" "a click, press or key of each entry that only $($gonePair.From) shows does nothing after the change to $($gonePair.To)" { & $entryCase {
+                        $goneCards = @($entryCards[$gonePair.From] | Where-Object { $_ -cnotin $entryCards[$gonePair.To] }); if (-not $goneCards.Count) { return 'no entry goes away' }
+                        foreach ($card in $goneCards) { foreach ($by in 'reader', 'mouse', 'Return', 'Space') {
+                            $no = @(& $entryReady $gonePair.From 'start'); if ($no) { return $no }
+                            $late = $ui[$card]; if (-not (Test-WShown $late) -or -not $late.IsEnabled) { return "$card is not ready before" }
+                            $no = @(Select-WLayout $gonePair.To); if ($no) { return $no }
+                            if (Test-WShown $late) { return "$card is still in view" }
+                            $time = [long][Environment]::TickCount + 60000; & $entryNothing { & $goneBy $late $by $time } "$card, $by"
+                        } }
+                    } }
+                    Test-WCase "W-gone-fresh-$($gonePair.From)-$($gonePair.To)" "each entry that $($gonePair.To) shows after $($gonePair.From) does its work one time" { & $entryCase {
+                        foreach ($card in $entryCards[$gonePair.To]) { foreach ($by in 'reader', 'mouse', 'Return', 'Space') {
+                            $no = @(& $entryReady $gonePair.From 'start'; Select-WLayout $gonePair.To); if ($no) { return $no }
+                            $late = $ui[$card]; if (-not (Test-WShown $late) -or -not $late.IsEnabled) { return "$card is not ready" }
+                            $time = [long][Environment]::TickCount + 60000; & $entryCardWorks { & $goneBy $late $by $time } $card "$card, $by"
+                        } }
+                    } }
+                }
+                foreach ($layout in $layouts) {
+                    Test-WCase "W-gone-part-$layout" "in $layout a click, press or key of each entry does nothing while the part of Home that holds it is hidden" { & $entryCase {
+                        foreach ($card in $entryCards[$layout]) { foreach ($by in 'reader', 'mouse', 'Return', 'Space') {
+                            $no = @(& $entryReady $layout 'start'); if ($no) { return $no }
+                            $late = $ui[$card]; if (-not (Test-WShown $late) -or -not $late.IsEnabled) { return "$card is not ready before" }
+                            $goneHolder = $late.Parent; $goneWas = $goneHolder.ReadLocalValue([Windows.UIElement]::VisibilityProperty)
+                            try {
+                                $goneHolder.Visibility = 'Collapsed'; if ($late.Visibility -ne 'Visible' -or (Test-WShown $late)) { return "$card is not hidden by its holder" }
+                                $time = [long][Environment]::TickCount + 60000; & $entryNothing { & $goneBy $late $by $time } "$card, $by"
+                            } finally {
+                                if ([object]::ReferenceEquals($goneWas, [Windows.DependencyProperty]::UnsetValue)) { $goneHolder.ClearValue([Windows.UIElement]::VisibilityProperty) } else { $goneHolder.SetValue([Windows.UIElement]::VisibilityProperty, $goneWas) }
+                            }
+                        } }
+                    } }
+                    Test-WCase "W-gone-keys-$layout" "in $layout a press or key of each entry does nothing in the tray, after another page opened and under the view of the layouts" { & $entryCase {
+                        foreach ($gonePlace in @(@{ Id = 'tray'; Go = $entryHide }, @{ Id = 'page'; Go = { Open-WPage 'Update' } }, @{ Id = 'view'; Go = { if (-not (& $openChooser)) { 'the view did not open' } } })) {
+                            foreach ($card in $entryCards[$layout]) { foreach ($by in 'mouse', 'Return', 'Space') {
+                                $no = @(& $entryReady $layout 'start'); if ($no) { return $no }
+                                $late = $ui[$card]; $no = @(& $gonePlace.Go); if ($no) { return $no }
+                                $time = [long][Environment]::TickCount + 60000; & $entryNothing { & $goneBy $late $by $time } "$($gonePlace.Id), $card, $by"
+                            } }
+                        }
+                    } }
+                    Test-WCase "W-gone-return-$layout" "in $layout an old key and a held key of each entry do nothing after the window came back from the tray, and a new key works one time" { & $entryCase {
+                        foreach ($card in $entryCards[$layout]) {
+                            foreach ($by in 'Return', 'Space', 'held Return', 'held Space') {
+                                $no = @(& $entryReady $layout 'start'); if ($no) { return $no }
+                                $time = [long][Environment]::TickCount + $(if ($by.StartsWith('held')) { 60000 } else { -5000 })
+                                $no = @(& $entryWait $entryTurn); if ($no) { return $no }
+                                $late = $ui[$card]; & $entryNothing { & $press $late $by $time } "$card, $by"
+                            }
+                            foreach ($by in 'Return', 'Space') {
+                                $no = @(& $entryReady $layout 'start'; & $entryTurn); if ($no) { return $no }
+                                $late = $ui[$card]; $time = [long][Environment]::TickCount + 60000; & $entryCardWorks { & $press $late $by $time } $card "$card, a new $by"
+                            }
+                        }
+                    } }
+                    Test-WCase "W-gone-model-$layout" "in $layout a late click, press or key of Change model does nothing after the last model went away, and while a server runs" { & $entryCase {
+                        foreach ($goneState in @(@{ Id = 'no model'; Go = { $ui.ModelBox.Items.Clear() } }, @{ Id = 'a server'; Go = { & $serverIs $true } })) { foreach ($by in 'reader', 'mouse', 'Return', 'Space') {
+                            $no = @(& $entryReady $layout 'start'); if ($no) { return $no }
+                            $late = $ui.HomeModelBtn; if (-not (Test-WShown $late) -or -not $late.IsEnabled) { return 'Change model is not ready before' }
+                            & $goneState.Go; if ($late.IsEnabled) { "$($goneState.Id): Change model can still be pressed" }
+                            $time = [long][Environment]::TickCount + 60000; & $entryNothing { & $goneBy $late $by $time } "$($goneState.Id), $by"
+                        } }
+                    } }
+                }
+
+                # ---- 8. Home moves the focus by itself: a key that waited goes to the control that has the focus then ----
+                # The start has the focus, then a real change takes it away. The control that gets it is read, not assumed. WPF tells
+                # if Return is an action of that control. When it is not, only the event of the key is sent.
+                $handWays = @(@{ Id = 'away'; What = 'a rescan on another page'; Go = $twinAway; To = 'HomeModelBtn' }, @{ Id = 'open'; What = 'a rescan with Home open'; Go = $twinScan; To = 'NavHome' }
+                    @{ Id = 'model'; What = 'the choice of another model'; Go = $entryOther; To = 'HomeModelBtn' }, @{ Id = 'work'; What = 'other work that turns the start off'; Go = { $script:step = @{ Name = 'made-up' }; Update-Home }; To = 'HomeModelBtn' })
+                $handStart = { param([string]$layout, [bool]$handFresh = $true)
+                    if ($handFresh) { $no = @(& $entryReady $layout 'start'); if ($no) { return $no } }
+                    $handOld = Find-WButton $primary[$layout]; $no = @(& $twinReady $handOld 'before the change'); if ($no) { return $no }
+                    Set-WFocus $handOld; if (-not [object]::ReferenceEquals((Get-WFocus), $handOld)) { 'the start did not take the focus' }
+                }
+                $handTo = { param([string]$handName)
+                    $handGot = Get-WFocus
+                    if (-not [object]::ReferenceEquals($handGot, $ui[$handName])) { return "the focus is on [$($handGot.Name)], want [$handName]" }
+                    if (-not (Test-WShown $handGot) -or -not $handGot.IsEnabled -or -not $handGot.Focusable) { "[$handName] cannot be used" }
+                    if ([object]::ReferenceEquals($handGot, $ui.HomeStartBtn) -or [object]::ReferenceEquals($handGot, $ui.StartBtn)) { 'the focus is on a start' }
+                    if ($handName -ceq 'HomeModelBtn' -and -not [Windows.Input.KeyboardNavigation]::GetAcceptsReturn($handGot)) { 'Return is no action of Change model' }
+                }
+                $handPress = { param($handButton, [string]$handBy, [long]$handTime)
+                    if ($handBy.EndsWith('Return') -and -not [Windows.Input.KeyboardNavigation]::GetAcceptsReturn($handButton)) {
+                        $handEvent = & $keyEvent 'Return' $handTime ([Windows.Input.Keyboard]::PreviewKeyDownEvent); if ($handBy.StartsWith('held')) { [void]$wRepeat.Invoke($handEvent, @($true)) }
+                        $handButton.RaiseEvent($handEvent)
+                    } else { & $goneBy $handButton $handBy $handTime }
+                }
+                # All that Home remembers of its times goes back by the same amount, so the order of what happened stays.
+                $handBack = { param([long]$handAge) foreach ($name in & $entryTimeNames) { $handValue = (Get-Variable -Name $name -Scope Script).Value; if ($null -ne $handValue) { Set-Variable -Name $name -Value (& $wClock ([long]$handValue - $handAge)) -Scope Script } } }
+                foreach ($layout in $layouts) {
+                    foreach ($handWay in $handWays) {
+                        Test-WCase "W-focus-late-$($handWay.Id)-$layout" "in $layout Return and Space that were pressed on the start before $($handWay.What) do nothing on the control that has the focus then" { & $twinCase {
+                            foreach ($by in 'Return', 'Space') { foreach ($handAge in 5000, 0) {
+                                $no = @(& $handStart $layout); if ($no) { return $no }
+                                $time = [long][Environment]::TickCount - $handAge; $no = @(& $entryWait $handWay.Go; & $handTo $handWay.To); if ($no) { return $no }
+                                $late = Get-WFocus; & $entryNothing { & $handPress $late $by $time } "$by, $handAge ms before"
+                            } }
+                        } }
+                        Test-WCase "W-focus-new-$($handWay.Id)-$layout" "in $layout a new Return, Space, click and action of a screen reader do what the control is for after $($handWay.What) gave it the focus" { & $twinCase {
+                            foreach ($by in 'Return', 'Space', 'mouse', 'reader') {
+                                $no = @(& $handStart $layout; & $handWay.Go; & $handTo $handWay.To); if ($no) { return $no }
+                                $late = Get-WFocus; $time = [long][Environment]::TickCount + 60000
+                                if ($handWay.To -cne 'NavHome') { & $entryCardWorks { & $handPress $late $by $time } $handWay.To $by; continue }
+                                & $entryNothing { & $handPress $late $by $time } "$by, Home is open"
+                                $no = @(Open-WPage 'Update'); if ($no) { return $no }
+                                if ($by -ceq 'Return' -and -not [Windows.Input.KeyboardNavigation]::GetAcceptsReturn($late)) { & $entryNothing { & $handPress $late $by $time } "$by, another page is open"; continue }
+                                Clear-WCalls; & $watchOn $false; try { & $handPress $late $by $time } finally { $handRoute = @(& $watchOff) }
+                                & $routeIs $handRoute 'Home' 0 "$by, another page is open"; Get-WCallProblems
+                                if ((Get-WPages) -cne 'PageHome' -or (Get-WMarks) -cne 'Home') { "$($by): the entry of the menu did not open Home" }
+                            }
+                        } }
+                    }
+                    Test-WCase "W-focus-held-$layout" "in $layout a key that is held down on the start does nothing on the control that gets the focus" { & $twinCase {
+                        foreach ($handWay in $handWays) { foreach ($by in 'held Return', 'held Space') {
+                            $no = @(& $handStart $layout; & $handWay.Go; & $handTo $handWay.To); if ($no) { return $no }
+                            $late = Get-WFocus; $time = [long][Environment]::TickCount + 60000; & $entryNothing { & $handPress $late $by $time } "$($handWay.Id), $by"
+                        } }
+                    } }
+                    Test-WCase "W-focus-mouse-$layout" "in $layout a click on Change model from just before it got the focus counts, because a click goes to what is under the mouse" { & $twinCase {
+                        foreach ($handWay in $handWays) {
+                            if ($handWay.To -cne 'HomeModelBtn') { continue }
+                            $no = @(& $handStart $layout); if ($no) { return $no }
+                            $time = [long][Environment]::TickCount - 5000; $no = @(& $entryWait $handWay.Go; & $handTo $handWay.To); if ($no) { return $no }
+                            $late = Get-WFocus; & $entryCardWorks { & $handPress $late 'mouse' $time } 'HomeModelBtn' $handWay.Id
+                        }
+                    } }
+                    Test-WCase "W-focus-redraw-$layout" "in $layout a key from after the move of the focus counts, also when Home was drawn again or the layout changed before it came" { & $twinCase {
+                        foreach ($by in 'Return', 'Space') { foreach ($handDraw in 'redraw', 'layout') {
+                            $no = @(& $handStart $layout; & $twinAway; & $handTo 'HomeModelBtn'); if ($no) { return $no }
+                            & $handBack 3000; $time = [long][Environment]::TickCount - 1000
+                            if ($handDraw -ceq 'redraw') { foreach ($i in 1..3) { Update-Home } } else { $no = @(Select-WLayout $(if ($layout -ceq 'Simple') { 'Normal' } else { 'Simple' })); if ($no) { return $no } }
+                            $no = @(& $handTo 'HomeModelBtn'); if ($no) { return $no }
+                            $late = Get-WFocus; & $entryCardWorks { & $handPress $late $by $time } 'HomeModelBtn' "$handDraw, $by"
+                        } }
+                    } }
+                    Test-WCase "W-focus-own-$layout" "in $layout a key on Change model counts when the user put the focus there and only then another object or other work came" { & $twinCase {
+                        foreach ($handWay in $handWays) { foreach ($by in 'Return', 'Space') {
+                            if ($handWay.To -cne 'HomeModelBtn') { continue }
+                            $no = @(& $entryReady $layout 'start'); if ($no) { return $no }
+                            Set-WFocus $ui.HomeModelBtn; $time = [long][Environment]::TickCount - 5000; $no = @(& $entryWait $handWay.Go; & $handTo 'HomeModelBtn'); if ($no) { return $no }
+                            $late = Get-WFocus; & $entryCardWorks { & $handPress $late $by $time } 'HomeModelBtn' "$($handWay.Id), $by"
+                        } }
+                    } }
+                    Test-WCase "W-focus-tray-$layout" "in $layout a key from after the move of the focus but before the tray does nothing after the window came back, and a new one works" { & $twinCase {
+                        foreach ($by in 'Return', 'Space') {
+                            $no = @(& $handStart $layout; & $twinAway; & $handTo 'HomeModelBtn'); if ($no) { return $no }
+                            & $handBack 10000; $time = [long][Environment]::TickCount - 5000; $no = @(& $entryTurn; & $handTo 'HomeModelBtn'); if ($no) { return $no }
+                            $late = Get-WFocus; & $entryNothing { & $handPress $late $by $time } "$by from before the tray"
+                            $time = [long][Environment]::TickCount + 60000; & $entryCardWorks { & $handPress $late $by $time } 'HomeModelBtn' "a new $by"
+                        }
+                    } }
+                    Test-WCase "W-focus-aftertray-$layout" "in $layout a key from after the tray but before the move of the focus does nothing" { & $twinCase {
+                        foreach ($by in 'Return', 'Space') {
+                            $no = @(& $entryReady $layout 'start'; & $entryTurn; & $handStart $layout $false); if ($no) { return $no }
+                            & $handBack 10000; $time = [long][Environment]::TickCount - 5000; $no = @(& $twinAway; & $handTo 'HomeModelBtn'); if ($no) { return $no }
+                            $late = Get-WFocus; & $entryNothing { & $handPress $late $by $time } $by
+                        }
+                    } }
+                    Test-WCase "W-focus-twice-$layout" "in $layout a key on the new start from between two moves of the focus does nothing after the second one" { & $twinCase {
+                        foreach ($by in 'Return', 'Space') {
+                            $no = @(& $handStart $layout; & $twinAway; & $handTo 'HomeModelBtn'; & $handStart $layout $false); if ($no) { return $no }
+                            & $handBack 10000; $time = [long][Environment]::TickCount - 5000; $script:step = @{ Name = 'made-up' }; Update-Home
+                            $no = @(& $handTo 'HomeModelBtn'); if ($no) { return $no }
+                            $late = Get-WFocus; & $entryNothing { & $handPress $late $by $time } $by
+                        }
+                    } }
+                }
+                # The same lines of time as in 7a, for the move of the focus. The tray was used two hours before the move, so it stops no press here.
+                foreach ($handGood in $false, $true) {
+                    Test-WCase "W-focus-clock-$(if ($handGood) { 'new' } else { 'old' })" "on one made-up line of time a key from $(if ($handGood) { 'after the move of the focus counts' } else { 'before the move of the focus, or of the same time, does nothing' }), also over the end of the clock and after more than half of the round" { & $twinCase {
+                        foreach ($handId in @(& $tickLines | Where-Object { $_.Good -eq $handGood } | ForEach-Object { $_.Id })) { foreach ($by in 'Return', 'Space') {
+                            $no = @(& $handStart 'Simple'; & $twinAway; & $handTo 'HomeModelBtn'); if ($no) { return $no }
+                            $handLine = @(& $tickLines | Where-Object { $_.Id -ceq $handId })[0]; $handReader = $script:readHomeTick
+                            $no = @(& $entryShown $handLine.Shown); if ($no) { return $no }
+                            $script:homeHiddenAt = & $wClock ($handLine.Shown - 7200000)
+                            try {
+                                $script:wLog.Tick = & $wClock $handLine.Now; $script:readHomeTick = { $script:wLog.Tick }
+                                $late = Get-WFocus; $handAct = { & $handPress $late $by $handLine.Pressed }
+                                if ($handGood) { & $entryCardWorks $handAct 'HomeModelBtn' "$handId, $by" } else { & $entryNothing $handAct "$handId, $by" }
+                            } finally { $script:readHomeTick = $handReader; $script:wLog.Remove('Tick') }
+                            if (-not [object]::ReferenceEquals($script:readHomeTick, $handReader)) { 'the reader of the time did not come back' }
+                        } }
+                    } }
+                }
+
+                # ---- 9. the two views of the next step: Choose a model, and Quick actions ----
+                # The names, words and keys below are the agreed surface of the views. A view that is not there yet is named as that, and
+                # then nothing after it was tried. The first case tries the count on a made-up way that does not need the views.
+                $relayText = @(foreach ($name in 'Show-ModelChoice', 'Set-ShellFocus') { (Get-Item "function:$name").ScriptBlock.ToString() })
+                Test-WCase 'W-count-model' 'the count of the way to the list of models tells none, one and two calls apart, also with the same focus at the end, and puts the real functions back after an error' { & $entryCase {
+                    $no = @(& $entryReady 'Normal' 'start'); if ($no) { return $no }
+                    & $entryNothing { } 'no call'
+                    Use-WStandIn @{ 'Show-ModelChoice' = { Set-ShellFocus $ui.ModelBox } } {
+                        $sender = $ui.HomeModelBtn
+                        & $entryCardWorks { Show-ModelChoice } 'HomeModelBtn' 'one call'
+                        Set-WFocus $null; $got = @(& $entryCardWorks { Show-ModelChoice; Show-ModelChoice } 'HomeModelBtn' 'two calls')
+                        if ($got.Count -ne 1 -or $got[0] -cne "two calls: the way to the list of models was [$relayOnce,$relayOnce], want [$relayOnce]") { "two calls gave [$($got -join ' ; ')]" }
+                        if (-not [object]::ReferenceEquals((Get-WFocus), $ui.ModelBox)) { 'after two calls the focus is not the same as after one' }
+                        Set-WFocus $null; $got = @(& $entryNothing { Show-ModelChoice } 'a call that may not be')
+                        if (-not @($got | Where-Object { $_.Contains("was [$relayOnce], want []") }).Count) { 'one call where none may be was not seen' }
+                    }
+                    $stopped = $false
+                    try { & $watchOn $false; try { throw 'a made-up failure' } finally { [void]@(& $watchOff) } } catch { $stopped = $_.Exception.Message -ceq 'a made-up failure' }
+                    if (-not $stopped) { 'the made-up failure did not come out' }
+                    $script:wLog.Remove('RelayWas'); $i = 0
+                    foreach ($name in 'Show-ModelChoice', 'Set-ShellFocus') { if ((Get-Item "function:$name").ScriptBlock.ToString() -cne $relayText[$i++]) { "the real $name did not come back" } }
+                } }
+                # The first button in a part of Home that is hidden. The tasks have this case in 7c.
+                foreach ($layout in $layouts) {
+                    Test-WCase "W-gone-first-$layout" "in $layout a click, press or key of the start does nothing while the part of Home that holds it is hidden, and works one time when it is back" { & $entryCase {
+                        foreach ($by in 'reader', 'mouse', 'Return', 'Space') {
+                            $no = @(& $entryReady $layout 'start'); if ($no) { return $no }
+                            $late = Find-WButton $primary[$layout]; $no = @(& $twinReady $late 'before'); if ($no) { return $no }
+                            $sheetHold = $late.Parent; $sheetWas = $sheetHold.ReadLocalValue([Windows.UIElement]::VisibilityProperty); $time = [long][Environment]::TickCount + 60000
+                            try { $sheetHold.Visibility = 'Collapsed'; & $entryNothing { & $goneBy $late $by $time } "$by, hidden" }
+                            finally { if ([object]::ReferenceEquals($sheetWas, [Windows.DependencyProperty]::UnsetValue)) { $sheetHold.ClearValue([Windows.UIElement]::VisibilityProperty) } else { $sheetHold.SetValue([Windows.UIElement]::VisibilityProperty, $sheetWas) } }
+                            if ($script:state -cne 'Stopped') { continue }
+                            & $entryWorks { & $goneBy $late $by $time } $layout 'start' "$by, back in view"
+                        }
+                    } }
+                }
+
+                $sheetNames = @{ model = @{ Title = 'Choose a model'; Door = 'Change model'; Find = 'Search models'; Out = 'Cancel' }
+                    actions = @{ Title = 'Quick actions'; Door = 'All actions'; Find = 'Search actions'; Out = 'Back to workspace' } }
+                # The open view: the smallest part of the window that holds its title, its search and its way back
+                $sheetPart = { param([string]$sheetKind)
+                    $sheetAsk = $sheetNames[$sheetKind]; $sheetHead = Find-WControl $root ([Windows.Controls.TextBlock]) $sheetAsk.Title
+                    for ($sheetNode = $sheetHead; $sheetNode -and -not [object]::ReferenceEquals($sheetNode, $root); $sheetNode = [Windows.LogicalTreeHelper]::GetParent($sheetNode)) {
+                        $sheetBox = Find-WControl $sheetNode ([Windows.Controls.TextBox]) $sheetAsk.Find
+                        if ($sheetBox -and (Find-WButton $sheetAsk.Out $sheetNode)) { $script:wLog.SheetBox = [string]$sheetBox.Name; return $sheetNode }
+                    }
+                }
+                $sheetIn = { param([string]$sheetKind, [type]$sheetType, [string]$sheetName) $sheetHolder = & $sheetPart $sheetKind; if ($sheetHolder) { Find-WControl $sheetHolder $sheetType $sheetName } }
+                $sheetButton = { param([string]$sheetKind, [string]$sheetName) & $sheetIn $sheetKind ([Windows.Controls.Button]) $sheetName }
+                $sheetFind = { param([string]$sheetKind) & $sheetIn $sheetKind ([Windows.Controls.TextBox]) $sheetNames[$sheetKind].Find }
+                # What a person can use now: it is there, in view and on
+                $sheetOn = { param($sheetItem, [string]$sheetWhat) if (-not $sheetItem) { "$sheetWhat is not there" } elseif (-not (Test-WShown $sheetItem) -or -not $sheetItem.IsEnabled) { "$sheetWhat is not in view or turned off" } }
+                # A key counts only on the control that has the focus, in view and on. $sheetAim is for a way that may work: a key first needs the focus.
+                $sheetAt = { param($sheetItem, [string]$sheetWhat) & $sheetOn $sheetItem $sheetWhat; if ($sheetItem -and -not [object]::ReferenceEquals((Get-WFocus), $sheetItem)) { "$sheetWhat does not have the focus" } }
+                $sheetAim = { param($sheetItem, [string]$sheetBy, [string]$sheetWhat) if ($sheetBy -cnotin 'reader', 'mouse') { Set-WFocus $sheetItem; & $sheetAt $sheetItem $sheetWhat } }
+                # By its button on Home. $sheetReady is false when Home is ready already.
+                $sheetOpen = { param([string]$layout, [string]$sheetKind, [bool]$sheetReady = $true)
+                    if ($sheetReady) { $no = @(& $entryReady $layout 'start'); if ($no) { return $no } }
+                    $sheetDoor = Find-WButton $sheetNames[$sheetKind].Door
+                    if (-not $sheetDoor) { return "not there yet: the button [$($sheetNames[$sheetKind].Door)] on Home" }
+                    if (-not $sheetDoor.IsEnabled) { return "the button [$($sheetNames[$sheetKind].Door)] is off" }
+                    $no = @(& $sheetOn $sheetDoor "the button [$($sheetNames[$sheetKind].Door)]"); if ($no) { return $no }
+                    $sheetWas = Get-WWork; $script:wLog.Picks.Clear()
+                    Set-WFocus $sheetDoor; Clear-WCalls; [void]$onClick.Invoke($sheetDoor, $null); $root.UpdateLayout()
+                    if (-not (& $sheetPart $sheetKind)) { return "not there yet: the view [$($sheetNames[$sheetKind].Title)] after [$($sheetNames[$sheetKind].Door)]" }
+                    # The way in is looked at here, because the next measure clears the counts.
+                    foreach ($text in @(& $sheetSame $sheetWas) + @(Get-WCallProblems) + @(& $sheetIdle)) { "the way into [$($sheetNames[$sheetKind].Title)]: $text" }
+                }
+                # The view of the models with one row marked. A view that does not open ends here, so nothing else is tried.
+                $sheetTo = { param([string]$layout, [int]$sheetIndex, [int]$sheetCount, [bool]$sheetReady = $true)
+                    $no = @(& $sheetOpen $layout 'model' $sheetReady); if ($no) { return $no }; & $sheetMark $sheetIndex $sheetCount
+                }
+                # each text that is drawn, also by a template, with its name, its help and its tip
+                $sheetWords = { param($sheetFrom)
+                    foreach ($sheetBit in Get-WVisuals $sheetFrom) {
+                        if ($sheetBit -isnot [Windows.FrameworkElement]) { continue }
+                        if ($sheetBit -is [Windows.Controls.TextBlock] -or $sheetBit -is [Windows.Controls.TextBox]) { $sheetBit.Text }
+                        Get-WName $sheetBit; Get-WHelp $sheetBit; [Windows.Automation.AutomationProperties]::GetName($sheetBit); [Windows.Automation.AutomationProperties]::GetHelpText($sheetBit)
+                        $sheetTip = $sheetBit.ToolTip; if ($sheetTip -is [Windows.Controls.ToolTip]) { $sheetTip = $sheetTip.Content }
+                        if ($sheetTip -is [string]) { $sheetTip } elseif ($sheetTip -is [Windows.Media.Visual]) { Get-WVisuals $sheetTip | Where-Object { $_ -is [Windows.Controls.TextBlock] } | ForEach-Object Text }
+                    }
+                }
+                # all that the view says, also to a screen reader
+                $sheetText = { param([string]$sheetKind)
+                    $sheetHolder = & $sheetPart $sheetKind; if (-not $sheetHolder) { return '' }
+                    return @(foreach ($entry in Get-WControls $sheetHolder ([Windows.FrameworkElement])) { $entry.Name; Get-WHelp $entry.Control; if ($entry.Control.ToolTip -is [string]) { $entry.Control.ToolTip } }; if ($sheetKind -ceq 'model') { foreach ($row in & $sheetRows) { Get-WName $row; Get-WHelp $row } }; & $sheetWords $sheetHolder) -join ' | '
+                }
+                $sheetRows = {
+                    $sheetList = & $sheetIn 'model' ([Windows.Controls.ListBox]) 'Installed models'; if (-not $sheetList) { return }
+                    $root.UpdateLayout(); for ($i = 0; $i -lt $sheetList.Items.Count; $i++) { $sheetRow = $sheetList.ItemContainerGenerator.ContainerFromIndex($i); if ($sheetRow) { $sheetRow } }
+                }
+                # Each row comes into view, and all its text is drawn, with the full name. The walk goes into the template of the row.
+                $sheetRowFit = { param([string]$what)
+                    $sheetList = & $sheetIn 'model' ([Windows.Controls.ListBox]) 'Installed models'; if (-not $sheetList) { return "$($what): no list" }
+                    for ($i = 0; $i -lt $sheetList.Items.Count; $i++) {
+                        $sheetList.ScrollIntoView($sheetList.Items[$i]); $root.UpdateLayout(); $sheetRow = $sheetList.ItemContainerGenerator.ContainerFromIndex($i); if (-not $sheetRow) { "$($what): row $i is not made"; continue }
+                        $sheetRow.BringIntoView(); $root.UpdateLayout(); if (Get-WPlace $sheetRow $root) { "$($what): row $i is cut or does not come into view" }
+                        $sheetDrawn = @(Get-WVisuals $sheetRow | Where-Object { $_ -is [Windows.Controls.TextBlock] -and $_.Text })
+                        foreach ($sheetLine in $sheetDrawn) { if (Test-WTextCut $sheetLine) { "$($what): a text of row $i is cut" }; $sheetRatio = Get-WRatio $sheetLine $root; if ($null -eq $sheetRatio -or $sheetRatio -lt 4.5) { "$($what): a text of row $i cannot be read" } }
+                        if (-not (@($sheetDrawn | ForEach-Object Text) -join ' ').Contains($ui.ModelBox.Items[$i].Name)) { "$($what): row $i does not draw the full name" }
+                    }
+                }
+                $sheetMark = { param([int]$sheetIndex, [int]$sheetCount)
+                    $sheetAll = @(& $sheetRows); if ($sheetAll.Count -ne $sheetCount) { return "the list has $($sheetAll.Count) rows, want $sheetCount" }
+                    $sheetBad = @(& $sheetOn (& $sheetIn 'model' ([Windows.Controls.ListBox]) 'Installed models') 'the list'; & $sheetOn $sheetAll[$sheetIndex] "row $sheetIndex"); if ($sheetBad) { return $sheetBad }
+                    # A mark alone does nothing. The counts stay, and only what this mark added is told.
+                    $sheetWas = Get-WWork; $sheetHad = & $sheetTally
+                    $sheetAll[$sheetIndex].IsSelected = $true
+                    foreach ($text in & $sheetSame $sheetWas) { "the mark on row $($sheetIndex): $text" }; if ((& $sheetTally) -cne $sheetHad) { "the mark on row $sheetIndex did more than mark: [$(& $sheetTally)], before it [$sheetHad]" }
+                }
+                # A choice that may work: one marked row and its button, all in view and on
+                $sheetCan = { param([int]$sheetIndex)
+                    $sheetAll = @(& $sheetRows); $sheetMarked = @($sheetAll | Where-Object IsSelected)
+                    & $sheetOn (& $sheetIn 'model' ([Windows.Controls.ListBox]) 'Installed models') 'the list'; & $sheetOn $sheetAll[$sheetIndex] "row $sheetIndex"; & $sheetOn (& $sheetButton 'model' 'Use this model') 'the button [Use this model]'
+                    if ($sheetMarked.Count -ne 1 -or -not [object]::ReferenceEquals($sheetMarked[0], $sheetAll[$sheetIndex])) { "row $sheetIndex is not the one marked row" }
+                }
+                $sheetUse = { param([string]$by = 'reader', [long]$time = 0) $sheetGo = & $sheetButton 'model' 'Use this model'; if (-not $sheetGo) { return 'no button [Use this model]' }; & $goneBy $sheetGo $by $time }
+                # a real key on a control: first the preview, then the key itself when nothing took it
+                $sheetKey = { param($item, [string]$key, [long]$time)
+                    foreach ($kind in [Windows.Input.Keyboard]::PreviewKeyDownEvent, [Windows.Input.Keyboard]::KeyDownEvent) { $sheetEvent = & $keyEvent $key $time $kind; $item.RaiseEvent($sheetEvent); if ($sheetEvent.Handled) { return } }
+                }
+                # What changed, without the search box of a view: that one is no work
+                $sheetSame = { param($sheetBefore) Compare-WWork $sheetBefore | Where-Object { $_ -cne "box $($script:wLog.SheetBox) changed" } }
+                # The counts of now, with nothing cleared, and what is no call of the list above: the facts of a start and a choice of a model
+                $sheetTally = { "calls $($script:wLog.Calls.Count), facts $($script:wLog.Gate.Count), starts $($script:wLog.Starts.Count), stops $($script:wLog.Stops), writes $($script:wLog.Writes.Count), choices $($script:wLog.Picks.Count)" }
+                $sheetIdle = { if ($script:wLog.Gate.Count) { "the facts of a start were read $($script:wLog.Gate.Count) times" }; if ($script:wLog.Picks.Count) { "the model was chosen $($script:wLog.Picks.Count) times" } }
+                # Something in a view that may choose, open, call, start and save nothing
+                $sheetQuiet = { param([scriptblock]$act, [string]$what)
+                    Clear-WCalls; $sheetWork = Get-WWork; $script:wLog.Picks.Clear()
+                    & $watchOn $false; try { & $act } finally { $sheetRoute = @(& $watchOff) }
+                    & $routeIs $sheetRoute '' 0 $what; & $relayIs '' $what
+                    foreach ($text in @(& $sheetSame $sheetWork) + @(Get-WCallProblems)) { "$($what): $text" }
+                    if ($script:wLog.Picks.Count) { "$($what): the model was chosen $($script:wLog.Picks.Count) times" }
+                    if ($script:wLog.Gate.Count) { "$($what): the facts of a start were read $($script:wLog.Gate.Count) times" }
+                }
+                # The same, and the focus and the view stay as they are too
+                $sheetStill = { param([string]$sheetKind, [scriptblock]$act, [string]$what)
+                    $sheetFocus = Get-WFocus; $sheetSeen = [bool](& $sheetPart $sheetKind)
+                    & $sheetQuiet $act $what
+                    if (-not [object]::ReferenceEquals((Get-WFocus), $sheetFocus)) { "$($what): the focus moved" }
+                    if ([bool](& $sheetPart $sheetKind) -ne $sheetSeen) { "$($what): the view opened or closed" }
+                }
+                # One choice: one event of the real box, the object that is meant, and else no more than a choice in the box itself does
+                $sheetPicks = { param([scriptblock]$act, $sheetModel, $sheetPlain, [string]$what)
+                    Clear-WCalls; $sheetWork = Get-WWork; $script:wLog.Picks.Clear()
+                    & $watchOn $false; try { & $act } finally { $sheetRoute = @(& $watchOff) }
+                    & $routeIs $sheetRoute '' 0 $what
+                    if ($script:wLog.Picks.Count -ne 1) { "$($what): the model was chosen $($script:wLog.Picks.Count) times, want 1" }
+                    if (-not [object]::ReferenceEquals($ui.ModelBox.SelectedItem, $sheetModel)) { "$($what): another model was chosen" }
+                    if ($sheetPlain) { $sheetDid = & $sheetTold $sheetWork; if ($sheetDid -cne $sheetPlain) { "$($what): did [$sheetDid], and a choice in the box does [$sheetPlain]" } }
+                    if ($script:wLog.Starts.Count -or $script:wLog.Stops -or $script:wLog.Writes.Count) { "$($what): a start, a stop or a write" }
+                    if ($script:wLog.Gate.Count) { "$($what): the facts of a start were read $($script:wLog.Gate.Count) times" }
+                }
+                $sheetTake = { param([string]$by, [long]$time, [int]$sheetIndex, $sheetModel, $sheetPlain, [string]$what)
+                    $sheetBad = @(& $sheetCan $sheetIndex | ForEach-Object { "$($what): $_" }); if ($sheetBad) { return $sheetBad }
+                    $sheetBad = @(& $sheetAim (& $sheetButton 'model' 'Use this model') $by "$($what): the button [Use this model]"); if ($sheetBad) { return $sheetBad }
+                    & $sheetPicks { & $sheetUse $by $time } $sheetModel $sheetPlain $what
+                }
+                $sheetTold = { param($sheetBefore) return (@(& $sheetSame $sheetBefore | Sort-Object) + @($script:wLog.Calls)) -join ',' }
+                $sheetSafe = { param([string]$what) $now = Get-WFocus; if (-not $now -or -not (Test-WShown $now) -or -not $now.IsEnabled -or -not $now.Focusable) { "$($what): the focus is not on a control in view" } elseif ([object]::ReferenceEquals($now, $ui.HomeStartBtn) -or [object]::ReferenceEquals($now, $ui.StartBtn)) { "$($what): the focus is on a start" } }
+                $sheetCase = { param([scriptblock]$sheetBody)
+                    & $twinCase {
+                        $sheetHook = [Windows.Controls.SelectionChangedEventHandler]{ $script:wLog.Picks.Add($ui.ModelBox.SelectedItem) }
+                        $script:wLog.Picks = [Collections.Generic.List[object]]::new(); $ui.ModelBox.add_SelectionChanged($sheetHook)
+                        try { & $sheetBody } finally {
+                            foreach ($sheetKind in 'actions', 'model') { Invoke-WPress (& $sheetButton $sheetKind $sheetNames[$sheetKind].Out) }
+                            $ui.ModelBox.remove_SelectionChanged($sheetHook); foreach ($name in 'Picks', 'SheetBox', 'RelayWas', 'FocusTo', 'FocusReal', 'Clip', 'GateReal', 'GateSteps', 'GateWas', 'GateAsk', 'GatePass', 'GateCalls') { $script:wLog.Remove($name) }
+                        }
+                    }
+                }
+
+                # The helpers of this part, tried on ways and parts that do not need the new views
+                Test-WCase 'W-count-quiet' 'the helpers see each effect one time: a choice, two choices with the same end, a page, a start, a stop, a write, a call, a draft and the focus' { & $sheetCase {
+                    $sheetWants = [ordered]@{ nothing = ''; choice = 'the model was chosen 1 times'; both = 'the model was chosen 2 times'; page = 'showed the pages [Chat], want []'; start = 'starts 1, stops 0'; stop = 'starts 0, stops 1'
+                        write = 'writes 1'; call = 'calls: Open-ModelsTab'; draft = 'box PortBox changed'; focus = 'the focus moved' }
+                    foreach ($way in $sheetWants.Keys) {
+                        $no = @(& $entryReady 'Normal' $(if ($way -ceq 'stop') { 'open' } else { 'start' })); if ($no) { return $no }
+                        $script:external = $false
+                        $got = @(& $sheetStill 'model' {
+                            switch ($way) {
+                                'choice' { $ui.ModelBox.SelectedIndex = 1 } 'both' { $ui.ModelBox.SelectedIndex = 1; $ui.ModelBox.SelectedIndex = 0 } 'page' { Show-Page 'Chat' }
+                                'start' { [void]$onClick.Invoke((Find-WButton $primary.Normal), $null) } 'stop' { Invoke-WPress $ui.StopBtn } 'write' { Save-WorkspaceLayout }
+                                'call' { Open-ModelsTab 'Local' } 'draft' { $ui.PortBox.Text = '8199' } 'focus' { Set-WFocus $ui.CtxBox }
+                            }
+                        } $way)
+                        if ($sheetWants[$way]) { if ($got -cnotcontains "$($way): $($sheetWants[$way])") { "$way was seen as [$($got -join ' ; ')]" } } elseif ($got) { "nothing was seen as [$($got -join ' ; ')]" }
+                    }
+                    $no = @(& $entryReady 'Normal' 'start'); if ($no) { return $no }
+                    & $sheetPicks { $ui.ModelBox.SelectedIndex = 1 } $ui.ModelBox.Items[1] '' 'one choice'
+                    $got = @(& $sheetPicks { $ui.ModelBox.SelectedIndex = 0; $ui.ModelBox.SelectedIndex = 1 } $ui.ModelBox.Items[1] '' 'two choices')
+                    if ($got.Count -ne 1 -or $got[0] -cne 'two choices: the model was chosen 2 times, want 1') { "two choices gave [$($got -join ' ; ')]" }
+                } }
+                Test-WCase 'W-count-words' 'the words of a view are read from its text, its name, its help and its tip, and a hidden part is not read' {
+                    $made = [Windows.Controls.StackPanel]::new()
+                    foreach ($word in 'text', 'name', 'help', 'tip', 'box', 'hidden') { $bit = if ($word -ceq 'box') { [Windows.Controls.TextBox]::new() } else { [Windows.Controls.TextBlock]::new() }; [void]$made.Children.Add($bit)
+                        switch ($word) { 'text' { $bit.Text = 'made-text' } 'name' { [Windows.Automation.AutomationProperties]::SetName($bit, 'made-name') } 'help' { [Windows.Automation.AutomationProperties]::SetHelpText($bit, 'made-help') } 'tip' { $bit.ToolTip = 'made-tip' } 'box' { $bit.Text = 'made-box' } 'hidden' { $bit.Text = 'made-hidden'; $bit.Visibility = 'Collapsed' } } }
+                    $said = @(& $sheetWords $made); foreach ($word in 'text', 'name', 'help', 'tip', 'box') { if ($said -cnotcontains "made-$word") { "the $word was not read" } }
+                    if ($said -ccontains 'made-hidden') { 'a hidden part was read' }
+                }
+                # What the arrows do on a plain list of WPF with no window. It is only written down: W-choice-arrow needs it to tell a fault from a limit.
+                $sheetPlainList = [Windows.Controls.ListBox]::new(); foreach ($word in 'one', 'two') { [void]$sheetPlainList.Items.Add($word) }
+                $sheetPlainDid = try { Set-WSize 300 200 $sheetPlainList; foreach ($word in 'End', 'Home', 'Down') { & $sheetKey $sheetPlainList $word ([long][Environment]::TickCount); "$word marks row $($sheetPlainList.SelectedIndex)" } } catch { "stopped with $($_.Exception.GetType().Name)" }
+                "keys on a plain list, for W-choice-arrow: $($sheetPlainDid -join ', ')"
+                # The way of a key to a list that no window shows, tried on a list of its own with a handler that is known: the same two events and
+                # the same focus in the scope of the list. It proves the way of the event, not the keys of a real keyboard.
+                Test-WCase 'W-count-keys' 'a key that is sent to a list of two rows reaches it: End moves the mark from the first row to the second one time, and another key moves nothing' {
+                    foreach ($keyKind in [Windows.Input.Keyboard]::PreviewKeyDownEvent, [Windows.Input.Keyboard]::KeyDownEvent) {
+                        $keyList = [Windows.Controls.ListBox]::new(); foreach ($word in 'one', 'two') { [void]$keyList.Items.Add($word) }
+                        $keyHold = [Windows.Controls.StackPanel]::new(); [Windows.Input.FocusManager]::SetIsFocusScope($keyHold, $true); [void]$keyHold.Children.Add($keyList); Set-WSize 300 200 $keyHold
+                        $keyList.SelectedIndex = 0; $script:wLog.KeyMoves = [Collections.Generic.List[int]]::new(); $script:wLog.KeySeen = [Collections.Generic.List[string]]::new()
+                        $keyDoes = [Windows.Input.KeyEventHandler]{ param($sender, $e) $script:wLog.KeySeen.Add([string]$e.Key); if ($e.Key -eq 'End') { $e.Handled = $true; $sender.SelectedIndex = $sender.Items.Count - 1 } }
+                        $keyMark = [Windows.Controls.SelectionChangedEventHandler]{ param($sender, $e) $script:wLog.KeyMoves.Add($sender.SelectedIndex) }
+                        $keyList.AddHandler($keyKind, $keyDoes, $true); $keyList.add_SelectionChanged($keyMark)
+                        try {
+                            [Windows.Input.FocusManager]::SetFocusedElement($keyHold, $keyList); if (-not [object]::ReferenceEquals([Windows.Input.FocusManager]::GetFocusedElement($keyHold), $keyList)) { "$($keyKind.Name): the list did not take the focus" }
+                            & $sheetKey $keyList 'F8' ([long][Environment]::TickCount)
+                            if (($script:wLog.KeySeen -join ',') -cne 'F8' -or $script:wLog.KeyMoves.Count -or $keyList.SelectedIndex -ne 0) { "$($keyKind.Name): F8 was seen as [$($script:wLog.KeySeen -join ',')], moved the mark $($script:wLog.KeyMoves.Count) times, row $($keyList.SelectedIndex)" }
+                            $script:wLog.KeySeen.Clear(); & $sheetKey $keyList 'End' ([long][Environment]::TickCount)
+                            if (($script:wLog.KeySeen -join ',') -cne 'End' -or ($script:wLog.KeyMoves -join ',') -cne '1' -or $keyList.SelectedIndex -ne 1 -or $keyList.SelectedItems.Count -ne 1) { "$($keyKind.Name): End was seen as [$($script:wLog.KeySeen -join ',')], moved the mark to [$($script:wLog.KeyMoves -join ',')], row $($keyList.SelectedIndex)" }
+                        } finally { $keyList.RemoveHandler($keyKind, $keyDoes); $keyList.remove_SelectionChanged($keyMark); foreach ($word in 'KeyMoves', 'KeySeen') { $script:wLog.Remove($word) } }
+                    }
+                }
+
+                Test-WCase 'W-count-focus' 'the check before a key takes a control that has the focus, and refuses one without it, one that is off and one that is not in view' { & $sheetCase {
+                    $no = @(& $entryReady 'Normal' 'start'); if ($no) { return $no }
+                    $got = @(& $sheetAim $ui.HomeModelBtn 'Return' 'right'); if ($got) { "right was seen as [$($got -join ' ; ')]" }
+                    foreach ($way in @(@{ Id = 'other'; Item = $ui.LayoutViewBtn; Want = 'other does not have the focus' }, @{ Id = 'off'; Item = $ui.StopBtn; Want = 'off is not in view or turned off' }, @{ Id = 'hidden'; Item = $ui.HomeFindBtn; Want = 'hidden is not in view or turned off' })) {
+                        Set-WFocus $ui.HomeModelBtn; if ($way.Id -cne 'other') { Set-WFocus $way.Item }
+                        $got = @(& $sheetAt $way.Item $way.Id); if ($got -cnotcontains $way.Want) { "$($way.Id) was seen as [$($got -join ' ; ')]" }
+                    }
+                    Set-WFocus $ui.HomeModelBtn; $got = @(& $sheetAim $ui.LayoutViewBtn 'mouse' 'mouse'); if ($got -or -not [object]::ReferenceEquals((Get-WFocus), $ui.HomeModelBtn)) { 'a click moved the focus, or needed it' }
+                } }
+
+                # 9a. Choose a model
+                Test-WCase 'W-choice-box' 'with no view open, the arrows on the box of the models choose as before, one time each, and a choice there starts nothing' { & $sheetCase {
+                    $no = @(& $entryReady 'Normal' 'start'); if ($no) { return $no }
+                    foreach ($key in @('Down', 1), @('Up', 0)) {
+                        $no = @(& $sheetAim $ui.ModelBox $key[0] "$($key[0]): the box of the models"); if ($no) { return $no }
+                        & $sheetPicks { & $sheetKey $ui.ModelBox $key[0] ([long][Environment]::TickCount) } $ui.ModelBox.Items[$key[1]] '' $key[0]
+                    }
+                } }
+                foreach ($layout in $layouts) {
+                    Test-WCase "W-choice-open-$layout" "in $layout Change model opens the view Choose a model with its search, list and actions, the focus is on the box of the models, and the next stop of Tab is the search" { & $sheetCase {
+                        $no = @(& $sheetOpen $layout 'model'); if ($no) { return $no }
+                        Get-WCallProblems; if ((Get-WPages) -cne 'PageHome') { "the page is [$(Get-WPages)]" }
+                        if (-not [object]::ReferenceEquals((Get-WFocus), $ui.ModelBox)) { 'the focus is not on the box of the models' }
+                        if ((Get-WPlace $ui.ModelBox $root) -or (Test-WCovered $ui.ModelBox $root)) { 'the box of the models is covered' }
+                        foreach ($name in 'Use this model', 'Browse models', 'Cancel') { if (-not (& $sheetButton 'model' $name)) { "no button [$name]" } }
+                        if (@(& $sheetRows).Count -ne 2) { "the list has $(@(& $sheetRows).Count) rows, want 2" }
+                        $find = & $sheetFind 'model'; $tab = & $keyEvent 'Tab' ([long][Environment]::TickCount) ([Windows.Input.Keyboard]::PreviewKeyDownEvent); $ui.ModelBox.RaiseEvent($tab)
+                        if (-not $tab.Handled) { $stops = @(Get-WTabPath | ForEach-Object Control); $next = $stops[[array]::IndexOf($stops, $ui.ModelBox) + 1] } else { $next = Get-WFocus }
+                        if (-not [object]::ReferenceEquals($next, $find)) { "the next stop is [$(Get-WLabel $next)]" }
+                    } }
+                    Test-WCase "W-choice-list-$layout" "in $layout the list has each installed model with its full name, marks the current one, and a marked row is told apart from it with no path" { & $sheetCase {
+                        $no = @(& $entryReady $layout 'start'); if ($no) { return $no }
+                        $marker = '--made-up-option made-up-value-66'; $ui.ExtraBox.Text = $marker; $no = @(& $sheetTo $layout 1 2 $false); if ($no) { return $no }
+                        $rows = @(& $sheetRows); $text = & $sheetText 'model'; if ($ui.ExtraBox.Text -cne $marker) { 'the made-up option is not in its box, so this case tells nothing' }
+                        for ($i = 0; $i -lt 2; $i++) {
+                            $row = "$(Get-WName $rows[$i]) $(Get-WHelp $rows[$i])"
+                            if (-not $row.Contains($ui.ModelBox.Items[$i].Name)) { "row $i has no full name" }
+                            if (($row -match '\bcurrent\b') -ne ($i -eq 0)) { "row $i has the wrong mark for the current model" }
+                        }
+                        if ($text -notmatch 'next start') { 'the view does not say that the choice is for the next start' }
+                        if ($text -match '[A-Za-z]:\\' -or $text.Contains('forge-check') -or $text.Contains('made-up-value-66')) { 'a path or an option is shown' }
+                        if ($ui.ModelBox.SelectedIndex -ne 0) { 'a marked row changed the model' }
+                    } }
+                    Test-WCase "W-choice-quiet-$layout" "in $layout a marked row, a search, Cancel and Escape choose, start and read nothing, and the focus goes back" { & $sheetCase {
+                        foreach ($way in 'Cancel', 'Escape') {
+                            $no = @(& $entryReady $layout 'start'); if ($no) { return $no }
+                            $ui.PortBox.Text = '8199'; $door = Find-WButton 'Change model'; $no = @(& $sheetOpen $layout 'model' $false); if ($no) { return $no }
+                            & $sheetQuiet {
+                                & $sheetMark 1 2; (& $sheetFind 'model').Text = 'With-Many'; & $sheetMark 0 1; (& $sheetFind 'model').Text = ''; & $sheetMark 1 2
+                                if ($way -ceq 'Escape') { & $sheetAim (& $sheetFind 'model') 'Escape' 'the search before Escape' }
+                                if ($way -ceq 'Cancel') { Invoke-WPress (& $sheetButton 'model' 'Cancel') } else { & $sheetKey (& $sheetFind 'model') 'Escape' ([long][Environment]::TickCount) }
+                            } $way
+                            if (& $sheetPart 'model') { "$way leaves the view open" }
+                            if (-not [object]::ReferenceEquals((Get-WFocus), $door)) { "$($way): the focus is not back on Change model" }
+                        }
+                    } }
+                    Test-WCase "W-choice-use-$layout" "in $layout Use this model chooses the marked model one time and does no more than the box itself, starts nothing, and the way back to the first one works" { & $sheetCase {
+                        $no = @(& $entryReady $layout 'start'); if ($no) { return $no }
+                        Clear-WCalls; $work = Get-WWork; $ui.ModelBox.SelectedIndex = 1; $plain = & $sheetTold $work
+                        foreach ($by in 'reader', 'mouse', 'Return', 'Space') {
+                            $no = @(& $sheetTo $layout 1 2); if ($no) { return $no }
+                            $time = [long][Environment]::TickCount + 60000; & $sheetTake $by $time 1 $ui.ModelBox.Items[1] $plain $by
+                            if (& $sheetPart 'model') { "$($by): the view stays open" }; & $sheetSafe $by
+                        }
+                        $no = @(& $sheetTo $layout 0 2 $false); if ($no) { return $no }
+                        & $sheetTake 'reader' 0 0 $ui.ModelBox.Items[0] '' 'the way back'
+                    } }
+                    Test-WCase "W-choice-stale-$layout" "in $layout a marked model that a rescan replaced, with the same name and place, or that is gone is not chosen, and a new mark works" { & $sheetCase {
+                        foreach ($way in 'rescan', 'gone') {
+                            $no = @(& $sheetTo $layout 1 2); if (-not $no) { $no = @(& $sheetCan 1) }; if ($no) { return $no }
+                            $late = & $sheetButton 'model' 'Use this model'; if (-not $late) { return 'no button [Use this model]' }
+                            if ($way -ceq 'rescan') { $no = @(& $twinScan); if ($no) { return $no } } else { $ui.ModelBox.Items.RemoveAt(1) }
+                            & $sheetQuiet { [void]$onClick.Invoke($late, $null) } $way
+                            if ($way -ceq 'gone' -or $ui.ModelBox.SelectedIndex -ne 0) { continue }
+                            if (-not (& $sheetPart 'model')) { $no = @(& $sheetOpen $layout 'model' $false); if ($no) { return $no } }
+                            $no = @(& $sheetMark 1 2); if ($no) { return $no }; & $sheetTake 'reader' 0 1 $ui.ModelBox.Items[1] '' 'a new mark'
+                        }
+                    } }
+                    Test-WCase "W-choice-search-$layout" "in $layout the search finds by a part of the name, a model that it hides is not chosen, and no result is told in words" { & $sheetCase {
+                        $no = @(& $sheetTo $layout 1 2); if ($no) { return $no }
+                        $find = & $sheetFind 'model'
+                        & $sheetQuiet { $find.Text = 'up-model'; if (@(& $sheetRows).Count -ne 1) { 'the search does not leave one row' }; & $sheetUse } 'a hidden mark'
+                        if (-not (& $sheetPart 'model')) { $no = @(& $sheetOpen $layout 'model'); if ($no) { return $no }; $find = & $sheetFind 'model' }
+                        & $sheetQuiet { $find.Text = 'made-up-nothing'; if (@(& $sheetRows).Count) { 'a search with no result leaves rows' }; & $sheetUse } 'no result'
+                        if ((& $sheetText 'model') -notmatch 'No model') { 'no result is not told' }
+                        & $sheetQuiet { $find.Text = '' } 'the empty search'
+                        $find.Text = ''; if (@(& $sheetRows).Count -ne 2) { 'an empty search does not show all' }
+                    } }
+                    Test-WCase "W-choice-filter-$layout" "in $layout a button that was ready for a model does nothing after the search put another model in its place, and a new mark chooses that one one time" { & $sheetCase {
+                        foreach ($by in 'reader', 'mouse', 'Return') {
+                            $no = @(& $entryReady $layout 'start'); if ($no) { return $no }; Clear-WCalls; $work = Get-WWork; $ui.ModelBox.SelectedIndex = 1; $plain = & $sheetTold $work
+                            $no = @(& $sheetTo $layout 0 2 $false); if (-not $no) { $no = @(& $sheetCan 0) }; if ($no) { return $no }
+                            $late = & $sheetButton 'model' 'Use this model'; $find = & $sheetFind 'model'; $time = [long][Environment]::TickCount + 60000
+                            & $sheetStill 'model' { $find.Text = 'up-long'; & $goneBy $late $by $time } "$by, after the search"
+                            $ui.ModelBox.SelectedIndex = 0; if (@(& $sheetRows).Count -ne 1) { return 'the search does not leave one row' }
+                            $no = @(& $sheetMark 0 1); if ($no) { return $no }; $no = @(& $sheetCan 0 | ForEach-Object { "$by, the new mark: $_" }); if ($no) { return $no }
+                            # Another model is marked and can be chosen now. The held button was made for the first one, so it must be another button and do nothing.
+                            $fresh = & $sheetButton 'model' 'Use this model'; if ([object]::ReferenceEquals($fresh, $late)) { return "$($by): the held button is the button of the new mark" }
+                            foreach ($old in 'reader', 'mouse', 'Return', 'Space') {
+                                & $sheetStill 'model' { & $goneBy $late $old $time } "$by, the held button by $old, with another model marked"
+                                & $sheetCan 0 | ForEach-Object { "$by, after the held button by $($old): $_" }
+                                if (-not [object]::ReferenceEquals((& $sheetButton 'model' 'Use this model'), $fresh)) { "$by, after the held button by $($old): the button of the new mark is another one" }
+                            }
+                            & $sheetTake $by $time 0 $ui.ModelBox.Items[1] $plain "$by, a new mark"
+                        }
+                    } }
+                    Test-WCase "W-choice-arrow-$layout" "in $layout a key on the list marks another model and chooses nothing, and a key on Use this model chooses it one time" { & $sheetCase {
+                        $no = @(& $sheetOpen $layout 'model'); if ($no) { return $no }
+                        $list = & $sheetIn 'model' ([Windows.Controls.ListBox]) 'Installed models'; $no = @(& $sheetOn $list 'the list'); if ($no) { return $no }
+                        # the marks are only counted here; no handler of this case moves one
+                        $script:wLog.KeyMoves = [Collections.Generic.List[int]]::new(); $keyMark = [Windows.Controls.SelectionChangedEventHandler]{ param($sender, $e) $script:wLog.KeyMoves.Add($sender.SelectedIndex) }; $list.add_SelectionChanged($keyMark)
+                        $marked = { param([int]$want, [string]$what) $all = @(& $sheetRows); $rows = @(for ($i = 0; $i -lt $all.Count; $i++) { if ($all[$i].IsSelected) { $i } }); if (($rows -join ',') -cne "$want") { "$($what): the marked rows are [$($rows -join ',')], want [$want]" }; if ($ui.ModelBox.SelectedIndex -ne 0) { "$($what): the model changed" } }
+                        try {
+                            Set-WFocus $list; $no = @(& $sheetAt $list 'the list before Home'); if ($no) { return $no }
+                            & $sheetQuiet { & $sheetKey $list 'Home' ([long][Environment]::TickCount) } 'Home'; $no = @(& $marked 0 'Home'); if ($no) { return $no }
+                            Set-WFocus $list; $no = @(& $sheetAt $list 'the list before F8'); if ($no) { return $no }
+                            $script:wLog.KeyMoves.Clear(); & $sheetQuiet { & $sheetKey $list 'F8' ([long][Environment]::TickCount) } 'F8'; & $marked 0 'F8'; if ($script:wLog.KeyMoves.Count) { 'F8 moved the mark' }
+                            Set-WFocus $list; $no = @(& $sheetAt $list 'the list before End'); if ($no) { return $no }
+                            & $sheetQuiet { & $sheetKey $list 'End' ([long][Environment]::TickCount) } 'End'; & $marked 1 'End'; if (($script:wLog.KeyMoves -join ',') -cne '1') { "End moved the mark to [$($script:wLog.KeyMoves -join ',')], want one move to [1]" }
+                        } finally { $list.remove_SelectionChanged($keyMark); $script:wLog.Remove('KeyMoves') }
+                        $go = & $sheetButton 'model' 'Use this model'; Set-WFocus $go; & $sheetTake 'Return' ([long][Environment]::TickCount + 60000) 1 $ui.ModelBox.Items[1] '' 'after End'
+                    } }
+                    Test-WCase "W-choice-server-$layout" "in $layout a server that comes while the view is open turns the choice off with a reason, and the model that runs is not changed" { & $sheetCase {
+                        $no = @(& $entryReady $layout 'start'); if ($no) { return $no }
+                        Clear-WCalls; $work = Get-WWork; & $serverIs $true; $plain = & $sheetTold $work      # the same change of the server with no view
+                        $no = @(& $sheetTo $layout 1 2); if (-not $no) { $no = @(& $sheetCan 1) }; if ($no) { return $no }
+                        $late = & $sheetButton 'model' 'Use this model'; Clear-WCalls; $work = Get-WWork; $script:wLog.Picks.Clear()
+                        & $serverIs $true; $did = & $sheetTold $work
+                        if ($script:wLog.Picks.Count) { "the model was chosen $($script:wLog.Picks.Count) times when the server came" }; if ($did -cne $plain) { "when the server came: did [$did], and with no view [$plain]" }
+                        & $sheetStill 'model' { [void]$onClick.Invoke($late, $null) } 'the button from before the server'
+                        $go = & $sheetButton 'model' 'Use this model'; if (-not $go) { return 'the view or its choice went away' }
+                        if ($go.IsEnabled) { 'the choice is still on' }
+                        & $sheetStill 'model' { [void]$onClick.Invoke($go, $null) } 'while a server runs'
+                        if ((& $sheetText 'model') -notmatch '\b(runs|running)\b') { 'the view gives no reason' }
+                        & $sheetSafe 'while a server runs'
+                    } }
+                    foreach ($sheetKind in 'model', 'actions') {
+                        Test-WCase "W-under-$sheetKind-$layout" "in $layout the start and each entry of Home do nothing under the view [$($sheetNames[$sheetKind].Title)], and Start at the top stays free" { & $sheetCase {
+                            $no = @(& $entryReady $layout 'start'); if ($no) { return $no }
+                            $under = @(Find-WButton $primary[$layout]; foreach ($card in $entryCards[$layout]) { $ui[$card] }); $no = @(& $sheetOpen $layout $sheetKind $false); if ($no) { return $no }
+                            foreach ($late in $under) { foreach ($by in 'reader', 'Return') { $time = [long][Environment]::TickCount + 60000; & $sheetStill $sheetKind { & $goneBy $late $by $time } "$($late.Name), $by" } }
+                            if (-not $ui.StartBtn.IsEnabled -or (Test-WCovered $ui.StartBtn $root)) { 'Start at the top is off or covered' }
+                        } }
+                        Test-WCase "W-fits-$sheetKind-$layout" "in $layout the view [$($sheetNames[$sheetKind].Title)] fits or scrolls into view at the four sizes with a long name, can be read, and the keyboard reaches all of it" { & $sheetCase {
+                            $no = @(& $entryReady $layout 'start'); if ($no) { return $no }
+                            $ui.ModelBox.SelectedIndex = 1; $no = @(& $sheetOpen $layout $sheetKind $false); if ($no) { return $no }
+                            $part = & $sheetPart $sheetKind
+                            foreach ($size in $sizes) { Set-WSize $size[0] $size[1]; Get-WFitProblems $part | ForEach-Object { "$($size -join 'x'): $_" }; if ((Get-WPlace (& $sheetFind $sheetKind) $root) -ceq 'side') { "$($size -join 'x'): the search is cut" }; if ($sheetKind -ceq 'model') { & $sheetRowFit ($size -join 'x') } }
+                            Set-WSize 1344 861; Get-WContrastProblems $part; $path = @(Get-WTabPath $part); Get-WKeyProblems $path
+                            foreach ($name in $sheetNames[$sheetKind].Find, $sheetNames[$sheetKind].Out) { if (@($path | ForEach-Object Name) -cnotcontains $name) { "the keyboard cannot reach [$name]" } }
+                            foreach ($entry in Get-WControls $part ([Windows.Controls.Button])) { if ($entry.Control.IsEnabled -and $entry.Name -and @($path | ForEach-Object Name) -cnotcontains $entry.Name) { "the keyboard cannot reach [$($entry.Name)]" } }
+                            if ($sheetKind -ceq 'model' -and @($path | ForEach-Object Name) -cnotcontains 'Installed models') { 'the keyboard cannot reach the list' }
+                        } }
+                        Test-WCase "W-alone-$sheetKind-$layout" "in $layout the view of the layouts and the view [$($sheetNames[$sheetKind].Title)] are never open together, and Chat and Tab are as before after both" { & $sheetCase {
+                            $rules = { $ui.ChatHost.ReadLocalValue([Windows.UIElement]::VisibilityProperty); $ui.PageHome.ReadLocalValue([Windows.Input.KeyboardNavigation]::TabNavigationProperty) }
+                            $no = @(& $entryReady $layout 'start'); if ($no) { return $no }; $was = @(& $rules)
+                            $no = @(& $sheetOpen $layout $sheetKind $false); if ($no) { return $no }
+                            $no = @(& $entryCover); if ($no) { return $no }; if (& $sheetPart $sheetKind) { 'both views are open' }
+                            Invoke-WPress $ui.LayoutDoneBtn; $out = & $sheetButton $sheetKind $sheetNames[$sheetKind].Out; if ($out) { Invoke-WPress $out }
+                            if ($ui.LayoutView.Visibility -eq 'Visible' -or (& $sheetPart $sheetKind)) { 'a view stays open' }
+                            $now = @(& $rules); foreach ($i in 0, 1) { if (-not [object]::Equals($now[$i], $was[$i])) { "own value $i did not come back" } }
+                        } }
+                    }
+                    Test-WCase "W-choice-old-$layout" "in $layout a key from before the view, or one that is held down, chooses nothing in it, and a new one works one time" { & $sheetCase {
+                        foreach ($by in 'Return', 'Space') {
+                            $no = @(& $entryReady $layout 'start'); if ($no) { return $no }
+                            $time = [long][Environment]::TickCount - 5000; $no = @(& $entryWait { & $sheetOpen $layout 'model' $false }); if ($no) { return $no }
+                            & $sheetStill 'model' { & $sheetKey (Get-WFocus) $by $time } "$by, on the focus"
+                            $no = @(& $sheetMark 1 2); if ($no) { return $no }
+                            & $sheetStill 'model' { & $sheetUse $by $time } "$by, from before"
+                            $time = [long][Environment]::TickCount + 60000; & $sheetStill 'model' { & $sheetUse "held $by" $time } "held $by"
+                            & $sheetTake $by $time 1 $ui.ModelBox.Items[1] '' "a new $by"
+                        }
+                    } }
+                    Test-WCase "W-choice-browse-$layout" "in $layout Browse models opens the Models page one time and chooses nothing" { & $sheetCase {
+                        $no = @(& $sheetOpen $layout 'model'); if ($no) { return $no }
+                        $go = & $sheetButton 'model' 'Browse models'; if (-not $go) { return 'no button [Browse models]' }
+                        Clear-WCalls; $script:wLog.Picks.Clear(); & $watchOn $false; try { [void]$onClick.Invoke($go, $null) } finally { $route = @(& $watchOff) }
+                        & $routeIs $route 'Models' 1 'Browse models'; if (($script:wLog.Calls -join ',') -cne 'Get-Hardware,Open-ModelsTab') { "calls [$($script:wLog.Calls -join ',')]" }
+                        if ($script:wLog.Picks.Count -or (& $sheetPart 'model')) { 'a model was chosen, or the view stays open' }
+                    } }
+                }
+                Test-WCase 'W-choice-keys' 'while the view is open the keys, letters and wheel on the box of the models change no model, and after Cancel the arrow works as before' { & $sheetCase {
+                    $no = @(& $sheetOpen 'Normal' 'model'); if ($no) { return $no }
+                    # Down has its positive case in W-choice-box. The letters and the wheel are only sent here.
+                    foreach ($key in 'Down', 'End', 'letter', 'wheel') {
+                        & $sheetStill 'model' {
+                            $time = [long][Environment]::TickCount
+                            switch ($key) {
+                                'letter' { $made = [Windows.Input.TextCompositionEventArgs]::new([Windows.Input.Keyboard]::PrimaryDevice, [Windows.Input.TextComposition]::new([Windows.Input.InputManager]::Current, $ui.ModelBox, 'M')); $made.RoutedEvent = [Windows.Input.TextCompositionManager]::TextInputEvent; $ui.ModelBox.RaiseEvent($made) }
+                                'wheel' { $made = [Windows.Input.MouseWheelEventArgs]::new([Windows.Input.Mouse]::PrimaryDevice, (& $wClock $time), -120); $made.RoutedEvent = [Windows.Input.Mouse]::MouseWheelEvent; $ui.ModelBox.RaiseEvent($made) }
+                                default { & $sheetKey $ui.ModelBox $key $time }
+                            }
+                        } $key
+                    }
+                    if (-not (& $sheetPart 'model')) { return 'the view went away' }
+                    $no = @(& $sheetAt $ui.ModelBox 'the box of the models before Escape'); if ($no) { return $no }
+                    & $sheetKey $ui.ModelBox 'Escape' ([long][Environment]::TickCount); if (& $sheetPart 'model') { 'Escape on the box leaves the view open'; Invoke-WPress (& $sheetButton 'model' 'Cancel') }
+                    $no = @(& $sheetAim $ui.ModelBox 'Down' 'the box of the models after the view'); if ($no) { return $no }
+                    & $sheetPicks { & $sheetKey $ui.ModelBox 'Down' ([long][Environment]::TickCount) } $ui.ModelBox.Items[1] '' 'Down after the view'
+                } }
+                Test-WCase 'W-choice-twins' 'two models with the same words are told apart with no path, and the marked one is chosen' { & $sheetCase {
+                    $no = @(& $entryReady 'Normal' 'start'); if ($no) { return $no }
+                    foreach ($part in 'one', 'two') { [void]$ui.ModelBox.Items.Add([pscustomobject]@{ Label = 'Made-Up-Twin-Q4_K_M  (4.2 GB, 1 part)'; Path = "$($wBox)models\$part\Made-Up-Twin-Q4_K_M.gguf"; Mmproj = $null; Name = 'Made-Up-Twin-Q4_K_M' }) }
+                    $no = @(& $sheetTo 'Normal' 3 4 $false); if ($no) { return $no }
+                    foreach ($size in @(984, 601), @(1440, 920)) { Set-WSize $size[0] $size[1]; & $sheetRowFit ($size -join 'x') }; Set-WSize 1344 861
+                    $names = @(& $sheetRows | ForEach-Object { "$(Get-WName $_) $(Get-WHelp $_)" }); if ($names[2] -ceq $names[3]) { 'the two rows have the same words' }
+                    if (($names -join ' ') -match '[A-Za-z]:\\' -or ($names -join ' ').Contains('forge-check')) { 'a path is shown' }
+                    & $sheetTake 'reader' 0 3 $ui.ModelBox.Items[3] '' 'the second twin'
+                } }
+                Test-WCase 'W-choice-empty' 'when the last model goes away the view says so, chooses nothing and still offers Browse models' { & $sheetCase {
+                    $no = @(& $sheetTo 'Normal' 1 2); if ($no) { return $no }
+                    $go = & $sheetButton 'model' 'Use this model'; $ui.ModelBox.Items.Clear(); & $sheetQuiet { [void]$onClick.Invoke($go, $null) } 'no model'
+                    $browse = & $sheetButton 'model' 'Browse models'; if (-not $browse -or -not $browse.IsEnabled) { 'Browse models is not there or off' }
+                    if ((& $sheetText 'model') -notmatch 'No model') { 'the view does not say that there is no model' }
+                } }
+
+                # 9b. Quick actions. Each entry is a button in one of three groups.
+                $deedPages = [ordered]@{ 'Open chat' = 'Chat'; 'Tune performance' = 'Perf'; 'Browse models' = 'Models'; 'Use a dataset' = 'Datasets'; 'Set up the computer' = 'Setup'; 'Update llama.cpp' = 'Update' }
+                $deedGroups = [ordered]@{ 'Use a model' = 'Run a local model', 'Open chat', 'Connect a coding tool', 'Tune performance', 'Change model'; 'Build a skill' = 'Browse models', 'Use a dataset'; 'Manage Forge' = 'Set up the computer', 'Update llama.cpp', 'Change layout', 'Review downloads' }
+                $deedStart = 'Run a local model'
+                $deedKeys = { @($win.InputBindings | Where-Object { $_ -is [Windows.Input.KeyBinding] -and $_.Key -eq 'K' -and $_.Modifiers -eq 'Control' }) }
+                # the part of one group: the smallest one that holds its title and a button
+                $deedNode = { param($deedTop, [string]$deedTitle, $deedRoot = $root)
+                    $deedHead = @(Get-WControls $deedTop ([Windows.Controls.TextBlock]) $deedRoot | Where-Object Name -EQ $deedTitle); if ($deedHead.Count -ne 1) { return }
+                    for ($node = $deedHead[0].Control; $node -and -not [object]::ReferenceEquals($node, $deedTop); $node = [Windows.LogicalTreeHelper]::GetParent($node)) { if (@(Get-WControls $node ([Windows.Controls.Button]) $deedRoot).Count) { return $node } }
+                }
+                $deedGroup = { param([string]$deedTitle)
+                    $deedHolder = & $sheetPart 'actions'; if (-not $deedHolder) { return }
+                    $deedPart = & $deedNode $deedHolder $deedTitle; if ($deedPart) { Get-WControls $deedPart ([Windows.Controls.Button]) | ForEach-Object Name }
+                }
+                # each group has a part of its own, and each entry is one time in its group and in no other one
+                $deedMixed = { param($deedTop, $deedTable, $deedRoot = $root)
+                    foreach ($title in $deedTable.Keys) {
+                        $deedPart = & $deedNode $deedTop $title $deedRoot; if (-not $deedPart) { "no part of its own for [$title]"; continue }
+                        $deedHeads = @(Get-WControls $deedPart ([Windows.Controls.TextBlock]) $deedRoot | ForEach-Object Name); $deedHas = @(Get-WControls $deedPart ([Windows.Controls.Button]) $deedRoot | ForEach-Object Name)
+                        foreach ($deedOther in $deedTable.Keys) { if ($deedOther -ceq $title) { continue }
+                            if ($deedHeads -contains $deedOther) { "[$title] and [$deedOther] share one part" }
+                            foreach ($name in $deedTable[$deedOther]) { if ($deedHas -ccontains $name) { "[$name] is in [$title]" } }
+                        }
+                        foreach ($name in $deedTable[$title]) { $count = @($deedHas | Where-Object { $_ -ceq $name }).Count; if ($count -ne 1) { "[$name] is $count times in [$title]" } }
+                    }
+                }
+                # One way to a page, as one line of all that it did. The way is run with the first visit of each page and cold facts of the
+                # hardware, or with a later visit and warm facts. The entry of the menu is the measure. The watch puts the facts back.
+                $deedRun = { param([scriptblock]$act, [bool]$deedAgain)
+                    # The list of the tools has the same two visits. Its text and its facts are not drawn: a stand-in only counts the call.
+                    $deedPreShown = $script:preShown; $deedPreReal = (Get-Item 'function:Show-Prerequisites').ScriptBlock
+                    try {
+                    $script:preShown = $deedAgain; Set-Item 'function:script:Show-Prerequisites' { $script:wLog.Calls.Add('Show-Prerequisites') }
+                    $script:setupShown = $deedAgain; $script:mTab = if ($deedAgain) { 'Coding' } else { '' }; $script:dTab = if ($deedAgain) { 'Chat' } else { '' }; $script:mShown = ''; $script:mListSig = ''
+                    Clear-WCalls; $deedWork = Get-WWork; $script:wLog.Picks.Clear()
+                    & $watchOn $deedAgain; try { $deedSaid = @(& $act) } finally { $deedRoute = @(& $watchOff) }
+                    return "$($deedRoute -join ',');mark $(Get-WMarks);calls $($script:wLog.Calls -join ',');starts $($script:wLog.Starts.Count),stops $($script:wLog.Stops),writes $($script:wLog.Writes.Count),choices $($script:wLog.Picks.Count);$(@(& $sheetSame $deedWork) -join ',');$($deedSaid -join ',');facts $($script:wLog.Gate.Count)"
+                    } finally { Set-Item 'function:script:Show-Prerequisites' $deedPreReal; $script:preShown = $deedPreShown }
+                }
+                # how often the last way asked for the tools of a build, and drew their list
+                $deedTools = { param([int]$deedWant, [string]$what) foreach ($deedCall in 'Get-Prerequisites', 'Show-Prerequisites') { $deedCount = @($script:wLog.Calls | Where-Object { $_ -ceq $deedCall }).Count; if ($deedCount -ne $deedWant) { "$($what): $deedCall $deedCount times, want $deedWant" } } }
+                # All that one start did, part by part. The start of Home is the measure, from the same state. $entryWorks stays the first check: it does
+                # not look at stops and writes. Only counts and names are told, never the arguments, the key or the settings.
+                # The gate of a start, step by step, with the place of the question. The real Test-LaunchRefused runs with all it was given, and the
+                # real facts are counted beside it. It holds only the names of the steps. The function and the question come back also after an error.
+                $deedGate = { param([scriptblock]$deedDoes)
+                    $script:wLog.GateReal = (Get-Item 'function:Test-LaunchRefused').ScriptBlock; $script:wLog.GateSteps = [Collections.Generic.List[string]]::new(); $script:wLog.GateAsk = @{ Was = $script:wLog.During }; $script:wLog.Remove('GateWas')
+                    try {
+                        $script:wLog.During = { $script:wLog.GateSteps.Add("question after $($script:wLog.Gate.Count)"); if ($script:wLog.GateAsk.Was) { & $script:wLog.GateAsk.Was } }
+                        Set-Item 'function:script:Test-LaunchRefused' { $script:wLog.GateSteps.Add("$($args[0]) $($args[1])"); return & $script:wLog.GateReal @args }
+                        & $deedDoes
+                    } finally {
+                        Set-Item 'function:script:Test-LaunchRefused' $script:wLog.GateReal; $script:wLog.During = $script:wLog.GateAsk.Was; $script:wLog.GateWas = @($script:wLog.GateSteps)
+                        foreach ($name in 'GateReal', 'GateSteps', 'GateAsk') { $script:wLog.Remove($name) }
+                    }
+                }
+                $deedGateFacts = 'Start,Start,Start,Start'; $deedGateSteps = 'Start work,Start model,question after 2,Start work,Start model'
+                $deedFacts = { param($deedWork)
+                    $deedRan = $script:wLog.Starts | Select-Object -First 1
+                    return [ordered]@{ changes = @(& $sheetSame $deedWork | Sort-Object) -join ','; calls = $script:wLog.Calls -join ','; list = $script:wLog.RelayWas -join ','; starts = $script:wLog.Starts.Count; stops = $script:wLog.Stops; writes = $script:wLog.Writes.Count; choices = $script:wLog.Picks.Count
+                        facts = $script:wLog.Gate -join ','; steps = $script:wLog.GateWas -join ','
+                        model = [string]$ui.ModelBox.SelectedItem.Path; program = "$($deedRan.Program)|$($deedRan.Folder)"; arguments = $deedRan.Arguments -join "`n"; key = [string]$deedRan.Key
+                        settings = @(foreach ($write in $script:wLog.Writes) { "$($write.Path)|$(Get-WSavedLayout $write.Text)|$(Get-WOther $write.Text)" }) -join "`n" }
+                }
+                $deedAs = { param([scriptblock]$act, [string]$layout, $deedLike, [string]$what)
+                    $script:wLog.Picks.Clear(); $deedBefore = Get-WWork; $deedAct = $act
+                    & $entryWorks { & $deedGate $deedAct } $layout 'start' $what
+                    $deedNow = & $deedFacts $deedBefore
+                    foreach ($deedPart in $deedLike.Keys) { if ([string]$deedNow[$deedPart] -cne [string]$deedLike[$deedPart]) { if ($deedPart -cin 'changes', 'calls', 'list', 'starts', 'stops', 'writes', 'choices', 'facts', 'steps') { "$($what): $deedPart [$($deedNow[$deedPart])], and the start of Home has [$($deedLike[$deedPart])]" } else { "$($what): $deedPart not as the start of Home" } } }
+                }
+                # The measure itself: one start, no stop, no choice, and one write of the settings that the window shows
+                $deedHome = { param([string]$layout, [int]$deedIndex = 0, [string]$deedCtx = '4096')
+                    $deedBad = @(
+                        & $entryReady $layout 'start'; $ui.ModelBox.SelectedIndex = $deedIndex; $ui.CtxBox.Text = $deedCtx
+                        $deedButton = Find-WButton $primary[$layout]; & $twinReady $deedButton 'the start of Home'; $script:wLog.Picks.Clear(); $deedBefore = Get-WWork
+                        if ($deedButton) { & $entryWorks { & $deedGate { [void]$onClick.Invoke($deedButton, $null) } } $layout 'start' 'the start of Home' }
+                    )
+                    $deedDone = & $deedFacts $deedBefore
+                    if ($deedDone.starts -ne 1 -or $deedDone.stops -or $deedDone.writes -ne 1 -or $deedDone.choices -or $deedDone.list) { $deedBad += "the start of Home: starts $($deedDone.starts), stops $($deedDone.stops), writes $($deedDone.writes), choices $($deedDone.choices), the list [$($deedDone.list)]" }
+                    else {
+                        $deedSaved = $script:wLog.Writes[0].Text | ConvertFrom-Json
+                        if ($script:wLog.Writes[0].Path -cne $wSettings -or [string]$deedSaved.Layout -cne $layout -or [string]$deedSaved.Port -cne $ui.PortBox.Text -or [string]$deedSaved.Ctx -cne $deedCtx) { $deedBad += 'the start of Home saved other settings than the window shows' }
+                    }
+                    # The same words before and after the answer: first the work, then the model.
+                    if ($deedDone.facts -cne $deedGateFacts -or $deedDone.steps -cne $deedGateSteps) { $deedBad += "the start of Home: the gate was [$($deedDone.steps)] with the facts [$($deedDone.facts)]" }
+                    return [pscustomobject]@{ Bad = $deedBad; Did = $deedDone }
+                }
+                $deedClip = { param([scriptblock]$act)
+                    $deedHad = $script:setClipboard; $script:wLog.Clip = 0
+                    try { $script:setClipboard = { param([string]$text) $script:wLog.Clip++ }; & $act } finally { $script:setClipboard = $deedHad }
+                }
+                Test-WCase 'W-count-groups' 'the check of the groups takes three parts of their own and refuses one shared part, an entry in the wrong group and an entry that is there twice' {
+                    $table = [ordered]@{ 'First' = 'a one', 'a two'; 'Second' = 'b one', 'b two'; 'Third' = 'c one', 'c two' }
+                    foreach ($way in 'right', 'shared', 'wrong', 'twice') {
+                        $made = [Windows.Controls.StackPanel]::new(); $all = [Windows.Controls.StackPanel]::new(); [void]$made.Children.Add($all)
+                        foreach ($title in $table.Keys) {
+                            $hold = if ($way -ceq 'shared') { $all } else { [Windows.Controls.StackPanel]::new() }; if ($way -cne 'shared') { [void]$all.Children.Add($hold) }
+                            $bit = [Windows.Controls.TextBlock]::new(); $bit.Text = $title; [void]$hold.Children.Add($bit)
+                            foreach ($name in @($table[$title]) + @(if ($way -ceq 'wrong' -and $title -ceq 'First') { 'b one' }; if ($way -ceq 'twice' -and $title -ceq 'First') { 'a one' })) { $bit = [Windows.Controls.Button]::new(); $bit.Content = $name; [void]$hold.Children.Add($bit) }
+                        }
+                        $got = @(& $deedMixed $made $table $made)
+                        $want = @{ right = ''; shared = '[First] and [Second] share one part'; wrong = '[b one] is in [First]'; twice = '[a one] is 2 times in [First]' }[$way]
+                        if ($want) { if ($got -cnotcontains $want) { "$way was seen as [$($got -join ' ; ')]" } } elseif ($got) { "right was seen as [$($got -join ' ; ')]" }
+                    }
+                }
+                Test-WCase 'W-count-menu' 'the measure of the menu opens each page one time, reads cold facts for Models one time and warm ones not, and the stand-in of the clipboard counts and goes away' { & $sheetCase {
+                    $toolsWas = @($script:pre, $ui.PreBox.Text, (Get-Item 'function:Show-Prerequisites').ScriptBlock.ToString())
+                    foreach ($name in $deedPages.Keys) { foreach ($again in $false, $true) {
+                        $no = @(& $entryReady 'Normal' 'start'); if ($no) { return $no }; $page = $deedPages[$name]
+                        $got = & $deedRun { Select-WRadio $ui["Nav$page"] } $again; $reads = @($script:wLog.Calls | Where-Object { $_ -ceq 'Get-Hardware' }).Count
+                        if (-not $got.StartsWith("$page;mark $page;") -or -not $got.Contains(';starts 0,stops 0,writes 0,choices 0;Page changed,Mark changed;')) { "$page, $($again): [$got]" }
+                        if ($page -ceq 'Models' -and $reads -ne [int](-not $again)) { "Models, $($again): $reads reads" }
+                        & $deedTools ([int]($page -ceq 'Update' -and -not $again)) "$page, $again"
+                        if (-not $script:preShown) { "$page, $($again): the mark of the first visit did not come back" }
+                    } }
+                    $clip = $script:setClipboard; & $deedClip { & $script:setClipboard 'made-up' }; if ($script:wLog.Clip -ne 1 -or -not [object]::ReferenceEquals($script:setClipboard, $clip)) { 'the stand-in of the clipboard did not count or did not go away' }
+                    $stopped = $false; try { [void](& $deedRun { throw 'a made-up failure' } $false) } catch { $stopped = $_.Exception.Message -ceq 'a made-up failure' }; if (-not $stopped) { 'the made-up failure did not come out' }
+                    if (-not $script:preShown -or -not [object]::ReferenceEquals($script:pre, $toolsWas[0]) -or $ui.PreBox.Text -cne $toolsWas[1] -or (Get-Item 'function:Show-Prerequisites').ScriptBlock.ToString() -cne $toolsWas[2]) { 'the list of the tools is not as it was' }
+                } }
+                Test-WCase 'W-count-start' 'the measure of a start takes the same start again, and refuses one more save, one more stop, other settings and no save, also when all else is right' { & $sheetCase {
+                    $deedDid = & $deedHome 'Normal'; if ($deedDid.Bad) { return $deedDid.Bad }
+                    $wants = [ordered]@{ same = @(); save = 'save: writes [2], and the start of Home has [1]', 'save: settings not as the start of Home'; stop = , 'stop: stops [1], and the start of Home has [0]'
+                        other = , 'other: settings not as the start of Home'; none = 'none: writes [0], and the start of Home has [1]', 'none: settings not as the start of Home' }
+                    foreach ($way in $wants.Keys) {
+                        $no = @(& $entryReady 'Normal' 'start'); if ($no) { return $no }; $late = Find-WButton $primary.Normal; $no = @(& $twinReady $late $way); if ($no) { return $no }
+                        $got = @(& $deedAs {
+                            switch ($way) {
+                                'same' { [void]$onClick.Invoke($late, $null) } 'save' { [void]$onClick.Invoke($late, $null); Save-Settings } 'stop' { [void]$onClick.Invoke($late, $null); $script:runner.Stop() }
+                                'other' { Use-WStandIn @{ 'Save-Settings' = { Set-Content -Path $script:settingsFile -Value '{"Port":"1"}' } } { [void]$onClick.Invoke($late, $null) } } 'none' { Use-WStandIn @{ 'Save-Settings' = { } } { [void]$onClick.Invoke($late, $null) } }
+                            }
+                        } 'Normal' $deedDid.Did $way)
+                        if (($got -join ' ; ') -cne ($wants[$way] -join ' ; ')) { "$way was seen as [$($got -join ' ; ')]" }
+                    }
+                } }
+                Test-WCase 'W-count-gate' 'the measure of a start refuses one reading of the facts more, one step of the gate less and another step in its place, also when all else is right, and puts the real gate back after an error' { & $sheetCase {
+                    $gateWas = (Get-Item 'function:Test-LaunchRefused').ScriptBlock.ToString()
+                    $deedDid = & $deedHome 'Normal'; if ($deedDid.Bad) { return $deedDid.Bad }
+                    $has = "and the start of Home has"; $less = 'Start work,Start model,question after 2,Start work'
+                    $wants = [ordered]@{ same = @(); more = , "more: facts [$deedGateFacts,Start], $has [$deedGateFacts]"; less = "less: facts [Start,Start,Start], $has [$deedGateFacts]", "less: steps [$less], $has [$deedGateSteps]"; swap = , "swap: steps [$less,Start work], $has [$deedGateSteps]" }
+                    foreach ($way in $wants.Keys) {
+                        $no = @(& $entryReady 'Normal' 'start'); if ($no) { return $no }; $late = Find-WButton $primary.Normal; $no = @(& $twinReady $late $way); if ($no) { return $no }
+                        $got = @(& $deedAs {
+                            if ($way -cin 'same', 'more') { [void]$onClick.Invoke($late, $null); if ($way -ceq 'more') { [void](Get-LaunchFacts 'Start') }; return }
+                            # the fourth step is the look at the model after the answer
+                            $script:wLog.GatePass = (Get-Item 'function:Test-LaunchRefused').ScriptBlock; $script:wLog.GateCalls = 0
+                            Use-WStandIn @{ 'Test-LaunchRefused' = $(if ($way -ceq 'less') { { $script:wLog.GateCalls++; if ($script:wLog.GateCalls -eq 4) { return $false }; return & $script:wLog.GatePass @args } }
+                                else { { $script:wLog.GateCalls++; if ($script:wLog.GateCalls -eq 4) { return & $script:wLog.GatePass 'Start' 'work' }; return & $script:wLog.GatePass @args } }) } { [void]$onClick.Invoke($late, $null) }
+                        } 'Normal' $deedDid.Did $way)
+                        if (($got -join ' ; ') -cne ($wants[$way] -join ' ; ')) { "$way was seen as [$($got -join ' ; ')]" }
+                    }
+                    $script:wLog.During = $null; $stopped = $false; try { & $deedGate { throw 'a made-up failure' } } catch { $stopped = $_.Exception.Message -ceq 'a made-up failure' }; if (-not $stopped) { 'the made-up failure did not come out' }
+                    if ((Get-Item 'function:Test-LaunchRefused').ScriptBlock.ToString() -cne $gateWas -or $script:wLog.During) { 'the real gate or the question did not come back' }
+                } }
+                Test-WCase 'W-count-search' 'a save or a reading of the facts of a start while words are typed is seen at the typing, and the right start after it does not hide it' { & $sheetCase {
+                    $deedDid = & $deedHome 'Normal'; if ($deedDid.Bad) { return $deedDid.Bad }
+                    foreach ($way in @(@{ Id = 'nothing'; Do = { }; Want = '' }, @{ Id = 'save'; Do = { Save-WorkspaceLayout }; Want = 'save: writes 1' }, @{ Id = 'facts'; Do = { [void](Get-LaunchFacts 'Start') }; Want = 'facts: the facts of a start were read 1 times' })) {
+                        $no = @(& $entryReady 'Normal' 'start'); if ($no) { return $no }
+                        $made = [Windows.Controls.TextBox]::new(); $hook = [Windows.Controls.TextChangedEventHandler]$way.Do; $made.add_TextChanged($hook)
+                        try { $got = @(& $sheetStill 'actions' { $made.Text = 'made-up words' } $way.Id) } finally { $made.remove_TextChanged($hook) }
+                        if ($way.Want) { if ($got -cnotcontains $way.Want) { "$($way.Id) was seen as [$($got -join ' ; ')]" } } elseif ($got) { "nothing was seen as [$($got -join ' ; ')]" }
+                        $late = Find-WButton $primary.Normal; $no = @(& $twinReady $late $way.Id); if ($no) { return $no }
+                        $got = @(& $deedAs { [void]$onClick.Invoke($late, $null) } 'Normal' $deedDid.Did 'the start after it'); if ($got) { "the start after $($way.Id) was seen as [$($got -join ' ; ')]" }
+                    }
+                } }
+                Test-WCase 'W-acts-key-own' 'Forge takes no key from the whole of Windows' {
+                    if (@($statements).Count -lt 10) { 'the text of Forge is not there to read' }
+                    foreach ($name in ('Register' + 'HotKey'), ('SetWindows' + 'HookEx')) { if (@($statements | Where-Object { $_.Extent.Text.Contains($name) }).Count) { "$name is used" } }
+                }
+                Test-WCase 'W-acts-key-free' 'Ctrl+K has at most one use in the window, and Escape has none for the whole window' {
+                    if (@(& $deedKeys).Count -gt 1) { 'Ctrl+K is used more than one time' }
+                    if (@($win.InputBindings | Where-Object { $_ -is [Windows.Input.KeyBinding] -and $_.Key -eq 'Escape' }).Count) { 'Escape is taken for the whole window' }
+                }
+                foreach ($layout in $layouts) {
+                    Test-WCase "W-acts-open-$layout" "in $layout All actions opens Quick actions with three groups of named entries, the focus is on the search, and nothing else happens" { & $sheetCase {
+                        $no = @(& $entryReady $layout 'start'); if ($no) { return $no }
+                        $marker = '--made-up-option made-up-value-67'; $ui.ExtraBox.Text = $marker; $no = @(& $sheetOpen $layout 'actions' $false); if ($no) { return $no }
+                        & $deedMixed (& $sheetPart 'actions') $deedGroups; $text = & $sheetText 'actions'
+                        if ($ui.ExtraBox.Text -cne $marker) { 'the made-up option is not in its box, so this case tells nothing' }; if ($text -match '[A-Za-z]:\\' -or $text.Contains('forge-check') -or $text.Contains('made-up-value-67')) { 'a path or an option is shown' }
+                        Get-WCallProblems; if ((Get-WPages) -cne 'PageHome') { "the page is [$(Get-WPages)]" }
+                        if (-not [object]::ReferenceEquals((Get-WFocus), (& $sheetFind 'actions'))) { 'the focus is not on the search' }
+                        foreach ($title in $deedGroups.Keys) { $inside = @(& $deedGroup $title); foreach ($name in $deedGroups[$title]) { if ($inside -cnotcontains $name) { "no entry [$name] in [$title]" } } }
+                        foreach ($entry in Get-WControls (& $sheetPart 'actions') ([Windows.Controls.Button])) { if (-not $entry.Control.IsEnabled -and -not (Get-WHelp $entry.Control)) { "[$($entry.Name)] is off with no reason" }; if ($entry.Control.IsEnabled -and $entry.Name -match 'adapter') { "[$($entry.Name)] is on" } }
+                    } }
+                    Test-WCase "W-acts-pages-$layout" "in $layout each entry for a page does the same as the menu, one time, by a click, a key and a screen reader" { & $sheetCase {
+                        foreach ($name in $deedPages.Keys) { foreach ($again in $false, $true) {
+                            $no = @(& $entryReady $layout 'start'); if ($no) { return $no }
+                            $page = $deedPages[$name]; $want = & $deedRun { Select-WRadio $ui["Nav$page"] } $again
+                            if (-not $want.StartsWith("$page;mark $page;")) { return "the menu did not open $page" }
+                            $tools = [int]($page -ceq 'Update' -and -not $again); $no = @(& $deedTools $tools "the menu, $name"); if ($no) { return $no }
+                            foreach ($by in 'reader', 'mouse', 'Return') {
+                                $no = @(& $sheetOpen $layout 'actions'); if ($no) { return $no }
+                                $go = & $sheetButton 'actions' $name; $no = @(& $sheetOn $go "the entry [$name]"); if ($no) { $no; break }
+                                $no = @(& $sheetAim $go $by "$name, $by"); if ($no) { return $no }
+                                $time = [long][Environment]::TickCount + 60000; $got = & $deedRun { & $goneBy $go $by $time } $again
+                                if ($got -cne $want) { "$name, $($by): did [$got], and the menu does [$want]" }
+                                & $deedTools $tools "$name, $by"
+                                if ((Get-WMarks) -cne $deedPages[$name] -or (& $sheetPart 'actions') -or $script:wLog.Starts.Count -or $script:wLog.Writes.Count) { "$name, $($by): the mark, the view, a start or a write is wrong" }
+                            }
+                        } }
+                    } }
+                    Test-WCase "W-acts-start-$layout" "in $layout the entry [$deedStart] starts one server, the same as the start of Home" { & $sheetCase {
+                        $deedDid = & $deedHome $layout; if ($deedDid.Bad) { return $deedDid.Bad }
+                        foreach ($by in 'reader', 'mouse', 'Return', 'Space') {
+                            $no = @(& $sheetOpen $layout 'actions'); if ($no) { return $no }
+                            $go = & $sheetButton 'actions' $deedStart; $no = @(& $twinReady $go $by); if ($no) { return $no }
+                            $no = @(& $sheetAim $go $by $by); if ($no) { return $no }
+                            $time = [long][Environment]::TickCount + 60000; & $deedAs { & $goneBy $go $by $time } $layout $deedDid.Did $by
+                        }
+                        $no = @(& $sheetOpen $layout 'actions'); if ($no) { return $no }
+                        # The search is a step of its own: what it does wrong cannot hide behind the right start after it.
+                        $find = & $sheetFind 'actions'; $no = @(& $sheetAt $find 'the search'); if ($no) { return $no }; & $sheetStill 'actions' { $find.Text = $deedStart } 'the search for the start'
+                        $find = & $sheetFind 'actions'; $find.Text = $deedStart; $no = @(& $sheetOn (& $sheetButton 'actions' $deedStart) 'the one result'); if ($no) { return $no }
+                        $no = @(& $sheetAt $find 'the search before Return'); if ($no) { return $no }
+                        $time = [long][Environment]::TickCount + 60000; & $deedAs { & $sheetKey $find 'Return' $time } $layout $deedDid.Did 'Return in the search'
+                    } }
+                    Test-WCase "W-acts-busy-$layout" "in $layout [$deedStart] is off with a reason while other work runs, also by the search and Return, and the work keeps its owner" { & $sheetCase {
+                        foreach ($kind in 'step', 'activeTransfer', 'later') { foreach ($way in 'click', 'Return') {
+                            $owner = @{ Name = 'made-up'; Dataset = $true }; $work = if ($kind -ceq 'later') { 'step' } else { $kind }
+                            $no = @(& $entryReady $layout 'start'); if ($no) { return $no }
+                            if ($kind -cne 'later') { Set-Variable -Name $work -Value $owner -Scope Script; Update-Home }
+                            $no = @(& $sheetOpen $layout 'actions' $false); if ($no) { return $no }
+                            $go = & $sheetButton 'actions' $deedStart; if (-not $go) { return "no entry [$deedStart]" }
+                            if ($kind -ceq 'later') { Set-Variable -Name $work -Value $owner -Scope Script } elseif ($go.IsEnabled -or -not (Get-WHelp $go)) { "$($kind): the entry is on, or gives no reason" }
+                            # each way has a view of its own, so the first one cannot take the second one away
+                            if ($way -ceq 'click') { & $sheetStill 'actions' { [void]$onClick.Invoke($go, $null) } $kind }
+                            else { $find = & $sheetFind 'actions'; $no = @(& $sheetOn $find "$($kind): the search"); if ($no) { return $no }; Set-WFocus $find; & $sheetStill 'actions' { $find.Text = $deedStart; & $sheetKey $find 'Return' ([long][Environment]::TickCount + 60000) } "$kind, Return" }
+                            if (-not [object]::ReferenceEquals((Get-Variable -Name $work -Scope Script -ValueOnly), $owner)) { "$($kind): the work lost its owner" }
+                        } }
+                    } }
+                    Test-WCase "W-acts-find-$layout" "in $layout the search leaves the entries that fit and no empty group, does nothing by itself, runs no words, and Return opens one result one time" { & $sheetCase {
+                        $no = @(& $entryReady $layout 'start'); if ($no) { return $no }; $want = & $deedRun { Select-WRadio $ui.NavDatasets } $true
+                        $no = @(& $sheetOpen $layout 'actions'); if ($no) { return $no }
+                        $find = & $sheetFind 'actions'; $early = [long][Environment]::TickCount - 5000
+                        & $sheetStill 'actions' { $find.Text = 'use a DATASET' } 'a search'
+                        if (@(& $deedGroup 'Build a skill') -cnotcontains 'Use a dataset') { 'the result is not in its group' }
+                        & $sheetStill 'actions' { & $sheetKey $find 'Return' $early } 'Return from before the search'
+                        if (-not (& $sheetButton 'actions' 'Use a dataset') -or (& $sheetButton 'actions' 'Open chat')) { 'the search shows the wrong entries' }
+                        foreach ($title in 'Use a model', 'Manage Forge') { if (@(Get-WControls (& $sheetPart 'actions') ([Windows.Controls.TextBlock]) | Where-Object Name -EQ $title).Count) { "the empty group [$title] is shown" } }
+                        & $sheetStill 'actions' { $find.Text = '--port 1 & made-up.exe'; & $sheetKey $find 'Return' ([long][Environment]::TickCount + 60000) } 'words that are no action'
+                        if ((& $sheetText 'actions') -notmatch 'No action') { 'no result is not told' }
+                        & $sheetStill 'actions' { $find.Text = 'use a dataset' } 'the search again'; $no = @(& $sheetAt $find 'the search before Return'); if ($no) { return $no }
+                        $find.Text = 'use a dataset'; $time = [long][Environment]::TickCount + 60000; $got = & $deedRun { & $sheetKey $find 'Return' $time } $true
+                        if (-not $want.StartsWith('Datasets;mark Datasets;') -or $got -cne $want) { "Return on one result: did [$got], and the menu does [$want]" }; if (& $sheetPart 'actions') { 'Return on one result leaves the view open' }
+                    } }
+                    Test-WCase "W-acts-back-$layout" "in $layout Escape and Back to workspace close Quick actions, keep the work and give the focus back" { & $sheetCase {
+                        foreach ($way in 'Escape', 'button') {
+                            $no = @(& $entryReady $layout 'start'); if ($no) { return $no }
+                            $ui.PortBox.Text = '8199'; $door = Find-WButton 'All actions'; $no = @(& $sheetOpen $layout 'actions' $false); if ($no) { return $no }
+                            if ($way -ceq 'Escape') { $no = @(& $sheetAt (& $sheetFind 'actions') 'the search before Escape'); if ($no) { return $no } }
+                            & $sheetQuiet { if ($way -ceq 'Escape') { & $sheetKey (& $sheetFind 'actions') 'Escape' ([long][Environment]::TickCount) } else { Invoke-WPress (& $sheetButton 'actions' 'Back to workspace') } } $way
+                            if (& $sheetPart 'actions') { "$way leaves the view open" }; if (-not [object]::ReferenceEquals((Get-WFocus), $door)) { "$($way): the focus is not back" }
+                        }
+                    } }
+                    Test-WCase "W-acts-old-$layout" "in $layout a late click, an old key and a held key of [$deedStart] do nothing after a server, a rescan or a way back, and in the tray" { & $sheetCase {
+                        $deedDid = & $deedHome $layout; $deedNext = & $deedHome $layout 1; $no = @($deedDid.Bad; $deedNext.Bad); if ($no) { return $no }
+                        foreach ($way in 'server', 'rescan', 'back', 'tray', 'key', 'held', 'model', 'cover') {
+                            $no = @(& $entryReady $layout 'start'; & $entryShade); if ($no) { return $no }
+                            $time = [long][Environment]::TickCount - 5000; $no = @(& $entryWait { & $sheetOpen $layout 'actions' $false }); if ($no) { return $no }
+                            $go = & $sheetButton 'actions' $deedStart; $no = @(& $twinReady $go $way); if ($no) { return $no }
+                            switch ($way) { 'server' { & $serverIs $true } 'rescan' { & $twinScan } 'back' { Invoke-WPress (& $sheetButton 'actions' 'Back to workspace') } 'tray' { & $entryTray } 'model' { & $entryOther } 'cover' { & $entryCover } }
+                            & $sheetStill 'actions' { switch ($way) { 'key' { & $goneBy $go 'Return' $time } 'held' { & $goneBy $go 'held Return' ($time + 65000) } default { [void]$onClick.Invoke($go, $null) } } } $way
+                            $script:trayOn = $false
+                            if ($way -cnotin 'rescan', 'model', 'key', 'held') { continue }
+                            if (-not (& $sheetPart 'actions')) { $no = @(& $sheetOpen $layout 'actions' $false); if ($no) { return $no } }
+                            $go = & $sheetButton 'actions' $deedStart; $no = @(& $sheetOn $go "$($way): the new entry"); if ($no) { return $no }
+                            $no = @(& $sheetAim $go 'Return' "$way, the new entry"); if ($no) { return $no }
+                            $time = [long][Environment]::TickCount + 60000; & $deedAs { & $goneBy $go 'Return' $time } $layout $(if ($way -ceq 'model') { $deedNext.Did } else { $deedDid.Did }) "$way, a new key"
+                        }
+                    } }
+                    Test-WCase "W-acts-filter-$layout" "in $layout an entry that the search took away does nothing, an old key does nothing on the entry in its place, and the new entry works one time" { & $sheetCase {
+                        $deedDid = & $deedHome $layout; if ($deedDid.Bad) { return $deedDid.Bad }
+                        foreach ($by in 'reader', 'Return') { foreach ($scan in $false, $true) {
+                            $no = @(& $sheetOpen $layout 'actions'); if ($no) { return $no }
+                            $late = & $sheetButton 'actions' $deedStart; $no = @(& $sheetOn $late 'the entry before'); if ($no) { return $no }
+                            $find = & $sheetFind 'actions'; $early = [long][Environment]::TickCount - 5000; $time = [long][Environment]::TickCount + 60000
+                            & $sheetStill 'actions' { $find.Text = 'dataset'; & $goneBy $late $by $time } "$by, taken away"
+                            if (Test-WShown $late) { "$($by): the entry is still in view" }
+                            foreach ($old in 'reader', 'mouse', 'Return', 'Space') { & $sheetStill 'actions' { & $goneBy $late $old $time } "$by, taken away, by $old" }
+                            $next = & $sheetButton 'actions' 'Use a dataset'; $no = @(& $sheetOn $next 'the entry in its place'); if ($no) { return $no }
+                            & $sheetStill 'actions' { & $goneBy $next 'Return' $early } 'an old key on the entry in its place'
+                            if ($scan) { $no = @(& $twinScan); if ($no) { return $no } }
+                            & $sheetStill 'actions' { $find.Text = '' } "$by, the empty search"
+                            $find.Text = ''; $go = & $sheetButton 'actions' $deedStart; $no = @(& $sheetOn $go 'the new entry'); if ($no) { return $no }
+                            # With no rescan the same control may come back. Then only a key from before is an old one.
+                            if ($scan -or -not [object]::ReferenceEquals($go, $late)) { & $sheetStill 'actions' { & $goneBy $late $by $time } "$by, back in the list, rescan $scan" } else { & $sheetStill 'actions' { & $goneBy $late 'Return' $early } 'an old key, back in the list' }
+                            # The entry can be used again. The one from before is another button, and none of its late events does anything.
+                            if ([object]::ReferenceEquals($go, $late)) { return "$($by): the entry that was taken away is the entry of now" }
+                            foreach ($old in 'reader', 'mouse', 'Return', 'Space') {
+                                & $sheetStill 'actions' { & $goneBy $late $old $time } "$by, the entry from before by $old, rescan $scan"
+                                & $sheetOn $go "$by, the new entry after $old"; if (-not [object]::ReferenceEquals((& $sheetButton 'actions' $deedStart), $go)) { "$($by): the new entry is another one after $old" }
+                            }
+                            $no = @(& $sheetAim $go $by "$by, the new entry"); if ($no) { return $no }
+                            & $deedAs { & $goneBy $go $by $time } $layout $deedDid.Did "$by, the new entry"
+                        } }
+                    } }
+                    Test-WCase "W-acts-layout-$layout" "in $layout the entry [Change layout] opens the view of the layouts and closes Quick actions, and Done goes back" { & $sheetCase {
+                        $no = @(& $sheetOpen $layout 'actions'); if ($no) { return $no }
+                        $go = & $sheetButton 'actions' 'Change layout'; $no = @(& $sheetOn $go 'the entry [Change layout]'); if ($no) { return $no }
+                        & $sheetQuiet { [void]$onClick.Invoke($go, $null) } 'Change layout'
+                        if ($ui.LayoutView.Visibility -ne 'Visible' -or (& $sheetPart 'actions') -or (& $sheetPart 'model')) { 'the view of the layouts is not the one open view' }
+                        if (-not [object]::ReferenceEquals((Get-WFocus), $ui["Use$layout"])) { 'the focus is not on the layout of now' }
+                        & $sheetQuiet { Invoke-WPress $ui.LayoutDoneBtn } 'Done'; if ($ui.LayoutView.Visibility -eq 'Visible' -or (& $sheetPart 'actions')) { 'a view stays open' }; & $sheetSafe 'after Done'
+                    } }
+                    Test-WCase "W-acts-connect-$layout" "in $layout the entry [Connect a coding tool] opens the Server page one time at its real part, and copies, connects and starts nothing" { & $sheetCase {
+                        $no = @(& $entryReady $layout 'start'); if ($no) { return $no }; $want = & $deedRun { Select-WRadio $ui.NavServer } $false
+                        $no = @(& $sheetOpen $layout 'actions'); if ($no) { return $no }; Set-WSize 984 601
+                        $go = & $sheetButton 'actions' 'Connect a coding tool'; $no = @(& $sheetOn $go 'the entry [Connect a coding tool]'); if ($no) { return $no }
+                        $got = & $deedClip { & $deedRun { [void]$onClick.Invoke($go, $null) } $false }
+                        if (-not $want.StartsWith('Server;mark Server;') -or $got -cne $want) { "did [$got], and the menu does [$want]" }; if ($script:wLog.Clip) { "copied $($script:wLog.Clip) times" }
+                        $root.UpdateLayout(); if (-not [object]::ReferenceEquals((Get-WFocus), $ui.ConnectToolBox) -or -not (Test-WShown $ui.ConnectBox) -or (Get-WPlace $ui.ConnectToolBox $root)) { 'the part for the tools is not in view with the focus' }
+                        Set-WSize 1344 861
+                    } }
+                    Test-WCase "W-acts-downloads-$layout" "in $layout the entry [Review downloads] opens Models one time on the list of this computer, never on Coding, and asks Hugging Face nothing" { & $sheetCase {
+                        Use-WStandIn @{ 'Open-ModelsTab' = { param([string]$tab, [string]$query = '') $script:wLog.Calls.Add("Open-ModelsTab $tab"); $script:mTab = $tab } } {
+                            foreach ($again in $false, $true) {
+                                $no = @(& $entryReady $layout 'start'); if ($no) { return $no }; $menu = & $deedRun { Select-WRadio $ui.NavModels } $again
+                                if ($menu.Contains('Open-ModelsTab Coding') -eq $again) { "the count of the lists saw [$menu]" }
+                                $no = @(& $sheetOpen $layout 'actions'); if ($no) { return $no }
+                                $go = & $sheetButton 'actions' 'Review downloads'; $no = @(& $sheetOn $go 'the entry [Review downloads]'); if ($no) { return $no }
+                                $got = & $deedRun { [void]$onClick.Invoke($go, $null) } $again; $lists = @($script:wLog.Calls | Where-Object { $_.StartsWith('Open-ModelsTab') })
+                                if (-not $got.StartsWith('Models;mark Models;') -or -not $got.Contains(';starts 0,stops 0,writes 0,choices 0;Page changed,Mark changed;')) { "did [$got]" }
+                                if (($lists -join ',') -cne 'Open-ModelsTab Local') { "the lists are [$($lists -join ',')], want [Open-ModelsTab Local]" }
+                                foreach ($call in $script:wLog.Calls) { if ($call -cnotin 'Open-ModelsTab Local', 'Get-Hardware', 'Update-ModelsView') { "called $call" } }
+                                if (& $sheetPart 'actions') { 'the view stays open' }
+                            }
+                        }
+                    } }
+                    Test-WCase "W-acts-empty-$layout" "in $layout with no model the entries that need one are off with a reason, and Browse models works" { & $sheetCase {
+                        $no = @(& $entryReady $layout 'find'); if ($no) { return $no }; $want = & $deedRun { Select-WRadio $ui.NavModels } $false
+                        $no = @(& $entryReady $layout 'find'; & $sheetOpen $layout 'actions' $false); if ($no) { return $no }
+                        foreach ($name in $deedStart, 'Change model') {
+                            $go = & $sheetButton 'actions' $name; if (-not $go) { "no entry [$name]"; continue }; if ($go.IsEnabled -or -not (Get-WHelp $go)) { "[$name] is on, or gives no reason" }
+                            & $sheetStill 'actions' { [void]$onClick.Invoke($go, $null) } $name
+                        }
+                        $go = & $sheetButton 'actions' 'Browse models'; $no = @(& $sheetOn $go 'the entry [Browse models]'); if ($no) { return $no }
+                        $no = @(& $sheetAim $go 'Return' 'the entry [Browse models]'); if ($no) { return $no }
+                        $time = [long][Environment]::TickCount + 60000; $got = & $deedRun { & $goneBy $go 'Return' $time } $false; if ($got -cne $want) { "did [$got], and the menu does [$want]" }
+                    } }
+                    Test-WCase "W-acts-columns-$layout" "in $layout the three groups stand side by side in a wide window" { & $sheetCase {
+                        $no = @(& $sheetOpen $layout 'actions'); if ($no) { return $no }; Set-WSize 1440 920
+                        $lefts = @(foreach ($title in $deedGroups.Keys) { $part = & $deedNode (& $sheetPart 'actions') $title; if ($part) { [int]$part.TransformToAncestor($root).Transform([Windows.Point]::new(0, 0)).X } else { "no part for [$title]" } })
+                        if (@($lefts | Select-Object -Unique).Count -ne 3 -or @($lefts | Where-Object { $_ -is [string] }).Count) { "the groups are at [$($lefts -join ', ')]" }; Set-WSize 1344 861
+                    } }
+                    Test-WCase "W-acts-global-$layout" "in $layout the button [Quick actions] of the window opens the view over a page with a draft, goes back to it, and an entry there does its work one time" { & $sheetCase {
+                        $deedDid = & $deedHome $layout 0 '7777'; if ($deedDid.Bad) { return $deedDid.Bad }
+                        $doorName = 'Quick actions'; $doorFind = { Find-WControl $root ([Windows.Controls.Primitives.ButtonBase]) $doorName }
+                        $doorOpen = { param([string]$page) $no = @(& $entryReady $layout 'start'; Open-WPage $page); if ($no) { return $no }
+                            $ui.CtxBox.Text = '7777'; $ui.CtxBox.Select(1, 2); $door = & $doorFind; if (-not $door) { return "not there yet: the button [$doorName] of the window" }
+                            $no = @(& $sheetOn $door "the button [$doorName]"); if ($no) { return $no }; Set-WFocus $door; & $sheetQuiet { [void]$onClick.Invoke($door, $null) } "$page, open"; if (-not (& $sheetPart 'actions')) { "$($page): the view did not open" } }
+                        foreach ($page in 'Perf', 'Server') {
+                            $no = @(& $doorOpen $page); if ($no) { return $no }; $door = & $doorFind
+                            $no = @(& $sheetAt (& $sheetFind 'actions') "$($page): the search before Escape"); if ($no) { return $no }
+                            & $sheetQuiet { & $sheetKey (& $sheetFind 'actions') 'Escape' ([long][Environment]::TickCount) } "$page, Escape"
+                            if ((& $sheetPart 'actions') -or -not [object]::ReferenceEquals((Get-WFocus), $door)) { "$($page): the view is open, or the focus is not back" }
+                            Set-WSize 984 601; foreach ($item in $door, $ui.StartBtn, $ui.StopBtn, $ui.LayoutViewBtn, $ui.ModelBox, $ui.RescanBtn) { if ($item.Visibility -eq 'Visible' -and (Get-WPlace $item $root) -ceq 'side') { "$($page): [$(Get-WLabel $item)] is cut at the smallest size" } }
+                            foreach ($item in $door, $ui.StartBtn, $ui.StopBtn, $ui.LayoutViewBtn, $ui.ModelBox, $ui.RescanBtn) { if ($item.Visibility -eq 'Visible' -and (Get-WPlace $item $root)) { "$($page): [$(Get-WLabel $item)] is not all in view at the smallest size: $(Get-WPlace $item $root)" } }
+                            & $sheetOn $door "$($page): the button [$doorName] at the smallest size"; if (Test-WCovered $door $root) { "$($page): the button [$doorName] is covered at the smallest size" }; Set-WSize 1344 861
+                            if (-not @(Get-WTabPath | Where-Object { [object]::ReferenceEquals($_.Control, $door) -and -not $_.Why }).Count) { "$($page): the keyboard cannot reach the button" }
+                            $no = @(& $entryReady $layout 'start'; Open-WPage $page); if ($no) { return $no }; $want = & $deedRun { Select-WRadio $ui.NavModels } $false
+                            $no = @(& $doorOpen $page); if ($no) { return $no }; $go = & $sheetButton 'actions' 'Browse models'; $no = @(& $sheetOn $go 'the entry [Browse models]'); if ($no) { return $no }
+                            $no = @(& $sheetAim $go 'Return' "$($page): the entry [Browse models]"); if ($no) { return $no }
+                            $time = [long][Environment]::TickCount + 60000; $got = & $deedRun { & $goneBy $go 'Return' $time } $false; if ($got -cne $want) { "$($page): did [$got], and the menu does [$want]" }
+                            if ($ui.CtxBox.Text -cne '7777') { "$($page): the draft is lost" }
+                            $no = @(& $doorOpen $page); if ($no) { return $no }; $go = & $sheetButton 'actions' $deedStart; $no = @(& $sheetOn $go "the entry [$deedStart]"); if ($no) { return $no }
+                            Clear-WCalls; & $deedAs { [void]$onClick.Invoke($go, $null) } $layout $deedDid.Did $page; $asked = @($script:wLog.Calls | Where-Object { $_ -ceq 'Confirm-User' }).Count
+                            if ($script:wLog.Starts.Count -ne 1 -or $asked -ne 1 -or $script:state -cne 'Loading') { "$($page): starts $($script:wLog.Starts.Count), asked $asked times, state $script:state" }
+                        }
+                    } }
+                    foreach ($sheetKind in 'model', 'actions') {
+                        Test-WCase "W-wait-$sheetKind-$layout" "in $layout the choice or the start of the view [$($sheetNames[$sheetKind].Title)] does nothing while a question waits, in the tray and under the view of the layouts, and works one time after it" { & $sheetCase {
+                            if ($sheetKind -ceq 'actions') { $deedDid = & $deedHome $layout; if ($deedDid.Bad) { return $deedDid.Bad } }
+                            foreach ($way in 'startQuestion', 'dQuestion', 'tray', 'cover') {
+                                try {
+                                    $no = @(& $entryReady $layout 'start'; & $entryShade); if ($no) { return $no }
+                                    $no = @(if ($sheetKind -ceq 'model') { & $sheetTo $layout 1 2 $false } else { & $sheetOpen $layout 'actions' $false }); if ($no) { return $no }
+                                    $late = & $sheetButton $sheetKind $(if ($sheetKind -ceq 'model') { 'Use this model' } else { $deedStart }); $no = @(& $sheetOn $late "$($way): the button"); if ($no) { return $no }
+                                    switch ($way) { 'tray' { & $entryTray } 'cover' { & $entryCover } default { Set-Variable -Name $way -Value $true -Scope Script } }
+                                    foreach ($by in 'reader', 'Return') { $time = [long][Environment]::TickCount + 60000; & $sheetStill $sheetKind { & $goneBy $late $by $time } "$way, $by" }
+                                    if ($way -ceq 'cover' -or $ui.ModelBox.SelectedIndex -ne 0 -or $script:state -cne 'Stopped') { continue }
+                                    if ($way -ceq 'tray') { & $entryShow } else { Set-Variable -Name $way -Value $false -Scope Script }
+                                    if (-not (& $sheetPart $sheetKind)) { $no = @(& $sheetOpen $layout $sheetKind $false); if ($no) { return $no } }
+                                    $time = [long][Environment]::TickCount + 60000
+                                    if ($sheetKind -ceq 'model') { $no = @(& $sheetMark 1 2); if ($no) { return $no }; & $sheetTake 'Return' $time 1 $ui.ModelBox.Items[1] '' "after $way" }
+                                    else { $go = & $sheetButton 'actions' $deedStart; $no = @(& $sheetOn $go "$($way): the entry after it"; & $sheetAim $go 'Return' "$($way): the entry after it"); if ($no) { return $no }; & $deedAs { & $goneBy $go 'Return' $time } $layout $deedDid.Did "after $way" }
+                                } finally { $script:startQuestion = $false; $script:dQuestion = $false; $script:trayOn = $false }
+                            }
+                        } }
+                    }
+                    Test-WCase "W-acts-ask-$layout" "in $layout a Yes to the question of [$deedStart] starts nothing after another model or a new object of the same file was selected" { & $sheetCase {
+                        foreach ($during in $entryOther, $twinScan) {
+                            $no = @(& $sheetOpen $layout 'actions'); if ($no) { return $no }
+                            $go = & $sheetButton 'actions' $deedStart; $no = @(& $twinReady $go 'before the question'); if ($no) { return $no }
+                            & $entryAsk $layout $go $during $false 'PageHome'
+                        }
+                    } }
+                    Test-WCase "W-acts-model-$layout" "in $layout the entry [Change model] goes to the view Choose a model one time, and only that view is open" { & $sheetCase {
+                        $no = @(& $sheetOpen $layout 'actions'); if ($no) { return $no }
+                        $go = & $sheetButton 'actions' 'Change model'; $no = @(& $sheetOn $go 'the entry [Change model]'); if ($no) { return $no }
+                        Clear-WCalls; & $watchOn $false; try { [void]$onClick.Invoke($go, $null) } finally { $route = @(& $watchOff) }; & $routeIs $route '' 0 'Change model'; Get-WCallProblems
+                        foreach ($name in 'Show-ModelChoice', 'Set-ShellFocus') { $count = @($script:wLog.RelayWas | Where-Object { $_.Split(' ')[0] -ceq $name }).Count; if ($count -ne 1) { "$name ran $count times, want 1" } }
+                        if (-not (& $sheetPart 'model') -or (& $sheetPart 'actions') -or -not [object]::ReferenceEquals((Get-WFocus), $ui.ModelBox)) { 'the wrong view or focus' }
+                    } }
+                }
+                Test-WCase 'W-acts-key' 'Ctrl+K opens the same Quick actions over Home and over a page with a draft, and Escape goes back to the control and the page from before' { & $sheetCase {
+                    foreach ($page in 'Home', 'Perf') {
+                        $no = @(& $entryReady 'Normal' 'start'; Open-WPage $page); if ($no) { return $no }
+                        $bindings = @(& $deedKeys); if ($bindings.Count -ne 1) { return "not there yet: Ctrl+K has $($bindings.Count) uses in the window, want 1" }
+                        $ui.CtxBox.Text = '7777'; $ui.CtxBox.Select(1, 2); $script:wLog.FocusTo = [Collections.Generic.List[object]]::new(); $script:wLog.FocusReal = (Get-Item 'function:Set-ShellFocus').ScriptBlock; $from = if ($page -ceq 'Home') { Find-WButton 'Change model' } else { $ui.CtxBox }; Set-WFocus $from
+                        # a routed command goes from the control with the focus, as the real key does
+                        $command = $bindings[0].Command; $routed = $command -is [Windows.Input.RoutedCommand]; $word = $bindings[0].CommandParameter
+                        if (-not $(if ($routed) { $command.CanExecute($word, $from) } else { $command.CanExecute($word) })) { return "$($page): Ctrl+K cannot run here" }
+                        Use-WStandIn @{ 'Set-ShellFocus' = { param($item) $script:wLog.FocusTo.Add($item); & $script:wLog.FocusReal $item } } {
+                            & $sheetQuiet { if ($routed) { $command.Execute($word, $from) } else { $command.Execute($word) } } "$page, Ctrl+K"
+                            $find = & $sheetFind 'actions'; if (-not $find) { return 'the view did not open' }
+                            $moves = @($script:wLog.FocusTo | Where-Object { [object]::ReferenceEquals($_, $find) }).Count; if ($moves -ne 1 -or $script:wLog.FocusTo.Count -ne 1 -or -not [object]::ReferenceEquals((Get-WFocus), $find)) { "$($page): the focus went $moves times to the search, and $($script:wLog.FocusTo.Count) times in all" }
+                            & $sheetQuiet { & $sheetKey $find 'Escape' ([long][Environment]::TickCount) } "$page, Escape"
+                        }
+                        if ((& $sheetPart 'actions') -or -not [object]::ReferenceEquals((Get-WFocus), $from)) { "$($page): the view is open, or the focus is not back" }
+                    }
+                } }
+                Test-WCase 'W-acts-stop' 'while a server runs, Stop stays in view beside Quick actions and stops it one time, and the start is off with a reason' { & $sheetCase {
+                    $no = @(& $entryReady 'Normal' 'open'); if ($no) { return $no }
+                    $script:external = $false; $no = @(& $sheetOpen 'Normal' 'actions' $false); if ($no) { return $no }
+                    Set-WSize 984 601; if ((Get-WPlace $ui.StopBtn $root) -or (Test-WCovered $ui.StopBtn $root)) { 'Stop is covered' }
+                    $go = & $sheetButton 'actions' $deedStart; if (-not $go) { "no entry [$deedStart]" } elseif ($go.IsEnabled -or -not (Get-WHelp $go)) { 'the start is on, or gives no reason' }
+                    Invoke-WPress $ui.StopBtn; if ($script:wLog.Stops -ne 1) { "stopped $($script:wLog.Stops) times" }
+                } }
+                # 9c. all six changes of layout while a search and a mark wait
+                foreach ($from in $layouts) { foreach ($to in $layouts) { if ($from -eq $to) { continue }
+                    foreach ($sheetKind in 'model', 'actions') {
+                        Test-WCase "W-keep-$sheetKind-$from-$to" "the change from $from to $to keeps the view [$($sheetNames[$sheetKind].Title)] open with its search and its mark, and does nothing else" { & $sheetCase {
+                            $no = @(& $sheetOpen $from $sheetKind); if ($no) { return $no }; $no = @(& $sheetOn (& $sheetFind $sheetKind) 'the search'); if ($no) { return $no }
+                            & $sheetStill $sheetKind { (& $sheetFind $sheetKind).Text = $(if ($sheetKind -ceq 'model') { 'With-Many' } else { 'dataset' }) } 'the search'
+                            $words = if ($sheetKind -ceq 'model') { 'With-Many' } else { 'dataset' }; (& $sheetFind $sheetKind).Text = $words
+                            if ($sheetKind -ceq 'model') { $no = @(& $sheetMark 0 1); if ($no) { return $no } }
+                            $before = Get-WWork; $file = Get-WFile; Clear-WCalls; $script:wLog.Picks.Clear(); Set-WFocus (& $sheetFind $sheetKind)
+                            $no = @(Select-WLayout $to); if ($no) { return $no }; $root.UpdateLayout()
+                            Compare-WWork $before; Get-WCallProblems $to $file; if ($script:wLog.Picks.Count) { 'the model changed' }
+                            $find = & $sheetFind $sheetKind; if (-not $find) { return 'the view closed' }
+                            if ($find.Text -cne $words -or -not [object]::ReferenceEquals((Get-WFocus), $find)) { 'the search or its focus is lost' }
+                            if ($sheetKind -ceq 'model') { & $sheetTake 'reader' 0 0 $ui.ModelBox.Items[1] '' 'the kept mark' }
+                            elseif (-not (& $sheetButton 'actions' 'Use a dataset') -or (& $sheetButton 'actions' 'Open chat')) { 'the result is another one' }
+                        } }
+                    }
+                } }
+                # 9e. The box at the top while Choose a model is open, the ways out of a view that another one replaced, and rows with the same words
+                # The keys with Shift, Ctrl or Alt cannot be made with no keyboard: WPF reads them from the device. So the rule itself gets a made-up
+                # event that holds only what the rule reads. The routed cases below send real events with no such key. No list opens in any of them.
+                $boxEvent = { param([string]$boxKey, [int]$boxWith = 0)
+                    $boxAlt = [bool]($boxWith -band 1); $boxCode = [Windows.Input.Key]$boxKey      # Windows gives a key with Alt as System, with the real key beside it
+                    return [pscustomobject]@{ Key = $(if ($boxAlt) { [Windows.Input.Key]::System } else { $boxCode }); SystemKey = $(if ($boxAlt) { $boxCode } else { [Windows.Input.Key]::None }); Handled = $false
+                        Timestamp = [Environment]::TickCount; IsRepeat = $false; KeyboardDevice = [pscustomobject]@{ Modifiers = [Windows.Input.ModifierKeys]$boxWith } }
+                }
+                $boxList = { & $sheetIn 'model' ([Windows.Controls.ListBox]) 'Installed models' }
+                Test-WCase 'W-box-plain' 'with no view open each plain direction on the box chooses one time, and while Choose a model is open none of them, no Return and no Space does anything' { & $sheetCase {
+                    foreach ($boxTry in @('Down', 0, 1), @('Right', 0, 1), @('End', 0, 1), @('Up', 1, 0), @('Left', 1, 0), @('Home', 1, 0)) {
+                        $no = @(& $entryReady 'Normal' 'start'); if ($no) { return $no }; $ui.ModelBox.SelectedIndex = $boxTry[1]
+                        $no = @(& $sheetAim $ui.ModelBox $boxTry[0] "$($boxTry[0]): the box of the models"); if ($no) { return $no }
+                        & $sheetPicks { & $sheetKey $ui.ModelBox $boxTry[0] ([long][Environment]::TickCount) } $ui.ModelBox.Items[$boxTry[2]] '' "$($boxTry[0]), no view"
+                        $ui.ModelBox.SelectedIndex = $boxTry[1]; $no = @(& $sheetOpen 'Normal' 'model' $false; & $sheetAt $ui.ModelBox 'the box of the models'); if ($no) { return $no }
+                        foreach ($boxKey in $boxTry[0], 'Return', 'Space') { & $sheetStill 'model' { & $sheetKey $ui.ModelBox $boxKey ([long][Environment]::TickCount + 60000) } "$boxKey, the view is open" }
+                    }
+                } }
+                Test-WCase 'W-box-modified' 'while Choose a model is open the rule of the box takes each direction also with Shift or Ctrl, and F4, Alt+Down and Alt+Up, keeps the model and the mark, and leaves all other keys alone; with no view it takes nothing' { & $sheetCase {
+                    $boxTakes = @(foreach ($boxKey in 'Up', 'Down', 'Left', 'Right', 'Home', 'End') { foreach ($boxWith in 0, 2, 4, 6) { , @($boxKey, $boxWith) } }; foreach ($boxWith in 0, 2, 4) { , @('F4', $boxWith) }; foreach ($boxKey in 'Up', 'Down') { foreach ($boxWith in 1, 5) { , @($boxKey, $boxWith) } })
+                    $boxLeaves = @(, @('A', 0)) + @(, @('C', 2)) + @(, @('K', 2)) + @(, @('F4', 1)) + @(, @('Tab', 4)) + @(, @('Tab', 2)) + @(, @('Left', 1)) + @(, @('Return', 0)) + @(, @('Space', 0)) + @(, @('ImeProcessed', 0))
+                    foreach ($boxOpen in $false, $true) {
+                        $no = @(if ($boxOpen) { & $sheetTo 'Normal' 1 2 } else { & $entryReady 'Normal' 'start' }); if ($no) { return $no }
+                        foreach ($boxTry in $boxTakes + $boxLeaves) {
+                            $boxSay = "$([Windows.Input.ModifierKeys]$boxTry[1]) $($boxTry[0]), the view open: $boxOpen"; $boxMade = & $boxEvent $boxTry[0] $boxTry[1]
+                            $boxWant = $boxOpen -and [bool]@($boxTakes | Where-Object { $_[0] -ceq $boxTry[0] -and $_[1] -eq $boxTry[1] }).Count
+                            & $sheetQuiet { Stop-ModelBoxKey $boxMade } $boxSay
+                            if ($boxMade.Handled -ne $boxWant) { "$($boxSay): $(if ($boxWant) { 'goes on to the box' } else { 'is taken away' })" }
+                        }
+                        if ($boxOpen) { & $sheetCan 1 | ForEach-Object { "after all keys: $_" } } elseif (& $sheetPart 'model') { 'the view opened' }
+                    }
+                } }
+                Test-WCase 'W-box-open' 'while Choose a model is open F4, Alt+Down, Alt+Up, a press and the list of the box itself go to the list of the view, the wheel does nothing, and with no view the box keeps them all' { & $sheetCase {
+                    $boxSystem = [Windows.Input.KeyEventArgs].GetMethod('MarkSystem', [Reflection.BindingFlags]'Instance,NonPublic'); $boxOpened = [Windows.Controls.ComboBox].GetMethod('OnDropDownOpened', [Reflection.BindingFlags]'Instance,NonPublic')
+                    if (-not $boxSystem -or -not $boxOpened) { return 'the events of WPF for this case cannot be made' }
+                    # a box of its own: WPF takes F4 itself, so a preview that lets it go on would open the list
+                    $boxOwn = [Windows.Controls.ComboBox]::new(); foreach ($word in 'one', 'two') { [void]$boxOwn.Items.Add($word) }
+                    $boxMade = & $keyEvent 'F4' ([long][Environment]::TickCount) ([Windows.Input.Keyboard]::KeyDownEvent); $boxOwn.RaiseEvent($boxMade); if (-not $boxMade.Handled) { 'WPF does not take F4 on a box of its own, so this case tells nothing' }
+                    foreach ($boxOpen in $false, $true) { foreach ($boxWay in 'F4', 'Alt Down', 'Alt Up', 'press', 'opened', 'wheel') {
+                        $no = @(if ($boxOpen) { & $sheetTo 'Normal' 1 2 } else { & $entryReady 'Normal' 'start' }); if ($no) { return $no }
+                        $no = @(& $sheetAim $ui.ModelBox 'key' "$($boxWay): the box of the models"); if ($no) { return $no }
+                        [void]$ui.ModelBox.ApplyTemplate(); $boxPart = $ui.ModelBox.Template.FindName('tb', $ui.ModelBox); if (-not $boxPart) { return 'the button of the box is not there' }
+                        $boxSay = "$boxWay, the view open: $boxOpen"; $boxTime = [long][Environment]::TickCount + 60000; $boxMade = $null
+                        switch ($boxWay) {
+                            'press' { $boxMade = [Windows.Input.MouseButtonEventArgs]::new([Windows.Input.Mouse]::PrimaryDevice, (& $wClock $boxTime), [Windows.Input.MouseButton]::Left); $boxMade.RoutedEvent = [Windows.Input.Mouse]::PreviewMouseDownEvent }
+                            'wheel' { $boxMade = [Windows.Input.MouseWheelEventArgs]::new([Windows.Input.Mouse]::PrimaryDevice, (& $wClock $boxTime), -120); $boxMade.RoutedEvent = [Windows.Input.Mouse]::PreviewMouseWheelEvent }
+                            'opened' { }
+                            default { $boxMade = & $keyEvent ($boxWay.Split(' ')[-1]) $boxTime ([Windows.Input.Keyboard]::PreviewKeyDownEvent); if ($boxWay.StartsWith('Alt')) { [void]$boxSystem.Invoke($boxMade, $null); if ($boxMade.Key -ne 'System') { return 'a key with Alt cannot be made' } } }
+                        }
+                        # only the preview is sent: what goes on from here would open a list
+                        & $sheetQuiet { if ($boxWay -ceq 'opened') { [void]$boxOpened.Invoke($ui.ModelBox, @([EventArgs]::Empty)) } elseif ($boxWay -ceq 'press') { $boxPart.RaiseEvent($boxMade) } else { $ui.ModelBox.RaiseEvent($boxMade) } } $boxSay
+                        if ($boxMade -and $boxMade.Handled -ne $boxOpen) { "$($boxSay): $(if ($boxOpen) { 'goes on to the box' } else { 'is taken away' })" }
+                        $boxWant = if ($boxOpen -and $boxWay -cne 'wheel') { & $boxList } else { $ui.ModelBox }
+                        if (-not [object]::ReferenceEquals((Get-WFocus), $boxWant)) { "$($boxSay): the focus is on [$(Get-WLabel (Get-WFocus))]" }
+                        if ($boxOpen) { & $sheetCan 1 | ForEach-Object { "$($boxSay): $_" } }
+                    } }
+                } }
+                Test-WCase 'W-box-asked' 'a list of the box that was asked for before Choose a model opened does not open any more after it' { & $sheetCase {
+                    $no = @(& $entryReady 'Normal' 'start'); if ($no) { return $no }
+                    if ($ui.ModelBox.IsLoaded) { return 'the window counts as shown, so a real list would open: nothing was tried' }
+                    # A box that no window shows only keeps the wish and opens nothing. The wish is what this case looks at.
+                    $boxWish = [Windows.Controls.ComboBox]::IsDropDownOpenProperty; $boxWas = $ui.ModelBox.ReadLocalValue($boxWish)
+                    try {
+                        $ui.ModelBox.IsDropDownOpen = $true
+                        if ($ui.ModelBox.ReadLocalValue($boxWish) -ne $true -or $ui.ModelBox.IsDropDownOpen) { return 'the box did not keep the wish, or opened' }
+                        $no = @(& $sheetOpen 'Normal' 'model' $false); if ($no) { return $no }
+                        if ($ui.ModelBox.ReadLocalValue($boxWish) -eq $true) { 'the wish is still there' }
+                    } finally { if ([object]::ReferenceEquals($boxWas, [Windows.DependencyProperty]::UnsetValue)) { $ui.ModelBox.ClearValue($boxWish) } else { $ui.ModelBox.SetValue($boxWish, $boxWas) } }
+                } }
+
+                # Escape as a real event, also one that is held down
+                $exitKey = { param($exitItem, [long]$exitTime, [bool]$exitHeld = $false)
+                    foreach ($exitKind in [Windows.Input.Keyboard]::PreviewKeyDownEvent, [Windows.Input.Keyboard]::KeyDownEvent) {
+                        $exitMade = & $keyEvent 'Escape' $exitTime $exitKind
+                        if ($exitHeld) { if ($wRepeat) { [void]$wRepeat.Invoke($exitMade, @($true)) }; if (-not $exitMade.IsRepeat) { return 'a held key could not be made' } }
+                        $exitItem.RaiseEvent($exitMade); if ($exitMade.Handled) { return }
+                    }
+                }
+                # what the view of now holds: a mark on the second model, or a search
+                $exitFill = { param([string]$exitView) if ($exitView -ceq 'model') { & $sheetMark 1 2 } else { (& $sheetFind 'actions').Text = 'dataset'; & $sheetOn (& $sheetButton 'actions' 'Use a dataset') 'the result of the search' } }
+                $exitKept = { param([string]$exitView, [string]$what)
+                    if (-not (& $sheetPart $exitView)) { return "$($what): the view of now went away" }
+                    if ($exitView -ceq 'model') { & $sheetCan 1 | ForEach-Object { "$($what): $_" } }
+                    elseif ((& $sheetFind 'actions').Text -cne 'dataset' -or -not (& $sheetButton 'actions' 'Use a dataset') -or (& $sheetButton 'actions' 'Open chat')) { "$($what): the search of now is lost" }
+                }
+                # One view after another one, as a person does it. The same kind closes and opens again, the other kind takes its place.
+                $exitSwap = { param([string]$layout, [string]$exitOld, [string]$exitNew)
+                    if ($exitOld -ceq $exitNew) {
+                        $exitItem = & $sheetFind $exitOld; Set-WFocus $exitItem; & $exitKey $exitItem ([long][Environment]::TickCount + 60000)
+                        if (& $sheetPart $exitOld) { return 'the first view stays open' }
+                        $no = @(& $sheetOpen $layout $exitNew $false); if ($no) { return $no }
+                    } else {
+                        $exitDoor = if ($exitNew -ceq 'model') { & $sheetButton 'actions' 'Change model' } else { Find-WControl $root ([Windows.Controls.Primitives.ButtonBase]) 'Quick actions' }
+                        $no = @(& $sheetOn $exitDoor 'the way to the other view'); if ($no) { return $no }; [void]$onClick.Invoke($exitDoor, $null); $root.UpdateLayout()
+                        if ((& $sheetPart $exitOld) -or -not (& $sheetPart $exitNew)) { return 'the other view did not take the place' }
+                    }
+                    & $exitFill $exitNew
+                }
+                Test-WCase 'W-count-exit' 'the look at what a view holds takes a mark and a search that stay, and refuses another mark, another search and a view that went away' { & $sheetCase {
+                    foreach ($exitView in 'model', 'actions') {
+                        $no = @(& $sheetOpen 'Normal' $exitView; & $exitFill $exitView; & $exitKept $exitView 'right'); if ($no) { return $no }
+                        if ($exitView -ceq 'model') { $no = @(& $sheetMark 0 2); if ($no) { return $no } } else { (& $sheetFind 'actions').Text = 'chat' }
+                        if (-not @(& $exitKept $exitView 'other').Count) { "$($exitView): another mark or search was not seen" }
+                        Invoke-WPress (& $sheetButton $exitView $sheetNames[$exitView].Out)
+                        if (@(& $exitKept $exitView 'gone') -cnotcontains 'gone: the view of now went away') { "$($exitView): a view that went away was not seen" }
+                    }
+                } }
+                foreach ($layout in $layouts) {
+                    foreach ($exitWay in @(@{ Id = 'cancel'; Kind = 'model'; Name = 'Cancel' }, @{ Id = 'browse'; Kind = 'model'; Name = 'Browse models' }, @{ Id = 'back'; Kind = 'actions'; Name = 'Back to workspace' })) {
+                        Test-WCase "W-exit-$($exitWay.Id)-$layout" "in $layout the button [$($exitWay.Name)] of a view that was closed or replaced does nothing to the view of now, its mark, its search and a draft, and the new button works one time" { & $sheetCase {
+                            foreach ($exitNew in 'model', 'actions') { foreach ($by in 'reader', 'mouse', 'Return', 'Space', 'held Return') {
+                                $no = @(& $entryReady $layout 'start'); if ($no) { return $no }; $ui.CtxBox.Text = '7777'; $what = "$by, then the view [$($sheetNames[$exitNew].Title)]"
+                                $no = @(& $sheetOpen $layout $exitWay.Kind $false); if ($no) { return $no }
+                                $late = & $sheetButton $exitWay.Kind $exitWay.Name; $no = @(& $sheetOn $late "the button [$($exitWay.Name)]"); if ($no) { return $no }
+                                $no = @(& $exitSwap $layout $exitWay.Kind $exitNew); if ($no) { return $no }
+                                $time = [long][Environment]::TickCount + 60000; & $sheetStill $exitNew { & $goneBy $late $by $time } $what; & $exitKept $exitNew $what
+                                if (-not (& $sheetPart $exitNew) -or $by -ceq 'held Return') { continue }
+                                $name = if ($exitNew -ceq $exitWay.Kind) { $exitWay.Name } else { $sheetNames[$exitNew].Out }
+                                $go = & $sheetButton $exitNew $name; $no = @(& $sheetOn $go "the button [$name] of now"; & $sheetAim $go $by "the button [$name] of now"); if ($no) { return $no }
+                                if ($name -ceq 'Browse models') {
+                                    Clear-WCalls; $script:wLog.Picks.Clear(); & $watchOn $false; try { & $goneBy $go $by $time } finally { $route = @(& $watchOff) }
+                                    & $routeIs $route 'Models' 1 "$what, the new button"; if (($script:wLog.Calls -join ',') -cne 'Get-Hardware,Open-ModelsTab' -or $script:wLog.Picks.Count -or $script:wLog.Starts.Count -or $script:wLog.Writes.Count) { "$($what): the new button did more than open Models" }
+                                } else { & $sheetQuiet { & $goneBy $go $by $time } "$what, the new button"; & $sheetSafe "$what, the new button" }
+                                if (& $sheetPart $exitNew) { "$($what): the new button leaves the view open" }
+                            } }
+                        } }
+                    }
+                    Test-WCase "W-exit-escape-$layout" "in $layout an Escape of the search from before, one from before the view of now and one that is held down close nothing, also on the box of the models, and a new Escape closes the view of now" { & $sheetCase {
+                        foreach ($exitNew in 'model', 'actions') { foreach ($way in 'old search', 'late', 'held', 'box late', 'box held') {
+                            if ($way.StartsWith('box') -and $exitNew -cne 'model') { continue }
+                            $no = @(& $entryReady $layout 'start'); if ($no) { return $no }; $ui.CtxBox.Text = '7777'; $what = "$way, the view [$($sheetNames[$exitNew].Title)]"
+                            $early = [long][Environment]::TickCount - 5000; $exitOld = if ($way -ceq 'old search') { @{ model = 'actions'; actions = 'model' }[$exitNew] } else { $exitNew }
+                            $no = @(& $sheetOpen $layout $exitOld $false); if ($no) { return $no }; $late = & $sheetFind $exitOld
+                            $no = @(& $exitSwap $layout $exitOld $exitNew); if ($no) { return $no }
+                            if ($way.StartsWith('box')) { $late = $ui.ModelBox }; if ($way -cne 'old search') { Set-WFocus $late; $no = @(& $sheetAt $late $what); if ($no) { return $no } }
+                            $time = [long][Environment]::TickCount + 60000
+                            & $sheetStill $exitNew { & $exitKey $late $(if ($way.EndsWith('late')) { $early } else { $time }) ($way.EndsWith('held')) } $what; & $exitKept $exitNew $what
+                            if (-not (& $sheetPart $exitNew)) { continue }
+                            $go = if ($way.StartsWith('box')) { $ui.ModelBox } else { & $sheetFind $exitNew }; $no = @(& $sheetAim $go 'Escape' "$what, before the new Escape"); if ($no) { return $no }
+                            & $sheetQuiet { & $exitKey $go $time } "$what, a new Escape"; if (& $sheetPart $exitNew) { "$($what): a new Escape leaves the view open" }; & $sheetSafe "$what, a new Escape"
+                        } }
+                    } }
+                    Test-WCase "W-exit-tray-$layout" "in $layout the way back and Escape of the open view do nothing while Forge is in the tray, and the way back works one time after it" { & $sheetCase {
+                        try {
+                            foreach ($exitView in 'model', 'actions') { foreach ($by in 'reader', 'Return', 'Escape') {
+                                $no = @(& $entryReady $layout 'start'; & $entryShade); if ($no) { return $no }; $what = "$by, the view [$($sheetNames[$exitView].Title)]"
+                                $no = @(& $sheetOpen $layout $exitView $false; & $exitFill $exitView); if ($no) { return $no }
+                                $go = & $sheetButton $exitView $sheetNames[$exitView].Out; $find = & $sheetFind $exitView; $no = @(& $sheetOn $go 'the way back'); if ($no) { return $no }
+                                $no = @(& $entryTray); if ($no) { return $no }; $time = [long][Environment]::TickCount + 60000
+                                & $sheetStill $exitView { if ($by -ceq 'Escape') { & $exitKey $find $time } else { & $goneBy $go $by $time } } "$what, in the tray"; & $exitKept $exitView "$what, in the tray"
+                                $no = @(& $entryShow); if ($no) { return $no }; if (-not (& $sheetPart $exitView)) { continue }
+                                $go = & $sheetButton $exitView $sheetNames[$exitView].Out; & $sheetQuiet { [void]$onClick.Invoke($go, $null) } "$what, seen again"; if (& $sheetPart $exitView) { "$($what): the way back leaves the view open" }
+                            } }
+                        } finally { $script:trayOn = $false }
+                    } }
+                    Test-WCase "W-exit-ask-$layout" "in $layout a Yes to the question of [$deedStart] starts nothing after Quick actions was closed or replaced, changes nothing in the new view, a new start works, and a No is told in the view" { & $sheetCase {
+                        try {
+                            foreach ($way in 'back', 'escape', 'layouts', 'model', 'actions') {
+                                $no = @(& $sheetOpen $layout 'actions'); if ($no) { return $no }
+                                $go = & $sheetButton 'actions' $deedStart; $no = @(& $twinReady $go $way); if ($no) { return $no }
+                                # The block runs inside the question, so all that it needs is made before. Forge opens no view while a question waits:
+                                # 'back' tries that. For 'model' and 'actions' the mark of the question is taken away, to look at the guard behind it.
+                                $script:wLog.Exit = @{ Way = $way; Click = $onClick; Back = (& $sheetButton 'actions' 'Back to workspace'); Key = (& $keyEvent 'Escape' ([long][Environment]::TickCount + 60000) ([Windows.Input.Keyboard]::KeyDownEvent)) }
+                                & $entryAsk $layout $go {
+                                    switch ($script:wLog.Exit.Way) {
+                                        'back' { [void]$script:wLog.Exit.Click.Invoke($script:wLog.Exit.Back, $null); [void]$script:wLog.Exit.Click.Invoke($ui.HomeModelBtn, $null); if ($ui.ModelView.Visibility -eq 'Visible') { 'a view opened while the question waits' } }
+                                        'escape' { $ui.ActionsFind.RaiseEvent($script:wLog.Exit.Key) }
+                                        'layouts' { [void]$script:wLog.Exit.Click.Invoke($ui.LayoutViewBtn, $null) }
+                                        'model' { [void]$script:wLog.Exit.Click.Invoke($script:wLog.Exit.Back, $null); $script:startQuestion = $false; Open-HomeView 'model'; $ui.ModelList.SelectedIndex = 1 }
+                                        'actions' { [void]$script:wLog.Exit.Click.Invoke($script:wLog.Exit.Back, $null); $script:startQuestion = $false; Open-HomeView 'actions'; $ui.ActionsFind.Text = 'dataset' }
+                                    }
+                                } $false 'PageHome'
+                                if (($script:wLog.Gate -join ',') -cne 'Start,Start' -or $script:wLog.Writes.Count -ne 1 -or $script:wLog.Picks.Count) { "$($way): facts [$($script:wLog.Gate -join ',')], writes $($script:wLog.Writes.Count), choices $($script:wLog.Picks.Count)" }
+                                if ([string]$script:startNote.Text -notmatch 'Quick actions was not in view') { "$($way): no reason is kept" }
+                                $root.UpdateLayout(); foreach ($exitView in 'model', 'actions') { if ($way -ceq $exitView) { & $exitKept $exitView $way } elseif (& $sheetPart $exitView) { "$($way): the view [$($sheetNames[$exitView].Title)] is open" } }
+                                if ($way -ceq 'layouts' -and $ui.LayoutView.Visibility -ne 'Visible') { 'the view of the layouts went away' }
+                                if ($way -ceq 'actions' -and $ui.ActionsNote.Visibility -eq 'Visible') { 'the new view shows the reason of the old one' }
+                                if ($way -cnotin 'back', 'escape') { continue }
+                                $no = @(& $sheetOpen $layout 'actions' $false); if ($no) { return $no }; $go = & $sheetButton 'actions' $deedStart; $no = @(& $twinReady $go "$way, again"); if ($no) { return $no }
+                                & $entryWorks { [void]$onClick.Invoke($go, $null) } $layout 'start' "$way, again"
+                            }
+                            $no = @(& $sheetOpen $layout 'actions'); if ($no) { return $no }; $go = & $sheetButton 'actions' $deedStart; $script:wLog.Answer = $false
+                            & $entryAsk $layout $go $null $false 'PageHome'
+                            if (-not (& $sheetPart 'actions') -or $ui.ActionsNote.Visibility -ne 'Visible' -or -not $ui.ActionsNote.Text.StartsWith('Not started.')) { 'a No is not told in the view' }
+                        } finally { $script:startQuestion = $false; $script:wLog.Remove('Exit') }
+                    } }
+
+                    # Models with one name in folders whose names hold brackets, in each layout. The rows are looked at as a person sees and hears them.
+                    Test-WCase "W-pair-$layout" "in $layout models with the same name, format and size are told apart in the row, in its name for a screen reader and in the card, with brackets in the folder too, and the marked row is the model that is chosen, also after a search" { & $sheetCase {
+                        $no = @(& $entryReady $layout 'start'); if ($no) { return $no }; $pairName = 'Made-Up-Pair-Q4_K_M'; $pairLong = 'made-up-folder-with-a-long-name-' * 2
+                        foreach ($folder in '[one]', '[two]', 'plain', 'deep\[one]\[last]', 'deep\[two]\[last]', "$pairLong\[one]", "$pairLong\[two]", 'equal', 'equal', 'C:\made-up\[one]') { [void]$ui.ModelBox.Items.Add([pscustomobject]@{ Label = "$pairName  (4.2 GB, 1 part)  [$folder]"; Path = "$($wBox)models\$($ui.ModelBox.Items.Count)\$pairName.gguf"; Mmproj = $null; Name = $pairName }) }
+                        [void]$ui.ModelBox.Items.Add([pscustomobject]@{ Label = 'Made-Up-[two]-Q4_K_M  (4.2 GB, 1 part)'; Path = "$($wBox)models\Made-Up-[two]-Q4_K_M.gguf"; Mmproj = $null; Name = 'Made-Up-[two]-Q4_K_M' })
+                        $ui.ModelBox.SelectedIndex = 2; $no = @(& $sheetOpen $layout 'model' $false); if ($no) { return $no }
+                        $pairSeen = { param($pairRow) (@(Get-WVisuals $pairRow | Where-Object { $_ -is [Windows.Controls.TextBlock] -and $_.Text -and $_.Text -cne 'Current model' } | ForEach-Object Text) -join ' | ') }
+                        $rows = @(& $sheetRows); if ($rows.Count -ne 13) { return "the list has $($rows.Count) rows, want 13" }
+                        $drawn = @($rows | ForEach-Object { & $pairSeen $_ }); $heard = @($rows | ForEach-Object { Get-WName $_ })
+                        for ($i = 1; $i -lt 13; $i++) { for ($j = 0; $j -lt $i; $j++) { if ($drawn[$i] -eq $drawn[$j]) { "rows $j and $i show the same words" }; if ($heard[$i] -eq $heard[$j]) { "rows $j and $i have the same name for a screen reader" } } }
+                        $now = @(for ($i = 0; $i -lt 13; $i++) { if ((Get-WHelp $rows[$i]) -match '\bcurrent model\b') { $i } }) -join ','; if ($now -cne '2') { "the current model is row [$now], want [2]" }
+                        if ("$($drawn[12]) $($heard[12]) $(Get-WHelp $rows[12])" -match '\bfolder\b') { 'a bracket in the name of a file counts as a folder' }
+                        $text = & $sheetText 'model'; if ($text -match '[A-Za-z]:\\' -or $text.Contains('forge-check')) { 'a path is shown' }
+                        $tech = $ui.ModelViewTech.Text; if (($layout -ceq 'Developer') -ne $tech.StartsWith('Next start: context')) { 'the line of the next start is wrong' }
+                        $cards = @(foreach ($i in 2..11) { $no = @(& $sheetMark $i 13); if ($no) { return $no }; "$($ui.ModelViewName.Text) | $($ui.ModelViewFacts.Text)" })
+                        for ($i = 1; $i -lt 10; $i++) { for ($j = 0; $j -lt $i; $j++) { if ($cards[$i] -eq $cards[$j]) { "the card is the same for rows $($j + 2) and $($i + 2)" } } }
+                        if ($ui.ModelViewTech.Text -cne $tech) { 'a mark changed the line of the next start' }; $text = & $sheetText 'model'; if ($text -match '[A-Za-z]:\\') { 'the card shows a path' }
+                        Set-WSize 984 601; & $sheetRowFit '984x601'; Set-WSize 1344 861
+                        foreach ($pairTry in @(3, '[two]', 0, 4), @(8, '[two]', 2, 4), @(10, 'equal', 1, 2)) {
+                            $at, $words, $place, $count = $pairTry; if (-not (& $sheetPart 'model')) { $no = @(& $sheetOpen $layout 'model' $false); if ($no) { return $no } }
+                            $no = @(& $sheetMark $at 13); if ($no) { return $no }; $find = & $sheetFind 'model'
+                            & $sheetStill 'model' { $find.Text = $words } "the search [$words]"; $find.Text = $words; $rows = @(& $sheetRows); if ($rows.Count -ne $count) { return "the search [$words] shows $($rows.Count) rows, want $count" }
+                            if ((& $pairSeen $rows[$place]) -cne $drawn[$at] -or (Get-WName $rows[$place]) -cne $heard[$at]) { "row $at has other words after the search" }
+                            & $sheetTake 'reader' 0 $place $ui.ModelBox.Items[$at] '' "row $at after the search"
+                        }
+                    } }
+                }
+                $relayLeft = @($i = 0; foreach ($name in 'Show-ModelChoice', 'Set-ShellFocus') { if ((Get-Item "function:$name").ScriptBlock.ToString() -cne $relayText[$i++]) { $name } }
+                    foreach ($name in 'Relay', 'RelayReal', 'RelayWas', 'Picks', 'SheetBox', 'FocusTo', 'FocusReal', 'Clip', 'GateReal', 'GateSteps', 'GateWas', 'GateAsk', 'GatePass', 'GateCalls') { if ($script:wLog.ContainsKey($name)) { $name } }; foreach ($sheetKind in 'model', 'actions') { if (& $sheetPart $sheetKind) { "the view $sheetKind" } })
+                Assert-Check (-not $relayLeft.Count) "the cases of the two views put back the real functions and close the views (W-views-restore, left [$($relayLeft -join ', ')])"
+            } finally { if ($wSource) { $wSource.Dispose() } }
+            Assert-Check (-not $script:wLog.Errors.Count -and -not $script:wLog.Foreign.Count) "no case of Home ended in an error of its own, and none reached a file outside its made-up ones (W-fixture, errors [$($script:wLog.Errors -join ', ')], other files [$($script:wLog.Foreign -join ', ')])"
+        } catch { $wErr.Add("$($_.Exception.GetType().Name) at $($_.InvocationInfo.ScriptLineNumber)") } finally {
+            # Each step runs also when one before it failed. A setup that stopped before all was isolated changed no box, so
+            # then no box is touched here. All of the window goes back while the made-up files, paths and stand-ins are there.
+            $putWindow = @(
+                { foreach ($text in Read-WHidden) { $wErr.Add("before the clean-up: $text") } }
+                { Reset-WState; $script:profileLoading = $true }
+                { $ui.ModelBox.Items.Clear(); foreach ($item in $keep.Items) { [void]$ui.ModelBox.Items.Add($item) }; $ui.ModelBox.SelectedIndex = $keep.Model }
+                # The texts that can hold an error stay empty until all else is back. Then they are read, and only then the old ones return.
+                { foreach ($name in $keep.Text.Keys) { if ($name -notin $wPageTexts -and $ui[$name].Text -cne $keep.Text[$name]) { $ui[$name].Text = $keep.Text[$name] } } }
+                { foreach ($name in $keep.Index.Keys) { if ($ui[$name].SelectedIndex -ne $keep.Index[$name]) { $ui[$name].SelectedIndex = $keep.Index[$name] } } }
+                { if ($keep.Layout -and (Get-Command Set-WorkspaceLayout -CommandType Function -ErrorAction Ignore)) { Set-WorkspaceLayout $keep.Layout } }
+                { if ((Get-WLayout) -cne $keep.Layout) { $wErr.Add('the layout did not come back') } }
+                { foreach ($name in $keep.Checked.Keys) { if ($keep.Checked[$name] -and -not $ui[$name].IsChecked) { $ui[$name].IsChecked = $true } } }
+                { foreach ($name in $keep.Checked.Keys) { if ($ui[$name].IsChecked -ne $keep.Checked[$name]) { $ui[$name].IsChecked = $keep.Checked[$name] } } }
+                { foreach ($name in $keep.Slide.Keys) { if ($ui[$name].Value -ne $keep.Slide[$name]) { $ui[$name].Value = $keep.Slide[$name] } } }
+                { $ui.ChatHost.Children.Clear(); foreach ($item in $keep.Chat) { [void]$ui.ChatHost.Children.Add($item) } }
+                # The boxes above draw the command line and the log again, so the texts go back a second time.
+                { foreach ($name in $keep.Text.Keys) { if ($name -notin $wPageTexts -and $ui[$name].Text -cne $keep.Text[$name]) { $ui[$name].Text = $keep.Text[$name] } } }
+                { $now = $ui.HomeStartBtn; $was = $keep.HomeStart[0]
+                    if (-not [object]::ReferenceEquals($now, $was)) { $row = $now.Parent.Children; $at = $row.IndexOf($now); $row.RemoveAt($at); $row.Insert($at, $was); $ui.HomeStartBtn = $was }
+                    $was.Tag = $keep.HomeStart[1] }
+                { foreach ($part in $keep.Drawn) {
+                    if ($part.Name -in $wPageTexts -and [object]::ReferenceEquals($part.Property, [Windows.Controls.TextBlock]::TextProperty)) { continue }
+                    if ([object]::Equals($part.Item.ReadLocalValue($part.Property), $part.Value)) { continue }
+                    if ([object]::ReferenceEquals($part.Value, [Windows.DependencyProperty]::UnsetValue)) { $part.Item.ClearValue($part.Property) } else { $part.Item.SetValue($part.Property, $part.Value) }
+                } }
+                { $win.TaskbarItemInfo.ProgressState = $keep.Taskbar[0]; $win.TaskbarItemInfo.ProgressValue = $keep.Taskbar[1] }
+                { Set-WSize $keep.Width $keep.Height; $ui.PagePerf.ScrollToVerticalOffset($keep.Perf); $root.UpdateLayout() }
+                { Set-WFocus $keep.Focus }
+                { foreach ($text in Read-WHidden) { $wErr.Add("the clean-up: $text") } }
+                { Set-WStatus $keep.Status }
+                { Set-WSize $keep.Width $keep.Height; $ui.PagePerf.ScrollToVerticalOffset($keep.Perf); $root.UpdateLayout() }      # the old texts can need another height
+            )
+            # After this nothing of the window runs any more: only names and values go back.
+            $putNames = @(
+                { if ($script:wLog.Foreign.Count) { $wErr.Add('a file outside the made-up ones') } }
+                { foreach ($name in $wVars) { if ($keep.Vars.ContainsKey($name)) { Set-Variable -Name $name -Value $keep.Vars[$name].Value -Scope Script } else { Remove-Variable -Name $name -Scope Script -ErrorAction Ignore } } }
+                { foreach ($name in $keep.Functions.Keys) { Set-Item "function:script:$name" $keep.Functions[$name] } }
+                { foreach ($name in $wDisk.Keys) { if (Get-Command $name -CommandType Function -ErrorAction Ignore) { Remove-Item -LiteralPath "function:$name" } } }
+            )
+            $putBack = @(if ($keep.Isolated) { $putWindow }; if ($keep.Ready) { $putNames }; { Remove-Variable -Name wLog -Scope Script -ErrorAction Ignore })
+            for ($i = 0; $i -lt $putBack.Count; $i++) { try { . $putBack[$i] } catch { $wErr.Add("put back $($i): $($_.Exception.GetType().Name)") } }
+        }
+        $left = @(
+            foreach ($name in $keep.Text.Keys) { if ($ui[$name].Text -cne $keep.Text[$name]) { $name } }
+            foreach ($name in $keep.Checked.Keys) { if ($ui[$name].IsChecked -ne $keep.Checked[$name]) { $name } }
+            foreach ($name in $keep.Index.Keys) { if ($ui[$name].SelectedIndex -ne $keep.Index[$name]) { $name } }
+            foreach ($name in $keep.Slide.Keys) { if ($ui[$name].Value -ne $keep.Slide[$name]) { $name } }
+            foreach ($part in $keep.Drawn) { if (-not [object]::Equals($part.Item.ReadLocalValue($part.Property), $part.Value)) { "$($part.Name) $($part.Property.Name)" } }
+            foreach ($name in $keep.Inside.Keys) {
+                $was = $keep.Inside[$name]; $now = Get-WInside (Get-Variable -Name $name -Scope Script -ErrorAction Ignore).Value
+                if ($now.Count -ne $was.Count -or @($was.Keys | Where-Object { -not $now.Contains($_) -or -not [object]::Equals($was[$_], $now[$_]) }).Count) { "the contents of $name" }
+            }
+            if ($keep.Taskbar -and ($win.TaskbarItemInfo.ProgressState -ne $keep.Taskbar[0] -or $win.TaskbarItemInfo.ProgressValue -ne $keep.Taskbar[1])) { 'the taskbar' }
+            foreach ($name in $wVars) {
+                $var = Get-Variable -Name $name -Scope Script -ErrorAction Ignore
+                if ([bool]$var -ne $keep.Vars.ContainsKey($name) -or ($var -and -not [object]::Equals($var.Value, $keep.Vars[$name].Value))) { "$name of the script" }
+            }
+            foreach ($name in $keep.Functions.Keys) { if ((Get-Item "function:$name").ScriptBlock.ToString() -cne $keep.Functions[$name].ToString()) { "function $name" } }
+            foreach ($name in $wDisk.Keys) { if (Get-Command $name -CommandType Function -ErrorAction Ignore) { "command $name" } }
+            if ($ui.ModelBox.Items.Count -ne $keep.Items.Count -or $ui.ModelBox.SelectedIndex -ne $keep.Model) { 'ModelBox' }
+            if ($keep.HomeStart -and (-not [object]::ReferenceEquals($ui.HomeStartBtn, $keep.HomeStart[0]) -or -not [object]::Equals($ui.HomeStartBtn.Tag, $keep.HomeStart[1]))) { 'the start of Home' }
+            if (-not [object]::ReferenceEquals((Get-WFocus), $keep.Focus)) { 'the focus' }
+            if ($ui.ChatHost.Children.Count -ne $keep.Chat.Count -or @(for ($i = 0; $i -lt $keep.Chat.Count; $i++) { if (-not [object]::ReferenceEquals($ui.ChatHost.Children[$i], $keep.Chat[$i])) { $i } }).Count) { 'ChatHost' }
+            if ($script:testRun -ne $keep.TestRun -or $script:userDataDir -cne $keep.UserDir) { 'the guard of the user files' }
+        )
+        Assert-Check (-not $wErr.Count -and -not $left.Count) "the cases of Home ran to the end and put back the window, the values and the functions (W-restore, left [$($left -join ', ')]$(if ($wErr.Count) { ", error: $($wErr -join ' ; ')" }))"
+        $stay = @(try {
+            foreach ($name in @(@($wOwn.Keys) + @(& $wOwnNames) | Select-Object -Unique | Sort-Object)) {
+                $var = Get-Variable -Name $name -Scope Script -ErrorAction Ignore; $want = $wOwn[$name]; if ($name -ceq 'startAttempt') { $want = $wMark }
+                if (-not $var -or ($name -cne 'startAttempt' -and -not $wOwn.ContainsKey($name)) -or -not [object]::Equals($var.Value, $want)) { $name }
+            }
+            foreach ($name in $wTabRules.Keys) { if (-not [object]::Equals($ui[$name].ReadLocalValue([Windows.Input.KeyboardNavigation]::TabNavigationProperty), $wTabRules[$name][0])) { "the Tab rule of $name" } }
+            if (-not [object]::Equals($ui.LayoutView.ReadLocalValue([Windows.UIElement]::VisibilityProperty), $wOpen)) { 'the view of the layouts' }
+        } catch { "an error: $($_.Exception.GetType().Name)" })
+        Assert-Check (-not $stay.Count) "the cases of Home leave none of its own values behind: the last start, its question and its reason, the layout, the open view and the time of the last change (W-restore-own, left [$($stay -join ', ')])"
+        } finally {
+            foreach ($name in & $wOwnNames) { if (-not $wOwn.ContainsKey($name)) { Remove-Variable -Name $name -Scope Script -ErrorAction Ignore } }
+            foreach ($name in $wOwn.Keys) { if (-not [object]::Equals((Get-Variable -Name $name -Scope Script -ErrorAction Ignore).Value, $wOwn[$name])) { Set-Variable -Name $name -Value $wOwn[$name] -Scope Script } }
+            foreach ($name in $wTabRules.Keys) {
+                if ([object]::ReferenceEquals($wTabRules[$name][0], [Windows.DependencyProperty]::UnsetValue)) { $ui[$name].ClearValue([Windows.Input.KeyboardNavigation]::TabNavigationProperty) }
+                else { $ui[$name].SetValue([Windows.Input.KeyboardNavigation]::TabNavigationProperty, $wTabRules[$name][0]) }
+            }
+            if ([object]::ReferenceEquals($wOpen, [Windows.DependencyProperty]::UnsetValue)) { $ui.LayoutView.ClearValue([Windows.UIElement]::VisibilityProperty) } else { $ui.LayoutView.SetValue([Windows.UIElement]::VisibilityProperty, $wOpen) }
+        }
+    }
     # the print of the start was taken before Forge did anything, so a change while it started counts too.
     # A Forge window of this data folder can write it during the test: such a change is not counted.
     $nowPrint = Get-DataFolderPrint $script:selfDataRoot
@@ -35370,7 +40295,10 @@ if ($SmokeTest) {
 if (-not $SmokeTest -and -not $Snapshot) {
     $win.Add_ContentRendered({
         if ($ui.CheckStartChk.IsChecked -and $script:RepoDir -and $script:gitExe) { try { Start-Check } catch { } }
-        if ($SetupTest -or (Test-SetupWanted $script:RepoDir (Get-SetupState))) { Show-Page 'Setup' }
+        # the first look opens one page: Setup for a new computer, else Home. A page that is open already stays.
+        if ($script:startPageShown) { return }
+        $script:startPageShown = $true
+        if ($SetupTest -or (Test-SetupWanted $script:RepoDir (Get-SetupState))) { Show-Page 'Setup' } else { Show-Page 'Home' }
     })
 }
 [void](Initialize-Tray)
