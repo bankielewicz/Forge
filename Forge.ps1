@@ -2101,6 +2101,8 @@ $script:homeShownAt = $null
 $script:homeHiddenAt = $null      # the last time that Forge went to the tray: a press from before it counts for no button of Home
 $script:homeFocusAt = $null       # the last time that Home moved the focus from a start to Change model: a key from before it was meant for the start
 $script:readHomeTick = { [Environment]::TickCount }      # the time of now for this comparison only
+# Shift, Ctrl and Alt of a key event, as a number: PowerShell does not read the word None for these flags
+$script:readHomeKeys = { param($e) return [int]$e.KeyboardDevice.Modifiers }
 function Test-LatePress([int]$pressed, $since = $script:homeShownAt) {
     if ($null -eq $since) { return $false }
     $way = ([long]$pressed - [long]$since) -band 4294967295
@@ -2215,10 +2217,11 @@ function Invoke-ViewWay($source) {
     if ($source.Tag.Do -ceq 'close') { Close-HomeView } elseif (Test-ViewSource $source) { Open-HomePage 'Models' }
 }
 # Escape closes only the view that it was pressed in: not a later one, not by a key that is still held down, and not in the tray.
+# One from before Forge went to the tray was not meant for the view that is seen again, so the later one of the two times counts.
 function Invoke-ViewEscape($e, [string]$kind) {
     if ([string]$e.Key -cne 'Escape' -or $script:homeView -cne $kind) { return }
     $e.Handled = $true
-    if (-not $e.IsRepeat -and (Test-ViewOpen $script:homeViewId) -and -not (Test-LatePress $e.Timestamp $script:homeViewId.Since)) { Close-HomeView }
+    if (-not $e.IsRepeat -and (Test-ViewOpen $script:homeViewId) -and -not (Test-LatePress $e.Timestamp $script:homeViewId.Since) -and -not (Test-LatePress $e.Timestamp $script:homeHiddenAt)) { Close-HomeView }
 }
 
 # $from: the control that gets the focus back. A view that takes the place of another one keeps the control of that one.
@@ -2238,6 +2241,10 @@ function Open-HomeView([string]$kind, $from = $null) {
         Add-ViewWay $ui.ModelCancelHold 'close' 'Cancel' 'Keeps the model and goes back. The Escape key does the same.'
         # A letter on the box would choose a model. The keys and the wheel are stopped in Stop-ModelBoxKey and its neighbor.
         Set-LayoutViewValue $ui.ModelBox ([Windows.Controls.ItemsControl]::IsTextSearchEnabledProperty) $false
+        # An accessibility tool can choose an entry of that box with no key and no list that opens. What holds the entries is off
+        # until the view closes, so each entry says that it is off, also one that is made meanwhile. The box itself stays on.
+        [void]$ui.ModelBox.ApplyTemplate()
+        Set-LayoutViewValue $ui.ModelBox.Template.FindName('PART_Popup', $ui.ModelBox).Child ([Windows.UIElement]::IsEnabledProperty) $false
         $script:homeViewMark = $ui.ModelBox.SelectedItem
     } else {
         $ui.ActionsView.Visibility = 'Visible'; $ui.ActionsScroll.ScrollToVerticalOffset(0)
@@ -2369,8 +2376,7 @@ function Update-ModelRows {
 # The keys that move the mark. A list of WPF takes them only from a row that has the keyboard, and with no row marked it starts
 # at none, so they are read here one time. All other keys stay as they are.
 function Move-ModelMark($e) {
-    # as numbers: PowerShell does not read the word None for these flags
-    if ([string]$e.Key -notin 'Up', 'Down', 'Home', 'End' -or [int]$e.KeyboardDevice.Modifiers) { return }
+    if ([string]$e.Key -notin 'Up', 'Down', 'Home', 'End' -or (& $script:readHomeKeys $e)) { return }
     $e.Handled = $true
     $list = $ui.ModelList; $last = $list.Items.Count - 1; $at = $list.SelectedIndex
     if ($last -lt 0) { return }
@@ -2384,7 +2390,7 @@ function Move-ModelMark($e) {
 # takes the directions also with Shift and Ctrl. All other keys stay as they are, Alt+F4 too.
 function Stop-ModelBoxKey($e) {
     if ($script:homeView -cne 'model') { return }
-    $with = [int]$e.KeyboardDevice.Modifiers; $system = [string]$e.Key -ceq 'System'
+    $with = & $script:readHomeKeys $e; $system = [string]$e.Key -ceq 'System'
     $key = [string]$(if ($system) { $e.SystemKey } else { $e.Key }); $alt = $system -or ($with -band 1)
     if ($key -in $(if ($alt) { 'Up', 'Down' } else { 'F4' })) { $e.Handled = $true; Set-ModelListFocus }
     elseif ($alt) { return }
@@ -33498,6 +33504,7 @@ if ($SelfTest) {
                     if ($item -is [Windows.Controls.Border]) { [Windows.Controls.Border]::BackgroundProperty; [Windows.Controls.Border]::BorderBrushProperty }
                     if ($item -is [Windows.Controls.Control]) { [Windows.Controls.Control]::BackgroundProperty; [Windows.Controls.Control]::ForegroundProperty; [Windows.Controls.Control]::BorderBrushProperty }
                     if ($item -is [Windows.Controls.ContentControl]) { [Windows.Controls.ContentControl]::ContentProperty }
+                    if ($item -is [Windows.Controls.ComboBox]) { [Windows.Controls.ComboBox]::IsDropDownOpenProperty }
                     if ($item -is [Windows.Controls.ProgressBar]) { [Windows.Controls.Primitives.RangeBase]::ValueProperty; [Windows.Controls.ProgressBar]::IsIndeterminateProperty })
                 foreach ($property in $properties) { [pscustomobject]@{ Name = $name; Item = $item; Property = $property; Value = $item.ReadLocalValue($property) } }
             }
@@ -33511,6 +33518,11 @@ if ($SelfTest) {
         $wMark = [object]::new(); $wTabRules = @{}
         foreach ($name in @($script:pages.Values) + 'PageHome') { $wTabRules[$name] = @(, $ui[$name].ReadLocalValue([Windows.Input.KeyboardNavigation]::TabNavigationProperty)) }
         $wOpen = $ui.LayoutView.ReadLocalValue([Windows.UIElement]::VisibilityProperty)
+        # looked at apart from the list above, before the first case opens Choose a model
+        $wWish = @(, $ui.ModelBox.ReadLocalValue([Windows.Controls.ComboBox]::IsDropDownOpenProperty))
+        # What reads Shift, Ctrl and Alt for Forge, or none. The cases of Home give it made-up flags, so the real keyboard does not count.
+        $wKeysNow = Get-Variable -Name readHomeKeys -Scope Script -ErrorAction Ignore; $wKeys = @{ Had = [bool]$wKeysNow; Value = $wKeysNow.Value }
+        $wKeysBack = { if ($wKeys.Had) { $script:readHomeKeys = $wKeys.Value } else { Remove-Variable -Name readHomeKeys -Scope Script -ErrorAction Ignore } }
         try {
         $script:startAttempt = $wMark
         # each problem is added, so none can take the place of an earlier one
@@ -34397,6 +34409,9 @@ if ($SelfTest) {
                 $keyEvent = { param([string]$key, [long]$time, $kind)
                     $made = [Windows.Input.KeyEventArgs]::new([Windows.Input.Keyboard]::PrimaryDevice, $wSource, (& $wClock $time), [Windows.Input.Key]$key); $made.RoutedEvent = $kind; return $made
                 }
+                # Such an event carries the real keyboard. For Forge it is a plain key, or one with Alt when it is marked as that. A made-up device tells its own flags.
+                $wKeysPlain = { param($e) if ($e -is [Windows.Input.KeyEventArgs]) { return [int]($e.Key -eq [Windows.Input.Key]::System) }; return [int]$e.KeyboardDevice.Modifiers }
+                $script:readHomeKeys = $wKeysPlain
                 $press = { param($button, [string]$by, [long]$time)
                     if ($by -ceq 'mouse') {
                         $made = [Windows.Input.MouseButtonEventArgs]::new([Windows.Input.Mouse]::PrimaryDevice, (& $wClock $time), [Windows.Input.MouseButton]::Left); $made.RoutedEvent = [Windows.Input.Mouse]::PreviewMouseDownEvent
@@ -36513,6 +36528,259 @@ if ($SelfTest) {
                         }
                     } }
                 }
+                # 9f. Escape after the tray, the list of the box at the top as an accessibility tool reaches it, and the own wish of that box
+                # The times of an open view, set by hand, so no case waits: Forge was in the tray twenty seconds ago, and the view opened ten seconds ago.
+                $escOpened = { param([long]$escOpen, $escHidden)
+                    $script:homeViewAt = & $wClock $escOpen; $script:homeViewId.Since = $script:homeViewAt; $script:homeHiddenAt = if ($null -eq $escHidden) { $null } else { & $wClock $escHidden }
+                }
+                $escReady = { param([string]$layout, [string]$escView, [string]$escAt)
+                    $no = @(& $entryReady $layout 'start'; & $entryShade); if ($no) { return $no }; $ui.CtxBox.Text = '7777'
+                    $no = @(& $sheetOpen $layout $escView $false; & $exitFill $escView); if ($no) { return $no }
+                    $script:wLog.EscFrom = if ($escAt -ceq 'box') { $ui.ModelBox } else { & $sheetFind $escView }
+                }
+                # an Escape that must close the view, and what stays then
+                $escCloses = { param([string]$escView, [long]$escTime, [string]$what)
+                    $escGo = $script:wLog.EscFrom; $no = @(& $sheetAim $escGo 'Escape' $what); if ($no) { return $no }
+                    & $sheetQuiet { & $exitKey $escGo $escTime } $what; if (& $sheetPart $escView) { "$($what): the view stays open" }; & $sheetSafe $what
+                    if ($ui.CtxBox.Text -cne '7777') { "$($what): the draft is lost" }
+                }
+                $escStays = { param([string]$escView, [long]$escTime, [bool]$escHeld, [string]$what)
+                    $escGo = $script:wLog.EscFrom; $no = @(& $sheetAim $escGo 'Escape' $what); if ($no) { return $no }
+                    & $sheetStill $escView { & $exitKey $escGo $escTime $escHeld } $what; & $exitKept $escView $what
+                }
+                Test-WCase 'W-escape-plain' 'an Escape from after the opening of a view closes it when Forge was not in the tray since then, also when Forge was there before the opening' { & $sheetCase {
+                    try {
+                        foreach ($escView in 'model', 'actions') { foreach ($escAt in 'find', 'box') { foreach ($escBefore in $false, $true) {
+                            if ($escAt -ceq 'box' -and $escView -cne 'model') { continue }
+                            $no = @(& $escReady 'Normal' $escView $escAt); if ($no) { return $no }; $now = [long][Environment]::TickCount
+                            & $escOpened ($now - 10000) $(if ($escBefore) { $now - 20000 }); & $escCloses $escView ($now - 5000) "$escView, $escAt, in the tray before: $escBefore"
+                        } } }
+                    } finally { $script:trayOn = $false; $script:wLog.Remove('EscFrom') }
+                } }
+                foreach ($layout in $layouts) {
+                    Test-WCase "W-escape-tray-$layout" "in $layout an Escape from before Forge went to the tray does not close the view that is seen again, also one that is held down, and a new Escape closes it" { & $sheetCase {
+                        try {
+                            foreach ($escView in 'model', 'actions') { foreach ($escAt in 'find', 'box') {
+                                if ($escAt -ceq 'box' -and $escView -cne 'model') { continue }
+                                $no = @(& $escReady $layout $escView $escAt); if ($no) { return $no }; $what = "$escView, $escAt"; $now = [long][Environment]::TickCount
+                                & $escOpened ($now - 10000) ($now - 20000)
+                                $no = @(& $entryTray; & $entryShow); if ($no) { return $no }; if (-not (& $sheetPart $escView)) { return "$($what): the view did not stay open over the tray" }
+                                & $escStays $escView ($now - 5000) $true "$what, held from before the tray"; & $escStays $escView ($now + 60000) $true "$what, still held after the tray"
+                                & $escStays $escView ($now - 5000) $false "$what, from before the tray"
+                                if (& $sheetPart $escView) { & $escCloses $escView ($now + 60000) "$what, a new Escape" }
+                            } }
+                        } finally { $script:trayOn = $false; $script:wLog.Remove('EscFrom') }
+                    } }
+                }
+                Test-WCase 'W-escape-clock' 'the later one of the opening and the tray counts for Escape, at the same time, one step after it and over the end of the clock' { & $sheetCase {
+                    $escReader = $script:readHomeTick; $escEnd = [long]2147483648      # one more than the largest number of the clock
+                    try {
+                        foreach ($escView in 'model', 'actions') { foreach ($escTry in @(@{ What = 'between the opening and the tray'; Open = 5000000; Hidden = 5100000; Press = 5050000; Go = $false }
+                            @{ What = 'in the step of the tray'; Open = 5000000; Hidden = 5100000; Press = 5100000; Go = $false }, @{ What = 'one step after the tray'; Open = 5000000; Hidden = 5100000; Press = 5100001; Go = $true }
+                            @{ What = 'between the tray and the opening'; Open = 5100000; Hidden = 5000000; Press = 5050000; Go = $false }, @{ What = 'one step after the opening'; Open = 5100000; Hidden = 5000000; Press = 5100001; Go = $true }
+                            @{ What = 'before the tray, over the end of the clock'; Open = $escEnd - 50; Hidden = $escEnd + 50; Press = $escEnd - 10; Go = $false }, @{ What = 'after the tray, over the end of the clock'; Open = $escEnd - 50; Hidden = $escEnd - 20; Press = $escEnd + 10; Go = $true }
+                            @{ What = 'before the opening, over the end of the clock'; Open = $escEnd + 50; Hidden = $escEnd - 50; Press = $escEnd + 10; Go = $false }, @{ What = 'after both, over the end of the clock'; Open = $escEnd + 50; Hidden = $escEnd - 50; Press = $escEnd + 60; Go = $true })) {
+                            $script:readHomeTick = $escReader; $no = @(& $escReady 'Normal' $escView 'find'); if ($no) { return $no }; $what = "$escView, $($escTry.What)"
+                            & $escOpened $escTry.Open $escTry.Hidden
+                            $script:wLog.Tick = & $wClock ([Math]::Max([Math]::Max([long]$escTry.Open, [long]$escTry.Hidden), [long]$escTry.Press) + 100); $script:readHomeTick = { $script:wLog.Tick }
+                            if ($escTry.Go) { & $escCloses $escView $escTry.Press $what } else { & $escStays $escView $escTry.Press $false $what }
+                        } }
+                    } finally { $script:readHomeTick = $escReader; $script:trayOn = $false; foreach ($name in 'Tick', 'EscFrom') { $script:wLog.Remove($name) } }
+                } }
+
+                # The entries of a list as an accessibility tool reaches them: the real provider of WPF, for the control that is really made. The
+                # list of the box is laid out in memory. It never opens and shows no window. An error of another kind than the wanted one is told.
+                $itemFace = [Windows.Automation.Peers.ListBoxItemAutomationPeer].GetInterface('System.Windows.Automation.Provider.ISelectionItemProvider')
+                $itemLay = { [void]$ui.ModelBox.ApplyTemplate(); $itemPop = $ui.ModelBox.Template.FindName('PART_Popup', $ui.ModelBox); if (-not $itemPop.Child) { return 'the list of the box is not there' }; Set-WSize 560 320 $itemPop.Child; if ($itemPop.IsOpen) { 'the list of the box is open' } }
+                $itemPeers = { param($itemFrom) $itemTop = Get-WPeer $itemFrom; $itemTop.ResetChildrenCache(); @($itemTop.GetChildren() | Where-Object { $_ -is [Windows.Automation.Peers.ItemAutomationPeer] }) }
+                # the provider of one entry, only when its control is there and the provider is the one of WPF
+                $itemGet = { param($itemFrom, [int]$itemAt)
+                    $itemFound = @(& $itemPeers $itemFrom | Where-Object { [object]::ReferenceEquals($_.Item, $itemFrom.Items[$itemAt]) }); if ($itemFound.Count -ne 1 -or -not $itemFrom.ItemContainerGenerator.ContainerFromIndex($itemAt)) { return }
+                    $itemOne = $itemFound[0].GetPattern([Windows.Automation.Peers.PatternInterface]::SelectionItem); if ($itemFace -and $itemFace.IsInstanceOfType($itemOne)) { return $itemOne }
+                }
+                $itemDo = { param($itemOne, [string]$itemWay) try { [void]$itemFace.GetMethod($itemWay).Invoke($itemOne, $null); return 'done' } catch { return $_.Exception.GetBaseException().GetType().Name } }
+                # an entry that must work: Select, AddToSelection with no choice, and RemoveFromSelection of the choice
+                $itemWorks = { param($itemOne, [int]$itemAt, [string]$itemWay, [string]$what)
+                    $ui.ModelBox.SelectedIndex = switch ($itemWay) { 'Select' { 1 - $itemAt } 'AddToSelection' { -1 } 'RemoveFromSelection' { $itemAt } }
+                    $itemWant = if ($itemWay -ceq 'RemoveFromSelection') { $null } else { $ui.ModelBox.Items[$itemAt] }
+                    & $sheetPicks { $script:wLog.ItemSaid = & $itemDo $itemOne $itemWay } $itemWant '' "$what, $itemWay"
+                    if ($script:wLog.ItemSaid -cne 'done') { "$what, $($itemWay): it said [$($script:wLog.ItemSaid)]" }
+                }
+                # an entry that must do nothing while Choose a model is open: it says itself that it is off, and the model, the mark and the view stay
+                $itemStops = { param($itemOne, [int]$itemAt, [string]$itemWay, [string[]]$itemSays, [string]$what)
+                    $ui.ModelBox.SelectedIndex = switch ($itemWay) { 'Select' { 1 - $itemAt } 'AddToSelection' { -1 } 'RemoveFromSelection' { $itemAt } }
+                    $itemWas = $ui.ModelBox.SelectedItem; $itemMark = $script:homeViewMark
+                    & $sheetStill 'model' { $script:wLog.ItemSaid = & $itemDo $itemOne $itemWay } "$what, $itemWay"
+                    if ($script:wLog.ItemSaid -cnotin $itemSays) { "$what, $($itemWay): it said [$($script:wLog.ItemSaid)], want [$($itemSays -join ' or ')]" }
+                    if (-not [object]::ReferenceEquals($ui.ModelBox.SelectedItem, $itemWas) -or -not [object]::ReferenceEquals($script:homeViewMark, $itemMark)) { "$what, $($itemWay): the model or the mark changed" }
+                    if (-not $ui.ModelBox.IsEnabled -or $ui.ModelBox.IsDropDownOpen -or -not (Test-WShown $ui.ModelBox)) { "$what, $($itemWay): the box itself is off, hidden or open" }
+                }
+                # The controls that were made for the list go away at the end: the box gets its template from its style again.
+                $itemCase = { param([scriptblock]$itemBody)
+                    & $sheetCase {
+                        try { & $itemBody } finally {
+                            Invoke-WPress (& $sheetButton 'model' 'Cancel'); $script:wLog.Remove('ItemSaid')
+                            $ui.ModelBox.Template = $null; $ui.ModelBox.ClearValue([Windows.Controls.Control]::TemplateProperty); [void]$ui.ModelBox.ApplyTemplate(); $root.UpdateLayout()
+                            if (-not $ui.ModelBox.Template -or $ui.ModelBox.ItemContainerGenerator.ContainerFromIndex(0)) { 'the box did not get its list back as it was' }
+                        }
+                    }
+                }
+                Test-WCase 'W-item-plain' 'with no view open an entry of the box works for an accessibility tool, one time each, and the same entry works again after Choose a model was open' { & $itemCase {
+                    $no = @(& $entryReady 'Normal' 'start'; & $itemLay); if ($no) { return $no }; $itemOld = & $itemGet $ui.ModelBox 1; if (-not $itemOld) { return 'the entry of the box has no provider' }
+                    foreach ($itemTime in 'before', 'after') {
+                        foreach ($itemWay in 'Select', 'AddToSelection', 'RemoveFromSelection') { & $itemWorks $itemOld 1 $itemWay "$itemTime the view" }
+                        if ($itemTime -ceq 'after') { continue }
+                        $ui.ModelBox.SelectedIndex = 0; $no = @(& $sheetOpen 'Normal' 'model' $false); if ($no) { return $no }
+                        Invoke-WPress (& $sheetButton 'model' 'Cancel'); if (& $sheetPart 'model') { return 'the view stays open' }
+                    }
+                } }
+                Test-WCase 'W-item-kept' 'an entry of the box that an accessibility tool held from before changes no model while Choose a model is open, and the box stays on, in view and with the focus' { & $itemCase {
+                    $no = @(& $entryReady 'Normal' 'start'; & $itemLay); if ($no) { return $no }; $itemOld = & $itemGet $ui.ModelBox 1; if (-not $itemOld) { return 'the entry of the box has no provider' }
+                    & $itemWorks $itemOld 1 'Select' 'before the view'; $ui.ModelBox.SelectedIndex = 0
+                    $no = @(& $sheetOpen 'Normal' 'model' $false; & $sheetAt $ui.ModelBox 'the box of the models'); if ($no) { return $no }
+                    foreach ($itemWay in 'Select', 'AddToSelection', 'RemoveFromSelection') { & $itemStops $itemOld 1 $itemWay @('ElementNotEnabledException') 'an entry from before' }
+                    # Forge itself may still change the model of the box
+                    & $sheetPicks { $ui.ModelBox.SelectedIndex = 0 } $ui.ModelBox.Items[0] '' 'a change by Forge'
+                } }
+                Test-WCase 'W-item-new' 'an entry of the box that is made while Choose a model is open changes no model, also after the models were read again' { & $itemCase {
+                    $no = @(& $sheetOpen 'Normal' 'model'; & $itemLay); if ($no) { return $no }; $itemOld = & $itemGet $ui.ModelBox 1; if (-not $itemOld) { return 'the entry of the box has no provider' }
+                    foreach ($itemWay in 'Select', 'AddToSelection', 'RemoveFromSelection') { & $itemStops $itemOld 1 $itemWay @('ElementNotEnabledException') 'an entry made in the view' }
+                    # as Update-Models does it: new objects for the same models
+                    $itemRow = $ui.ModelBox.ItemContainerGenerator.ContainerFromIndex(1); $itemModels = @(foreach ($item in $ui.ModelBox.Items) { $item | Select-Object * }); $ui.ModelBox.Items.Clear(); foreach ($item in $itemModels) { [void]$ui.ModelBox.Items.Add($item) }; $ui.ModelBox.SelectedIndex = 0
+                    $no = @(& $itemLay); if ($no) { return $no }; $itemOne = & $itemGet $ui.ModelBox 1; if (-not $itemOne) { return 'the new entry of the box has no provider' }
+                    if ([object]::ReferenceEquals($itemOne, $itemOld) -or [object]::ReferenceEquals($ui.ModelBox.ItemContainerGenerator.ContainerFromIndex(1), $itemRow)) { return 'the entry is not a new one, so this case tells nothing' }
+                    foreach ($itemWay in 'Select', 'AddToSelection', 'RemoveFromSelection') { & $itemStops $itemOne 1 $itemWay @('ElementNotEnabledException') 'an entry of the new list' }
+                    & $itemStops $itemOld 1 'Select' @('ElementNotEnabledException', 'ElementNotAvailableException') 'an entry that is gone'
+                } }
+                Test-WCase 'W-item-choose' 'an accessibility tool marks a model in the list of the view, which chooses nothing, and the button Use this model chooses it one time, also after the models were read again; then the box works again' { & $itemCase {
+                    foreach ($itemAgain in $false, $true) {
+                        $no = @(& $sheetOpen 'Normal' 'model'); if ($no) { return $no }; $what = "read again: $itemAgain"
+                        if ($itemAgain) { $itemModels = @(foreach ($item in $ui.ModelBox.Items) { $item | Select-Object * }); $ui.ModelBox.Items.Clear(); foreach ($item in $itemModels) { [void]$ui.ModelBox.Items.Add($item) }; $ui.ModelBox.SelectedIndex = 0 }
+                        $itemRows = @(& $sheetRows); if ($itemRows.Count -ne 2) { return "$($what): the list has $($itemRows.Count) rows, want 2" }
+                        $itemOne = & $itemGet (& $boxList) 1; if (-not $itemOne) { return "$($what): the row has no provider" }
+                        & $sheetStill 'model' { $script:wLog.ItemSaid = & $itemDo $itemOne 'Select' } "$what, the mark"; if ($script:wLog.ItemSaid -cne 'done') { "$($what): the row said [$($script:wLog.ItemSaid)]" }
+                        & $sheetTake 'reader' 0 1 $ui.ModelBox.Items[1] '' $what; if (& $sheetPart 'model') { "$($what): the view stays open" }
+                        $no = @(& $itemLay); if ($no) { return $no }; $itemOne = & $itemGet $ui.ModelBox 0; if (-not $itemOne) { return "$($what): the entry of the box has no provider" }
+                        & $itemWorks $itemOne 0 'Select' "$what, the box after the view"
+                    }
+                } }
+
+                # The box keeps a wish of its own to be open, or none, and Choose a model writes it. The real list of the kept values and the real
+                # step of the clean-up are tried for this box, once with no own value and once with a No.
+                Test-WCase 'W-wish-keep' 'the kept values of the window hold the own wish of the box of the models to be open, none and a No told apart, and the clean-up puts it back after Choose a model' { & $sheetCase {
+                    $wishKind = [Windows.Controls.ComboBox]::IsDropDownOpenProperty; $wishNone = [Windows.DependencyProperty]::UnsetValue; $wishFirst = $ui.ModelBox.ReadLocalValue($wishKind)
+                    $wishAt = $tourSource.IndexOf('{ foreach ($part in ' + '$keep.Drawn) {'); if ($wishAt -lt 0) { return 'the clean-up of the kept values is not there' }
+                    $wishStep = [Management.Automation.Language.Parser]::ParseInput($tourSource.Substring($wishAt, 1500), [ref]$null, [ref]$null).EndBlock.Statements[0].Extent.Text
+                    if (-not $wishStep.EndsWith('}') -or -not $wishStep.Contains('ClearValue') -or -not $wishStep.Contains('SetValue')) { return 'the clean-up of the kept values cannot be read' }
+                    $wishDo = [scriptblock]::Create($wishStep.Substring(1, $wishStep.Length - 2))
+                    try {
+                        foreach ($wishWant in $wishNone, $false) {
+                            $what = "the own value [$wishWant]"; $no = @(& $entryReady 'Normal' 'start'); if ($no) { return $no }; if ($ui.ModelBox.IsLoaded) { return 'the window counts as shown, so a real list would open: nothing was tried' }
+                            if ([object]::ReferenceEquals($wishWant, $wishNone)) { $ui.ModelBox.ClearValue($wishKind) } else { $ui.ModelBox.SetValue($wishKind, $wishWant) }
+                            $wishParts = @(Get-WDrawn | Where-Object { [object]::ReferenceEquals($_.Item, $ui.ModelBox) }); if ($wishParts.Count -lt 4) { return "the kept values name the box $($wishParts.Count) times" }
+                            $wishHeld = @($wishParts | Where-Object { [object]::ReferenceEquals($_.Property, $wishKind) })
+                            if ($wishHeld.Count -ne 1 -or -not [object]::Equals($wishHeld[0].Value, $wishWant)) { "$($what): it is not in the kept values" }
+                            $no = @(& $sheetOpen 'Normal' 'model' $false); if ($no) { return $no }; Invoke-WPress (& $sheetButton 'model' 'Cancel'); if (& $sheetPart 'model') { return 'the view stays open' }
+                            # the view leaves a No, so for a No the wish itself is made another one
+                            if ($wishWant -is [bool]) { $ui.ModelBox.ClearValue($wishKind) }
+                            if ([object]::Equals($ui.ModelBox.ReadLocalValue($wishKind), $wishWant)) { return "$($what): nothing changed it, so this case tells nothing" }
+                            & { $keep = @{ Drawn = $wishParts }; . $wishDo }
+                            if (-not [object]::Equals($ui.ModelBox.ReadLocalValue($wishKind), $wishWant)) { "$($what): the clean-up leaves [$($ui.ModelBox.ReadLocalValue($wishKind))]" }
+                        }
+                    } finally { if ([object]::ReferenceEquals($wishFirst, $wishNone)) { $ui.ModelBox.ClearValue($wishKind) } else { $ui.ModelBox.SetValue($wishKind, $wishFirst) } }
+                } }
+                # 9g. Shift, Ctrl and Alt of a key. Forge reads them in two places, for the box at the top and for the list of the view. The events of
+                # these cases carry the real keyboard, so what they mean comes from a reader of the test. The words of a problem name the made-up key and
+                # the wanted flags (0 none, 1 Alt, 2 Ctrl, 4 Shift). Nothing here reads the real keyboard.
+                $keysUse = { param([scriptblock]$keysReader, [scriptblock]$keysBody)
+                    $keysVar = Get-Variable -Name readHomeKeys -Scope Script -ErrorAction Ignore; $keysHad = [bool]$keysVar; $keysWas = if ($keysHad) { $keysVar.Value }
+                    try { if ($keysReader) { $script:readHomeKeys = $keysReader } else { Remove-Variable -Name readHomeKeys -Scope Script -ErrorAction Ignore }; & $keysBody }
+                    finally { if ($keysHad) { $script:readHomeKeys = $keysWas } else { Remove-Variable -Name readHomeKeys -Scope Script -ErrorAction Ignore } }
+                }
+                $keysCount = { param($e) $script:wLog.KeysAsked++; return [int]$script:wLog.KeysSay }
+                $keysBlock = { param([scriptblock]$keysWant, [scriptblock]$keysDo) & $sheetCase { try { & $keysUse $keysWant $keysDo } finally { foreach ($name in 'KeysSay', 'KeysAsked', 'KeysMade') { $script:wLog.Remove($name) } } } }
+                # One key on the open view: the box takes Escape and closes the view, and the list moves the mark, only when none of the three is down
+                $keysTry = { param([string]$keysPart, [string]$keysKey, [int]$keysFrom, [int]$keysTo, [int]$keysWith, [scriptblock]$keysSend, [string]$what)
+                    $no = @(& $sheetTo 'Normal' $keysFrom 2); if ($no) { return $no }; $keysItem = if ($keysPart -ceq 'box') { $ui.ModelBox } else { & $boxList }
+                    $no = @(& $sheetAim $keysItem 'key' $what); if ($no) { return $no }; $script:wLog.KeysSay = $keysWith; $script:wLog.KeysAsked = 0; $script:wLog.KeysMade = $null
+                    & $sheetQuiet { $script:wLog.KeysMade = & $keysSend $keysItem $keysKey } $what
+                    $keysPlain = $keysWith -eq 0; if ($script:wLog.KeysMade.Handled -ne $keysPlain) { "$($what): the key $(if ($keysPlain) { 'was not taken' } else { 'was taken' })" }
+                    $keysOpen = [bool](& $sheetPart 'model')
+                    if ($keysPart -ceq 'box' -and $keysPlain) { if ($keysOpen) { "$($what): the view stays open" }; & $sheetSafe $what; return }
+                    if (-not $keysOpen) { return "$($what): the view closed" }
+                    $keysRow = if ($keysPart -ceq 'list' -and $keysPlain) { $keysTo } else { $keysFrom }; $keysAt = (& $boxList).SelectedIndex
+                    if ($keysAt -ne $keysRow -or -not [object]::ReferenceEquals($script:homeViewMark, $ui.ModelBox.Items[$keysRow])) { "$($what): the mark is on row $keysAt, want $keysRow" }
+                    if (-not [object]::ReferenceEquals((Get-WFocus), $keysItem)) { "$($what): the focus moved" }
+                }
+                $keysOnce = { param([string]$what) if ($script:wLog.KeysAsked -ne 1) { "$($what): the flags of the test were read $($script:wLog.KeysAsked) times, want 1" } }
+                $keysMoves = @(@('Down', 0, 1), @('Up', 1, 0), @('End', 0, 1), @('Home', 1, 0))
+                # the made-up event tells other flags than the reader, so it shows which of the two counts
+                $keysPairs = @(@(0, 2), @(0, 4), @(0, 6), @(2, 0), @(4, 0), @(6, 0), @(1, 0))
+                $keysFake = { param([string]$keysKey, [int]$keysTold) $keysEvent = & $boxEvent $keysKey $keysTold; $keysEvent.Timestamp = & $wClock ([long][Environment]::TickCount + 60000); return $keysEvent }
+                Test-WCase 'W-keys-box' 'on the box of the models Escape closes Choose a model by the flags that the reader gives, whatever the device of the event says, and with Shift, Ctrl or Alt it goes on' { & $keysBlock $keysCount {
+                    foreach ($keysPair in $keysPairs) {
+                        $what = "Escape on the box, wanted flags $($keysPair[0]), made-up device $($keysPair[1])"
+                        & $keysTry 'box' 'Escape' 1 1 $keysPair[0] { param($to, $key) $keysEvent = & $keysFake $key $keysPair[1]; Stop-ModelBoxKey $keysEvent; return $keysEvent } $what; & $keysOnce $what
+                    }
+                } }
+                Test-WCase 'W-keys-list' 'in the list of the view Up, Down, Home and End move the mark by the flags that the reader gives, whatever the device of the event says, and with Shift, Ctrl or Alt they go on' { & $keysBlock $keysCount {
+                    foreach ($keysMove in $keysMoves) { foreach ($keysPair in $keysPairs) {
+                        $what = "$($keysMove[0]) in the list, wanted flags $($keysPair[0]), made-up device $($keysPair[1])"
+                        & $keysTry 'list' $keysMove[0] $keysMove[1] $keysMove[2] $keysPair[0] { param($to, $key) $keysEvent = & $keysFake $key $keysPair[1]; Move-ModelMark $keysEvent; return $keysEvent } $what; & $keysOnce $what
+                    } }
+                } }
+                # Real events through the real handlers. Only the preview is sent: Forge decides there, and WPF would read the real keyboard after it.
+                $keysSent = { param($to, $key) $keysEvent = & $keyEvent $key ([long][Environment]::TickCount + 60000) ([Windows.Input.Keyboard]::PreviewKeyDownEvent); $to.RaiseEvent($keysEvent); return $keysEvent }
+                Test-WCase 'W-keys-routed' 'a real key event on the box and in the list asks the reader one time and does what its flags say, and Alt+Down on the box goes to the list' { & $keysBlock $keysCount {
+                    foreach ($keysWith in 0, 2, 4, 6) {
+                        $what = "Escape on the box, a real event, wanted flags $keysWith"; & $keysTry 'box' 'Escape' 1 1 $keysWith $keysSent $what; & $keysOnce $what
+                        foreach ($keysMove in $keysMoves) { $what = "$($keysMove[0]) in the list, a real event, wanted flags $keysWith"; & $keysTry 'list' $keysMove[0] $keysMove[1] $keysMove[2] $keysWith $keysSent $what; & $keysOnce $what }
+                    }
+                    $what = 'Down on the box, a real event, wanted flags 1'; $keysSystem = [Windows.Input.KeyEventArgs].GetMethod('MarkSystem', [Reflection.BindingFlags]'Instance,NonPublic'); if (-not $keysSystem) { return 'a key with Alt cannot be made' }
+                    $no = @(& $sheetTo 'Normal' 1 2; & $sheetAim $ui.ModelBox 'key' $what); if ($no) { return $no }; $script:wLog.KeysSay = 1; $script:wLog.KeysAsked = 0
+                    $keysEvent = & $keyEvent 'Down' ([long][Environment]::TickCount + 60000) ([Windows.Input.Keyboard]::PreviewKeyDownEvent); [void]$keysSystem.Invoke($keysEvent, $null); if ($keysEvent.Key -ne 'System') { return 'a key with Alt cannot be made' }
+                    & $sheetQuiet { $ui.ModelBox.RaiseEvent($keysEvent) } $what; & $keysOnce $what; & $sheetCan 1 | ForEach-Object { "$($what): $_" }
+                    if (-not $keysEvent.Handled -or -not [object]::ReferenceEquals((Get-WFocus), (& $boxList))) { "$($what): it did not go to the list of the view" }
+                } }
+                Test-WCase 'W-keys-idle' 'the flags are not read when they do not count: on the box with no view open, and in the list for a key that moves no mark' { & $keysBlock $keysCount {
+                    $script:wLog.KeysSay = 0; $script:wLog.KeysAsked = 0
+                    foreach ($keysOpen in $false, $true) {
+                        $no = @(if ($keysOpen) { & $sheetTo 'Normal' 1 2 } else { & $entryReady 'Normal' 'start' }); if ($no) { return $no }; $keysItem = if ($keysOpen) { & $boxList } else { $ui.ModelBox }
+                        foreach ($keysKey in $(if ($keysOpen) { 'Return', 'Space', 'Tab', 'A', 'Escape' } else { 'Down', 'F4', 'Escape', 'Return' })) {
+                            $what = "$keysKey, the view open: $keysOpen"; $no = @(& $sheetAim $keysItem 'key' $what); if ($no) { return $no }
+                            & $sheetQuiet { $script:wLog.KeysMade = & $keysSent $keysItem $keysKey } $what
+                            if ($script:wLog.KeysMade.Handled) { "$($what): the key was taken" }; if ($script:wLog.KeysAsked) { "$($what): the flags were read"; $script:wLog.KeysAsked = 0 }
+                        }
+                    }
+                } }
+                Test-WCase 'W-keys-default' 'Forge itself takes the flags from the device of the event, for the box and for the list, as a number' { & $keysBlock $wKeys.Value {
+                    foreach ($keysWith in 0, 2, 4, 6) {
+                        & $keysTry 'box' 'Escape' 1 1 $keysWith { param($to, $key) $keysEvent = & $keysFake $key $keysWith; Stop-ModelBoxKey $keysEvent; return $keysEvent } "Escape on the box, made-up device $keysWith"
+                        foreach ($keysMove in $keysMoves) { & $keysTry 'list' $keysMove[0] $keysMove[1] $keysMove[2] $keysWith { param($to, $key) $keysEvent = & $keysFake $key $keysWith; Move-ModelMark $keysEvent; return $keysEvent } "$($keysMove[0]) in the list, made-up device $keysWith" }
+                    }
+                    # a Forge with no reader of its own has shown the same above
+                    if ($wKeys.Had) { foreach ($keysWith in 0..7) { $keysGot = & $wKeys.Value ([pscustomobject]@{ KeyboardDevice = [pscustomobject]@{ Modifiers = [Windows.Input.ModifierKeys]$keysWith } }); if ($keysGot -isnot [int] -or $keysGot -ne $keysWith) { "a made-up device with the flags $keysWith was read as [$keysGot]" } } }
+                } }
+                Test-WCase 'W-keys-fixture' 'the reader of these cases takes a real event as a plain key, one with Alt as Alt, and a made-up device as it is, and it is still the one in use' { & $sheetCase {
+                    $keysNow = Get-Variable -Name readHomeKeys -Scope Script -ErrorAction Ignore; if (-not $keysNow -or -not [object]::ReferenceEquals($keysNow.Value, $wKeysPlain)) { 'another reader is in use' }
+                    $keysSystem = [Windows.Input.KeyEventArgs].GetMethod('MarkSystem', [Reflection.BindingFlags]'Instance,NonPublic'); if (-not $keysSystem) { return 'a key with Alt cannot be made' }
+                    foreach ($keysKey in 'Escape', 'Down') {
+                        $keysEvent = & $keyEvent $keysKey ([long][Environment]::TickCount) ([Windows.Input.Keyboard]::PreviewKeyDownEvent); $keysGot = & $wKeysPlain $keysEvent; if ($keysGot -isnot [int] -or $keysGot -ne 0) { "$($keysKey): read as [$keysGot], want 0" }
+                        [void]$keysSystem.Invoke($keysEvent, $null); $keysGot = & $wKeysPlain $keysEvent; if ($keysGot -isnot [int] -or $keysGot -ne 1) { "$keysKey with Alt: read as [$keysGot], want 1" }
+                    }
+                    foreach ($keysWith in 0..7) { $keysGot = & $wKeysPlain (& $boxEvent 'Down' $keysWith); if ($keysGot -isnot [int] -or $keysGot -ne $keysWith) { "a made-up device with the flags $keysWith was read as [$keysGot]" } }
+                } }
+                Test-WCase 'W-keys-restore' 'a reader that a case puts in goes away again, also after an error, and the one from before comes back, or none when there was none' { & $sheetCase {
+                    $keysOuter = (Get-Variable -Name readHomeKeys -Scope Script -ErrorAction Ignore).Value
+                    foreach ($keysFirst in $keysCount, $null) { & $keysUse $keysFirst {
+                        $what = "a reader before: $([bool]$keysFirst)"; $keysThrew = $false
+                        try { & $keysUse { param($e) 7 } { if ((& $script:readHomeKeys $null) -ne 7) { "$($what): the reader of the case is not in use" }; throw [InvalidOperationException]::new('made-up') } } catch [InvalidOperationException] { $keysThrew = $true }
+                        if (-not $keysThrew) { "$($what): the error did not come through" }
+                        $keysNow = Get-Variable -Name readHomeKeys -Scope Script -ErrorAction Ignore
+                        if ([bool]$keysNow -ne [bool]$keysFirst -or ($keysFirst -and -not [object]::ReferenceEquals($keysNow.Value, $keysFirst))) { "$($what): it did not come back" }
+                    } }
+                    if (-not [object]::ReferenceEquals((Get-Variable -Name readHomeKeys -Scope Script -ErrorAction Ignore).Value, $keysOuter)) { 'the reader of the fixture did not come back' }
+                } }
                 $relayLeft = @($i = 0; foreach ($name in 'Show-ModelChoice', 'Set-ShellFocus') { if ((Get-Item "function:$name").ScriptBlock.ToString() -cne $relayText[$i++]) { $name } }
                     foreach ($name in 'Relay', 'RelayReal', 'RelayWas', 'Picks', 'SheetBox', 'FocusTo', 'FocusReal', 'Clip', 'GateReal', 'GateSteps', 'GateWas', 'GateAsk', 'GatePass', 'GateCalls') { if ($script:wLog.ContainsKey($name)) { $name } }; foreach ($sheetKind in 'model', 'actions') { if (& $sheetPart $sheetKind) { "the view $sheetKind" } })
                 Assert-Check (-not $relayLeft.Count) "the cases of the two views put back the real functions and close the views (W-views-restore, left [$($relayLeft -join ', ')])"
@@ -36556,6 +36824,7 @@ if ($SelfTest) {
                 { if ($script:wLog.Foreign.Count) { $wErr.Add('a file outside the made-up ones') } }
                 { foreach ($name in $wVars) { if ($keep.Vars.ContainsKey($name)) { Set-Variable -Name $name -Value $keep.Vars[$name].Value -Scope Script } else { Remove-Variable -Name $name -Scope Script -ErrorAction Ignore } } }
                 { foreach ($name in $keep.Functions.Keys) { Set-Item "function:script:$name" $keep.Functions[$name] } }
+                { & $wKeysBack }
                 { foreach ($name in $wDisk.Keys) { if (Get-Command $name -CommandType Function -ErrorAction Ignore) { Remove-Item -LiteralPath "function:$name" } } }
             )
             $putBack = @(if ($keep.Isolated) { $putWindow }; if ($keep.Ready) { $putNames }; { Remove-Variable -Name wLog -Scope Script -ErrorAction Ignore })
@@ -36594,6 +36863,10 @@ if ($SelfTest) {
             if (-not [object]::Equals($ui.LayoutView.ReadLocalValue([Windows.UIElement]::VisibilityProperty), $wOpen)) { 'the view of the layouts' }
         } catch { "an error: $($_.Exception.GetType().Name)" })
         Assert-Check (-not $stay.Count) "the cases of Home leave none of its own values behind: the last start, its question and its reason, the layout, the open view and the time of the last change (W-restore-own, left [$($stay -join ', ')])"
+        $wishNow = $ui.ModelBox.ReadLocalValue([Windows.Controls.ComboBox]::IsDropDownOpenProperty)
+        Assert-Check ([object]::Equals($wishNow, $wWish[0])) "the clean-up of Home gives the box of the models its own wish to be open back as it was before the first case (W-wish-back, is [$wishNow], was [$($wWish[0])])"
+        $wKeysNow = Get-Variable -Name readHomeKeys -Scope Script -ErrorAction Ignore
+        Assert-Check ([bool]$wKeysNow -eq $wKeys.Had -and (-not $wKeys.Had -or [object]::ReferenceEquals($wKeysNow.Value, $wKeys.Value))) "the clean-up of Home leaves no reader of Shift, Ctrl and Alt behind, or the one from before the first case (W-keys-back, one before: $($wKeys.Had), one now: $([bool]$wKeysNow))"
         } finally {
             foreach ($name in & $wOwnNames) { if (-not $wOwn.ContainsKey($name)) { Remove-Variable -Name $name -Scope Script -ErrorAction Ignore } }
             foreach ($name in $wOwn.Keys) { if (-not [object]::Equals((Get-Variable -Name $name -Scope Script -ErrorAction Ignore).Value, $wOwn[$name])) { Set-Variable -Name $name -Value $wOwn[$name] -Scope Script } }
@@ -36602,6 +36875,8 @@ if ($SelfTest) {
                 else { $ui[$name].SetValue([Windows.Input.KeyboardNavigation]::TabNavigationProperty, $wTabRules[$name][0]) }
             }
             if ([object]::ReferenceEquals($wOpen, [Windows.DependencyProperty]::UnsetValue)) { $ui.LayoutView.ClearValue([Windows.UIElement]::VisibilityProperty) } else { $ui.LayoutView.SetValue([Windows.UIElement]::VisibilityProperty, $wOpen) }
+            if ([object]::ReferenceEquals($wWish[0], [Windows.DependencyProperty]::UnsetValue)) { $ui.ModelBox.ClearValue([Windows.Controls.ComboBox]::IsDropDownOpenProperty) } else { $ui.ModelBox.SetValue([Windows.Controls.ComboBox]::IsDropDownOpenProperty, $wWish[0]) }
+            & $wKeysBack
         }
     }
     # the print of the start was taken before Forge did anything, so a change while it started counts too.
