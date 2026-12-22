@@ -1395,6 +1395,51 @@ function Get-Models([string]$dir, [switch]$LocalList) {
               </StackPanel>
             </Button>
             </WrapPanel>
+            <!-- What Forge knows now: this session, the last reading of the memory (Normal) and the last speed test (Developer). Update-HomeParts fills it. -->
+            <Grid x:Name="HomeParts">
+              <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+              <Border Style="{StaticResource Card}" Margin="0,0,14,14">
+                <Grid>
+                  <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+                  <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                  <TextBlock Text="Recent activity" Style="{StaticResource H2}" Margin="0" TextWrapping="Wrap" VerticalAlignment="Center"/>
+                  <Button x:Name="HomeActivityBtn" Grid.Column="1" Content="View all" Style="{StaticResource ShellLink}" VerticalAlignment="Top" AutomationProperties.HelpText="Shows this session and the saved records. It starts nothing."/>
+                  <StackPanel Grid.Row="1" Grid.ColumnSpan="2">
+                    <TextBlock x:Name="HomeDone1" Text="" TextWrapping="Wrap" Margin="0,10,0,0"/>
+                    <TextBlock x:Name="HomeDoneText1" Text="" Style="{StaticResource Hint}" Margin="0,2,0,0"/>
+                    <TextBlock x:Name="HomeDone2" Text="" TextWrapping="Wrap" Margin="0,10,0,0" Visibility="Collapsed"/>
+                    <TextBlock x:Name="HomeDoneText2" Text="" Style="{StaticResource Hint}" Margin="0,2,0,0" Visibility="Collapsed"/>
+                    <TextBlock x:Name="HomeDone3" Text="" TextWrapping="Wrap" Margin="0,10,0,0" Visibility="Collapsed"/>
+                    <TextBlock x:Name="HomeDoneText3" Text="" Style="{StaticResource Hint}" Margin="0,2,0,0" Visibility="Collapsed"/>
+                  </StackPanel>
+                </Grid>
+              </Border>
+              <Border x:Name="HomeMemory" Grid.Column="1" Style="{StaticResource Card}" Margin="0,0,14,14">
+                <Grid>
+                  <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+                  <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                  <TextBlock Text="System resources" Style="{StaticResource H2}" Margin="0" TextWrapping="Wrap" VerticalAlignment="Center"/>
+                  <Button x:Name="HomeResourcesBtn" Grid.Column="1" Content="Inspect" Style="{StaticResource ShellLink}" VerticalAlignment="Top" AutomationProperties.HelpText="Shows the memory of this computer and reads it each minute."/>
+                  <StackPanel Grid.Row="1" Grid.ColumnSpan="2">
+                    <DockPanel Margin="0,10,0,0"><TextBlock x:Name="HomeGpuText" DockPanel.Dock="Right" Text="-" Foreground="{StaticResource Soft}"/><TextBlock Text="Graphics card" Foreground="{StaticResource Muted}" TextWrapping="Wrap" Margin="0,0,10,0"/></DockPanel>
+                    <ProgressBar x:Name="HomeGpuBar" Height="4" Minimum="0" Maximum="100" Value="0" Background="{StaticResource Line}" Foreground="#7FA8FF" BorderThickness="0" Margin="0,6,0,0" AutomationProperties.Name="Graphics card memory in use"/>
+                    <DockPanel Margin="0,10,0,0"><TextBlock x:Name="HomeCommitText" DockPanel.Dock="Right" Text="-" Foreground="{StaticResource Soft}"/><TextBlock Text="Windows commit" Foreground="{StaticResource Muted}" TextWrapping="Wrap" Margin="0,0,10,0"/></DockPanel>
+                    <ProgressBar x:Name="HomeCommitBar" Height="4" Minimum="0" Maximum="100" Value="0" Background="{StaticResource Line}" Foreground="{StaticResource Ember}" BorderThickness="0" Margin="0,6,0,0" AutomationProperties.Name="Windows commit in use"/>
+                    <DockPanel Margin="0,10,0,0"><TextBlock x:Name="HomeRamText" DockPanel.Dock="Right" Text="-" Foreground="{StaticResource Soft}"/><TextBlock Text="Available RAM" Foreground="{StaticResource Muted}" TextWrapping="Wrap" Margin="0,0,10,0"/></DockPanel>
+                    <ProgressBar x:Name="HomeRamBar" Height="4" Minimum="0" Maximum="100" Value="0" Background="{StaticResource Line}" Foreground="#B79CFF" BorderThickness="0" Margin="0,6,0,0" AutomationProperties.Name="Available RAM"/>
+                    <TextBlock x:Name="HomeMemoryText" Text="" Style="{StaticResource Hint}" Margin="0,10,0,0"/>
+                  </StackPanel>
+                </Grid>
+              </Border>
+              <Border x:Name="HomeSpeed" Grid.Column="1" Style="{StaticResource Card}" Margin="0,0,14,14" Visibility="Collapsed">
+                <StackPanel>
+                  <TextBlock x:Name="HomeSpeedTitle" Text="Speed" Style="{StaticResource H2}" Margin="0" TextWrapping="Wrap"/>
+                  <TextBlock x:Name="HomeSpeedRate" Text="" FontFamily="{StaticResource Head}" FontSize="26" FontWeight="SemiBold" TextWrapping="Wrap" Margin="0,10,0,0" Visibility="Collapsed"/>
+                  <TextBlock x:Name="HomeSpeedUnit" Text="tokens / sec" Foreground="{StaticResource Soft}" TextWrapping="Wrap" Visibility="Collapsed"/>
+                  <TextBlock x:Name="HomeSpeedText" Text="No speed test yet." Style="{StaticResource Hint}" Margin="0,10,0,0"/>
+                </StackPanel>
+              </Border>
+            </Grid>
           </StackPanel>
           <Border x:Name="HomeDetails" Grid.Column="1" Style="{StaticResource Card}" Width="248" Margin="0,0,14,14" VerticalAlignment="Top" Visibility="Collapsed">
             <StackPanel>
@@ -1538,6 +1583,96 @@ function Get-Models([string]$dir, [switch]$LocalList) {
               </StackPanel>
             </Border>
           </StackPanel>
+        </ScrollViewer>
+      </Grid>
+      <!-- Activity and System resources: two more views over the page (Open-HomeView). The title and the way back share one part with all the rest. -->
+      <Grid x:Name="ActivityView" Visibility="Collapsed" Background="{StaticResource Bg}">
+        <ScrollViewer x:Name="ActivityScroll" VerticalScrollBarVisibility="Auto" Focusable="False">
+          <Grid x:Name="ActivityViewPart" Margin="26,22,12,8">
+            <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+            <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+            <StackPanel Margin="0,0,0,16">
+              <TextBlock Text="Activity" Style="{StaticResource H1}" TextWrapping="Wrap"/>
+              <TextBlock Text="Follow a transfer or inspect a completed job." Foreground="{StaticResource Muted}" TextWrapping="Wrap" Margin="0,3,0,0"/>
+            </StackPanel>
+            <Border x:Name="ActivityMemoryHold" Grid.Column="1" Margin="16,0,8,0" VerticalAlignment="Top"/>
+            <Border x:Name="ActivityBackHold" Grid.Column="2" Margin="0,0,14,0" VerticalAlignment="Top"/>
+            <Border Grid.Row="1" Grid.ColumnSpan="3" Style="{StaticResource Card}" Margin="0,0,14,14">
+              <StackPanel>
+                <DockPanel><Border x:Name="ActivityLogHold" DockPanel.Dock="Right" Margin="12,0,0,0" VerticalAlignment="Center"/>
+                  <TextBlock Text="What Forge knows now" Style="{StaticResource H2}" Margin="0" TextWrapping="Wrap" VerticalAlignment="Center"/></DockPanel>
+                <TextBlock x:Name="ActivityNote" Text="" Foreground="#FFB27D" TextWrapping="Wrap" Margin="0,10,0,0" Visibility="Collapsed" AutomationProperties.LiveSetting="Assertive"/>
+                <StackPanel x:Name="ActivityRows"/>
+                <TextBlock Text="A record opens its page and starts nothing. The page shows what is there now. A dataset is in Favorites only when you added it there." Style="{StaticResource Hint}" Margin="0,14,0,0"/>
+              </StackPanel>
+            </Border>
+          </Grid>
+        </ScrollViewer>
+      </Grid>
+      <Grid x:Name="ResourcesView" Visibility="Collapsed" Background="{StaticResource Bg}">
+        <ScrollViewer x:Name="ResourcesScroll" VerticalScrollBarVisibility="Auto" Focusable="False">
+          <Grid x:Name="ResourcesViewPart" Margin="26,22,12,8">
+            <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+            <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+            <StackPanel Margin="0,0,0,16">
+              <TextBlock Text="System resources" Style="{StaticResource H1}" TextWrapping="Wrap"/>
+              <TextBlock Text="Check the three limits separately before you load a model." Foreground="{StaticResource Muted}" TextWrapping="Wrap" Margin="0,3,0,0"/>
+            </StackPanel>
+            <Border x:Name="ResourcesBackHold" Grid.Column="1" Margin="16,0,14,0" VerticalAlignment="Top"/>
+            <UniformGrid Grid.Row="1" Grid.ColumnSpan="2" Columns="3">
+                <Border Style="{StaticResource Card}" Margin="0,0,14,14">
+                  <StackPanel>
+                    <DockPanel><Ellipse DockPanel.Dock="Left" Width="9" Height="9" Fill="#7FA8FF" Margin="0,0,9,0" VerticalAlignment="Center"/><TextBlock Text="GPU memory" Style="{StaticResource H2}" Margin="0" TextWrapping="Wrap"/></DockPanel>
+                    <TextBlock x:Name="GpuCardText" Text="Not read yet" FontFamily="{StaticResource Head}" FontSize="22" FontWeight="SemiBold" TextWrapping="Wrap" Margin="0,12,0,0"/>
+                    <TextBlock x:Name="GpuCardNote" Text="" Foreground="{StaticResource Soft}" TextWrapping="Wrap" Margin="0,4,0,0" Visibility="Collapsed"/>
+                    <ProgressBar x:Name="GpuCardBar" Height="6" Minimum="0" Maximum="100" Value="0" Background="{StaticResource Line}" Foreground="#7FA8FF" BorderThickness="0" Margin="0,12,0,0" AutomationProperties.Name="GPU memory in use"/>
+                    <TextBlock x:Name="GpuCardMore" Text="" Style="{StaticResource Hint}" Margin="0,12,0,0" Visibility="Collapsed"/>
+                  </StackPanel>
+                </Border>
+                <Border Style="{StaticResource Card}" Margin="0,0,14,14">
+                  <StackPanel>
+                    <DockPanel><Ellipse DockPanel.Dock="Left" Width="9" Height="9" Fill="#FF8A3D" Margin="0,0,9,0" VerticalAlignment="Center"/><TextBlock Text="Windows commit" Style="{StaticResource H2}" Margin="0" TextWrapping="Wrap"/></DockPanel>
+                    <TextBlock x:Name="CommitCardText" Text="Not read yet" FontFamily="{StaticResource Head}" FontSize="22" FontWeight="SemiBold" TextWrapping="Wrap" Margin="0,12,0,0"/>
+                    <TextBlock x:Name="CommitCardNote" Text="" Foreground="{StaticResource Soft}" TextWrapping="Wrap" Margin="0,4,0,0" Visibility="Collapsed"/>
+                    <ProgressBar x:Name="CommitCardBar" Height="6" Minimum="0" Maximum="100" Value="0" Background="{StaticResource Line}" Foreground="#FF8A3D" BorderThickness="0" Margin="0,12,0,0" AutomationProperties.Name="Windows commit in use"/>
+                  </StackPanel>
+                </Border>
+                <Border Style="{StaticResource Card}" Margin="0,0,14,14">
+                  <StackPanel>
+                    <DockPanel><Ellipse DockPanel.Dock="Left" Width="9" Height="9" Fill="#B79CFF" Margin="0,0,9,0" VerticalAlignment="Center"/><TextBlock Text="Available RAM" Style="{StaticResource H2}" Margin="0" TextWrapping="Wrap"/></DockPanel>
+                    <TextBlock x:Name="RamCardText" Text="Not read yet" FontFamily="{StaticResource Head}" FontSize="22" FontWeight="SemiBold" TextWrapping="Wrap" Margin="0,12,0,0"/>
+                    <TextBlock x:Name="RamCardNote" Text="" Foreground="{StaticResource Soft}" TextWrapping="Wrap" Margin="0,4,0,0" Visibility="Collapsed"/>
+                    <ProgressBar x:Name="RamCardBar" Height="6" Minimum="0" Maximum="100" Value="0" Background="{StaticResource Line}" Foreground="#B79CFF" BorderThickness="0" Margin="0,12,0,0" AutomationProperties.Name="Available RAM"/>
+                  </StackPanel>
+                </Border>
+            </UniformGrid>
+            <TextBlock x:Name="ResourcesTime" Grid.Row="2" Grid.ColumnSpan="2" Text="" Style="{StaticResource Hint}" Margin="4,0,14,14"/>
+            <Grid Grid.Row="3" Grid.ColumnSpan="2">
+              <Grid.ColumnDefinitions><ColumnDefinition Width="3*"/><ColumnDefinition Width="2*"/></Grid.ColumnDefinitions>
+              <Border Style="{StaticResource Card}" Margin="0,0,14,14">
+                <StackPanel>
+                  <TextBlock Text="Before you start" Style="{StaticResource H2}" Margin="0" TextWrapping="Wrap"/>
+                    <DockPanel Margin="0,14,0,0"><Border x:Name="ResourcesTuneHold" DockPanel.Dock="Right" Margin="14,0,0,0" VerticalAlignment="Center"/><StackPanel>
+                      <TextBlock Text="The graphics card" FontWeight="SemiBold" TextWrapping="Wrap"/>
+                      <TextBlock Text="Model weights and the context share GPU memory." Style="{StaticResource Hint}" Margin="0,3,0,0"/></StackPanel></DockPanel>
+                    <DockPanel Margin="0,14,0,0"><StackPanel>
+                      <TextBlock Text="The commit limit" FontWeight="SemiBold" TextWrapping="Wrap"/>
+                      <TextBlock Text="This limit covers memory that Windows has promised to programs." Style="{StaticResource Hint}" Margin="0,3,0,0"/></StackPanel></DockPanel>
+                    <DockPanel Margin="0,14,0,0"><Border x:Name="ResourcesServerHold" DockPanel.Dock="Right" Margin="14,0,0,0" VerticalAlignment="Center"/><StackPanel>
+                      <TextBlock Text="The RAM" FontWeight="SemiBold" TextWrapping="Wrap"/>
+                      <TextBlock Text="This is the physical memory that Windows can put to work now." Style="{StaticResource Hint}" Margin="0,3,0,0"/></StackPanel></DockPanel>
+                  <TextBlock Text="One GB here is 1024 MB, as on the other pages. The three amounts are not added." Style="{StaticResource Hint}" Margin="0,14,0,0"/>
+                </StackPanel>
+              </Border>
+              <Border Grid.Column="1" Style="{StaticResource Card}" Margin="0,0,14,14">
+                <StackPanel>
+                  <TextBlock x:Name="ResourcesModel" Text="No active model" Style="{StaticResource H2}" Margin="0" TextWrapping="Wrap"/>
+                  <TextBlock x:Name="ResourcesModelText" Text="" Foreground="{StaticResource Soft}" TextWrapping="Wrap" Margin="0,8,0,0"/>
+                  <Border x:Name="ResourcesChooseHold" HorizontalAlignment="Left" Margin="0,14,0,0"/>
+                </StackPanel>
+              </Border>
+            </Grid>
+          </Grid>
         </ScrollViewer>
       </Grid>
     </Grid>
@@ -1908,9 +2043,12 @@ function Set-WorkspaceLayout([string]$name) {
     }
     Update-MoreEntries
     $ui.HomeTitle.Text = $look.Title; $ui.HomeLead.Text = $look.Lead; $ui.HomeMore.Text = $look.More
-    foreach ($part in $ui.HomeMain, $ui.ModelViewPart, $ui.ActionsViewPart) { $part.MaxWidth = $look.Main }
+    foreach ($part in $ui.HomeMain, $ui.ModelViewPart, $ui.ActionsViewPart, $ui.ActivityViewPart, $ui.ResourcesViewPart) { $part.MaxWidth = $look.Main }
     $ui.HomeSetupBtn.Visibility = if ($name -ceq 'Simple') { 'Visible' } else { 'Collapsed' }
     $ui.HomeDetails.Visibility = if ($name -ceq 'Developer') { 'Visible' } else { 'Collapsed' }
+    $ui.HomeParts.Visibility = if ($name -ceq 'Simple') { 'Collapsed' } else { 'Visible' }
+    $ui.HomeMemory.Visibility = if ($name -ceq 'Normal') { 'Visible' } else { 'Collapsed' }
+    $ui.HomeSpeed.Visibility = if ($name -ceq 'Developer') { 'Visible' } else { 'Collapsed' }
     foreach ($card in $ui.HomeCards.Children) {
         $card.Width = $look.Card
         $card.Visibility = if ($name -cin ([string]$card.Tag -split ' ')) { 'Visible' } else { 'Collapsed' }
@@ -1933,7 +2071,7 @@ function Set-LayoutViewValue($item, $property, $value) {
     $script:layoutViewKeep += , @($item, $property, $item.ReadLocalValue($property))
     $item.SetValue($property, $value)
 }
-# Each view over the page uses these two: this one, Choose a model and Quick actions.
+# Each view over the page uses these two: this one and the ones of Open-HomeView.
 function Set-ViewRules {
     $script:layoutViewKeep = @()
     Set-LayoutViewValue $ui.ChatHost ([Windows.UIElement]::VisibilityProperty) ([Windows.Visibility]::Hidden)
@@ -1985,6 +2123,7 @@ function Get-HomeNumber([string]$text, [string]$empty = 'default', [string]$word
 # Draws Home from values that the window has already: no request, no file and no program. The timer calls it too, so a
 # reason goes away when its work ends.
 function Update-Home {
+    Update-HomeMemoryOwner
     Update-HomeView
     if ($ui.PageHome.Visibility -ne 'Visible') { return }
     $simple = $script:workspaceLayout -ceq 'Simple'
@@ -2057,6 +2196,7 @@ function Update-Home {
     }
     # with no model the first button is the way to find one
     $ui.HomeCardModels.Visibility = if ($any) { 'Visible' } else { 'Collapsed' }
+    Update-HomeParts
     # A screen reader reads a new reason, after all that it is about is drawn. An error of the reader changes nothing here.
     if ($why -and $why -cne $told) { try { & $script:copyAnnounce $ui.HomeReason } catch { } }
 
@@ -2133,12 +2273,12 @@ function Show-ModelChoice {
     Open-HomeView 'model' $ui.HomeModelBtn
 }
 
-# ---- the two views of the next step: Choose a model, and Quick actions ----
-# Both lie over the open page like the view of the layouts, and only one of the three is open. A view holds no model and no
+# ---- the views of the next step: Choose a model, Quick actions, Activity and System resources ----
+# They lie over the open page like the view of the layouts, and only one of all is open. A view holds no model and no
 # setting of its own: the box at the top keeps the model, and each action goes the same way as its button elsewhere. A search,
 # a mark and a new drawing read only values that the window has: no file, no request and no program. All that is made here for
 # one state (a row, an entry, the button of the choice) is made new for the next one, so a click that waited does nothing.
-$script:homeView = ''             # the open view: 'model', 'actions' or none
+$script:homeView = ''             # the open view: 'model', 'actions', 'activity', 'resources' or none
 $script:homeViewId = $null        # a new object each time that a view opens, with the time: an answer, a button and Escape count only for the same one
 $script:homeViewFrom = $null      # the control that gets the focus back
 $script:homeViewAt = $null        # the last time that a button of the view came or changed: a press from before it does nothing
@@ -2154,6 +2294,8 @@ $script:homeDeeds = @(
     [pscustomobject]@{ Group = 'Use a model'; Name = 'Connect a coding tool'; Find = 'claude opencode continue address'; Do = 'connect'; Help = 'Shows the settings for a coding tool on the Server page.'; Icon = 'M7 6 3 10l4 4M13 6l4 4-4 4' }
     [pscustomobject]@{ Group = 'Use a model'; Name = 'Tune performance'; Find = 'speed test settings'; Do = 'Perf'; Help = 'Opens the Performance page.'; Icon = 'M4 14a6 6 0 1 1 12 0M10 14l3-4' }
     [pscustomobject]@{ Group = 'Use a model'; Name = 'Change model'; Find = 'choose switch'; Do = 'model'; Help = 'Shows the installed models. A choice there starts nothing.'; Icon = 'M10 3l6 3.5v7L10 17l-6-3.5v-7zM4 6.5l6 3.5 6-3.5M10 10v7' }
+    [pscustomobject]@{ Group = 'Use a model'; Name = 'Review memory'; Find = 'gpu ram commit system resources'; Do = 'resources'; Help = 'Shows the memory of this computer and reads it each minute.'; Icon = 'M5 5h10v10H5zM8 2.5V5M12 2.5V5M8 15v2.5M12 15v2.5M2.5 8H5M2.5 12H5M15 8h2.5M15 12h2.5' }
+    [pscustomobject]@{ Group = 'Use a model'; Name = 'View recent activity'; Find = 'history job transfer record'; Do = 'activity'; Help = 'Shows this session and the saved records. It starts nothing.'; Icon = 'M10 3a7 7 0 1 1 0 14a7 7 0 1 1 0-14M10 6v4l3 2' }
     [pscustomobject]@{ Group = 'Build a skill'; Name = 'Browse models'; Find = 'find download hugging face'; Do = 'Models'; Help = 'Opens the Models page.'; Icon = 'M4 6l6-3 6 3-6 3zM4 10l6 3 6-3M4 14l6 3 6-3' }
     [pscustomobject]@{ Group = 'Build a skill'; Name = 'Use a dataset'; Find = 'examples data'; Do = 'Datasets'; Help = 'Opens the Datasets page.'; Icon = 'M4 5.5C4 4.1 6.7 3 10 3s6 1.1 6 2.5S13.3 8 10 8 4 6.9 4 5.5zM4 5.5v9C4 15.9 6.7 17 10 17s6-1.1 6-2.5v-9M4 10c0 1.4 2.7 2.5 6 2.5s6-1.1 6-2.5' }
     [pscustomobject]@{ Group = 'Manage Forge'; Name = 'Set up the computer'; Find = 'setup install tools'; Do = 'Setup'; Help = 'Opens the Setup page.'; Icon = 'M4 10.5l4 4 8-9' }
@@ -2195,10 +2337,10 @@ function Connect-ViewButton($button) {
     $button.Add_PreviewMouseLeftButtonDown({ param($sender, $e) if (Test-LatePress $e.Timestamp $script:homeViewAt) { $e.Handled = $true } })
     $button.Add_PreviewKeyDown({ param($sender, $e) Stop-LateKey $e $script:homeViewAt })
 }
-# The way out of a view, or to the Models page. Each time that a view opens it gets new ones, so a click that waited for the
+# The way out of a view, or to a page or another view. Each time that a view opens it gets new ones, so a click that waited for the
 # button of an earlier view does nothing. A screen reader sends no time with its click.
-function Add-ViewWay($hold, [string]$do, [string]$name, [string]$help, [string]$icon = '') {
-    $button = [Windows.Controls.Button]::new(); $button.Style = $win.FindResource('ShellBtn'); $button.Margin = '0'; $button.Content = $name
+function Add-ViewWay($hold, [string]$do, [string]$name, [string]$help, [string]$icon = '', [string]$style = 'ShellBtn') {
+    $button = [Windows.Controls.Button]::new(); $button.Style = $win.FindResource($style); $button.Margin = '0'; $button.Content = $name
     if ($icon) {
         $line = [Windows.Controls.StackPanel]::new(); $line.Orientation = 'Horizontal'
         $mark = New-ShellIcon $icon '#C9CDD6'; $mark.Margin = '0,0,8,0'; [void]$line.Children.Add($mark)
@@ -2214,7 +2356,14 @@ function Add-ViewWay($hold, [string]$do, [string]$name, [string]$help, [string]$
 # The way out counts also while the question of a start waits: the start then ends (Test-ViewOpen in Start-Server).
 function Invoke-ViewWay($source) {
     if (-not (Test-ViewOpen $source.Tag.Id) -or -not $source.IsEnabled -or -not (Test-ShellShown $source)) { return }
-    if ($source.Tag.Do -ceq 'close') { Close-HomeView } elseif (Test-ViewSource $source) { Open-HomePage 'Models' }
+    if ($source.Tag.Do -ceq 'close') { Close-HomeView; return }
+    if (-not (Test-ViewSource $source)) { return }
+    switch -CaseSensitive ($source.Tag.Do) {
+        'browse' { Open-HomePage 'Models' }
+        'resources' { Open-HomeView 'resources' }
+        'choose' { Show-ModelChoice }
+        default { Open-HomePage $_ }
+    }
 }
 # Escape closes only the view that it was pressed in: not a later one, not by a key that is still held down, and not in the tray.
 # One from before Forge went to the tray was not meant for the view that is seen again, so the later one of the two times counts.
@@ -2227,7 +2376,8 @@ function Invoke-ViewEscape($e, [string]$kind) {
 # $from: the control that gets the focus back. A view that takes the place of another one keeps the control of that one.
 function Open-HomeView([string]$kind, $from = $null) {
     if ($script:pictureActive -or (Test-WindowHidden) -or (Test-QuestionWaits)) { return }
-    $first = if ($kind -ceq 'model') { $ui.ModelBox } else { $ui.ActionsFind }
+    $hold = switch -CaseSensitive ($kind) { 'activity' { $ui.ActivityBackHold } 'resources' { $ui.ResourcesBackHold } }
+    $first = if ($hold) { $hold.Child } elseif ($kind -ceq 'model') { $ui.ModelBox } else { $ui.ActionsFind }
     if ($script:homeView -ceq $kind) { Set-ShellFocus $first; return }
     if ($script:homeView) { $from = $script:homeViewFrom; Hide-HomeView }
     elseif ($ui.LayoutView.Visibility -eq 'Visible') { $from = $ui.LayoutViewBtn; $ui.LayoutView.Visibility = 'Collapsed'; Reset-ViewRules }
@@ -2246,24 +2396,41 @@ function Open-HomeView([string]$kind, $from = $null) {
         [void]$ui.ModelBox.ApplyTemplate()
         Set-LayoutViewValue $ui.ModelBox.Template.FindName('PART_Popup', $ui.ModelBox).Child ([Windows.UIElement]::IsEnabledProperty) $false
         $script:homeViewMark = $ui.ModelBox.SelectedItem
+    } elseif ($kind -ceq 'activity') {
+        $ui.ActivityView.Visibility = 'Visible'; $ui.ActivityScroll.ScrollToVerticalOffset(0)
+        Add-ViewWay $hold 'close' 'Workspace' 'Goes back to the open page. The Escape key does the same.' 'M16 10H4M9 5l-5 5 5 5'
+        Add-ViewWay $ui.ActivityMemoryHold 'resources' 'View resources' 'Shows the memory of this computer and reads it each minute.'
+        Add-ViewWay $ui.ActivityLogHold 'Server' 'Server log' 'Opens the Server page, which has the log.' '' 'ShellLink'
+        $script:homeActivitySaved = @{ Models = (Read-ActivityModels); Data = (Read-ActivityData) }
+    } elseif ($kind -ceq 'resources') {
+        $ui.ResourcesView.Visibility = 'Visible'; $ui.ResourcesScroll.ScrollToVerticalOffset(0)
+        Add-ViewWay $hold 'close' 'Workspace' 'Goes back to the open page. The Escape key does the same.' 'M16 10H4M9 5l-5 5 5 5'
+        Add-ViewWay $ui.ResourcesTuneHold 'Perf' 'Tune memory' 'Opens the Performance page.'
+        Add-ViewWay $ui.ResourcesServerHold 'Server' 'Server settings' 'Opens the Server page.'
+        Add-ViewWay $ui.ResourcesChooseHold 'choose' 'Choose model' 'Shows the installed models. A choice there starts nothing.'
+        $script:homeMemoryDue = [long]0      # each opening asks for a reading of its own
     } else {
         $ui.ActionsView.Visibility = 'Visible'; $ui.ActionsScroll.ScrollToVerticalOffset(0)
         Add-ViewWay $ui.ActionsBackHold 'close' 'Back to workspace' 'Goes back to the open page. The Escape key does the same.' 'M16 10H4M9 5l-5 5 5 5'
     }
+    if ($kind -ceq 'resources') { Update-HomeMemory }
     Update-HomeView
-    Set-ShellFocus $first
+    Set-ShellFocus $(if ($hold) { $hold.Child } else { $first })
 }
 # Takes the open view away with all that was made for it. It moves no focus.
 function Hide-HomeView {
     if (-not $script:homeView) { return }
     $script:homeView = ''; $script:homeViewId = $null; $script:homeViewFrom = $null
-    $ui.ModelView.Visibility = 'Collapsed'; $ui.ActionsView.Visibility = 'Collapsed'
+    foreach ($view in $ui.ModelView, $ui.ActionsView, $ui.ActivityView, $ui.ResourcesView) { $view.Visibility = 'Collapsed' }
     Reset-ViewRules
     $script:homeViewRows = $null; $script:homeViewMark = $null; $script:homeViewUse = $null; $script:homeViewEntries = @()
-    $ui.ModelFind.Text = ''; $ui.ActionsFind.Text = ''; Set-ViewNote ''
+    $ui.ModelFind.Text = ''; $ui.ActionsFind.Text = ''; Set-ViewNote ''; Set-ViewNote '' $ui.ActivityNote
+    $script:homeActivitySaved = $null; $script:homeActivityDrawn = $null; $ui.ActivityRows.Children.Clear()
+    Stop-HomeMemory
     $script:homeViewDraws = $true
     try { $ui.ModelList.Items.Clear() } finally { $script:homeViewDraws = $false }
-    foreach ($hold in $ui.ModelUseHold, $ui.ModelBrowseHold, $ui.ModelCancelHold, $ui.ActionsBackHold) { $hold.Child = $null }
+    foreach ($hold in $ui.ModelUseHold, $ui.ModelBrowseHold, $ui.ModelCancelHold, $ui.ActionsBackHold, $ui.ActivityBackHold, $ui.ActivityMemoryHold, $ui.ActivityLogHold,
+        $ui.ResourcesBackHold, $ui.ResourcesTuneHold, $ui.ResourcesServerHold, $ui.ResourcesChooseHold) { $hold.Child = $null }
     $ui.ActionsGroups.Children.Clear()
 }
 # -Leave: a page opens now, so the focus does not go back.
@@ -2277,15 +2444,17 @@ function Close-HomeView([switch]$Leave) {
     }
     Repair-ShellFocus
 }
-# Why the start from Quick actions did not go on. A screen reader reads it.
-function Set-ViewNote([string]$text) {
-    $ui.ActionsNote.Text = $text; $ui.ActionsNote.Visibility = if ($text) { 'Visible' } else { 'Collapsed' }
-    if ($text) { try { & $script:copyAnnounce $ui.ActionsNote } catch { } }
+# Why the start from Quick actions, or a record of Activity, did not go on. A screen reader reads it.
+function Set-ViewNote([string]$text, $line = $ui.ActionsNote) {
+    $line.Text = $text; $line.Visibility = if ($text) { 'Visible' } else { 'Collapsed' }
+    if ($text) { try { & $script:copyAnnounce $line } catch { } }
 }
 # Draws the open view again when something that it shows changed. Update-Home calls it, so the timer, a new model, a new state
 # and a new layout all come here.
 function Update-HomeView {
     if (-not $script:homeView) { return }
+    if ($script:homeView -ceq 'activity') { Update-ActivityRows; return }
+    if ($script:homeView -ceq 'resources') { Update-ResourceCards; return }
     $port = Get-PortNumber
     $tech = if ($script:workspaceLayout -cne 'Developer') { '' } else {
         "Next start: context $(Get-HomeNumber $ui.CtxBox.Text), GPU layers $(Get-HomeNumber $ui.NglBox.Text 'default' 'auto|all'), threads $(Get-HomeNumber $ui.ThreadsBox.Text), port $(if ($port) { $port } else { 'not valid' })."
@@ -2478,6 +2647,7 @@ function Invoke-ViewDeed($source) {
             else { Close-HomeView }
         }
         'model' { Show-ModelChoice }
+        { $_ -cin 'activity', 'resources' } { Open-HomeView $_ }
         'layout' { Open-LayoutView }
         'connect' {
             Show-Page 'Server'
@@ -2490,6 +2660,484 @@ function Invoke-ViewDeed($source) {
             Open-HomePage 'Models'
         }
         default { Open-HomePage $_ }
+    }
+}
+
+# ---- Activity: what this session did, and the saved records ----
+# The work and the results of this session come from memory. The two saved lists are read one time when the view opens, and the
+# one list again at a click on its record. Only the fields named here are shown: no path, no command, no text of an error, and
+# no time that Forge does not know.
+$script:homeActivitySaved = $null      # what the opening read: Models and Data, each with Records or Unread
+$script:homeActivityDrawn = $null      # what the view was drawn from, with the buttons of now
+$script:homeActivityMost = 40          # the most records of one list that are drawn
+$script:homeActivityGroups = @{ now = 'RUNNING NOW'; session = 'THIS SESSION'; saved = 'SAVED ON THIS COMPUTER' }
+$script:homeActivityIcons = @{ Models = 'M10 3l6 3.5v7L10 17l-6-3.5v-7zM4 6.5l6 3.5 6-3.5M10 10v7'; Datasets = 'M4 5.5C4 4.1 6.7 3 10 3s6 1.1 6 2.5S13.3 8 10 8 4 6.9 4 5.5zM4 5.5v9C4 15.9 6.7 17 10 17s6-1.1 6-2.5v-9'
+    Perf = 'M4 14a6 6 0 1 1 12 0M10 14l3-4'; Server = 'M6 4l10 6-10 6z'; Update = 'M10 3v9M6.5 8.5 10 12l3.5-3.5M4 16h12'; Setup = 'M4 10.5l4 4 8-9'; '' = 'M4 10h12' }
+
+function Get-ActivityWords([string]$text) {
+    $text = ($text -replace '\p{C}').Trim()
+    if ($text.Length -gt 200) { return $text.Substring(0, 197) + '...' }
+    return $text
+}
+function Get-ActivitySize($bytes) {
+    $count = [double]($bytes -as [double])
+    if (-not [double]::IsFinite($count) -or $count -le 0) { return '' }
+    if ($count -lt 100MB) { return ($count / 1MB).ToString('N1', [Globalization.CultureInfo]::InvariantCulture) + ' MB' }
+    return (Format-GpuGb ($count / 1MB)) + ' GB'
+}
+function Get-ActivityTime($when) {
+    if ($when -isnot [datetime]) { return 'Time not known' }
+    $utc = $when.ToUniversalTime(); $form = if ($utc.Date -eq [datetime]::UtcNow.Date) { 'HH:mm' } else { 'yyyy-MM-dd HH:mm' }
+    return $utc.ToString($form, [Globalization.CultureInfo]::InvariantCulture) + ' UTC'
+}
+# One record. Ref is the object that it stands for in this session. Key and Mark are what a saved one is found and compared by.
+# They hold paths, so they are never shown.
+function New-ActivityRecord([hashtable]$about) {
+    $record = @{ Kind = ''; Group = 'session'; Name = ''; State = ''; Facts = ''; When = 'Time not known'; Page = ''; Ref = $null; Refs = @(); Key = ''; Mark = '' }
+    foreach ($field in $about.Keys) { $record[$field] = $about[$field] }
+    return [pscustomobject]$record
+}
+# The work that runs now, or nothing. The kinds are the ones of Get-StartConflict. The name of a step can hold a path, so it is not used.
+# What the step of now does, from its own marks: a writer downloads, and one with a member that does not write only checks files. A step that
+# tells neither just runs. A stop comes first.
+function Get-ActivityDoing($move) {
+    if ($script:taskCancel) { return 'Stopping' }
+    $step = $script:step
+    if ($step -and -not ($move -and $step.Transfer -and -not [object]::ReferenceEquals($step.Transfer, $move))) {
+        if ($step.Writer) { return 'Downloading' }
+        if ($step.Member) { return 'Checking files' }
+    }
+    return 'Running'
+}
+# The work of now. Ref is the job, Refs are its step and the run of that step, and Mark is its phase. A build and other work of Setup have no
+# object of their own, so their step is the job. With no step nothing tells which job it is, so the record has no button.
+function Get-ActivityWork {
+    $move = $script:activeTransfer; $dl = $script:dl; $step = $script:step
+    $going = if ($script:taskCancel) { 'Stopping' } else { 'Running' }; $loads = Get-ActivityDoing $move
+    $about = if ($move.Dataset) {
+        $set = $move.Dataset.Manifest; $name = Get-ActivityWords (([string]$set.Repo -split '/')[-1])
+        $facts = @(if ($set.Config) { "config $(Get-ActivityWords $set.Config)" }; if ($set.Split) { "split $(Get-ActivityWords $set.Split)" }; Get-ActivitySize $set.Bytes) | Where-Object { $_ }
+        @{ Kind = 'transfer'; Name = $(if ($name) { $name } else { 'A dataset' }); State = $loads; Facts = $facts -join ', '; Page = 'Datasets'; Ref = $move }
+    } elseif ($move -or $dl.Backend -ceq 'model') {
+        $name = if ($dl.Backend -ceq 'model') { Get-ActivityWords $dl.Release }
+        @{ Kind = 'transfer'; Name = $(if ($name) { $name } else { 'A model' }); State = $loads; Page = 'Models'; Ref = $(if ($move) { $move } else { $dl }) }
+    } elseif ($script:speedTest) { @{ Kind = 'speedtest'; Name = 'Speed test'; State = $going; Page = 'Perf'; Ref = $script:speedTest } }
+    elseif ($script:test) { @{ Kind = 'test'; Name = 'Test of Setup'; State = $going; Page = 'Setup'; Ref = $script:test } }
+    elseif ($script:upd -in $script:updBusy) {
+        $name = @{ checking = 'Check for a new llama.cpp'; updating = 'Update of llama.cpp'; building = 'Build of llama.cpp'; cloning = 'Copy of the llama.cpp source' }[[string]$script:upd]
+        @{ Kind = 'build'; Name = $name; State = $going; Page = $(if ($step) { 'Update' } else { '' }); Ref = $step; Mark = [string]$script:upd }
+    } elseif ($dl) { @{ Kind = 'programs'; Name = 'Programs of llama.cpp'; State = $loads; Page = 'Setup'; Ref = $dl } }
+    elseif ($script:setupBusy) { @{ Kind = 'setup'; Name = 'Work of Setup'; State = $going; Page = $(if ($step) { 'Setup' } else { '' }); Ref = $step } }
+    elseif ($step) { @{ Kind = 'other'; Name = 'Other work of Forge'; State = $going; Ref = $step } }
+    if (-not $about) { return }
+    if ($about.Kind -cnotin 'speedtest', 'test') { $about.Refs = @($step, $step.Run) }
+    $about.Mark = "$($about.Mark)|$([bool]$script:taskCancel)"; $about.Group = 'now'; $about.When = 'Now'; New-ActivityRecord $about
+}
+# The last start, or the last load of a test. What it says is about that start: the server can have stopped since.
+function Get-ActivityLaunch {
+    $launch = $script:lastLaunch
+    if (-not $launch) { return }
+    $about = switch -CaseSensitive ([string]$launch.For) {
+        'SetupTest' { @{ Name = 'Last load for the test of Setup'; Page = 'Setup' } }
+        'SpeedTest' { @{ Name = 'Last load for the speed test'; Page = 'Perf' } }
+        default { @{ Name = 'Last start of the server'; Page = 'Server' } }
+    }
+    $about.State = switch -CaseSensitive ([string]$launch.Result) {
+        'loading' { 'Loading the model' }
+        'ready' { if ($launch.For -cne 'Start') { 'The model was loaded' } elseif ($script:state -ceq 'Ready' -and -not $script:external) { 'Ready' } else { 'Became ready. It does not run now.' } }
+        'exited' { if ($null -ne $launch.ExitCode) { "Failed with code $([long]$launch.ExitCode)" } else { 'Failed' } }
+        'stopped' { 'Stopped before the model was loaded' }
+        'timeout' { 'Failed, the load took too long' }
+        'same' { 'No new load was needed' }
+        default { 'State not known' }
+    }
+    # the record of a start is changed in place, so its phase is kept as a word of its own
+    $about.Kind = 'start'; $about.When = Get-ActivityTime $launch.When; $about.Ref = $launch
+    $about.Mark = "$($launch.Result)|$($launch.For -ceq 'Start' -and $script:state -ceq 'Ready' -and -not $script:external)"
+    New-ActivityRecord $about
+}
+# The best result of the last speed test of this session, or nothing. Forge keeps no time for it.
+function Get-SpeedFact {
+    $rate = [double]($script:speedBest.Gen -as [double])
+    if (-not $script:speedBest -or -not [double]::IsFinite($rate) -or $rate -le 0) { return }
+    return @{ Rate = $rate.ToString('N1', [Globalization.CultureInfo]::InvariantCulture); Model = (Get-ActivityWords ([IO.Path]::GetFileNameWithoutExtension([string]$script:speedFor.Model))) }
+}
+# The same job: for the focus, which stays with a job also in its next step
+function Test-ActivityJob($one, $other) { return $one.Kind -ceq $other.Kind -and $one.Key -ceq $other.Key -and [object]::ReferenceEquals($one.Ref, $other.Ref) }
+# The same job in the same step, run and phase: for a click, and for a drawing that may keep its buttons
+function Test-ActivitySame($one, $other) { return (Test-ActivityJob $one $other) -and $one.Mark -ceq $other.Mark -and (Test-SameItems $one.Refs $other.Refs) }
+
+function Get-ActivitySession {
+    Get-ActivityWork
+    Get-ActivityLaunch
+    $speed = Get-SpeedFact
+    if ($speed) { New-ActivityRecord @{ Kind = 'speed'; Name = 'Speed test'; State = "Best result $($speed.Rate) tokens / sec"; Facts = $speed.Model; Page = 'Perf'; Ref = $script:speedBest } }
+}
+# The saved records of checked model files, one for each model. The parts of one model are one record.
+function Read-ActivityModels {
+    $list = @{ Unread = $true; Bad = 0; Records = @() }
+    try { $owners = Get-ModelOwnerSnapshot } catch { return $list }
+    if (-not $owners -or $owners.Unreadable) { return $list }
+    $list.Unread = $false; if ($owners.Invalid) { $list.Bad = $owners.Invalid.psbase.Count }
+    $models = @{}
+    foreach ($path in @($owners.files.psbase.Keys)) {
+        $name = [IO.Path]::GetFileName([string]$path)
+        if ($name -match '^mmproj') { continue }      # the picture file of a model is no model
+        $key = [string]$path -replace '-\d{5}(?=-of-\d{5}\.gguf$)'
+        if (-not $models.ContainsKey($key)) { $models[$key] = @{ Name = $name -replace '(-\d{5}-of-\d{5})?\.gguf$'; Files = [Collections.Generic.List[object]]::new() } }
+        $file = $owners.files[$path]
+        $models[$key].Files.Add([pscustomobject]@{ Repo = [string]$file.repo; Size = $file.size; Mark = "$path|$($file.repo)|$($file.sha256)|$($file.size)|$($file.written)" })
+    }
+    $list.Records = @(@(foreach ($key in @($models.psbase.Keys)) {
+        $model = $models[$key]; $from = @($model.Files | ForEach-Object Repo | Select-Object -Unique)
+        $facts = @(Get-ActivitySize ($model.Files | Measure-Object Size -Sum).Sum; if ($from.Count -eq 1 -and $from[0] -match '^[\w.-]+/[\w.-]+$') { "from $($from[0])" }) | Where-Object { $_ }
+        New-ActivityRecord @{ Kind = 'model'; Group = 'saved'; Name = (Get-ActivityWords $model.Name); State = 'Saved record of a model'; Facts = $facts -join ', '; Page = 'Models'; Key = $key; Mark = (@($model.Files | ForEach-Object Mark | Sort-Object) -join "`n") }
+    }) | Sort-Object Name, Key)
+    return $list
+}
+# The saved records of the dataset splits.
+function Read-ActivityData {
+    $list = @{ Unread = $true; Bad = 0; Records = @() }
+    try { $data = Get-DatasetsData -Fresh } catch { return $list }
+    if (-not $data) { return $list }
+    $list.Unread = $false
+    $list.Records = @(@(foreach ($set in @($data.installed)) {
+        if (-not $set) { continue }
+        $rows = $set.rows -as [long]
+        $facts = @(if ($set.config) { "config $(Get-ActivityWords $set.config)" }; if ($set.split) { "split $(Get-ActivityWords $set.split)" }
+            if ($rows -gt 0) { $rows.ToString('N0', [Globalization.CultureInfo]::InvariantCulture) + ' rows' }; Get-ActivitySize $set.bytes) | Where-Object { $_ }
+        New-ActivityRecord @{ Kind = 'dataset'; Group = 'saved'; Name = (Get-ActivityWords (([string]$set.repo -split '/')[-1])); State = 'Saved record of a dataset'; Facts = $facts -join ', '; Page = 'Datasets'
+            Key = [string]$set.id; Mark = "$($set.id)|$($set.repo)|$($set.config)|$($set.split)|$($set.rows)|$($set.bytes)" }
+    }) | Sort-Object Name, Key)
+    return $list
+}
+function Get-ActivityPage([string]$page) { if ($page -ceq 'Perf') { return 'Performance' }; return $page }
+# One row. A screen reader finds it as a whole by its AutomationId, which holds no name and no path.
+function New-ActivityRow($record, [string]$id) {
+    $icon = New-ShellIcon $script:homeActivityIcons[$record.Page] $(if ($record.Group -ceq 'now') { '#FF8A3D' } else { '#C9CDD6' }); $icon.Margin = '0,0,14,0'
+    $words = [Windows.Controls.StackPanel]::new(); $words.VerticalAlignment = 'Center'
+    $line = New-ViewText $record.Name 'Text'; $line.FontWeight = 'SemiBold'; [void]$words.Children.Add($line)
+    foreach ($pair in @($record.State, 'Soft'), @($record.Facts, 'Muted'), @($record.When, 'Muted')) { if ($pair[0]) { $line = New-ViewText $pair[0] $pair[1] 12.5; $line.Margin = '0,3,0,0'; [void]$words.Children.Add($line) } }
+    $all = [Windows.Controls.DockPanel]::new(); [void]$all.Children.Add($icon); $button = $null
+    if ($record.Page) {
+        $page = Get-ActivityPage $record.Page
+        $button = [Windows.Controls.Button]::new(); $button.Style = $win.FindResource('ShellLink'); $button.Content = "Open $page"; $button.Margin = '12,0,0,0'; $button.VerticalAlignment = 'Center'
+        [Windows.Automation.AutomationProperties]::SetName($button, "Open $($page): $($record.Name)")
+        [Windows.Automation.AutomationProperties]::SetHelpText($button, "Opens the $page page. It starts nothing.")
+        Connect-ViewButton $button
+        $button.Add_Click({ param($sender, $e) Invoke-ActivityRecord $sender })
+        [Windows.Controls.DockPanel]::SetDock($button, 'Right'); [void]$all.Children.Add($button)
+    }
+    [void]$all.Children.Add($words)
+    $edge = [Windows.Controls.Border]::new(); $edge.BorderBrush = $win.FindResource('Line'); $edge.BorderThickness = '0,0,0,1'; $edge.Padding = '4,12'; $edge.Child = $all
+    $row = [Windows.Controls.UserControl]::new(); $row.Content = $edge
+    [Windows.Automation.AutomationProperties]::SetAutomationId($row, $id); [Windows.Automation.AutomationProperties]::SetName($row, "$($record.Name), $($record.State), $($record.When)")
+    return [pscustomobject]@{ Row = $row; Button = $button; Record = $record }
+}
+# Draws the records again only when one of them changed. A button that comes gives the view a new time, so a press from before
+# does nothing. The focus stays on the same record, and goes to the way back when that record is gone.
+function Update-ActivityRows {
+    $all = @(Get-ActivitySession); $notes = @()
+    foreach ($part in @('Models', 'models'), @('Data', 'datasets')) {
+        $list = $script:homeActivitySaved[$part[0]]
+        if ($list.Unread) { $notes += "The saved list of $($part[1]) could not be read, so its records are missing here. Your files stay as they are."; continue }
+        $all += @($list.Records | Select-Object -First $script:homeActivityMost)
+        if ($list.Records.Count -gt $script:homeActivityMost) { $notes += "$($list.Records.Count - $script:homeActivityMost) more records of $($part[1]) are not shown here." }
+        if ($list.Bad) { $notes += "$($list.Bad) records of $($part[1]) are not valid and are missing here." }
+    }
+    if (-not $all.Count -and -not $notes.Count) { $notes = @('No activity yet. A start, a download, a build and a speed test of this session show here, and so do the saved models and datasets.') }
+    $text = (@($all | ForEach-Object { $_.Kind, $_.Name, $_.State, $_.Facts, $_.When, $_.Key, $_.Mark -join '|' }) + $notes) -join "`n"; $old = $script:homeActivityDrawn
+    if ($old -and $old.Text -ceq $text) {
+        $same = $true
+        for ($i = 0; $i -lt $all.Count; $i++) { if (-not (Test-ActivitySame $all[$i] $old.Records[$i])) { $same = $false } }
+        if ($same) { return }
+    }
+    $focus = [Windows.Input.FocusManager]::GetFocusedElement($win); $held = @($old.Entries | Where-Object { $_.Button -and [object]::ReferenceEquals($_.Button, $focus) })[0]
+    $ui.ActivityRows.Children.Clear(); $group = ''; $count = @{}
+    $entries = @(foreach ($record in $all) {
+        if ($record.Group -cne $group) {
+            $group = $record.Group; $head = New-ViewText $script:homeActivityGroups[$group] '' 11.5; $head.FontWeight = 'SemiBold'; $head.Margin = '4,16,0,0'
+            $head.Foreground = [Windows.Media.BrushConverter]::new().ConvertFromString('#7FA8FF'); [void]$ui.ActivityRows.Children.Add($head)
+        }
+        $count[$record.Kind]++
+        $entry = New-ActivityRow $record "ActivityRecord-$($record.Kind)-$($count[$record.Kind])"; [void]$ui.ActivityRows.Children.Add($entry.Row)
+        $entry
+    })
+    foreach ($note in $notes) { $line = New-ViewText $note 'Soft'; $line.Margin = '4,14,0,0'; [void]$ui.ActivityRows.Children.Add($line) }
+    $script:homeActivityDrawn = @{ Text = $text; Records = $all; Entries = $entries }
+    $script:homeViewAt = [Environment]::TickCount
+    if ($held) {
+        $next = @($entries | Where-Object { $_.Button -and (Test-ActivityJob $_.Record $held.Record) })[0]
+        Set-ShellFocus $(if ($next) { $next.Button } else { $ui.ActivityBackHold.Child })
+    }
+}
+# A click on a record: only a button of now, and only when the same record is found again at this moment. Then its page opens. The
+# lists of this computer come first, so a page that opens for the first time asks Hugging Face for nothing.
+function Invoke-ActivityRecord($source) {
+    $entry = @($script:homeActivityDrawn.Entries | Where-Object { $_.Button -and [object]::ReferenceEquals($_.Button, $source) })[0]
+    if (-not $entry -or -not (Test-ViewSource $source)) { return }
+    $was = $entry.Record
+    if ($was.Group -ceq 'saved') {
+        if ($was.Kind -ceq 'model') { $list = $script:homeActivitySaved.Models = Read-ActivityModels } else { $list = $script:homeActivitySaved.Data = Read-ActivityData }
+        $now = @($list.Records)
+        if ($list.Unread) { Update-ActivityRows; Set-ViewNote 'The saved records could not be read now, so nothing was opened.' $ui.ActivityNote; return }
+    } else { $now = @(Get-ActivitySession) }
+    $now = @($now | Where-Object { $_.Kind -ceq $was.Kind })
+    if (-not @($now | Where-Object { Test-ActivitySame $_ $was }).Count) {
+        $other = @($now | Where-Object { $was.Group -cne 'saved' -or $_.Name -ceq $was.Name }).Count
+        Update-ActivityRows
+        Set-ViewNote $(if ($other) { 'This activity has changed. The list shows it as it is now. Nothing was opened.' } else { 'This activity is no longer there. Nothing was opened.' }) $ui.ActivityNote
+        return
+    }
+    try {
+        if ($was.Page -ceq 'Models' -and ($was.Kind -ceq 'model' -or -not $script:mTab)) { Open-ModelsTab 'Local' }
+        if ($was.Page -ceq 'Datasets' -and -not $script:dTab) { Open-DatasetsTab 'Favorites' }
+    } catch { Set-ViewNote "Forge could not prepare the $(Get-ActivityPage $was.Page) page, so it was not opened. The menu opens it too." $ui.ActivityNote; return }
+    Open-HomePage $was.Page
+}
+
+# ---- System resources: one reading of the memory for the open view ----
+# The view asks for a reading when it opens, and again one minute after the last one while the user can see it. homeMemoryRead starts one and
+# gives it back at once: IsCompleted, Failed, Value and Stop(). An answer counts only for the state that it was asked in, so another
+# model, state, job or load drops the numbers. Its age counts from when it was asked for, and its time in UTC is the start of the reader. A drawing asks for nothing. Home shows the same numbers with their time while they count.
+$script:homeMemoryClock = { [Environment]::TickCount64 }      # milliseconds that only grow
+$script:homeMemoryAsk = $null         # the reading that runs: Request, and At on that clock
+$script:homeMemoryValue = $null       # the last answer: Read, when it was asked for on that clock, Time, the start of the reader in UTC, Owner, and Gpu, Commit and Ram, each with its amounts or nothing
+$script:homeMemoryDue = [long]0       # when the next reading may start
+$script:homeMemoryOwner = $null       # the model, the state and the jobs of the last look, only while System resources is the open view
+$script:homeMemoryWork = $null        # the reading that Windows does now, only one: Request, Space, Shell, Run, Stop and Stage
+$script:homeMemoryNext = $null        # the request that waits until that one ended
+
+function Get-HomeMemoryOwner {
+    # Id is the mark of one load, and its result is changed in place. The record itself has the arguments and the facts of the start, so it is not kept here.
+    return , @("$($script:state)|$([bool]$script:external)|$($script:upd -in $script:updBusy)|$($script:lastLaunch.Result)", $ui.ModelBox.SelectedItem, $script:step, $script:activeTransfer, $script:speedTest, $script:test, $script:lastLaunch.Id)
+}
+function Test-HomeMemoryOwner($one, $other) { return $one -and $other -and $one[0] -ceq $other[0] -and (Test-SameItems $one[1..6] $other[1..6]) }
+# The last answer while it counts: not older than three minutes, and of the state of now.
+function Get-HomeMemoryNow {
+    $value = $script:homeMemoryValue
+    if ($value -and [long](& $script:homeMemoryClock) - $value.Read -lt 180000 -and (Test-HomeMemoryOwner $value.Owner (Get-HomeMemoryOwner))) { return $value }
+}
+# Two whole numbers of one source as MiB, or nothing when one is missing, is no number or cannot be.
+function Get-HomeAmount($used, $total, [double]$unit) {
+    foreach ($number in $used, $total) { if ($number -isnot [uint64] -and $number -isnot [long] -and $number -isnot [uint32] -and $number -isnot [int]) { return } }
+    if ($total -le 0 -or $used -lt 0 -or $used -gt $total) { return }
+    return @{ Used = [double]$used * $unit; Total = [double]$total * $unit }
+}
+# The graphics cards from the lines "index, name, used MiB, total MiB". One line that cannot be, or two lines with one index, and none of them counts.
+function Get-HomeGpus($lines) {
+    $cards = [Collections.Generic.List[object]]::new()
+    foreach ($line in @($lines)) {
+        if (-not ([string]$line).Trim()) { continue }
+        # with one line that is wrong the other card would look like the only one, so then none counts
+        if ([string]$line -notmatch '^\s*(\d{1,3})\s*,\s*(.*\S)\s*,\s*(\d{1,9})\s*,\s*(\d{1,9})\s*$') { return }
+        $index = [int]$Matches[1]; $name = $Matches[2]; $amount = Get-HomeAmount ([long]$Matches[3]) ([long]$Matches[4]) 1
+        if (-not $amount) { return }
+        $name = ($name -replace '[^A-Za-z0-9 ()+._-]').Trim(); if ($name.Length -gt 60) { $name = $name.Substring(0, 60) }
+        $cards.Add([pscustomobject]@{ Index = $index; Name = $(if ($name) { $name } else { 'no name' }); Used = $amount.Used; Total = $amount.Total })
+    }
+    if (@($cards | Group-Object Index | Where-Object Count -GT 1).Count) { return }
+    return $cards | Sort-Object Index
+}
+function Set-HomeMemoryValue($answer, [long]$read, $owner) {
+    $good = $answer -and $answer.At -is [datetime]
+    $script:homeMemoryValue = @{ Read = $read; Owner = $owner; Failed = -not $good
+        Time = $(if ($good) { $answer.At.ToUniversalTime().ToString('HH:mm:ss', [Globalization.CultureInfo]::InvariantCulture) + ' UTC' } else { '' })
+        Gpu = @(if ($good) { Get-HomeGpus $answer.Gpu }); Commit = $(if ($good) { Get-HomeAmount $answer.Commit.CommittedBytes $answer.Commit.CommitLimit (1 / 1MB) })
+        Ram = $(if ($good) { Get-HomeAmount $answer.Ram.FreePhysicalMemory $answer.Ram.TotalVisibleMemorySize (1 / 1KB) }) }
+}
+function Stop-HomeMemory {
+    $ask = $script:homeMemoryAsk; $script:homeMemoryAsk = $null
+    if ($ask) { try { $ask.Request.Stop() } catch { } }
+}
+# Lets go of a reading and a request that belong to another state than the one of now. Each drawing of Home asks this first, so a state that
+# changes and comes back before the next step of the timer is seen too. It starts nothing and moves no work. The drawing of the pictures
+# has a state of its own, which says nothing about this window.
+function Update-HomeMemoryOwner {
+    if ($script:pictureActive -or -not ($script:homeMemoryOwner -or $script:homeMemoryValue)) { return }
+    $owner = Get-HomeMemoryOwner; $asked = $script:homeMemoryValue.Owner
+    if ($script:homeMemoryOwner -and -not (Test-HomeMemoryOwner $script:homeMemoryOwner $owner)) {
+        # a job can change its step often, so the new reading waits a moment; an opening of the view does not wait
+        Stop-HomeMemory; $script:homeMemoryValue = $null; $script:homeMemoryOwner = $owner
+        if ($script:homeMemoryDue) { $script:homeMemoryDue = [long](& $script:homeMemoryClock) + 2000 }
+    } elseif ($asked -and -not (Test-HomeMemoryOwner $asked $owner)) { $script:homeMemoryValue = $null }
+}
+# The 300 ms timer calls this. It waits for nothing: it takes an answer that is ready, or starts the next reading when it is time.
+function Update-HomeMemory {
+    $shown = $script:homeView -ceq 'resources' -and -not $script:forgeEnded -and -not (Test-WindowHidden) -and $win.WindowState -ne 'Minimized'
+    Update-HomeMemoryOwner; $now = [long](& $script:homeMemoryClock); $owner = Get-HomeMemoryOwner
+    $script:homeMemoryOwner = if ($script:homeView -ceq 'resources') { $owner }
+    if (-not $shown) { Stop-HomeMemory }
+    # an answer that is first seen after its time is too old, also when it is there
+    elseif ($script:homeMemoryAsk -and $now - $script:homeMemoryAsk.At -gt 20000) { Stop-HomeMemory; Set-HomeMemoryValue $null $now $owner }
+    # A reading that does not count any more is let go with all that it holds, so it cannot come back. The open view still says Unavailable.
+    if ($script:homeMemoryValue -and -not (Get-HomeMemoryNow)) { $script:homeMemoryValue = if ($shown) { @{ Failed = $true } } }
+    # Only now, so a reading that does not count any more cannot start. One that runs is also cleaned up while the view is closed.
+    Step-HomeMemoryWork
+    if (-not $shown) { return }
+    $ask = $script:homeMemoryAsk
+    if ($ask -and $ask.Request.IsCompleted) { $script:homeMemoryAsk = $null; Set-HomeMemoryValue $(if (-not $ask.Request.Failed) { $ask.Request.Value }) $ask.At $owner }
+    if (-not $script:homeMemoryAsk -and $now -ge $script:homeMemoryDue) {
+        $script:homeMemoryDue = $now + 60000
+        try { $request = & $script:homeMemoryRead } catch { $request = $null }
+        if ($request) { $script:homeMemoryAsk = @{ Request = $request; At = $now } } else { Set-HomeMemoryValue $null $now $owner }
+    }
+    Update-ResourceCards
+}
+
+# The reading itself. A CIM query and the NVIDIA tool can take seconds, so they run in a PowerShell of their own with a fixed text. It gets
+# the path of the tool and nothing else, sees no value of Forge and gives back plain numbers. Nothing here waits and nothing calls
+# back: Step-HomeMemoryWork looks at it from the timer. Only one runs. A request that comes meanwhile waits until that one has ended.
+# The commit is a counter of Windows itself. The virtual memory of Win32_OperatingSystem is another amount. Each number stays as the source
+# gave it, so one that is missing is no 0, and Get-HomeAmount decides if it counts. Each source is asked one time, with a limit.
+$script:homeMemoryQuery = {
+    param([string]$tool)
+    $answer = [pscustomobject]@{ At = [datetime]::UtcNow; Gpu = $null; Commit = $null; Ram = $null }
+    if ($tool) { try { $answer.Gpu = [string[]]@(& $tool '--query-gpu=index,name,memory.used,memory.total' '--format=csv,noheader,nounits' 2>$null) } catch { } }
+    try {
+        $found = @(Get-CimInstance Win32_PerfFormattedData_PerfOS_Memory -Property CommittedBytes, CommitLimit -OperationTimeoutSec 10 -ErrorAction Stop)
+        if ($found.Count -eq 1) { $answer.Commit = [pscustomobject]@{ CommittedBytes = $found[0].CommittedBytes; CommitLimit = $found[0].CommitLimit } }
+    } catch { }
+    try {
+        $found = @(Get-CimInstance Win32_OperatingSystem -Property FreePhysicalMemory, TotalVisibleMemorySize -OperationTimeoutSec 10 -ErrorAction Stop)
+        if ($found.Count -eq 1) { $answer.Ram = [pscustomobject]@{ FreePhysicalMemory = $found[0].FreePhysicalMemory; TotalVisibleMemorySize = $found[0].TotalVisibleMemorySize } }
+    } catch { }
+    $answer
+}
+# The two parts of a reading are made only by these two blocks, so a check can put made-up parts there
+$script:homeMemoryNewSpace = { [runspacefactory]::CreateRunspace([initialsessionstate]::CreateDefault2()) }
+$script:homeMemoryNewShell = { [powershell]::Create() }
+$script:homeMemoryRead = {
+    $request = [pscustomobject]@{ IsCompleted = $false; Failed = $false; Value = $null; Stopped = $false }
+    $request | Add-Member ScriptMethod Stop { $this.Stopped = $true }
+    $script:homeMemoryNext = $request
+    Step-HomeMemoryWork
+    return $request
+}
+# One step of that reading: open, run, close. An error ends the request as failed, with no text of it.
+function Step-HomeMemoryWork {
+    $work = $script:homeMemoryWork
+    if (-not $work) {
+        $next = $script:homeMemoryNext; $script:homeMemoryNext = $null
+        if (-not $next -or $next.Stopped) { return }
+        $work = $script:homeMemoryWork = @{ Request = $next; Space = $null; Shell = $null; Run = $null; Stop = $null; Stage = 'open' }
+        try { $work.Space = & $script:homeMemoryNewSpace; $work.Space.OpenAsync() }
+        catch { $next.Failed = $true; $next.IsCompleted = $true; $work.Stage = 'close' }
+        return
+    }
+    $request = $work.Request
+    try {
+        if ($work.Stage -ceq 'open') {
+            if ($work.Space.RunspaceStateInfo.State -in 'BeforeOpen', 'Opening') { return }
+            if ($request.Stopped -or $work.Space.RunspaceStateInfo.State -ne 'Opened') { throw 'no reading' }
+            $work.Shell = & $script:homeMemoryNewShell; $work.Shell.Runspace = $work.Space
+            [void]$work.Shell.AddScript($script:homeMemoryQuery.ToString()).AddArgument([string]$script:nvidiaSmi)
+            $work.Run = $work.Shell.BeginInvoke(); $work.Stage = 'run'
+        } elseif ($work.Stage -ceq 'run') {
+            if ($request.Stopped -and -not $work.Stop) { $work.Stop = $work.Shell.BeginStop($null, $null) }
+            if (-not $work.Run.IsCompleted -or ($work.Stop -and -not $work.Stop.IsCompleted)) { return }
+            $work.Stage = 'close'
+            if ($work.Stop) { $work.Shell.EndStop($work.Stop); throw 'no reading' }
+            $request.Value = @($work.Shell.EndInvoke($work.Run))[-1]; $request.IsCompleted = $true
+        }
+    } catch { $request.Failed = $true; $request.IsCompleted = $true; $work.Stage = 'close' }
+    if ($work.Stage -cne 'close') { return }
+    try {
+        if ($work.Shell) { $work.Shell.Dispose(); $work.Shell = $null }
+        if ($work.Space -and $work.Space.RunspaceStateInfo.State -eq 'Opened') { $work.Space.CloseAsync() }
+        if ($work.Space -and $work.Space.RunspaceStateInfo.State -in 'Opening', 'Closing') { return }
+        if ($work.Space) { $work.Space.Dispose() }
+    } catch { }
+    $script:homeMemoryWork = $null
+}
+# Forge ends: ask the reading to stop and wait for nothing. Its threads end with the program.
+function Stop-HomeMemoryWork {
+    Stop-HomeMemory; $script:homeMemoryNext = $null; $work = $script:homeMemoryWork
+    if ($work.Shell -and $work.Run -and -not $work.Run.IsCompleted -and -not $work.Stop) { try { $work.Stop = $work.Shell.BeginStop($null, $null) } catch { } }
+}
+
+function Format-HomeAmount($part) { return "$(Format-GpuGb $part.Used) / $(Format-GpuGb $part.Total) GB" }
+function Set-HomeBar($bar, $part) {
+    $bar.Value = if ($part) { 100 * $part.Used / $part.Total } else { 0 }
+    $bar.Visibility = if ($part) { 'Visible' } else { 'Collapsed' }
+}
+# One card. With no amount it says why, and the other two cards do not depend on it.
+function Set-ResourceCard([string]$card, $part, [string]$note, [string]$none) {
+    $ui["$($card)CardText"].Text = if ($part) { Format-HomeAmount $part } else { $none }
+    $line = $ui["$($card)CardNote"]; $line.Text = if ($part) { $note } elseif ($none -ceq 'Unavailable') { 'There is no number that Forge can use now.' } else { '' }
+    $line.Visibility = if ($line.Text) { 'Visible' } else { 'Collapsed' }
+    Set-HomeBar $ui["$($card)CardBar"] $part
+}
+# What the view and Home say about a request of more than one minute. Its reading goes away after three minutes (Get-HomeMemoryNow).
+function Get-HomeMemoryOld($value) { if ([long](& $script:homeMemoryClock) - $value.Read -gt 60000) { return ' The request is older than a minute.' }; return '' }
+# The test that runs its own server now, with what is known of its load. An older load, or one of another kind, tells nothing about it.
+function Get-HomeTest {
+    if ($script:speedTest) { $name = 'The speed test runs now'; $for = 'SpeedTest' } elseif ($script:test) { $name = 'The test of Setup runs now'; $for = 'SetupTest' } else { return }
+    $result = if ($script:lastLaunch.For -ceq $for) { [string]$script:lastLaunch.Result }
+    return @{ Name = $name; Text = $(switch -CaseSensitive ($result) { 'loading' { 'It loads a model on a server of its own.' } 'ready' { 'It uses a model on a server of its own.' } default { 'It uses a server of its own.' } }) }
+}
+# Draws System resources from the last answer. It asks for nothing.
+function Update-ResourceCards {
+    $value = Get-HomeMemoryNow; $waits = [bool]$script:homeMemoryAsk
+    $none = if ($script:homeMemoryValue) { 'Unavailable' } elseif ($waits) { 'Reading now' } else { 'Not read yet' }
+    $gpus = @($value.Gpu | Where-Object { $_ }); $gpu = $gpus[0]; $commit = $value.Commit; $ram = $value.Ram
+    Set-ResourceCard 'Gpu' $gpu $(if ($gpu) { "$(Format-GpuGb ($gpu.Total - $gpu.Used)) GB free" }) $none
+    $more = @(if ($gpu) { "Device $($gpu.Index), $($gpu.Name)" }
+        foreach ($other in $gpus | Select-Object -Skip 1) { "Device $($other.Index), $($other.Name): $(Format-HomeAmount $other), $(Format-GpuGb ($other.Total - $other.Used)) GB free" }
+        if ($gpus.Count -gt 1) { 'Forge does not know which one a model will use.' }
+        if (-not $gpu -and -not $script:nvidiaSmi) { 'Forge reads this only from the NVIDIA tool, and it did not find that tool.' }) -join "`n"
+    $ui.GpuCardMore.Text = $more; $ui.GpuCardMore.Visibility = if ($more) { 'Visible' } else { 'Collapsed' }
+    $left = if ($commit) { "$(Format-GpuGb ($commit.Total - $commit.Used)) GB remaining" }
+    if ($commit -and $commit.Total - $commit.Used -lt $commit.Total / 10) { $left += '. The commit is low: a load can fail before the graphics card is full.' }
+    Set-ResourceCard 'Commit' $commit $left $none
+    Set-ResourceCard 'Ram' $ram $(if ($ram) { "$(Format-GpuGb ($ram.Total - $ram.Used)) GB in use" }) $none
+    $ui.ResourcesTime.Text = $(if ($value -and -not $value.Failed) {
+        $age = [Math]::Max(0, [Math]::Floor(([long](& $script:homeMemoryClock) - $value.Read) / 1000))
+        # two times, each with its own name: a request can wait for the reader before it, so its age is not the one of the numbers
+        "Requested $(if ($age -lt 60) { "$age s" } else { "$([Math]::Floor($age / 60)) min" }) ago. Reading started at $($value.Time).$(Get-HomeMemoryOld $value) Forge reads again each minute while this view is open."
+    } elseif ($value) { 'The memory could not be read. Forge tries again in a minute.' } elseif ($waits) { 'Forge reads the memory now.' } else { 'Forge reads the memory again in a moment.' }) +
+        "`nThe NVIDIA tool gives the GPU memory. Windows gives the commit and the RAM."
+
+    $runs = $script:external -or $script:state -in 'Loading', 'Ready'; $why = Get-DeedReason 'model'
+    $test = if (-not $runs) { Get-HomeTest }; $note = if ($why) { $why } else { 'Loading a model can raise Windows commit before the GPU fills.' }
+    $ui.ResourcesModel.Text = if ($runs) { 'A server runs now' } elseif ($test) { $test.Name } else { 'No active model' }
+    $ui.ResourcesModelText.Text = if ($test) { "$($test.Text) $note" } else { $note }
+    $choose = $ui.ResourcesChooseHold.Child
+    [Windows.Automation.AutomationProperties]::SetHelpText($choose, $(if ($why) { $why } else { 'Shows the installed models. A choice there starts nothing.' }))
+    if ($choose.IsEnabled -eq [bool]$why) {
+        $held = [object]::ReferenceEquals([Windows.Input.FocusManager]::GetFocusedElement($win), $choose)
+        $choose.IsEnabled = -not $why; $script:homeViewAt = [Environment]::TickCount
+        if ($held -and $why) { Set-ShellFocus $ui.ResourcesBackHold.Child }
+    }
+}
+
+# The parts of Home about this session, from memory only: no list is read and no reading of the memory starts here.
+function Update-HomeParts {
+    if ($ui.HomeParts.Visibility -ne 'Visible') { return }
+    $rows = @(foreach ($record in Get-ActivitySession) {
+        # the speed itself has a part of its own in Developer
+        , @($record.Name, $(if ($record.Kind -ceq 'speed') { 'The result is on the Performance page.' } elseif ($record.Group -ceq 'now') { $record.State } else { "$($record.State). $($record.When)." -replace '\.\. ', '. ' }))
+    })
+    if (-not $rows.Count) { $rows = @(, @('No activity yet in this session.', 'View all also reads the saved records.')) }
+    foreach ($i in 1..3) {
+        $row = $rows[$i - 1]; $j = 0
+        foreach ($line in $ui["HomeDone$i"], $ui["HomeDoneText$i"]) { $line.Text = if ($row) { $row[$j] } else { '' }; $line.Visibility = if ($row) { 'Visible' } else { 'Collapsed' }; $j++ }
+    }
+    if ($ui.HomeMemory.Visibility -eq 'Visible') {
+        $value = Get-HomeMemoryNow; $gpus = @($value.Gpu | Where-Object { $_ }); $gpu = if ($gpus.Count -eq 1) { $gpus[0] }
+        foreach ($pair in @('Gpu', $gpu), @('Commit', $value.Commit), @('Ram', $value.Ram)) {
+            $ui["Home$($pair[0])Text"].Text = if ($pair[1]) { Format-HomeAmount $pair[1] } else { '-' }
+            Set-HomeBar $ui["Home$($pair[0])Bar"] $pair[1]
+        }
+        if ($gpus.Count -gt 1) { $ui.HomeGpuText.Text = "$($gpus.Count) devices" }
+        $ui.HomeMemoryText.Text = if (-not $value) { 'Not read yet. Inspect reads it.' } elseif ($value.Failed) { 'The last reading failed. Inspect tries again.' } else { "Reading started at $($value.Time).$(Get-HomeMemoryOld $value)" }
+    }
+    if ($ui.HomeSpeed.Visibility -eq 'Visible') {
+        $speed = Get-SpeedFact
+        $ui.HomeSpeedTitle.Text = if ($speed) { 'Last speed test' } else { 'Speed' }
+        $ui.HomeSpeedRate.Text = if ($speed) { $speed.Rate } else { '' }
+        foreach ($line in $ui.HomeSpeedRate, $ui.HomeSpeedUnit) { $line.Visibility = if ($speed) { 'Visible' } else { 'Collapsed' } }
+        $ui.HomeSpeedText.Text = if (-not $speed) { 'No speed test yet. Test speed opens the page for one.' } elseif ($speed.Model) { "The best result, with $($speed.Model)" } else { 'The best result of this session' }
     }
 }
 
@@ -2899,6 +3547,7 @@ function Get-LargestPrograms([int]$count = 2) {
 # it: the facts before, the arguments after the masks, the question about the memory and its answer, the result and
 # the cause. The question is asked one time for a start; the speed test gives it to the record of each of its loads.
 # GpuTookMiB: the GPU memory that the server of Start took at Ready (Show-GpuTook).
+# Id: a mark of this one start with nothing in it, so another part can know the start again and not keep its record.
 $script:lastLaunch = $null
 $script:launchProblems = @()
 function New-LaunchRecord([string]$For, [string]$Arguments, $Facts, [string]$Which = '') {
@@ -2907,7 +3556,7 @@ function New-LaunchRecord([string]$For, [string]$Arguments, $Facts, [string]$Whi
         Build = $(if ($script:built) { [string]$script:built.Build } else { '' })
         Arguments = (Protect-LogText $Arguments); Before = $Facts; Problems = @($script:launchProblems)
         Result = 'loading'; ExitCode = $null; Seconds = $null; Failure = $null
-        FitLines = [System.Collections.Generic.List[string]]::new(); GpuTookMiB = $null
+        FitLines = [System.Collections.Generic.List[string]]::new(); GpuTookMiB = $null; Id = [object]::new()
     }
     $script:launchProblems = @()
 }
@@ -12734,6 +13383,7 @@ function Stop-ForgeRun([switch]$Closing) {
     if ($Closing) { $script:forgeEnded = $true; $ui.StartBtn.IsEnabled = $false }
     $loadProg.Stop()
     $timer.Stop(); $taskTimer.Stop(); $runner.Stop(); try { $script:testRunner.Stop() } catch { }
+    Stop-HomeMemoryWork
 }
 
 # The Closing event of the window, as a function, so a check can give it event data of its own.
@@ -13136,16 +13786,20 @@ foreach ($n in $script:homeActions.Keys) {
 $ui.HomeModelBtn.Add_Click({ param($sender, $e) if (Test-HomeSource $sender) { Show-ModelChoice } })
 foreach ($n in $script:homePages.Keys) { $ui[$n].Add_Click({ param($sender, $e) if (Test-HomeSource $sender) { Open-HomePage $script:homePages[$sender.Name] } }) }
 $ui.HomeActionsBtn.Add_Click({ param($sender, $e) if (Test-HomeSource $sender) { Open-HomeView 'actions' $sender } })
-foreach ($n in @($script:homePages.Keys) + 'HomeModelBtn' + 'HomeActionsBtn') {
+$ui.HomeActivityBtn.Add_Click({ param($sender, $e) if (Test-HomeSource $sender) { Open-HomeView 'activity' $sender } })
+$ui.HomeResourcesBtn.Add_Click({ param($sender, $e) if (Test-HomeSource $sender) { Open-HomeView 'resources' $sender } })
+foreach ($n in @($script:homePages.Keys) + 'HomeModelBtn' + 'HomeActionsBtn' + 'HomeActivityBtn' + 'HomeResourcesBtn') {
     $ui[$n].Add_PreviewMouseLeftButtonDown({ param($sender, $e) if (Test-LatePress $e.Timestamp $script:homeHiddenAt) { $e.Handled = $true } })
     $ui[$n].Add_PreviewKeyDown({ param($sender, $e) Stop-LateKey $e $script:homeHiddenAt })
 }
 # Only the keys: a click goes to what is under the mouse, not to what has the focus.
 $ui.HomeModelBtn.Add_PreviewKeyDown({ param($sender, $e) Stop-LateKey $e $script:homeFocusAt })
-# Choose a model and Quick actions
+# The views of the next step
 $ui.ActionsBtn.Add_Click({ param($sender, $e) if ($script:homeView -ceq 'actions') { Close-HomeView } else { Open-HomeView 'actions' $sender } })
 $ui.ModelView.Add_KeyDown({ param($sender, $e) Invoke-ViewEscape $e 'model' })
 $ui.ActionsView.Add_KeyDown({ param($sender, $e) Invoke-ViewEscape $e 'actions' })
+$ui.ActivityView.Add_KeyDown({ param($sender, $e) Invoke-ViewEscape $e 'activity' })
+$ui.ResourcesView.Add_KeyDown({ param($sender, $e) Invoke-ViewEscape $e 'resources' })
 $ui.ModelFind.Add_TextChanged({ Update-HomeView })
 $ui.ModelList.Add_PreviewKeyDown({ param($sender, $e) Move-ModelMark $e })
 $ui.ModelList.Add_SelectionChanged({ param($sender, $e)
@@ -13312,7 +13966,7 @@ $timer.Interval = [TimeSpan]::FromSeconds(1)
 $timer.Add_Tick({ if ($script:pictureActive) { return }; try { Update-Status } catch { }; try { Update-TrayText } catch { } })
 $taskTimer = [Windows.Threading.DispatcherTimer]::new()
 $taskTimer.Interval = [TimeSpan]::FromMilliseconds(300)
-$taskTimer.Add_Tick({ if ($script:pictureActive) { return }; try { Update-Tasks } catch { Add-UpdLog "Task error: $_" }; try { Update-LoadBar } catch { }; try { Update-SetupProgress } catch { }; try { Update-SetupTest } catch { }; try { Update-HfJobs } catch { }; try { Clear-StaleBusy } catch { }; try { Update-SetupNext } catch { }; try { Update-DetailButtons } catch { }; try { Update-Home } catch { }; try { Update-GoBackBtn -Timer } catch { }; try { Update-SpeedTest } catch { $ui.SpeedTestText.Text = "Failed: $_" }; try { Update-SpeedTestBtn } catch { }; try { [void](Receive-ShowSignal) } catch { } })
+$taskTimer.Add_Tick({ if ($script:pictureActive) { return }; try { Update-Tasks } catch { Add-UpdLog "Task error: $_" }; try { Update-LoadBar } catch { }; try { Update-SetupProgress } catch { }; try { Update-SetupTest } catch { }; try { Update-HfJobs } catch { }; try { Clear-StaleBusy } catch { }; try { Update-SetupNext } catch { }; try { Update-DetailButtons } catch { }; try { Update-Home } catch { }; try { Update-HomeMemory } catch { }; try { Update-GoBackBtn -Timer } catch { }; try { Update-SpeedTest } catch { $ui.SpeedTestText.Text = "Failed: $_" }; try { Update-SpeedTestBtn } catch { }; try { [void](Receive-ShowSignal) } catch { } })
 # The docs (README.md, CHANGELOG.md, docs\): the local targets of the links and pictures of a Markdown or HTML text.
 # Markdown [text](target) and ![text](target), and HTML href="..." and src="...". A web link (http:, https:,
 # mailto:) and a link to a place on the page (#name) are not local.
@@ -34311,8 +34965,8 @@ if ($SelfTest) {
                         Marked = (@(Get-WControls $root ([Windows.Controls.RadioButton]) | Where-Object { $_.Name -clike '* layout' -and $_.Control.IsChecked } | ForEach-Object Name) -join ',') }
                 }
             }
-            foreach ($case in @(@{ Id = 'model'; What = 'with a model'; Model = $true; Names = 'Start server,Change model,All actions,Open chat,Find a model,Train adapter,Test speed' }
-                @{ Id = 'empty'; What = 'with no model'; Model = $false; Names = 'Find a model,Change model,All actions,Open chat,Train adapter,Test speed' })) {
+            foreach ($case in @(@{ Id = 'model'; What = 'with a model'; Model = $true; Names = 'Start server,Change model,All actions,Open chat,Find a model,Train adapter,Test speed,View all,Inspect' }
+                @{ Id = 'empty'; What = 'with no model'; Model = $false; Names = 'Find a model,Change model,All actions,Open chat,Train adapter,Test speed,View all,Inspect' })) {
                 Test-WCase "W-first-$($case.Id)" "a first start with no settings file $($case.What) shows Home in Normal, as after a choice of Normal, and starts, asks and writes nothing" {
                     $items = @($ui.ModelBox.Items)
                     try {
@@ -36781,6 +37435,1197 @@ if ($SelfTest) {
                     } }
                     if (-not [object]::ReferenceEquals((Get-Variable -Name readHomeKeys -Scope Script -ErrorAction Ignore).Value, $keysOuter)) { 'the reader of the fixture did not come back' }
                 } }
+                # 9h. Activity (F004) and System resources (F007). Both are views over the page, as Quick actions is, and the ways in are on Home and in
+                # Quick actions. All that they read is made up here. The saved records come from the two readers that Forge has. The memory needs three
+                # small names that Forge does not have yet, and these cases are their agreement:
+                #   homeMemoryRead starts one reading and gives it back at once: IsCompleted, Failed, Value and Stop(). Value holds At, the UTC time of the
+                #   reading, and three parts that do not depend on each other, each one as its source gives it, or nothing: Gpu, the lines "index, name,
+                #   used MiB, total MiB"; Commit, with CommittedBytes and CommitLimit in bytes; Ram, with FreePhysicalMemory and TotalVisibleMemorySize in KB.
+                #   homeMemoryClock gives milliseconds that only grow. Update-HomeMemory is the step of the 300 ms timer that takes an answer.
+                # So the lines, the units, the limits, the age and the texts are the work of Forge. A part that is not there yet ends a case at its first
+                # line, and tells nothing about what comes after it.
+                $hubNames = @{ activity = @{ Title = 'Activity'; Lead = 'Follow a transfer or inspect a completed job.'; Door = 'View all'; Deed = 'View recent activity' }
+                    resources = @{ Title = 'System resources'; Lead = 'Check the three limits separately before you load a model.'; Door = 'Inspect'; Deed = 'Review memory' } }
+                $hubPrivate = $wBox + 'private\'; $hubSecret = 'made-up-secret-91'
+                # The smallest part that holds a title and a button. It never grows so far that it holds $hubNever too.
+                $hubHolder = { param($hubFrom, [string]$hubTitle, [string]$hubHas, $hubNever)
+                    foreach ($hubHead in @(Get-WControls $hubFrom ([Windows.Controls.TextBlock]) | Where-Object Name -CEQ $hubTitle)) {
+                        for ($hubNode = $hubHead.Control; $hubNode; $hubNode = [Windows.LogicalTreeHelper]::GetParent($hubNode)) {
+                            if ($hubNever -and $hubNode.IsAncestorOf($hubNever)) { break }
+                            if (Find-WButton $hubHas $hubNode) { return $hubNode }
+                            if ([object]::ReferenceEquals($hubNode, $hubFrom)) { break }
+                        }
+                    }
+                }
+                $hubPart = { param([string]$hubOf) & $hubHolder $root $hubNames[$hubOf].Title 'Workspace' $ui.PageHome }
+                $hubButton = { param([string]$hubOf, [string]$hubName) $hubHold = & $hubPart $hubOf; if ($hubHold) { Find-WButton $hubName $hubHold } }
+                $hubText = { param([string]$hubOf) $hubHold = & $hubPart $hubOf; if (-not $hubHold) { return '' }; $root.UpdateLayout(); return @(& $sheetWords $hubHold | Where-Object { $_ }) -join ' | ' }
+                # The one button of a record: its name holds the words of the record
+                $hubAll = { param([string]$hubWords = '') $hubHold = & $hubPart 'activity'; if ($hubHold) { Get-WControls $hubHold ([Windows.Controls.Button]) | Where-Object { $_.Name -cnotin 'Workspace', 'View resources', 'Server log' -and $_.Name -match $hubWords } } }
+                $hubRecord = { param([string]$hubWords) $hubFound = @(& $hubAll $hubWords); if ($hubFound.Count -eq 1) { return $hubFound[0].Control } }
+                # The texts that a person sees in a part: drawn, not hidden, faded, cut or covered, never a tip or a help text. The way [view] leaves out each text of
+                # a button, also when the part is a button or is in one. The way [record] takes the part itself as no button. The way [all] leaves out nothing.
+                $hubSeen = { param($hubFrom, $hubTop = $root, [string]$hubWay = 'view')
+                    foreach ($hubBit in @(Get-WVisuals $hubFrom)) {
+                        if ($hubBit -isnot [Windows.Controls.TextBlock] -or -not $hubBit.Text.Trim() -or ($hubWay -cne 'all' -and (& $hubActs $hubBit $hubTop $(if ($hubWay -ceq 'record') { $hubFrom })))) { continue }
+                        if (Test-WSeen $hubBit $hubTop 0.9) { $hubBit }
+                    }
+                }
+                # A part that is a button or is in one, up to the top or up to the part to stop at
+                $hubActs = { param($hubBit, $hubTop = $root, $hubStop = $null)
+                    for ($hubNode = $hubBit; $hubNode -and -not [object]::ReferenceEquals($hubNode, $hubStop); $hubNode = [Windows.Media.VisualTreeHelper]::GetParent($hubNode)) {
+                        if ($hubNode -is [Windows.Controls.Primitives.ButtonBase]) { return $true }; if ([object]::ReferenceEquals($hubNode, $hubTop)) { break }
+                    }
+                    return $false
+                }
+                # Each record of Activity is one part with an AutomationId that starts with ActivityRecord, so an accessibility tool finds it as a whole too. The
+                # part is a button itself, or it has at most one. It holds the name, the state and the time, in parts of its own when that looks better.
+                $hubHolds = { param($hubFrom, $hubTop = $root) Get-WControls $hubFrom ([Windows.FrameworkElement]) $hubTop | Where-Object { [Windows.Automation.AutomationProperties]::GetAutomationId($_.Control) -clike 'ActivityRecord*' } | ForEach-Object Control }
+                # All that the one record with these words draws, when it also draws the mark, such as its time. The AutomationId alone is no result: a part that
+                # draws nothing, that also holds the title, the lead, another record or a second button, or that is one of two, gives nothing.
+                # The name of the record may be in its button, but the text of a button in the record gives no state.
+                $hubEntry = { param([string]$hubWords, [string]$hubMark = '', $hubFrom = $null, $hubTop = $root)
+                    if (-not $hubFrom) { $hubFrom = & $hubPart 'activity' }; if (-not $hubFrom) { return }
+                    $hubGot = @(foreach ($hubOne in & $hubHolds $hubFrom $hubTop) {
+                        $hubDrawn = @(& $hubSeen $hubOne $hubTop 'all' | ForEach-Object Text); $hubSaid = $hubDrawn -join ' | '; if ($hubSaid -notmatch $hubWords) { continue }
+                        if (@($hubDrawn | Where-Object { $_ -cin $hubNames.activity.Title, $hubNames.activity.Lead }).Count -or @(& $hubHolds $hubOne $hubTop).Count -ne 1 -or @(Get-WControls $hubOne ([Windows.Controls.Button]) $hubTop).Count -gt 1 -or
+                            @($hubJobs.Keys | Where-Object { $_ -cin 'model', 'dataset', 'speed', 'transfer' -and $hubJobs[$_].Words -cne $hubWords -and $hubSaid -match $hubJobs[$_].Words }).Count) { '' } else { @(& $hubSeen $hubOne $hubTop 'record' | ForEach-Object Text) -join ' | ' }
+                    })
+                    if ($hubGot.Count -eq 1 -and $hubGot[0].Contains($hubMark)) { return $hubGot[0] }
+                }
+                # Something to press in a record, or the record itself: also when it is off, faded, in a wrapper or has another name
+                $hubPress = { param($hubFrom)
+                    foreach ($hubBit in @(Get-WVisuals $hubFrom)) { if ($hubBit -is [Windows.Controls.Primitives.ButtonBase] -or ($hubBit -is [Windows.Controls.TextBlock] -and @($hubBit.Inlines | Where-Object { $_ -is [Windows.Documents.Hyperlink] }).Count)) { return $true } }
+                    return $false
+                }
+                # A job that ended: its record may go away. One that stays does not run and does not claim a success, not in a text and not in the text or the name
+                # of a button in it, and it has nothing to press any more. Outside a record no text in view and no button has its words.
+                $hubAfter = { param([string]$hubWords, [string]$what, $hubFrom = $null, $hubTop = $root)
+                    if (-not $hubFrom) { $hubFrom = & $hubPart 'activity' }; if (-not $hubFrom) { return "$($what): no view" }
+                    $hubAlls = @(& $hubHolds $hubFrom $hubTop); $hubOut = { param($hubBit) -not @($hubAlls | Where-Object { [object]::ReferenceEquals($_, $hubBit) -or $_.IsAncestorOf($hubBit) }).Count }
+                    foreach ($hubOne in $hubAlls) { $hubSaid = (@(& $hubSeen $hubOne $hubTop 'all' | ForEach-Object Text) + @(Get-WControls $hubOne ([Windows.Controls.Button]) $hubTop | ForEach-Object Name)) -join ' | '; if ($hubSaid -match $hubWords) { & $hubTold 'ended' $hubSaid $what; if (& $hubPress $hubOne) { "$($what): a button for it stays in the record" } } }
+                    foreach ($hubBit in & $hubSeen $hubFrom $hubTop 'all') { if ($hubBit.Text -match $hubWords -and (& $hubOut $hubBit)) { "$($what): the words are drawn outside a record" } }
+                    foreach ($hubBit in Get-WControls $hubFrom ([Windows.Controls.Button]) $hubTop) { if ($hubBit.Name -match $hubWords -and (& $hubOut $hubBit.Control)) { "$($what): a button for it stays outside a record" } }
+                }
+                # The words of each state, as whole words. A word after "not" or "no longer" does not count. A start that still loads is not told as running or ready.
+                $hubUnless = '(?<!\b(?:not|not yet|no longer|never) )\b'
+                $hubStates = @{ loading = @{ Is = "(?i)$hubUnless(loading|starting|in progress)\b"; Not = "(?i)\bfailed\b|$($hubUnless)ready\b" }; ready = @{ Is = "(?i)$($hubUnless)ready\b"; Not = '(?i)\b(loading|in progress|failed)\b' }
+                    exited = @{ Is = "(?i)$hubUnless(failed|stopped with)\b"; Not = '(?i)\bin progress\b' }; moving = @{ Is = "(?i)$hubUnless(running|downloading|in progress)\b"; Not = '' }
+                    ended = @{ Is = ''; Not = "(?i)$hubUnless(running|downloading|in progress|ready|complete|completed|installed|verified)\b" } }
+                $hubTold = { param([string]$hubState, [string]$hubSaid, [string]$what)
+                    if (-not $hubSaid) { return "$($what): no part draws the record with what it must have" }; $hubAsk = $hubStates[$hubState]
+                    if ($hubAsk.Is -and $hubSaid -notmatch $hubAsk.Is) { "$($what): the record does not tell its state" }; if ($hubAsk.Not -and $hubSaid -match $hubAsk.Not) { "$($what): the record tells another state" }
+                }
+                # What a view may never show of the made-up records: a path, an address, an option, a key, a column, a sum, an error or a date of a file
+                $hubLeaks = { param([string]$hubSaid, [string]$what)
+                    if ($hubSaid -match '[A-Za-z]:\\|https?://') { "$($what): a path or an address is shown" }
+                    foreach ($hubMark in 'forge-check', 'private', $hubSecret, 'made-up-value-92', 'made-up-column-17', 'made-up-file-18', 'made-up-problem', 'made-up-cmake', 'aaaaaaaaaaaa', 'bbbbbbbbbbbb', '2019') { if ($hubSaid.Contains($hubMark)) { "$($what): [$($hubMark.Replace($hubSecret, 'the key'))] is shown" } }
+                }
+                # The records and the jobs. Give makes one, Gone takes it away, Other puts another one with the same words in its place.
+                $hubMake = {
+                    $hubOp = New-TransferOperation $null { } { }
+                    $hubOp | Add-Member NoteProperty Dataset ([pscustomobject]@{ Manifest = [pscustomobject]@{ Repo = 'made-up/moving-notes'; Config = 'default'; Split = 'train'; Bytes = [long]4GB; Files = @() }; Have = [long]1GB; Need = [long]3GB; Members = @(); Dir = $hubPrivate; Started = $true })
+                    $script:step = New-Step "download $($hubPrivate)made-up" ($hubPrivate + 'made-up.exe') @('--made-up-option', 'made-up-value-92') $hubPrivate $null { } -Transfer $hubOp
+                    $hubChild = [pscustomobject]@{ Name = 'made-up' }; $hubRunner = [pscustomobject]@{ P = $hubChild; Stops = 0 }; $hubRunner | Add-Member ScriptMethod Stop { $this.Stops++ }
+                    $script:step.Run = [pscustomobject]@{ Child = $hubChild; Runner = $hubRunner; StopSent = $false }
+                    $script:activeTransfer = $hubOp; $script:setupBusy = $true; $script:dl = @{ Backend = 'dataset'; Transfer = $hubOp; Release = 'train'; Dir = $hubPrivate }
+                }
+                $hubJobs = [ordered]@{
+                    model = @{ Words = 'Made-Up-Kept'; Page = 'Models'
+                        Give = { $script:wLog.Hub.Files.Add(@{ Path = $hubPrivate + 'Made-Up-Kept-Q4_K_M.gguf'; repo = 'made-up/Made-Up-Kept-GGUF'; sha256 = 'a' * 64; size = [long]4831838208; written = [datetime]::new(2019, 3, 4, 5, 6, 7, [DateTimeKind]::Utc).Ticks }) }
+                        Gone = { $script:wLog.Hub.Files.Clear() }; Other = { $script:wLog.Hub.Files[0].repo = 'other/Made-Up-Kept-GGUF'; $script:wLog.Hub.Files[0].sha256 = 'b' * 64 } }
+                    dataset = @{ Words = 'kept-notes'; Page = 'Datasets'
+                        Give = { $script:wLog.Hub.Sets.Add(@{ id = 'made-up-id-1'; config = 'default' }) }
+                        Gone = { $script:wLog.Hub.Sets.Clear() }; Other = { $script:wLog.Hub.Sets[0].id = 'made-up-id-2'; $script:wLog.Hub.Sets[0].config = 'other' } }
+                    speed = @{ Words = '(?i)speed'; Page = 'Perf'
+                        Give = {
+                            $hubSet = [SpeedSet]::new(); $hubSet.Kind = 'fitted'; $hubSet.Ngl = 'auto'; $hubSet.Moe = '0'; $hubSet.UBatch = '512'; $hubSet.Kv = 'f16'; $hubSet.FitTargetMiB = 1024
+                            $script:speedBest = New-SpeedResultRow $hubSet $true "made-up-problem at $hubPrivate" 30.2 400 9000 $null @(20, 30.1, 30.3)
+                            $script:speedFor = [pscustomobject]@{ Model = $hubPrivate + 'Made-Up-Tested-Q4_K_M.gguf'; Ctx = '8192'; Mmproj = '' }; $script:speedDoneText = "The test is complete. $hubPrivate"
+                        } }
+                    start = @{ Words = '(?i)\bserver\b'; Page = 'Server'; Give = { New-LaunchRecord 'Start' "$($hubPrivate)llama-server.exe --api-key $hubSecret --made-up-option made-up-value-92" $null; Set-LaunchResult 'Start' 'ready' } }
+                    build = @{ Words = '(?i)llama\.cpp'; Page = 'Update'; Give = { $script:step = New-Step "build $hubPrivate" 'made-up-cmake' @('--made-up-option', 'made-up-value-92') $hubPrivate $null { }; $script:upd = 'building' } }
+                    transfer = @{ Words = 'moving-notes'; Page = 'Datasets'; Give = $hubMake; Other = $hubMake
+                        Gone = { $script:activeTransfer = $null; $script:step = $null; $script:dl = $null; $script:setupBusy = $false } }
+                }
+                # Each read gives new objects with the same values, as a new look at the same file does
+                $hubStand = @{
+                    'Get-ModelOwnerSnapshot' = {
+                        $script:wLog.Hub.Reads.Add('models')
+                        if ($script:wLog.Hub.Broken -ccontains 'models') { return @{ Unreadable = $true; Problem = 'made-up-problem C:\made-up\models.json'; files = @{}; parts = @{} } }
+                        $hubFiles = @{}; foreach ($hubOne in $script:wLog.Hub.Files) { $hubFiles[$hubOne.Path] = @{ repo = $hubOne.repo; sha256 = $hubOne.sha256; size = $hubOne.size; written = $hubOne.written } }
+                        return @{ files = $hubFiles; parts = @{} }
+                    }
+                    'Get-DatasetsData' = { param([switch]$Fresh)
+                        $script:wLog.Hub.Reads.Add('data'); if ($script:wLog.Hub.Broken -ccontains 'data') { $script:dRecords = $null; return $null }
+                        $hubData = @{ favorites = @(); mappings = @() }
+                        if ($script:wLog.Hub.Sets.Count) {
+                            $hubData.installed = @(foreach ($hubOne in $script:wLog.Hub.Sets) {
+                                [ordered]@{ id = $hubOne.id; root = 'C:\made-up\private'; repo = 'made-up/kept-notes'; config = $hubOne.config; split = 'train'; rows = [long]240; license = 'mit'
+                                    columns = [Column[]]@([Column]@{ Name = 'made-up-column-17'; Type = 'string' }); bytes = [long]1GB; files = @([ordered]@{ name = 'made-up-file-18.parquet'; size = [long]1GB; sha = 'a' * 64; written = [datetime]::new(2019, 3, 4, 5, 6, 7, [DateTimeKind]::Utc).Ticks }) }
+                            })
+                        }
+                        $script:dRecords = $hubData; return $hubData
+                    }
+                    'Open-ModelsTab' = { param([string]$tab, [string]$query = '') $script:wLog.Calls.Add("Open-ModelsTab $tab"); $script:mTab = $tab }
+                    'Open-DatasetsTab' = { param([string]$tab, [string]$query = '') $script:wLog.Calls.Add("Open-DatasetsTab $tab"); $script:dTab = $tab }
+                }
+                $hubRead = {
+                    $script:wLog.Hub.Asked++; if ($script:wLog.Hub.Throw) { throw 'made-up-problem at C:\made-up\private' }
+                    $hubMade = [pscustomobject]@{ IsCompleted = $false; Failed = $false; Value = $null; Stopped = 0 }; $hubMade | Add-Member ScriptMethod Stop { $this.Stopped++ }
+                    $script:wLog.Hub.Requests.Add($hubMade); return $hubMade
+                }
+                $hubClock = { [long]$script:wLog.Hub.Clock }
+                # The values of Forge that these cases touch and that no list above names. A value that was not there goes away again.
+                $hubOwn = { @(Get-Variable -Scope Script | Where-Object { $_.Name -cmatch '^(home(Memory|Activity)\w*|dRecords|speedBest|speedFor|speedDoneText|lastLaunch|launchProblems|taskCancel|cancelAfter|step|activeTransfer|setupBusy|dl|upd)$' } | ForEach-Object Name) }
+                # What a click from before may not touch: the marks of a cancel, and each link from the transfer to the program that it owns, one by one. A job that was
+                # changed in place is seen by its links, which must also belong together, as Test-TransferStep and Stop-TransferChild ask.
+                $hubJobNow = { $hubRun = $script:step.Run
+                    [ordered]@{ 'the cancel' = $script:taskCancel; 'the later cancel' = $script:cancelAfter; 'the step' = $script:step; 'the transfer' = $script:activeTransfer; 'the transfer of the step' = $script:step.Transfer; 'the run' = $hubRun
+                        'the runner' = $hubRun.Runner; 'the program' = $hubRun.Child; 'the program of the runner' = $hubRun.Runner.P; 'the mark of a stop' = $hubRun.StopSent; 'the count of stops' = $hubRun.Runner.Stops }
+                }
+                $hubJobSame = { param($hubWas, [string]$what)
+                    $hubIs = & $hubJobNow; foreach ($hubName in $hubWas.Keys) { if (-not [object]::Equals($hubWas[$hubName], $hubIs[$hubName])) { "$($what): $hubName changed" } }
+                    foreach ($hubName in 'the transfer', 'the program') { if (-not [object]::Equals($hubIs[$hubName], $hubIs[$hubName + $(if ($hubName -ceq 'the program') { ' of the runner' } else { ' of the step' })])) { "$($what): $hubName does not belong to the job" } }
+                }
+                $hubCase = { param([scriptblock]$hubBody)
+                    $hubKept = @{}; foreach ($hubName in & $hubOwn) { $hubKept[$hubName] = (Get-Variable -Name $hubName -Scope Script).Value }
+                    try {
+                        $script:wLog.Hub = @{ Files = [Collections.Generic.List[object]]::new(); Sets = [Collections.Generic.List[object]]::new(); Reads = [Collections.Generic.List[string]]::new(); Requests = [Collections.Generic.List[object]]::new()
+                            Broken = @(); Throw = $false; Asked = 0; Clock = [long]1000000 }
+                        $script:homeMemoryRead = $hubRead; $script:homeMemoryClock = $hubClock
+                        Use-WStandIn $hubStand { try { & $sheetCase $hubBody } finally { foreach ($hubLast in 'activity', 'resources') { Invoke-WPress (& $hubButton $hubLast 'Workspace') } } }
+                    } finally {
+                        foreach ($hubName in & $hubOwn) { if (-not $hubKept.ContainsKey($hubName)) { Remove-Variable -Name $hubName -Scope Script } }
+                        foreach ($hubName in $hubKept.Keys) { Set-Variable -Name $hubName -Value $hubKept[$hubName] -Scope Script }
+                        $script:wLog.Remove('Hub')
+                    }
+                }
+                # Home from a new start with these records and no others
+                $hubWith = { param([string]$hubLayout, [string[]]$hubGiven)
+                    & $entryReady $hubLayout 'start'
+                    foreach ($hubList in 'Files', 'Sets', 'Reads', 'Requests') { $script:wLog.Hub[$hubList].Clear() }
+                    $script:wLog.Hub.Broken = @(); $script:wLog.Hub.Throw = $false; $script:wLog.Hub.Asked = 0; $script:taskCancel = $false; $script:cancelAfter = $false
+                    $script:dRecords = $null; $script:speedBest = $null; $script:speedFor = $null; $script:speedDoneText = ''; $script:lastLaunch = $null; $script:launchProblems = @()
+                    foreach ($hubOne in $hubGiven) { & $hubJobs[$hubOne].Give }; Update-Home
+                }
+                # The way in: by a button of Home where the board has one, else by Quick actions
+                $hubDirect = { param([string]$hubLayout, [string]$hubOf) $hubLayout -ceq 'Normal' -or ($hubLayout -ceq 'Developer' -and $hubOf -ceq 'activity') }
+                $hubOpen = { param([string]$hubLayout, [string]$hubOf, [string]$hubBy = 'reader')
+                    $hubHere = & $hubDirect $hubLayout $hubOf; $hubAsk = $hubNames[$hubOf]
+                    if (-not $hubHere) { $no = @(& $sheetOpen $hubLayout 'actions' $false); if ($no) { return $no } }
+                    $hubWhere = if ($hubHere) { "the button [$($hubAsk.Door)] on Home" } else { "the entry [$($hubAsk.Deed)] in Quick actions" }
+                    $hubDoor = if ($hubHere) { Find-WButton $hubAsk.Door } else { & $sheetButton 'actions' $hubAsk.Deed }; if (-not $hubDoor) { return "not there yet: $hubWhere" }
+                    $no = @(& $sheetOn $hubDoor $hubWhere); if ($no) { return $no }; Set-WFocus $hubDoor; $hubTime = [long][Environment]::TickCount + 60000
+                    & $sheetQuiet { & $goneBy $hubDoor $hubBy $hubTime; $root.UpdateLayout() } "the way into [$($hubAsk.Title)]"
+                    if (-not (& $hubPart $hubOf)) { return "not there yet: the view [$($hubAsk.Title)] after $hubWhere" }
+                }
+                # Each control and text at the smallest, a large and the usual size, the contrast, and the way of the keyboard to what is needed
+                $hubLooks = { param([string]$hubOf, $hubNeeds)
+                    foreach ($hubSize in @(984, 601), @(1440, 920), @(1344, 861)) {
+                        Set-WSize $hubSize[0] $hubSize[1]; $hubHold = & $hubPart $hubOf; if (-not $hubHold) { return "$($hubSize -join 'x'): the view is gone" }
+                        Get-WFitProblems $hubHold | ForEach-Object { "$($hubSize -join 'x'): $_" }
+                    }
+                    Get-WContrastProblems $hubHold | ForEach-Object { "contrast: $_" }
+                    $hubStops = @(Get-WTabPath $hubHold); Get-WKeyProblems $hubStops
+                    foreach ($hubNeed in $hubNeeds) { if (-not @($hubStops | Where-Object { [object]::ReferenceEquals($_.Control, $hubNeed) -and -not $_.Why }).Count) { "the keyboard cannot reach [$(Get-WLabel $hubNeed)]" } }
+                }
+                # A click that opened one page, from what $deedRun tells. The first visit of each page is the hard one: it would ask Hugging Face for a list.
+                $hubOpened = { param([string]$hubDid, [string]$hubPage, [string]$what)
+                    if (-not $hubDid.StartsWith("$hubPage;mark $hubPage;") -or -not $hubDid.Contains(';starts 0,stops 0,writes 0,choices 0;Page changed,Mark changed;') -or -not $hubDid.EndsWith(';facts 0')) { "$($what): did [$hubDid]" }
+                    foreach ($hubCall in $script:wLog.Calls) { if ($hubCall -cnotin 'Open-ModelsTab Local', 'Open-DatasetsTab Favorites', 'Get-Hardware', 'Update-ModelsView', 'Update-DatasetButtons', 'Get-Prerequisites', 'Show-Prerequisites', 'Update-TrainPage') { "$($what): called $hubCall" } }
+                }
+                # The reason is one plain sentence about the activity or the job itself: it is not there, or it has changed. A sentence about another thing, such as the
+                # layout of Activity, is no reason. It must be a text in view that was not there before the click.
+                $hubReason = '(?i)(?:^|[.!|] )(?:this|that|the) (?:activity|record|entry|task|job|transfer|download) (?:is no longer there|is not there any ?more|is gone|is missing|was removed|has changed)\.'
+                $hubNews = { param([string[]]$hubOld, $hubFrom, $hubTop = $root) [bool]@(& $hubSeen $hubFrom $hubTop | Where-Object { $_.Text -cnotin $hubOld -and $_.Text -match $hubReason }).Count }
+                $hubNothing = '(?i)no activity yet'; $hubUnread = '(?i)could not be read|unavailable'
+                # The area HomeSpeed of Home in Developer: the title and the speed with its unit, or the words that there is no speed test yet, never both. Only texts in
+                # view in that area count. The area shows something, so it is no button and is not in one.
+                $hubSpeedIs = { param($hubArea, [bool]$hubWanted, [string]$what, $hubTop = $root)
+                    if (-not $hubArea -or -not (Test-WShown $hubArea $hubTop)) { return "$($what): not there yet: the area of the speed test on Home" }
+                    if (& $hubActs $hubArea $hubTop) { return "$($what): the area of the speed test is an action" }; $hubSaid = @(& $hubSeen $hubArea $hubTop | ForEach-Object Text) -join ' | '
+                    $hubHas = ($hubSaid -cmatch '(?:^|\| )Last speed test(?: \||$)'); if ($hubHas -ne $hubWanted) { "$($what): the title [Last speed test] is in view in its area: $hubHas" }
+                    $hubHas = ($hubSaid -match '\b30\.2\s*(?:\| )?(?:t/s\b|tokens\s?(?:/|a|each|per)\s?s(?:ec|\b))'); if ($hubHas -ne $hubWanted) { "$($what): the speed with its unit is in view in its area: $hubHas" }
+                    $hubHas = ($hubSaid -match '\bno speed tests?\b[^|]*\byet\b'); if ($hubHas -eq $hubWanted) { "$($what): the words that there is no speed test yet are in view in its area: $hubHas" }
+                }
+
+                # The three cards. A card is the smallest part with its title that also gives an amount or says that there is none.
+                $hubCards = 'GPU memory', 'Windows commit', 'Available RAM'
+                $hubCard = { param([string]$hubTitle, $hubFrom = $null, $hubTop = $root)
+                    if (-not $hubFrom) { $hubFrom = & $hubPart 'resources' }; if (-not $hubFrom) { return }
+                    foreach ($hubHead in @(Get-WControls $hubFrom ([Windows.Controls.TextBlock]) $hubTop | Where-Object Name -CEQ $hubTitle)) {
+                        for ($hubNode = $hubHead.Control; $hubNode -and -not [object]::ReferenceEquals($hubNode, $hubFrom); $hubNode = [Windows.LogicalTreeHelper]::GetParent($hubNode)) {
+                            $hubSaid = @(& $sheetWords $hubNode | Where-Object { $_ }); if (@($hubCards | Where-Object { $_ -cne $hubTitle -and $hubSaid -ccontains $_ }).Count) { break }
+                            if (($hubSaid -join ' | ') -match '\d GB|(?i:unavailable)') { return $hubSaid -join ' | ' }
+                        }
+                    }
+                }
+                $hubGood = @{ 'GPU memory' = '\b1\.8 / 12(\.0)? GB', '\b10\.2 GB free'; 'Windows commit' = '\b46(\.0)? / 128(\.0)? GB', '\b82(\.0)? GB remaining'; 'Available RAM' = '\b44(\.0)? / 64(\.0)? GB', '\b20(\.0)? GB in use' }
+                $hubReads = { param([string]$hubTitle, [string[]]$hubWants, [string]$what)
+                    $hubSaid = & $hubCard $hubTitle; if (-not $hubSaid) { return "$($what): no card [$hubTitle]" }
+                    foreach ($hubWant in $hubWants) { if ($hubSaid -notmatch $hubWant) { "$($what): [$hubTitle] does not read [$hubWant]" } }
+                }
+                $hubNone = { param([string]$hubTitle, [string]$what)
+                    $hubSaid = & $hubCard $hubTitle; if (-not $hubSaid) { return "$($what): no card [$hubTitle]" }
+                    if ($hubSaid -notmatch '(?i)unavailable') { "$($what): [$hubTitle] does not say that it is unavailable" }; if ($hubSaid -match '\d GB') { "$($what): [$hubTitle] gives an amount" }
+                }
+                $hubTick = { if (-not (Get-Command Update-HomeMemory -CommandType Function -ErrorAction Ignore)) { return 'not there yet: Update-HomeMemory' }; Update-HomeMemory; $root.UpdateLayout() }
+                # The answer to one reading: 1.8 of 12 GB, 46 of 128 GB and 44 of 64 GB, or other parts. A part that is $null is a source that gave nothing.
+                $hubSay = { param([hashtable]$hubParts = @{}, [int]$hubAt = -1)
+                    if (-not $script:wLog.Hub.Requests.Count) { & $hubTick }; if (-not $script:wLog.Hub.Requests.Count) { return 'no reading of the memory was asked for' }
+                    $hubValue = [ordered]@{ At = [datetime]::new(2026, 1, 2, 3, 4, 5, [DateTimeKind]::Utc); Gpu = @('0, Made-Up GPU A, 1843, 12288')
+                        Commit = [pscustomobject]@{ CommittedBytes = [uint64](46 * 1GB); CommitLimit = [uint64](128 * 1GB) }; Ram = [pscustomobject]@{ FreePhysicalMemory = [uint64](44 * 1MB); TotalVisibleMemorySize = [uint64](64 * 1MB) } }
+                    foreach ($hubName in $hubParts.Keys) { $hubValue[$hubName] = $hubParts[$hubName] }
+                    $hubOne = $script:wLog.Hub.Requests[$hubAt]; $hubOne.Value = [pscustomobject]$hubValue; $hubOne.IsCompleted = $true; & $hubTick
+                }
+                $hubShow = { param([string]$hubLayout, [hashtable]$hubParts = @{}) $no = @(& $hubWith $hubLayout @(); & $hubOpen $hubLayout 'resources'); if ($no) { return $no }; & $hubSay $hubParts }
+                $hubAsks = { param([int]$hubWant, [string]$what) if ($script:wLog.Hub.Asked -ne $hubWant) { "$($what): the memory was asked for $($script:wLog.Hub.Asked) times, want $hubWant" } }
+
+                # The measures themselves, tried on what is there today
+                Test-WCase 'W-hub-fixture' 'the made-up records, readings and measures of the next cases work: each record is read as new objects, a broken source is told, a search is seen, a leak is seen, and each of three amounts is read from its own card' { & $hubCase {
+                    $no = @(& $hubWith 'Normal' @('model', 'dataset', 'speed', 'start')); if ($no) { return $no }
+                    $one = Get-ModelOwnerSnapshot; $two = Get-ModelOwnerSnapshot; $path = @($one.files.Keys)[0]
+                    if ($one.files.Count -ne 1 -or [object]::ReferenceEquals($one.files[$path], $two.files[$path]) -or $one.files[$path].sha256 -cne $two.files[$path].sha256) { 'the record of the model is not one that is read again' }
+                    $one = Get-DatasetsData; $two = Get-DatasetsData; if (@($one.installed).Count -ne 1 -or [object]::ReferenceEquals($one.installed[0], $two.installed[0]) -or $one.installed[0].id -cne $two.installed[0].id) { 'the record of the dataset is not one that is read again' }
+                    if (($script:wLog.Hub.Reads -join ',') -cne 'models,models,data,data') { "the reads are [$($script:wLog.Hub.Reads -join ',')]" }
+                    if ([double]$script:speedBest.Gen -ne 30.2 -or $script:lastLaunch.Result -cne 'ready') { 'the speed test or the start is not recorded' }
+                    if ($script:lastLaunch.Arguments.Contains($hubSecret)) { 'the record of the start holds the key' }
+                    foreach ($job in 'model', 'dataset') { & $hubJobs[$job].Other }; if ((Get-ModelOwnerSnapshot).files[$path].repo -cne 'other/Made-Up-Kept-GGUF' -or (Get-DatasetsData).installed[0].id -cne 'made-up-id-2') { 'another record did not take the place' }
+                    $script:wLog.Hub.Broken = 'models', 'data'; if (-not (Get-ModelOwnerSnapshot).Unreadable -or $null -ne (Get-DatasetsData)) { 'a broken source is not told' }
+                    $no = @(& $hubWith 'Normal' @('transfer')); if ($no) { return $no }; $first = $script:activeTransfer
+                    if (-not (Get-StartConflict).Contains('dataset') -or -not (Test-TransferStep $script:step)) { 'the transfer does not count as one' }; & $hubJobs.transfer.Other; if ([object]::ReferenceEquals($script:activeTransfer, $first)) { 'the other transfer is the same object' }
+                    & $hubJobs.transfer.Gone; if (Test-WorkRuns) { 'the transfer did not go away' }
+                    $no = @(& $hubWith 'Normal' @()); if ($no) { return $no }; $did = & $deedRun { Show-Page 'Models' } $false; if ($did -cnotmatch 'Open-ModelsTab Coding') { "a search was not seen in [$did]" }; if (-not @(& $hubOpened $did 'Models' 'a search').Count) { 'a search counts as a quiet way' }
+                    $no = @(& $hubWith 'Normal' @()); if ($no) { return $no }; $did = & $deedRun { Open-ModelsTab 'Local'; Show-Page 'Models' } $false; & $hubOpened $did 'Models' 'the list of this computer'
+                    if (@(& $hubLeaks "a $hubPrivate and $hubSecret" 'x').Count -ne 4 -or @(& $hubLeaks 'Made-Up-Kept, 240 rows' 'x').Count) { 'the measure of a leak is wrong' }
+                    $ask = & $script:homeMemoryRead; if ($ask.IsCompleted -or $script:wLog.Hub.Asked -ne 1 -or (& $script:homeMemoryClock) -ne $script:wLog.Hub.Clock) { 'the made-up reading or its clock is wrong' }; $ask.Stop(); if ($ask.Stopped -ne 1) { 'the end of a reading was not counted' }
+                    $made = [Windows.Controls.StackPanel]::new(); $list = [Windows.Controls.StackPanel]::new()
+                    foreach ($title in $hubCards) {
+                        $card = [Windows.Controls.StackPanel]::new(); foreach ($words in $title, $(@{ 'GPU memory' = '1.8 / 12 GB'; 'Windows commit' = 'Unavailable'; 'Available RAM' = '44 / 64 GB' }[$title])) { $line = [Windows.Controls.TextBlock]::new(); $line.Text = $words; [void]$card.Children.Add($line) }
+                        $line = [Windows.Controls.TextBlock]::new(); $line.Text = $title; [void]$list.Children.Add($line); if ($title -ceq 'GPU memory') { [void]$made.Children.Add($list) }; [void]$made.Children.Add($card)
+                    }
+                    $said = @(foreach ($title in $hubCards) { & $hubCard $title $made $made }) -join '; '; if ($said -cne 'GPU memory | GPU memory | 1.8 / 12 GB | 1.8 / 12 GB; Windows commit | Windows commit | Unavailable | Unavailable; Available RAM | Available RAM | 44 / 64 GB | 44 / 64 GB') { "the cards were read as [$said]" }
+                } }
+                Test-WCase 'W-hub-back' 'the made-up records and readings go away again, also after an error, and what was there before comes back' {
+                    $was = @(& $hubOwn); $text = @(foreach ($name in $hubStand.Keys) { (Get-Item "function:$name").ScriptBlock.ToString() }); $kept = $script:lastLaunch, $script:dRecords, $script:speedBest; $threw = $false
+                    try { & $hubCase { & $hubJobs.start.Give; & $hubJobs.speed.Give; [void](Get-DatasetsData); $script:homeMemoryMadeUp = 1; throw [InvalidOperationException]::new('made-up') } } catch [InvalidOperationException] { $threw = $true }
+                    if (-not $threw) { 'the error did not come through' }
+                    if ((@(& $hubOwn) -join ',') -cne ($was -join ',')) { "the names are [$(@(& $hubOwn) -join ',')], and were [$($was -join ',')]" }
+                    if ((@(foreach ($name in $hubStand.Keys) { (Get-Item "function:$name").ScriptBlock.ToString() }) -join '|') -cne ($text -join '|')) { 'a function did not come back' }
+                    $i = 0; foreach ($value in $script:lastLaunch, $script:dRecords, $script:speedBest) { if (-not [object]::ReferenceEquals($value, $kept[$i++])) { "value $i did not come back" } }
+                    if ($script:wLog.ContainsKey('Hub')) { 'the made-up records stay' }
+                }
+                # The state of a record, read from made-up parts. The lead, a heading, the own button and another record have the words of a state too.
+                Test-WCase 'W-hub-state' 'the state of a record is read from its own part: the words completed job of the lead, a heading, a button and another record do not count, a state that is not told is seen, and incomplete is not complete' {
+                    $say = { param($into, [string]$text) $line = [Windows.Controls.TextBlock]::new(); $line.Text = $text; [void]$into.Children.Add($line) }
+                    $door = { param($into, [string]$text) $go = [Windows.Controls.Button]::new(); $go.Content = $text; [Windows.Automation.AutomationProperties]::SetName($go, $text); [void]$into.Children.Add($go) }
+                    $view = { param([string]$status, [string]$at, [string]$moves, [bool]$button = $true)
+                        $made = [Windows.Controls.StackPanel]::new(); & $say $made $hubNames.activity.Title; & $say $made $hubNames.activity.Lead; & $door $made 'Workspace'
+                        foreach ($row in @('Last start of the server', $status, $at, 'Open the server that is ready'), @('moving-notes', $moves, 'Time not known', 'Open moving-notes'), @('Speed test', 'Ready, the test is complete', '10:00 UTC', 'Open the speed test')) {
+                            $group = [Windows.Controls.StackPanel]::new(); & $say $group 'Ready, loading, failed, downloading and complete'; $part = [Windows.Controls.StackPanel]::new(); [Windows.Automation.AutomationProperties]::SetAutomationId($part, 'ActivityRecord'); foreach ($text in $row[0..2]) { & $say $part $text }
+                            if ($button -or $row[0] -cne 'moving-notes') { & $door $part $row[3] }; [void]$group.Children.Add($part); [void]$made.Children.Add($group)
+                        }
+                        Set-WSize 700 1000 $made; return $made
+                    }
+                    $start = { param([string]$status, [string]$at = '12:34 UTC') $made = & $view $status $at 'Downloading'; & $hubEntry $hubJobs.start.Words '12:34 UTC' $made $made }
+                    foreach ($pair in @('loading', 'Loading'), @('ready', 'Ready'), @('exited', 'Failed with code 7')) {
+                        $said = & $start $pair[1]; if ($said -cne "Last start of the server | $($pair[1]) | 12:34 UTC") { "$($pair[0]): the record was read as [$said]" }; & $hubTold $pair[0] $said $pair[0]
+                        foreach ($status in 'State not known', '') { if (@(& $hubTold $pair[0] (& $start $status) 'x').Count -ne 1) { "$($pair[0]): a state that is not told [$status] was not seen" } }
+                    }
+                    if ((@(& $sheetWords (& $view 'State not known' '12:34 UTC' 'Incomplete')) -join ' | ') -notmatch '(?i)ready|complete') { 'the made-up view does not have the words that must not count' }
+                    foreach ($status in 'Not ready', 'No longer ready', 'Already there', 'Failed') { if (-not @(& $hubTold 'ready' (& $start $status) 'x').Count) { "[$status] counts as ready" } }
+                    foreach ($status in 'Ready', 'Running', 'Ready, the load took 3 s', 'Failed') { if (-not @(& $hubTold 'loading' (& $start $status) 'x').Count) { "[$status] counts as a start that still loads" } }; & $hubTold 'loading' (& $start 'Starting, not ready yet') 'a start that goes on'
+                    if (& $start 'Ready' '') { 'a record with no time was read with one' }
+                    foreach ($button in $true, $false) {
+                        $moves = { param([string]$status) $made = & $view 'Ready' '12:34 UTC' $status $button; & $hubEntry $hubJobs.transfer.Words '' $made $made }
+                        $said = & $moves 'Downloading'; if ($said -cne 'moving-notes | Downloading | Time not known') { "button $($button): the transfer was read as [$said]" }; & $hubTold 'moving' $said "button $button"; if (@(& $hubTold 'ended' $said 'x').Count -ne 1) { "button $($button): a transfer that runs counts as ended" }
+                        foreach ($status in 'Incomplete', 'Not complete', 'No longer running') { & $hubTold 'ended' (& $moves $status) "button $button, $status"; if (@(& $hubTold 'moving' (& $moves $status) 'x').Count -ne 1) { "button $($button): [$status] counts as running" } }
+                        if (@(& $hubTold 'ended' (& $moves 'Complete') 'x').Count -ne 1) { "button $($button): complete was not seen" }
+                    }
+                }
+                # One piece of a made-up part. The way tells what a person sees of it: all, or nothing because it is hidden, faded, only a tip or only a label.
+                $hubPut = { param($hubInto, [string]$hubText, [string]$hubWay = 'text')
+                    $hubBit = if ($hubWay -ceq 'button') { [Windows.Controls.Button]::new() } else { [Windows.Controls.TextBlock]::new() }; if ($hubWay -ceq 'button') { $hubBit.Content = $hubText } elseif ($hubWay -ceq 'tip') { $hubBit.Text = 'More'; $hubBit.ToolTip = $hubText } else { $hubBit.Text = $hubText }
+                    if ($hubWay -cin 'button', 'tip') { [Windows.Automation.AutomationProperties]::SetName($hubBit, $hubText); [Windows.Automation.AutomationProperties]::SetHelpText($hubBit, $hubText) }
+                    if ($hubWay -ceq 'hidden') { $hubBit.Visibility = 'Collapsed' } elseif ($hubWay -ceq 'faded') { $hubBit.Opacity = 0 }; [void]$hubInto.Children.Add($hubBit)
+                }
+                Test-WCase 'W-hub-record' 'a record is read as a whole, also when its name is in a part of its own and it has no button: one that still says Downloading did not end, one that is gone did, and a hidden text, a tip, a list and a part with no AutomationId are no record' {
+                    $view = { param([string]$status, [bool]$button, [string]$how = '')
+                        $made = [Windows.Controls.StackPanel]::new(); & $hubPut $made $hubNames.activity.Title; & $hubPut $made $hubNames.activity.Lead; $group = [Windows.Controls.StackPanel]::new(); & $hubPut $group 'Downloading and complete'
+                        foreach ($name in 'moving-notes', 'Speed test') {
+                            $part = [Windows.Controls.StackPanel]::new(); $head = [Windows.Controls.StackPanel]::new(); & $hubPut $head $name; [void]$part.Children.Add($head); $mine = $name -ceq 'moving-notes'
+                            & $hubPut $part $(if ($mine) { $status } else { 'Ready, the test is complete' }) $(if ($mine -and $how -cin 'hidden', 'faded', 'tip') { $how } else { 'text' }); if ($button) { & $hubPut $part "Open $name" 'button' }
+                            if ($how -cne 'list' -and -not ($mine -and $how -ceq 'no id')) { [Windows.Automation.AutomationProperties]::SetAutomationId($part, "ActivityRecord-$name") }; if ($mine -and $how -ceq 'gone') { $part.Visibility = 'Collapsed' }; [void]$group.Children.Add($part)
+                        }
+                        if ($how -ceq 'list') { [Windows.Automation.AutomationProperties]::SetAutomationId($group, 'ActivityRecord') }; [void]$made.Children.Add($group); Set-WSize 700 1000 $made; return $made
+                    }
+                    $words = $hubJobs.transfer.Words; $still = 'x: the record tells another state'; $stays = 'x: a button for it stays in the record'
+                    foreach ($button in $true, $false) {
+                        $made = & $view 'Downloading' $button; $said = & $hubEntry $words '' $made $made; if ($said -cne 'moving-notes | Downloading') { "button $($button): the record was read as [$said]" }; & $hubTold 'moving' $said "button $button"
+                        foreach ($pair in @('Downloading', 1), @('Running', 1), @('Complete', 1), @('Installed', 1), @('Stopped', 0), @('Incomplete', 0), @('No longer running', 0)) { $told = @(& $hubAfter $words 'x' ($made = & $view $pair[0] $button) $made) -join ' ; '; $want = @(if ($pair[1]) { $still }; if ($button) { $stays }) -join ' ; '; if ($told -cne $want) { "button $($button), [$($pair[0])] after the end: told [$told], want [$want]" } }
+                        foreach ($how in 'hidden', 'faded', 'tip') { $made = & $view 'Downloading' $button $how; if (@(& $hubTold 'moving' (& $hubEntry $words '' $made $made) 'x').Count -ne 1) { "button $($button): a state that is only $how counts" } }
+                        foreach ($how in 'no id', 'list', 'gone') { $made = & $view 'Downloading' $button $how; if (& $hubEntry $words '' $made $made) { "button $($button), $($how): it was read as one record" }; $count = @(& $hubAfter $words 'x' $made $made).Count; if (($count -gt 0) -ne ($how -cne 'gone')) { "button $($button), $($how): $count problems after the end" } }
+                    }
+                    # The name in a button, as a text in it or only as its name for a screen reader, with the state beside it or in the button too
+                    $door = { param([string]$status, [string]$how, [bool]$marked)
+                        $made = [Windows.Controls.StackPanel]::new(); & $hubPut $made $hubNames.activity.Title; $part = [Windows.Controls.StackPanel]::new(); $go = [Windows.Controls.Button]::new(); $in = [Windows.Controls.StackPanel]::new()
+                        if ($how -ceq 'label') { & $hubPut $in 'Open'; [Windows.Automation.AutomationProperties]::SetName($go, 'Open moving-notes') } else { & $hubPut $in 'moving-notes' }; & $hubPut $(if ($how -cin 'both', 'whole') { $in } else { $part }) $status
+                        $go.Content = $in; [void]$part.Children.Add($go); [void]$made.Children.Add($part); if ($marked) { [Windows.Automation.AutomationProperties]::SetAutomationId($(if ($how -ceq 'whole') { $go } else { $part }), 'ActivityRecord-1') }; Set-WSize 700 1000 $made; return $made
+                    }
+                    # Nothing read, an empty text read and a text read are three results: the count and the text are each compared
+                    foreach ($row in @('name', $true, @('Downloading')), @('both', $true, @('')), @('whole', $true, @('moving-notes | Downloading')), @('label', $true, @()), @('name', $false, @()), @('both', $false, @()), @('label', $false, @())) {
+                        $what = "$($row[0]), marked $($row[1])"; $made = & $door 'Downloading' $row[0] $row[1]; $read = @(& $hubEntry $words '' $made $made); $want = @($row[2])
+                        if ($read.Count -ne $want.Count) { "$($what): $($read.Count) records were read, want $($want.Count)" } elseif ($want.Count -and ($read[0] -isnot [string] -or $read[0] -cne $want[0])) { "$($what): the record was read as [$($read[0])], want [$($want[0])]" }
+                        foreach ($status in 'Downloading', 'Stopped') {
+                            $made = & $door $status $row[0] $row[1]; $told = @(& $hubAfter $words 'x' $made $made); $want = @(if ($status -ceq 'Downloading') { $still }; $stays) -join ' ; '
+                            if ($row[1]) { if (($told -join ' ; ') -cne $want) { "$($what), [$status] after the end: told [$($told -join ' ; ')], want [$want]" } }
+                            elseif (-not $told.Count -or @($told | Where-Object { $_ -cnotlike '* outside a record' }).Count) { "$($what), [$status] after the end: told [$($told -join ' ; ')], want only what is outside a record" }
+                        }
+                    }
+                    # An old action on a record that has the name in view: none may stay, also not when it is off, faded or renamed. With no button only the state counts.
+                    $old = { param([string]$status, [string]$how)
+                        $made = [Windows.Controls.StackPanel]::new(); & $hubPut $made $hubNames.activity.Title; $part = [Windows.Controls.StackPanel]::new(); & $hubPut $part 'moving-notes'; & $hubPut $part $status
+                        $go = if ($how -ceq 'switch') { [Windows.Controls.Primitives.ToggleButton]::new() } else { [Windows.Controls.Button]::new() }; $go.Content = if ($how -ceq 'named') { 'Open moving-notes' } elseif ($how -ceq 'renamed') { 'See details' } else { 'Open' }; $add = $go
+                        switch -CaseSensitive ($how) { 'none' { $add = $null } 'label' { [Windows.Automation.AutomationProperties]::SetName($go, 'Open moving-notes') } 'off' { $go.IsEnabled = $false } 'faded' { $go.Opacity = 0 } 'wrapped' { $add = [Windows.Controls.Border]::new(); $add.Child = $go }
+                            'link' { $add = [Windows.Controls.TextBlock]::new(); $add.Inlines.Add([Windows.Documents.Hyperlink]::new([Windows.Documents.Run]::new('Open'))) } }
+                        if ($add) { [void]$part.Children.Add($add) }; [Windows.Automation.AutomationProperties]::SetAutomationId($part, 'ActivityRecord-1'); [void]$made.Children.Add($part); Set-WSize 700 1000 $made; return $made
+                    }
+                    foreach ($status in 'Downloading', 'Stopped') { foreach ($how in 'none', 'named', 'generic', 'label', 'renamed', 'off', 'faded', 'wrapped', 'switch', 'link') {
+                        $made = & $old $status $how; $told = @(& $hubAfter $words 'x' $made $made) -join ' ; '; $want = @(if ($status -ceq 'Downloading') { $still }; if ($how -cne 'none') { $stays }) -join ' ; '
+                        if ($told -cne $want) { "the action [$how], [$status] after the end: told [$told], want [$want]" }
+                    } }
+                }
+                Test-WCase 'W-hub-cancel' 'a cancel that replaces nothing is seen, as are a stop of the program, another job and no job, the same job gives no word, and after an error the marks and the job from before are back' {
+                    $all = 'the step', 'the transfer', 'the transfer of the step', 'the run', 'the runner', 'the program', 'the program of the runner'
+                    $hubWants = [ordered]@{ nothing = @(); cancel = @('the cancel'); later = @('the later cancel'); stop = 'the mark of a stop', 'the count of stops'; other = $all; gone = $all + 'the mark of a stop' + 'the count of stops'
+                        owner = @('the transfer of the step'); active = @('the transfer'); run = @('the run'); child = @('the program'); held = @('the program of the runner'); both = 'the program', 'the program of the runner' }
+                    $hubApart = @{ owner = 'the transfer'; active = 'the transfer'; child = 'the program'; held = 'the program' }; $else = [pscustomobject]@{ Name = 'made-up-other' }
+                    & $hubCase { $no = @(& $hubWith 'Normal' @('transfer')); if ($no) { return $no }; foreach ($way in $hubWants.Keys) {
+                        $script:taskCancel = $false; $script:cancelAfter = $false; & $hubMake; $was = & $hubJobNow; $run = $script:step.Run
+                        switch ($way) { 'cancel' { $script:taskCancel = $true } 'later' { $script:cancelAfter = $true } 'stop' { $run.Runner.Stop(); $run.StopSent = $true } 'other' { & $hubJobs.transfer.Other } 'gone' { & $hubJobs.transfer.Gone }
+                            'owner' { $script:step.Transfer = $else } 'active' { $script:activeTransfer = $else } 'run' { $script:step.Run = [pscustomobject]@{ Child = $run.Child; Runner = $run.Runner; StopSent = $false } } 'child' { $run.Child = $else } 'held' { $run.Runner.P = $else } 'both' { $run.Child = $else; $run.Runner.P = $else } }
+                        $said = @(& $hubJobSame $was 'x') -join ','; $want = @($hubWants[$way] | ForEach-Object { "x: $_ changed" }) + @($hubApart[$way] | Where-Object { $_ } | ForEach-Object { "x: $_ does not belong to the job" }) -join ','; if ($said -cne $want) { "$($way): told [$said], want [$want]" }
+                    } }
+                    $mark = @{ Name = 'made-up' }; $before = @($script:taskCancel, $script:cancelAfter, $mark, $script:activeTransfer); $script:step = $mark; $threw = $false
+                    try {
+                        try { & $hubCase { $no = @(& $hubWith 'Normal' @('transfer')); if ($no) { return $no }; $script:taskCancel = -not $before[0]; $script:cancelAfter = -not $before[1]; throw [InvalidOperationException]::new('made-up') } } catch [InvalidOperationException] { $threw = $true }
+                        if (-not $threw) { 'the error did not come through' }; $i = 0; foreach ($value in $script:taskCancel, $script:cancelAfter, $script:step, $script:activeTransfer) { if (-not [object]::Equals($value, $before[$i++])) { "value $i did not come back" } }
+                    } finally { $script:step = $null }
+                }
+                Test-WCase 'W-hub-notice' 'a reason counts only when it is a new text in view that names the activity or the job and says that it changed or is not there' {
+                    foreach ($set in @($true, 'text', 'This activity is no longer there.'), @($true, 'text', 'The record has changed. Open Activity again.'), @($true, 'text', 'This task is gone.'), @($true, 'text', 'That download was removed.'), @($false, 'text', 'Nothing was changed.'), @($false, 'text', 'No record was changed.'),
+                        @($false, 'text', 'The Activity layout has changed.'), @($false, 'text', 'The record of the layout has changed.'), @($false, 'text', 'Layout changed'), @($false, 'text', 'A change of the layout starts no task.'), @($false, 'text', 'The model was changed'), @($false, 'hidden', 'This task is gone.'), @($false, 'faded', 'This task is gone.'), @($false, 'tip', 'This task is gone.'), @($false, 'button', 'This task is gone.')) {
+                        $made = [Windows.Controls.StackPanel]::new(); & $hubPut $made $hubNames.activity.Lead; Set-WSize 700 300 $made; $old = @(& $hubSeen $made $made | ForEach-Object Text); & $hubPut $made $set[2] $set[1]; Set-WSize 700 300 $made
+                        if ((& $hubNews $old $made $made) -ne $set[0]) { "[$($set[2])] as $($set[1]) counts as a reason: $(-not $set[0])" }; if (& $hubNews (@($old) + $set[2]) $made $made) { "[$($set[2])] counts, and it was there before" }
+                    }
+                }
+                Test-WCase 'W-hub-speed' 'the speed test of Home is read from its own area: the title, the number with its unit or the words for no test must be in view there, and a tip, a hidden text, a label, another area and another number do not count' {
+                    $title = 'text:Last speed test'; $none = 'text:No speed test results yet.'
+                    foreach ($set in @($true, 0, $title, 'text:30.2', 'text:tokens / sec'), @($true, 0, $title, 'text:30.2 t/s'), @($true, 0, $title, 'text:30.2 tokens each second'), @($false, 0, $none), @($false, 0, 'text:Speed', $none), @($true, 3, $none), @($false, 3, $title, 'text:30.2 t/s'),
+                        @($true, 1, $title, 'text:30.2'), @($true, 1, $title, 'text:30.2 GB'), @($true, 1, $title, 'text:130.2 t/s'), @($true, 1, $title, 'text:tokens / sec'), @($true, 1, $title, 'hidden:30.2 t/s'), @($true, 1, $title, 'faded:30.2 t/s'), @($true, 1, $title, 'tip:30.2 t/s'), @($true, 1, $title, 'button:30.2 t/s'), @($true, 1, $title, 'beside:30.2 t/s'),
+                        @($true, 1, 'button:Last speed test', 'text:30.2 t/s'), @($true, 1, $title, 'text:30.2 t/s', $none), @($false, 1, 'tip:No speed test results yet.'), @($false, 1, 'hidden:No speed test results yet.'), @($false, 1, 'button:No speed test results yet.'), @($false, 1, 'beside:No speed test results yet.'), @($false, 1, 'text:Test speed')) {
+                        $made = [Windows.Controls.StackPanel]::new(); $area = [Windows.Controls.StackPanel]::new(); [void]$made.Children.Add($area)
+                        foreach ($bit in $set[2..($set.Count - 1)]) { $way, $text = $bit -split ':', 2; & $hubPut $(if ($way -ceq 'beside') { $made } else { $area }) $text $(if ($way -ceq 'beside') { 'text' } else { $way }) }; Set-WSize 700 300 $made
+                        $count = @(& $hubSpeedIs $area $set[0] 'x' $made).Count; if ($count -ne $set[1]) { "[$($set[2..($set.Count - 1)] -join ', ')], a result is there: $($set[0]): $count problems, want $($set[1])" }
+                    }
+                    foreach ($way in 'none', 'itself', 'around') {
+                        $made = [Windows.Controls.StackPanel]::new(); $area = [Windows.Controls.StackPanel]::new(); & $hubPut $area 'Last speed test'; & $hubPut $area '30.2 t/s'; $go = [Windows.Controls.Button]::new(); if ($way -ceq 'none') { [void]$made.Children.Add($area) } else { $go.Content = $area; [void]$made.Children.Add($go) }; Set-WSize 700 300 $made
+                        $said = @(& $hubSpeedIs $(if ($way -ceq 'itself') { $go } else { $area }) $true 'x' $made) -join ','; if ($said -cne $(if ($way -ceq 'none') { '' } else { 'x: the area of the speed test is an action' })) { "an area with a button, $($way): told [$said]" }
+                    }
+                    $made = [Windows.Controls.StackPanel]::new(); $area = [Windows.Controls.StackPanel]::new(); [void]$made.Children.Add($area); & $hubPut $area 'No speed test results yet.'; Set-WSize 700 300 $made
+                    $area.Visibility = 'Collapsed'; if (@(& $hubSpeedIs $area $false 'x' $made).Count -ne 1 -or @(& $hubSpeedIs $null $false 'x' $made).Count -ne 1) { 'an area that is not in view was not seen' }
+                }
+
+                # The ways in and back, in each layout
+                foreach ($layout in $layouts) {
+                    Test-WCase "W-acts-more-$layout" "in $layout the group [Use a model] of Quick actions also has Review memory and View recent activity, one time each and on, and each entry from before is in its place" { & $hubCase {
+                        $no = @(& $hubWith $layout @(); & $sheetOpen $layout 'actions' $false); if ($no) { return $no }
+                        $more = [ordered]@{}; foreach ($title in $deedGroups.Keys) { $more[$title] = @($deedGroups[$title]) + @(if ($title -ceq 'Use a model') { 'Review memory', 'View recent activity' }) }
+                        & $deedMixed (& $sheetPart 'actions') $more; foreach ($name in 'Review memory', 'View recent activity') { & $sheetOn (& $sheetButton 'actions' $name) "the entry [$name]" }
+                    } }
+                    foreach ($hubView in 'activity', 'resources') {
+                        Test-WCase "W-$hubView-door-$layout" "in $layout [$($hubNames[$hubView].Title)] opens by a screen reader and by a key with its title and its lead, takes the focus, starts and searches nothing, and Escape and Workspace go back to the control from before" { & $hubCase {
+                            foreach ($way in @('reader', 'Escape'), @('Return', 'Workspace')) {
+                                $no = @(& $hubWith $layout @(); & $hubOpen $layout $hubView $way[0]); if ($no) { return $no }
+                                $part = & $hubPart $hubView; $focus = Get-WFocus; if (-not $focus -or -not $part.IsAncestorOf($focus) -or -not $focus.IsEnabled) { "$($way[0]): the focus is not in the view" }
+                                if (-not (& $hubText $hubView).Contains($hubNames[$hubView].Lead)) { "$($way[0]): the lead is not there" }; if ((Get-WPages) -cne 'PageHome') { "$($way[0]): the page is [$(Get-WPages)]" }
+                                $back = & $hubButton $hubView 'Workspace'; $time = [long][Environment]::TickCount + 60000
+                                & $sheetQuiet { if ($way[1] -ceq 'Escape') { & $sheetKey $focus 'Escape' $time } else { & $goneBy $back 'reader' $time } } $way[1]
+                                if (& $hubPart $hubView) { "$($way[1]): the view stays open" }
+                                $door = Find-WButton $(if (& $hubDirect $layout $hubView) { $hubNames[$hubView].Door } else { 'All actions' }); if (-not $door -or -not [object]::ReferenceEquals((Get-WFocus), $door)) { "$($way[1]): the focus is not back" }
+                            }
+                        } }
+                    }
+                }
+                foreach ($hubView in 'activity', 'resources') {
+                    Test-WCase "W-$hubView-keep" "a change of the layout keeps [$($hubNames[$hubView].Title)] open with the focus in it, reads no record and no memory again, and leaves the work alone" { & $hubCase {
+                        $no = @(& $hubWith 'Normal' @('model', 'transfer'); & $hubOpen 'Normal' $hubView); if ($no) { return $no }
+                        $reads = $script:wLog.Hub.Reads.Count; $asked = $script:wLog.Hub.Asked; $before = Get-WWork
+                        foreach ($to in 'Simple', 'Developer', 'Normal') {
+                            $no = @(Select-WLayout $to); if ($no) { return $no }; $root.UpdateLayout(); $part = & $hubPart $hubView; if (-not $part) { return "$($to): the view closed" }
+                            $focus = Get-WFocus; if (-not $focus -or -not $part.IsAncestorOf($focus)) { "$($to): the focus left the view" }
+                        }
+                        Compare-WWork $before; if ($script:wLog.Hub.Reads.Count -ne $reads -or $script:wLog.Hub.Asked -ne $asked) { "records $($script:wLog.Hub.Reads.Count - $reads) times and memory $($script:wLog.Hub.Asked - $asked) times more" }; if ($script:wLog.Starts.Count -or $script:wLog.Calls.Count) { "starts $($script:wLog.Starts.Count), calls [$($script:wLog.Calls -join ',')]" }
+                    } }
+                }
+
+                # F004, Activity
+                Test-WCase 'W-activity-ways' 'from Activity, View resources goes to System resources with one way back to Home, and Server log opens the Server page' { & $hubCase {
+                    $no = @(& $hubWith 'Normal' @(); & $hubOpen 'Normal' 'activity'); if ($no) { return $no }
+                    $go = & $hubButton 'activity' 'View resources'; $no = @(& $sheetOn $go 'the button [View resources]'); if ($no) { return $no }
+                    & $sheetQuiet { [void]$onClick.Invoke($go, $null); $root.UpdateLayout() } 'View resources'; if ((& $hubPart 'activity') -or -not (& $hubPart 'resources')) { return 'View resources did not change the view' }
+                    & $sheetQuiet { [void]$onClick.Invoke((& $hubButton 'resources' 'Workspace'), $null) } 'the way back'; if ((& $hubPart 'activity') -or (& $hubPart 'resources') -or -not [object]::ReferenceEquals((Get-WFocus), (Find-WButton 'View all'))) { 'the way back does not end on Home at View all' }
+                    $no = @(& $hubWith 'Normal' @(); & $hubOpen 'Normal' 'activity'); if ($no) { return $no }
+                    $go = & $hubButton 'activity' 'Server log'; $no = @(& $sheetOn $go 'the button [Server log]'); if ($no) { return $no }; & $hubOpened (& $deedRun { [void]$onClick.Invoke($go, $null) } $false) 'Server' 'Server log'
+                } }
+                foreach ($layout in $layouts) {
+                    Test-WCase "W-activity-rows-$layout" "in $layout Activity shows each saved record with its facts and its action, says that a time is not known, and shows no path, key, option, column or date of a file, also with a long name" { & $hubCase {
+                        $no = @(& $hubWith $layout @('model', 'dataset', 'speed')); if ($no) { return $no }
+                        $script:wLog.Hub.Files.Add(@{ Path = $hubPrivate + $longName + '.gguf'; repo = 'made-up/long'; sha256 = 'b' * 64; size = [long]4831838208; written = [datetime]::new(2019, 3, 4, 5, 6, 7, [DateTimeKind]::Utc).Ticks })
+                        $no = @(& $hubOpen $layout 'activity'); if ($no) { return $no }; $rows = @(foreach ($words in $hubJobs.model.Words, $hubJobs.dataset.Words, $hubJobs.speed.Words, 'With-Many-Words') { $go = & $hubRecord $words; $no = @(& $sheetOn $go "the record of [$words]"); if ($no) { return $no }; $go })
+                        $said = & $hubText 'activity'; & $hubLeaks $said 'Activity'
+                        if ($said -notmatch '\b240\b') { 'the rows of the dataset are not given' }; if ($said -notmatch '\b4\.5 GB') { 'the size of the model is not given' }; if ($said -notmatch '\b30\.2\b') { 'the speed is not given' }
+                        if ($said -notmatch '(?i)time (is )?(not known|unknown)') { 'nothing says that a time is not known' }; if ($said -match '(?i)\bago\b|yesterday|just now') { 'a record with no time has one' }; if ($said -match $hubNothing) { 'records are there, and Activity says that there are none' }
+                        & $hubLooks 'activity' $rows
+                    } }
+                }
+                foreach ($hubJob in $hubJobs.Keys) {
+                    Test-WCase "W-activity-open-$hubJob" "the record or job [$hubJob] of Activity opens its page one time by a screen reader and by a key, with no search, no new start, no choice and no write, and a job keeps its owner" { & $hubCase {
+                        foreach ($by in 'reader', 'Return') {
+                            $no = @(& $hubWith 'Normal' @($hubJob); & $hubOpen 'Normal' 'activity'); if ($no) { return $no }
+                            $go = & $hubRecord $hubJobs[$hubJob].Words; $no = @(& $sheetOn $go "the record of $hubJob"; if ($go) { & $sheetAim $go $by "the record of $hubJob" }); if ($no) { return $no }
+                            & $hubLeaks (& $hubText 'activity') $hubJob; $time = [long][Environment]::TickCount + 60000; & $hubOpened (& $deedRun { & $goneBy $go $by $time } $false) $hubJobs[$hubJob].Page "$hubJob, $by"; if (& $hubPart 'activity') { "$($by): the view stays open" }
+                        }
+                    } }
+                }
+                $hubGoneRun = { param([string]$hubJob, [string]$hubLayout)
+                    foreach ($way in 'same', 'gone', 'other') {
+                        $no = @(& $hubWith $hubLayout @($hubJob); & $hubOpen $hubLayout 'activity'); if ($no) { return $no }
+                        $go = & $hubRecord $hubJobs[$hubJob].Words; $no = @(& $sheetOn $go "$($way): the record"); if ($no) { return $no }
+                        if ($way -ceq 'same') { & $hubOpened (& $deedRun { [void]$onClick.Invoke($go, $null) } $false) $hubJobs[$hubJob].Page $way; continue }
+                        if ((& $hubText 'activity') -match $hubReason) { "$($way): the words of the reason are there before the click" }; $old = @(& $hubSeen (& $hubPart 'activity') | ForEach-Object Text)
+                        & $hubJobs[$hubJob][$(if ($way -ceq 'gone') { 'Gone' } else { 'Other' })]; $was = & $hubJobNow
+                        & $sheetQuiet { [void]$onClick.Invoke($go, $null); & $hubJobSame $was 'right after the click'; $root.UpdateLayout() } $way; if (-not (& $hubPart 'activity')) { "$($way): the view closed"; continue }
+                        if (-not (& $hubNews $old (& $hubPart 'activity'))) { "$($way): no new reason is in view" }; if ($way -ceq 'gone' -and (@(& $hubAll $hubJobs[$hubJob].Words).Count -or @(& $hubSeen (& $hubPart 'activity') $root 'all' | Where-Object Text -Match $hubJobs[$hubJob].Words).Count)) { "$($way): the record stays" }
+                        & $sheetQuiet { [void]$onClick.Invoke($go, $null); & $hubJobSame $was 'right after the second click' } "$way, a second click"; if (-not (& $hubPart 'activity')) { "$($way): the view closed after a second click" }
+                        & $hubJobSame $was "$way, at the end"
+                    }
+                }
+                foreach ($hubJob in 'model', 'dataset', 'transfer') {
+                    Test-WCase "W-activity-gone-$hubJob" "a click on [$hubJob] works when the same one is read again, and when it is gone or another one has its place the click opens nothing, leaves the other one alone and gives the reason" { & $hubCase { & $hubGoneRun $hubJob 'Normal' } }
+                    foreach ($layout in 'Simple', 'Developer') { Test-WCase "W-activity-gone-$hubJob-$layout" "in $layout a click on [$hubJob] works when the same one is read again, and when it is gone or another one has its place the click opens nothing, leaves the other one alone and gives the reason" { & $hubCase { & $hubGoneRun $hubJob $layout } } }
+                }
+                $hubLateRun = { param([string]$hubLayout)
+                    foreach ($way in 'closed', 'again', 'tray') {
+                        $no = @(& $hubWith $hubLayout @('model', 'transfer'); & $entryShade; & $hubOpen $hubLayout 'activity'); if ($no) { return $no }
+                        $late = & $hubRecord $hubJobs.model.Words; $no = @(& $sheetOn $late "$($way): the record"); if ($no) { return $no }
+                        if ($way -ceq 'tray') { & $entryTray } else { Invoke-WPress (& $hubButton 'activity' 'Workspace') }; if ($way -ceq 'again') { $no = @(& $hubOpen $hubLayout 'activity'); if ($no) { return $no } }
+                        $was = & $hubJobNow; & $sheetQuiet { [void]$onClick.Invoke($late, $null); & $hubJobSame $was 'right after the click' } $way; if ($way -ceq 'closed') { continue }
+                        if ($way -ceq 'tray') { & $entryShow }; $go = & $hubRecord $hubJobs.model.Words; $no = @(& $sheetOn $go "$($way): the record of now"); if ($no) { return $no }; & $hubOpened (& $deedRun { [void]$onClick.Invoke($go, $null) } $false) 'Models' "$way, the button of now"
+                    }
+                }
+                Test-WCase 'W-activity-late' 'a button of Activity from before does nothing after the view closed, after it opened again and in the tray, and the button of now works one time' { & $hubCase { & $hubLateRun 'Normal' } }
+                foreach ($layout in 'Simple', 'Developer') { Test-WCase "W-activity-late-$layout" "in $layout a button of Activity from before does nothing after the view closed, after it opened again and in the tray, and the button of now works one time" { & $hubCase { & $hubLateRun $layout } } }
+                Test-WCase 'W-activity-empty' 'on a new computer Activity says that there is no activity yet, which is not an error, and has no record' { & $hubCase {
+                    foreach ($layout in $layouts) {
+                        $no = @(& $hubWith $layout @(); & $hubOpen $layout 'activity'); if ($no) { return $no }; $said = & $hubText 'activity'
+                        if ($said -notmatch $hubNothing) { "$($layout): nothing says that there is no activity" }; if ($said -match $hubUnread) { "$($layout): an empty list looks like an error" }; if (@(& $hubAll).Count) { "$($layout): there is a record" }
+                    }
+                } }
+                foreach ($hubLost in 'models', 'data', 'both') {
+                    Test-WCase "W-activity-unread-$hubLost" "a list of records that cannot be read ($hubLost) is told as that, never as no activity, and a record of the other list stays" { & $hubCase {
+                        $no = @(& $hubWith 'Normal' @('model', 'dataset')); if ($no) { return $no }; $script:wLog.Hub.Broken = @(if ($hubLost -cne 'data') { 'models' }; if ($hubLost -cne 'models') { 'data' })
+                        $no = @(& $hubOpen 'Normal' 'activity'); if ($no) { return $no }; $said = & $hubText 'activity'; & $hubLeaks $said 'Activity'
+                        if ($said -notmatch $hubUnread) { 'nothing says that the list cannot be read' }; if ($said -match $hubNothing) { 'a list that cannot be read looks empty' }
+                        foreach ($pair in @('models', 'model'), @('data', 'dataset')) { if ([bool](& $hubRecord $hubJobs[$pair[1]].Words) -ne ($script:wLog.Hub.Broken -cnotcontains $pair[0])) { "the record of $($pair[1]) is there: $([bool](& $hubRecord $hubJobs[$pair[1]].Words))" } }
+                    } }
+                }
+                Test-WCase 'W-activity-reads' 'Home reads no list of records in any layout, Activity reads each one time when it opens, and a new drawing reads none and starts nothing' { & $hubCase {
+                    foreach ($layout in $layouts) { $no = @(& $hubWith $layout @('model', 'dataset')); if ($no) { return $no }; Update-Home; Update-Home; if ($script:wLog.Hub.Reads.Count) { "$($layout): Home read [$($script:wLog.Hub.Reads -join ',')]" } }
+                    $no = @(& $hubWith 'Normal' @('model', 'dataset'); & $hubOpen 'Normal' 'activity'); if ($no) { return $no }; $reads = @($script:wLog.Hub.Reads | Sort-Object) -join ','; if ($reads -cne 'data,models') { "the opening read [$reads]" }
+                    & $sheetQuiet { Update-Home; Update-Home; Update-HomeView } 'a new drawing'; if ($script:wLog.Hub.Reads.Count -ne 2) { "a new drawing read again: $($script:wLog.Hub.Reads.Count)" }; & $hubAsks 0 'Activity'
+                } }
+                $hubStateRun = { param([string]$hubLayout)
+                    foreach ($stage in 'loading', 'ready', 'exited') {
+                        $no = @(& $hubWith $hubLayout @('speed')); if ($no) { return $no }; New-LaunchRecord 'Start' "$($hubPrivate)llama-server.exe --api-key $hubSecret" $null
+                        if ($stage -cne 'loading') { Set-LaunchResult 'Start' $stage 7 ([pscustomobject]@{ Text = "made-up-problem at $hubPrivate"; Remedy = ''; Line = 'made-up-problem https://made-up.invalid' }) }
+                        $no = @(& $hubOpen $hubLayout 'activity'); if ($no) { return $no }; & $hubLeaks (& $hubText 'activity') $stage; if (-not (& $hubRecord $hubJobs.start.Words)) { "$($stage): there is no record of the start" }
+                        & $hubTold $stage (& $hubEntry $hubJobs.start.Words "$($script:lastLaunch.When.ToString('HH:mm', [Globalization.CultureInfo]::InvariantCulture)) UTC") "$stage, with its time"
+                    }
+                }
+                Test-WCase 'W-activity-state' 'the last start is told as running, ready or failed in words, with its time in UTC, and never with the text of the program' { & $hubCase { & $hubStateRun 'Normal' } }
+                foreach ($layout in 'Simple', 'Developer') { Test-WCase "W-activity-state-$layout" "in $layout the last start is told as running, ready or failed in words, with its time in UTC, and never with the text of the program" { & $hubCase { & $hubStateRun $layout } } }
+                $hubBusyRun = { param([string]$hubLayout)
+                    $no = @(& $hubWith $hubLayout @('speed', 'transfer'); & $hubOpen $hubLayout 'activity'); if ($no) { return $no }; & $hubLeaks (& $hubText 'activity') 'a transfer'
+                    if (-not (& $hubRecord $hubJobs.transfer.Words)) { 'there is no record of the transfer' }; & $hubTold 'moving' (& $hubEntry $hubJobs.transfer.Words) 'the transfer'
+                    & $hubJobs.transfer.Gone; & $sheetQuiet { Update-Home; $root.UpdateLayout() } 'the end'; & $hubAfter $hubJobs.transfer.Words 'after the end'
+                    if ((& $hubText 'activity') -match "(?i)moving-notes[^|]*\|[^|]*$hubUnless(ready|complete|completed|installed|verified)\b") { 'the transfer counts as complete' }
+                }
+                Test-WCase 'W-activity-busy' 'a transfer that runs is told as running, and after it ended without a record Activity neither goes on with it nor calls it complete' { & $hubCase { & $hubBusyRun 'Normal' } }
+                foreach ($layout in 'Simple', 'Developer') { Test-WCase "W-activity-busy-$layout" "in $layout a transfer that runs is told as running, and after it ended without a record Activity neither goes on with it nor calls it complete" { & $hubCase { & $hubBusyRun $layout } } }
+                Test-WCase 'W-activity-home' 'Home in Normal and Developer has a part Recent activity with what is known now, or the words that there is none, and reads no list for it' { & $hubCase {
+                    foreach ($layout in 'Normal', 'Developer') { foreach ($given in @(), @('start')) {
+                        $no = @(& $hubWith $layout $given); if ($no) { return $no }; $root.UpdateLayout(); $part = & $hubHolder $ui.PageHome 'Recent activity' 'View all'; if (-not $part) { return "$($layout): not there yet: the part [Recent activity] with [View all]" }
+                        $said = @(& $sheetWords $part | Where-Object { $_ }) -join ' | '; & $hubLeaks $said $layout; if ($given.Count) { if ($said -notmatch $hubJobs.start.Words -or $said -match $hubNothing) { "$($layout): the last start is not there" } } elseif ($said -notmatch $hubNothing) { "$($layout): nothing says that there is no activity" }
+                        if ($script:wLog.Hub.Reads.Count) { "$($layout): Home read [$($script:wLog.Hub.Reads -join ',')]" }
+                    } }
+                } }
+                Test-WCase 'W-activity-speed' 'Home in Developer shows the last speed test only when there is one, and the other layouts do not show it' { & $hubCase {
+                    foreach ($layout in 'Developer', 'Normal', 'Simple') { foreach ($given in @('speed'), @()) {
+                        $no = @(& $hubWith $layout $given); if ($no) { return $no }; $said = Get-WHomeText; $wanted = $layout -ceq 'Developer' -and $given.Count -gt 0; $named = $said.Contains('Last speed test'); if ($named -ne $wanted) { "$($layout), $($given.Count) tests: the part [Last speed test] is there: $named" }
+                        if (($said -match '\b30\.2\b') -ne $wanted) { "$($layout), $($given.Count) tests: the speed is wrong" }; & $hubLeaks $said $layout
+                        if ($layout -ceq 'Developer') { $root.UpdateLayout(); & $hubSpeedIs $ui.HomeSpeed $wanted "Developer, $($given.Count) tests" } elseif ($ui.HomeSpeed -and (Test-WShown $ui.HomeSpeed)) { "$($layout), $($given.Count) tests: the area of the speed test is in view" }
+                    } }
+                } }
+
+                # F007, System resources
+                Test-WCase 'W-resources-home' 'Home in Normal has a part System resources that gives no amount before a reading, reads nothing by itself, and gives a later amount only with its time' { & $hubCase {
+                    $find = { & $hubHolder $ui.PageHome 'System resources' 'Inspect' }; $no = @(& $hubWith 'Normal' @()); if ($no) { return $no }; $root.UpdateLayout(); $part = & $find; if (-not $part) { return 'not there yet: the part [System resources] with [Inspect] on Home' }
+                    if ((@(& $sheetWords $part) -join ' | ') -match '\d GB') { 'an amount is shown before a reading' }; & $hubAsks 0 'Home'; $no = @(& $hubOpen 'Normal' 'resources'); if ($no) { return $no }; & $hubSay
+                    Invoke-WPress (& $hubButton 'resources' 'Workspace'); Update-Home; $root.UpdateLayout(); $part = & $find; if (-not $part) { return 'the part is gone after the view' }; $said = @(& $sheetWords $part) -join ' | '; if ($said -match '\d GB' -and $said -notmatch 'UTC|\bago\b') { 'an amount has no time' }; & $hubAsks 1 'Home after the view'
+                } }
+                foreach ($layout in $layouts) {
+                    Test-WCase "W-resources-values-$layout" "in $layout the three cards give the amounts of the made-up sources in GB, the device, the time in UTC and the age, all fits and the keyboard reaches the next steps" { & $hubCase {
+                        $no = @(& $hubShow $layout); if ($no) { return $no }; foreach ($card in $hubCards) { & $hubReads $card $hubGood[$card] 'the values' }; & $hubReads 'GPU memory' 'Made-Up GPU A' 'the device'
+                        $script:wLog.Hub.Clock += 5000; & $hubTick; $said = & $hubText 'resources'; if (-not $said.Contains('03:04:05 UTC')) { 'the time of the reading is not told' }; if ($said -notmatch '\b5 (s|seconds) ago') { 'the age of the reading is not told' }; if (-not $said.Contains('No active model')) { 'nothing says that no model runs' }
+                        if (-not $said.Contains('Before you start')) { 'the part [Before you start] is not there' }; if ($said -match '(?i)training log|\btrend\b') { 'something that Forge does not have is offered' }; if (@(Get-WVisuals (& $hubPart 'resources') | Where-Object { $_ -is [Windows.Shapes.Polyline] }).Count) { 'one reading is drawn as a line' }
+                        $rows = @(foreach ($name in 'Workspace', 'Tune memory', 'Server settings', 'Choose model') { $go = & $hubButton 'resources' $name; & $sheetOn $go "the button [$name]" | ForEach-Object { $script:wLog.Hub.Bad = $true; $_ }; $go }); if ($script:wLog.Hub.Bad) { return @($rows | Where-Object { $_ -is [string] }) }; & $hubLooks 'resources' $rows
+                    } }
+                }
+                $hubPieces = [ordered]@{
+                    gpu = @{ Card = 'GPU memory'; Name = 'Gpu'; Zero = @('0, Made-Up GPU A, 0, 12288'); Reads = '\b0(\.0)? / 12(\.0)? GB'
+                        Bad = @(@{ Is = $null }, @{ Is = @() }, @{ Is = @('0, Made-Up GPU A, 1843, 0') }, @{ Is = @('0, Made-Up GPU A, -1, 12288') }, @{ Is = @('0, Made-Up GPU A, 13000, 12288') }, @{ Is = @('0, Made-Up GPU A, [N/A], [N/A]') }, @{ Is = @('made-up-problem') }) }
+                    commit = @{ Card = 'Windows commit'; Name = 'Commit'; Zero = [pscustomobject]@{ CommittedBytes = [uint64]0; CommitLimit = [uint64](128 * 1GB) }; Reads = '\b0(\.0)? / 128(\.0)? GB'
+                        Bad = @(@{ Is = $null }, @{ Is = [pscustomobject]@{ CommittedBytes = [uint64](46 * 1GB); CommitLimit = [uint64]0 } }, @{ Is = [pscustomobject]@{ CommittedBytes = [uint64](129 * 1GB); CommitLimit = [uint64](128 * 1GB) } }, @{ Is = [pscustomobject]@{ CommittedBytes = 'made-up-problem'; CommitLimit = [uint64](128 * 1GB) } }, @{ Is = [pscustomobject]@{ CommitLimit = [uint64](128 * 1GB) } }) }
+                    ram = @{ Card = 'Available RAM'; Name = 'Ram'; Zero = [pscustomobject]@{ FreePhysicalMemory = [uint64]0; TotalVisibleMemorySize = [uint64](64 * 1MB) }; Reads = '\b0(\.0)? / 64(\.0)? GB'
+                        Bad = @(@{ Is = $null }, @{ Is = [pscustomobject]@{ FreePhysicalMemory = [uint64](44 * 1MB); TotalVisibleMemorySize = [uint64]0 } }, @{ Is = [pscustomobject]@{ FreePhysicalMemory = [uint64](65 * 1MB); TotalVisibleMemorySize = [uint64](64 * 1MB) } }, @{ Is = [pscustomobject]@{ FreePhysicalMemory = 'made-up-problem'; TotalVisibleMemorySize = [uint64](64 * 1MB) } }) }
+                }
+                $hubBadRun = { param([string]$hubPiece, [string]$hubLayout)
+                    $about = $hubPieces[$hubPiece]; $rest = { param([string]$what) foreach ($card in $hubCards) { if ($card -cne $about.Card) { & $hubReads $card $hubGood[$card] $what } } }
+                    $no = @(& $hubShow $hubLayout @{ ($about.Name) = $about.Zero }); if ($no) { return $no }; & $hubReads $about.Card $about.Reads 'zero'; & $rest 'zero'
+                    $i = 0; foreach ($bad in $about.Bad) { $i++; $no = @(& $hubShow $hubLayout @{ ($about.Name) = $bad.Is }); if ($no) { return $no }; & $hubNone $about.Card "answer $i"; & $hubLeaks (& $hubText 'resources') "answer $i"; & $rest "answer $i" }
+                }
+                foreach ($hubPiece in $hubPieces.Keys) {
+                    Test-WCase "W-resources-bad-$hubPiece" "[$($hubPieces[$hubPiece].Card)] is unavailable by itself when its source gives nothing or an impossible number, the two other cards keep their amounts, and 0 is an amount" { & $hubCase { & $hubBadRun $hubPiece 'Normal' } }
+                    foreach ($layout in 'Simple', 'Developer') { Test-WCase "W-resources-bad-$hubPiece-$layout" "in $layout [$($hubPieces[$hubPiece].Card)] is unavailable by itself when its source gives nothing or an impossible number, the two other cards keep their amounts, and 0 is an amount" { & $hubCase { & $hubBadRun $hubPiece $layout } } }
+                }
+                Test-WCase 'W-resources-low' 'a low Windows commit is told on its own card, also when the memory of the GPU is not known, and a full GPU does not make the commit low' { & $hubCase {
+                    $low = '(?i)\blow\b|nearly full|close to (its|the) limit'; $no = @(& $hubShow 'Normal' @{ Gpu = $null; Commit = [pscustomobject]@{ CommittedBytes = [uint64](127 * 1GB); CommitLimit = [uint64](128 * 1GB) } }); if ($no) { return $no }
+                    & $hubReads 'Windows commit' $low 'a low commit'; & $hubNone 'GPU memory' 'a low commit'; $no = @(& $hubShow 'Normal' @{ Gpu = @('0, Made-Up GPU A, 12200, 12288') }); if ($no) { return $no }; if ((& $hubCard 'Windows commit') -match $low) { 'a full GPU makes the commit low' }; & $hubReads 'GPU memory' '\b11\.9 / 12(\.0)? GB' 'a full GPU'
+                } }
+                foreach ($hubChange in 'closed', 'model', 'state', 'task') {
+                    Test-WCase "W-resources-late-$hubChange" "an answer that was asked for before a change ($hubChange) is not shown after it, and a new reading is" { & $hubCase {
+                        $no = @(& $hubWith 'Normal' @(); & $hubOpen 'Normal' 'resources'; if (-not $script:wLog.Hub.Asked) { & $hubTick }; & $hubAsks 1 'the opening'); if ($no) { return $no }
+                        switch ($hubChange) { 'closed' { Invoke-WPress (& $hubButton 'resources' 'Workspace'); $no = @(& $hubOpen 'Normal' 'resources') } 'model' { $ui.ModelBox.SelectedIndex = 1 } 'state' { Set-State 'Loading' 'Loading' } 'task' { $script:step = @{ Name = 'made-up' } } }; if ($no) { return $no }
+                        Update-Home; & $hubTick; & $hubSay @{ Gpu = @('0, Made-Up GPU A, 5120, 12288') } 0; if ((& $hubText 'resources') -match '\b5(\.0)? / 12') { 'the old answer is shown' }
+                        if ($script:wLog.Hub.Requests.Count -lt 2) { $script:wLog.Hub.Clock += 60000; & $hubTick }; if ($script:wLog.Hub.Requests.Count -ne 2) { return "there are $($script:wLog.Hub.Requests.Count) readings, want 2" }; & $hubSay; foreach ($card in $hubCards) { & $hubReads $card $hubGood[$card] 'the new reading' }
+                    } }
+                }
+                Test-WCase 'W-resources-one' 'the memory is read only for the open view: one reading at a time, no new one for a drawing or a layout, one more after a minute, and none in the tray or after the view closed' { & $hubCase {
+                    foreach ($layout in $layouts) { $no = @(& $hubWith $layout @()); if ($no) { return $no }; Update-Home; Update-Home; & $hubAsks 0 "Home in $layout" }
+                    $no = @(& $hubWith 'Normal' @(); & $entryShade; & $hubOpen 'Normal' 'resources'); if ($no) { return $no }; $no = @(foreach ($n in 1..3) { & $hubTick }); if ($no) { return $no[0] }
+                    foreach ($to in 'Simple', 'Developer', 'Normal') { Select-WLayout $to; Update-Home; & $hubTick }; & $hubAsks 1 'while the first reading runs'; & $hubSay; foreach ($n in 1..3) { & $hubTick }; & $hubAsks 1 'right after the answer'
+                    $script:wLog.Hub.Clock += 60000; foreach ($n in 1..3) { & $hubTick }; & $hubAsks 2 'after one minute'; & $hubSay; & $entryTray; $script:wLog.Hub.Clock += 60000; & $hubTick; & $hubAsks 2 'in the tray'; & $entryShow
+                    Invoke-WPress (& $hubButton 'resources' 'Workspace'); if (& $hubPart 'resources') { 'the view did not close' }; $script:wLog.Hub.Clock += 60000; foreach ($n in 1..3) { & $hubTick }; & $hubAsks 2 'after the view closed'; if ($script:wLog.Calls -ccontains 'Get-MemoryFacts') { 'the slow reading of a start was used' }
+                } }
+                Test-WCase 'W-resources-old' 'a reading that is too old gives no amount any more, a clock that goes back gives no negative age, and a number of the GPU with no time is not used in its place' { & $hubCase {
+                    $no = @(& $hubShow 'Normal'); if ($no) { return $no }; & $hubReads 'GPU memory' $hubGood['GPU memory'] 'a new reading'; $script:wLog.Hub.Clock -= 5000; & $hubTick; if ((& $hubText 'resources') -match '-\d+ (s|m)') { 'the age is negative' }
+                    $script:wLog.Hub.Clock += 605000; & $hubTick; foreach ($card in $hubCards) { & $hubNone $card 'after ten minutes' }
+                    $no = @(& $hubWith 'Normal' @(); & $hubOpen 'Normal' 'resources'); if ($no) { return $no }; $script:gpuMem = @(2048, 12288); & $hubSay @{ Gpu = $null }; & $hubNone 'GPU memory' 'a number with no time'
+                } }
+                Test-WCase 'W-resources-device' 'each amount of the GPU belongs to a named device: another device never shows under the name of the first, and two devices are not added' { & $hubCase {
+                    $no = @(& $hubShow 'Normal'); if ($no) { return $no }; $script:wLog.Hub.Clock += 60000; & $hubTick; & $hubSay @{ Gpu = @('1, Made-Up GPU B, 5120, 24576') }; $said = & $hubCard 'GPU memory'; if (-not $said) { return 'no card' }
+                    if ($said -match '\d GB' -and ($said -notmatch 'Made-Up GPU B' -or $said -notmatch '\b5(\.0)? / 24')) { 'the amount and the device do not belong together' }; if ($said -match 'Made-Up GPU A[^|]*\|[^|]*\b5(\.0)? / 24') { 'the first name has the new amount' }
+                    $no = @(& $hubShow 'Normal' @{ Gpu = @('0, Made-Up GPU A, 1843, 12288', '1, Made-Up GPU B, 5120, 24576') }); if ($no) { return $no }; $said = & $hubText 'resources'; if ($said -match '/ 36|\b6\.8\b') { 'two devices were added' }; & $hubReads 'GPU memory' (@('Made-Up GPU A') + $hubGood['GPU memory']) 'two devices'
+                } }
+                Test-WCase 'W-resources-fail' 'a reading that cannot start or that fails leaves three unavailable cards and a view that still works, and no text of the error is shown or logged' { & $hubCase {
+                    foreach ($way in 'start', 'answer') {
+                        $no = @(& $hubWith 'Normal' @()); if ($no) { return $no }; $script:wLog.Hub.Throw = $way -ceq 'start'; $no = @(& $hubOpen 'Normal' 'resources'); if ($no) { return $no }
+                        if ($way -ceq 'answer') { if (-not $script:wLog.Hub.Requests.Count) { & $hubTick }; if (-not $script:wLog.Hub.Requests.Count) { return 'no reading of the memory was asked for' }; $ask = $script:wLog.Hub.Requests[0]; $ask | Add-Member NoteProperty Problem "made-up-problem at $hubPrivate"; $ask.Failed = $true; $ask.IsCompleted = $true }
+                        & $hubTick; foreach ($card in $hubCards) { & $hubNone $card $way }; & $hubLeaks (& $hubText 'resources') $way; & $hubLeaks ($script:logLines -join ' ') "$way, the log"; Invoke-WPress (& $hubButton 'resources' 'Workspace'); if (& $hubPart 'resources') { "$($way): the view did not close" }
+                    }
+                } }
+                Test-WCase 'W-resources-links' 'Tune memory opens Performance, Server settings opens Server and Choose model opens Choose a model, one time and with no start, and a server that runs is not told as none' { & $hubCase {
+                    foreach ($pair in @('Tune memory', 'Perf'), @('Server settings', 'Server')) {
+                        $no = @(& $hubWith 'Normal' @(); & $hubOpen 'Normal' 'resources'); if ($no) { return $no }; $go = & $hubButton 'resources' $pair[0]; $no = @(& $sheetOn $go "the button [$($pair[0])]"); if ($no) { return $no }; & $hubOpened (& $deedRun { [void]$onClick.Invoke($go, $null) } $false) $pair[1] $pair[0]
+                    }
+                    $no = @(& $hubWith 'Normal' @(); & $hubOpen 'Normal' 'resources'); if ($no) { return $no }; $go = & $hubButton 'resources' 'Choose model'; $no = @(& $sheetOn $go 'the button [Choose model]'); if ($no) { return $no }
+                    Clear-WCalls; $script:wLog.Picks.Clear(); & $watchOn $false; try { [void]$onClick.Invoke($go, $null) } finally { $route = @(& $watchOff) }; & $routeIs $route '' 0 'Choose model'; Get-WCallProblems; if ($script:wLog.Picks.Count) { 'a model was chosen' }; if (-not (& $sheetPart 'model') -or (& $hubPart 'resources')) { 'Choose model opened the wrong view' }
+                    $no = @(& $hubWith 'Normal' @()); if ($no) { return $no }; & $serverIs $true; $no = @(& $hubOpen 'Normal' 'resources'); if ($no) { return $no }; if ((& $hubText 'resources').Contains('No active model')) { 'a server runs, and the view says that none does' }
+                } }
+                Test-WCase 'W-resources-tick' 'the 300 ms timer of Forge takes the answer of a reading, in one place, beside its other work' {
+                    $ticks = @(foreach ($statement in $statements) { if ($statement -is [Management.Automation.Language.PipelineAst]) { $statement.FindAll({ param($node) $node -is [Management.Automation.Language.InvokeMemberExpressionAst] -and $node.Member.Extent.Text -ceq 'Add_Tick' -and $node.Expression.Extent.Text -ceq '$taskTimer' }, $true) } })
+                    if ($ticks.Count -ne 1) { return "the timer has $($ticks.Count) handlers" }
+                    foreach ($name in 'Update-Tasks', 'Update-HomeMemory') { $count = @($ticks[0].FindAll({ param($node) $node -is [Management.Automation.Language.CommandAst] }, $true) | Where-Object { $_.GetCommandName() -ceq $name }).Count; if ($count -ne 1) { "$name runs $count times in it, want 1" } }
+                }
+                # 9i. Where a reading of the memory comes from, whom it belongs to and how old it is, and which job a button of Activity is for. Eight more names of
+                # Forge are part of the agreement: homeMemoryQuery is the fixed reader, a block that gets the path of the tool and gives back At, Gpu, Commit and
+                # Ram as the sources gave them; Step-HomeMemoryWork moves the one reading of Windows, which is in homeMemoryWork, and homeMemoryNext waits for it;
+                # Stop-HomeMemoryWork ends it with Forge; homeMemoryNewSpace and homeMemoryNewShell are the blocks that make its two parts. No case makes a
+                # PowerShell, a query or a program: the reader runs with a made-up query and no tool, and the work is made of parts that only count.
+                $gaugeGood = { @{ Win32_PerfFormattedData_PerfOS_Memory = @([pscustomobject]@{ CommittedBytes = [uint64](46 * 1GB); CommitLimit = [uint64](128 * 1GB) })
+                    # the virtual amounts are others on purpose: they are no Windows commit
+                    Win32_OperatingSystem = @([pscustomobject]@{ FreePhysicalMemory = [uint64](44 * 1MB); TotalVisibleMemorySize = [uint64](64 * 1MB); FreeVirtualMemory = [uint64](7 * 1MB); TotalVirtualMemorySize = [uint64](300 * 1MB) }) } }
+                # Runs the real reader one time. Its commands are looked at first: only the query and the tool that it got, and no method. The made-up query must
+                # be the one that is found. A reader that is only a text is looked at and never run.
+                $gaugeRun = {
+                    $script:wLog.Hub.Cim = [Collections.Generic.List[string]]::new(); $script:wLog.Hub.Answer = $null; $gaugeBlock = $script:homeMemoryQuery
+                    $gaugeTree = if ($gaugeBlock -is [scriptblock]) { $gaugeBlock.Ast } else { [Management.Automation.Language.Parser]::ParseInput([string]$script:homeMemoryText, [ref]$null, [ref]$null) }
+                    $gaugeCalls = @($gaugeTree.FindAll({ param($node) $node -is [Management.Automation.Language.CommandAst] }, $true))
+                    if ($gaugeBlock -isnot [scriptblock]) {
+                        $gaugeAsks = @($gaugeCalls | Where-Object { $_.GetCommandName() -ceq 'Get-CimInstance' } | ForEach-Object { "$($_.CommandElements[1].Extent.Text) for $($_.CommandElements[3].Extent.Text)" }) -join ' ; '
+                        $gaugeCasts = @($gaugeTree.FindAll({ param($node) $node -is [Management.Automation.Language.ConvertExpressionAst] -and $node.Type.TypeName.Name -ceq 'uint64' }, $true) | ForEach-Object { $_.Child.Extent.Text }) -join ' ; '
+                        return "the reader is a text that no check can run; it asks for [$gaugeAsks] and makes a number of [$gaugeCasts], also when there is none"
+                    }
+                    foreach ($gaugeCall in $gaugeCalls) { if ($gaugeCall.GetCommandName() -cne 'Get-CimInstance' -and -not ($gaugeCall.InvocationOperator -eq 'Ampersand' -and $gaugeCall.CommandElements[0].Extent.Text -ceq '$tool')) { return 'the reader runs another command, so it was not tried' } }
+                    if ($gaugeTree.Find({ param($node) $node -is [Management.Automation.Language.InvokeMemberExpressionAst] }, $true)) { return 'the reader calls a method, so it was not tried' }
+                    & {
+                        $gaugeFake = { param($ClassName, $Property, $OperationTimeoutSec, $ErrorAction)
+                            $script:wLog.Hub.Cim.Add("$ClassName $(@($Property | Sort-Object) -join ',') limit $([int]$OperationTimeoutSec -gt 0)")
+                            if ($script:wLog.Hub.Made[$ClassName] -is [string]) { throw 'made-up-problem at C:\made-up\private' }; foreach ($gaugeOne in $script:wLog.Hub.Made[$ClassName]) { $gaugeOne }
+                        }
+                        ${function:Get-CimInstance} = $gaugeFake; $gaugeFound = Get-Command Get-CimInstance
+                        if ($gaugeFound.CommandType -ne 'Function' -or $gaugeFound.ScriptBlock.ToString() -cne $gaugeFake.ToString() -or -not [object]::ReferenceEquals($gaugeFound.ScriptBlock, (Get-Item 'function:Get-CimInstance').ScriptBlock)) { return 'the made-up query is not the one that is found, so the reader was not tried' }
+                        Get-CimInstance 'made-up-class' 'made-up'; if (($script:wLog.Hub.Cim -join ';') -cne 'made-up-class made-up limit False') { return 'the made-up query does not answer, so the reader was not tried' }; $script:wLog.Hub.Cim.Clear()
+                        $script:wLog.Hub.Answer = @(& $gaugeBlock '')[-1]
+                    }
+                }
+                # The texts of the part System resources on Home after a new drawing. Home stays there under an open view, so this also works then.
+                $gaugeHome = { Update-Home; $root.UpdateLayout(); @(foreach ($gaugeLine in $ui.HomeGpuText, $ui.HomeCommitText, $ui.HomeRamText, $ui.HomeMemoryText) { if (Test-WShown $gaugeLine) { $gaugeLine.Text } else { 'not there' } }) -join ' | ' }
+                # One amount as a whole: the used and the total number and nothing else, or with nothing wanted the words that there is none, with no number
+                $gaugeFits = { param([string]$gaugeSaid, [string[]]$gaugeWant)
+                    if (-not $gaugeWant) { return $gaugeSaid -cmatch '\A(-|Unavailable|Reading now|Not read yet)\z' }
+                    $gaugeParts = @(foreach ($gaugeOne in $gaugeWant) { [regex]::Escape($gaugeOne) + $(if (-not $gaugeOne.Contains('.')) { '(\.0)?' }) }); return $gaugeSaid -cmatch "\A$($gaugeParts[0]) / $($gaugeParts[1]) GB\z"
+                }
+                $gaugeNames = @{ 'GPU memory' = 'Gpu'; 'Windows commit' = 'Commit'; 'Available RAM' = 'Ram' }; $gaugeFull = @{ 'GPU memory' = '1.8', '12'; 'Windows commit' = '46', '128'; 'Available RAM' = '44', '64' }
+                $gaugeNoGpu = @{ 'GPU memory' = $null }; $gaugeGone = @{ 'GPU memory' = $null; 'Windows commit' = $null; 'Available RAM' = $null }
+                # The real field of one amount and its bar, on the view or on Home, as they are now
+                $gaugeSpots = { param([string]$gaugeOf, [string]$gaugeCard) $gaugeKey = $gaugeNames[$gaugeCard]; if ($gaugeOf -ceq 'Home') { $ui["Home$($gaugeKey)Text"], $ui["Home$($gaugeKey)Bar"] } else { $ui["$($gaugeKey)CardText"], $ui["$($gaugeKey)CardBar"] } }
+                $gaugeField = { param([string]$gaugeOf, [string]$gaugeCard, [string[]]$gaugeWant, [string]$what)
+                    $gaugeLine, $gaugeBar = & $gaugeSpots $gaugeOf $gaugeCard; $gaugeAsk = if ($gaugeWant) { "$($gaugeWant -join ' / ') GB" } else { 'no amount' }
+                    if (-not (Test-WShown $gaugeLine)) { "$($what): the amount of [$gaugeCard] is not in view ($gaugeOf)" } elseif (-not (& $gaugeFits $gaugeLine.Text $gaugeWant)) { "$($what): [$gaugeCard] reads [$($gaugeLine.Text)] and not [$gaugeAsk] ($gaugeOf)" }
+                    $gaugeHas = Test-WShown $gaugeBar; if ($gaugeHas -ne [bool]$gaugeWant) { "$($what): the bar of [$gaugeCard] is in view: $gaugeHas ($gaugeOf)" } elseif ($gaugeWant -and [Math]::Abs($gaugeBar.Value - 100 * [double]$gaugeWant[0] / [double]$gaugeWant[1]) -gt 0.5) { "$($what): the bar of [$gaugeCard] has another amount ($gaugeOf)" }
+                }
+                # All three amounts, each in its own field: the ones of a good reading, but others or none where the list says so. Home is drawn first.
+                $gaugeAll = { param([string]$what, [string]$gaugeOf = 'view', [hashtable]$gaugeBut = @{})
+                    if ($gaugeOf -ceq 'Home') { Update-Home; $root.UpdateLayout() }
+                    foreach ($card in $hubCards) {
+                        if ($gaugeBut.ContainsKey($card)) { & $gaugeField $gaugeOf $card $gaugeBut[$card] $what } else { & $gaugeField $gaugeOf $card $gaugeFull[$card] $what; if ($gaugeOf -cne 'Home') { & $hubReads $card $hubGood[$card] $what } }
+                    }
+                }
+                # A wrong amount in a made-up answer. The way [limit ...] is about the total, any other one about the used or free amount.
+                $gaugeSpoil = { param($gaugeOne, [string]$gaugeUsed, [string]$gaugeLimit, [string]$gaugeWay)
+                    $gaugeName = if ($gaugeWay.StartsWith('limit ')) { $gaugeLimit } else { $gaugeUsed }
+                    switch -CaseSensitive ($gaugeWay -creplace '^limit ') {
+                        'zero' { $gaugeOne.$gaugeUsed = [uint64]0 } 'full' { $gaugeOne.$gaugeUsed = $gaugeOne.$gaugeLimit } 'above' { $gaugeOne.$gaugeUsed = [uint64]($gaugeOne.$gaugeLimit + 1) } 'nothing' { $gaugeOne.$gaugeUsed = [uint64]0; $gaugeOne.$gaugeLimit = [uint64]0 }
+                        'missing' { $gaugeOne.PSObject.Properties.Remove($gaugeName) } 'empty' { $gaugeOne.$gaugeName = $null } 'text' { $gaugeOne.$gaugeName = [string]$gaugeOne.$gaugeName } 'yes' { $gaugeOne.$gaugeName = $true }
+                        'part' { $gaugeOne.$gaugeName = [double]$gaugeOne.$gaugeName + 0.5 } 'below' { $gaugeOne.$gaugeName = [long]-1 }
+                    }
+                }
+                $gaugeWrong = 'missing', 'empty', 'text', 'yes', 'part', 'below', 'above', 'nothing', 'limit missing', 'limit empty', 'limit text', 'limit yes', 'limit part', 'limit below'
+                $gaugeSides = @{ Card = 'Windows commit'; Part = 'Commit'; Of = 'Win32_PerfFormattedData_PerfOS_Memory'; Used = 'CommittedBytes'; Limit = 'CommitLimit' }, @{ Card = 'Available RAM'; Part = 'Ram'; Of = 'Win32_OperatingSystem'; Used = 'FreePhysicalMemory'; Limit = 'TotalVisibleMemorySize' }
+                # One more minute, and a new reading with this answer
+                $gaugeNext = { param([hashtable]$gaugeParts = @{}) $gaugeHad = $script:wLog.Hub.Requests.Count; $script:wLog.Hub.Clock += 60000; & $hubTick; if ($script:wLog.Hub.Requests.Count -ne $gaugeHad + 1) { return "there are $($script:wLog.Hub.Requests.Count) readings, want $($gaugeHad + 1)" }; & $hubSay $gaugeParts }
+                $gaugeLoad = { param([string]$gaugeText = 'load 1', [string]$gaugeFor = 'SpeedTest') New-LaunchRecord $gaugeFor "$($hubPrivate)llama-server.exe --api-key $hubSecret" $null $gaugeText }
+                Test-WCase 'W-measure-source' 'the reader asks Windows one time for the commit in its own counters and one time for the RAM, each with a time limit, no amount of the virtual memory is shown as the commit, and the reading in the background runs this same reader' { & $hubCase {
+                    $script:wLog.Hub.Made = & $gaugeGood; $no = @(& $gaugeRun); if ($no) { return $no }; $asks = @($script:wLog.Hub.Cim | Sort-Object) -join ' ; '
+                    if ($asks -cne 'Win32_OperatingSystem FreePhysicalMemory,TotalVisibleMemorySize limit True ; Win32_PerfFormattedData_PerfOS_Memory CommitLimit,CommittedBytes limit True') { "the reader asked for [$asks]" }
+                    $got = $script:wLog.Hub.Answer; if ($got.At -isnot [datetime] -or $got.At.Kind -ne 'Utc') { 'the answer has no time in UTC' }; if ($got.Gpu) { 'the answer has a graphics card, and there was no tool' }
+                    $no = @(& $hubShow 'Normal' @{ Commit = $got.Commit; Ram = $got.Ram }); if ($no) { return $no }; & $gaugeAll 'the answer of the reader'
+                    $adds = @((Get-Item 'function:Step-HomeMemoryWork').ScriptBlock.Ast.FindAll({ param($node) $node -is [Management.Automation.Language.InvokeMemberExpressionAst] -and $node.Member.Extent.Text -ceq 'AddScript' }, $true) | ForEach-Object { $_.Arguments[0].Extent.Text }) -join ' ; '; if ($adds -cne '$script:homeMemoryQuery.ToString()') { "the work in the background runs [$adds]" }
+                } }
+                Test-WCase 'W-measure-zero' 'a counter that is 0 is shown as 0, and a counter that is missing, empty, a text, a yes, a part of a number, below 0, above its limit, there two times or that fails is unavailable by itself, from the reader to the card' { & $hubCase {
+                    $script:wLog.Hub.Made = & $gaugeGood; $no = @(& $gaugeRun); if ($no) { return $no }; $no = @(& $hubShow 'Normal'); if ($no) { return $no }
+                    foreach ($about in $gaugeSides) { foreach ($way in @('zero', 'full') + $gaugeWrong + @('twice', 'none', 'error')) {
+                        $script:wLog.Hub.Made = & $gaugeGood; $one = $script:wLog.Hub.Made[$about.Of][0]
+                        switch -CaseSensitive ($way) { 'twice' { $script:wLog.Hub.Made[$about.Of] = @($one, $one) } 'none' { $script:wLog.Hub.Made[$about.Of] = @() } 'error' { $script:wLog.Hub.Made[$about.Of] = 'error' } default { & $gaugeSpoil $one $about.Used $about.Limit $way } }
+                        $no = @(& $gaugeRun); if ($no) { return $no }; $what = "$($about.Card), $way"; $got = $script:wLog.Hub.Answer; $no = @(& $gaugeNext @{ Commit = $got.Commit; Ram = $got.Ram }); if ($no) { return $no }
+                        $total = $gaugeFull[$about.Card][1]; $but = @{ $about.Card = $(switch -CaseSensitive ($way) { 'zero' { '0', $total } 'full' { $total, $total } default { $null } }) }
+                        & $gaugeAll $what 'view' $but; if ($way -cnotin 'zero', 'full') { & $hubNone $about.Card $what }; & $hubLeaks (& $hubText 'resources') $what
+                    } }
+                } }
+                Test-WCase 'W-measure-cards' 'in an answer that Forge got each of the three amounts can be 0, on the card and on Home, and one that is no whole number, is missing, is below 0 or does not fit its total is unavailable there while the two others stay' { & $hubCase {
+                    $no = @(& $hubShow 'Normal'); if ($no) { return $no }; $made = & $gaugeGood; $give = @{ Gpu = @('0, Made-Up GPU A, 0, 12288') }; foreach ($about in $gaugeSides) { $one = $made[$about.Of][0]; & $gaugeSpoil $one $about.Used $about.Limit 'zero'; $give[$about.Part] = $one }
+                    $no = @(& $gaugeNext $give); if ($no) { return $no }; $zero = @{}; foreach ($card in $hubCards) { $zero[$card] = '0', $gaugeFull[$card][1] }; foreach ($of in 'view', 'Home') { & $gaugeAll 'three times 0' $of $zero }
+                    foreach ($line in '0, Made-Up GPU A, [N/A], 12288', '0, Made-Up GPU A, , 12288', '0, Made-Up GPU A, 1843.5, 12288', '0, Made-Up GPU A, -1, 12288', '0, Made-Up GPU A, 12289, 12288', '0, Made-Up GPU A, 1843, [N/A]', '0, Made-Up GPU A, 1843, ', '0, Made-Up GPU A, 1843, 12288.5', '0, Made-Up GPU A, 1843, -1', '0, Made-Up GPU A, 0, 0') {
+                        $no = @(& $gaugeNext @{ Gpu = @($line) }); if ($no) { return $no }; & $hubNone 'GPU memory' "[$line]"; foreach ($of in 'view', 'Home') { & $gaugeAll "[$line]" $of $gaugeNoGpu } }
+                    foreach ($about in $gaugeSides) { foreach ($way in $gaugeWrong) {
+                        $one = (& $gaugeGood)[$about.Of][0]; & $gaugeSpoil $one $about.Used $about.Limit $way; $what = "$($about.Card), $way"; $no = @(& $gaugeNext @{ $about.Part = $one }); if ($no) { return $no }; & $hubNone $about.Card $what; foreach ($of in 'view', 'Home') { & $gaugeAll $what $of @{ $about.Card = $null } }
+                    } }
+                    $no = @(& $gaugeNext); if ($no) { return $no }; foreach ($of in 'view', 'Home') { & $gaugeAll 'a good answer after them' $of }
+                } }
+                # What the work of a reading finds when the timer comes: how often each request was told to stop. A stand-in takes the place of the work.
+                foreach ($gaugeWay in 'closed', 'tray', 'small', 'model', 'load', 'late') {
+                    Test-WCase "W-measure-order-$gaugeWay" "a reading that does not count any more ($gaugeWay) is told to stop before its work goes one step on, so a reader that waits cannot start, and one that counts goes on" { & $hubCase {
+                        $small = $win.ReadLocalValue([Windows.Window]::WindowStateProperty); $script:wLog.Hub.Pump = [Collections.Generic.List[string]]::new()
+                        try {
+                            $no = @(& $hubWith 'Normal' @(); & $entryShade); if ($no) { return $no }; $script:speedTest = [pscustomobject]@{ Name = 'made-up' }; & $gaugeLoad; $no = @(& $hubOpen 'Normal' 'resources'; & $hubAsks 1 'the opening'); if ($no) { return $no }
+                            Use-WStandIn @{ 'Step-HomeMemoryWork' = { $script:wLog.Hub.Pump.Add(@($script:wLog.Hub.Requests | ForEach-Object Stopped) -join ',') } } {
+                                & $hubTick; if (($script:wLog.Hub.Pump -join '|') -cne '0') { "a reading that counts: the work saw the stops [$($script:wLog.Hub.Pump -join '|')], want [0]" }
+                                switch ($gaugeWay) { 'closed' { Invoke-WPress (& $hubButton 'resources' 'Workspace') } 'tray' { & $entryTray } 'small' { $win.WindowState = 'Minimized' } 'model' { $ui.ModelBox.SelectedIndex = 1 } 'load' { & $gaugeLoad 'load 2' } 'late' { $script:wLog.Hub.Clock += 20001 } }
+                                $script:wLog.Hub.Pump.Clear(); & $hubTick; if (($script:wLog.Hub.Pump -join '|') -cne '1') { "after the change the work saw the stops [$($script:wLog.Hub.Pump -join '|')], want [1]" }; & $hubAsks 1 'after the change'
+                            }
+                        } finally { if ([object]::ReferenceEquals($small, [Windows.DependencyProperty]::UnsetValue)) { $win.ClearValue([Windows.Window]::WindowStateProperty) } else { $win.WindowState = $small }; $script:speedTest = $null; if ($gaugeWay -ceq 'tray') { & $entryShow } }
+                    } }
+                }
+                Test-WCase 'W-measure-load' 'an answer that was asked for before the next load of a speed test, or before its load was ready, is not shown after it, a new reading is, and a drawing or a layout asks for none' { & $hubCase { try {
+                    foreach ($way in 'next', 'ready') {
+                        $no = @(& $hubWith 'Normal' @()); if ($no) { return $no }; $script:speedTest = [pscustomobject]@{ Name = 'made-up' }; & $gaugeLoad; $no = @(& $hubOpen 'Normal' 'resources'; & $hubAsks 1 "$($way): the opening"); if ($no) { return $no }
+                        foreach ($to in 'Simple', 'Developer', 'Normal') { Select-WLayout $to; Update-Home; & $hubTick }; & $hubAsks 1 "$($way): drawings of the same load"
+                        if ($way -ceq 'next') { & $gaugeLoad 'load 2' } else { Set-LaunchResult 'SpeedTest' 'ready' }
+                        & $hubSay @{ Gpu = @('0, Made-Up GPU A, 5120, 12288') } 0; & $gaugeAll "$($way): the old answer" 'view' $gaugeGone; & $gaugeAll "$($way): the old answer" 'Home' $gaugeGone
+                        $no = @(& $gaugeNext); if ($no) { $no | ForEach-Object { "$($way): $_" }; continue }; foreach ($of in 'view', 'Home') { & $gaugeAll "$($way): the new reading" $of }
+                    }
+                } finally { $script:speedTest = $null } } }
+                Test-WCase 'W-measure-home' 'Home does not keep the amounts of the load before: the next load of a test, or a load that got ready, takes them away, and Home asks for no reading' { & $hubCase { try {
+                    foreach ($way in 'next', 'ready') {
+                        $no = @(& $hubWith 'Normal' @()); if ($no) { return $no }; $script:speedTest = [pscustomobject]@{ Name = 'made-up' }; & $gaugeLoad; $no = @(& $hubOpen 'Normal' 'resources'); if ($no) { return $no }; & $hubSay
+                        Invoke-WPress (& $hubButton 'resources' 'Workspace'); & $gaugeAll "$($way): the same load" 'Home'; if ((& $gaugeHome) -notmatch '03:04:05 UTC') { "$($way): Home does not have the time of the same load" }
+                        if ($way -ceq 'next') { & $gaugeLoad 'load 2' } else { Set-LaunchResult 'SpeedTest' 'ready' }; & $gaugeAll "$($way): the amounts from before" 'Home' $gaugeGone; if ((& $gaugeHome) -match 'UTC') { "$($way): Home shows the time from before" }; & $hubAsks 1 "$($way): Home"
+                        $no = @(& $hubOpen 'Normal' 'resources'; & $hubAsks 2 "$($way): the next opening"); if ($no) { return $no }; & $hubSay; foreach ($of in 'view', 'Home') { & $gaugeAll "$($way): the next opening" $of }
+                    }
+                } finally { $script:speedTest = $null } } }
+                Test-WCase 'W-measure-late' 'a good answer that is first seen after the 20 seconds of its reading is not used, not on the cards and not on Home, and the next reading is' { & $hubCase {
+                    $no = @(& $hubWith 'Normal' @(); & $hubOpen 'Normal' 'resources'; & $hubAsks 1 'the opening'); if ($no) { return $no }; $script:wLog.Hub.Clock += 20001; & $hubSay @{} 0
+                    foreach ($card in $hubCards) { & $hubNone $card 'the late answer' }; & $gaugeAll 'the late answer' 'view' $gaugeGone; & $gaugeAll 'the late answer' 'Home' $gaugeGone; if ((& $hubText 'resources').Contains('03:04:05')) { 'the time of the late answer is shown' }; $script:wLog.Hub.Clock += 40000; & $hubTick; & $hubAsks 2 'after a minute'; & $hubSay; foreach ($of in 'view', 'Home') { & $gaugeAll 'the next reading' $of }
+                    $no = @(& $hubWith 'Normal' @(); & $hubOpen 'Normal' 'resources'); if ($no) { return $no }; $script:wLog.Hub.Clock += 20001; & $hubSay @{} 0; Invoke-WPress (& $hubButton 'resources' 'Workspace'); & $gaugeAll 'the late answer, with the view closed' 'Home' $gaugeGone; if ((& $gaugeHome) -match 'UTC') { 'Home shows the time of the late answer' }
+                } }
+                Test-WCase 'W-measure-age' 'the age of a reading counts from when it was asked for, a reading older than one minute is told as that in the view and on Home, and it goes away after three minutes' { & $hubCase {
+                    # each look wants the three real amounts and the time of the reading in both places, so an empty part is no pass
+                    $aged = { param([string]$what, [bool]$old, [string[]]$from = @('view', 'Home'))
+                        foreach ($of in $from) {
+                            & $gaugeAll $what $of; $said = if ($of -ceq 'Home') { & $gaugeHome } else { & $hubText 'resources' }; if (-not $said.Contains('03:04:05 UTC')) { "$($what): the time of the reading is not told ($of)" }
+                            if (($said -match '(?i)older than (a|one) minute') -ne $old) { "$($what): told as older than a minute: $(-not $old) ($of)" }
+                        }
+                    }
+                    $no = @(& $hubWith 'Normal' @(); & $hubOpen 'Normal' 'resources'); if ($no) { return $no }; $script:wLog.Hub.Clock += 15000; & $hubSay @{} 0; & $aged 'an answer after 15 s' $false; if ((& $hubText 'resources') -notmatch '\b15 (s|seconds) ago') { 'an answer that came after 15 s does not have this age' }
+                    $script:wLog.Hub.Clock += 40000; & $hubTick; & $aged 'a reading of 55 s' $false; if ((& $hubText 'resources') -notmatch '\b55 (s|seconds) ago') { 'a reading of 55 s does not have this age' }; & $hubAsks 1 'after 55 s'
+                    $script:wLog.Hub.Clock += 10000; & $hubTick; & $hubAsks 2 'after 65 s'; & $aged 'a reading of 65 s while the next one runs' $true
+                    Invoke-WPress (& $hubButton 'resources' 'Workspace'); & $aged 'a reading of 65 s, with the view closed' $true @('Home'); $script:wLog.Hub.Clock += 114999; & $aged 'a reading just before three minutes' $true @('Home')
+                    $script:wLog.Hub.Clock += 1; & $gaugeAll 'a reading of three minutes' 'Home' $gaugeGone; if ((& $gaugeHome) -match 'UTC') { 'Home keeps the time of a reading of three minutes' }
+                    $no = @(& $hubOpen 'Normal' 'resources'; & $hubAsks 3 'the next opening'); if ($no) { return $no }; & $gaugeAll 'a reading of three minutes' 'view' $gaugeGone; & $hubSay; & $aged 'the next reading' $false
+                } }
+                Test-WCase 'W-measure-gpu' 'when one line of two graphics cards is wrong, or both have one index, no card is shown as the only one, not in the view and not on Home, the commit and the RAM stay, and one or two good lines are shown' { & $hubCase {
+                    $a = '0, Made-Up GPU A, 1843, 12288'; $no = @(& $hubShow 'Normal'); if ($no) { return $no }
+                    foreach ($bad in '1, Made-Up GPU B, [N/A], 24576', '1, Made-Up GPU B, 25000, 24576', '1, Made-Up GPU B, 5120, 0', '1, Made-Up GPU B', 'made-up-problem', '0, Made-Up GPU B, 5120, 24576') { foreach ($lines in @($a, $bad), @($bad, $a)) {
+                        $no = @(& $gaugeNext @{ Gpu = $lines }); if ($no) { return $no }; & $hubNone 'GPU memory' "[$bad]"; if ((& $hubText 'resources') -match 'Made-Up GPU') { "[$bad]: a device is named" }
+                        foreach ($of in 'view', 'Home') { & $gaugeAll "[$($lines -join ' and ')]" $of $gaugeNoGpu }; if ((& $gaugeHome) -match '(?i)Made-Up GPU|\bdevices?\b') { "[$bad]: Home tells of a device" }
+                    } }
+                    $no = @(& $gaugeNext); if ($no) { return $no }; foreach ($of in 'view', 'Home') { & $gaugeAll 'one good line' $of }
+                    $no = @(& $gaugeNext @{ Gpu = @($a, '1, Made-Up GPU B, 5120, 24576') }); if ($no) { return $no }; & $gaugeAll 'two good lines'; $said = & $hubText 'resources'; if ($said -notmatch 'Made-Up GPU A' -or $said -notmatch 'Made-Up GPU B[^|]*\b5(\.0)? / 24') { 'two good lines are not both shown' }
+                    Update-Home; $root.UpdateLayout(); foreach ($card in 'Windows commit', 'Available RAM') { & $gaugeField 'Home' $card $gaugeFull[$card] 'two good lines' }; $line, $bar = & $gaugeSpots 'Home' 'GPU memory'; if ($line.Text -cne '2 devices' -or -not (Test-WShown $line) -or (Test-WShown $bar)) { 'Home does not tell of two devices' }
+                } }
+                # The part about the model on System resources: its title and its text, when they are in view
+                $gaugeModel = { $root.UpdateLayout(); @(foreach ($gaugeLine in $ui.ResourcesModel, $ui.ResourcesModelText) { if (Test-WShown $gaugeLine) { $gaugeLine.Text } }) -join ' | ' }
+                $gaugeLoads = '(?i)\bloads (a|its) model\b'; $gaugeUses = '(?i)\b(uses|has) (a|its) model\b'
+                foreach ($gaugeTest in @{ Id = 'speed'; Var = 'speedTest'; For = 'SpeedTest'; Words = '(?i)speed test' }, @{ Id = 'setup'; Var = 'test'; For = 'SetupTest'; Words = '(?i)\bsetup\b' }) {
+                    Test-WCase "W-measure-model-$($gaugeTest.Id)" "while a test runs its own server ($($gaugeTest.Id)) System resources names the test and says if it loads or uses a model, not that there is no active model and not that the server of the Server page runs" { & $hubCase { try {
+                        foreach ($stage in 'loading', 'ready', 'other') {
+                            $no = @(& $hubWith 'Normal' @()); if ($no) { return $no }; Set-Variable -Name $gaugeTest.Var -Value ([pscustomobject]@{ Name = 'made-up' }) -Scope Script
+                            & $gaugeLoad '' $(if ($stage -ceq 'other') { 'Start' } else { $gaugeTest.For }); if ($stage -cne 'loading') { Set-LaunchResult $script:lastLaunch.For 'ready' }; $no = @(& $hubOpen 'Normal' 'resources'); if ($no) { return $no }; $said = & $gaugeModel
+                            if ($said.Contains('No active model')) { "$($stage): says that there is no active model" }; if ($said -notmatch $gaugeTest.Words) { "$($stage): does not name the test" }; if ($said.Contains('A server runs now')) { "$($stage): tells the test as the server" }
+                            if (($said -match $gaugeLoads) -ne ($stage -ceq 'loading')) { "$($stage): says that it loads a model: $($said -match $gaugeLoads)" }; if (($said -match $gaugeUses) -ne ($stage -ceq 'ready')) { "$($stage): says that it uses a model: $($said -match $gaugeUses)" }; & $hubLeaks (& $hubText 'resources') $stage
+                        }
+                    } finally { Set-Variable -Name $gaugeTest.Var -Value $null -Scope Script } } }
+                }
+                Test-WCase 'W-measure-model-none' 'with only a start from before System resources says that there is no active model, and with a server that runs it says that' { & $hubCase {
+                    foreach ($for in 'Start', 'SpeedTest', 'SetupTest') { $no = @(& $hubWith 'Normal' @()); if ($no) { return $no }; & $gaugeLoad '' $for; Set-LaunchResult $for 'ready'; $no = @(& $hubOpen 'Normal' 'resources'); if ($no) { return $no }; if (-not (& $gaugeModel).Contains('No active model')) { "$($for): a start from before counts as a model that runs" } }
+                    $no = @(& $hubWith 'Normal' @()); if ($no) { return $no }; & $serverIs $true; $no = @(& $hubOpen 'Normal' 'resources'); if ($no) { return $no }; $said = & $gaugeModel; if ($said.Contains('No active model') -or $said -notmatch '(?i)\bserver\b') { 'a server that runs is not told' }
+                } }
+                Test-WCase 'W-measure-hint' 'each way into System resources says that the memory is read each minute and not one time, and the view names the sources and how often it reads' { & $hubCase {
+                    $told = { param([string]$help, [string]$what) if ($help -match '(?i)\bone time\b|\bonce\b') { "$($what): says that it reads one time" }; if ($help -notmatch '(?i)\bminute\b') { "$($what): does not say that it reads each minute" } }
+                    $no = @(& $hubWith 'Normal' @()); if ($no) { return $no }; & $told (Get-WHelp (Find-WButton 'Inspect')) 'Home'; $no = @(& $sheetOpen 'Normal' 'actions' $false); if ($no) { return $no }; & $told (Get-WHelp (& $sheetButton 'actions' 'Review memory')) 'Quick actions'
+                    $no = @(& $hubWith 'Normal' @(); & $hubOpen 'Normal' 'activity'); if ($no) { return $no }; & $told (Get-WHelp (& $hubButton 'activity' 'View resources')) 'Activity'
+                    $no = @(& $hubShow 'Normal'); if ($no) { return $no }; $said = & $hubText 'resources'; if ($said -notmatch '(?i)\bNVIDIA tool\b' -or $said -notmatch '(?i)\bWindows gives\b') { 'the view does not name the sources' }; if ($said -notmatch '(?i)\beach minute\b') { 'the view does not say how often it reads' }
+                } }
+                # The work itself, with parts that only count. $gaugeSafe comes before each case that gives the real work something to do: the code of the work is
+                # looked at first, and it may make its two parts only with the two blocks homeMemoryNewSpace and homeMemoryNewShell. Then made-up blocks take their
+                # place, which count each try first. Without that nothing is tried, so no case can come to a real PowerShell, also when a rule of the work is broken.
+                $gaugeSpace = { param([string]$gaugeState) $gaugeMade = [pscustomobject]@{ RunspaceStateInfo = [pscustomobject]@{ State = $gaugeState }; Opens = 0; Closes = 0; Gone = 0 }
+                    $gaugeMade | Add-Member ScriptMethod OpenAsync { $this.Opens++; $this.RunspaceStateInfo.State = 'Opening' }; $gaugeMade | Add-Member ScriptMethod CloseAsync { $this.Closes++; $this.RunspaceStateInfo.State = 'Closing' }; $gaugeMade | Add-Member ScriptMethod Dispose { $this.Gone++ }; return $gaugeMade }
+                $gaugeShell = { $gaugeMade = [pscustomobject]@{ Runspace = $null; Script = ''; Given = @(); Begins = 0; Runs = [pscustomobject]@{ IsCompleted = $false }; Stops = 0; Ends = 0; Gone = 0; Answer = $null; Stopping = [pscustomobject]@{ IsCompleted = $false } }
+                    $gaugeMade | Add-Member ScriptMethod AddScript { $this.Script += [string]$args[0]; return $this }; $gaugeMade | Add-Member ScriptMethod AddArgument { $this.Given += , $args[0]; return $this }; $gaugeMade | Add-Member ScriptMethod BeginInvoke { $this.Begins++; return $this.Runs }
+                    $gaugeMade | Add-Member ScriptMethod BeginStop { $this.Stops++; return $this.Stopping }; $gaugeMade | Add-Member ScriptMethod EndStop { $this.Ends++ }; $gaugeMade | Add-Member ScriptMethod EndInvoke { return $this.Answer }; $gaugeMade | Add-Member ScriptMethod Dispose { $this.Gone++ }; return $gaugeMade }
+                $gaugeWork = { param($gaugeFor, [string]$gaugeStage, [string]$gaugeState, $gaugeRuns = $null) $script:homeMemoryWork = @{ Request = $gaugeFor; Space = (& $gaugeSpace $gaugeState); Shell = $gaugeRuns; Run = $(if ($gaugeRuns) { $gaugeRuns.Runs }); Stop = $null; Stage = $gaugeStage }; return $script:homeMemoryWork }
+                # Each place in a piece of code that could make or start something: a static method, and a command that is not one of the few that this part has
+                $gaugeSites = { param($gaugeTree)
+                    foreach ($gaugeCall in $gaugeTree.FindAll({ param($node) $node -is [Management.Automation.Language.InvokeMemberExpressionAst] -and $node.Static }, $true)) { "$($gaugeCall.Expression.Extent.Text)::$($gaugeCall.Member.Extent.Text)" }
+                    foreach ($gaugeCall in $gaugeTree.FindAll({ param($node) $node -is [Management.Automation.Language.CommandAst] }, $true)) {
+                        $gaugeName = $gaugeCall.CommandElements[0].Extent.Text
+                        if ($gaugeCall.InvocationOperator -eq 'Unknown' -and $gaugeName -cmatch '^(Step|Stop|Test|Get|Set|Update)-(Home|Window|Resource)\w+$') { continue }
+                        if ($gaugeCall.InvocationOperator -eq 'Ampersand' -and $gaugeName -cin '$script:homeMemoryClock', '$script:homeMemoryRead', '$script:homeMemoryNewSpace', '$script:homeMemoryNewShell') { continue }; "the command $gaugeName"
+                    }
+                }
+                $gaugeSafe = {
+                    $script:wLog.Hub.Tried = @{ Spaces = 0; Shells = 0 }; $script:wLog.Hub.Space = $null; $script:wLog.Hub.Shell = $null
+                    $gaugeBad = @(foreach ($gaugeOf in 'Step-HomeMemoryWork', 'Stop-HomeMemoryWork', 'Stop-HomeMemory', 'Update-HomeMemory') { foreach ($gaugeSite in & $gaugeSites (Get-Item "function:$gaugeOf").ScriptBlock.Ast) { "$gaugeOf makes $gaugeSite itself" } }
+                        foreach ($gaugeOf in 'homeMemoryNewSpace', 'homeMemoryNewShell') {
+                            if ((Get-Variable -Name $gaugeOf -Scope Script -ValueOnly -ErrorAction Ignore) -isnot [scriptblock]) { "no block $gaugeOf" }
+                            $gaugeUses = @((Get-Item 'function:Step-HomeMemoryWork').ScriptBlock.Ast.FindAll({ param($node) $node -is [Management.Automation.Language.CommandAst] }, $true) | Where-Object { $_.CommandElements[0].Extent.Text -ceq ('$script:' + $gaugeOf) }).Count; if ($gaugeUses -ne 1) { "the work uses $gaugeOf $gaugeUses times" }
+                        })
+                    if ($gaugeBad.Count) { return "no safe place for made-up parts, so the work was not tried: $($gaugeBad -join ', ')" }
+                    $script:homeMemoryNewSpace = { $script:wLog.Hub.Tried.Spaces++; $script:wLog.Hub.Space = & $gaugeSpace 'BeforeOpen'; return $script:wLog.Hub.Space }; $script:homeMemoryNewShell = { $script:wLog.Hub.Tried.Shells++; $script:wLog.Hub.Shell = & $gaugeShell; return $script:wLog.Hub.Shell }
+                }
+                $gaugeTried = { param([string]$what, [int]$gaugeSpaces = 0, [int]$gaugeShells = 0) $gaugeIs = $script:wLog.Hub.Tried; if ($gaugeIs.Spaces -ne $gaugeSpaces -or $gaugeIs.Shells -ne $gaugeShells) { "$($what): tried to make $($gaugeIs.Spaces) places and $($gaugeIs.Shells) readers, want $gaugeSpaces and $gaugeShells" } }
+                Test-WCase 'W-measure-detect' 'the measures of these cases see a wrong amount, a rest of a number, a part that went away and a bar that stays, on the cards and on Home, and see each place that could make a part of a reading by itself' { & $hubCase {
+                    foreach ($good in '0 / 128 GB', '0.0 / 128 GB', '0.0 / 128.0 GB') { if (-not (& $gaugeFits $good @('0', '128'))) { "[$good] is not seen as 0" } }
+                    foreach ($bad in '46.0 / 128.0 GB', '44.0 / 128.0 GB', '0.5 / 128.0 GB', '0.04 / 128.0 GB', '10.0 / 128.0 GB', '-0.0 / 128.0 GB', '0.0 / 128.5 GB', '0.0 / 1280 GB', '0.0 / 128.0 GB left', "0.0 / 128.0 GB`n", '0.0', 'Unavailable', '-', '') { if (& $gaugeFits $bad @('0', '128')) { "[$bad] counts as 0" } }
+                    foreach ($bad in '5.0 / 24.0 GB', '2 devices', '1 device', '0', 'Unavailable 5.0', '') { if (& $gaugeFits $bad $null) { "[$bad] counts as no amount" } }; foreach ($good in '-', 'Unavailable') { if (-not (& $gaugeFits $good $null)) { "[$good] counts as an amount" } }
+                    $no = @(& $hubShow 'Normal'); if ($no) { return $no }; foreach ($of in 'view', 'Home') { & $gaugeAll 'before' $of }
+                    foreach ($of in 'view', 'Home') { foreach ($card in $hubCards) {
+                        $line, $bar = & $gaugeSpots $of $card; $text = $line.Text; $value = $bar.Value; $full = $gaugeFull[$card]
+                        try {
+                            if (-not @(& $gaugeField $of $card $null 'x').Count) { "$of, $($card): an amount that stays was not seen" }
+                            foreach ($bad in '5.0 / 24.0 GB', "1$text", "$text free", '-') { $line.Text = $bad; if (-not @(& $gaugeField $of $card $full 'x').Count) { "$of, $($card): [$bad] was not seen" } }
+                            if (-not @(& $gaugeField $of $card $null 'x').Count) { "$of, $($card): a bar that stays was not seen" }
+                            $bar.Visibility = 'Collapsed'; if (@(& $gaugeField $of $card $null 'x').Count) { "$of, $($card): no amount and no bar count as one" }; foreach ($bad in '5.0 / 24.0 GB', '2 devices') { $line.Text = $bad; if (-not @(& $gaugeField $of $card $null 'x').Count) { "$of, $($card): [$bad] counts as no amount" } }
+                            $line.Text = $text; if (-not @(& $gaugeField $of $card $full 'x').Count) { "$of, $($card): a bar that is gone was not seen" }
+                            $bar.Visibility = 'Visible'; $bar.Value = 99; if (-not @(& $gaugeField $of $card $full 'x').Count) { "$of, $($card): a wrong bar was not seen" }
+                            $bar.Value = $value; $line.Visibility = 'Collapsed'; if (-not @(& $gaugeField $of $card $full 'x').Count) { "$of, $($card): an amount that is hidden was not seen" }
+                        } finally { $line.ClearValue([Windows.UIElement]::VisibilityProperty); $line.Text = $text; $bar.Visibility = 'Visible'; $bar.Value = $value }
+                        & $gaugeField $of $card $full 'after'
+                    } }
+                    # this block is only looked at and never runs
+                    $look = { [guid]::NewGuid(); New-Object made-up; & $other; . Update-HomeMemory; $one.Method(); Stop-HomeMemory; Test-WindowHidden; & $script:homeMemoryNewSpace; & $script:homeMemoryNewShell; & $script:homeMemoryOther }
+                    $sites = @(& $gaugeSites $look.Ast) -join ' ; '; if ($sites -cne '[guid]::NewGuid ; the command New-Object ; the command $other ; the command Update-HomeMemory ; the command $script:homeMemoryOther') { "the places seen are [$sites]" }
+                } }
+                Test-WCase 'W-measure-ended' 'when Forge ends, a late tick of the timer starts no new reading and the one that runs is told to stop' { & $hubCase {
+                    $was = $script:forgeEnded; $no = @(& $hubWith 'Normal' @(); & $hubOpen 'Normal' 'resources'; & $hubAsks 1 'the opening'); if ($no) { return $no }
+                    try { $script:forgeEnded = $true; & $hubTick; if ($script:wLog.Hub.Requests[0].Stopped -ne 1) { "the reading was told to stop $($script:wLog.Hub.Requests[0].Stopped) times, want 1" }; $script:wLog.Hub.Clock += 60000; & $hubTick; & $hubAsks 1 'after the end' } finally { $script:forgeEnded = $was }
+                } }
+                Test-WCase 'W-measure-ended-queued' 'when Forge ends while a reader still waits or just opened, a late tick of the timer makes and starts nothing, and the request is told to stop' { & $hubCase {
+                    $was = $script:forgeEnded; $no = @(& $gaugeSafe; & $hubWith 'Normal' @(); & $hubOpen 'Normal' 'resources'; & $hubAsks 1 'the opening'); if ($no) { return $no }; $ask = $script:wLog.Hub.Requests[0]; $script:homeMemoryNext = $ask
+                    try {
+                        $script:forgeEnded = $true; & $hubTick; & $hubTick; & $gaugeTried 'a reader that waits'; if ($ask.Stopped -ne 1 -or $script:homeMemoryNext -or $script:homeMemoryWork) { "a reader that waits: told $($ask.Stopped) times, still waits $([bool]$script:homeMemoryNext), has work $([bool]$script:homeMemoryWork)" }
+                        $ask = & $script:homeMemoryRead; $script:homeMemoryAsk = @{ Request = $ask; At = [long]$script:wLog.Hub.Clock }; $work = & $gaugeWork $ask 'open' 'Opened'; & $hubTick; & $gaugeTried 'a reader that opened'; if ($ask.Stopped -ne 1 -or $work.Shell -or $work.Run -or $work.Space.Closes -ne 1) { "a reader that opened: told $($ask.Stopped) times, closes $($work.Space.Closes)" }
+                    } finally { $script:forgeEnded = $was }
+                } }
+                Test-WCase 'W-measure-closing' 'the end of Forge first marks that it ends, then stops its two timers, and then ends the reading one time, each without a condition of its own' {
+                    $lines = @((Get-Item 'function:Stop-ForgeRun').ScriptBlock.Ast.Body.EndBlock.Statements | ForEach-Object { $_.Extent.Text }); $at = @(foreach ($want in 'if ($Closing) { $script:forgeEnded = $true;*', '$timer.Stop()', '$taskTimer.Stop()', 'Stop-HomeMemoryWork') { $n = -1; for ($i = 0; $i -lt $lines.Count; $i++) { if ($lines[$i] -clike $want) { $n = $i; break } }; $n })
+                    if ($at[0] -lt 0 -or $at[1] -le $at[0] -or $at[2] -le $at[0] -or $at[3] -le $at[1] -or $at[3] -le $at[2]) { "the steps are at [$($at -join ',')]" }; $count = @($lines | Where-Object { $_.Contains('Stop-HomeMemoryWork') }).Count; if ($count -ne 1) { "the reading is ended $count times" }
+                }
+                Test-WCase 'W-measure-stop' 'the end of Forge drops a reader that waits, lets one that opens go no further, and tells one that runs to stop one time without waiting for it' { & $hubCase {
+                    $no = @(& $hubWith 'Normal' @(); & $gaugeSafe); if ($no) { return $no }
+                    $ask = & $script:homeMemoryRead; $script:homeMemoryAsk = @{ Request = $ask; At = [long]1000000 }; $script:homeMemoryNext = $ask; $work = & $gaugeWork ([pscustomobject]@{ Stopped = 1 }) 'close' 'Closing'; Stop-HomeMemoryWork
+                    if ($script:homeMemoryNext -or $ask.Stopped -ne 1 -or $script:homeMemoryAsk) { 'a reader that waits is not dropped' }; if ($work.Space.Closes) { 'the one before it was closed again' }
+                    $work.Space.RunspaceStateInfo.State = 'Closed'; foreach ($n in 1..3) { Step-HomeMemoryWork }; if ($script:homeMemoryWork -or $work.Space.Gone -ne 1) { 'the one before it was not cleaned up' }; & $gaugeTried 'a reader that waited'
+                    $ask = & $script:homeMemoryRead; $script:homeMemoryAsk = @{ Request = $ask; At = [long]1000000 }; $work = & $gaugeWork $ask 'open' 'Opening'; Stop-HomeMemoryWork; if ($ask.Stopped -ne 1) { 'a reader that opens is not told' }
+                    $work.Space.RunspaceStateInfo.State = 'Opened'; Step-HomeMemoryWork; if ($work.Shell -or $work.Run -or $work.Space.Closes -ne 1 -or -not $ask.Failed -or -not $ask.IsCompleted) { 'a reader that opened after the end went on' }; & $gaugeTried 'a reader that opened'
+                    $ask = & $script:homeMemoryRead; $script:homeMemoryAsk = @{ Request = $ask; At = [long]1000000 }; $shell = & $gaugeShell; $work = & $gaugeWork $ask 'run' 'Opened' $shell; Stop-HomeMemoryWork; Stop-HomeMemoryWork
+                    if ($ask.Stopped -ne 1 -or $shell.Stops -ne 1 -or $shell.Ends -or $shell.Gone -or $work.Space.Closes) { "a reader that runs: told $($ask.Stopped), stops $($shell.Stops), waits $($shell.Ends), gone $($shell.Gone), closes $($work.Space.Closes)" }
+                    $shell.Stopping.IsCompleted = $true; $shell.Runs.IsCompleted = $true; Step-HomeMemoryWork; if ($shell.Stops -ne 1 -or $shell.Ends -ne 1 -or $shell.Gone -ne 1 -or $work.Space.Closes -ne 1 -or $ask.Value -or -not $ask.Failed) { 'a reader that was told to stop gave an answer or was not cleaned up' }; & $gaugeTried 'a reader that ran'
+                } }
+                # What is left of a reader that was told to stop, and the request that waits for its end
+                $gaugeLeft = { "stops $($shell.Stops), ends $($shell.Ends), shell gone $($shell.Gone), closes $($work.Space.Closes), space gone $($work.Space.Gone), still $([object]::ReferenceEquals($script:homeMemoryWork, $work)), waits $($null -ne $next -and [object]::ReferenceEquals($script:homeMemoryNext, $next))" }
+                $gaugeTicks = { param([int]$count, [string]$want, [string]$what) foreach ($n in 1..$count) { & $hubTick; $is = & $gaugeLeft; if ($is -cne $want) { "$what, tick $($n): $is" }; & $gaugeTried "$what, tick $n" } }
+                Test-WCase 'W-measure-single' 'a reader that runs is stopped and cleaned up step by step also when the view is closed, with no wait, and the one that waits does not start before it is gone' { & $hubCase {
+                    $no = @(& $hubWith 'Normal' @(); & $gaugeSafe); if ($no) { return $no }; $old = & $script:homeMemoryRead; $old.Stop(); $next = & $script:homeMemoryRead; $script:homeMemoryNext = $next; $shell = & $gaugeShell; $work = & $gaugeWork $old 'run' 'Opened' $shell
+                    & $gaugeTicks 2 'stops 1, ends 0, shell gone 0, closes 0, space gone 0, still True, waits True' 'it stops'; $shell.Stopping.IsCompleted = $true; $shell.Runs.IsCompleted = $true
+                    & $gaugeTicks 2 'stops 1, ends 1, shell gone 1, closes 1, space gone 0, still True, waits True' 'it closes'; $work.Space.RunspaceStateInfo.State = 'Closed'
+                    & $gaugeTicks 1 'stops 1, ends 1, shell gone 1, closes 1, space gone 1, still False, waits True' 'it is gone'; if ($old.Value -or -not $old.Failed -or $next.Stopped -or $next.IsCompleted) { 'the one that stopped gave an answer, or the one that waits was touched' }
+                    $next.Stop(); & $hubTick; & $hubTick; & $gaugeTried 'the one that waited and is not wanted'; if ($script:homeMemoryNext -or $script:homeMemoryWork) { 'the one that is not wanted stays' }
+                } }
+                Test-WCase 'W-measure-queue' 'the request of the open view that waits starts one reader when the one before is gone, with the fixed reader and the path of the tool, and its answer is shown; when the view closed meanwhile it starts none' { & $hubCase {
+                    $no = @(& $gaugeSafe; & $hubWith 'Normal' @(); & $hubOpen 'Normal' 'resources'; & $hubAsks 1 'the opening'); if ($no) { return $no }; $next = $script:wLog.Hub.Requests[0]; $script:homeMemoryNext = $next; $old = & $script:homeMemoryRead; $old.Stop(); $shell = & $gaugeShell; $work = & $gaugeWork $old 'run' 'Opened' $shell
+                    & $gaugeTicks 2 'stops 1, ends 0, shell gone 0, closes 0, space gone 0, still True, waits True' 'the one before stops'; $shell.Stopping.IsCompleted = $true; $shell.Runs.IsCompleted = $true; & $gaugeTicks 1 'stops 1, ends 1, shell gone 1, closes 1, space gone 0, still True, waits True' 'the one before closes'
+                    $work.Space.RunspaceStateInfo.State = 'Closed'; & $gaugeTicks 1 'stops 1, ends 1, shell gone 1, closes 1, space gone 1, still False, waits True' 'the one before is gone'
+                    & $hubTick; & $gaugeTried 'the start' 1 0; $new = $script:homeMemoryWork; $space = $script:wLog.Hub.Space; if (-not $new -or -not [object]::ReferenceEquals($new.Request, $next) -or -not [object]::ReferenceEquals($new.Space, $space) -or $space.Opens -ne 1 -or $script:homeMemoryNext) { return 'the request that waited did not start' }
+                    & $hubTick; & $gaugeTried 'while it opens' 1 0; $space.RunspaceStateInfo.State = 'Opened'; & $hubTick; & $hubTick; & $gaugeTried 'after it opened' 1 1; $reader = $script:wLog.Hub.Shell; if (-not $reader) { return 'no reader was made' }
+                    if ($reader.Begins -ne 1 -or -not [object]::ReferenceEquals($reader.Runspace, $space) -or $reader.Script -cne [string]$script:homeMemoryQuery -or $reader.Given.Count -ne 1 -or $reader.Given[0] -cne [string]$script:nvidiaSmi) { 'the reader did not get the fixed text and the path of the tool, or did not start one time' }
+                    $made = & $gaugeGood; $reader.Answer = [pscustomobject]@{ At = [datetime]::new(2026, 1, 2, 3, 4, 5, [DateTimeKind]::Utc); Gpu = @('0, Made-Up GPU A, 1843, 12288'); Commit = $made.Win32_PerfFormattedData_PerfOS_Memory[0]; Ram = $made.Win32_OperatingSystem[0] }
+                    $reader.Runs.IsCompleted = $true; & $hubTick; & $gaugeAll 'the answer of the one that waited'; if ($reader.Stops -or $reader.Gone -ne 1 -or $space.Closes -ne 1 -or $next.Stopped) { 'the reader was not cleaned up, or was told to stop' }; $space.RunspaceStateInfo.State = 'Closed'; & $hubTick; if ($script:homeMemoryWork -or $space.Gone -ne 1) { 'the place of the reader stays' }; & $gaugeTried 'at the end' 1 1
+                    $no = @(& $gaugeSafe; & $hubWith 'Normal' @(); & $hubOpen 'Normal' 'resources'; & $hubAsks 1 'the second opening'); if ($no) { return $no }; $next = $script:wLog.Hub.Requests[0]; $script:homeMemoryNext = $next; $work = & $gaugeWork $old 'close' 'Closing'
+                    & $hubTick; Invoke-WPress (& $hubButton 'resources' 'Workspace'); if ($next.Stopped -ne 1) { 'the closed view did not tell its request to stop' }; $work.Space.RunspaceStateInfo.State = 'Closed'; foreach ($n in 1..3) { & $hubTick }; & $gaugeTried 'after the view closed'; if ($script:homeMemoryNext -or $script:homeMemoryWork) { 'the request of the closed view stays' }
+                } }
+                Test-WCase 'W-measure-progress' 'a reader that is ready for the open view gives its answer to the cards and is cleaned up, with no second reading' { & $hubCase {
+                    $no = @(& $gaugeSafe; & $hubWith 'Normal' @(); & $hubOpen 'Normal' 'resources'; & $hubAsks 1 'the opening'); if ($no) { return $no }; $shell = & $gaugeShell; $made = & $gaugeGood
+                    $shell.Answer = [pscustomobject]@{ At = [datetime]::new(2026, 1, 2, 3, 4, 5, [DateTimeKind]::Utc); Gpu = @('0, Made-Up GPU A, 1843, 12288'); Commit = $made.Win32_PerfFormattedData_PerfOS_Memory[0]; Ram = $made.Win32_OperatingSystem[0] }
+                    $work = & $gaugeWork $script:wLog.Hub.Requests[0] 'run' 'Opened' $shell; $work.Run.IsCompleted = $true; & $hubTick; & $hubTick; & $gaugeAll 'the answer of the work'; & $gaugeTried 'the answer of the work'; & $hubAsks 1 'after the answer'
+                    if ($shell.Stops -or $shell.Gone -ne 1 -or $work.Space.Closes -ne 1) { "the work was not cleaned up: stops $($shell.Stops), gone $($shell.Gone), closes $($work.Space.Closes)" }
+                } }
+                # 9i, the two times of a reading and what a kept reading holds. The age belongs to the request, which can wait for the reader before it. The time in UTC
+                # belongs to the start of the reader. No sentence may have both, so a late reader does not look like an old one.
+                $agedSays = { param([string]$what, [string]$agedFor, [bool]$agedOld, [string[]]$agedFrom = @('view', 'Home'))
+                    foreach ($agedOf in $agedFrom) {
+                        if ($agedOf -ceq 'Home') { Update-Home; $agedLine = $ui.HomeMemoryText } else { $agedLine = $ui.ResourcesTime }; $root.UpdateLayout()
+                        if (-not (Test-WShown $agedLine)) { "$($what): the times are not in view ($agedOf)"; continue }; $agedTold = $agedLine.Text -replace '\s+', ' '; $agedParts = @($agedTold -split '(?<=\.) ' | Where-Object { $_ })
+                        $agedPart = @($agedParts | Where-Object { $_.Contains('03:04:05 UTC') }); if ($agedPart.Count -ne 1 -or $agedPart[0] -match '(?i)\bago\b|\brequest|\bolder\b') { "$($what): the time of the reader is not told by itself in [$agedTold] ($agedOf)" }
+                        if ($agedOf -cne 'Home') {
+                            if ($agedPart.Count -and $agedPart[0] -notmatch '(?i)\bstart(ed)?\b') { "$($what): the time is not told as the start of the reader in [$agedTold]" }
+                            $agedPart = @($agedParts | Where-Object { $_ -match '(?i)\bago\b' }); if ($agedPart.Count -ne 1 -or $agedPart[0] -notmatch "(?i)\brequest(ed)?\b.*\b$agedFor ago\b") { "$($what): the age [$agedFor] is not told as the one of the request in [$agedTold]" }
+                        }
+                        $agedPart = @($agedParts | Where-Object { $_ -match '(?i)\bolder than (a|one) minute\b' }); if ($agedPart.Count -ne [int]$agedOld) { "$($what): told as older than a minute $($agedPart.Count) times, want $([int]$agedOld) ($agedOf)" }
+                        foreach ($agedOne in $agedPart) { if ($agedOne -notmatch '(?i)\brequest\b' -or $agedOne -match '(?i)\breading\b') { "$($what): [$agedOne] is not about the request ($agedOf)" } }
+                    }
+                }
+                Test-WCase 'W-measure-request' 'a request that waits 15 s for the reader before it, and gets its answer after 16 s, is told with its own age and with the time in UTC of the start of its reader, and after a minute the request is told as old in the view and on Home while the next one waits' { & $hubCase {
+                    $no = @(& $gaugeSafe; & $hubWith 'Normal' @(); & $hubOpen 'Normal' 'resources'; & $hubAsks 1 'the opening'); if ($no) { return $no }; $next = $script:wLog.Hub.Requests[0]; $script:homeMemoryNext = $next
+                    $shell = & $gaugeShell; $work = & $gaugeWork ([pscustomobject]@{ IsCompleted = $false; Failed = $false; Value = $null; Stopped = 1 }) 'run' 'Opened' $shell; $wait = 'stops 1, ends 0, shell gone 0, closes 0, space gone 0, still True, waits True'
+                    & $gaugeTicks 1 $wait 'the one before stops'; $script:wLog.Hub.Clock += 15000; & $gaugeTicks 1 $wait 'after 15 s'; $shell.Stopping.IsCompleted = $true; $shell.Runs.IsCompleted = $true
+                    & $gaugeTicks 1 'stops 1, ends 1, shell gone 1, closes 1, space gone 0, still True, waits True' 'the one before closes'; $work.Space.RunspaceStateInfo.State = 'Closed'; & $gaugeTicks 1 'stops 1, ends 1, shell gone 1, closes 1, space gone 1, still False, waits True' 'the one before is gone'
+                    & $hubTick; & $gaugeTried 'the start' 1 0; $space = $script:wLog.Hub.Space; if (-not $space) { return 'the request that waited did not start' }; $space.RunspaceStateInfo.State = 'Opened'; & $hubTick; & $gaugeTried 'after it opened' 1 1; $reader = $script:wLog.Hub.Shell; if (-not $reader) { return 'no reader was made' }
+                    $late = $script:wLog.Hub.Clock - $script:homeMemoryAsk.At; if ($late -ne 15000 -or $reader.Begins -ne 1 -or $next.IsCompleted) { "the reader began $($reader.Begins) times, $late ms after the request" }
+                    $made = & $gaugeGood; $reader.Answer = [pscustomobject]@{ At = [datetime]::new(2026, 1, 2, 3, 4, 5, [DateTimeKind]::Utc); Gpu = @('0, Made-Up GPU A, 1843, 12288'); Commit = $made.Win32_PerfFormattedData_PerfOS_Memory[0]; Ram = $made.Win32_OperatingSystem[0] }
+                    $script:wLog.Hub.Clock += 1000; $reader.Runs.IsCompleted = $true; & $hubTick; if (-not $next.IsCompleted -or $next.Failed -or $next.Stopped) { 'the answer did not come from the reader' }; foreach ($of in 'view', 'Home') { & $gaugeAll 'an answer after 16 s' $of }; & $agedSays 'an answer after 16 s' '16 (s|seconds)' $false
+                    $script:wLog.Hub.Clock += 39000; & $hubTick; & $hubAsks 1 'after 55 s'; foreach ($of in 'view', 'Home') { & $gaugeAll 'after 55 s' $of }; & $agedSays 'after 55 s' '55 (s|seconds)' $false
+                    # the place of the first reader still closes, so the next request waits
+                    $script:wLog.Hub.Clock += 5000; & $hubTick; & $hubAsks 2 'after a minute'; if ($script:wLog.Hub.Requests.Count -ne 2) { return 'there is no next request' }; $next = $script:wLog.Hub.Requests[1]; $script:homeMemoryNext = $next
+                    $script:wLog.Hub.Clock += 5000; & $hubTick; if ($next.Stopped -or $next.IsCompleted -or -not [object]::ReferenceEquals($script:homeMemoryNext, $next) -or -not $script:homeMemoryAsk) { 'the next request does not wait' }; foreach ($of in 'view', 'Home') { & $gaugeAll 'after 65 s' $of }; & $agedSays 'after 65 s' '1 (min|minute)' $true
+                    Invoke-WPress (& $hubButton 'resources' 'Workspace'); & $hubTick; if ($next.Stopped -ne 1) { "the closed view told its request to stop $($next.Stopped) times, want 1" }; $space.RunspaceStateInfo.State = 'Closed'; foreach ($n in 1..3) { & $hubTick }; & $gaugeTried 'after the view closed' 1 1; & $hubAsks 2 'Home after the view'
+                    if ($script:homeMemoryWork -or $script:homeMemoryNext -or $space.Gone -ne 1) { 'something of a reading stays after the view' }; & $gaugeAll 'after the view closed' 'Home'; & $agedSays 'after the view closed' '' $true @('Home')
+                } }
+                Test-WCase 'W-measure-minute' 'a request of exactly one minute is not told as older than a minute, and one a millisecond later is, in the view and on Home' { & $hubCase {
+                    $no = @(& $hubShow 'Normal'); if ($no) { return $no }; $age = 0
+                    foreach ($more in 59999, 1, 1) {
+                        $age += $more; $script:wLog.Hub.Clock += $more; & $hubTick; & $hubAsks $(if ($age -lt 60000) { 1 } else { 2 }) "after $age ms"
+                        foreach ($of in 'view', 'Home') { & $gaugeAll "after $age ms" $of; $said = if ($of -ceq 'Home') { & $gaugeHome } else { & $hubText 'resources' }; $told = $said -match '(?i)\bolder than (a|one) minute\b'; if ($told -ne ($age -gt 60000)) { "after $age ms: told as older than a minute: $told ($of)" } }
+                    }
+                } }
+
+                # What a kept reading may hold: who asked for it, and nothing else of a start. This looks through lists, tables and plain objects for the parts of one start,
+                # and for its words. It tells only where. A weak reference holds nothing. A thing that it cannot look into is told too, so nothing is passed over.
+                $keptIn = { param($keptFrom, [object[]]$keptOf, [string]$keptAt, [int]$keptDeep = 0)
+                    if ($null -eq $keptFrom) { return }; if ($keptFrom -is [string]) { if ($keptFrom.Contains('made-up-value-71')) { "$keptAt has the words of the start" }; return }
+                    for ($keptN = 0; $keptN -lt $keptOf.Count; $keptN++) { if ([object]::ReferenceEquals($keptFrom, $keptOf[$keptN])) { return "$keptAt holds part $keptN of the start" } }
+                    if ($keptFrom -is [ValueType] -or $keptFrom -is [WeakReference] -or $keptFrom.GetType() -eq [object]) { return }; if ($keptDeep -gt 8) { return "$keptAt is too deep" }
+                    if ($keptFrom -is [Collections.IDictionary]) { foreach ($keptKey in @($keptFrom.Keys)) { & $keptIn $keptFrom[$keptKey] $keptOf "$keptAt $keptKey" ($keptDeep + 1) } }
+                    elseif ($keptFrom -is [Collections.IList]) { for ($keptN = 0; $keptN -lt $keptFrom.Count; $keptN++) { & $keptIn $keptFrom[$keptN] $keptOf "$keptAt $keptN" ($keptDeep + 1) } }
+                    elseif ($keptFrom -is [Management.Automation.PSCustomObject]) { foreach ($keptKey in $keptFrom.PSObject.Properties) { & $keptIn $keptKey.Value $keptOf "$keptAt $($keptKey.Name)" ($keptDeep + 1) } }
+                    else { "$keptAt is a $($keptFrom.GetType().Name), which was not looked into" }
+                }
+                # The record of a start and its own objects. With $keptAll also a plain mark that the record may have: the reading of now may hold it, one from before may not.
+                $keptParts = { param($keptOne, [bool]$keptAll = $false)
+                    $keptList = [Collections.Generic.List[object]]::new(); foreach ($keptPart in $keptOne, $keptOne.Before) { $keptList.Add($keptPart) }; $keptList.Add($keptOne.FitLines); $keptList.Add($keptOne.Problems)
+                    if ($keptAll) { foreach ($keptPart in $keptOne.PSObject.Properties) { if ($null -ne $keptPart.Value -and $keptPart.Value.GetType() -eq [object]) { $keptList.Add($keptPart.Value) } } }; return , $keptList.ToArray()
+                }
+                # One more load of a made-up speed test. Each one has the same words and the same phase, and is another load.
+                $keptLoad = { $script:launchProblems = @('made-up question 71'); $keptFacts = [pscustomobject]@{ GpuFreeMiB = 7100; GpuTotalMiB = 12288; CommitFreeMiB = 71000; CommitLimitMiB = 131072; RamFreeMiB = 7171; RamTotalMiB = 65536 }
+                    New-LaunchRecord 'SpeedTest' "$($hubPrivate)llama-server.exe --made-up-option made-up-value-71" $keptFacts 'load 1'; $script:lastLaunch.FitLines.Add('made-up line 71') }
+                $keptNow = { param([string]$keptName) (Get-Variable -Name $keptName -Scope Script).Value }
+                # System resources with a good reading, asked for while a load of the speed test runs
+                $keptShow = { $no = @(& $hubWith 'Normal' @(); & $entryShade); if ($no) { return $no }; $script:speedTest = [pscustomobject]@{ Name = 'made-up' }; & $keptLoad; $no = @(& $hubOpen 'Normal' 'resources'; & $hubAsks 1 'the opening'); if ($no) { return $no }; & $hubSay; & $gaugeAll 'the reading' 'view'
+                    foreach ($keptName in 'homeMemoryOwner', 'homeMemoryValue') { if ($null -eq (& $keptNow $keptName)) { "$keptName is empty, so there is nothing to look at" } }; if (-not $script:homeMemoryValue.Owner) { 'the reading does not tell who asked for it' } }
+                Test-WCase 'W-measure-keeper' 'the measure of the next cases sees a start that is held, itself, by one of its parts or by its words, at any place, and sees none in a mark, a weak reference or another start' { & $hubCase {
+                    & $keptLoad; $start = $script:lastLaunch; $parts = & $keptParts $start; if ($parts.Count -ne 4 -or @($parts | Where-Object { $null -eq $_ }).Count -or -not $start.Arguments.Contains('made-up-value-71')) { return 'the made-up start does not have its four parts and its words' }
+                    $list = [Collections.Generic.List[object]]::new(); $list.Add([pscustomobject]@{ Deep = @{ One = @($null, $start) } }); $n = 0
+                    foreach ($bad in @{ Owner = @('made-up', $null, $start) }, @{ Owner = @('made-up', $start.Before) }, @{ Owner = @(1, @{ Lines = $start.FitLines }) }, @{ Owner = [pscustomobject]@{ Asked = $start.Problems } }, @{ Time = "x $($start.Arguments)" }, @{ Owner = $list }, @{ Owner = [Text.StringBuilder]::new() }) { $n++; if (@(& $keptIn $bad $parts 'it').Count -ne 1) { "the held start $n was not seen one time" } }
+                    $n = 0; foreach ($good in @{ Owner = @('made-up', $null, [object]::new()); Read = [long]1; Failed = $false }, @{ Owner = @('made-up', [WeakReference]::new($start)) }, @{ Owner = [pscustomobject]@{ Name = 'made-up'; Gpu = @(@{ Used = 1.5 }) } }) { $n++; $saw = @(& $keptIn $good $parts 'it'); if ($saw.Count) { "in the safe thing $n was seen: $($saw -join ', ')" } }
+                    & $keptLoad; if ([object]::ReferenceEquals($script:lastLaunch, $start) -or $script:lastLaunch.Result -cne $start.Result -or $script:lastLaunch.Arguments -cne $start.Arguments -or $script:lastLaunch.Which -cne $start.Which) { 'the next load is not another one with the same words' }
+                } }
+                Test-WCase 'W-measure-identity' 'a mark that a record of a start may have is one plain object, another one for each start, and the text of the last start that can be copied does not have it' { & $hubCase {
+                    & $keptLoad; $one = $script:lastLaunch; & $keptLoad; $two = $script:lastLaunch; $known = 'When', 'For', 'Which', 'Build', 'Arguments', 'Before', 'Problems', 'Result', 'ExitCode', 'Seconds', 'Failure', 'FitLines', 'GpuTookMiB'; $names = @($two.PSObject.Properties | ForEach-Object Name)
+                    $gone = @($known | Where-Object { $_ -cnotin $names }); $more = @($names | Where-Object { $_ -cnotin $known }); if ($gone.Count) { "the record lost [$($gone -join ',')]" }; if ($more.Count -gt 1) { "the record has $($more.Count) new values, want at most 1" }
+                    foreach ($name in $more) { if ($null -eq $two.$name -or $two.$name.GetType() -ne [object] -or [object]::ReferenceEquals($one.$name, $two.$name)) { "the new value [$name] is no mark of its own" } }
+                    $texts = @(foreach ($record in $one, $two) { $record.When = [datetime]::new(2026, 1, 2, 3, 4, 5, [DateTimeKind]::Utc); $script:lastLaunch = $record; Format-LastLaunch }); if ($texts.Count -ne 2 -or $texts[0] -cne $texts[1] -or -not $texts[0].Contains('made-up-value-71')) { 'two starts with the same words do not give the same text' }
+                    $odd = @($texts[0] -split "`r`n" | Where-Object { $_ -cnotmatch '^(Forge, last start|llama\.cpp build|arguments|before|question|result|placement|offloaded|fit refused)\b' }); if ($odd.Count -or $texts[0].Contains('System.')) { "the text has $($odd.Count) other lines" }
+                } }
+                Test-WCase 'W-measure-held' 'a reading of now knows its load, but neither it nor the last look keeps the record of the start, a part of it or its words' { & $hubCase { try {
+                    $no = @(& $keptShow); if ($no) { return $no }; $parts = & $keptParts $script:lastLaunch; foreach ($name in 'homeMemoryOwner', 'homeMemoryValue') { & $keptIn (& $keptNow $name) $parts $name }
+                    & $hubTick; foreach ($of in 'view', 'Home') { & $gaugeAll 'the same load' $of }; & $hubAsks 1 'the same load'
+                } finally { $script:speedTest = $null } } }
+                # Each of the two places by itself: the other one is emptied first, so it cannot help. The first look after the change must let go, also with the view not seen.
+                foreach ($keptWay in 'closed', 'small', 'tray') {
+                    Test-WCase "W-measure-release-$keptWay" "after the next load, with the same words and the same phase, the first look lets go of the reading from before and of who asked for it, also when the view is not seen ($keptWay), its amounts do not come back, and a new reading does" { & $hubCase {
+                        $small = $win.ReadLocalValue([Windows.Window]::WindowStateProperty); $away = $false
+                        try { foreach ($place in 'homeMemoryValue', 'homeMemoryOwner') {
+                            $no = @(& $keptShow); if ($no) { return $no }; $parts = & $keptParts $script:lastLaunch $true; $away = $true; switch ($keptWay) { 'closed' { Invoke-WPress (& $hubButton 'resources' 'Workspace') } 'small' { $win.WindowState = 'Minimized' } 'tray' { & $entryTray } }
+                            if ($null -eq (& $keptNow $place)) { return "$place was empty before the change" }; & $keptLoad; Set-Variable -Name $(if ($place -ceq 'homeMemoryValue') { 'homeMemoryOwner' } else { 'homeMemoryValue' }) -Value $null -Scope Script
+                            & $hubTick; & $keptIn (& $keptNow $place) $parts "after the next load $place"; if ($null -ne $script:homeMemoryValue) { "$($place): the reading from before is still kept" }; & $hubAsks 1 "$($place): not seen"
+                            switch ($keptWay) { 'closed' { $no = @(& $hubOpen 'Normal' 'resources') } 'small' { $win.WindowState = 'Normal' } 'tray' { $no = @(& $entryShow) } }; $away = $false; if ($no) { return $no }; & $hubTick; foreach ($of in 'view', 'Home') { & $gaugeAll "$($place): seen again" $of $gaugeGone }
+                            if ($keptWay -cne 'closed') { & $hubAsks 1 "$($place): seen again"; $script:wLog.Hub.Clock += $(if ($place -ceq 'homeMemoryOwner') { 2000 } else { 60000 }); & $hubTick }; & $hubAsks 2 "$($place): the new reading"; & $hubSay; foreach ($of in 'view', 'Home') { & $gaugeAll "$($place): the new reading" $of }
+                        } } finally { if ([object]::ReferenceEquals($small, [Windows.DependencyProperty]::UnsetValue)) { $win.ClearValue([Windows.Window]::WindowStateProperty) } else { $win.WindowState = $small }; $script:speedTest = $null; if ($away -and $keptWay -ceq 'tray') { & $entryShow } }
+                    } }
+                }
+                Test-WCase 'W-measure-release-result' 'when the load gets ready while the view is closed, the first look lets go of the reading from before, and Home asks for none' { & $hubCase { try {
+                    $no = @(& $keptShow); if ($no) { return $no }; $start = $script:lastLaunch; $parts = & $keptParts $start; Invoke-WPress (& $hubButton 'resources' 'Workspace'); & $hubTick; & $gaugeAll 'the same load' 'Home'; Set-LaunchResult 'SpeedTest' 'ready'; if (-not [object]::ReferenceEquals($script:lastLaunch, $start) -or $start.Result -cne 'ready') { 'the start did not get ready in its place' }
+                    & $hubTick; if ($null -ne $script:homeMemoryValue) { 'the reading from before is still kept' }; & $keptIn $script:homeMemoryOwner $parts 'homeMemoryOwner'; & $gaugeAll 'after it got ready' 'Home' $gaugeGone; & $hubAsks 1 'Home'
+                } finally { $script:speedTest = $null } } }
+                Test-WCase 'W-measure-release-back' 'a reading of one model does not come back when another model was chosen meanwhile and then the first one again, with the view closed' { & $hubCase {
+                    $no = @(& $hubShow 'Normal'); if ($no) { return $no }; Invoke-WPress (& $hubButton 'resources' 'Workspace'); & $hubTick; & $gaugeAll 'the same model' 'Home'; $first = $ui.ModelBox.SelectedItem
+                    $ui.ModelBox.SelectedIndex = 1; & $hubTick; & $gaugeAll 'the other model' 'Home' $gaugeGone; $ui.ModelBox.SelectedIndex = 0; if (-not [object]::ReferenceEquals($ui.ModelBox.SelectedItem, $first)) { 'the first model did not come back' }
+                    & $hubTick; & $gaugeAll 'the first model again' 'Home' $gaugeGone; if ((& $gaugeHome) -match 'UTC') { 'Home shows the time from before' }; & $hubAsks 1 'Home'; $no = @(& $hubOpen 'Normal' 'resources'; & $hubAsks 2 'the next opening'); if ($no) { return $no }; & $gaugeAll 'the next opening' 'view' $gaugeGone; & $hubSay; & $gaugeAll 'the new reading' 'view'
+                } }
+                Test-WCase 'W-measure-release-time' 'with the view closed a reading of the same load stays until just before three minutes, and at three minutes the first look lets go of it and of who asked for it, with no new reading' { & $hubCase { try {
+                    $no = @(& $keptShow); if ($no) { return $no }; $parts = & $keptParts $script:lastLaunch; $value = $script:homeMemoryValue; Invoke-WPress (& $hubButton 'resources' 'Workspace')
+                    & $hubTick; $script:wLog.Hub.Clock += 179999; & $hubTick; if (-not [object]::ReferenceEquals($script:homeMemoryValue, $value)) { 'the reading did not stay until three minutes' }; & $gaugeAll 'just before three minutes' 'Home'
+                    $script:wLog.Hub.Clock += 1; & $hubTick; if ($null -ne $script:homeMemoryValue) { 'the reading of three minutes is still kept' }; & $keptIn $script:homeMemoryOwner $parts 'homeMemoryOwner'; & $gaugeAll 'at three minutes' 'Home' $gaugeGone; & $hubAsks 1 'Home'
+                    $no = @(& $hubOpen 'Normal' 'resources'; & $hubAsks 2 'the next opening'); if ($no) { return $no }; & $gaugeAll 'the next opening' 'view' $gaugeGone; & $hubSay; & $gaugeAll 'the new reading' 'view'
+                } finally { $script:speedTest = $null } } }
+                Test-WCase 'W-measure-release-wait' 'a reading that gets three minutes old while the open view waits for the next one is let go, and that request, its time and the time of the one after it stay' { & $hubCase { try {
+                    $no = @(& $keptShow); if ($no) { return $no }; Invoke-WPress (& $hubButton 'resources' 'Workspace'); & $hubTick; $script:wLog.Hub.Clock += 170000; $no = @(& $hubOpen 'Normal' 'resources'; & $hubAsks 2 'the next opening'); if ($no) { return $no }; & $gaugeAll 'before three minutes' 'view'
+                    $ask = $script:homeMemoryAsk; $due = $script:homeMemoryDue; if (-not $ask -or $ask.At -ne $script:wLog.Hub.Clock -or $due -ne $ask.At + 60000) { return 'the next request is not there' }; $script:wLog.Hub.Clock += 10000; & $hubTick
+                    $left = $script:homeMemoryValue; if ($left.Owner -or $left.Commit -or $left.Ram -or @($left.Gpu | Where-Object { $_ }).Count) { 'the reading of three minutes is still kept' }; & $gaugeAll 'at three minutes' 'view' $gaugeGone; & $hubAsks 2 'at three minutes'
+                    if (-not [object]::ReferenceEquals($script:homeMemoryAsk, $ask) -or $ask.Request.Stopped -or $script:homeMemoryDue -ne $due) { 'the request that waits was changed' }; & $hubSay; foreach ($of in 'view', 'Home') { & $gaugeAll 'the new reading' $of }; if ($script:homeMemoryDue -ne $due) { 'the time of the next one was changed' }
+                } finally { $script:speedTest = $null } } }
+
+                # 9i, a state that changes and comes back before the next step of the timer. A model is chosen with the real event of the box, which draws by itself. While that
+                # runs, the step of the timer and the work of a reading only write down that they were called, and no other call, start or write may come.
+                $turnDo = { param([scriptblock]$turnAct, [string]$what)
+                    $turnAsked = $script:wLog.Hub.Asked; $script:wLog.Hub.Pump = [Collections.Generic.List[string]]::new(); Clear-WCalls; $script:wLog.Picks.Clear()
+                    Use-WStandIn @{ 'Update-HomeMemory' = { $script:wLog.Hub.Pump.Add('step') }; 'Step-HomeMemoryWork' = { $script:wLog.Hub.Pump.Add('work') } } $turnAct
+                    if ($script:wLog.Hub.Pump.Count) { "$($what): the change did [$($script:wLog.Hub.Pump -join ',')] of the memory" }; if ($script:wLog.Hub.Asked -ne $turnAsked) { "$($what): the change asked for the memory" }
+                    foreach ($turnText in Get-WCallProblems) { "$($what): $turnText" }; if ($script:wLog.Gate.Count) { "$($what): the facts of a start were read" }
+                }
+                # The models that the box really had, one for each event of a choice. When the list itself is made again only the events with a model count.
+                $turnChose = { param([object[]]$turnWant, [string]$what, [bool]$turnList = $false)
+                    $turnGot = if ($turnList) { , @($script:wLog.Picks | Where-Object { $null -ne $_ }) } else { , $script:wLog.Picks }; if ($turnGot.Count -ne $turnWant.Count) { return "$($what): the box had $($turnGot.Count) events, want $($turnWant.Count)" }
+                    for ($turnN = 0; $turnN -lt $turnWant.Count; $turnN++) { if (-not [object]::ReferenceEquals($turnGot[$turnN], $turnWant[$turnN])) { "$($what): event $turnN has another model" } }
+                }
+                # Nothing of a reading is left: no amount and no bar in the fields as they are now, no time and no kept value. It draws nothing itself.
+                $turnLeft = { param([string]$what, [string[]]$turnFrom)
+                    $root.UpdateLayout(); if ($null -ne $script:homeMemoryValue) { "$($what): the reading from before is still kept" }
+                    foreach ($turnOf in $turnFrom) {
+                        foreach ($turnCard in $hubCards) { & $gaugeField $turnOf $turnCard $null $what }
+                        $turnLine = if ($turnOf -ceq 'Home') { $ui.HomeMemoryText } else { $ui.ResourcesTime }; if (-not (Test-WShown $turnLine) -or -not $turnLine.Text -or $turnLine.Text -match 'UTC') { "$($what): the time from before is told, or nothing is ($turnOf)" }
+                    }
+                }
+                $turnBoth = { $ui.ModelBox.SelectedIndex = 1; $ui.ModelBox.SelectedIndex = 0 }
+                # A good reading with the first model, which is really chosen, and another model beside it
+                $turnShow = { param([bool]$turnClose) $no = @(& $hubShow 'Normal'); if ($no) { return $no }; if ($turnClose) { Invoke-WPress (& $hubButton 'resources' 'Workspace'); if (& $hubPart 'resources') { 'the view did not close' } }
+                    foreach ($turnOf in $(if ($turnClose) { 'Home' } else { 'view', 'Home' })) { & $gaugeAll 'before the change' $turnOf }; if ($null -eq $script:homeMemoryValue) { 'no reading is kept, so nothing can be looked at' }
+                    $turnItems = $ui.ModelBox.Items; if ($turnItems.Count -ne 2 -or [object]::ReferenceEquals($turnItems[0], $turnItems[1]) -or -not [object]::ReferenceEquals($ui.ModelBox.SelectedItem, $turnItems[0])) { 'the box does not have two models with the first one chosen' }
+                }
+                # The next reading, after the two seconds of a change in the open view
+                $turnNext = { param([string]$what)
+                    $script:wLog.Hub.Clock += 1999; & $hubTick; & $hubAsks 1 "$($what): before two seconds"; $script:wLog.Hub.Clock += 1; & $hubTick; & $hubAsks 2 "$($what): after two seconds"; if ($script:wLog.Hub.Requests.Count -ne 2) { return "$($what): there is no next reading" }
+                    & $hubSay; foreach ($turnOf in 'view', 'Home') { & $gaugeAll "$($what): the next reading" $turnOf }; foreach ($n in 1..3) { & $hubTick }; & $hubAsks 2 "$($what): after the next reading"; if ($script:wLog.Hub.Requests[1].Stopped) { "$($what): the next reading was told to stop" }
+                }
+                Test-WCase 'W-measure-switch-watch' 'the measures of the next cases see a step of the memory, a new request, an event of the box and each thing that is left of a reading, and see none when there is none' { & $hubCase {
+                    $no = @(& $turnShow $true); if ($no) { return $no }; $saw = @(& $turnLeft 'x' @('Home')); if ($saw.Count -ne 8) { "of a reading that is there $($saw.Count) things were seen, want 8" }
+                    $saw = @(& $turnDo { Update-HomeMemory; Step-HomeMemoryWork; [void](& $script:homeMemoryRead) } 'x'); if ($saw.Count -ne 2 -or -not $saw[0].Contains('[step,work]')) { "the measure of a change saw [$($saw -join ' ; ')]" }; if (@(& $turnChose @($ui.ModelBox.SelectedItem) 'x').Count -ne 1) { 'an event that did not come was not missed' }
+                    $saw = @(& $turnDo { $ui.ModelBox.SelectedIndex = 1 } 'x'; & $turnChose @($ui.ModelBox.Items[1]) 'x'); if ($saw.Count) { "a plain choice was seen as [$($saw -join ' ; ')]" }; if (@(& $turnChose @($ui.ModelBox.Items[0]) 'x').Count -ne 1) { 'another model was not seen' }
+                    $no = @(& $hubWith 'Normal' @()); if ($no) { return $no }; $script:homeMemoryValue = $null; Update-Home; & $turnLeft 'with no reading' @('Home')
+                } }
+                Test-WCase 'W-measure-switch-closed' 'with System resources closed the choice of another model and of the first one again, with no step of the timer between, leaves no amount, bar, time or kept reading on Home, and the next opening asks for a new one' { & $hubCase {
+                    foreach ($way in 'before a step', 'after a step') {
+                        $no = @(& $turnShow $true); if ($no) { return $no }; if ($way -ceq 'after a step') { & $hubTick }; $one = $ui.ModelBox.Items[0]; $two = $ui.ModelBox.Items[1]
+                        & $turnDo $turnBoth $way; & $turnChose @($two, $one) $way; & $turnLeft "$($way): right after" @('Home'); & $hubTick; & $turnLeft "$($way): after the next step" @('Home'); & $gaugeAll "$($way): after a new drawing" 'Home' $gaugeGone; & $hubAsks 1 "$($way): Home"
+                        $no = @(& $hubOpen 'Normal' 'resources'; & $hubAsks 2 "$($way): the next opening"); if ($no) { return $no }; & $gaugeAll "$($way): the next opening" 'view' $gaugeGone; & $hubSay; foreach ($of in 'view', 'Home') { & $gaugeAll "$($way): the new reading" $of }
+                    }
+                } }
+                Test-WCase 'W-measure-switch-open' 'with System resources open the choice of another model and of the first one again, with no step of the timer between, leaves nothing of the reading in the view or on Home, and two seconds later one new reading is asked for' { & $hubCase {
+                    $no = @(& $turnShow $false); if ($no) { return $no }; $one = $ui.ModelBox.Items[0]; $two = $ui.ModelBox.Items[1]; & $turnDo $turnBoth 'the two choices'; & $turnChose @($two, $one) 'the two choices'
+                    & $turnLeft 'right after' @('view', 'Home'); & $hubTick; & $turnLeft 'after the next step' @('view', 'Home'); & $turnNext 'the two choices'
+                } }
+                Test-WCase 'W-measure-switch-pending' 'a request that waits for an answer is told to stop one time by the choice of another model and the first one again, its late answer is not shown and starts no reader, and two seconds later one new reading is asked for' { & $hubCase {
+                    $no = @(& $gaugeSafe; & $hubWith 'Normal' @(); & $hubOpen 'Normal' 'resources'; & $hubAsks 1 'the opening'); if ($no) { return $no }; $ask = $script:wLog.Hub.Requests[0]; if ($ask.Stopped -or -not [object]::ReferenceEquals($script:homeMemoryAsk.Request, $ask)) { return 'no request waits' }
+                    # the request waits for the end of the reader before it
+                    $script:homeMemoryNext = $ask; $work = & $gaugeWork ([pscustomobject]@{ Stopped = 1 }) 'close' 'Closing'; $one = $ui.ModelBox.Items[0]; $two = $ui.ModelBox.Items[1]; & $turnDo $turnBoth 'the two choices'; & $turnChose @($two, $one) 'the two choices'
+                    if ($ask.Stopped -ne 1) { "right after: the request was told to stop $($ask.Stopped) times, want 1" }; if ($script:homeMemoryAsk) { 'right after: the request still counts' }; if (-not [object]::ReferenceEquals($script:homeMemoryWork, $work) -or $work.Space.Closes -or $work.Space.Gone) { 'right after: the work of a reading was moved' }
+                    & $hubSay @{} 0; & $turnLeft 'after the late answer' @('view', 'Home'); $work.Space.RunspaceStateInfo.State = 'Closed'; foreach ($n in 1..3) { & $hubTick }; & $gaugeTried 'after the reader before it ended'; if ($script:homeMemoryNext -or $script:homeMemoryWork) { 'the request that was told to stop still waits' }
+                    & $turnLeft 'after more steps' @('view', 'Home'); & $turnNext 'the two choices'; if ($ask.Stopped -ne 1) { "at the end: the request was told to stop $($ask.Stopped) times, want 1" }; & $gaugeTried 'at the end'
+                } }
+                Test-WCase 'W-measure-switch-reader' 'a reader that runs is not touched by the choice of another model and the first one again, the next step of the timer tells it to stop one time, and its good answer is not used' { & $hubCase {
+                    $no = @(& $gaugeSafe; & $hubWith 'Normal' @(); & $hubOpen 'Normal' 'resources'; & $hubAsks 1 'the opening'); if ($no) { return $no }; $ask = $script:wLog.Hub.Requests[0]; $shell = & $gaugeShell; $made = & $gaugeGood; $work = & $gaugeWork $ask 'run' 'Opened' $shell
+                    $shell.Answer = [pscustomobject]@{ At = [datetime]::new(2026, 1, 2, 3, 4, 5, [DateTimeKind]::Utc); Gpu = @('0, Made-Up GPU A, 1843, 12288'); Commit = $made.Win32_PerfFormattedData_PerfOS_Memory[0]; Ram = $made.Win32_OperatingSystem[0] }
+                    $one = $ui.ModelBox.Items[0]; $two = $ui.ModelBox.Items[1]; & $turnDo $turnBoth 'the two choices'; & $turnChose @($two, $one) 'the two choices'; if ($ask.Stopped -ne 1 -or $shell.Stops -or $shell.Gone -or $work.Space.Closes) { "right after: the request was told $($ask.Stopped) times, the reader $($shell.Stops) times" }
+                    & $hubTick; if ($shell.Stops -ne 1 -or $shell.Ends) { "the next step told the reader $($shell.Stops) times, want 1" }; $shell.Stopping.IsCompleted = $true; $shell.Runs.IsCompleted = $true; & $hubTick; & $turnLeft 'after the reader ended' @('view', 'Home')
+                    if ($null -ne $ask.Value -or $shell.Stops -ne 1 -or $shell.Ends -ne 1 -or $shell.Gone -ne 1 -or $work.Space.Closes -ne 1) { 'the reader gave its answer or was not cleaned up' }; $work.Space.RunspaceStateInfo.State = 'Closed'; & $hubTick; if ($script:homeMemoryWork) { 'the reader stays' }
+                    & $turnNext 'the two choices'; if ($ask.Stopped -ne 1) { "at the end: the request was told to stop $($ask.Stopped) times, want 1" }; & $gaugeTried 'at the end'
+                } }
+                Test-WCase 'W-measure-switch-cleared' 'a box that has no model for a moment, that is filled again as a new scan does, or that gets another model with the same words lets go of the reading at once' { & $hubCase {
+                    $one = $null; $fill = { param($first) $ui.ModelBox.Items.Clear(); foreach ($item in $first, $two) { [void]$ui.ModelBox.Items.Add($item) }; $ui.ModelBox.SelectedIndex = 0 }
+                    try { foreach ($way in 'none', 'scan', 'twin') {
+                        $no = @(& $turnShow $true); if ($no) { $no | ForEach-Object { "$($way): $_" }; return }; & $hubTick
+                        $one, $two = @($ui.ModelBox.Items); $twin = [pscustomobject]@{ Label = $one.Label; Path = $one.Path; Mmproj = $one.Mmproj; Name = $one.Name }
+                        switch ($way) {
+                            'none' { & $turnDo { $ui.ModelBox.SelectedIndex = -1; $ui.ModelBox.SelectedIndex = 0 } $way; & $turnChose @($null, $one) $way }
+                            'scan' { & $turnDo { & $fill $twin; & $fill $one } $way; & $turnChose @($twin, $one) $way $true }
+                            'twin' { & $turnDo { & $fill $twin } $way; & $turnChose @($twin) $way $true }
+                        }
+                        & $turnLeft "$($way): right after" @('Home'); & $hubTick; & $turnLeft "$($way): after the next step" @('Home'); & $gaugeAll "$($way): after a new drawing" 'Home' $gaugeGone; & $hubAsks 1 "$($way): Home"
+                    } } finally { if ($one) { & $fill $one } }
+                } }
+                # The same for another part of the state, which the real drawing of Home sees two times. The values are only set here: no work, no server and no Set-State.
+                $turnStates = [ordered]@{ step = @{ On = { $script:step = @{ Name = 'made-up' } }; Off = { $script:step = $null } }; server = @{ On = { $script:external = $true }; Off = { $script:external = $false } } }
+                foreach ($turnState in $turnStates.Keys) {
+                    Test-WCase "W-measure-switch-$turnState" "another part of the state ($turnState) that a drawing of Home sees change and a second one sees come back, with no step of the timer between, leaves no reading and no request from before" { & $hubCase {
+                        $about = $turnStates[$turnState]; $act = { & $about.On; Update-Home; & $about.Off; Update-Home }; $no = @(& $turnShow $true); if ($no) { return $no }; & $hubTick; $was = $script:homeMemoryValue.Owner
+                        try {
+                            & $about.On; $same = Test-HomeMemoryOwner $was (Get-HomeMemoryOwner); & $about.Off; if ($same -or -not (Test-HomeMemoryOwner $was (Get-HomeMemoryOwner))) { return 'the state does not change and come back' }
+                            & $turnDo $act 'closed'; & $turnLeft 'closed: right after' @('Home'); & $hubTick; & $turnLeft 'closed: after the next step' @('Home'); & $hubAsks 1 'closed'
+                            $no = @(& $hubWith 'Normal' @(); & $hubOpen 'Normal' 'resources'; & $hubAsks 1 'the opening'); if ($no) { return $no }; $ask = $script:wLog.Hub.Requests[0]; & $turnDo $act 'open'; if ($ask.Stopped -ne 1) { "open: the request was told to stop $($ask.Stopped) times, want 1" }
+                            & $hubSay @{} 0; & $turnLeft 'open: after the late answer' @('view', 'Home'); & $turnNext 'open'; if ($ask.Stopped -ne 1) { "open: at the end the request was told to stop $($ask.Stopped) times, want 1" }
+                        } finally { & $about.Off }
+                    } }
+                }
+                Test-WCase 'W-measure-switch-same' 'the same model chosen again, drawings and other layouts keep the reading, its time, the request that waits and the time of the next one, with the view open and closed' { & $hubCase {
+                    $act = { $ui.ModelBox.SelectedIndex = 0; foreach ($n in 1..3) { Update-Home } }; $looks = { foreach ($to in 'Simple', 'Developer', 'Normal') { Select-WLayout $to; Update-Home; & $hubTick } }
+                    $no = @(& $turnShow $false); if ($no) { return $no }; $value = $script:homeMemoryValue; $due = $script:homeMemoryDue; & $turnDo $act 'open'; & $turnChose @() 'open'; & $looks
+                    if (-not [object]::ReferenceEquals($script:homeMemoryValue, $value) -or $script:homeMemoryDue -ne $due) { 'open: the reading or the time of the next one changed' }; foreach ($of in 'view', 'Home') { & $gaugeAll 'open' $of }; if (-not $ui.ResourcesTime.Text.Contains('03:04:05 UTC')) { 'open: the time is gone' }
+                    Invoke-WPress (& $hubButton 'resources' 'Workspace'); & $turnDo $act 'closed'; & $turnChose @() 'closed'; & $looks; if (-not [object]::ReferenceEquals($script:homeMemoryValue, $value)) { 'closed: the reading changed' }; & $gaugeAll 'closed' 'Home'; if (-not $ui.HomeMemoryText.Text.Contains('03:04:05 UTC')) { 'closed: the time is gone' }; & $hubAsks 1 'closed'
+                    $no = @(& $hubWith 'Normal' @(); & $hubOpen 'Normal' 'resources'; & $hubAsks 1 'the opening'); if ($no) { return $no }; $ask = $script:homeMemoryAsk; $due = $script:homeMemoryDue; & $turnDo $act 'waits'; & $looks
+                    if (-not [object]::ReferenceEquals($script:homeMemoryAsk, $ask) -or $ask.Request.Stopped -or $script:homeMemoryDue -ne $due) { 'the request that waits changed' }; & $hubSay; foreach ($of in 'view', 'Home') { & $gaugeAll 'the answer' $of }; $script:wLog.Hub.Clock += 59999; & $hubTick; & $hubAsks 1 'just before a minute'; $script:wLog.Hub.Clock += 1; & $hubTick; & $hubAsks 2 'after a minute'
+                } }
+                Test-WCase 'W-measure-switch-sample' 'a drawing for the pictures, which has a state of its own, lets go of no reading and stops no request of the real window' { & $hubCase {
+                    $was = $script:pictureActive; $act = { $script:pictureActive = $true; $script:step = @{ Name = 'made-up' }; Update-Home; $script:step = $null; $script:pictureActive = $was; Update-Home }
+                    try {
+                        $no = @(& $turnShow $true); if ($no) { return $no }; & $hubTick; $value = $script:homeMemoryValue; & $turnDo $act 'closed'; if (-not [object]::ReferenceEquals($script:homeMemoryValue, $value)) { 'the reading of the real window is gone' }; & $gaugeAll 'closed' 'Home'
+                        $no = @(& $hubWith 'Normal' @(); & $hubOpen 'Normal' 'resources'; & $hubAsks 1 'the opening'); if ($no) { return $no }; $ask = $script:homeMemoryAsk; $due = $script:homeMemoryDue; & $turnDo $act 'open'; if (-not [object]::ReferenceEquals($script:homeMemoryAsk, $ask) -or $ask.Request.Stopped -or $script:homeMemoryDue -ne $due) { 'the request of the real window changed' }
+                    } finally { $script:pictureActive = $was; $script:step = $null }
+                } }
+
+                # The job that a button of Activity is for. Next puts another step in its place with the same names, as the next step or the next job does.
+                $gaugeStep = { param([string]$gaugeKind = 'plain')
+                    $script:step = New-Step "work $($hubPrivate)made-up" ($hubPrivate + 'made-up.exe') @('--made-up-option', 'made-up-value-92') $hubPrivate $null { } -Transfer $script:activeTransfer -Member $(if ($gaugeKind -cne 'plain') { [pscustomobject]@{ Name = 'made-up' } }) -Writer:($gaugeKind -ceq 'write')
+                    $hubChild = [pscustomobject]@{ Name = 'made-up' }; $hubRunner = [pscustomobject]@{ P = $hubChild; Stops = 0 }; $hubRunner | Add-Member ScriptMethod Stop { $this.Stops++ }; $script:step.Run = [pscustomobject]@{ Child = $hubChild; Runner = $hubRunner; StopSent = $false }
+                }
+                $gaugeJobs = [ordered]@{
+                    build = @{ Words = $hubJobs.build.Words; Page = 'Update'; Give = $hubJobs.build.Give; Next = $hubJobs.build.Give; Phase = { $script:upd = 'updating' } }
+                    setup = @{ Words = '(?i)\bsetup\b'; Page = 'Setup'; Give = { $script:setupBusy = $true; & $gaugeStep }; Next = { & $gaugeStep }; Ended = { $script:step = $null } }
+                    transfer = @{ Words = $hubJobs.transfer.Words; Page = 'Datasets'; Give = { & $hubMake; & $gaugeStep 'write' }; Next = { & $gaugeStep 'write' }; Phase = { & $gaugeStep 'check' } }
+                }
+                # A click that opened the page of the job one time. The first visit of Setup starts its checks, which only write their name here.
+                $gaugeOpened = { param([string]$gaugeDid, [string]$gaugePage, [string]$what)
+                    if ($gaugePage -cne 'Setup') { return & $hubOpened $gaugeDid $gaugePage $what }
+                    if ($gaugeDid -cne 'Setup;mark Setup;calls Update-Setup;starts 0,stops 0,writes 0,choices 0;Page changed,Mark changed;;facts 0') { "$($what): did [$gaugeDid]" }
+                }
+                $gaugeNow = { param([string]$gaugeWords, [string]$gaugePage, [string]$what) $go = & $hubRecord $gaugeWords; $no = @(& $sheetOn $go "$($what): the button of now"); if ($no) { return $no }; & $gaugeOpened (& $deedRun { [void]$onClick.Invoke($go, $null) } $false) $gaugePage $what }
+                foreach ($gaugeJob in $gaugeJobs.Keys) { foreach ($gaugeWay in 'Next', 'Phase', 'Ended') { if (-not $gaugeJobs[$gaugeJob][$gaugeWay]) { continue }
+                    Test-WCase "W-measure-click-$gaugeJob-$($gaugeWay.ToLowerInvariant())" "a button of Activity for a job that goes on ($gaugeJob) opens its page, and one from before the job changed ($gaugeWay) opens nothing, touches no work, gives the reason, and stays without effect after the new drawing" { & $hubCase {
+                        $about = $gaugeJobs[$gaugeJob]; $no = @(& $hubWith 'Normal' @()); if ($no) { return $no }; & $about.Give; $no = @(& $hubOpen 'Normal' 'activity'); if ($no) { return $no }; & $gaugeNow $about.Words $about.Page 'the same job'
+                        $no = @(& $hubWith 'Normal' @()); if ($no) { return $no }; & $about.Give; $no = @(& $hubOpen 'Normal' 'activity'); if ($no) { return $no }; $go = & $hubRecord $about.Words; $no = @(& $sheetOn $go 'the record'); if ($no) { return $no }
+                        & $sheetQuiet { Update-Home; Update-Home; $root.UpdateLayout() } 'a drawing'; if (-not [object]::ReferenceEquals((& $hubRecord $about.Words), $go)) { 'a drawing of the same job made a new button' }
+                        $old = @(& $hubSeen (& $hubPart 'activity') | ForEach-Object Text); & $about[$gaugeWay]; $was = & $hubJobNow; & $sheetQuiet { [void]$onClick.Invoke($go, $null); & $hubJobSame $was 'right after the click'; $root.UpdateLayout() } 'the old button'
+                        if (-not (& $hubPart 'activity')) { return 'the old button closed the view' }; if (-not (& $hubNews $old (& $hubPart 'activity'))) { 'no new reason is in view' }
+                        & $sheetQuiet { [void]$onClick.Invoke($go, $null); & $hubJobSame $was 'right after the second click' } 'a second click'; if (-not (& $hubPart 'activity')) { return 'the view closed after a second click' }
+                        if ($gaugeWay -ceq 'Ended') { if (& $hubRecord $about.Words) { 'there is a button, and nothing tells which job it is for' }; return }; if ([object]::ReferenceEquals((& $hubRecord $about.Words), $go)) { return 'the old button stays for the job of now' }; & $gaugeNow $about.Words $about.Page 'the job of now'
+                    } }
+                } }
+                foreach ($gaugeJob in $gaugeJobs.Keys) {
+                    Test-WCase "W-measure-draw-$gaugeJob" "the next step ($gaugeJob) gets a button of its own at the next drawing, also with the same words, the old one does nothing, and the focus goes to it only when it is of the same transfer; the focus on another record stays there" { & $hubCase {
+                        $about = $gaugeJobs[$gaugeJob]; $no = @(& $hubWith 'Normal' @('start')); if ($no) { return $no }; & $about.Give; $no = @(& $hubOpen 'Normal' 'activity'); if ($no) { return $no }; $go = & $hubRecord $about.Words; $no = @(& $sheetOn $go 'the record'); if ($no) { return $no }
+                        Set-WFocus $go; & $about.Next; & $sheetQuiet { Update-Home; $root.UpdateLayout() } 'the next step'; $new = & $hubRecord $about.Words; $no = @(& $sheetOn $new 'the record of the next step'); if ($no) { return $no }; if ([object]::ReferenceEquals($new, $go)) { 'the old button stays for the next step' }
+                        & $sheetSafe 'the next step'; $follows = [object]::ReferenceEquals((Get-WFocus), $new); if ($follows -ne ($gaugeJob -ceq 'transfer')) { "the focus is on the button of the next step: $follows" }; if (-not (& $hubPart 'activity').IsAncestorOf((Get-WFocus))) { 'the focus left the view' }
+                        $was = & $hubJobNow; & $sheetQuiet { [void]$onClick.Invoke($go, $null); & $hubJobSame $was 'the old button' } 'the old button'; if (-not (& $hubPart 'activity')) { return 'the old button closed the view' }
+                        Set-WFocus (& $hubRecord $hubJobs.start.Words); & $about.Next; & $sheetQuiet { Update-Home; $root.UpdateLayout() } 'one more step'; if (-not [object]::ReferenceEquals((Get-WFocus), (& $hubRecord $hubJobs.start.Words))) { 'the focus left a record that did not change' }
+                    } }
+                }
+                Test-WCase 'W-measure-status' 'a start that gets ready while Activity shows it as loading is told as changed at a click on its old button, nothing opens, and the focus stays on its record, which opens the Server page' { & $hubCase {
+                    $no = @(& $hubWith 'Normal' @()); if ($no) { return $no }; & $gaugeLoad '' 'Start'; $no = @(& $hubOpen 'Normal' 'activity'); if ($no) { return $no }; $go = & $hubRecord $hubJobs.start.Words; $no = @(& $sheetOn $go 'the record'); if ($no) { return $no }; & $hubTold 'loading' (& $hubEntry $hubJobs.start.Words) 'before'
+                    Set-WFocus $go; $old = @(& $hubSeen (& $hubPart 'activity') | ForEach-Object Text); Set-LaunchResult 'Start' 'ready'; & $sheetQuiet { [void]$onClick.Invoke($go, $null); $root.UpdateLayout() } 'the old button'; if (-not (& $hubPart 'activity')) { return 'the old button closed the view' }
+                    if (-not (& $hubNews $old (& $hubPart 'activity'))) { 'no new reason is in view' }; & $hubTold 'ready' (& $hubEntry $hubJobs.start.Words) 'after'; $new = & $hubRecord $hubJobs.start.Words; if ([object]::ReferenceEquals($new, $go)) { 'the old button stays' }; if (-not [object]::ReferenceEquals((Get-WFocus), $new)) { 'the focus left the record of the same start' }
+                    & $gaugeNow $hubJobs.start.Words 'Server' 'the record of now'
+                } }
+                # What the work does now, from the marks of its step. A step that writes is a download, one with a member that does not write is a check.
+                $gaugeStages = [ordered]@{ write = @{ Is = '(?i)\bdownloading\b'; Not = '(?i)\bcheck|\bstopp' }; check = @{ Is = '(?i)\bcheck'; Not = '(?i)\bdownloading\b|\bstopp|\b(complete|completed|correct|installed|verified)\b' }
+                    plain = @{ Is = '(?i)\b(running|in progress)\b'; Not = '(?i)\bdownloading\b|\bcheck' }; stop = @{ Is = '(?i)\bstopping\b'; Not = '(?i)\b(downloading|running|checking)\b' } }
+                $gaugeMoves = [ordered]@{
+                    dataset = @{ Words = 'moving-notes'; Stages = 'write', 'check', 'plain', 'stop'; Give = $hubMake }
+                    model = @{ Words = 'Made-Up-Moving'; Stages = 'write', 'check', 'plain', 'stop'; Give = { $script:activeTransfer = New-TransferOperation $null { } { }; $script:setupBusy = $true; $script:dl = @{ Backend = 'model'; Transfer = $script:activeTransfer; Release = 'Made-Up-Moving'; Dir = $hubPrivate } } }
+                    programs = @{ Words = '(?i)programs of llama\.cpp'; Stages = 'plain', 'stop'; Give = { $script:setupBusy = $true; $script:dl = @{ Backend = 'cpu'; Release = 'made-up'; Dir = $hubPrivate } } }
+                }
+                foreach ($gaugeMove in $gaugeMoves.Keys) {
+                    Test-WCase "W-measure-phase-$gaugeMove" "Activity and Home tell what the work does now ($gaugeMove): it downloads, it checks files, it runs, or it stops, and a check is no success" { & $hubCase {
+                        $about = $gaugeMoves[$gaugeMove]
+                        foreach ($stage in $about.Stages) {
+                            $no = @(& $hubWith 'Normal' @()); if ($no) { return $no }; & $about.Give; & $gaugeStep $(if ($stage -cne 'stop') { $stage } elseif ($gaugeMove -ceq 'programs') { 'plain' } else { 'write' }); $script:taskCancel = $stage -ceq 'stop'; Update-Home; $root.UpdateLayout()
+                            $said = @(foreach ($line in $ui.HomeDone1, $ui.HomeDoneText1) { if (Test-WShown $line) { $line.Text } }) -join ' | '; $no = @(& $hubOpen 'Normal' 'activity'); if ($no) { return $no }
+                            foreach ($pair in @('Home', $said), @('Activity', (& $hubEntry $about.Words))) { if (-not $pair[1] -or $pair[1] -notmatch $about.Words) { "$stage, $($pair[0]): the work is not told"; continue }; $rest = $pair[1] -replace $about.Words; if ($rest -notmatch $gaugeStages[$stage].Is -or $rest -match $gaugeStages[$stage].Not) { "$stage, $($pair[0]): told as [$rest]" }; & $hubLeaks $pair[1] $stage }
+                        }
+                    } }
+                }
                 $relayLeft = @($i = 0; foreach ($name in 'Show-ModelChoice', 'Set-ShellFocus') { if ((Get-Item "function:$name").ScriptBlock.ToString() -cne $relayText[$i++]) { $name } }
                     foreach ($name in 'Relay', 'RelayReal', 'RelayWas', 'Picks', 'SheetBox', 'FocusTo', 'FocusReal', 'Clip', 'GateReal', 'GateSteps', 'GateWas', 'GateAsk', 'GatePass', 'GateCalls') { if ($script:wLog.ContainsKey($name)) { $name } }; foreach ($sheetKind in 'model', 'actions') { if (& $sheetPart $sheetKind) { "the view $sheetKind" } })
                 Assert-Check (-not $relayLeft.Count) "the cases of the two views put back the real functions and close the views (W-views-restore, left [$($relayLeft -join ', ')])"
