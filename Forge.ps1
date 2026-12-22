@@ -12747,7 +12747,7 @@ $script:readPicture = { param($path) , [IO.File]::ReadAllBytes($path) }
 # the current handoff counts, and the bytes must be the pixels taken when its view was checked: the pixels of
 # another view, of an earlier handoff or of a view changed later get no record. Only a picture that was written,
 # closed and read back the same gets a record.
-function Write-PictureFile([string]$dir, [string]$name, [byte[]]$bytes, $shot) {
+function Write-PictureFile([string]$dir, [string]$name, [byte[]]$bytes, $shot, [scriptblock]$check) {
     if (-not $shot -or $shot.View -cne $name -or $shot.File -cne "$name.png" -or -not $script:pictureActive -or
         -not [object]::ReferenceEquals($shot.Run, $script:pictureRun) -or -not [object]::ReferenceEquals($shot, $script:pictureShot)) {
         throw 'The picture has no current record.'
@@ -12764,6 +12764,8 @@ function Write-PictureFile([string]$dir, [string]$name, [byte[]]$bytes, $shot) {
             $proof = [LlamaGui.MoveProof]::Capture($file.SafeFileHandle, $old.Size, $old.Written, $old.Created)
             if (-not $proof -or -not $proof.Matches($path)) { throw 'The existing picture could not be verified.' }
         }
+        # The self test looks at its own file here, on the open file that is written below. A refusal writes nothing.
+        if ($check) { [void](& $check $file ([bool]$old)) }
         $file.Write($bytes, 0, $bytes.Length)
         $file.SetLength($bytes.Length)
     } finally { $file.Dispose() }
@@ -13180,8 +13182,84 @@ if ($SelfTest) {
     # The picture files of the checks go in one new folder below that parent, and in new folders in it. A small file in each
     # folder stays open, and its file ID tells the folder from another one that took its name. A picture file belongs to the
     # test only when the test created it as a new file and read the file ID from that open file. Each later look needs that ID
-    # and exactly the bytes that the test wrote, both read from one open file. Anything else there stays.
+    # and exactly the bytes that the test wrote, both read from one open file. Anything else there stays. A write and a
+    # removal look again at the very file that they opened, so a file that took the name in between is safe.
     # The work on the disk goes through $disk, so a check can use one in memory that only notes what it was asked.
+    $checkPictureNative = @{}
+    foreach ($n in 'CreateFileW', 'SetFileInformationByHandle') { $checkPictureNative[$n] = [LlamaGui.MoveProof].GetMethod($n, [Reflection.BindingFlags]'NonPublic,Static') }
+    # Opens what is there now, a link as the link itself. Windows refuses it while another program has it open in a way that
+    # $share does not allow.
+    function Open-CheckPictureHandle([string]$path, [uint32]$access, [uint32]$share, [uint32]$flags) {
+        $handle = $checkPictureNative.CreateFileW.Invoke($null, [object[]]@(('\\?\' + $path), $access, $share, [IntPtr]::Zero, [uint32]3, $flags, [IntPtr]::Zero))
+        if ($handle.IsInvalid) { $handle.Dispose(); throw 'Unsafe picture test folder.' }
+        return $handle
+    }
+    # Marks the open file or the open empty folder for removal. It goes when the handle is closed. No name is used.
+    function Remove-CheckPictureHandle([Microsoft.Win32.SafeHandles.SafeFileHandle]$handle) { [bool]$checkPictureNative.SetFileInformationByHandle.Invoke($null, [object[]]@($handle, 4, [byte]1, 1)) }
+    # Makes one new folder and gives its open handle, in one step. NtCreateFile with FILE_CREATE never opens what is there
+    # already. While the handle is open, no other program can remove or rename the folder. The code is built in memory.
+    if (-not ('ForgeCheckFolder' -as [type])) {
+        Add-Type -ErrorAction Stop -TypeDefinition @'
+    using System;
+    using System.IO;
+    using System.Runtime.InteropServices;
+    using Microsoft.Win32.SafeHandles;
+
+    public static class ForgeCheckFolder {
+        [StructLayout(LayoutKind.Sequential)] struct Text { public ushort Length, Room; public IntPtr Chars; }
+        [StructLayout(LayoutKind.Sequential)] struct Target { public int Length; public IntPtr Parent, Name; public uint Flags; public IntPtr Security, Quality; }
+        [StructLayout(LayoutKind.Sequential)] struct Answer { public IntPtr Status; public UIntPtr Done; }
+        [StructLayout(LayoutKind.Sequential)] struct Key { public ulong Volume, Low, High; }
+        [StructLayout(LayoutKind.Sequential)] struct Kind { public uint Attributes, Tag; }
+
+        [DllImport("ntdll.dll", ExactSpelling = true)]
+        static extern int NtCreateFile(out SafeFileHandle file, uint access, ref Target target, out Answer answer, IntPtr size,
+            uint attributes, uint share, uint disposition, uint options, IntPtr extra, uint extraLength);
+        [DllImport("kernel32.dll", EntryPoint = "GetFileInformationByHandleEx")]
+        static extern bool ReadKey(SafeFileHandle file, int what, out Key value, int size);
+        [DllImport("kernel32.dll", EntryPoint = "GetFileInformationByHandleEx")]
+        static extern bool ReadKind(SafeFileHandle file, int what, out Kind value, int size);
+
+        // The new folder, or null when the name is in use. Any other answer is an error.
+        public static SafeFileHandle Make(string path) {
+            if (string.IsNullOrEmpty(path) || path.Length < 4 || path.Length > 1000 || path[1] != ':' || path[2] != '\\' ||
+                path.IndexOf('\0') >= 0 || path != Path.GetFullPath(path)) throw new ArgumentException("Unsafe picture test folder.");
+            string full = @"\??\" + path;
+            IntPtr chars = IntPtr.Zero, name = IntPtr.Zero;
+            try {
+                chars = Marshal.StringToHGlobalUni(full);
+                var text = new Text { Length = (ushort)(full.Length * 2), Room = (ushort)(full.Length * 2 + 2), Chars = chars };
+                name = Marshal.AllocHGlobal(Marshal.SizeOf(typeof(Text)));
+                Marshal.StructureToPtr(text, name, false);
+                var target = new Target { Length = Marshal.SizeOf(typeof(Target)), Name = name, Flags = 0x40 }; // ignore letter case
+                const uint removeAndLook = 0x00110080, shareReadWrite = 3, create = 2;
+                const uint folderNoLink = 0x00200021; // FILE_DIRECTORY_FILE, synchronous, FILE_OPEN_REPARSE_POINT
+                SafeFileHandle file;
+                Answer answer;
+                int status = NtCreateFile(out file, removeAndLook, ref target, out answer, IntPtr.Zero, 0x80, shareReadWrite, create,
+                    folderNoLink, IntPtr.Zero, 0);
+                if (status == 0 && answer.Done == (UIntPtr)2 && file != null && !file.IsInvalid) return file; // 2: FILE_CREATED
+                if (file != null) file.Dispose();
+                if (status == unchecked((int)0xC0000035)) return null; // the name is in use
+                throw new IOException("The picture test folder was not made (" + status.ToString("X8") + ").");
+            } finally {
+                if (name != IntPtr.Zero) Marshal.FreeHGlobal(name);
+                if (chars != IntPtr.Zero) Marshal.FreeHGlobal(chars);
+            }
+        }
+
+        // The drive and file ID of an open plain folder, else null.
+        public static string Id(SafeFileHandle file) {
+            Key key;
+            Kind kind;
+            if (file == null || file.IsClosed || file.IsInvalid || !ReadKind(file, 9, out kind, Marshal.SizeOf(typeof(Kind))) ||
+                (kind.Attributes & 0x410) != 0x10 || !ReadKey(file, 18, out key, Marshal.SizeOf(typeof(Key))) ||
+                (key.Low == 0 && key.High == 0)) return null;
+            return key.Volume + "|" + key.Low + "|" + key.High;
+        }
+    }
+'@
+    }
     $checkPictureFiles = 'Update.png', 'Chat.png'
     $checkPictureFolders = 'cross', 'mutate', 'sealed'
     $checkPictureDisk = @{
@@ -13192,7 +13270,13 @@ if ($SelfTest) {
         Plain = { param($path) Test-DatasetFolders $path }
         Same = { param($path) $path.Equals([LlamaGui.FinalPath]::Get($path), [StringComparison]::OrdinalIgnoreCase) }
         Names = { param($path) [IO.Directory]::GetFileSystemEntries($path) | ForEach-Object { [IO.Path]::GetFileName($_) } }
-        MakeFolder = { param($path) [void][IO.Directory]::CreateDirectory($path) }
+        MakeFolder = { param($path) [ForgeCheckFolder]::Make($path) }     # the open folder, or nothing when the name is in use
+        FolderId = { param($dir) [ForgeCheckFolder]::Id($dir) }
+        # Is the open folder the one with this ID, and does the name lead to that same folder?
+        Made = { param($dir, $path, $id)
+            if (-not $dir -or -not $id -or [ForgeCheckFolder]::Id($dir) -cne $id) { return $false }
+            $look = Open-CheckPictureHandle $path 0x00100080 7 0x02200000
+            try { [ForgeCheckFolder]::Id($look) -ceq $id } finally { $look.Dispose() } }
         OpenMark = { param($path) [IO.File]::Open($path, [IO.FileMode]::CreateNew, [IO.FileAccess]::ReadWrite, [IO.FileShare]::Read) }
         ReadMark = { param($path) Get-TransferFacts $path }
         ProveMark = { param($file, $facts) [LlamaGui.MoveProof]::Capture($file.SafeFileHandle, 0, $facts.Written, $facts.Created) }
@@ -13212,14 +13296,30 @@ if ($SelfTest) {
             @(foreach ($n in 'Volume', 'Low', 'High') { $id.GetType().GetField($n, $flags).GetValue($id) }) -join '|' }
         Fits = { param($mark, $path) $mark.Proof -and $mark.Proof.Matches($path) }
         Free = { param($mark) $mark.File.Dispose() }
-        DropFile = { param($path) [IO.File]::Delete($path) }
-        DropFolder = { param($path) [IO.Directory]::Delete($path) }     # Windows refuses this for a folder with files
+        # Is the open file the one of the record, with its ID, times, size and bytes? The file is at its start after this.
+        Holds = { param($file, $mark)
+            $hash = [Security.Cryptography.SHA256]::Create()
+            try {
+                $file.Position = 0
+                $same = $mark.Proof -and $file.Length -eq $mark.Want.Size -and $mark.Proof.MatchesHandle($file.SafeFileHandle) -and
+                    [Convert]::ToHexString($hash.ComputeHash($file)) -eq $mark.Want.Sha
+                $file.Position = 0
+                [bool]$same
+            } finally { $hash.Dispose() } }
+        # to read and remove; others may only read meanwhile
+        OpenDrop = { param($path) $handle = Open-CheckPictureHandle $path 0x00110081 1 0x00200000
+            try { [IO.FileStream]::new($handle, [IO.FileAccess]::Read) } catch { $handle.Dispose(); throw } }
+        Drop = { param($file) Remove-CheckPictureHandle $file.SafeFileHandle }
+        DropFolder = { param($dir, $path) Remove-CheckPictureHandle $dir }     # Windows refuses this for a folder with files
+        Close = { param($open) $open.Dispose() }
+        # a program that still reads the file, such as a virus scan, can keep the name for a moment
+        Gone = { param($path) for ($i = 0; $i -lt 40; $i++) { if ((& $checkPictureDisk.Kind $path) -eq 'absent') { return $true }; [Threading.Thread]::Sleep(50) }; $false }
     }
     # Is this still the folder that the test made, in the folder that the test made?
     function Test-CheckPictureFolder($own) {
         $disk = $own.Disk
         return ((-not $own.Parent -or (Test-CheckPictureFolder $own.Parent)) -and -not (& $disk.Blocked $own.Root) -and (& $disk.Plain $own.Root) -and
-            (& $disk.Kind $own.Root) -eq 'folder' -and (& $disk.Same $own.Root) -and $own.Mark -and (& $disk.Fits $own.Mark ([IO.Path]::Combine($own.Root, 'owner'))))
+            (& $disk.Kind $own.Root) -eq 'folder' -and (& $disk.Same $own.Root) -and (& $disk.Made $own.Dir $own.Root $own.Id) -and $own.Mark -and (& $disk.Fits $own.Mark ([IO.Path]::Combine($own.Root, 'owner'))))
     }
     function Get-CheckPictureWant([byte[]]$bytes) { @{ Size = $bytes.Length; Sha = Get-PictureSha $bytes } }
     # The present proof of a file that the test made, with the bytes in $want, else nothing. It changes no record.
@@ -13252,10 +13352,27 @@ if ($SelfTest) {
         if (-not $proof) { throw 'Unsafe picture test folder.' }
         $own.Made[$leaf] = @{ Proof = $proof; Id = $own.Made[$leaf].Id; Want = $want }
     }
+    # The writer opened this file and writes into it next. A file that was there must be the one of the record; a new one
+    # was made by the writer just now, and becomes a file of the test.
+    function Confirm-CheckPictureHandle($own, [string]$leaf, $file, [bool]$old) {
+        if (-not $own.Made.Contains($leaf) -and -not $old) { Add-CheckPictureFile $own $leaf $file; return }
+        if (-not $old -or -not $own.Made.Contains($leaf) -or -not (& $own.Disk.Holds $file $own.Made[$leaf])) { throw 'Unsafe picture test folder.' }
+    }
+    # Runs a write with that check. $write gives the check to the writer.
+    function Invoke-CheckPictureGuard($own, [string]$leaf, [scriptblock]$write) {
+        & $write { param($file, $old) Confirm-CheckPictureHandle $own $leaf $file $old }
+    }
+    # Removes one file of the test: opens it, looks at it, and removes that open file and no other.
+    function Remove-CheckPictureEntry($disk, [string]$path, $mark) {
+        $file = & $disk.OpenDrop $path
+        try { if (-not (& $disk.Holds $file $mark) -or -not (& $disk.Drop $file)) { throw 'Unsafe picture test folder.' } } finally { & $disk.Close $file }
+        if (-not (& $disk.Gone $path)) { throw 'Unsafe picture test folder.' }
+    }
+    function Close-CheckPictureHold($own) { if ($own.Dir) { & $own.Disk.Close $own.Dir; $own.Dir = $null } }
     # Runs one write of the test and updates the record only when it was completed. The writer gives the error below only after
     # it wrote the whole picture; after any other error nobody knows what is in the file, so the old record stays.
     function Invoke-CheckPictureWrite($own, [string]$leaf, [byte[]]$bytes, [scriptblock]$write) {
-        try { $out = & $write } catch {
+        try { $out = Invoke-CheckPictureGuard $own $leaf $write } catch {
             if ($_.Exception.Message -ceq 'The picture on disk differs from the picture that was made.') { Update-CheckPictureFile $own $leaf $bytes }
             throw
         }
@@ -13271,14 +13388,14 @@ if ($SelfTest) {
         $file = & $disk.OpenMark $path
         try {
             $facts = & $disk.ReadMark $path
-            return @{ File = $file; Proof = & $disk.ProveMark $file $facts }
+            return @{ File = $file; Proof = & $disk.ProveMark $file $facts; Want = Get-CheckPictureWant @() }
         } catch {
             $file.Dispose()     # the caller gets no mark to close; a file that is not proved stays where it is
             throw
         }
     }
     function New-CheckPictureFolder([string]$root, $disk, $parent = $null) {
-        $own = @{ Root = $root; Disk = $disk; Mark = $null; Parent = $parent; Made = [ordered]@{}; Kids = [ordered]@{} }; $leaf = [IO.Path]::GetFileName($root)
+        $own = @{ Root = $root; Disk = $disk; Mark = $null; Dir = $null; Id = ''; Parent = $parent; Made = [ordered]@{}; Kids = [ordered]@{} }; $leaf = [IO.Path]::GetFileName($root)
         $markPath = [IO.Path]::Combine($root, 'owner'); $files = @('owner') + $checkPictureFiles
         if ($parent -and ($leaf -cnotin $checkPictureFolders -or [IO.Path]::GetDirectoryName($root) -cne $parent.Root -or -not (Test-CheckPictureFolder $parent))) { throw 'Unsafe picture test folder.' }
         $plan = @($root) + @(foreach ($n in $files) { [IO.Path]::Combine($root, $n) })
@@ -13286,16 +13403,24 @@ if ($SelfTest) {
         foreach ($path in $plan) { if (& $disk.Blocked $path) { throw 'Unsafe picture test folder.' } }
         if (-not (& $disk.Plain $root)) { throw 'Unsafe picture test folder.' }
         if ((& $disk.Kind $root) -ne 'absent') { throw 'The picture test folder is in use.' }
-        & $disk.MakeFolder $root
-        $own.Mark = New-CheckPictureMark $markPath $disk
+        # From here to its removal the new folder stays open. Look at that open folder before anything goes in it.
+        $own.Dir = & $disk.MakeFolder $root
+        if (-not $own.Dir) { throw 'The picture test folder is in use.' }
+        try {
+            $own.Id = & $disk.FolderId $own.Dir
+            if (-not (& $disk.Made $own.Dir $root $own.Id)) { throw 'The picture test folder is in use.' }
+            if (-not (& $disk.Plain $root) -or (& $disk.Kind $root) -ne 'folder' -or -not (& $disk.Same $root)) { throw 'Unsafe picture test folder.' }
+            $own.Mark = New-CheckPictureMark $markPath $disk
+        } catch { Close-CheckPictureHold $own; throw }
         try {
             if (-not (Test-CheckPictureFolder $own)) { throw 'Unsafe picture test folder.' }
             if ((@(& $disk.Names $root) -join '|') -cne 'owner') { throw 'The picture test folder is in use.' }
         } catch {
             # another program made the folder at the same moment: only the file of this test goes
+            $why = $_
             & $disk.Free $own.Mark
-            if (& $disk.Fits $own.Mark $markPath) { & $disk.DropFile $markPath }
-            throw
+            try { Remove-CheckPictureEntry $disk $markPath $own.Mark } catch { } finally { Close-CheckPictureHold $own }
+            throw $why
         }
         if ($parent) { $parent.Kids[$leaf] = $own }
         return $own
@@ -13308,23 +13433,102 @@ if ($SelfTest) {
         foreach ($leaf in $own.Made.Keys) { [void](Get-CheckPictureTarget $own $leaf) }
         foreach ($kid in $own.Kids.Values) { Confirm-CheckPictureTree $kid }
     }
-    function Close-CheckPictureTree($own) { foreach ($kid in $own.Kids.Values) { Close-CheckPictureTree $kid }; if ($own.Mark) { & $own.Disk.Free $own.Mark } }
+    function Close-CheckPictureTree($own) { foreach ($kid in $own.Kids.Values) { Close-CheckPictureTree $kid }; if ($own.Mark) { & $own.Disk.Free $own.Mark }; Close-CheckPictureHold $own }
     # The folders below go first, then each file, the mark and the empty folder.
     function Clear-CheckPictureTree($own) {
         $disk = $own.Disk; $markPath = [IO.Path]::Combine($own.Root, 'owner')
         foreach ($leaf in @($own.Kids.Keys)) { Clear-CheckPictureTree $own.Kids[$leaf]; $own.Kids.Remove($leaf) }
-        foreach ($leaf in @($own.Made.Keys)) { & $disk.DropFile (Get-CheckPictureTarget $own $leaf); $own.Made.Remove($leaf) }
+        foreach ($leaf in @($own.Made.Keys)) { Remove-CheckPictureEntry $disk (Get-CheckPictureTarget $own $leaf) $own.Made[$leaf]; $own.Made.Remove($leaf) }
         Confirm-CheckPictureTree $own
         & $disk.Free $own.Mark
         if (-not (Test-CheckPictureFolder $own)) { throw 'Unsafe picture test folder.' }
-        & $disk.DropFile $markPath
-        if ((& $disk.Kind $own.Root) -ne 'folder' -or -not (& $disk.Same $own.Root) -or @(& $disk.Names $own.Root).Count) { throw 'Unsafe picture test folder.' }
-        & $disk.DropFolder $own.Root
+        Remove-CheckPictureEntry $disk $markPath $own.Mark
+        if ((& $disk.Kind $own.Root) -ne 'folder' -or -not (& $disk.Same $own.Root) -or -not (& $disk.Made $own.Dir $own.Root $own.Id) -or @(& $disk.Names $own.Root).Count) { throw 'Unsafe picture test folder.' }
+        if (-not (& $disk.DropFolder $own.Dir $own.Root)) { throw 'Unsafe picture test folder.' }
+        Close-CheckPictureHold $own
+        if (-not (& $disk.Gone $own.Root)) { throw 'Unsafe picture test folder.' }
     }
     # Looks at everything first: with any doubt it removes nothing and returns why.
     function Remove-CheckPictureFolder($own) {
         try { Confirm-CheckPictureTree $own; Clear-CheckPictureTree $own; return '' }
         catch { return $_.Exception.Message } finally { Close-CheckPictureTree $own }
+    }
+
+    # What is wrong with the part of the script where -Snapshot makes its pictures and stops. Give the whole text: a cut could
+    # lose a comment or a block around the part. The text is parsed and never run: there must be one such branch at the top
+    # level, with one direct call with the real writer, and right after it a return.
+    $checkSnapshotCall = @(
+        'Invoke-PictureTour { param($name, $root, $controls, $shot)'
+        '        [Console]::Out.WriteLine((Format-PictureReceipt (Save-Picture $name $root $shot)))'
+        '    } -Vs:($SetupTest -match ''vsnocpp'')') -join "`n"
+    function Get-CheckSnapshotProblems([string]$text) {
+        $errors = $null
+        $tree = [Management.Automation.Language.Parser]::ParseInput($text, [ref]$null, [ref]$errors)
+        if ($errors.Count) { return 'the text does not parse' }
+        $top = @($tree.EndBlock.Statements)
+        $found = @($top | Where-Object { $_ -is [Management.Automation.Language.IfStatementAst] -and $_.Clauses[0].Item1.Extent.Text -ceq '$Snapshot' })
+        $branch = $found[0]
+        # a trap could hide an error of the pictures
+        if ($found.Count -ne 1 -or $branch.Clauses.Count -ne 1 -or $branch.ElseClause -or $branch.Clauses[0].Item2.Traps.Count -or $tree.EndBlock.Traps.Count) { return 'the branch for the pictures' }
+        $body = @($branch.Clauses[0].Item2.Statements)
+        $call = if ($body[0] -is [Management.Automation.Language.PipelineAst] -and -not $body[0].Background -and $body[0].PipelineElements.Count -eq 1) { $body[0].PipelineElements[0] }
+        if ($call -isnot [Management.Automation.Language.CommandAst] -or $call.InvocationOperator -ne 'Unknown' -or $call.Redirections.Count -or
+            $call.GetCommandName() -cne 'Invoke-PictureTour') { 'the call for the pictures' }
+        elseif ($call.Extent.Text.Replace("`r", '') -cne $checkSnapshotCall) { 'the writer of the pictures' }     # the exact text leaves no room for a trap
+        if ($body.Count -ne 2 -or $body[1] -isnot [Management.Automation.Language.ReturnStatementAst] -or $body[1].Pipeline) { 'the return after the pictures' }
+        # The known ways to miss the pictures, on the route from the start to the branch and in the four functions of the
+        # pictures. This is no proof for every possible script. The body of -SelfTest is not read: it does not run with -Snapshot.
+        $parts = 'Invoke-PictureTour', 'Save-Picture', 'Write-PictureFile', 'Format-PictureReceipt'
+        $modes = 'Snapshot', 'BuildTest', 'SelfTest'
+        $ways = [Collections.Generic.List[string]]::new(); $made = [Collections.Generic.List[string]]::new()
+        $exits = 0; $set = $false; $changed = $false; $before = $true
+        foreach ($s in $top) {
+            if ([object]::ReferenceEquals($s, $branch)) { $before = $false; continue }
+            $function = $s -is [Management.Automation.Language.FunctionDefinitionAst]
+            if ($function -and $s.Extent.Text -notmatch ('\bexit\b|' + (($modes + $parts) -join '|'))) { continue }     # only to save time
+            $ask = if ($s -is [Management.Automation.Language.IfStatementAst] -and $s.Clauses.Count -eq 1) { $s.Clauses[0].Item1.Extent.Text } else { '' }
+            $look = if ($ask -ceq '$SelfTest') { $s.ElseClause } else { $s }
+            if (-not $look) { continue }
+            foreach ($n in $look.FindAll({ param($n) $n -is [Management.Automation.Language.StatementAst] -or $n -is [Management.Automation.Language.CommandAst] -or $n -is [Management.Automation.Language.InvokeMemberExpressionAst] }, $true)) {
+                $kind = $n.GetType().Name -creplace '(Statement|Definition)?Ast$', ''
+                switch ($kind) {
+                    'Exit' { $exits++ }
+                    'InvokeMemberExpression' { if ($n.Static -and $n.Member.Extent.Text -eq 'Exit') { $exits++ } }
+                    'Function' { $made.Add(($n.Name -replace '^\w+:', '')) }
+                    'Command' {
+                        $words = @($n.CommandElements | ForEach-Object { $_.Extent.Text.Trim("'", '"') })
+                        if ($words[0] -in 'Set-Variable', 'New-Variable' -and @($words | Where-Object { $_ -in $modes }).Count) { $set = $true }
+                        if ($words[0] -in 'Set-Alias', 'New-Alias' -and @($words | Where-Object { $_ -in $parts }).Count) { $changed = $true }
+                    }
+                    { $_ -in 'Assignment', 'ForEach' } {
+                        $target = if ($kind -eq 'ForEach') { $n.Variable } else { $n.Left }
+                        foreach ($v in $target.FindAll({ param($v) $v -is [Management.Automation.Language.VariableExpressionAst] }, $true)) {
+                            $name = $v.VariablePath.UserPath -replace '^\w+:', ''
+                            if ($name -in $modes) { $set = $true }
+                            if ($name -in $parts) { $changed = $true }
+                        }
+                    }
+                }
+                # A function or a handler runs later, a return in a block stays in it, and a loop keeps its own break.
+                if (-not $before -or $function -or $kind -notin 'Return', 'Exit', 'Throw', 'Break', 'Continue') { continue }
+                $later = $false
+                for ($p = $n.Parent; $p -and -not $later; $p = $p.Parent) {
+                    $later = $p -is [Management.Automation.Language.FunctionDefinitionAst] -or
+                        ($p -is [Management.Automation.Language.ScriptBlockExpressionAst] -and ($p.Parent -isnot [Management.Automation.Language.CommandAst] -or $kind -eq 'Return')) -or
+                        ($kind -in 'Break', 'Continue' -and $p -is [Management.Automation.Language.LabeledStatementAst])
+                }
+                $else = if ($ask -and $s.ElseClause -and $n.Extent.StartOffset -ge $s.ElseClause.Extent.StartOffset) { ' else' }
+                if (-not $later) { $ways.Add("$ask$else $kind") }
+            }
+        }
+        if ($exits -ne 1 -or ($ways -join ', ') -cne '$script:pictureMode Throw, -not $script:testRun Exit, $BuildTest Return') { 'a way out before the pictures' }
+        if ($set) { 'the switch for the pictures' }
+        # each one is defined one time, at the top level, and has no return: it does its work or it throws
+        foreach ($name in $parts) {
+            $def = @($top | Where-Object { $_ -is [Management.Automation.Language.FunctionDefinitionAst] -and $_.Name -eq $name })
+            if ($def.Count -ne 1 -or @($made -eq $name).Count -ne 1 -or $def[0].Find({ param($n) $n -is [Management.Automation.Language.ReturnStatementAst] }, $true)) { $changed = $true }
+        }
+        if ($changed) { 'the functions of the pictures' }
     }
 
     # What is wrong with the start of the script text, from its first line to the self test. The text is parsed and never
@@ -13655,7 +13859,7 @@ if ($SelfTest) {
             # each write below asks again for its files, and reads the file again after it; a refusal stops the tour, so its checks fail
             $askFor = { param($own, [string[]]$names) foreach ($n in $names) { [void](Get-CheckPictureTarget $own $n) } }
             $missingA2 = @(Get-MissingFunctions @('ConvertTo-PicturePng', 'Write-PictureFile', 'Format-PictureReceipt'))
-            $rc = @{ R = @{}; Lines = @{}; Bytes = @{}; Shot = @{}; Swap = $false; Read = $false; Locked = $false; Stop = ''; Detached = $false; Again = @{}; Create = '' }
+            $rc = @{ R = @{}; Lines = @{}; Bytes = @{}; Shot = @{}; Swap = $false; Read = $false; Locked = $false; Stop = ''; Detached = $false; Again = @{}; Create = ''; Late = [ordered]@{} }
             $realRead = $script:readPicture
             try {
                 if ($missingA2.Count) {
@@ -13671,32 +13875,32 @@ if ($SelfTest) {
                         & $askFor $pictureOwn 'Update.png', 'Chat.png'
                         $path = Join-Path $folder "$name.png"
                         if ($name -ceq 'Update') {
-                            try { [void](Write-PictureFile $folder 'Chat' $bytes $shot) } catch { $rc.Swap = -not (Test-Path -LiteralPath (Join-Path $folder 'Chat.png')) }
+                            try { [void](Invoke-CheckPictureGuard $pictureOwn 'Chat.png' { param($check) Write-PictureFile $folder 'Chat' $bytes $shot $check }) } catch { $rc.Swap = -not (Test-Path -LiteralPath (Join-Path $folder 'Chat.png')) }
                             # the test creates the file, so it knows the file. A writer that takes this name for a free one must
                             # not touch the file: its own CreateNew refuses it
                             $new = & $checkPictureDisk.OpenMark (Get-CheckPictureTarget $pictureOwn 'Update.png')
                             try { Add-CheckPictureFile $pictureOwn 'Update.png' $new } finally { $new.Dispose() }
                             $rc.Create = & {
                                 function Get-TransferFacts { }
-                                try { [void](Write-PictureFile $folder $name $bytes $shot); 'written' } catch { if ($_.Exception.GetBaseException() -is [IO.IOException]) { 'refused' } else { $_.Exception.Message } }
+                                try { [void](Invoke-CheckPictureGuard $pictureOwn 'Update.png' { param($check) Write-PictureFile $folder $name $bytes $shot $check }); 'written' } catch { if ($_.Exception.GetBaseException() -is [IO.IOException]) { 'refused' } else { $_.Exception.Message } }
                             }
                             $rc.Create += " $(([IO.FileInfo]::new($path)).Length)"
                             & $askFor $pictureOwn 'Update.png'
                             $script:readPicture = { param($p) $b = [IO.File]::ReadAllBytes($p); $b[100] = $b[100] -bxor 1; , $b }
-                            try { [void](Invoke-CheckPictureWrite $pictureOwn 'Update.png' $bytes { Write-PictureFile $folder $name $bytes $shot }) }
+                            try { [void](Invoke-CheckPictureWrite $pictureOwn 'Update.png' $bytes { param($check) Write-PictureFile $folder $name $bytes $shot $check }) }
                             catch { $rc.Read = $_.Exception.Message -ceq 'The picture on disk differs from the picture that was made.' }
                             finally { $script:readPicture = $realRead }
                         } else {
                             $lock = [IO.File]::Open($path, [IO.FileMode]::CreateNew, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None)
                             try {
                                 Add-CheckPictureFile $pictureOwn 'Chat.png' $lock
-                                try { [void](Write-PictureFile $folder $name $bytes $shot) } catch { $rc.Locked = $true }
+                                try { [void](Invoke-CheckPictureGuard $pictureOwn 'Chat.png' { param($check) Write-PictureFile $folder $name $bytes $shot $check }) } catch { $rc.Locked = $true }
                             } finally { $lock.Dispose() }
                             $rc.Locked = $rc.Locked -and ([IO.FileInfo]::new($path)).Length -eq 0
                         }
                         $rc.Bytes[$name] = $bytes; $rc.Shot[$name] = $shot
                         & $askFor $pictureOwn "$name.png"
-                        $rc.R[$name] = Invoke-CheckPictureWrite $pictureOwn "$name.png" $bytes { Write-PictureFile $folder $name $bytes $shot }
+                        $rc.R[$name] = Invoke-CheckPictureWrite $pictureOwn "$name.png" $bytes { param($check) Write-PictureFile $folder $name $bytes $shot $check }
                         $rc.Lines[$name] = Format-PictureReceipt $rc.R[$name]
                         if ($name -ceq 'Chat') { throw 'picture test stop' }
                     }
@@ -13723,16 +13927,28 @@ if ($SelfTest) {
                     Assert-Check $rc.Locked 'a picture that cannot be written gives no record and leaves the file alone (TourA2-write-fail)'
                     $kept = & $sha ([IO.File]::ReadAllBytes((Join-Path $folder 'Update.png')))
                     & $askFor $pictureOwn 'Update.png'
-                    try { [void](Write-PictureFile $folder 'Update' $rc.Bytes.Chat $rc.Shot.Update) }
+                    try { [void](Invoke-CheckPictureGuard $pictureOwn 'Update.png' { param($check) Write-PictureFile $folder 'Update' $rc.Bytes.Chat $rc.Shot.Update $check }) }
                     catch { $rc.Detached = $_.Exception.Message -ceq 'The picture has no current record.' }
                     Assert-Check ($rc.Detached -and $kept -ceq (& $sha ([IO.File]::ReadAllBytes((Join-Path $folder 'Update.png'))))) 'a writer called after its tour cannot record a picture (TourA2-detached)'
                     try {
                         Invoke-PictureTour { param($name, $root, $controls, $shot)
                             if ($name -ceq 'Update') {
                                 & $askFor $pictureOwn 'Update.png'; $bytes = ConvertTo-PicturePng $root
-                                $rc.Again.R = Invoke-CheckPictureWrite $pictureOwn 'Update.png' $bytes { Write-PictureFile $folder $name $bytes $shot }
+                                $rc.Again.R = Invoke-CheckPictureWrite $pictureOwn 'Update.png' $bytes { param($check) Write-PictureFile $folder $name $bytes $shot $check }
+                                # the real writer and this file, with a record that does not fit it: another file ID, or other bytes
+                                foreach ($case in 'other file', 'other bytes') {
+                                    & $askFor $pictureOwn 'Update.png'
+                                    $mark = if ($case -eq 'other file') { $pictureOwn.Made['Chat.png'] } else { $pictureOwn.Made['Update.png'].Clone() }
+                                    if ($case -eq 'other bytes') { $mark.Want = Get-CheckPictureWant $rc.Bytes.Chat }
+                                    $wrongOwn = $pictureOwn.Clone(); $wrongOwn.Made = [ordered]@{ 'Update.png' = $mark }
+                                    $rc.Late[$case] = try {
+                                        [void](Invoke-CheckPictureGuard $wrongOwn 'Update.png' { param($check) Write-PictureFile $folder $name $bytes $shot $check })
+                                        Update-CheckPictureFile $pictureOwn 'Update.png' $bytes; 'written'
+                                    } catch { if ($_.Exception.Message -ceq 'Unsafe picture test folder.') { 'refused' } else { $_.Exception.Message } }
+                                }
                                 throw 'picture test stop' } }
                     } catch { $rc.Again.Stop = $_.Exception.Message }
+                    Assert-Check ((@($rc.Late.Values) -join ',') -ceq 'refused,refused') "the picture writer asks for the ID and the bytes on the file that it opened, before it writes (A8B-write-live, $(@(foreach ($k in $rc.Late.Keys) { "$k $($rc.Late[$k])" }) -join '; '))"
                     $one = $rc.R.Update; $two = $rc.Again.R
                     Assert-Check ($one -and $two -and $rc.Again.Stop -ceq 'picture test stop' -and $two.sha256 -ceq $one.sha256 -and
                         $two.viewDigest -ceq $one.viewDigest -and $two.run -cne $one.run -and $two.digest -cne $one.digest -and
@@ -13745,8 +13961,8 @@ if ($SelfTest) {
                             if ($name -ceq 'Update') { $cross.Shot = $shot; $cross.Bytes = ConvertTo-PicturePng $root }
                             if ($name -ceq 'Chat') {
                                 & $askFor $pictureOwn.Kids['cross'] 'Chat.png', 'Update.png'
-                                try { [void](Write-PictureFile $crossDir 'Chat' $cross.Bytes $shot) } catch { $cross.AsChat = $true }
-                                try { [void](Write-PictureFile $crossDir 'Update' (ConvertTo-PicturePng $root) $cross.Shot) } catch { $cross.Late = $true }
+                                try { [void](Invoke-CheckPictureGuard $pictureOwn.Kids['cross'] 'Chat.png' { param($check) Write-PictureFile $crossDir 'Chat' $cross.Bytes $shot $check }) } catch { $cross.AsChat = $true }
+                                try { [void](Invoke-CheckPictureGuard $pictureOwn.Kids['cross'] 'Update.png' { param($check) Write-PictureFile $crossDir 'Update' (ConvertTo-PicturePng $root) $cross.Shot $check }) } catch { $cross.Late = $true }
                                 throw 'picture test stop'
                             }
                         }
@@ -13762,7 +13978,7 @@ if ($SelfTest) {
                                 $controls.RepoBox.Text = 'C:\Users\changed\llama.cpp'
                                 Wait-PictureLayout $root
                                 & $askFor $pictureOwn.Kids['mutate'] 'Update.png'
-                                try { [void](Write-PictureFile $mutateDir 'Update' (ConvertTo-PicturePng $root) $shot) }
+                                try { [void](Invoke-CheckPictureGuard $pictureOwn.Kids['mutate'] 'Update.png' { param($check) Write-PictureFile $mutateDir 'Update' (ConvertTo-PicturePng $root) $shot $check }) }
                                 catch { $mutate.Refused = $_.Exception.Message -ceq 'The picture does not show its view.' }
                                 throw 'picture test stop'
                             }
@@ -13785,7 +14001,7 @@ if ($SelfTest) {
                                     (Get-PictureSha (ConvertTo-PicturePng $shot.Pixels)) -cne (Get-PictureSha (ConvertTo-PicturePng $root))
                                 $seal.Run = $shot.Run.Id -ceq $id
                                 & $askFor $pictureOwn.Kids['sealed'] 'Update.png'
-                                try { [void](Write-PictureFile $sealDir 'Update' (ConvertTo-PicturePng $root) $shot) }
+                                try { [void](Invoke-CheckPictureGuard $pictureOwn.Kids['sealed'] 'Update.png' { param($check) Write-PictureFile $sealDir 'Update' (ConvertTo-PicturePng $root) $shot $check }) }
                                 catch { $seal.Refused = $_.Exception.Message -ceq 'The picture does not show its view.' }
                                 throw 'picture test stop'
                             }
@@ -13793,6 +14009,39 @@ if ($SelfTest) {
                     } catch { $seal.Stop = $_.Exception.Message }
                     $sealFiles = @(Get-ChildItem -LiteralPath $sealDir -Force | Where-Object { $_.Name -cne 'owner' })     # the mark of the folder
                     Assert-Check ($seal.Stop -ceq 'picture test stop' -and $seal.Pixels -and $seal.Run -and $seal.Refused -and -not $sealFiles.Count) "a writer cannot replace the pixels or the run of its shot (TourA2-sealed, pixels kept $($seal.Pixels), run kept $($seal.Run), refused $($seal.Refused), files $($sealFiles.Count))"
+                    # The writer makes a new file itself, and the test knows the file from that open handle.
+                    $fresh = @{ R = $null; Stop = '' }
+                    try {
+                        Invoke-PictureTour { param($name, $root, $controls, $shot)
+                            if ($name -ceq 'Update') {
+                                & $askFor $pictureOwn.Kids['sealed'] 'Update.png'; $bytes = ConvertTo-PicturePng $root
+                                $fresh.R = Invoke-CheckPictureWrite $pictureOwn.Kids['sealed'] 'Update.png' $bytes { param($check) Write-PictureFile $sealDir $name $bytes $shot $check }
+                                throw 'picture test stop' } }
+                    } catch { $fresh.Stop = $_.Exception.Message }
+                    $freshSha = if ($fresh.R) { & $sha ([IO.File]::ReadAllBytes((Join-Path $sealDir 'Update.png'))) }
+                    Assert-Check ($fresh.Stop -ceq 'picture test stop' -and $freshSha -and $fresh.R.sha256 -ceq $freshSha -and $pictureOwn.Kids['sealed'].Made.Contains('Update.png')) "the picture writer makes a new file, and the test takes it as its own from the open file (A8B-write-new, $($fresh.Stop))"
+                    # the real removal, with a record that does not fit the file, and another program that wants the open folder
+                    $dropped = [ordered]@{}
+                    foreach ($case in 'other file', 'other bytes') {
+                        $mark = if ($case -eq 'other file') { $pictureOwn.Made['Chat.png'] } else { $pictureOwn.Made['Update.png'].Clone() }
+                        if ($case -eq 'other bytes') { $mark.Want = Get-CheckPictureWant $rc.Bytes.Chat }
+                        $dropped[$case] = try { Remove-CheckPictureEntry $checkPictureDisk (Get-CheckPictureTarget $pictureOwn 'Update.png') $mark; 'removed' } catch { 'refused' }
+                    }
+                    $dropped.file = if (Read-CheckPictureFile $pictureOwn 'Update.png' $pictureOwn.Made['Update.png'].Want) { 'stays' } else { 'gone' }
+                    $dropped.folder = try { (Open-CheckPictureHandle $crossDir 0x00110080 7 0x02200000).Dispose(); 'open to all' } catch { 'held' }
+                    Assert-Check ((@($dropped.Values) -join ',') -ceq 'refused,refused,stays,held') "the removal asks for the ID and the bytes on the file that it opened, and the open folder cannot be taken (A8B-folder-live, $(@($dropped.Values) -join ','))"
+                    # The ID of another folder does not count. A name in use, by a folder or a file, gives no new folder and stays
+                    # as it is. Reading is still open to all, so the refusal above is about the removal.
+                    $isMade = { param($own, $id) if (& $checkPictureDisk.Made $own.Dir $own.Root $id) { 'own' } else { 'other' } }
+                    $makeAgain = { param($path) $dir = & $checkPictureDisk.MakeFolder $path; if ($dir) { $dir.Dispose(); 'made' } else { 'refused' } }
+                    $crossOwn = $pictureOwn.Kids['cross']
+                    $signs = @((& $isMade $pictureOwn $pictureOwn.Id), (& $isMade $crossOwn $crossOwn.Id), (& $isMade $crossOwn $pictureOwn.Id),
+                        (& $makeAgain $crossDir), (& $makeAgain (Get-CheckPictureTarget $pictureOwn 'Update.png')), (& $isMade $crossOwn $crossOwn.Id))
+                    $signs += try { (Open-CheckPictureHandle $crossDir 0x00100080 7 0x02200000).Dispose(); 'read' } catch { 'closed' }
+                    Assert-Check (($signs -join ',') -ceq 'own,own,other,refused,refused,own,read') "a real folder of the test is known by its own ID, and a name in use gives no new folder (A8B-folder-proof, $($signs -join ','))"
+                    # the open folder itself must be the one: the handle of the folder above, with the right name and ID, is refused
+                    $wrongDir = if (& $checkPictureDisk.Made $pictureOwn.Dir $crossOwn.Root $crossOwn.Id) { 'accepted' } else { 'refused' }
+                    Assert-Check ($wrongDir -ceq 'refused') "the name and the ID of a folder do not stand for another open folder (A8B-folder-handle, $wrongDir)"
                     # the right file with other bytes, also of the same size: something else wrote into it. The record stays.
                     $pictureKept = $pictureOwn.Made['Update.png']; $same = [byte[]]$rc.Bytes.Update.Clone(); $same[100] = $same[100] -bxor 1
                     $pictureOther = @(foreach ($b in $rc.Bytes.Chat, $same) { Test-CheckPictureOther $pictureOwn 'Update.png' $b }) -join ','
@@ -14623,7 +14872,7 @@ if ($SelfTest) {
         $pictureStart -match '(?m)^\}\r?\nRepair-ProgramsCopy -AtStart\r?\nUpdate-Versions\r?$' -and
         $pictureStart.Contains('if (-not $script:pictureMode) { Update-ProfileBox $script:savedProfile }') -and
         $pictureStart.Contains('if ($script:pictureMode) { throw') -and
-        $pictureTail -match '(?s)^.?\s*if \(\$Snapshot\) \{\s+Invoke-PictureTour .*?return\s*\}' -and
+        -not @(Get-CheckSnapshotProblems $tourSource).Count -and
         $pictureTail -notmatch 'New-Item|Update-HfJobs|Get-Content|Select-Model|Start-Sleep'
     Assert-Check $isolated 'plain pictures bypass settings, discovery, live startup, the normal loop and compilation (TourA1-start)'
 
@@ -14646,13 +14895,92 @@ if ($SelfTest) {
         @('later', $startRestore, ''), @('again', $startEnd, ($startEnd + "Restore-Settings`n")), @('block', $startEnd, ($startEnd + "& { Update-Models }`n")),
         @('folder', $startAsk, "    `$ModelsDir = Get-StartupModelsDir`n"), @('turned', ($startOpen + $startAsk), ("if (`$script:pictureMode) {`n" + $startAsk)),
         @('call', $startEnd, "`n}`nRepair-ProgramsCopy -AtStart`n# Update-Versions`n"), @('entry', $startEntry, "function Update-Versions {`n    # if (`$script:pictureMode -or `$script:pictureActive) { return }`n"))
+    $startWhy = { param([string]$copy) if ($copy) { Get-CheckStartupProblems $copy } }; $startFirst = @{}
+    $startRefused = { param($why) [bool]($why.Count -and $why[0] -cne 'the text does not parse') }
     foreach ($case in $startCases) {
         $at = $startText.LastIndexOf($case[1], [StringComparison]::Ordinal)
         $copy = if ($at -ge 0) { $startText.Remove($at, $case[1].Length).Insert($at, $case[2]) } else { '' }
         if ($case[0] -eq 'later') { $copy = $copy.Replace($startEnd, $startEnd + $startOpen + $startRestore + "}`n") }
-        $why = if ($copy) { @(Get-CheckStartupProblems $copy) } else { @() }
+        $why = @(& $startWhy $copy)     # always a list, so the first item is a whole message and not its first letter
+        $startFirst[$case[0]] = [string]$why[0]
         Assert-Check ($why.Count -and $why[0] -cne 'the text does not parse') "a changed startup is refused (A8R-start-$($case[0]), $($why -join '; '))"
     }
+
+    # A copy that does not parse, or no copy at all, says nothing about the rule: neither one counts as a change that was refused.
+    $startBroken = @(& $startWhy ($startText + "`nif ("))
+    Assert-Check ((@($startBroken) -join ';') -ceq 'the text does not parse' -and -not (& $startRefused $startBroken)) "a text that does not parse is no proof of the startup rule (A8B-start-malformed, $(@($startBroken) -join '; '))"
+    Assert-Check (-not (& $startRefused @(& $startWhy ''))) 'a change that was not made is no proof of the startup rule (A8B-start-empty)'
+
+    # each change is refused for its own reason
+    $startWant = @{ 'data' = 'the copy of the old data'; 'data-order' = 'the copy of the old data'; 'data-comment' = 'the copy of the old data'
+        'models' = 'the models folder'; 'restore' = 'the settings'; 'repo' = 'the search for the llama.cpp folder'; 'comment' = 'the settings'; 'quotes' = 'the settings'
+        'function' = 'the settings'; 'handler' = 'the settings'; 'nested' = 'the settings'; 'later' = 'the models folder'; 'again' = 'Restore-Settings with no guard'
+        'block' = 'Update-Models with no guard'; 'folder' = 'the models folder'; 'turned' = 'the settings'; 'call' = 'the calls after the block'; 'entry' = 'the entry of Update-Versions' }
+    $startOff = @(foreach ($case in $startCases) { if ($startFirst[$case[0]] -cne $startWant[$case[0]]) { "$($case[0]): $($startFirst[$case[0]])" } })
+    Assert-Check ($startCases.Count -eq 18 -and $startFirst.Count -eq 18 -and $startWant.Count -eq 18 -and -not $startOff.Count) "each changed startup is refused for its own reason (A8B-start-reasons, $($startOff -join '; '))"
+
+    # The same for the pictures at the end: a real call, and right after it a real return. No copy is run.
+    $shotReal = @(Get-CheckSnapshotProblems $tourSource)
+    $shotHead = $tourSource.Substring(0, $tourSource.Length - $pictureTail.Length)     # each copy is a whole script again
+    Assert-Check (-not $shotReal.Count) "the picture rule accepts the script as it is (A8B-shot-real, $($shotReal -join '; '))"
+    $shotEnd = "    } -Vs:(`$SetupTest -match 'vsnocpp')`n    return`n}"; $shotKeep = $shotEnd.Replace("    return`n}", '')
+    $shotCases = @(
+        @('comment', $shotEnd, ($shotKeep + "    # return`n}")), @('quotes', $shotEnd, ($shotKeep + "    'return }'`n}")),
+        @('nested', $shotEnd, ($shotKeep + "    if (`$false) { return }`n}")), @('missing', $shotEnd, ($shotKeep + '}')),
+        @('later', $shotEnd, ($shotKeep + "    [void](Initialize-Tray)`n    return`n}")), @('call', '    Invoke-PictureTour {', '    Start-PictureTour {'),
+        @('writer', 'Save-Picture $name $root $shot', 'Get-PictureSha $name'), @('branch', 'if ($Snapshot) {', 'if ($Snapshot -and $SmokeTest) {'),
+        @('trap', 'if ($Snapshot) {', "if (`$Snapshot) {`n    trap { continue }"))
+    $shotWant = @{ call = 'the call for the pictures'; writer = 'the writer of the pictures'; branch = 'the branch for the pictures'; trap = 'the branch for the pictures' }
+    foreach ($case in $shotCases) {
+        $at = $pictureTail.IndexOf($case[1], [StringComparison]::Ordinal)
+        $copy = if ($at -ge 0) { $shotHead + $pictureTail.Remove($at, $case[1].Length).Insert($at, $case[2]) } else { '' }
+        $why = @(if ($copy) { Get-CheckSnapshotProblems $copy })
+        $want = if ($shotWant[$case[0]]) { $shotWant[$case[0]] } else { 'the return after the pictures' }
+        Assert-Check (($why -join '; ') -ceq $want) "a changed end of the pictures is refused (A8B-shot-$($case[0]), $($why -join '; '))"
+    }
+
+    # the whole branch in a comment, in a function that nobody calls, or in another block
+    $shotCut = $pictureTail.IndexOf("`n}", [StringComparison]::Ordinal) + 2
+    foreach ($case in @('commented', '<#', '#>'), @('function', 'function Show-Later {', '}'), @('inner', 'if ($SmokeTest) {', '}')) {
+        $why = @(Get-CheckSnapshotProblems ($shotHead + "`n" + $case[1] + $pictureTail.Substring(0, $shotCut) + "`n" + $case[2] + $pictureTail.Substring($shotCut)))
+        Assert-Check (($why -join '; ') -ceq 'the branch for the pictures') "a picture branch that is not at the top level is refused (A8B-shot-$($case[0]), $($why -join '; '))"
+    }
+    # Something before the branch that leaves the script or changes its switch, in any letter case, and a writer that is not
+    # exactly the real one: an error that it hides would look like a good run.
+    $shotCall = 'Invoke-PictureTour { param($name, $root, $controls, $shot)'
+    $shotMore = [ordered]@{
+        'early-case' = @("if (`$snapshot) { return }", '', 'a way out before the pictures'); 'early-scope' = @("if (`$script:Snapshot) { return }", '', 'a way out before the pictures')
+        'early-mode' = @("if (`$script:pictureMode) { exit }", '', 'a way out before the pictures'); 'early-block' = @("& { exit }", '', 'a way out before the pictures')
+        'early-set' = @("`$snapshot = `$false", '', 'the switch for the pictures'); 'early-function' = @("function Save-Picture { }", '', 'the functions of the pictures')
+        'writer-trap' = @('', "`n        trap { continue }", 'the writer of the pictures'); 'writer-default' = @('', "`n        `$shot = `$null", 'the writer of the pictures')
+    }
+    foreach ($case in $shotMore.Keys) {
+        $first, $inside, $want = $shotMore[$case]
+        $at = $pictureTail.IndexOf($shotCall, [StringComparison]::Ordinal) + $shotCall.Length
+        $why = @(if ($at -gt $shotCall.Length) { Get-CheckSnapshotProblems ($shotHead + "`n" + $first + $pictureTail.Insert($at, $inside)) })
+        Assert-Check (($why -join '; ') -ceq $want) "a script that can miss the pictures or hide their error is refused (A8B-shot-$case, $($why -join '; '))"
+    }
+    # The same from any other place: an else of the self test, a definition in a block, another name for a function, a switch
+    # that is set by name, an exit that a function or .NET makes, or a picture function that gives up without a word.
+    $shotOut = 'a way out before the pictures'; $shotSwitch = 'the switch for the pictures'; $shotParts = 'the functions of the pictures'
+    $shotEdits = [ordered]@{
+        'else' = @("`n    exit 0`n}`n`nif (`$BuildTest) {", "`n    exit 0`n}`nelse { if (`$Snapshot) { return } }`n`nif (`$BuildTest) {", $shotOut)
+        'else-build' = @("    `$ui.UpdLog.Text`n    return`n}`n", "    `$ui.UpdLog.Text`n}`nelse { return }`n", $shotOut)
+        'exit-function' = @('', "function Show-Later { exit 0 }`nShow-Later", $shotOut); 'exit-net' = @('', '[Environment]::Exit(0)', $shotOut)
+        'set-build' = @('', "`$BuildTest = `$true", $shotSwitch); 'set-name' = @('', "Set-Variable Snapshot `$false", $shotSwitch); 'set-loop' = @('', "foreach (`$Snapshot in `$false) { }", $shotSwitch)
+        'block-function' = @('', "if (`$script:pictureMode) { function Invoke-PictureTour { } }", $shotParts); 'alias' = @('', 'Set-Alias Save-Picture Get-Date', $shotParts)
+        'drive' = @('', "`${function:Save-Picture} = { }", $shotParts)
+        'save-return' = @("`n    Write-PictureFile `$dir `$name (", "`n    return`n    Write-PictureFile `$dir `$name (", $shotParts)
+        'tour-return' = @("`n    `$resumeStatus = `$timer.IsEnabled; `$resumeTasks", "`n    if (`$script:pictureMode) { return }`n    `$resumeStatus = `$timer.IsEnabled; `$resumeTasks", $shotParts)
+    }
+    foreach ($case in $shotEdits.Keys) {
+        $old, $new, $want = $shotEdits[$case]
+        $at = if ($old) { $tourSource.IndexOf($old, [StringComparison]::Ordinal) } else { $shotHead.Length }
+        $why = @(if ($at -ge 0) { Get-CheckSnapshotProblems $(if ($old) { $tourSource.Remove($at, $old.Length).Insert($at, $new) } else { $shotHead + "`n" + $new + $pictureTail }) } else { 'the change was not made' })
+        Assert-Check (($why -join '; ') -ceq $want) "a script that can miss the pictures from another place is refused (A8B-shot-$case, $($why -join '; '))"
+    }
+    $shotBroken = @(Get-CheckSnapshotProblems ($tourSource + "`nif ("))
+    Assert-Check (($shotBroken -join '; ') -ceq 'the text does not parse') "a picture branch that does not parse is refused as such (A8B-shot-malformed, $($shotBroken -join '; '))"
 
     # The folder of the picture files: where it goes, and what its cleanup touches. Stand-ins answer for the guard, the
     # drive and the disk: nothing is made or removed here.
@@ -14684,15 +15012,25 @@ if ($SelfTest) {
 
     # A disk in memory: it notes each change that it is asked for, and holds only what a case puts there.
     function New-CheckMemoryDisk {
-        $m = @{ Has = @{}; Log = [Collections.Generic.List[string]]::new(); Blocked = @(); Plain = $true; Same = $true; Next = 1; Race = ''; Fault = ''; File = $null }
+        $m = @{ Has = @{}; Log = [Collections.Generic.List[string]]::new(); Blocked = @(); Plain = $true; Same = $true; Next = 1; Race = ''; Fault = ''; File = $null; LateAt = ''; Late = $null; Open = 0 }
         $m.Put = { param($path, $kind) $m.Has[$path] = @{ Kind = $kind; Id = $m.Next++; Bytes = [byte[]]@() } }.GetNewClosure()
+        # another program, just before the disk opens or removes this name: after every earlier look
+        $m.Hit = { param($path) if ($m.Late -and $path -ceq $m.LateAt) { $do = $m.Late; $m.Late = $null; & $do } }.GetNewClosure()
+        $m.Cut = { param($item) foreach ($k in @($m.Has.Keys)) { if ([object]::ReferenceEquals($m.Has[$k], $item)) { $m.Log.Add('drop ' + [IO.Path]::GetFileName($k)); $m.Has.Remove($k) } } }.GetNewClosure()
         $m.Disk = @{
             Kind = { param($path) if ($m.Has.ContainsKey($path)) { $m.Has[$path].Kind } else { 'absent' } }.GetNewClosure()
             Blocked = { param($path) $path -cin $m.Blocked }.GetNewClosure()
             Plain = { param($path) $m.Plain }.GetNewClosure()
             Same = { param($path) $m.Same }.GetNewClosure()
             Names = { param($path) foreach ($k in @($m.Has.Keys)) { if ([IO.Path]::GetDirectoryName($k) -ceq $path) { [IO.Path]::GetFileName($k) } } }.GetNewClosure()
-            MakeFolder = { param($path) $m.Log.Add('make'); & $m.Put $path 'folder'; if ($m.Race) { & $m.Put ([IO.Path]::Combine($path, $m.Race)) 'file' } }.GetNewClosure()
+            # as in Windows: a new folder comes with its open handle, and a name in use gives nothing
+            MakeFolder = { param($path) & $m.Hit "$path|make"; $m.Log.Add('make')
+                if ($m.Has.ContainsKey($path)) { return }
+                & $m.Put $path 'folder'; $m.Open++; $m.Has[$path]
+                if ($m.Race) { & $m.Put ([IO.Path]::Combine($path, $m.Race)) 'file' } }.GetNewClosure()
+            FolderId = { param($dir) $dir.Id }
+            Made = { param($dir, $path, $id) & $m.Hit "$path|hold"
+                [bool]($dir -and $id -and $dir.Id -eq $id -and $m.Has.ContainsKey($path) -and $m.Has[$path].Id -eq $id) }.GetNewClosure()
             OpenMark = { param($path) $m.Log.Add('make'); & $m.Put $path 'file'
                 $m.File = [IO.MemoryStream]::new(); $m.File | Add-Member -NotePropertyName Id -NotePropertyValue $m.Has[$path].Id; $m.File }.GetNewClosure()
             ReadMark = { param($path) if ($m.Fault -eq 'facts') { throw 'no facts' }; @{ Id = $m.Has[$path].Id } }.GetNewClosure()
@@ -14702,8 +15040,14 @@ if ($SelfTest) {
             IdOf = { param($proof) [string]$proof }
             Fits = { param($mark, $path) $mark.Proof -and $m.Has.ContainsKey($path) -and $m.Has[$path].Id -eq $mark.Proof }.GetNewClosure()
             Free = { param($mark) $mark.File.Dispose() }
-            DropFile = { param($path) $m.Log.Add('drop ' + [IO.Path]::GetFileName($path)); $m.Has.Remove($path) }.GetNewClosure()
-            DropFolder = { param($path) $m.Log.Add('drop ' + [IO.Path]::GetFileName($path)); $m.Has.Remove($path) }.GetNewClosure()
+            Holds = { param($file, $mark) $b = [byte[]]$file.Bytes
+                $mark.Proof -and $file.Id -eq $mark.Proof -and $b.Length -eq $mark.Want.Size -and [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($b)) -eq $mark.Want.Sha }
+            # an open file or folder is the item itself, so a removal takes that item, whatever has the name now
+            OpenDrop = { param($path) & $m.Hit $path; if (-not $m.Has.ContainsKey($path)) { throw 'no file' }; $m.Open++; $m.Has[$path] }.GetNewClosure()
+            Drop = { param($file) & $m.Cut $file; $true }.GetNewClosure()
+            DropFolder = { param($dir, $path) & $m.Hit $path; & $m.Cut $dir; $true }.GetNewClosure()
+            Close = { param($open) $m.Open-- }.GetNewClosure()
+            Gone = { param($path) -not $m.Has.ContainsKey($path) }.GetNewClosure()
         }
         return $m
     }
@@ -14799,6 +15143,88 @@ if ($SelfTest) {
     }
     $pfWant = 'receipt|new record|removed', 'on|new record|removed', 'picture|same record|removed', 'picture|same record|kept', 'picture|same record|kept'
     Assert-Check ((@($pfWrites.Values) -join ',') -ceq ($pfWant -join ',')) "a write that failed never changes the record that the cleanup uses (A8R-folder-failed, $(@(foreach ($k in $pfWrites.Keys) { "$k $($pfWrites[$k])" }) -join '; '))"
+    # Another program changes the file, or takes its name, after the last look and before the write or the removal. The other
+    # file has the same bytes; the changed one keeps its ID. Neither one may be written or removed.
+    $pfTurn = { $was = $m.Has[$m.LateAt]
+        switch ($pfHow) {
+            'changed' { $was.Bytes = [byte[]]@(9) }
+            'gone' { $m.Has.Remove($m.LateAt) }
+            default { & $m.Put $m.LateAt $was.Kind; $m.Has[$m.LateAt].Bytes = $was.Bytes }
+        }
+        $pfSeen.Other = $m.Has[$m.LateAt] }
+    $pfLate = [ordered]@{}; $pfHeld = [Collections.Generic.List[int]]::new()
+    foreach ($case in 'nothing', 'file swapped', 'file changed', 'mark swapped', 'mark changed', 'folder swapped') {
+        $m = New-CheckMemoryDisk; $pfSeen = @{ Other = $null }; $pfHow = $case.Split(' ')[-1]
+        $own = New-CheckPictureFolder $pfRoot $m.Disk
+        $path = & $pfAt 'Update.png'; $new = & $m.Disk.OpenMark $path
+        Add-CheckPictureFile $own 'Update.png' $new; $m.Has[$path].Bytes = [byte[]]@(1); Update-CheckPictureFile $own 'Update.png' @(1)
+        $m.LateAt = switch ($case.Split(' ')[0]) { 'file' { $path } 'mark' { & $pfAt 'owner' } 'folder' { $pfRoot } default { '' } }
+        $m.Late = $pfTurn
+        $left = Remove-CheckPictureFolder $own
+        $pfHeld.Add($m.Open)
+        $stays = $pfSeen.Other -and [object]::ReferenceEquals($pfSeen.Other, $m.Has[$m.LateAt])
+        $pfLate[$case] = "$(if ($left) { 'kept' } else { 'removed' })|$(if ($stays) { 'stays' } else { 'gone' })|$($m.Has.Count)"
+    }
+    $pfWant = 'removed|gone|0', 'kept|stays|3', 'kept|stays|3', 'kept|stays|2', 'kept|stays|2', 'kept|stays|1'
+    Assert-Check ((@($pfLate.Values) -join ',') -ceq ($pfWant -join ',')) "the cleanup removes nothing that was changed or replaced after the last look (A8B-folder-late, $(@(foreach ($k in $pfLate.Keys) { "$k $($pfLate[$k])" }) -join '; '))"
+    $pfLate = [ordered]@{}
+    # the steps of the writer: it opens what has the name now, or makes a new file, shows it to the check and writes into it
+    $pfWriter = { param($check)
+        & $m.Hit $path
+        $old = $m.Has.ContainsKey($path)
+        if (-not $old) { & $m.Put $path 'file' }
+        $file = $m.Has[$path]
+        if ($check) { [void](& $check $file $old) }
+        $m.Log.Add('write'); $file.Bytes = [byte[]]@(2, 3) }
+    foreach ($case in 'nothing', 'swapped', 'changed', 'gone') {
+        $m = New-CheckMemoryDisk; $pfSeen = @{ Other = $null }; $pfHow = $case
+        $own = New-CheckPictureFolder $pfRoot $m.Disk
+        $path = & $pfAt 'Update.png'; $new = & $m.Disk.OpenMark $path
+        Add-CheckPictureFile $own 'Update.png' $new; $m.Has[$path].Bytes = [byte[]]@(1); Update-CheckPictureFile $own 'Update.png' @(1)
+        if ($case -ne 'nothing') { $m.LateAt = Get-CheckPictureTarget $own 'Update.png'; $m.Late = $pfTurn }
+        $m.Log.Clear()
+        $use = try { [void](Invoke-CheckPictureWrite $own 'Update.png' @(2, 3) $pfWriter); 'written' } catch { 'refused' }
+        $count = @($m.Log | Where-Object { $_ -ceq 'write' }).Count
+        $left = Remove-CheckPictureFolder $own
+        $pfHeld.Add($m.Open)
+        $pfLate[$case] = "$use|$count|$(if ($left) { 'kept' } else { 'removed' })"
+    }
+    Assert-Check ($pfHeld.Count -eq 10 -and -not @($pfHeld | Where-Object { $_ }).Count) "the cleanup closes each file and folder that it opened, also after a refusal (A8B-folder-closed, open $($pfHeld -join ','))"
+    Assert-Check ((@($pfLate.Values) -join ',') -ceq 'written|1|removed,refused|0|kept,refused|0|kept,refused|0|kept') "a picture is not written into a file that was changed or replaced after the last look (A8B-write-late, $(@(foreach ($k in $pfLate.Keys) { "$k $($pfLate[$k])" }) -join '; '))"
+    # Another program makes the folder first, or has its name right after the test made its own. That folder is not the one of
+    # the test: it gets no file, and it stays.
+    $pfTaken = [ordered]@{}
+    foreach ($case in 'nothing', 'there first', 'swapped', 'swapped below', 'swapped, same data') {
+        $m = New-CheckMemoryDisk; $pfSeen = @{ Other = $null }; $own = $null
+        $pfPlace = if ($case -eq 'swapped below') { & $pfAt 'cross' } else { $pfRoot }
+        if ($case -eq 'swapped below') { $own = New-CheckPictureFolder $pfRoot $m.Disk }
+        if ($case -ne 'nothing') {
+            $m.LateAt = if ($case -eq 'there first') { "$pfPlace|make" } else { "$pfPlace|hold" }
+            $m.Late = { $was = $m.Has[$pfPlace]; & $m.Put $pfPlace 'folder'; $pfSeen.Other = $m.Has[$pfPlace]
+                # everything that can be copied from one folder to another, so all but the file ID
+                if ($case -eq 'swapped, same data') { foreach ($k in @($was.Keys)) { if ($k -ne 'Id') { $pfSeen.Other[$k] = $was[$k] } } } }
+        }
+        $m.Log.Clear()
+        $use = try { $made = New-CheckPictureFolder $pfPlace $m.Disk $own; if (-not $own) { $own = $made }; 'made' } catch { if ($_.Exception.Message -ceq 'The picture test folder is in use.') { 'in use' } else { $_.Exception.Message } }
+        $asked = $m.Log -join '+'
+        if ($own) { [void](Remove-CheckPictureFolder $own) }
+        $stays = $pfSeen.Other -and [object]::ReferenceEquals($pfSeen.Other, $m.Has[$pfPlace])
+        $pfTaken[$case] = "$use|$asked|$(if ($stays) { 'stays' } else { 'gone' })|$($m.Open)"
+    }
+    Assert-Check ((@($pfTaken.Values) -join ',') -ceq 'made|make+make|gone|0,in use|make|stays|0,in use|make|stays|0,in use|make|stays|0,in use|make|stays|0') "a folder that another program made or put in place is not taken for the one of the test (A8B-folder-taken, $(@(foreach ($k in $pfTaken.Keys) { "$k $($pfTaken[$k])" }) -join '; '))"
+    # With no record: a new file of the writer becomes a file of the test, a file that was there already does not.
+    $pfFirst = [ordered]@{}
+    foreach ($case in 'new', 'there already') {
+        $m = New-CheckMemoryDisk
+        $own = New-CheckPictureFolder $pfRoot $m.Disk; $path = & $pfAt 'Update.png'
+        if ($case -eq 'there already') { & $m.Put $path 'file' }
+        $m.Log.Clear()
+        $use = try { [void](Invoke-CheckPictureWrite $own 'Update.png' @(2, 3) $pfWriter); 'written' } catch { 'refused' }
+        $count = @($m.Log | Where-Object { $_ -ceq 'write' }).Count
+        $left = Remove-CheckPictureFolder $own
+        $pfFirst[$case] = "$use|$count|$(if ($left) { 'kept' } else { 'removed' })"
+    }
+    Assert-Check ((@($pfFirst.Values) -join ',') -ceq 'written|1|removed,refused|0|kept') "only a file that the writer made just now becomes a file of the test (A8B-write-first, $(@(foreach ($k in $pfFirst.Keys) { "$k $($pfFirst[$k])" }) -join '; '))"
     $pfGone = [ordered]@{}; $pfAsked = [ordered]@{}
     foreach ($case in 'own', 'other file', 'other file below', 'linked folder', 'linked file', 'replaced', 'replaced below', 'file replaced', 'file changed', 'file gone', 'no mark', 'root is a link', 'moved', 'protected') {
         $m = New-CheckMemoryDisk
