@@ -13211,6 +13211,7 @@ if ($SelfTest) {
         [StructLayout(LayoutKind.Sequential)] struct Answer { public IntPtr Status; public UIntPtr Done; }
         [StructLayout(LayoutKind.Sequential)] struct Key { public ulong Volume, Low, High; }
         [StructLayout(LayoutKind.Sequential)] struct Kind { public uint Attributes, Tag; }
+        [StructLayout(LayoutKind.Sequential)] struct Dates { public long Created, Used, Written, Changed; public uint Attributes; }
 
         [DllImport("ntdll.dll", ExactSpelling = true)]
         static extern int NtCreateFile(out SafeFileHandle file, uint access, ref Target target, out Answer answer, IntPtr size,
@@ -13219,6 +13220,10 @@ if ($SelfTest) {
         static extern bool ReadKey(SafeFileHandle file, int what, out Key value, int size);
         [DllImport("kernel32.dll", EntryPoint = "GetFileInformationByHandleEx")]
         static extern bool ReadKind(SafeFileHandle file, int what, out Kind value, int size);
+        [DllImport("kernel32.dll", EntryPoint = "GetFileInformationByHandleEx")]
+        static extern bool ReadDates(SafeFileHandle file, int what, out Dates value, int size);
+        [DllImport("kernel32.dll")]
+        static extern bool SetFileTime(SafeFileHandle file, ref long created, IntPtr used, ref long written);
 
         // The new folder, or null when the name is in use. Any other answer is an error.
         public static SafeFileHandle Make(string path) {
@@ -13257,8 +13262,29 @@ if ($SelfTest) {
                 (key.Low == 0 && key.High == 0)) return null;
             return key.Volume + "|" + key.Low + "|" + key.High;
         }
+
+        // The last write and the creation of an open file in UTC ticks of .NET, else null. .NET 6 asks for them only by name.
+        public static long[] Times(SafeFileHandle file) {
+            Dates dates;
+            if (file == null || file.IsClosed || file.IsInvalid || !ReadDates(file, 0, out dates, Marshal.SizeOf(typeof(Dates)))) return null;
+            long start = DateTime.FromFileTimeUtc(0).Ticks;
+            return new[] { dates.Written + start, dates.Created + start };
+        }
+
+        // Sets both on an open file, in the units of Windows.
+        public static bool SetTimes(SafeFileHandle file, long written, long created) {
+            return file != null && !file.IsClosed && !file.IsInvalid && SetFileTime(file, ref created, IntPtr.Zero, ref written);
+        }
     }
 '@
+    }
+    # What Windows said about the file of a proof. The times are in the units of Windows.
+    function Get-CheckPictureParts($proof) {
+        $flags = [Reflection.BindingFlags]'Instance,Public,NonPublic'
+        $facts = $proof.GetType().GetField('original', $flags).GetValue($proof); $id = $facts.GetType().GetField('Id', $flags).GetValue($facts)
+        $volume, $low, $high = foreach ($n in 'Volume', 'Low', 'High') { $id.GetType().GetField($n, $flags).GetValue($id) }
+        $length, $written, $created = foreach ($n in 'Length', 'Written', 'Created') { $facts.GetType().GetField($n, $flags).GetValue($facts) }
+        [ordered]@{ Volume = $volume; ID = "$low|$high"; Length = $length; Written = $written; Created = $created }
     }
     $checkPictureFiles = 'Update.png', 'Chat.png'
     $checkPictureFolders = 'cross', 'mutate', 'sealed'
@@ -13294,14 +13320,11 @@ if ($SelfTest) {
         # limits, else nothing. It reads no content.
         Prove = { param($file, [string]$id, [long]$least, [long]$most)
             if ($file.Length -lt $least -or $file.Length -gt $most) { return }
-            $open = $file.SafeFileHandle
-            $proof = [LlamaGui.MoveProof]::Capture($open, $file.Length, [IO.File]::GetLastWriteTimeUtc($open).Ticks, [IO.File]::GetCreationTimeUtc($open).Ticks)
+            $open = $file.SafeFileHandle; $times = [ForgeCheckFolder]::Times($open)
+            $proof = if ($times) { [LlamaGui.MoveProof]::Capture($open, $file.Length, $times[0], $times[1]) }
             if ($proof -and (& $checkPictureDisk.IdOf $proof) -ceq $id) { $proof } }
         # the drive and file ID alone, which stay the same when the content changes
-        IdOf = { param($proof)
-            $flags = [Reflection.BindingFlags]'Instance,Public,NonPublic'
-            $facts = $proof.GetType().GetField('original', $flags).GetValue($proof); $id = $facts.GetType().GetField('Id', $flags).GetValue($facts)
-            @(foreach ($n in 'Volume', 'Low', 'High') { $id.GetType().GetField($n, $flags).GetValue($id) }) -join '|' }
+        IdOf = { param($proof) $parts = Get-CheckPictureParts $proof; "$($parts.Volume)|$($parts.ID)" }
         Fits = { param($mark, $path) $mark.Proof -and $mark.Proof.Matches($path) }
         Free = { param($mark) $mark.File.Dispose() }
         # Is the open file the one of the record, with its ID, times, size and bytes? The file is at its start after this.
@@ -13318,8 +13341,13 @@ if ($SelfTest) {
         ReadSha = { param($file)
             $hash = [Security.Cryptography.SHA256]::Create(); $checkPictureReads.Count++
             try { $file.Position = 0; [Convert]::ToHexString($hash.ComputeHash($file)); $file.Position = 0 } finally { $hash.Dispose() } }
-        # all bytes of the open file: ask for its size first
-        ReadBytes = { param($file) $checkPictureReads.Count++; $all = [byte[]]::new($file.Length); $file.Position = 0; $file.ReadExactly($all, 0, $all.Length); , $all }
+        # all bytes of the open file: ask for its size first. One read can give only some of them, and nothing at the end.
+        ReadBytes = { param($file) $checkPictureReads.Count++; $all = [byte[]]::new($file.Length); $file.Position = 0
+            for ($at = 0; $at -lt $all.Length; $at += $some) {
+                $some = $file.Read($all, $at, $all.Length - $at)
+                if ($some -le 0) { throw 'The picture file ended early.' }
+            }
+            , $all }
         # to read only, and not through a link; others may only read meanwhile
         OpenRead = { param($path) $handle = Open-CheckPictureHandle $path 0x00100081 1 0x00200000
             try { [IO.FileStream]::new($handle, [IO.FileAccess]::Read) } catch { $handle.Dispose(); throw } }
@@ -13429,10 +13457,11 @@ if ($SelfTest) {
     function Test-CheckPictureOther($own, [string]$leaf, [byte[]]$bytes) {
         try { if (Read-CheckPictureFile $own $leaf (Get-CheckPictureWant $bytes)) { 'accepted' } else { 'refused' } } catch { 'not read' }
     }
-    # A record of the Update file with one wrong part: the proof and ID of another file, or the hash of other bytes of the same size.
-    function Get-CheckPictureWrong($own, [string]$case, $bytes) {
+    # A record of the Update file with one wrong part: the proof and ID of the second Update file, which has the same bytes, size and
+    # times, or the hash of other bytes of the same size.
+    function Get-CheckPictureWrong($own, $peer, [string]$case, $bytes) {
         $mark = $own.Made['Update.png'].Clone()
-        if ($case -eq 'other file') { $mark.Proof = $own.Made['Chat.png'].Proof; $mark.Id = $own.Made['Chat.png'].Id }
+        if ($case -eq 'other file') { $mark.Proof = $peer.Made['Update.png'].Proof; $mark.Id = $peer.Made['Update.png'].Id; $mark.From = @{ Own = $peer; Leaf = 'Update.png' } }
         else { $other = [byte[]]$bytes.Update.Clone(); $other[100] = $other[100] -bxor 1; $mark.Want = Get-CheckPictureWant $other }
         $mark
     }
@@ -13446,6 +13475,26 @@ if ($SelfTest) {
         $sha = Read-CheckPictureSha $disk $file $live
         if ($sha -ceq 'another file') { return $sha }
         "id $((& $disk.IdOf $mark.Proof) -ceq $live.Id) proof $($mark.Proof.MatchesHandle($file.SafeFileHandle)) size $($file.Length -eq $mark.Want.Size) hash $($sha -eq $mark.Want.Sha)"
+    }
+    # In what the proof of another file differs from the right one, as Windows gave both. The right one fits the file that the
+    # writer or the removal holds open, and the other one fits its own file. With the same bytes too, only the ID can refuse it.
+    function Get-CheckPictureOnly($file, $mark, $live) {
+        $other = Get-CheckPictureParts $mark.Proof; $right = Get-CheckPictureParts $live.Proof; $from = $mark.From
+        $parts = @(foreach ($n in $right.Keys) { if ($other[$n] -ne $right[$n]) { $n } }) -join ','
+        $fits = $mark.Proof.Matches([IO.Path]::Combine($from.Own.Root, $from.Leaf)); $bytes = [bool](Read-CheckPictureFile $from.Own $from.Leaf $live.Want)
+        "other in $parts; right one fits $($live.Proof.MatchesHandle($file.SafeFileHandle)); other fits its own file $fits; same bytes $bytes"
+    }
+    # Makes a second real file in the folder $own, with these bytes and the times of the file of $like. All of it goes through the
+    # handle that made the file. The record then comes from a new look at the closed file.
+    function Add-CheckPicturePeer($own, $like, [byte[]]$bytes) {
+        $parts = Get-CheckPictureParts $like.Proof
+        $file = [IO.File]::Open((Get-CheckPictureTarget $own 'Update.png'), [IO.FileMode]::CreateNew, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None)
+        try {
+            Add-CheckPictureFile $own 'Update.png' $file
+            $file.Write($bytes, 0, $bytes.Length); $file.Flush($true)
+            if (-not [ForgeCheckFolder]::SetTimes($file.SafeFileHandle, $parts.Written, $parts.Created)) { throw 'The times of the second picture file were not set.' }
+        } finally { $file.Dispose() }
+        Update-CheckPictureFile $own 'Update.png' $bytes
     }
     # The files with their bytes, the records of the test and the given bytes: a refusal changes none of them. A record fits
     # only a file with the same ID, size and times.
@@ -13943,6 +13992,7 @@ if ($SelfTest) {
             # Write real pictures of two views into a temporary folder, with the same checks as a capture.
             $folder = Get-CheckTransferPath ('forge-picture-test-' + [guid]::NewGuid().ToString('N'))
             $pictureOwn = $null; $pictureLeft = 'not made'
+            $peerRoot = Get-CheckTransferPath ('forge-picture-test-' + [guid]::NewGuid().ToString('N')); $peerOwn = $null; $peerLeft = 'not made'
             # each write below asks again for its files, and reads the file again after it; a refusal stops the tour, so its checks fail
             $askFor = { param($own, [string[]]$names) foreach ($n in $names) { [void](Get-CheckPictureTarget $own $n) } }
             $missingA2 = @(Get-MissingFunctions @('ConvertTo-PicturePng', 'Write-PictureFile', 'Format-PictureReceipt'))
@@ -13955,6 +14005,7 @@ if ($SelfTest) {
                     }
                 } else {
                     $pictureOwn = New-CheckPictureFolder $folder $checkPictureDisk
+                    $peerOwn = New-CheckPictureFolder $peerRoot $checkPictureDisk     # for a second Update file, see below
                     $record = {
                         param($name, $root, $controls, $shot)
                         if ($name -cnotin 'Update', 'Chat') { return }
@@ -14025,15 +14076,17 @@ if ($SelfTest) {
                             if ($name -ceq 'Update') {
                                 & $askFor $pictureOwn 'Update.png'; $bytes = ConvertTo-PicturePng $root
                                 $rc.Again.R = Invoke-CheckPictureWrite $pictureOwn 'Update.png' $bytes { param($check) Write-PictureFile $folder $name $bytes $shot $check }
+                                Add-CheckPicturePeer $peerOwn $pictureOwn.Made['Update.png'] $bytes
                                 # the real writer and this file, with a record that does not fit it: another file ID, or other bytes
                                 foreach ($case in 'other file', 'other bytes') {
                                     & $askFor $pictureOwn 'Update.png'
-                                    $mark = Get-CheckPictureWrong $pictureOwn $case $rc.Bytes; $was = Get-CheckPictureState $pictureOwn $rc.Bytes
+                                    $mark = Get-CheckPictureWrong $pictureOwn $peerOwn $case $rc.Bytes; $was = Get-CheckPictureState $pictureOwn $rc.Bytes
                                     $wrongOwn = $pictureOwn.Clone(); $wrongOwn.Made = [ordered]@{ 'Update.png' = $mark }
                                     $rc.Late[$case] = try {
                                         [void](Invoke-CheckPictureGuard $wrongOwn 'Update.png' { param($guard) Write-PictureFile $folder $name $bytes $shot {
                                             param($file, $old)
                                             $live = $pictureOwn.Made['Update.png']
+                                            if ($mark.From) { $rc.Only = Get-CheckPictureOnly $file $mark $live }
                                             $rc.Seen[$case] = "$(Get-CheckPictureFacts $checkPictureDisk $file $mark $live); $(Get-CheckPictureFacts $checkPictureDisk $file $live $live)"
                                             & $guard $file $old } })
                                         Update-CheckPictureFile $pictureOwn 'Update.png' $bytes; 'written'
@@ -14048,6 +14101,8 @@ if ($SelfTest) {
                     foreach ($case in $wrongWant.Keys | Sort-Object) {
                         Assert-Check ($rc.Late[$case] -ceq 'refused' -and $rc.Seen[$case] -ceq "$($wrongWant[$case]); id True proof True size True hash True; kept True") "the picture writer refuses a record with one wrong part (A8C-write-$($case.Substring(6)), $($rc.Late[$case]), $($rc.Seen[$case]))"
                     }
+                    $onlyId = 'other in ID; right one fits True; other fits its own file True; same bytes True'
+                    Assert-Check ($rc.Only -ceq $onlyId) "the record of another file that the writer refuses is wrong in the file ID alone (A8D-write-id, $($rc.Only))"
                     $hold = Open-CheckPictureFile $pictureOwn 'Update.png'
                     $one = $rc.R.Update; $two = if ($hold) { $rc.Again.R }
                     try {
@@ -14126,10 +14181,11 @@ if ($SelfTest) {
                     $dropped = [ordered]@{}; $dropSeen = @{}; $live = $pictureOwn.Made['Update.png']
                     $dropDisk = $checkPictureDisk.Clone()     # the real one, which also notes what the open file says
                     $dropDisk.Holds = { param($file, $mark)
+                        if ($mark.From) { $dropSeen.Only = Get-CheckPictureOnly $file $mark $live }
                         $dropSeen[$case] = "$(Get-CheckPictureFacts $checkPictureDisk $file $mark $live); $(Get-CheckPictureFacts $checkPictureDisk $file $live $live)"
                         & $checkPictureDisk.Holds $file $mark }
                     foreach ($case in 'other file', 'other bytes') {
-                        $mark = Get-CheckPictureWrong $pictureOwn $case $rc.Bytes; $was = Get-CheckPictureState $pictureOwn $rc.Bytes
+                        $mark = Get-CheckPictureWrong $pictureOwn $peerOwn $case $rc.Bytes; $was = Get-CheckPictureState $pictureOwn $rc.Bytes
                         $dropped[$case] = try { Remove-CheckPictureEntry $dropDisk (Get-CheckPictureTarget $pictureOwn 'Update.png') $mark; 'removed' } catch { 'refused' }
                         $dropSeen[$case] += "; kept $($was -ceq (Get-CheckPictureState $pictureOwn $rc.Bytes) -and $was -notmatch 'another file')"
                     }
@@ -14139,6 +14195,7 @@ if ($SelfTest) {
                     foreach ($case in $wrongWant.Keys | Sort-Object) {
                         Assert-Check ($dropped[$case] -ceq 'refused' -and $dropSeen[$case] -ceq "$($wrongWant[$case]); id True proof True size True hash True; kept True") "the removal refuses a record with one wrong part (A8C-drop-$($case.Substring(6)), $($dropped[$case]), $($dropSeen[$case]))"
                     }
+                    Assert-Check ($dropSeen.Only -ceq $onlyId) "the record of another file that the removal refuses is wrong in the file ID alone (A8D-drop-id, $($dropSeen.Only))"
                     # The look at a file reads its content only when it is the file of the record. Here the real Chat file has its own
                     # record, and then the one of the Update file, as if another file had taken the name.
                     $lookReads = @{ Count = 0 }; $lookDisk = $checkPictureDisk.Clone()
@@ -14190,6 +14247,16 @@ if ($SelfTest) {
                     Assert-Check ($given -ceq 'held,held,read,open,open') "nobody can write or remove a picture file while the test reads it, and it is free after that (A8C-hold-free, $given)"
                     $given = "$(@(& $holdLook $chatOwn.other) -join ','), reads $($checkPictureReads.Count)"
                     Assert-Check ($given -ceq 'not held, reads 0') "a picture file that is not the one of the record is not tried and not read (A8C-hold-none, $given)"
+                    # the open file gives its own times, as its name does, and with them the proof and the bytes
+                    $held = Open-CheckPictureFile $pictureOwn 'Chat.png'; $given = 'not held'
+                    if ($held) {
+                        try {
+                            $chatFacts = Get-TransferFacts $chatPath
+                            $chatTimes = (@([ForgeCheckFolder]::Times($held.SafeFileHandle)) -join ',') -ceq "$($chatFacts.Written),$($chatFacts.Created)"
+                            $given = "times $chatTimes, proof $([bool](& $checkPictureDisk.Prove $held $pictureOwn.Made['Chat.png'].Id $chatFacts.Size $chatFacts.Size)), bytes $((& $sha (& $checkPictureDisk.ReadBytes $held)) -ceq $chatSha)"
+                        } finally { $held.Dispose() }
+                    }
+                    Assert-Check ($given -ceq 'times True, proof True, bytes True') "an open picture file gives its times, its proof and its bytes (A8D-times, $given)"
                     # The readback of the writer: the right file, the ID of another file, another name, a changed byte and an error.
                     $backWrong = 'The picture to read back is not the file of the test., reads 0'
                     $backWant = [ordered]@{ own = 'given, reads 1'; other = $backWrong; name = $backWrong; bad = 'changed, reads 1'; error = 'no read, reads 1' }
@@ -14230,9 +14297,11 @@ if ($SelfTest) {
             } finally {
                 if (-not $missingA2.Count) { $script:readPicture = $realRead }
                 if ($pictureOwn) { $pictureLeft = Remove-CheckPictureFolder $pictureOwn }
+                if ($peerOwn) { $peerLeft = Remove-CheckPictureFolder $peerOwn }
             }
             Assert-Check (-not (Test-Path -LiteralPath $folder)) 'the picture checks leave no file behind (TourA2-clean)'
             Assert-Check ($pictureLeft -ceq '' -and [IO.Path]::GetDirectoryName($folder) -ceq $checkTransferTemp) "the picture files were in a new folder below the checked parent, and this test removed it (A8R-folder-real, $pictureLeft)"
+            Assert-Check ($peerLeft -ceq '' -and [IO.Path]::GetDirectoryName($peerRoot) -ceq $checkTransferTemp -and -not (Test-Path -LiteralPath $peerRoot)) "the second picture file was in a new folder below the same parent, and this test removed it (A8D-peer-clean, $peerLeft)"
 
             # The pictures with the Performance and Copy work of the window. The writer sees the rows that the page shows,
             # the pages fitted as the window fits them, a sample without the notes of the window, and controls that do nothing.
@@ -15326,6 +15395,28 @@ if ($SelfTest) {
         [void](Remove-CheckPictureFolder $own)
     }) -join ','
     Assert-Check ($pfLooks -ceq 'given 1,refused 0') "a file of another program with the same size and bytes is not read (A8C-proof-memory, $pfLooks)"
+    # PowerShell 7.2 runs these checks on .NET 6. A file there has no ReadExactly, one read can give only some of the bytes, and
+    # the times of an open file can be asked only by name. This file has just what .NET 6 has, and gives three bytes at a time.
+    $pfReadWant = [ordered]@{ split = 'all bytes, reads 4'; empty = 'all bytes, reads 0'; short = 'refused, reads 3' }
+    foreach ($case in $pfReadWant.Keys) {
+        $bytes = [byte[]]@(switch ($case) { 'split' { 1..10 } 'short' { 1..6 } })
+        $file = [pscustomobject]@{ Length = $(if ($case -eq 'empty') { 0 } else { 10 }); Position = 4; Data = $bytes; Reads = 0 }
+        $file | Add-Member -MemberType ScriptMethod -Name Read -Value { param($to, $at, $count)
+            if (++$this.Reads -gt 20) { throw 'too many reads' }
+            $some = [Math]::Min([Math]::Min(3, $count), $this.Data.Length - $this.Position)
+            [Array]::Copy($this.Data, $this.Position, $to, $at, $some); $this.Position += $some
+            $some }
+        $given = try {
+            $got = & $checkPictureDisk.ReadBytes $file
+            if ($got -is [byte[]] -and $got.Length -eq $file.Length -and [Convert]::ToHexString($got) -ceq [Convert]::ToHexString($bytes)) { 'all bytes' } else { 'other bytes' }
+        } catch { if ($_.Exception.Message -ceq 'The picture file ended early.') { 'refused' } else { $_.Exception.Message } }
+        $given += ", reads $($file.Reads)"
+        Assert-Check ($given -ceq $pfReadWant[$case]) "a picture file is read whole with what .NET 6 has, also in parts, and a file that ends early is refused (A8D-read-$case, $given)"
+    }
+    $pfNewer = @(foreach ($part in $checkPictureDisk.Values) {
+        $part.Ast.FindAll({ param($n) $n -is [Management.Automation.Language.InvokeMemberExpressionAst] -and
+            $n.Member.Extent.Text -in 'ReadExactly', 'ReadAtLeast', 'GetLastWriteTimeUtc', 'GetCreationTimeUtc' }, $true) | ForEach-Object { $_.Member.Extent.Text } })
+    Assert-Check (-not $pfNewer.Count) "the work on an open picture file asks for nothing that .NET 6 does not have (A8D-names, $($pfNewer -join ','))"
     # Only a write that was completed gives a new record. 'failed, same bytes' stops before it writes, while another program
     # puts just the wanted bytes into the file; after 'read back' the picture was written and only its check failed.
     $pfWrites = [ordered]@{}
