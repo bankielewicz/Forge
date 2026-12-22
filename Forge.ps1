@@ -32617,6 +32617,55 @@ if ($SelfTest) {
         # notes, a new status keeps the note of the rows, and a Copy that fails during the test keeps its note through a
         # later load. The notes come by their own routes: rows that fail to draw and a Copy that fails. The stand-in
         # runner keeps the notes that each load sees and starts nothing.
+        # The speed checks run one time in each of the three layouts: the check of the notes here, and Part S. The lines that were here
+        # before are not changed or moved in, so the older logs can be compared. The name of a layout comes from the choices, the mark of the
+        # layout and the measured menu of the window, not from the name that was asked for. After each pass the sample, the page, the focus and
+        # the size go back, so each pass starts from the same place.
+        $trioNames = 'Normal', 'Simple', 'Developer'
+        $trioSize = { param([double]$trioW, [double]$trioH) $win.Content.Measure([Windows.Size]::new($trioW, $trioH)); $win.Content.Arrange([Windows.Rect]::new(0, 0, $trioW, $trioH)); $win.Content.UpdateLayout() }
+        $trioShown = {
+            & $trioSize 1000 640
+            $trioWide = $ui.NavSide.ActualWidth; $trioTall = $ui.NavSide.ActualHeight; $trioAt = $ui.NavSide.TransformToAncestor($win.Content).Transform([Windows.Point]::new(0, 0))
+            $trioMenu = if ([Math]::Abs($trioAt.X) -gt 1) { 'a menu at another place' } elseif ([Math]::Abs($trioWide - 1000) -lt 1 -and $trioTall -lt 120) { 'Simple' } elseif ([Math]::Abs($trioWide - 212) -lt 1 -and $trioTall -gt 300) { 'Normal' } elseif ([Math]::Abs($trioWide - 108) -lt 1 -and $trioTall -gt 300) { 'Developer' } else { "a menu of $([int]$trioWide)x$([int]$trioTall)" }
+            # The menu starts where the parts docked at the top of the window end. The page starts where the menu ends: under it in Simple, and to
+            # its right in the others. A menu at the bottom fits none of this.
+            $trioHead = 0.0
+            foreach ($trioPart in $win.Content.Children) {
+                if ([object]::ReferenceEquals($trioPart, $ui.NavSide)) { break }
+                if ($trioPart.Visibility -ne 'Collapsed' -and [Windows.Controls.DockPanel]::GetDock($trioPart) -eq 'Top') { $trioHead = [Math]::Max($trioHead, $trioPart.TransformToAncestor($win.Content).Transform([Windows.Point]::new(0, $trioPart.ActualHeight)).Y + $trioPart.Margin.Bottom) }
+            }
+            $trioBody = [Windows.Media.VisualTreeHelper]::GetParent($ui.PageServer).TransformToAncestor($win.Content).Transform([Windows.Point]::new(0, 0))
+            $trioNext = if ($trioMenu -ceq 'Simple') { [Math]::Abs($trioBody.Y - $trioAt.Y - $trioTall) -lt 1 -and [Math]::Abs($trioBody.X) -lt 1 } else { [Math]::Abs($trioBody.X - $trioAt.X - $trioWide) -lt 1 -and [Math]::Abs($trioBody.Y - $trioAt.Y) -lt 1 }
+            $script:trioMenuAt = "the parts above the menu end at $([int]$trioHead), menu from $([int]$trioAt.Y) to $([int]($trioAt.Y + $trioTall)), page from $([int]$trioBody.X),$([int]$trioBody.Y)"
+            if ($trioHead -le 0 -or [Math]::Abs($trioAt.Y - $trioHead) -ge 1 -or -not $trioNext) { $trioMenu = "$trioMenu at another place ($($script:trioMenuAt))" }
+            $trioSaid = @($trioMenu; foreach ($trioKind in 'Layout', 'Use') { @($trioNames | Where-Object { $ui["$trioKind$_"].IsChecked }) -join '+' }; @($trioNames | Where-Object { $ui["LayoutNow$_"].Visibility -eq 'Visible' }) -join '+')
+            @($trioSaid | Select-Object -Unique) -join ' or '
+        }
+        $trioGet = {
+            [ordered]@{ Pages = @(foreach ($trioKey in @($script:pages.Values | Sort-Object) + 'PageHome') { "$trioKey=$($ui[$trioKey].Visibility)" }) -join ','
+                Entry = @(foreach ($trioKey in @($script:pages.Keys | Sort-Object) + 'Home') { if ($ui["Nav$trioKey"].IsChecked) { $trioKey } }) -join ','; More = [bool]$ui.MoreBtn.IsChecked
+                Focus = [Windows.Input.FocusManager]::GetFocusedElement($win); Runner = $script:testRunner; Clip = $script:setClipboard; Job = $script:speedTest; Work = $script:upd; State = $script:state
+                Boxes = "$($ui.CtxBox.Text)|$($ui.NglBox.Text)|$($ui.MoeBox.Text)|$($ui.ExtraBox.Text)|$($ui.PortBox.Text)|$($ui.SpeedPlainCheck.IsChecked)"
+                Texts = "$($ui.SpeedTestText.Text)|$($ui.SpeedTestBox.Text)|$($ui.SpeedNoteText.Text)"; Size = "$([int]$win.Content.ActualWidth)x$([int]$win.Content.ActualHeight)" }
+        }
+        $trioKeep = {
+            if ($win.Content.ActualWidth -le 0 -or $win.Content.ActualHeight -le 0) { & $trioSize 1000 640 }
+            $trioPages = @{}; foreach ($trioKey in @($script:pages.Values) + 'PageHome') { $trioPages[$trioKey] = $ui[$trioKey].Visibility }
+            [pscustomobject]@{ Layout = $script:workspaceLayout; Sample = (Get-SampleKeep); Pages = $trioPages; Wide = $win.Content.ActualWidth; Tall = $win.Content.ActualHeight; Print = (& $trioGet) }
+        }
+        $trioPut = { param($trioKept)
+            Restore-SampleKeep $trioKept.Sample
+            $trioEntry = $trioKept.Print.Entry; if ($trioEntry -and -not $ui["Nav$trioEntry"].IsChecked) { $ui["Nav$trioEntry"].IsChecked = $true }
+            if ([bool]$ui.MoreBtn.IsChecked -ne $trioKept.Print.More) { $ui.MoreBtn.IsChecked = $trioKept.Print.More }
+            foreach ($trioKey in $trioKept.Pages.Keys) { $ui[$trioKey].Visibility = $trioKept.Pages[$trioKey] }
+            [Windows.Input.FocusManager]::SetFocusedElement($win, $trioKept.Print.Focus); & $trioSize $trioKept.Wide $trioKept.Tall
+        }
+        # the names of what is not as it was
+        $trioLeft = { param($trioKept) $trioNow = & $trioGet; @(foreach ($trioKey in $trioNow.Keys) { if (-not [object]::Equals($trioNow[$trioKey], $trioKept.Print[$trioKey])) { $trioKey } }) -join ', ' }
+        $trioWas = & $trioKeep; $trioRan = [System.Collections.Generic.List[string]]::new()
+        try { foreach ($trioWant in $trioNames) {
+        Set-WorkspaceLayout $trioWant; $trioFrom = & $trioShown
+        "speed checks begin: note $trioFrom"
         $snKeep = [pscustomobject]@{ Cell = ${function:New-SpeedCell}; Clip = $script:setClipboard; Run = $script:testRunner; Upd = $script:upd; Mem = ${function:Get-MemoryFacts}; Big = ${function:Get-LargestPrograms}; Plain = [bool]$ui.SpeedPlainCheck.IsChecked }
         $snSeen = [ordered]@{}; $snErr = ''; $snOk = $false
         $snRun = [pscustomobject]@{ Running = $false; ExitCode = 0; P = [pscustomobject]@{ Id = 4242 }; Lines = [System.Collections.Concurrent.ConcurrentQueue[string]]::new(); Calls = [System.Collections.Generic.List[object]]::new(); Seen = [System.Collections.Generic.List[string]]::new(); Stops = 0 }
@@ -32659,6 +32708,13 @@ if ($SelfTest) {
             $script:speedRowsFailed = $false; Clear-SpeedNote 'rows'; Clear-SpeedNote 'copy'; $ui.SpeedPlainCheck.IsChecked = $snKeep.Plain
         }
         Assert-Check (-not $snErr -and $snOk) "S-note-start: a new speed test clears the note of Copy one time before its first load and keeps the note of the rows; a refused start (other work, No at the memory question) keeps both; a status keeps them; a later load keeps a new note of Copy ($(@($snSeen.Keys | ForEach-Object { "$_ $($snSeen[$_])" }) -join ' | ')$(if ($snErr) { " | error: $snErr" }))"
+        $trioTo = & $trioShown; $trioRan.Add($trioTo)
+        "speed checks end: note $trioTo"
+        & $trioPut $trioWas; $trioRest = & $trioLeft $trioWas
+        Assert-Check ($trioFrom -ceq $trioWant -and $trioTo -ceq $trioWant -and -not $trioRest) "the check of the notes of the speed test ran in the layout $trioWant, which the window showed before and after, and left the window as it was (W-speed-note-$($trioWant.ToLowerInvariant()), before [$trioFrom], after [$trioTo], left [$trioRest])"
+        } } finally { Set-WorkspaceLayout $trioWas.Layout; & $trioPut $trioWas }
+        $trioTo = & $trioShown; & $trioPut $trioWas; $trioRest = & $trioLeft $trioWas
+        Assert-Check (($trioRan -join ',') -ceq ($trioNames -join ',') -and $trioTo -ceq $trioWas.Layout -and -not $trioRest) "the check of the notes of the speed test ran one time in each of the three layouts, and the layout, the page and the focus from before are back (W-speed-note-back, ran in [$($trioRan -join ', ')], layout [$trioTo] and before [$($trioWas.Layout)], left [$trioRest])"
         # Part D (LC-1.3): each set asks 3 questions (each a new text, so no prompt comes from the cache); the first does
         # not count, and the speed is the median of the others. The next fitted set keeps less memory free. A fitted set
         # whose fit line has the MiB of an earlier set stops at once, with no measurement; then the boxes load.
@@ -40835,6 +40891,11 @@ if ($SelfTest) {
             }
         }
     }
+    # Part S runs one time in each of the three layouts, as the check of the notes did above. The lines inside are not changed or moved in.
+    $trioWas = & $trioKeep; $trioRan = [System.Collections.Generic.List[string]]::new()
+    try { foreach ($trioWant in $trioNames) {
+    Set-WorkspaceLayout $trioWant; $trioFrom = & $trioShown
+    "speed checks begin: table $trioFrom"
     $script:speedFitSeen = [System.Collections.Generic.List[string]]::new()
     $fitKeep = [pscustomobject]@{ Pages = @{}; Offset = $ui.PagePerf.VerticalOffset; Ctx = $ui.CtxBox.Text; Ngl = $ui.NglBox.Text; Runner = $script:testRunner; Cts = $script:testCts
         Clip = $script:setClipboard; Timer = $timer.IsEnabled; TaskTimer = $taskTimer.IsEnabled; Sel = $ui.SpeedTestBox.SelectionStart; SelLen = $ui.SpeedTestBox.SelectionLength
@@ -41747,16 +41808,34 @@ if ($SelfTest) {
             # the state when these checks start, and its size: it comes back in finally
             $layoutStart = & $layoutGet; $layoutStartW = $fitRoot.ActualWidth; $layoutStartH = $fitRoot.ActualHeight
             $layoutKeep = @{ Log = $ui.LogBox.Text; Src = $ui.SetupSourcePanel.Visibility; Test = $ui.SetupTestPanel.Visibility; Model = $ui.SetupModelPanel.Visibility }
+            # The first size of the loop below is the size of the state that was set above, with its fixed heights. This only reads whether a page
+            # then has a height that Forge fitted, or still the fixed one: it writes no height and calls no fit.
+            $trioFit = { param([string]$trioName, $trioPage, $trioGrid, [double]$trioFixed, $trioFill)
+                $trioHigh = $trioGrid.ReadLocalValue([Windows.FrameworkElement]::HeightProperty); $trioEdge = $trioGrid.Margin.Top + $trioGrid.Margin.Bottom
+                $trioOpen = @(foreach ($trioKey in @($script:pages.Values | Sort-Object) + 'PageHome') { if ($ui[$trioKey].Visibility -eq 'Visible') { $trioKey } }) -join ','
+                $trioWrong = @(
+                    if ($trioHigh -isnot [double] -or -not [double]::IsFinite($trioHigh) -or $trioHigh -le 0) { 'no finite height' } elseif ([Math]::Abs($trioHigh - $trioFixed) -le 0.5) { "still the fixed height $([int]$trioFixed) of the test" }
+                    if ([Math]::Abs($trioPage.ExtentHeight - $trioGrid.ActualHeight - $trioEdge) -gt 1) { 'the page is not as high as its grid' }
+                    if ($trioPage.ViewportHeight -le 0 -or $trioGrid.ActualHeight + $trioEdge -lt $trioPage.ViewportHeight - 1) { 'the grid does not fill the view' }
+                    if ($trioOpen -cne "Page$trioName" -or (Get-SpeedFitClip $trioPage).IsEmpty) { "open is [$trioOpen]" }
+                    if ([Math]::Abs($fitRoot.ActualWidth - 984) -gt 0.5 -or [Math]::Abs($fitRoot.ActualHeight - 601) -gt 0.5) { 'another size of the window' }
+                    if ($trioFrom -cne $trioWant) { "the layout is [$trioFrom]" })
+                Assert-Check (-not $trioWrong.Count) "at the first size, 984x601, the page $trioName in the layout $trioWant has a height that Forge fitted (W-speed-fit-$($trioName.ToLowerInvariant())-$($trioWant.ToLowerInvariant()), wrong [$($trioWrong -join ', ')], grid $trioHigh, view $([Math]::Round($trioPage.ViewportHeight, 1)), whole page $([Math]::Round($trioPage.ExtentHeight, 1)), $($trioFill.Name) $([Math]::Round($trioFill.ActualHeight, 1)) high, window $([int]$fitRoot.ActualWidth)x$([int]$fitRoot.ActualHeight); $($script:trioMenuAt))"
+            }
             $logOk = $true; $rowsOk = $true; $growOk = $false; $wheelOk = $false; $rowsHost = $null; $layoutSeen = [System.Collections.Generic.List[string]]::new()
             try {
                 foreach ($size in @('984x601', '1000x640', '1344x861')) {
                     $wh = $size -split 'x'
                     foreach ($pk in $script:pages.Keys) { $ui[$script:pages[$pk]].Visibility = if ($pk -eq 'Server') { 'Visible' } else { 'Collapsed' } }
+                    # Forge fits a page when its size changes. The state above has the first size already, so the page that shows takes another
+                    # size first, and the line below then gives it a real change to 984x601. Setup has the same step.
+                    if ($size -ceq '984x601') { Set-SpeedFitSize 1000 640 }
                     $ui.LogBox.Text = 'one test line'; Set-SpeedFitSize ([double]$wh[0]) ([double]$wh[1])
                     # the page: its whole height, the same for a short and a long log; where it is scrolled to
                     $pageTall = { if ($ui.PageServer -is [Windows.Controls.ScrollViewer]) { $ui.PageServer.ExtentHeight } else { $ui.PageServer.DesiredSize.Height } }
                     $pageAt = { if ($ui.PageServer -is [Windows.Controls.ScrollViewer]) { $ui.PageServer.VerticalOffset } else { 0.0 } }
                     $logShort = $ui.LogBox.ActualHeight; $pageShort = & $pageTall
+                    if ($size -ceq '984x601') { & $trioFit 'Server' $ui.PageServer $ui.ServerGrid $layoutSet.ServerHeight $ui.LogBox }
                     $ui.LogBox.Text = (1..400 | ForEach-Object { "test line $_ of a long log" }) -join "`r`n"; $win.UpdateLayout()
                     $logHost = $ui.LogBox.Template.FindName('PART_ContentHost', $ui.LogBox)
                     $ui.LogBox.BringIntoView(); $win.UpdateLayout()
@@ -41781,7 +41860,9 @@ if ($SelfTest) {
                     $logOk = $logOk -and $one
                     foreach ($pk in $script:pages.Keys) { $ui[$script:pages[$pk]].Visibility = if ($pk -eq 'Setup') { 'Visible' } else { 'Collapsed' } }
                     $ui.SetupSourcePanel.Visibility = 'Visible'; $ui.SetupTestPanel.Visibility = 'Visible'; $ui.SetupModelPanel.Visibility = 'Visible'
+                    if ($size -ceq '984x601') { Set-SpeedFitSize 1000 640 }
                     Set-SpeedFitSize ([double]$wh[0]) ([double]$wh[1])
+                    if ($size -ceq '984x601') { & $trioFit 'Setup' $ui.PageSetup $ui.SetupGrid $layoutSet.SetupHeight $ui.SetupRowsScroll }
                     $rowsHost = $ui.SetupRows; while ($rowsHost -and $rowsHost -isnot [Windows.Controls.ScrollViewer]) { $rowsHost = [Windows.Media.VisualTreeHelper]::GetParent($rowsHost) }
                     $rowsView = [System.Collections.Generic.List[string]]::new()
                     if ($rowsHost) { $rowsHost.BringIntoView(); $win.UpdateLayout() }
@@ -41908,6 +41989,13 @@ if ($SelfTest) {
     $queueBack = & $queueIntact $stepQueue $stepQueueItems $script:steps
     Assert-Check $queueBack "S-queue-back: after the checks of the speed rows and their cleanup the step queue is the list it was, with the same items in the same order"
     Assert-Check (& $scopeKept) "S-scope-back: after the checks of the speed rows and their cleanup the queue of the Models page and the server state are as they were ($(& $scopeSaid))"
+    $trioTo = & $trioShown; $trioRan.Add($trioTo)
+    "speed checks end: table $trioTo"
+    & $trioPut $trioWas; $trioRest = & $trioLeft $trioWas
+    Assert-Check ($trioFrom -ceq $trioWant -and $trioTo -ceq $trioWant -and -not $trioRest) "Part S ran in the layout $trioWant, which the window showed before and after, and left the window as it was (W-speed-table-$($trioWant.ToLowerInvariant()), before [$trioFrom], after [$trioTo], left [$trioRest])"
+    } } finally { Set-WorkspaceLayout $trioWas.Layout; & $trioPut $trioWas }
+    $trioTo = & $trioShown; & $trioPut $trioWas; $trioRest = & $trioLeft $trioWas
+    Assert-Check (($trioRan -join ',') -ceq ($trioNames -join ',') -and $trioTo -ceq $trioWas.Layout -and -not $trioRest) "Part S ran one time in each of the three layouts, and the layout, the page and the focus from before are back (W-speed-table-back, ran in [$($trioRan -join ', ')], layout [$trioTo] and before [$($trioWas.Layout)], left [$trioRest])"
     # Part D (LC-1.6): at Ready the State card gives the GPU memory that the server took (Show-GpuTook, called by
     # Update-Status after Set-State Ready): the free GPU memory before the start minus at Ready. Under 85 percent of
     # TestGpuMiB of the record of the model it says that less of the model is on the GPU. The record of the last start
