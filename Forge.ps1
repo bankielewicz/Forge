@@ -2262,7 +2262,8 @@ function Connect-HomeAction($button) {
 function Reset-HomeStart {
     $old = $ui.HomeStartBtn; $new = [Windows.Controls.Button]::new()
     $new.Name = $old.Name; $new.Content = $old.Content; $new.Style = $old.Style; $new.Margin = $old.Margin; $new.Visibility = 'Collapsed'
-    Connect-HomeAction $new
+    # a sample window of the pictures gets no handler, so its button starts nothing, also after the pictures
+    if (-not $script:pictureActive) { Connect-HomeAction $new }
     $row = $old.Parent.Children; $at = $row.IndexOf($old); $row.RemoveAt($at); $row.Insert($at, $new)
     $ui.HomeStartBtn = $new
     return $new
@@ -14004,7 +14005,8 @@ function Get-DocLinkProblems([string]$text, [string]$dir, [string]$root = $dir) 
 # -Snapshot writes no other name, and the self test checks that the docs show no other picture.
 $script:snapshotPictures = @('Loading-Server', 'Loading-Chat', 'Server', 'Perf', 'Update', 'Chat',
     'Ready-Server', 'Failed-Server', 'Perf-SpeedTest', 'Datasets', 'Models', 'Setup', 'Setup-VS',
-    'Setup-Source', 'Setup-Model', 'Perf-Generation')
+    'Setup-Source', 'Setup-Model', 'Perf-Generation', 'Workspace-Simple', 'Workspace-Developer')
+$script:pictureModel = 'Qwen2.5-7B-Instruct-Q4_K_M'      # the sample model of all pictures
 # The sample states of the pictures Ready-Server, Failed-Server and Perf-SpeedTest: each fills the window from sample
 # data through the functions of the window. No server starts, no request goes out, no file is written. Each
 # Show-Sample* returns what it changed, and its Reset-Sample* puts that back.
@@ -14300,9 +14302,182 @@ function New-PictureRun {
     }
 }
 
-# Read the view from the controls, not from its name: the one checked menu entry and shown page, the server
+# Read the view from the controls, not from its name: the one checked menu entry and shown page, the layout, the server
 # state and the detail that tells views of one page apart. A view that differs from its name gets no picture.
 $script:pictureMenu = 'RUN|Server|Performance|Chat and Code|MODELS AND DATA|Models|Datasets|Train|THIS COMPUTER|Update|Setup'
+# The menu in each layout: the look of its entries, its side and width, and the entries that show, in their order.
+$script:pictureShells = @{
+    Simple = @{ Look = 'NavTop'; Dock = 'Top'; Width = 1344; Entries = 'NavHome|NavPerf|NavChat|NavModels|NavDatasets|NavTrain|NavSetup|MoreBtn' }
+    Normal = @{ Look = 'Nav'; Dock = 'Left'; Width = 212
+        Entries = 'NavHome|RUN|NavServer|NavPerf|NavChat|MODELS AND DATA|NavModels|NavDatasets|NavTrain|THIS COMPUTER|NavUpdate|NavSetup' }
+    Developer = @{ Look = 'NavRail'; Dock = 'Left'; Width = 108; Entries = 'NavHome|NavServer|NavPerf|NavChat|NavModels|NavDatasets|NavTrain|NavUpdate|NavSetup' }
+}
+# The parts of Home that show in its two pictures, by name, each with its words ('' for a part without words of its own).
+# No other part of Home may show. The words are written here and not read from the drawing, so a wrong drawing is found.
+$script:pictureHomes = @{
+    Both = @{
+        HomeMain = ''; HomeChip = ''; HomeChipText = 'Ready to start'; HomeModelName = $script:pictureModel; HomeModelFacts = 'Q4_K_M, 4.4 GB'
+        HomeModelBtn = 'Change model'; HomeActionsBtn = 'All actions'; HomeCards = ''; HomeCardModels = 'Find a model'; ArtInference = ''; ArtDataset = ''
+    }
+    Simple = @{
+        HomeTitle = 'What would you like to do?'; HomeLead = 'Start a conversation, or pick a task below.'; HomeMore = 'More ways to use Forge'
+        HomeStartBtn = 'Start a chat'; HomeNext = 'This starts the server on this PC and opens the Chat page.'; HomeSetupBtn = 'Set up a new computer'
+        HomeCardLearn = 'Train with examples'; HomeCardSpeed = 'Improve speed'; ArtLearning = ''; ArtTuning = ''
+    }
+    Developer = @{
+        HomeTitle = 'Workspace overview'; HomeLead = 'The next start and the server, at a glance.'; HomeMore = 'Tasks'
+        HomeStartBtn = 'Start server'; HomeNext = 'This starts the server on this PC with the settings of the Performance page.'
+        HomeCardChat = 'Open chat'; HomeCardTrain = 'Train adapter'; HomeCardTest = 'Test speed'; ArtDialogue = ''; ArtAdapter = ''; ArtTuning2 = ''
+        HomeParts = ''; HomeActivityBtn = 'View all'; HomeDone1 = 'No activity yet in this session.'; HomeDoneText1 = 'View all also reads the saved records.'
+        HomeSpeed = ''; HomeSpeedTitle = 'Speed'; HomeSpeedText = 'No speed test yet. Test speed opens the page for one.'
+        HomeDetails = ''; HomeEngine = 'sample build 1234'; HomeCtx = '32768'; HomeLayers = 'auto'; HomeThreads = '12'; HomeSlots = 'default'; HomePort = '8080'
+        HomeEditBtn = 'Edit settings'
+    }
+}
+# The approved files of the drawings of Home: the SHA-256 of each file in lib\art, and the file that each place shows (two
+# files have a second place). After an approved change of a drawing, write the SHA-256 of its new file here.
+$script:pictureArtFiles = @{
+    Adapter = '92cc48ab60ae1caa0cc0e8692e4f22abce3f410f5881f890e691b6f989dea5cb'
+    Dataset = 'd8a1117abc05d01e6ceb8406a07b8533651dc44e0c71e80e7270d54f2994dd17'
+    Dialogue = 'f91da33c5b6a894bb27149af7816d22df176064fe5fba9a5a2179f8c739cf525'
+    Inference = '26ee6e667df1ba3467f549281613e4e98e8d986284648e47a0a7e5a1b0042c05'
+    Learning = '5ced2312ba1c7037aa54162ed13264ad79e6055f5a4fa350345e2871904c72b9'
+    Tuning = '194dfc8ff8a4a08d7866940502a242453db5b23f2347d662ba380800c0ff5d0b'
+}
+$script:pictureArtPlaces = @{
+    ArtAdapter = 'Adapter'; ArtDataset = 'Dataset'; ArtDialogue = 'Dialogue'; ArtLearning = 'Learning'
+    ArtInference = 'Inference'; ArtInference2 = 'Inference'; ArtTuning = 'Tuning'; ArtTuning2 = 'Tuning'
+}
+# The task cards of Home: the drawing of each one, and the line under its title, which is also its help. The titles are above.
+$script:pictureCards = @{
+    HomeCardChat = @{ Art = 'ArtDialogue'; Line = 'Write to the model on the Chat page.' }
+    HomeCardModels = @{ Art = 'ArtDataset'; Line = 'Choose one that fits this computer.' }
+    HomeCardLearn = @{ Art = 'ArtLearning'; Line = 'See the Train page. Training is not ready yet.' }
+    HomeCardTrain = @{ Art = 'ArtAdapter'; Line = 'See the Train page. Training is not ready yet.' }
+    HomeCardSpeed = @{ Art = 'ArtTuning'; Line = 'Compare settings on the Performance page.' }
+    HomeCardTest = @{ Art = 'ArtTuning2'; Line = 'Compare settings on the Performance page.' }
+}
+
+# How a part shows in a picture: 'none' when it or a part around it is not visible, 'cut' when it has no size, is clear or
+# is not whole inside each scroller, clip and the picture, else 'whole'.
+function Get-PictureSight($item, $root) {
+    $cut = $item.ActualWidth -le 0 -or $item.ActualHeight -le 0
+    $box = [Windows.Rect]::new(0, 0, $item.ActualWidth, $item.ActualHeight)
+    for ($node = $item; $node; $node = [Windows.Media.VisualTreeHelper]::GetParent($node)) {
+        if ($node -is [Windows.UIElement] -and $node.Visibility -ne 'Visible') { return 'none' }
+        $last = [object]::ReferenceEquals($node, $root)
+        if (-not $cut -and $node -is [Windows.FrameworkElement]) {
+            if ($node.Opacity -le 0) { $cut = $true }
+            $at = if ([object]::ReferenceEquals($node, $item)) { $box } else { $item.TransformToAncestor($node).TransformBounds($box) }
+            $own = if ($last -or $node -is [Windows.Controls.ScrollContentPresenter]) { [Windows.Rect]::new(0, 0, $node.ActualWidth, $node.ActualHeight) }
+            foreach ($area in $own, [Windows.Controls.Primitives.LayoutInformation]::GetLayoutClip($node), $node.Clip) {
+                if ($null -eq $area) { continue }
+                if ($area -isnot [Windows.Rect]) { $area = $area.Bounds }
+                if ($area.IsEmpty -or $at.Left -lt $area.Left - 0.5 -or $at.Top -lt $area.Top - 0.5 -or
+                    $at.Right -gt $area.Right + 0.5 -or $at.Bottom -gt $area.Bottom + 0.5) { $cut = $true }
+            }
+        }
+        if ($last) { return $(if ($cut) { 'cut' } else { 'whole' }) }
+    }
+    return 'none'
+}
+
+# True when the menu and the choices around the page are those of this layout, and no notice shows.
+function Test-PictureShell([string]$layout, $controls, $root) {
+    $want = $script:pictureShells[$layout]; $side = $controls.NavSide
+    if (-not $want -or $script:workspaceLayout -cne $layout -or $controls.QuitNotice.Visibility -ne 'Collapsed' -or $controls.MoreBtn.IsChecked -or
+        $controls.NavHome.Content -cne 'Home' -or [Windows.Controls.DockPanel]::GetDock($side) -ne $want.Dock -or [Math]::Abs($side.ActualWidth - $want.Width) -gt 0.5) { return $false }
+    foreach ($n in $script:layoutNames) {
+        $on = $n -ceq $layout
+        if ($controls["Layout$n"].IsChecked -ne $on -or $controls["Use$n"].IsChecked -ne $on -or ($controls["LayoutNow$n"].Visibility -eq 'Visible') -ne $on) { return $false }
+    }
+    $look = $side.TryFindResource($want.Look); $names = [Collections.Generic.List[string]]::new()
+    foreach ($entry in @($controls.NavHome) + @($controls.NavList.Children) + @($controls.MoreBtn)) {
+        $sight = Get-PictureSight $entry $root
+        if ($sight -ceq 'none') { continue }
+        if ($sight -cne 'whole' -or ($entry -is [Windows.Controls.RadioButton] -and -not [object]::ReferenceEquals($entry.Style, $look))) { return $false }
+        $names.Add($(if ($entry.Name) { $entry.Name } else { $entry.Text }))
+    }
+    return ($names -join '|') -ceq $want.Entries
+}
+
+# True when this drawing was made from the approved file of its place. Set-HomeArt reads a file into memory, makes a frozen
+# picture from it and closes the memory, and WPF keeps the bytes. A drawing without them, from an address, or cut or turned is
+# not known, so it is no match.
+function Test-PictureArt([string]$place, $source) {
+    if ($source -isnot [Windows.Media.Imaging.BitmapImage] -or -not $source.IsFrozen -or $source.UriSource -or
+        -not $source.SourceRect.IsEmpty -or $source.Rotation -ne 'Rotate0') { return $false }
+    $stream = $source.StreamSource; $file = $script:pictureArtPlaces[$place]
+    if (-not $file -or $stream -isnot [System.IO.MemoryStream] -or $stream.CanWrite) { return $false }
+    return (Get-PictureSha $stream.ToArray()) -ceq $script:pictureArtFiles[$file]
+}
+
+# True when the drawn size of a label has room for all of its words. A label that may be shortened keeps its words and its box
+# when it draws an ellipsis, so a second label with the same words and font, which is never shown, says how much room they need.
+function Test-PictureFit($label) {
+    $probe = [Windows.Controls.TextBlock]::new()
+    foreach ($name in 'Text', 'FontFamily', 'FontSize', 'FontWeight', 'FontStyle', 'FontStretch', 'Padding', 'LineHeight', 'LineStackingStrategy', 'Language', 'FlowDirection', 'UseLayoutRounding') {
+        $probe.$name = $label.$name
+    }
+    [Windows.Media.TextOptions]::SetTextFormattingMode($probe, [Windows.Media.TextOptions]::GetTextFormattingMode($label))
+    # one line may be as wide as it needs; words that wrap get the width of the label and may need more lines
+    $width = [double]::PositiveInfinity
+    if ($label.TextWrapping -ne 'NoWrap') { $probe.TextWrapping = 'Wrap'; $width = $label.ActualWidth }
+    $probe.Measure([Windows.Size]::new($width, [double]::PositiveInfinity))
+    return $probe.DesiredSize.Width -le $label.ActualWidth + 0.5 -and $probe.DesiredSize.Height -le $label.ActualHeight + 0.5
+}
+
+# True when a task card holds its own drawing, its title and its line, both whole in view with all their words, and a screen reader
+# gets the same words.
+function Test-PictureCard([string]$name, [string]$title, $controls, $root) {
+    $card = $controls[$name]; $want = $script:pictureCards[$name]
+    if (-not $want -or $card.Content -isnot [Windows.Controls.StackPanel] -or $card.Content.Children.Count -ne 3) { return $false }
+    $art, $head, $line = @($card.Content.Children)
+    if (-not [object]::ReferenceEquals($art, $controls[$want.Art])) { return $false }
+    foreach ($label in @{ Part = $head; Text = $title }, @{ Part = $line; Text = $want.Line }) {
+        if ($label.Part -isnot [Windows.Controls.TextBlock] -or $label.Part.Text -cne $label.Text -or (Get-PictureSight $label.Part $root) -cne 'whole' -or
+            -not (Test-PictureFit $label.Part)) { return $false }
+    }
+    return [Windows.Automation.AutomationProperties]::GetName($card) -ceq $title -and [Windows.Automation.AutomationProperties]::GetHelpText($card) -ceq $want.Line
+}
+
+# True when Home shows the sample model, a stopped server and the parts, words, drawings and help of this layout, and no more.
+function Test-PictureHome([string]$layout, $controls, $root) {
+    if ($layout -cnotin 'Simple', 'Developer' -or -not $script:pictureArt -or $controls.PageHome.VerticalOffset -ne 0) { return $false }
+    $model = $controls.ModelBox.SelectedItem
+    if ($controls.ModelBox.Items.Count -ne 1 -or $model.Name -cne $script:pictureModel -or $model.Label -cne "$($script:pictureModel)  (4.4 GB, 1 part)" -or
+        $model.Path -cne "C:\Models\$($script:pictureModel).gguf" -or -not [object]::ReferenceEquals($controls.HomeStartBtn.Tag, $model)) { return $false }
+    if ($controls.StateText.Text -cne 'Stopped' -or -not $controls.StartBtn.IsEnabled -or $controls.StopBtn.IsEnabled -or -not $controls.ModelBox.IsEnabled -or
+        $controls.VerText.Text -cne 'llama.cpp: sample build 1234' -or $controls.VramText.Text -cne 'GPU memory: -' -or $controls.SpeedText.Text -cne 'Speed: -') { return $false }
+    $words = $script:pictureHomes.Both + $script:pictureHomes[$layout]
+    foreach ($name in $controls.Keys) {
+        if ($name -cmatch '^(Home|Art)[A-Z]' -and -not $words.ContainsKey($name) -and (Get-PictureSight $controls[$name] $root) -cne 'none') { return $false }
+    }
+    $helps = @{ HomeStartBtn = $words.HomeNext; HomeModelBtn = 'Shows the installed models. A choice there starts nothing.'
+        HomeActionsBtn = 'Shows all tasks with a search. Ctrl+K does the same.' }
+    foreach ($name in $words.Keys) {
+        $part = $controls[$name]; $text = ''
+        if ((Get-PictureSight $part $root) -cne 'whole') { return $false }
+        if ($script:pictureArtPlaces.ContainsKey($name)) {
+            # the place of a drawing has no words, so it must be an image, and the image must show the right drawing
+            if ($part -isnot [Windows.Controls.Image] -or -not $part.Source -or -not [object]::ReferenceEquals($part.Source, $script:pictureArt[$name]) -or
+                -not (Test-PictureArt $name $part.Source) -or -not [Windows.Automation.AutomationProperties]::GetName($part)) { return $false }
+        } elseif ($part -is [Windows.Controls.Image]) {
+            return $false # only the places of the drawings may hold an image
+        } elseif ($part -is [Windows.Controls.TextBlock]) { $text = $part.Text }
+        elseif ($part -is [Windows.Controls.Button]) {
+            $text = $part.Content; $help = [Windows.Automation.AutomationProperties]::GetHelpText($part)
+            if ($script:pictureCards.ContainsKey($name)) {
+                $text = $words[$name]
+                if (-not (Test-PictureCard $name $text $controls $root)) { return $false }
+            }
+            if (-not $part.IsEnabled -or -not $help -or ($helps[$name] -and $help -cne $helps[$name])) { return $false }
+        }
+        if ($text -cne $words[$name]) { return $false }
+    }
+    return $true
+}
+
 # The rows as Write-SpeedRows lays out a result: one entry for each grid, with the column and the exact text of each cell,
 # and the plain text. Both come from the rows that the picture made from the sample result before the test was
 # cleared ($script:pictureSpeedRows), not from the kept rows that drew the page.
@@ -14401,13 +14576,16 @@ function Set-PictureFit([string]$page) {
 }
 
 function Get-PictureShot([string]$name, $controls, $run, $root) {
-    $active = @($script:pages.Keys | Where-Object { $controls["Nav$_"].IsChecked })
-    $shown = @($script:pages.Keys | Where-Object { $controls[$script:pages[$_]].Visibility -eq 'Visible' })
+    $active = @(@($script:pages.Keys) + 'Home' | Where-Object { $controls["Nav$_"].IsChecked })
+    # the pages, Home and the views that open over them lie in one place, and only one of all may show
+    $shown = @($controls.PageHome.Parent.Children | Where-Object { $_.Visibility -eq 'Visible' })
     $menu = @(foreach ($entry in $controls.NavList.Children) {
         if ($entry -is [Windows.Controls.RadioButton]) { $entry.Content } else { $entry.Text }
     }) -join '|'
-    $page = if ($active.Count -eq 1 -and $shown.Count -eq 1 -and $active[0] -ceq $shown[0]) { $active[0] } else { '' }
+    $page = if ($active.Count -eq 1 -and $shown.Count -eq 1 -and $shown[0].Name -ceq "Page$($active[0])") { $active[0] } else { '' }
+    $layout = @($script:layoutNames | Where-Object { $controls["Layout$_"].IsChecked }) -join '|'
     $detail = switch ($page) {
+        'Home' { $layout }
         'Perf' {
             Get-PicturePerfDetail $controls
         }
@@ -14419,8 +14597,11 @@ function Get-PictureShot([string]$name, $controls, $run, $root) {
     }
     $detail = [string]$detail
     $state = [string]$script:state
-    $view = if ($state -in 'Loading', 'Ready', 'Failed') { "$state-$page" } elseif ($detail) { "$page-$detail" } else { $page }
-    if (-not $run -or -not $page -or $menu -cne $script:pictureMenu -or $view -cne $name) { throw 'The view does not match the picture.' }
+    $view = if ($state -in 'Loading', 'Ready', 'Failed') { "$state-$page" } elseif ($page -eq 'Home') { "Workspace-$detail" } elseif ($detail) { "$page-$detail" } else { $page }
+    # each page of a task is shown in Normal, and Home in the layout that its name says
+    $fits = $page -and $controls.StateText.Text -clike "$state*" -and (Test-PictureShell $layout $controls $root) -and
+        $(if ($page -eq 'Home') { Test-PictureHome $layout $controls $root } else { $layout -ceq 'Normal' })
+    if (-not $run -or -not $fits -or $menu -cne $script:pictureMenu -or $view -cne $name) { throw 'The view does not match the picture.' }
     New-PictureRecord @{
         View = $view; File = "$name.png"; Page = $page; State = $state; Detail = $detail; Menu = $menu; Run = $run; Pixels = New-PictureBitmap $root
         ViewDigest = Get-PictureTextSha @('forge-picture-view/1', $run.Script, $run.Native, $view, $page, $state, $detail, $menu, '1344x861@96')
@@ -14428,8 +14609,8 @@ function Get-PictureShot([string]$name, $controls, $run, $root) {
 }
 
 function Show-PicturePages([scriptblock]$write, [switch]$Vs) {
-    $model = 'Qwen2.5-7B-Instruct-Q4_K_M'
-    $sample = [pscustomobject]@{ Label = "$model  (4.4 GB, 1 part)"; Path = "C:\Models\$model.gguf" }
+    $model = $script:pictureModel
+    $sample = [pscustomobject]@{ Name = $model; Label = "$model  (4.4 GB, 1 part)"; Path = "C:\Models\$model.gguf" }
     [void]$ui.ModelBox.Items.Add($sample)
     $ui.ModelBox.SelectedIndex = 0
     $ui.VisionChk.IsChecked = $false
@@ -14450,6 +14631,7 @@ function Show-PicturePages([scriptblock]$write, [switch]$Vs) {
             'Loading-Chat' { 'Chat' }
             'Perf-*' { 'Perf' }
             'Setup-*' { 'Setup' }
+            'Workspace-*' { 'Home' }
             default { $name }
         }
         $ui["Nav$page"].IsChecked = $true
@@ -14494,6 +14676,15 @@ function Show-PicturePages([scriptblock]$write, [switch]$Vs) {
                 }
             }
             if ($page -eq 'Setup') { Show-PictureSetup $name }
+            if ($page -eq 'Home') {
+                # this window reads the six drawings itself: with -Snapshot the main window has none
+                if (-not $script:pictureArt) {
+                    Set-HomeArt; $script:pictureArt = @{}
+                    foreach ($key in $ui.Keys) { if ($key -clike 'Art*') { $script:pictureArt[$key] = $ui[$key].Source } }
+                }
+                Set-WorkspaceLayout $name.Substring(10)
+                $ui.PageHome.ScrollToVerticalOffset(0)
+            }
             if ($page -in 'Server', 'Setup') {
                 $win.Content.Measure([Windows.Size]::new(1344, 861))
                 $win.Content.Arrange([Windows.Rect]::new(0, 0, 1344, 861))
@@ -14519,7 +14710,7 @@ function Show-PicturePages([scriptblock]$write, [switch]$Vs) {
 # of shared state it uses, then puts the original objects back, including queued work.
 function New-PictureState {
     @{
-        pictureRun = $null; pictureShot = $null
+        pictureRun = $null; pictureShot = $null; pictureArt = $null
         ModelsDir = 'C:\Models'; RepoDir = 'C:\llama.cpp'; ServerExe = ''; keyFile = '-'; web = $null
         state = 'Stopped'; activePort = ''; external = $false; hidden = 0; secretValues = @()
         startKey = ''; keyRequired = $false; startFacts = $null; lastLaunch = $null; modelSettings = @{}
@@ -14541,6 +14732,12 @@ function New-PictureState {
         mItems = @(); mTab = ''; mQuery = ''; mCursor = ''; mSelected = ''; mShown = ''; mListSig = ''; mDetailSig = ''
         mExcerpt = $null; mExcerptRepo = ''; mActionBtns = [Collections.Generic.List[object]]::new()
         shownModels = [Runtime.CompilerServices.ConditionalWeakTable[object,object]]::new()
+        # Home: no layout, open view, reading, activity, time or start of the window shows in a picture
+        workspaceLayout = 'Normal'; layoutViewPage = $null; layoutViewKeep = $null; homeShownAt = $null; homeHiddenAt = $null; homeFocusAt = $null
+        homeView = ''; homeViewId = $null; homeViewFrom = $null; homeViewAt = $null; homeViewRows = $null; homeViewDraws = $false
+        homeViewMark = $null; homeViewUse = $null; homeViewEntries = @(); homeActivitySaved = $null; homeActivityDrawn = $null
+        homeMemoryAsk = $null; homeMemoryValue = $null; homeMemoryDue = [long]0; homeMemoryOwner = $null; homeMemoryWork = $null; homeMemoryNext = $null
+        startNote = $null; startAttempt = $null
     }
 }
 
@@ -14888,6 +15085,10 @@ if ($SelfTest) {
 
     function Get-PictureProblems($name, $root, $controls) {
         $page = $tourPages[$name]
+        if ($page -ceq 'Home') { Get-PictureHomeProblems $name $root $controls; return }
+        # Home is no page of the table, so each of the fifteen older views asks for itself: no Home, and the shell of Normal
+        if ($controls.NavHome.IsChecked -or $controls.PageHome.Visibility -ne 'Collapsed') { 'Home' }
+        Get-PictureShellProblems $root $controls 'Normal'
         $state = switch -Wildcard ($name) { 'Loading-*' { 'Loading' } 'Ready-*' { 'Ready' } 'Failed-*' { 'Failed' } default { 'Stopped' } }
         $busy = $state -in 'Loading', 'Ready'
         $setup = $page -eq 'Setup'
@@ -15610,11 +15811,126 @@ if ($SelfTest) {
         if ($start.Why) { $start.Why } else { Get-CheckStartupProblems $start.Text }
     }
 
+    # The shell of a picture as a person sees it: one layout is chosen, its entries show in their order and their look, the menu is
+    # directly below the parts at the top, with the page below it in Simple and beside it in the others, and no view lies over the page.
+    function Get-PictureShellProblems($root, $controls, [string]$layout) {
+        $look = @{ Simple = 'NavTop'; Normal = 'Nav'; Developer = 'NavRail' }[$layout]
+        $want = @{ Simple = 'NavHome|NavPerf|NavChat|NavModels|NavDatasets|NavTrain|NavSetup|MoreBtn'
+            Normal = 'NavHome|RUN|NavServer|NavPerf|NavChat|MODELS AND DATA|NavModels|NavDatasets|NavTrain|THIS COMPUTER|NavUpdate|NavSetup'
+            Developer = 'NavHome|NavServer|NavPerf|NavChat|NavModels|NavDatasets|NavTrain|NavUpdate|NavSetup' }[$layout]
+        foreach ($n in 'Simple', 'Normal', 'Developer') {
+            $on = $n -ceq $layout
+            if ($controls["Layout$n"].IsChecked -ne $on -or $controls["Use$n"].IsChecked -ne $on -or ($controls["LayoutNow$n"].Visibility -eq 'Visible') -ne $on) { 'Layout'; break }
+        }
+        foreach ($n in 'LayoutView', 'ModelView', 'ActionsView', 'ActivityView', 'ResourcesView', 'QuitNotice') { if ($controls[$n].Visibility -ne 'Collapsed') { 'Over'; break } }
+        $entries = @(@($controls.NavHome) + @($controls.NavList.Children) + @($controls.MoreBtn) | Where-Object { Test-CheckShown $_ $root })
+        $names = @(foreach ($e in $entries) { if ($e.Name) { $e.Name } else { [string]$e.Text } }) -join '|'
+        $other = @($entries | Where-Object { -not (Test-PictureBounds $_ $root) -or ($_ -is [Windows.Controls.RadioButton] -and -not [object]::ReferenceEquals($_.Style, $_.TryFindResource($look))) })
+        if ($names -cne $want -or $other.Count -or $controls.MoreBtn.IsChecked) { 'Entries' }
+        $side = $controls.NavSide; $zero = [Windows.Point]::new(0, 0); $head = 0.0
+        $at = $side.TransformToAncestor($root).Transform($zero)
+        $body = [Windows.Media.VisualTreeHelper]::GetParent($controls.PageHome).TransformToAncestor($root).Transform($zero)
+        foreach ($part in $root.Children) {
+            if ([object]::ReferenceEquals($part, $side)) { break }
+            if ($part.Visibility -ne 'Collapsed' -and [Windows.Controls.DockPanel]::GetDock($part) -eq 'Top') { $head = [Math]::Max($head, $part.TransformToAncestor($root).Transform([Windows.Point]::new(0, $part.ActualHeight)).Y) }
+        }
+        $wide = @{ Simple = 1344; Normal = 212; Developer = 108 }[$layout]
+        $next = if ($layout -ceq 'Simple') { [Math]::Abs($body.Y - $at.Y - $side.ActualHeight) -lt 1 -and [Math]::Abs($body.X) -lt 1 } else { [Math]::Abs($body.X - $at.X - $side.ActualWidth) -lt 1 -and [Math]::Abs($body.Y - $at.Y) -lt 1 }
+        if ($head -le 0 -or [Math]::Abs($at.Y - $head) -ge 1 -or [Math]::Abs($at.X) -ge 1 -or [Math]::Abs($side.ActualWidth - $wide) -ge 1 -or -not $next) { 'Place' }
+    }
+    # The pixels of a drawing of Home, so a drawing in the place of another one is found.
+    function Get-PictureArtMark($source) {
+        if ($source -isnot [Windows.Media.Imaging.BitmapSource]) { return 'none' }
+        $stride = [int][Math]::Floor(($source.PixelWidth * $source.Format.BitsPerPixel + 7) / 8); $bytes = [byte[]]::new($stride * $source.PixelHeight)
+        $source.CopyPixels($bytes, $stride, 0)
+        "$($source.PixelWidth)x$($source.PixelHeight) $(Get-PictureSha $bytes)"
+    }
+    # The top part at the middle of a button. Raw is what WPF gives first, and Hidden is the outermost hidden part around it. WPF also gives
+    # a part that was drawn before and is collapsed now. Own: the first part that is not in a hidden branch is the button or a part of it.
+    # Only a branch that is hidden or collapsed itself is left out: a see-through or disabled part over the button still counts.
+    function Get-PictureHit($button, $root) {
+        $at = $button.TranslatePoint([Windows.Point]::new($button.ActualWidth / 2, $button.ActualHeight / 2), $root)
+        $raw = [Windows.Media.VisualTreeHelper]::HitTest($root, $at); $raw = if ($raw) { $raw.VisualHit }
+        $hidden = ''
+        for ($node = $raw; $node; $node = [Windows.Media.VisualTreeHelper]::GetParent($node)) {
+            if ($node -is [Windows.UIElement] -and $node.Visibility -ne 'Visible') { $hidden = if ($node.Name) { [string]$node.Name } else { $node.GetType().Name } }
+        }
+        $first = @{ Visual = $null }
+        $filter = [Windows.Media.HitTestFilterCallback]{ param($node)
+            if ($node -is [Windows.UIElement] -and $node.Visibility -ne 'Visible') { return [Windows.Media.HitTestFilterBehavior]::ContinueSkipSelfAndChildren }
+            return [Windows.Media.HitTestFilterBehavior]::Continue
+        }
+        $take = [Windows.Media.HitTestResultCallback]{ param($found) $first.Visual = $found.VisualHit; return [Windows.Media.HitTestResultBehavior]::Stop }.GetNewClosure()
+        [Windows.Media.VisualTreeHelper]::HitTest($root, $filter, $take, [Windows.Media.PointHitTestParameters]::new($at))
+        $node = $first.Visual
+        while ($node -and -not [object]::ReferenceEquals($node, $button)) { $node = [Windows.Media.VisualTreeHelper]::GetParent($node) }
+        [pscustomobject]@{ Raw = $(if ($raw) { $raw.GetType().Name } else { 'nothing' }); Hidden = $hidden; Own = [bool]$node }
+    }
+    # Why a button of Home cannot be used, or ''. The full test decides. Only its answer 'covered' is looked at again: it does not count when
+    # a hidden branch gave it, the first part that shows is the button, and the button is whole in view.
+    function Get-PictureActionProblem($button, $root, [object[]]$viewers) {
+        $why = Get-CheckViewProblem $button $root $viewers -Action
+        if ($why -cne 'covered') { return $why }
+        $bounds = Get-CheckViewProblem $button $root $viewers; if ($bounds) { return $bounds }
+        $hit = Get-PictureHit $button $root
+        if ($hit.Hidden -and $hit.Own) { return '' }
+        return $why
+    }
+    # What is wrong with a picture of Home. All words are written here, and none comes from Forge. The six drawings are those that the window
+    # of this test run loaded at its start, so no file is read.
+    function Get-PictureHomeProblems([string]$name, $root, $controls) {
+        $layout = @{ 'Workspace-Simple' = 'Simple'; 'Workspace-Developer' = 'Developer' }[$name]
+        if (-not $layout) { return 'Name' }
+        $simple = $layout -ceq 'Simple'; $model = 'Qwen2.5-7B-Instruct-Q4_K_M'
+        $menu = foreach ($entry in $controls.NavList.Children) { if ($entry -is [Windows.Controls.RadioButton]) { $entry.Content } else { $entry.Text } }
+        $active = @(@($script:pages.Keys) + 'Home' | Where-Object { $controls["Nav$_"].IsChecked }); $visible = @(@($script:pages.Values) + 'PageHome' | Where-Object { $controls[$_].Visibility -eq 'Visible' })
+        if (($menu -join '|') -cne 'RUN|Server|Performance|Chat and Code|MODELS AND DATA|Models|Datasets|Train|THIS COMPUTER|Update|Setup' -or
+            ($active -join ',') -cne 'Home' -or ($visible -join ',') -cne 'PageHome') { 'Menu' }
+        if ($timer.IsEnabled -or $taskTimer.IsEnabled) { 'Timers' }
+        if ($root.ActualWidth -ne 1344 -or $root.ActualHeight -ne 861 -or -not $root.IsArrangeValid -or $controls.PageHome.VerticalOffset -ne 0) { 'Viewport' }
+        Get-PictureShellProblems $root $controls $layout
+        if ($script:workspaceLayout -cne $layout) { 'Layout' }
+        if ($script:state -cne 'Stopped' -or $controls.StateText.Text -cne 'Stopped' -or -not $controls.StartBtn.IsEnabled -or $controls.StopBtn.IsEnabled -or -not $controls.ModelBox.IsEnabled) { 'Header' }
+        if ($controls.ModelBox.Items.Count -ne 1 -or $controls.ModelBox.SelectedItem.Name -cne $model -or $controls.ModelBox.SelectedItem.Label -cne "$model  (4.4 GB, 1 part)" -or
+            $controls.ModelBox.SelectedItem.Path -cne "C:\Models\$model.gguf" -or $controls.HomeModelName.Text -cne $model -or $controls.HomeModelFacts.Text -cne 'Q4_K_M, 4.4 GB') { 'Model' }
+        if ($controls.VerText.Text -cne 'llama.cpp: sample build 1234' -or $controls.VramText.Text -cne 'GPU memory: -' -or $controls.SpeedText.Text -cne 'Speed: -') { 'Footer' }
+        if ($controls.KeyChk.IsChecked -or $controls.KeyPathText.Text -cne '-' -or $controls.ExtraBox.Text -or $controls.ProfileBox.Items.Count -or $script:web) { 'Privacy' }
+        $title, $lead, $more = if ($simple) { 'What would you like to do?', 'Start a conversation, or pick a task below.', 'More ways to use Forge' } else { 'Workspace overview', 'The next start and the server, at a glance.', 'Tasks' }
+        if ($controls.HomeTitle.Text -cne $title -or $controls.HomeLead.Text -cne $lead -or $controls.HomeMore.Text -cne $more -or $controls.HomeChipText.Text -cne 'Ready to start') { 'Words' }
+        $next = if ($simple) { 'This starts the server on this PC and opens the Chat page.' } else { 'This starts the server on this PC with the settings of the Performance page.' }
+        $first = @('HomeStartBtn', 'HomeFindBtn', 'HomeChatBtn', 'HomeServerBtn' | Where-Object { Test-CheckShown $controls[$_] $root }) -join ','
+        if ($first -cne 'HomeStartBtn' -or $controls.HomeStartBtn.Content -cne $(if ($simple) { 'Start a chat' } else { 'Start server' }) -or -not $controls.HomeStartBtn.IsEnabled -or
+            $controls.HomeNext.Text -cne $next -or $controls.HomeReason.Text -or $controls.HomeReason.Visibility -ne 'Collapsed' -or -not $controls.HomeModelBtn.IsEnabled) { 'Action' }
+        $help = { param($item) [Windows.Automation.AutomationProperties]::GetHelpText($item) }
+        if ((& $help $controls.HomeStartBtn) -cne $next -or (& $help $controls.HomeActionsBtn) -cne 'Shows all tasks with a search. Ctrl+K does the same.' -or
+            (& $help $controls.HomeModelBtn) -cne 'Shows the installed models. A choice there starts nothing.') { 'Help' }
+        $cards = @($controls.HomeCards.Children | Where-Object { Test-CheckShown $_ $root })
+        if ((@($cards | ForEach-Object Name) -join ',') -cne $(if ($simple) { 'HomeCardModels,HomeCardLearn,HomeCardSpeed' } else { 'HomeCardChat,HomeCardModels,HomeCardTrain,HomeCardTest' })) { 'Cards' }
+        $arts = @(if ($simple) { 'ArtInference', 'ArtDataset', 'ArtLearning', 'ArtTuning' } else { 'ArtInference', 'ArtDialogue', 'ArtDataset', 'ArtAdapter', 'ArtTuning2' })
+        foreach ($art in $arts) {
+            $mine = $controls[$art].Source; $right = $script:ui[$art].Source
+            if (-not $right -or -not $mine -or -not (Test-CheckShown $controls[$art] $root) -or
+                (-not [object]::ReferenceEquals($mine, $right) -and (Get-PictureArtMark $mine) -cne (Get-PictureArtMark $right))) { 'Art'; break }
+        }
+        $parts = @('HomeSetupBtn', 'HomeParts', 'HomeMemory', 'HomeSpeed', 'HomeDetails' | Where-Object { Test-CheckShown $controls[$_] $root }) -join ','
+        if ($parts -cne $(if ($simple) { 'HomeSetupBtn' } else { 'HomeParts,HomeSpeed,HomeDetails' })) { 'Parts' }
+        # Developer shows the values of the next start, and says that this session has no activity and no speed test
+        if (-not $simple -and ($controls.HomeEngine.Text -cne 'sample build 1234' -or $controls.HomeCtx.Text -cne '32768' -or $controls.HomeLayers.Text -cne 'auto' -or
+            $controls.HomeThreads.Text -cne $controls.ThreadsBox.Text -or $controls.HomeSlots.Text -cne 'default' -or $controls.HomePort.Text -cne '8080' -or
+            $controls.HomeDone1.Text -cne 'No activity yet in this session.' -or $controls.HomeDoneText1.Text -cne 'View all also reads the saved records.' -or
+            $controls.HomeDone2.Visibility -ne 'Collapsed' -or $controls.HomeDone3.Visibility -ne 'Collapsed' -or $controls.HomeSpeedTitle.Text -cne 'Speed' -or
+            $controls.HomeSpeedRate.Visibility -ne 'Collapsed' -or $controls.HomeSpeedText.Text -cne 'No speed test yet. Test speed opens the page for one.')) { 'Sample' }
+        $whole = @($controls.HomeTitle, $controls.HomeLead, $controls.HomeChip, $controls.HomeModelName, $controls.HomeModelFacts, $controls.HomeNext, $controls.HomeModelBtn, $controls.HomeActionsBtn, $controls.ArtInference, $controls.HomeMore) + $cards
+        foreach ($item in $whole) { $why = Get-CheckViewProblem $item $root @($controls.PageHome); if ($why) { "Hidden-$($item.Name)"; break } }
+        $why = Get-PictureActionProblem $controls.HomeStartBtn $root @($controls.PageHome); if ($why) { 'Hidden-HomeStartBtn' }
+    }
+
     function Invoke-CheckPictureTour {
         $tourPages = [ordered]@{
             'Loading-Server' = 'Server'; 'Loading-Chat' = 'Chat'; Server = 'Server'; Perf = 'Perf'; Update = 'Update'; Chat = 'Chat'
             'Ready-Server' = 'Server'; 'Failed-Server' = 'Server'; 'Perf-SpeedTest' = 'Perf'; Datasets = 'Datasets'; Models = 'Models'
             Setup = 'Setup'; 'Setup-Source' = 'Setup'; 'Setup-Model' = 'Setup'; 'Perf-Generation' = 'Perf'
+            'Workspace-Simple' = 'Home'; 'Workspace-Developer' = 'Home'
         }
         $order = $tourPages.Keys -join ','
         $all = $order.Replace('Setup,Setup-Source', 'Setup,Setup-VS,Setup-Source')
@@ -15751,7 +16067,7 @@ if ($SelfTest) {
             # A completed job is parked. Active work is refused in the separate cases below.
             $why = ''
             try { Invoke-PictureTour $readShot } catch { $why = "$($_.Exception.GetType().Name) at $($_.InvocationInfo.ScriptLineNumber)" }
-            Assert-Check (-not $why -and ($visited -join ',') -ceq $order) "the writer gets the fifteen current views once in order (TourA1-order, count $($visited.Count), $why)"
+            Assert-Check (-not $why -and ($visited -join ',') -ceq $order) "the writer gets the seventeen current views once in order (TourA1-order, count $($visited.Count), $why)"
             foreach ($name in $tourPages.Keys) {
                 Assert-Check ($observed.ContainsKey($name) -and -not $observed[$name]) "the view is complete at handoff and after idle (TourA1-view-$name, $($observed[$name]))"
             }
@@ -15850,7 +16166,7 @@ if ($SelfTest) {
             $kinds = @($a2Shots.Values | Where-Object { $_ } | ForEach-Object { "$($_.Page)/$($_.State)/$($_.Detail)" } | Sort-Object -Unique)
             $runOk = [bool]($firstRun -and $firstRun.Id -cmatch '^[0-9a-f]{32}$' -and $firstRun.Time -cmatch '^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$' -and
                 $firstRun.Script -ceq $scriptSha -and $firstRun.Native -ceq $nativeSha)
-            Assert-Check (-not $wrong.Count -and $kinds.Count -eq 15 -and $runOk) "each view reaches the writer with its page, state, menu and one fresh run (TourA2-shots, wrong [$($wrong -join ',')], states $($kinds.Count), run $runOk)"
+            Assert-Check (-not $wrong.Count -and $kinds.Count -eq 17 -and $runOk) "each view reaches the writer with its page, state, menu and one fresh run (TourA2-shots, wrong [$($wrong -join ',')], states $($kinds.Count), run $runOk)"
 
             # A view that differs from its name never reaches the writer: a wrong page, a wrong state, a changed menu.
             $realVis = ${function:Set-PageVisibility}
@@ -16519,7 +16835,9 @@ if ($SelfTest) {
             }
             try {
                 Invoke-PictureTour { param($name, $root, $controls)
+                    if ($tourPages[$name] -ceq 'Home') { $page = $controls.PageHome } else {
                     $page = $controls[$script:pages[$tourPages[$name]]]
+                    }
                     $labels = @(Get-PictureLabels $page | Where-Object { Test-CheckShown $_ $root })
                     $found = @(& $labelCuts $labels $root)
                     $cut = @(foreach ($f in $found) { "$($f.Text)$(if ($f.Ellipsis) { ' [ellipsis]' } elseif ($f.Short) { ' [trimmed]' })$(if ($f.Part) { ' [edge]' })" })
@@ -16552,7 +16870,665 @@ if ($SelfTest) {
             } catch { $edges.Add("picture edges: stopped, $($_.Exception.Message)") }
             foreach ($line in $edges) { $line }
             $edgeLines = @($edges | Where-Object { $_ -like 'picture edges *' -and $_ -notlike 'picture edges: stopped*' })
-            Assert-Check ($edgeLines.Count -eq 15 -and -not @($edges | Where-Object { $_ -like '*: stopped*' }).Count -and -not $edgeViews.Count) "no picture has a label cut at the edge of its view (TourI-edges, views $($edgeLines.Count), $($edgeViews -join '; '))"
+            Assert-Check ($edgeLines.Count -eq 17 -and -not @($edges | Where-Object { $_ -like '*: stopped*' }).Count -and -not $edgeViews.Count) "no picture has a label cut at the edge of its view (TourI-edges, views $($edgeLines.Count), $($edgeViews -join '; '))"
+
+            # ---- Home in the pictures: the fifteen core views stay as they are, and two views of Home come after them ----
+            $wpWhy = ''
+            try {
+                # Each name, page, state and detail is written here, so a change of the list of Forge does not change what is wanted.
+                $wpCore = @('Loading-Server|Server|Loading|', 'Loading-Chat|Chat|Loading|', 'Server|Server|Stopped|', 'Perf|Perf|Stopped|', 'Update|Update|Stopped|', 'Chat|Chat|Stopped|',
+                    'Ready-Server|Server|Ready|', 'Failed-Server|Server|Failed|', 'Perf-SpeedTest|Perf|Stopped|SpeedTest', 'Datasets|Datasets|Stopped|', 'Models|Models|Stopped|',
+                    'Setup|Setup|Stopped|', 'Setup-Source|Setup|Stopped|Source', 'Setup-Model|Setup|Stopped|Model', 'Perf-Generation|Perf|Stopped|Generation')
+                $wpNames = @($wpCore | ForEach-Object { $_.Split('|')[0] })
+                $wpWithVs = @($wpNames[0..11]) + 'Setup-VS' + @($wpNames[12..14])
+                $wpNew = 'Workspace-Simple', 'Workspace-Developer'
+                $wpFirst = { param($list, [int]$count) (@($list) | Select-Object -First $count) -join ',' }
+                Assert-Check ($wpNames.Count -eq 15 -and @($wpNames | Select-Object -Unique).Count -eq 15 -and (& $wpFirst $script:snapshotPictures 16) -ceq ($wpWithVs -join ',')) "the list of the pictures starts with the fifteen core views in their order, with Setup-VS in its place (W-pic-core-list, $(& $wpFirst $script:snapshotPictures 16))"
+                $wpBad = @($wpNames | Where-Object { -not $observed.ContainsKey($_) -or $observed[$_] })
+                Assert-Check ((& $wpFirst $visited 15) -ceq ($wpNames -join ',') -and -not $wpBad.Count) "the writer gets the fifteen core views first, in their order, and each one is complete (W-pic-core-order, first $(& $wpFirst $visited 15), wrong [$($wpBad -join ',')])"
+                $wpShots = @(foreach ($wpName in $wpNames) { $s = $a2Shots[$wpName]; if ($s) { "$($s.View)|$($s.Page)|$($s.State)|$($s.Detail)" } else { 'none' } })
+                $wpKinds = @($wpShots | ForEach-Object { $_.Substring($_.IndexOf('|') + 1) } | Sort-Object -Unique); $wpDigests = @($wpNames | ForEach-Object { $a2Shots[$_].ViewDigest } | Where-Object { $_ } | Sort-Object -Unique)
+                Assert-Check (($wpShots -join ',') -ceq ($wpCore -join ',') -and $wpKinds.Count -eq 15 -and $wpDigests.Count -eq 15) "the fifteen core views have fifteen kinds and fifteen digests, each with its own page, state and detail (W-pic-core-shots, kinds $($wpKinds.Count), digests $($wpDigests.Count))"
+                Assert-Check (-not $optionalError -and $nested.Vs -and (& $wpFirst $nested.Names 16) -ceq ($wpWithVs -join ',')) "with the Visual Studio example the core views stay in their order and it is the only one more (W-pic-core-vs, first $(& $wpFirst $nested.Names 16))"
+                $wpBad = @($wpNames | Where-Object { $faults.Contains($_) })
+                Assert-Check (-not $wpBad.Count) "a writer that fails at any of the fifteen core views is reached there and restores all (W-pic-core-faults, wrong [$($wpBad -join ',')])"
+                $wpEdgeNames = @($edgeLines | ForEach-Object { $_ -replace '(?s)^picture edges ([^:]+):.*$', '$1' }); $wpBad = @($edgeViews | Where-Object { $_.Split(' ')[0] -cin $wpNames })
+                Assert-Check ((& $wpFirst $wpEdgeNames 15) -ceq ($wpNames -join ',') -and -not $wpBad.Count) "each of the fifteen core views is measured for cut labels, one time and in order, and has none (W-pic-core-edges, first $(& $wpFirst $wpEdgeNames 15), cut $($wpBad.Count))"
+                $wpTail = { param($list, [int]$count) $all = @($list); if ($all.Count -ne $count) { "$($all.Count) names" } else { @($all[($count - 2)..($count - 1)]) -join ',' } }
+                $wpEnds = @((& $wpTail $script:snapshotPictures 18), (& $wpTail $visited 17), (& $wpTail $nested.Names 18), (& $wpTail $wpEdgeNames 17))
+                Assert-Check (-not @($wpEnds | Where-Object { $_ -cne ($wpNew -join ',') }).Count) "the list, the tour, the tour with Setup-VS and the edges end with Home in Simple and then in Developer, and have no other name more (W-pic-new-names, $($wpEnds -join ' / '))"
+
+                # What a tour must not take from the window, and must put back. The values of the window are marks of this test here.
+                $wpFields = 'workspaceLayout', 'startPageShown', 'layoutViewPage', 'layoutViewKeep', 'homeShownAt', 'homeHiddenAt', 'homeFocusAt', 'homeView', 'homeViewId', 'homeViewFrom', 'homeViewAt', 'homeViewRows', 'homeViewDraws',
+                    'homeViewMark', 'homeViewUse', 'homeViewEntries', 'homeActivitySaved', 'homeActivityDrawn', 'homeMemoryAsk', 'homeMemoryValue', 'homeMemoryDue', 'homeMemoryOwner', 'homeMemoryWork', 'homeMemoryNext',
+                    'startNote', 'startAttempt', 'lastLaunch', 'state', 'live'
+                $wpRead = { $now = @{}; foreach ($field in $wpFields) { $now[$field] = (Get-Variable -Scope Script -Name $field).Value }; $now }
+                $wpKeep = & $wpRead; $wpBackBefore = [bool](& $checkBack)
+                # The window of the older checks: its page, layout, focus, scroll, timers and stand-ins, and each named part as an object. The checks
+                # of Home have a window of their own, so nothing of this may change, and its Home is never drawn.
+                $wpMark = { param($item) [Runtime.CompilerServices.RuntimeHelpers]::GetHashCode($item) }
+                $wpOldLook = { @(
+                    foreach ($n in 'Simple', 'Normal', 'Developer') { "$($ui["Layout$n"].IsChecked) $($ui["Use$n"].IsChecked) $($ui["LayoutNow$n"].Visibility)" }
+                    foreach ($n in @($script:pages.Keys | Sort-Object) + 'Home') { "$n $($ui["Nav$n"].IsChecked) $($ui["Nav$n"].Visibility) $(& $wpMark $ui["Nav$n"].Style) $($ui["Page$n"].Visibility) $($ui["Page$n"].VerticalOffset)" }
+                    "$($ui.NavSide.Width) $([Windows.Controls.DockPanel]::GetDock($ui.NavSide)) $($ui.MoreBtn.Visibility) $($ui.HomeTitle.Text) $($ui.HomeModelName.Text)"
+                    "$(& $wpMark $ui.ModelBox.SelectedItem) $($ui.ModelBox.Items.Count) $($ui.PortBox.Text) $($ui.ExtraBox.Text)"
+                    "$(& $wpMark ([Windows.Input.FocusManager]::GetFocusedElement($win))) $(& $wpMark ([Windows.Input.Keyboard]::FocusedElement))"
+                    "$($timer.IsEnabled) $($taskTimer.IsEnabled) $(& $wpMark $timer) $(& $wpMark $taskTimer) $(& $wpMark $win) $(& $wpMark $win.Content) $(& $wpMark $ui) $(& $wpMark $loadProg)"
+                    "$(& $wpMark (Get-Command Start-Server).ScriptBlock) $(& $wpMark $script:setClipboard) $(& $wpMark $script:copyAnnounce) $(& $wpMark $script:onActivated) $(& $wpMark $script:copyNotes) $($script:copyNotes.Count) $($script:pictureActive)"
+                    foreach ($n in $ui.Keys | Sort-Object) { "$n $(& $wpMark $ui[$n])" }
+                ) }
+                $wpOldBefore = @(& $wpOldLook); $wpOldDrawn = $ui.PageHome.ActualWidth
+                $wpModel = 'Qwen2.5-7B-Instruct-Q4_K_M'
+                $wpRun = [pscustomobject]@{ Script = 'picture test'; Native = 'picture test' }
+                $wpTry = { param([string]$as, $root, $controls)
+                    try { "record $((Get-PictureShot $as $controls $wpRun $root).View)" } catch { if ($_.Exception.Message -ceq 'The view does not match the picture.') { 'refused' } else { "error $($_.Exception.Message)" } } }
+                # A change of a control and its way back: the own value from before, or none.
+                $wpUndo = [Collections.Generic.List[object]]::new()
+                $wpSet = { param($item, $property, $value) $wpUndo.Add(@($item, $property, $item.ReadLocalValue($property))); $item.SetValue($property, $value) }
+                $wpUndoAll = {
+                    for ($i = $wpUndo.Count - 1; $i -ge 0; $i--) { $one = $wpUndo[$i]; if ([object]::ReferenceEquals($one[2], [Windows.DependencyProperty]::UnsetValue)) { $one[0].ClearValue($one[1]) } else { $one[0].SetValue($one[1], $one[2]) } }
+                    $wpUndo.Clear()
+                }
+                $wpSee = [Windows.UIElement]::VisibilityProperty; $wpText = [Windows.Controls.TextBlock]::TextProperty; $wpOn = [Windows.Controls.Primitives.ToggleButton]::IsCheckedProperty
+                $wpGroup = [Windows.Controls.RadioButton]::GroupNameProperty; $wpContent = [Windows.Controls.ContentControl]::ContentProperty; $wpHelp = [Windows.Automation.AutomationProperties]::HelpTextProperty
+                $wpSource = [Windows.Controls.Image]::SourceProperty; $wpShow = [Windows.Visibility]::Visible; $wpHide = [Windows.Visibility]::Collapsed
+                # Wrong views of Home, each with one change, and what the check of the view must say about it.
+                $wpCases = [ordered]@{
+                    'a changed entry' = 'Menu', { param($c, $l) & $wpSet $c.NavUpdate $wpContent 'Updates' }
+                    'another page over it' = 'Menu', { param($c, $l) & $wpSet $c.PageServer $wpSee $wpShow }
+                    'an empty page' = 'Menu', { param($c, $l) & $wpSet $c.PageHome $wpSee $wpHide }
+                    'no chosen entry' = 'Menu', { param($c, $l) & $wpSet $c.NavHome $wpOn $false }
+                    'two chosen entries' = 'Menu', { param($c, $l) & $wpSet $c.NavTrain $wpGroup 'another group'; & $wpSet $c.NavTrain $wpOn $true }
+                    'a view over it' = 'Over', { param($c, $l) & $wpSet $c.LayoutView $wpSee $wpShow }
+                    'the choice of another layout' = 'Layout', { param($c, $l) & $wpSet $c["Layout$l"] $wpOn $false; & $wpSet $c.LayoutNormal $wpOn $true }
+                    'the name of another layout' = 'Layout', { param($c, $l) $script:workspaceLayout = 'Normal' }
+                    'a menu at the bottom' = 'Place', { param($c, $l) & $wpSet $c.NavSide ([Windows.Controls.DockPanel]::DockProperty) ([Windows.Controls.Dock]::Bottom) }
+                    'a missing entry' = 'Entries', { param($c, $l) & $wpSet $c.NavTrain $wpSee $wpHide }
+                    'the look of another layout' = 'Entries', { param($c, $l) & $wpSet $c.NavHome ([Windows.FrameworkElement]::StyleProperty) $c.NavHome.TryFindResource('Nav') }
+                    'the title of Normal' = 'Words', { param($c, $l) & $wpSet $c.HomeTitle $wpText 'Workspace' }
+                    'the label as the name' = 'Model', { param($c, $l) & $wpSet $c.HomeModelName $wpText "$wpModel  (4.4 GB, 1 part)" }
+                    'half of the facts' = 'Model', { param($c, $l) & $wpSet $c.HomeModelFacts $wpText '4.4 GB' }
+                    'another first button' = 'Action', { param($c, $l) & $wpSet $c.HomeStartBtn $wpContent 'Open chat' }
+                    'a first button that is off' = 'Action', { param($c, $l) & $wpSet $c.HomeStartBtn ([Windows.UIElement]::IsEnabledProperty) $false }
+                    'a reason from before' = 'Action', { param($c, $l) & $wpSet $c.HomeReason $wpText 'Not started.'; & $wpSet $c.HomeReason $wpSee $wpShow }
+                    'no help for the keys' = 'Help', { param($c, $l) & $wpSet $c.HomeActionsBtn $wpHelp '' }
+                    'a missing task' = 'Cards', { param($c, $l) & $wpSet $c.HomeCardModels $wpSee $wpHide }
+                    'no drawing' = 'Art', { param($c, $l) & $wpSet $c.ArtInference $wpSource $null }
+                    'two drawings in each other place' = 'Art', { param($c, $l) $a = $c.ArtInference.Source; $b = $c.ArtDataset.Source; & $wpSet $c.ArtInference $wpSource $b; & $wpSet $c.ArtDataset $wpSource $a }
+                    'the details of another layout' = 'Parts', { param($c, $l) & $wpSet $c.HomeDetails $wpSee $(if ($l -ceq 'Simple') { $wpShow } else { $wpHide }) }
+                    'a title that does not show' = 'Hidden-HomeTitle', { param($c, $l) & $wpSet $c.HomeTitle ([Windows.UIElement]::OpacityProperty) ([double]0) }
+                    'a name out of view' = 'Hidden-HomeModelName', { param($c, $l) & $wpSet $c.HomeModelName ([Windows.UIElement]::RenderTransformProperty) ([Windows.Media.TranslateTransform]::new(4000, 0)) }
+                }
+                # Makes each change alone, reads the answer and takes the change back.
+                $wpSweep = { param([string]$layout, $root, $controls, [scriptblock]$ask)
+                    foreach ($case in $wpCases.Keys) {
+                        $was = $script:workspaceLayout
+                        try { $answer = try { & $wpCases[$case][1] $controls $layout; $root.UpdateLayout(); [string](& $ask) } catch { "error $($_.Exception.Message)" } }
+                        finally { & $wpUndoAll; $script:workspaceLayout = $was; $root.UpdateLayout() }
+                        [pscustomobject]@{ Case = $case; Want = $wpCases[$case][0]; Answer = $answer }
+                    }
+                }
+                # The drawings that each layout shows, the approved file of each one, and the task cards with the words that must show and be read.
+                $wpArtNames = @{ Simple = 'ArtInference', 'ArtDataset', 'ArtLearning', 'ArtTuning'; Developer = 'ArtInference', 'ArtDialogue', 'ArtDataset', 'ArtAdapter', 'ArtTuning2' }
+                $wpArtFiles = @{
+                    Adapter = '92cc48ab60ae1caa0cc0e8692e4f22abce3f410f5881f890e691b6f989dea5cb'; Dataset = 'd8a1117abc05d01e6ceb8406a07b8533651dc44e0c71e80e7270d54f2994dd17'
+                    Dialogue = 'f91da33c5b6a894bb27149af7816d22df176064fe5fba9a5a2179f8c739cf525'; Inference = '26ee6e667df1ba3467f549281613e4e98e8d986284648e47a0a7e5a1b0042c05'
+                    Learning = '5ced2312ba1c7037aa54162ed13264ad79e6055f5a4fa350345e2871904c72b9'; Tuning = '194dfc8ff8a4a08d7866940502a242453db5b23f2347d662ba380800c0ff5d0b'
+                }
+                $wpTaskNames = @{ Simple = 'HomeCardModels', 'HomeCardLearn', 'HomeCardSpeed'; Developer = 'HomeCardChat', 'HomeCardModels', 'HomeCardTrain', 'HomeCardTest' }
+                $wpTasks = @{
+                    HomeCardChat = 'Open chat', 'Write to the model on the Chat page.'; HomeCardModels = 'Find a model', 'Choose one that fits this computer.'
+                    HomeCardLearn = 'Train with examples', 'See the Train page. Training is not ready yet.'; HomeCardTrain = 'Train adapter', 'See the Train page. Training is not ready yet.'
+                    HomeCardSpeed = 'Improve speed', 'Compare settings on the Performance page.'; HomeCardTest = 'Test speed', 'Compare settings on the Performance page.'
+                }
+                $wpClear = [Windows.UIElement]::OpacityProperty; $wpMoved = [Windows.UIElement]::RenderTransformProperty
+                # What is wrong with one task card, read without the check of Forge: its title and its line, each seen and spoken, and the button around them. '' is right.
+                $wpCardSay = { param($card, $root, $controls, [string]$title, [string]$line)
+                    $head = $card.Content.Children[1]; $text = $card.Content.Children[2]
+                    @(if ($why = Get-CheckViewProblem $head $root @($controls.PageHome)) { "title $why" }
+                        if ($head.Text -cne $title) { 'title text' }
+                        if ($why = Get-CheckViewProblem $text $root @($controls.PageHome)) { "line $why" }
+                        if ($text.Text -cne $line) { 'line text' }
+                        if ([Windows.Automation.AutomationProperties]::GetName($card) -cne $title) { 'name' }
+                        if ([Windows.Automation.AutomationProperties]::GetHelpText($card) -cne $line) { 'help' }
+                        if (-not $card.IsEnabled -or (Get-CheckViewProblem $card $root @($controls.PageHome))) { 'button' }) -join ','
+                }
+                # Wrong states of one card, each with what the reading above must say about it. The button itself stays whole and enabled in all of them.
+                $wpCardCases = [ordered]@{
+                    'line collapsed' = '^line not shown$', { param($c) & $wpSet $c.Content.Children[2] $wpSee $wpHide }
+                    'line hidden' = '^line not shown$', { param($c) & $wpSet $c.Content.Children[2] $wpSee ([Windows.Visibility]::Hidden) }
+                    'title hidden' = '^title not shown$', { param($c) & $wpSet $c.Content.Children[1] $wpSee ([Windows.Visibility]::Hidden) }
+                    'line clear' = '^line not visible$', { param($c) & $wpSet $c.Content.Children[2] $wpClear ([double]0) }
+                    'line out of view' = '^line cut by \w+$', { param($c) & $wpSet $c.Content.Children[2] $wpMoved ([Windows.Media.TranslateTransform]::new(4000, 0)) }
+                    'line changed' = '^line text$', { param($c) & $wpSet $c.Content.Children[2] $wpText 'Training is ready.' }
+                    'help changed' = '^help$', { param($c) & $wpSet $c $wpHelp 'Training is ready.' }
+                    'line and help changed' = '^line text,help$', { param($c) & $wpSet $c.Content.Children[2] $wpText 'Training is ready.'; & $wpSet $c $wpHelp 'Training is ready.' }
+                }
+                # Makes one change of the view alone. It keeps the answer to the right view before and after it, what the change made, and whether each object and own value is back.
+                $wpDetail = { param([string]$case, [string]$made, $root, [scriptblock]$ask, [scriptblock]$change, [scriptblock]$say, [scriptblock]$mark, $into)
+                    $before = if ($into.Count) { $into[$into.Count - 1].After } else { [string](& $ask) }
+                    $was = & $mark; $cache = $script:pictureArt; $kept = $cache.Clone(); $shown = 'not made'
+                    try { $answer = try { & $change; $root.UpdateLayout(); $shown = & $say; [string](& $ask) } catch { "error $($_.Exception.Message)" } }
+                    finally { & $wpUndoAll; $script:pictureArt = $cache; foreach ($key in $kept.Keys) { $cache[$key] = $kept[$key] }; $root.UpdateLayout() }
+                    $into.Add([pscustomobject]@{ Case = $case; Shown = $shown; Made = $shown -cmatch $made; Before = $before; Answer = $answer; After = [string](& $ask); Back = (& $mark) -ceq $was })
+                }
+                # The two texts of a card, each one too narrow for its words so that it ends in an ellipsis, and each one that may be shortened but fits.
+                $wpTrimCases = [ordered]@{ 'title short' = 1, $true; 'title fits' = 1, $false; 'line short' = 2, $true; 'line fits' = 2, $false }
+                $wpWrap = [Windows.Controls.TextBlock]::TextWrappingProperty; $wpTrim = [Windows.Controls.TextBlock]::TextTrimmingProperty; $wpWide = [Windows.FrameworkElement]::WidthProperty; $wpSide = [Windows.FrameworkElement]::HorizontalAlignmentProperty
+                # The areas of Home that have no words of their own, each with its kind. None of them is a drawing.
+                $wpRoleNames = @{ Simple = 'HomeMain', 'HomeChip', 'HomeCards'; Developer = 'HomeMain', 'HomeChip', 'HomeCards', 'HomeParts', 'HomeSpeed', 'HomeDetails' }
+                $wpRoleKinds = @{ HomeMain = 'StackPanel'; HomeChip = 'Border'; HomeCards = 'WrapPanel'; HomeParts = 'Grid'; HomeSpeed = 'Border'; HomeDetails = 'Border' }
+                # The buttons of Home as a person and a screen reader press them. Start-Server is the stand-in of these checks, and nothing is pressed without it.
+                # Each press is made, also a second one of the same button, but each button gets the counting handler one time. Direct counts the
+                # clicks, Peer the presses of UI Automation, which wait in the queue, and Left a click after the handler is gone.
+                # A press that throws ends the presses, but not the wait for the queue, the end of the counting and the record: Faults holds each error, the first one first.
+                $wpHits = [Collections.Generic.List[object]]::new(); $wpPhase = @{ Now = 'Direct' }; $wpPressed = [Collections.Generic.List[object]]::new()
+                $wpHitHandler = [Windows.RoutedEventHandler]{ param($sender, $e) foreach ($one in $wpHits) { if ([object]::ReferenceEquals($one.Button, $sender)) { $one.($wpPhase.Now)++ } } }
+                $wpStandIn = { (Get-Command Start-Server).ScriptBlock.ToString().Contains("calls.Add('server')") }
+                $wpFault = { param($record, [string]$when, $problem) $record.Faults.Add("$($when): $(if ($problem -is [Management.Automation.ErrorRecord]) { $problem.Exception.GetBaseException().Message } else { $problem })") }
+                # Waits until the queue has no press left. One that throws ends one wait, so the next wait takes those behind it. When the stand-in
+                # is gone, another one takes its place for the wait, so a queued press never reaches a real start.
+                $wpDrain = { param($record, $root, [string]$when)
+                    if (-not (& $wpStandIn)) { & $wpFault $record $when 'the stand-in is gone'; function Start-Server { $calls.Add('blocked') } }
+                    for ($try = 0; $try -lt $wpHits.Count + 2; $try++) {
+                        try { if (Test-PictureIdle $root) { return $true }; & $wpFault $record $when 'the queue did not end' } catch { & $wpFault $record $when $_ }
+                    }
+                    return $false
+                }
+                $wpPress = { param($root, $buttons, [string]$at)
+                    $record = [pscustomobject]@{ At = $at; Presses = 0; Distinct = 0; Direct = 0; Peer = 0; WantPeer = 0; Left = -1; Right = $false; Early = $calls -join ','; Calls = ''; Probe = ''; Probed = 0
+                        Faults = [Collections.Generic.List[string]]::new(); Hits = @() }
+                    $wpPressed.Add($record)
+                    if (-not (& $wpStandIn)) { & $wpFault $record 'start' 'there is no stand-in'; return 'no stand-in for the start' }
+                    $buttons = @($buttons)
+                    if (-not $buttons.Count -or @($buttons | Where-Object { $_ -isnot [Windows.Controls.Primitives.ButtonBase] }).Count) { return 'a button is missing' }
+                    $calls.Clear(); $wpHits.Clear(); $click = [Windows.Controls.Primitives.ButtonBase]::ClickEvent
+                    foreach ($b in $buttons) {
+                        if (-not @($wpHits | Where-Object { [object]::ReferenceEquals($_.Button, $b) }).Count) { $wpHits.Add([pscustomobject]@{ Button = $b; Direct = 0; Peer = 0; Left = 0; WantDirect = 0; WantPeer = 0 }) }
+                    }
+                    $record.Presses = $buttons.Count; $record.Distinct = $wpHits.Count; $record.Hits = @($wpHits)
+                    $idle = $false; $after = $false
+                    try {
+                        foreach ($one in $wpHits) { $one.Button.AddHandler($click, $wpHitHandler) }
+                        foreach ($b in $buttons) {
+                            if (-not (& $wpStandIn)) { throw 'the stand-in is gone' }
+                            $mine = @($wpHits | Where-Object { [object]::ReferenceEquals($_.Button, $b) })[0]
+                            $wpPhase.Now = 'Direct'; $mine.WantDirect++
+                            $b.RaiseEvent([Windows.RoutedEventArgs]::new($click))
+                            $wpPhase.Now = 'Peer'
+                            if ($b.IsEnabled) {
+                                $p = [Windows.Automation.Peers.UIElementAutomationPeer]::CreatePeerForElement($b).GetPattern([Windows.Automation.Peers.PatternInterface]::Invoke)
+                                $mine.WantPeer++; [void]$p.GetType().GetInterface('IInvokeProvider').GetMethod('Invoke').Invoke($p, @())
+                            }
+                        }
+                    } catch { & $wpFault $record 'press' $_ }
+                    finally {
+                        # what waits now is a press of UI Automation, also when the click of the next button threw
+                        try { $wpPhase.Now = 'Peer'; $idle = & $wpDrain $record $root 'wait' }
+                        finally { foreach ($one in $wpHits) { try { $one.Button.RemoveHandler($click, $wpHitHandler) } catch { & $wpFault $record 'handler' $_ } } }
+                    }
+                    $record.Calls = $calls -join ','
+                    # one more click of each button, still under the stand-in: no counter may move, and what it starts is a start like each other one
+                    $calls.Clear(); $wpPhase.Now = 'Left'
+                    foreach ($one in $wpHits) {
+                        if (-not (& $wpStandIn)) { & $wpFault $record 'extra click' 'the stand-in is gone'; break }
+                        $record.Probed++
+                        try { $one.Button.RaiseEvent([Windows.RoutedEventArgs]::new($click)) } catch { & $wpFault $record 'extra click' $_ }
+                    }
+                    $after = & $wpDrain $record $root 'last wait'
+                    $record.Probe = $calls -join ','; $calls.Clear()
+                    foreach ($name in 'Direct', 'Peer', 'WantPeer', 'Left') { $record.$name = [int]($wpHits | Measure-Object -Property $name -Sum).Sum }
+                    $record.Right = $idle -and $after -and -not $record.Faults.Count -and $record.Direct -eq $record.Presses -and $record.Probed -eq $record.Distinct -and
+                        -not @($wpHits | Where-Object { $_.Direct -ne $_.WantDirect -or $_.Peer -ne $_.WantPeer -or $_.Left }).Count
+                    "$(if ($record.Right) { 'arrived' } else { "arrived $($record.Direct + $record.Peer) of $($record.Presses + $record.WantPeer)" }), calls [$($record.Calls)]$(if ($record.Early) { ", earlier calls [$($record.Early)]" })$(if ($record.Faults.Count) { ", faults [$($record.Faults -join '; ')]" })"
+                }
+                # What is wrong with the extra clicks of one record, for buttons that must start nothing, or ''.
+                $wpExtraWhy = { param($record)
+                    if (-not $record) { return 'no record' }
+                    @(if ($record.Presses -lt 1 -or $record.Distinct -lt 1 -or $record.Probed -ne $record.Distinct) { "clicked $($record.Probed) of $($record.Distinct)" }
+                        if ($record.Probe) { "started [$($record.Probe)]" }
+                        if (-not $record.Right) { "not counted right [$($record.Faults -join '; ')]" }) -join ', '
+                }
+                # Draws Home in the open sample window with the functions of Forge, as a picture of it needs.
+                $wpDraw = { param([string]$layout, $root, $controls) $controls.NavHome.IsChecked = $true; Set-PageVisibility 'Home'; Set-WorkspaceLayout $layout; Wait-PictureLayout $root }
+                $wpWords = { param($root, $controls) @(Get-PictureLabels $controls.PageHome | Where-Object { Test-CheckShown $_ $root } | ForEach-Object { [string]$_.Text }) -join ' | ' }
+                $wpWindow = { "$(@('Simple', 'Normal', 'Developer' | Where-Object { $ui["Layout$_"].IsChecked -and $ui["Use$_"].IsChecked }) -join ',') $($ui.NavSide.Width) $([Windows.Controls.DockPanel]::GetDock($ui.NavSide)) $($ui.MoreBtn.Visibility)|" +
+                    "$(@(@($script:pages.Values) + 'PageHome' | Where-Object { $ui[$_].Visibility -eq 'Visible' }) -join ',')|$(@(@($script:pages.Keys) + 'Home' | Where-Object { $ui["Nav$_"].IsChecked }) -join ',')|" +
+                    "$([object]::ReferenceEquals($ui.ModelBox.SelectedItem, $original)) $($ui.ModelBox.Items.Count)|$($ui.PagePerf.VerticalOffset)|$($timer.IsEnabled) $($taskTimer.IsEnabled)|$($ui.ExtraBox.Text)|$($ui.HomeStartBtn.GetHashCode())|" +
+                    "$([object]::ReferenceEquals([Windows.Input.FocusManager]::GetFocusedElement($win), $wpFocus))" }
+                $wpIn = [Collections.Generic.List[string]]::new(); $wpSeenWords = [Collections.Generic.List[string]]::new(); $wpAfter = [ordered]@{}; $wpKept = [ordered]@{}
+                $wpCoreSeen = [ordered]@{}; $wpPart = @{}; $wpHome = @{}; $wpStop = @{ Part = 'not run'; Home = 'not run'; Clean = '' }; $wpHeld = [Collections.Generic.List[object]]::new(); $wpAsked = @{ Stops = 0 }; $wpStray = [Collections.Generic.List[string]]::new(); $wpCover = [ordered]@{}; $wpReason = @{ Shown = '' }; $wpCatch = @{}
+                # All that follows has a window, controls and timers of its own. The functions of Forge find these here, and the window of the older checks stays as it is.
+                foreach ($call in $calls) { $wpStray.Add($call) }; $calls.Clear()
+                & {
+                    $win = $null; $ui = $null; $timer = $null; $taskTimer = $null
+                    try {
+                        $doc = $xaml.CloneNode($true)
+                        foreach ($group in $doc.SelectNodes('//*[@GroupName]')) { $group.SetAttribute('GroupName', 'home-check-' + $group.GroupName) }
+                        $win = [Windows.Markup.XamlReader]::Load([Xml.XmlNodeReader]::new($doc)); $win.TaskbarItemInfo = [Windows.Shell.TaskbarItemInfo]::new()
+                        $ui = @{}
+                        foreach ($node in $doc.SelectNodes('//*[@*[local-name()="Name"]]')) { $ui[$node.Name] = $win.FindName($node.Name) }
+                        $timer = [Windows.Threading.DispatcherTimer]::new(); $taskTimer = [Windows.Threading.DispatcherTimer]::new(); $timer.Interval = $taskTimer.Interval = [TimeSpan]::FromMinutes(1)
+                        $loadProg = [LlamaLoadProgress]::new()
+                        $original = [pscustomobject]@{ Label = 'old example'; Path = 'C:\old example\old.gguf' }
+                        [void]$ui.ModelBox.Items.Add($original); $ui.ModelBox.SelectedIndex = 0; $ui.ExtraBox.Text = 'old example'
+                        $ui.NavPerf.IsChecked = $true; Set-PageVisibility 'Perf'; Wait-PictureLayout $win.Content; $ui.PagePerf.ScrollToVerticalOffset(100); $win.Content.UpdateLayout()
+                        $wpFocus = $ui.NavPerf; [Windows.Input.FocusManager]::SetFocusedElement($win, $wpFocus)
+                        foreach ($mode in 'pass', 'Perf-Generation', 'Workspace-Simple', 'Workspace-Developer') {
+                            # the window has another layout than Normal, a view with a search, a reading of the memory and a reason
+                            $wpLayout = if ($mode -in 'pass', 'Workspace-Simple') { 'Developer' } else { 'Simple' }
+                            $script:homeView = ''; Set-WorkspaceLayout $wpLayout; $win.Content.UpdateLayout()
+                            $timer.Start(); $wpAsked.Stops = 0
+                            $request = [pscustomobject]@{ IsCompleted = $false; Failed = $false; Value = $null }; $request | Add-Member ScriptMethod Stop { $wpAsked.Stops++ }
+                            $marks = @{ homeShownAt = 1001; homeHiddenAt = 1002; homeFocusAt = 1003; homeViewAt = 1004; homeView = 'actions'; homeViewId = [object]::new(); homeViewFrom = $ui.HomeModelBtn
+                                homeViewRows = @{ Text = 'Sentinel rows'; Model = $null }; homeViewMark = [pscustomobject]@{ Name = 'Sentinel mark' }; homeViewUse = @{ Button = [Windows.Controls.Button]::new() }
+                                homeViewEntries = @([pscustomobject]@{ Button = [Windows.Controls.Button]::new(); Deed = $null; Model = $null }); homeActivitySaved = @{ Models = @{ Records = @() }; Data = @{ Records = @() } }
+                                homeActivityDrawn = @{ Text = 'Sentinel activity'; Records = @(); Entries = @() }; homeMemoryAsk = @{ Request = $request; At = [long]5 }; homeMemoryDue = [long]6
+                                homeMemoryValue = @{ Failed = $true; Read = [long]7; Owner = @('Sentinel owner') }; homeMemoryOwner = @('Sentinel owner'); startAttempt = [pscustomobject]@{ Name = 'Sentinel attempt' }
+                                startNote = [pscustomobject]@{ Text = 'Sentinel reason'; Work = $false; Model = "C:\Models\$wpModel.gguf"; Port = '8080' }
+                                lastLaunch = [pscustomobject]@{ For = 'Start'; Result = 'ready'; When = [datetime]::UtcNow; ExitCode = $null; Id = [object]::new() } }
+                            foreach ($field in $marks.Keys) { Set-Variable -Scope Script -Name $field -Value $marks[$field] }
+                            $before = & $wpRead; $look = & $wpWindow; $stop = ''
+                            try {
+                                Invoke-PictureTour { param($name, $root, $controls)
+                                    if ($mode -ceq 'pass') {
+                                        $left = @(foreach ($field in 'homeView', 'homeViewId', 'homeViewFrom', 'homeViewRows', 'homeViewMark', 'homeViewUse', 'homeActivitySaved', 'homeActivityDrawn', 'homeMemoryAsk', 'homeMemoryValue', 'homeMemoryOwner', 'startNote') {
+                                            if ((Get-Variable -Scope Script -Name $field).Value) { $field } })
+                                        $wpIn.Add("$name $($script:workspaceLayout) [$($left -join ',')]")
+                                    }
+                                    if ($mode -cin 'pass', 'Perf-Generation' -and $name -ceq 'Perf-Generation') {
+                                        # the drawing that a picture of Home needs, inside a core view, and then this view again
+                                        $was = $script:workspaceLayout; $view = $script:homeView; $script:homeView = ''
+                                        try { foreach ($layout in 'Simple', 'Developer') { & $wpDraw $layout $root $controls; $wpSeenWords.Add((& $wpWords $root $controls)) } }
+                                        finally { $controls.NavPerf.IsChecked = $true; Set-PageVisibility 'Perf'; Set-WorkspaceLayout $was; $script:homeView = $view; $root.UpdateLayout() }
+                                    }
+                                    if ($name -ceq $mode) { throw 'sample writer failed' }
+                                }
+                            } catch { $stop = $_.Exception.Message }
+                            $now = & $wpRead
+                            $other = @(foreach ($field in $wpFields) { if (-not [object]::Equals($now[$field], $before[$field])) { $field } }) + @(if ($wpAsked.Stops) { 'the reading was stopped' })
+                            $wpAfter[$mode] = "$stop|$($other -join ',')"
+                            $wpKept[$mode] = if ((& $wpWindow) -ceq $look -and $look.StartsWith("$wpLayout ") -and -not $script:pictureActive) { 'same' } else { "$look / $(& $wpWindow)" }
+                            foreach ($field in $wpFields) { Set-Variable -Scope Script -Name $field -Value $wpKeep[$field] }
+                        }
+                        $timer.Stop(); $taskTimer.Stop()
+                        $script:homeView = ''; $script:startNote = $null; Set-WorkspaceLayout 'Normal'
+
+                        # One tour with a clean start: a core view with a changed shell, and then Home as it can be drawn today in the same window.
+                        $wpCoreCases = [ordered]@{
+                            page = { param($c) & $wpSet $c.PageHome $wpSee $wpShow }
+                            entry = { param($c) & $wpSet $c.NavHome $wpGroup 'another group'; & $wpSet $c.NavHome $wpOn $true }
+                            layout = { param($c) Set-WorkspaceLayout 'Simple' }
+                            view = { param($c) & $wpSet $c.LayoutView $wpSee $wpShow }
+                            missing = { param($c) & $wpSet $c.NavTrain $wpSee $wpHide }
+                        }
+                        try {
+                            Invoke-PictureTour { param($name, $root, $controls)
+                                if ($name -ceq 'Update') {
+                                    $core = { "$(& $wpTry 'Update' $root $controls)|$(@(Get-PictureProblems 'Update' $root $controls) -join ',')" }
+                                    $wpCoreSeen['before'] = & $core
+                                    foreach ($case in $wpCoreCases.Keys) {
+                                        try { $wpCoreSeen[$case] = try { & $wpCoreCases[$case] $controls; $root.UpdateLayout(); & $core } catch { "error $($_.Exception.Message)|" } }
+                                        finally { & $wpUndoAll; if ($case -ceq 'layout') { Set-WorkspaceLayout 'Normal' }; $root.UpdateLayout() }
+                                    }
+                                    $wpCoreSeen['after'] = & $core
+                                }
+                                if ($name -cne 'Perf-Generation') { return }
+                                $item = $controls.ModelBox.SelectedItem
+                                $wpPart.Sample = "$($item.Name)|$(Get-HomeModelFacts $item)"
+                                # a whole sample, as the list of the models has it, and the drawings that the window has already
+                                $controls.ModelBox.Items.Clear(); [void]$controls.ModelBox.Items.Add([pscustomobject]@{ Name = $wpModel; Label = "$wpModel  (4.4 GB, 1 part)"; Path = "C:\Models\$wpModel.gguf" }); $controls.ModelBox.SelectedIndex = 0
+                                foreach ($art in 'Adapter', 'Dataset', 'Dialogue', 'Inference', 'Learning', 'Tuning', 'Inference2', 'Tuning2') { $controls["Art$art"].Source = $script:ui["Art$art"].Source }
+                                foreach ($layout in 'Simple', 'Developer') {
+                                    & $wpDraw $layout $root $controls
+                                    $look = { @(Get-PictureHomeProblems "Workspace-$layout" $root $controls) -join ',' }
+                                    $seen = @{ Before = & $look }
+                                    # why the full test says 'covered' here: the view of the layouts was drawn over the page Update above, and is collapsed now
+                                    $seen.Raw = Get-CheckViewProblem $controls.HomeStartBtn $root @($controls.PageHome) -Action
+                                    $seen.Bounds = Get-CheckViewProblem $controls.HomeStartBtn $root @($controls.PageHome); $seen.Hit = Get-PictureHit $controls.HomeStartBtn $root
+                                    $labels = @(Get-PictureLabels $controls.PageHome | Where-Object { Test-CheckShown $_ $root })
+                                    $cut = @(& $labelCuts $labels $root)
+                                    $seen.Room = "labels $($labels.Count), scroll $([Math]::Round($controls.PageHome.ScrollableHeight, 1)) of view $([Math]::Round($controls.PageHome.ViewportHeight, 1)), cut [$(@($cut | ForEach-Object { "$($_.Text) $($_.Where)" }) -join '; ')]"
+                                    $seen.Cut = $cut.Count + $(if ($labels.Count -lt 10) { 1 } else { 0 })
+                                    $seen.Sweep = @(& $wpSweep $layout $root $controls $look)
+                                    $seen.After = & $look
+                                    $seen.Press = & $wpPress $root @($controls.HomeStartBtn) "sample $layout"
+                                    $wpHeld.Add($controls.HomeStartBtn)
+                                    $wpPart[$layout] = $seen
+                                }
+                                throw 'picture test stop'
+                            }
+                            $wpStop.Part = 'no stop'
+                        } catch { $wpStop.Part = $_.Exception.Message }
+                        $wpPart.Late = if ($wpHeld.Count -eq 2) { & $wpPress $win.Content @($wpHeld) 'late sample' } else { "$($wpHeld.Count) held, not 2" }
+
+                        # The two views themselves, when the tour has them.
+                        try {
+                            Invoke-PictureTour { param($name, $root, $controls, $shot)
+                                if ($name -cnotin $wpNew) { return }
+                                $layout = $name.Substring(10); $ask = { & $wpTry $name $root $controls }
+                                $seen = @{ Shot = "$($shot.View)|$($shot.File)|$($shot.Page)|$($shot.State)|$($shot.Detail)"; Before = @(Get-PictureProblems $name $root $controls) -join ',' }
+                                $seen.Record = & $ask
+                                $seen.Sweep = @(& $wpSweep $layout $root $controls $ask)
+                                $seen.Record += ", $(& $ask)"
+                                # In the same view: a wrong drawing that the tour itself holds as the right one, and each task card with one thing wrong.
+                                $seen.Art = [Collections.Generic.List[object]]::new(); $seen.Cards = @{}; $seen.Words = @(); $seen.Streams = @(); $seen.Fault = 'not finished'
+                                try {
+                                    $arts = $wpArtNames[$layout]; $own = @{}; foreach ($slot in $arts) { $own[$slot] = $controls[$slot].Source }
+                                    $seen.Arts = @($controls.Keys | Where-Object { $_ -clike 'Art*' -and (Test-CheckShown $controls[$_] $root) } | Sort-Object) -join ','
+                                    $pixels = @(foreach ($slot in $arts) { Get-PictureArtMark $own[$slot] })
+                                    $seen.Pixels = "$(@($pixels | Sort-Object -Unique).Count) different, $(@(for ($n = 0; $n -lt $arts.Count; $n++) { if ($pixels[$n] -ceq (Get-PictureArtMark $script:ui[$arts[$n]].Source)) { $n } }).Count) right"
+                                    # only a reading: WPF may keep the stream of a picture or not, and a closed stream in memory still gives its bytes
+                                    $seen.Streams = @(foreach ($slot in $arts) {
+                                        $file = $slot -replace '^Art|2$'; $stream = $own[$slot].StreamSource
+                                        $fact = if ($null -eq $stream) { 'no stream' } elseif ($stream -isnot [IO.MemoryStream]) { "a $($stream.GetType().Name)" } else {
+                                            try { "$(if ($stream.CanRead) { 'open' } else { 'closed' }) $(if ((Get-PictureSha $stream.ToArray()) -ceq $wpArtFiles[$file]) { 'approved' } else { 'other bytes' })" } catch { "error $($_.Exception.GetBaseException().GetType().Name)" } }
+                                        [pscustomobject]@{ Slot = $slot; File = $file; Fact = $fact }
+                                    })
+                                    # which drawing each place shows, and which one the tour holds for it, by the object itself
+                                    $holds = { param($source) foreach ($slot in $arts) { if ([object]::ReferenceEquals($own[$slot], $source)) { return $slot -replace '^Art|2$' } }; 'unknown' }
+                                    $artSay = { "$(@(foreach ($slot in $arts) { "$slot $(& $holds $controls[$slot].Source)" }) -join ',')|$(@(foreach ($slot in $arts) { "$slot $(& $holds $script:pictureArt[$slot])" }) -join ',')" }
+                                    for ($n = 0; $n -le $arts.Count; $n++) {
+                                        # each place gets the drawing of the next one, and at the end the first two change their places
+                                        $first = $arts[$n % $arts.Count]; $next = $arts[($n + 1) % $arts.Count]; $swap = @{ $first = $next }; if ($n -eq $arts.Count) { $swap[$next] = $first }
+                                        $made = @(foreach ($slot in $arts) { "$slot $($(if ($swap.ContainsKey($slot)) { $swap[$slot] } else { $slot }) -replace '^Art|2$')" }) -join ','
+                                        & $wpDetail $(if ($n -eq $arts.Count) { "$first and $next" } else { $first }) "^$made\|$made$" $root $ask { foreach ($slot in $swap.Keys) { & $wpSet $controls[$slot] $wpSource $own[$swap[$slot]]; $script:pictureArt[$slot] = $own[$swap[$slot]] } } $artSay $artSay $seen.Art
+                                    }
+                                    $cards = $wpTaskNames[$layout]; $seen.Tasks = @($controls.HomeCards.Children | Where-Object { Test-CheckShown $_ $root } | ForEach-Object Name) -join ','
+                                    $cardMark = { @(foreach ($each in $cards) { $card = $controls[$each]; "$(& $wpMark $card) $(& $wpMark $card.Content) $($card.ReadLocalValue($wpHelp))"
+                                        foreach ($part in $card.Content.Children) { "$(& $wpMark $part) $(@(foreach ($property in $wpSee, $wpClear, $wpMoved, $wpText) { [string]$part.ReadLocalValue($property) }) -join ' ')" } }) -join '; ' }
+                                    foreach ($wpTile in $cards) {
+                                        $title, $line = $wpTasks[$wpTile]; $seen.Cards[$wpTile] = [Collections.Generic.List[object]]::new(); $cardSay = { & $wpCardSay $controls[$wpTile] $root $controls $title $line }
+                                        $seen.Words += "$wpTile [$(& $cardSay)]"
+                                        foreach ($kind in $wpCardCases.Keys) { & $wpDetail $kind $wpCardCases[$kind][0] $root $ask { & $wpCardCases[$kind][1] $controls[$wpTile] } $cardSay $cardMark $seen.Cards[$wpTile] }
+                                    }
+                                    # Also in this view: a plain box in the place of one drawing, and one text of a card that ends in an ellipsis. All else stays as it is.
+                                    $seen.Holes = [Collections.Generic.List[object]]::new(); $seen.Trims = @{}
+                                    & {
+                                        $images = @{}; foreach ($slot in $arts) { $images[$slot] = $controls[$slot] }
+                                        # what is not right in the other drawings and cards, by name
+                                        $restSay = { param([string]$but)
+                                            @(foreach ($slot in $arts) { if ($slot -cne $but -and (-not [object]::ReferenceEquals($controls[$slot], $images[$slot]) -or -not [object]::ReferenceEquals($images[$slot].Source, $own[$slot]) -or (Get-CheckViewProblem $images[$slot] $root @($controls.PageHome)))) { $slot } }
+                                                foreach ($each in $cards) { if ($each -cne $but) { $title, $line = $wpTasks[$each]; if (& $wpCardSay $controls[$each] $root $controls $title $line) { $each } } }) -join ','
+                                        }
+                                        $shapeMark = { @(foreach ($slot in $arts) { $item = $controls[$slot]; "$slot $(& $wpMark $item) $(& $wpMark $item.Parent) $($item.Parent.Children.IndexOf($item)) of $($item.Parent.Children.Count) $(& $wpMark $item.Source) $(& $wpMark $script:pictureArt[$slot])" }
+                                            foreach ($each in $cards) { foreach ($part in $controls[$each].Content.Children) { @(foreach ($property in $wpWrap, $wpTrim, $wpWide, $wpSide) { [string]$part.ReadLocalValue($property) }) -join ' ' } }; & $cardMark) -join '; ' }
+                                        $hole = @{}; $undoRest = $wpUndoAll
+                                        $wpUndoAll = {
+                                            if ($hole.Box) {
+                                                $at = $hole.Panel.Children.IndexOf($hole.Box); if ($at -ge 0) { $hole.Panel.Children.RemoveAt($at) }
+                                                if ($hole.Panel.Children.IndexOf($hole.Image) -lt 0) { $hole.Panel.Children.Insert($hole.At, $hole.Image) }
+                                                $controls[$hole.Slot] = $hole.Image; $hole.Box = $null
+                                            }
+                                            & $undoRest
+                                        }
+                                        $shapeSay = { $item = $hole.Panel.Children[$hole.At]; $point = $item.TranslatePoint([Windows.Point]::new(0, 0), $root)
+                                            "$($item.GetType().Name) $(if ($why = Get-CheckViewProblem $item $root @($controls.PageHome)) { $why } else { 'whole' }), size $([Math]::Abs($item.ActualWidth - $hole.Width) -lt 0.5 -and [Math]::Abs($item.ActualHeight - $hole.Height) -lt 0.5), " +
+                                            "place $([Math]::Abs($point.X - $hole.Point.X) -lt 0.5 -and [Math]::Abs($point.Y - $hole.Point.Y) -lt 0.5), named $([Windows.Automation.AutomationProperties]::GetName($item) -ceq $hole.Said), in the map $([object]::ReferenceEquals($controls[$hole.Slot], $item)), " +
+                                            "held $([object]::ReferenceEquals($script:pictureArt[$hole.Slot], $own[$hole.Slot])), children $($hole.Panel.Children.Count -eq $hole.Many), rest [$(& $restSay $hole.Slot)]" }
+                                        foreach ($slot in $arts) {
+                                            $image = $images[$slot]; $hole.Slot = $slot; $hole.Image = $image; $hole.Panel = $image.Parent; $hole.At = $image.Parent.Children.IndexOf($image); $hole.Many = $image.Parent.Children.Count
+                                            $hole.Width = $image.ActualWidth; $hole.Height = $image.ActualHeight; $hole.Point = $image.TranslatePoint([Windows.Point]::new(0, 0), $root); $hole.Said = [Windows.Automation.AutomationProperties]::GetName($image)
+                                            & $wpDetail $slot '^Border whole, size True, place True, named True, in the map True, held True, children True, rest \[\]$' $root $ask {
+                                                $box = [Windows.Controls.Border]::new(); $box.Name = $hole.Slot; $box.Width = $hole.Image.Width; $box.Height = $hole.Image.Height; $box.Margin = $hole.Image.Margin
+                                                $box.HorizontalAlignment = $hole.Image.HorizontalAlignment; $box.VerticalAlignment = $hole.Image.VerticalAlignment
+                                                [Windows.Controls.Grid]::SetColumn($box, [Windows.Controls.Grid]::GetColumn($hole.Image)); [Windows.Automation.AutomationProperties]::SetName($box, $hole.Said)
+                                                $hole.Box = $box; $hole.Panel.Children.RemoveAt($hole.At); $hole.Panel.Children.Insert($hole.At, $box); $controls[$hole.Slot] = $box
+                                            } $shapeSay $shapeMark $seen.Holes
+                                        }
+                                        foreach ($wpTile in $cards) {
+                                            $title, $line = $wpTasks[$wpTile]; $seen.Trims[$wpTile] = [Collections.Generic.List[object]]::new()
+                                            # the reading of the words, the sight and the button from above, and then how each text is drawn
+                                            $trimSay = { $texts = $controls[$wpTile].Content.Children
+                                                "[$(& $wpCardSay $controls[$wpTile] $root $controls $title $line)] $(@(foreach ($n in 1, 2) { "$($texts[$n].TextTrimming) $($texts[$n].TextWrapping) $(if ($short = [string](& $labelShort $texts[$n])) { $short } else { 'all' })" }) -join ', '), rest [$(& $restSay $wpTile)]" }
+                                            foreach ($kind in $wpTrimCases.Keys) {
+                                                $at, $tight = $wpTrimCases[$kind]; $drawn = @('None Wrap all', 'None Wrap all'); $drawn[$at - 1] = if ($tight) { 'CharacterEllipsis NoWrap ellipsis' } else { 'CharacterEllipsis Wrap all' }
+                                                & $wpDetail $kind "^\[\] $($drawn -join ', '), rest \[\]$" $root $ask {
+                                                    $label = $controls[$wpTile].Content.Children[$at]; $width = [Math]::Floor($label.DesiredSize.Width * 0.6)
+                                                    if ($tight) { & $wpSet $label $wpWrap ([Windows.TextWrapping]::NoWrap); & $wpSet $label $wpWide $width; & $wpSet $label $wpSide ([Windows.HorizontalAlignment]::Left) }
+                                                    & $wpSet $label $wpTrim ([Windows.TextTrimming]::CharacterEllipsis)
+                                                } $trimSay $shapeMark $seen.Trims[$wpTile]
+                                            }
+                                        }
+                                    }
+                                    # Also in this view: the entry of one area without words names the big drawing. Only the entry changes, and both stay in their places in the window.
+                                    $seen.Roles = [Collections.Generic.List[object]]::new()
+                                    & {
+                                        $wpEvery = @{}; foreach ($key in @($controls.Keys)) { $wpEvery[$key] = $controls[$key] }
+                                        $wpHero = $wpEvery['ArtInference']; $wpHeroHome = $wpHero.Parent; $wpHeroAt = $wpHeroHome.Children.IndexOf($wpHero); $wpRole = @{}; $wpRoleRest = $wpUndoAll
+                                        # the entries that are not the ones from before, by the object itself
+                                        $wpRoleOther = { @(foreach ($key in $wpEvery.Keys) { if (-not [object]::ReferenceEquals($controls[$key], $wpEvery[$key])) { $key } }; foreach ($key in $controls.Keys) { if (-not $wpEvery.ContainsKey($key)) { "new $key" } }) -join ',' }
+                                        $wpUndoAll = { if ($wpRole.Slot) { $controls[$wpRole.Slot] = $wpEvery[$wpRole.Slot]; $wpRole.Slot = '' }; & $wpRoleRest }
+                                        $roleSay = { $area = $wpEvery[$wpRole.Slot]; $item = $controls[$wpRole.Slot]
+                                            "$($area.GetType().Name) $($area.Name) $(if ($why = Get-CheckViewProblem $area $root @($controls.PageHome)) { $why } else { 'whole' }), entry $($item.GetType().Name) $($item.Name) same $([object]::ReferenceEquals($item, $wpHero)), " +
+                                            "drawing $(if ($why = Get-CheckViewProblem $wpHero $root @($controls.PageHome)) { $why } else { 'whole' }) approved $((Get-PictureSha $wpHero.Source.StreamSource.ToArray()) -ceq $wpArtFiles.Inference) " +
+                                            "held $([object]::ReferenceEquals($wpHero.Source, $own.ArtInference) -and [object]::ReferenceEquals($script:pictureArt['ArtInference'], $own.ArtInference)) " +
+                                            "in place $([object]::ReferenceEquals($wpHero.Parent, $wpHeroHome) -and $wpHeroHome.Children.IndexOf($wpHero) -eq $wpHeroAt), changed [$(& $wpRoleOther)]" }
+                                        $roleMark = { "$(@($controls.Keys).Count) entries, changed [$(& $wpRoleOther)], $(& $wpMark $wpHero.Parent) $($wpHeroHome.Children.IndexOf($wpHero)) of $($wpHeroHome.Children.Count) $(& $wpMark $wpHero.Source) $(& $wpMark $script:pictureArt['ArtInference']), $(& $cardMark)" }
+                                        foreach ($slot in $wpRoleNames[$layout]) {
+                                            & $wpDetail $slot "^$($wpRoleKinds[$slot]) $slot whole, entry Image ArtInference same True, drawing whole approved True held True in place True, changed \[$slot\]$" $root $ask { $wpRole.Slot = $slot; $controls[$slot] = $wpHero } $roleSay $roleMark $seen.Roles
+                                        }
+                                    }
+                                    $seen.Fault = ''
+                                } catch { $seen.Fault = "$($_.Exception.GetType().Name) at $($_.InvocationInfo.ScriptLineNumber): $($_.Exception.Message)" }
+                                $buttons = @(& $buttonsOf $controls.PageHome | Where-Object { Test-CheckShown $_ $root })
+                                $wpMust = @('HomeStartBtn', 'HomeModelBtn', 'HomeActionsBtn') + $(if ($layout -ceq 'Simple') { 'HomeSetupBtn', 'HomeCardModels', 'HomeCardLearn', 'HomeCardSpeed' } else { 'HomeCardChat', 'HomeCardModels', 'HomeCardTrain', 'HomeCardTest' })
+                                $wpMust = @($wpMust | Where-Object { $_ -cnotin @($buttons | ForEach-Object Name) })
+                                $seen.Press = if ($wpMust.Count) { "not there: $($wpMust -join ',')" } else { & $wpPress $root $buttons "picture $layout" }; $seen.Buttons = $buttons.Count
+                                foreach ($b in $buttons) { $wpHeld.Add($b) }
+                                $seen.After = @(Get-PictureProblems $name $root $controls) -join ','
+                                $wpHome[$layout] = $seen
+                            }
+                            $wpStop.Home = ''
+                        } catch { $wpStop.Home = $_.Exception.Message }
+                        $wpHome.Late = & $wpPress $win.Content @($wpHeld) 'late picture'
+
+                        # The stand-in can be reached: the same press on Home of an ordinary window, which belongs to this check.
+                        $ui.NavHome.IsChecked = $true; Set-PageVisibility 'Home'; Set-WorkspaceLayout 'Normal'; Wait-PictureLayout $win.Content
+                        $wpPart.Control = & $wpPress $win.Content @($ui.HomeStartBtn) 'control'
+                        # the same button two times in one list: each press counts one time, and an empty list or a hole in it is no pass
+                        $wpPart.Twice = & $wpPress $win.Content @($ui.HomeStartBtn, $ui.HomeStartBtn) 'control twice'
+                        $wpPlain = [Windows.Controls.Button]::new(); $wpPart.Plain = & $wpPress $win.Content @($wpPlain, $wpPlain, $wpPlain) 'plain'
+                        $wpPart.None = & $wpPress $win.Content @() 'none'; $wpPart.Hole = & $wpPress $win.Content @($wpPlain, $null) 'hole'
+
+                        # Buttons and faults made for the press itself, with the same press and lists of their own, so the records of Home hold none of them.
+                        & {
+                            $wpPressed = [Collections.Generic.List[object]]::new(); $wpHits = [Collections.Generic.List[object]]::new(); $calls = [Collections.Generic.List[string]]::new()
+                            $wpClick = [Windows.Controls.Primitives.ButtonBase]::ClickEvent; $wpOwn = [Collections.Generic.List[object]]::new(); $wpSaw = [Collections.Generic.List[string]]::new(); $wpBoom = @{ At = '' }
+                            $wpMake = { param($do) $b = [Windows.Controls.Button]::new(); $h = [Windows.RoutedEventHandler]$do; $wpOwn.Add(@($b, $h)); $b.AddHandler($wpClick, $h); $b }
+                            $wpNote = { param($sender, $e) $wpSaw.Add("$($wpPhase.Now) $(& $wpStandIn)") }
+                            # each call of the throwing handler is noted first, as the phase of the press and the phase that throws
+                            $wpThrew = [Collections.Generic.List[string]]::new(); $wpLast = [Collections.Generic.List[string]]::new()
+                            $wpThrow = { param($sender, $e) $wpThrew.Add("$($wpPhase.Now)/$($wpBoom.At)"); if ($wpPhase.Now -ceq $wpBoom.At) { throw 'made-up press error' } }
+                            $wpCase = { param([string]$at, $buttons, [string]$boom)
+                                $wpBoom.At = $boom; $wpSaw.Clear(); $said = & $wpPress $win.Content $buttons $at
+                                $wpCatch[$at] = [pscustomobject]@{ Said = $said; Record = $wpPressed[$wpPressed.Count - 1]; Saw = $wpSaw -join ','; Rest = $calls -join ',' }; $wpSaw.Clear()
+                            }
+                            try {
+                                & $wpCase 'ordinary' @(& $wpMake $wpNote)
+                                & $wpCase 'extra' @(& $wpMake { param($sender, $e) if ($wpPhase.Now -ceq 'Left') { Start-Server } })
+                                $first = & $wpMake $wpNote; $second = & $wpMake $wpThrow
+                                & $wpCase 'throw' @($first, $second) 'Direct'
+                                & $wpCase 'queued throw' @($second, $first) 'Peer'
+                                & $wpCase 'extra throw' @($second, $first) 'Left'
+                                # the stand-in is reported gone from the third question on, and is there in truth
+                                & { $wpTurn = @{ N = 0 }; $wpStandIn = { $wpTurn.N++; $wpTurn.N -lt 3 }; & $wpCase 'lost' @(& $wpMake { param($sender, $e) Start-Server }) }
+                                # a queue that does not end: the press that waited arrives after the count, and may not be counted then
+                                & { function Test-PictureIdle($root) { $false }; & $wpCase 'no wait' @(& $wpMake $wpNote) }
+                                $wpBack = Test-PictureIdle $win.Content; $wpCatch.Late = "$wpBack $($wpSaw -join ',')"; $wpSaw.Clear()
+                                $wpThrewBefore = $wpThrew -join ','
+                            } finally {
+                                try { [void](Test-PictureIdle $win.Content) }
+                                finally { foreach ($one in $wpOwn) { $one[0].RemoveHandler($wpClick, $one[1]) } }
+                            }
+                            # each button one more time, with all counters listening: nothing may move
+                            $wpHits.Clear(); foreach ($record in $wpPressed) { foreach ($one in $record.Hits) { $wpHits.Add($one) } }
+                            $wpSum = { @($wpHits | ForEach-Object { "$($_.Direct) $($_.Peer) $($_.Left)" }) -join ',' }
+                            $wpWas = & $wpSum; $wpSaw.Clear(); $wpPhase.Now = 'Left'
+                            foreach ($one in $wpOwn) {
+                                $push = [Windows.RoutedEventArgs]::new($wpClick); $new = $null -eq $push.OriginalSource; $one[0].RaiseEvent($push)
+                                # WPF writes the button that got the press into it, so this needs no handler
+                                if ([object]::ReferenceEquals($one[0], $second)) { $wpLast.Add("new $new, got $([object]::ReferenceEquals($push.OriginalSource, $second))") }
+                            }
+                            $wpCatch.Clean = "$(Test-PictureIdle $win.Content) $((& $wpSum) -ceq $wpWas) $($wpHits.Count) $($wpOwn.Count) [$($wpSaw -join ',')] [$($calls -join ',')]"
+                            $wpRuns = @($wpCatch['throw'], $wpCatch['queued throw'], $wpCatch['extra throw'])
+                            $wpCatch.Thrower = [pscustomobject]@{ Before = $wpThrewBefore; After = $wpThrew -join ','; Last = $wpLast -join '; '; Errors = @($wpRuns | ForEach-Object { $_.Record.Faults.Count }) -join ','
+                                Same = @($wpRuns[0].Record.Hits[1], $wpRuns[1].Record.Hits[0], $wpRuns[2].Record.Hits[0] | ForEach-Object { [object]::ReferenceEquals($_.Button, $second) }) -join ',' }
+                        }
+
+                        # Parts over the first button, in this window only. A hidden one does not count, but a part under it that shows does.
+                        $wpArea = [Windows.Media.VisualTreeHelper]::GetParent($ui.PageHome); $wpLids = [Collections.Generic.List[object]]::new()
+                        $wpLid = { param($lid, $paint) $lid.Background = $paint; $lid.HorizontalAlignment = 'Stretch'; $lid.VerticalAlignment = 'Stretch'; $wpLids.Add($lid); [void]$wpArea.Children.Add($lid) }
+                        $wpAsk = { $win.Content.UpdateLayout(); $why = Get-PictureActionProblem $ui.HomeStartBtn $win.Content @($ui.PageHome); if ($why) { $why } else { 'free' } }
+                        $wpLift = { foreach ($lid in $wpLids) { $wpArea.Children.Remove($lid) }; $wpLids.Clear(); $win.Content.UpdateLayout() }
+                        try {
+                            $wpCover['start'] = & $wpAsk
+                            & $wpLid ([Windows.Controls.Border]::new()) ([Windows.Media.Brushes]::Black); $wpCover['cover'] = & $wpAsk; & $wpLift; $wpCover['lifted'] = & $wpAsk
+                            & $wpLid ([Windows.Controls.Border]::new()) ([Windows.Media.Brushes]::Transparent); $wpCover['glass'] = & $wpAsk; & $wpLift
+                            $off = [Windows.Controls.Label]::new(); $off.IsEnabled = $false; & $wpLid $off ([Windows.Media.Brushes]::Black); $wpCover['off'] = & $wpAsk; & $wpLift
+                            $under = [Windows.Controls.Border]::new(); $top = [Windows.Controls.Border]::new(); $top.Name = 'TestLid'
+                            & $wpLid $under ([Windows.Media.Brushes]::Black); & $wpLid $top ([Windows.Media.Brushes]::Black); $wpCover['both'] = & $wpAsk
+                            $top.Visibility = 'Collapsed'; $wpCover['under'] = & $wpAsk
+                            $under.Visibility = 'Collapsed'; $wpCover['hidden'] = & $wpAsk
+                            $wpCover['raw'] = "$(Get-CheckViewProblem $ui.HomeStartBtn $win.Content @($ui.PageHome) -Action) by $((Get-PictureHit $ui.HomeStartBtn $win.Content).Hidden)"
+                            & $wpLift; $wpCover['end'] = & $wpAsk
+                        } finally { & $wpLift }
+
+                        # A reason of this window shows on its Home, and the words that a picture must not have are found there.
+                        try {
+                            $script:startNote = [pscustomobject]@{ Text = 'Sentinel reason'; Work = $false; Model = $original.Path; Port = $ui.PortBox.Text }
+                            Update-Home; $win.Content.UpdateLayout(); $wpReason.Shown = & $wpWords $win.Content $ui
+                        } finally { $script:startNote = $null; Update-Home }
+                    } catch { $wpStop.Clean = "$($_.Exception.GetType().Name) at $($_.InvocationInfo.ScriptLineNumber)" }
+                    finally {
+                        # each step alone, so one that fails does not stop the next one
+                        foreach ($step in { & $wpUndoAll }, { if ($win -and -not (Test-PictureIdle $win.Content)) { throw 'a press still waits' } }, { if ($timer) { $timer.Stop() }; if ($taskTimer) { $taskTimer.Stop() } }, { if ($win) { $win.Close() } }) {
+                            try { & $step } catch { $wpStop.Clean += " clean-up $($_.Exception.GetType().Name) at $($_.InvocationInfo.ScriptLineNumber)" }
+                        }
+                        foreach ($field in $wpFields) { Set-Variable -Scope Script -Name $field -Value $wpKeep[$field] }
+                        foreach ($call in $calls) { $wpStray.Add($call) }; $calls.Clear()
+                    }
+                }
+                $wpNow = & $wpRead; $wpBackAfter = [bool](& $checkBack); $wpBad = @(foreach ($field in $wpFields) { if (-not [object]::Equals($wpNow[$field], $wpKeep[$field])) { $field } })
+                Assert-Check (-not $wpStop.Clean -and $wpStop.Part -ceq 'picture test stop' -and -not $wpStop.Home -and -not $wpBad.Count -and $wpBackAfter -eq $wpBackBefore) "the checks of Home in the pictures ran to their end and put back the page and the values of the window (W-pic-fixture, page $wpBackBefore $wpBackAfter, $($wpStop.Clean), part [$($wpStop.Part)], home [$($wpStop.Home)], left [$($wpBad -join ',')])"
+                Assert-Check $wpBackBefore "the window of the older checks is on its page, with its selection, scroll and focus, before the checks of Home (W-pic-fixture-before)"
+                Assert-Check $wpBackAfter "the window of the older checks is on its page, with its selection, scroll and focus, after the checks of Home (W-pic-fixture-after)"
+                $wpOldAfter = @(& $wpOldLook); $wpBad = @(for ($i = 0; $i -lt [Math]::Max($wpOldBefore.Count, $wpOldAfter.Count); $i++) { if ($wpOldBefore[$i] -cne $wpOldAfter[$i]) { "$($wpOldBefore[$i]) / $($wpOldAfter[$i])" } })
+                Assert-Check ($wpOldBefore.Count -gt 100 -and -not $wpBad.Count -and $wpOldDrawn -eq 0 -and $ui.PageHome.ActualWidth -eq 0) "the window of the older checks keeps each control, layout, timer and stand-in, and its Home was never drawn (W-pic-fixture-window, values $($wpOldBefore.Count), changed [$($wpBad -join '; ')], Home $wpOldDrawn $($ui.PageHome.ActualWidth))"
+                $wpBad = @($wpPressed | Where-Object { @("$($_.Calls),$($_.Probe)".Split(',') | Where-Object { $_ -and $_ -cne 'server' }).Count } | ForEach-Object At) + @($wpPressed | Where-Object Early | ForEach-Object { "$($_.At) early [$($_.Early)]" })
+                Assert-Check (-not $wpStray.Count -and $wpPressed.Count -and -not $wpBad.Count) "no stand-in of a service is reached outside a press, and a press reaches only the start (W-pic-calls, outside [$($wpStray -join ',')], wrong [$($wpBad -join '; ')])"
+
+                Assert-Check ($wpCoreSeen['before'] -ceq 'record Update|' -and $wpCoreSeen['after'] -ceq 'record Update|') "a right core view gets its record before and after the wrong ones (W-pic-core-accept, before [$($wpCoreSeen['before'])], after [$($wpCoreSeen['after'])])"
+                $wpWant = [ordered]@{ page = 'Home'; entry = 'Home'; layout = 'Layout'; view = 'Over'; missing = 'Entries' }
+                $wpBad = @(foreach ($case in $wpWant.Keys) { if (([string]$wpCoreSeen[$case]).Split('|')[-1].Split(',') -cnotcontains $wpWant[$case]) { "$case [$($wpCoreSeen[$case])]" } })
+                Assert-Check (-not $wpBad.Count) "the check of a core view finds Home over it, Home chosen too, another layout, a view over it and a missing entry (W-pic-core-detect, wrong $($wpBad -join '; '))"
+                foreach ($case in $wpWant.Keys) {
+                    $wpSaid = @{ page = 'with Home over its page'; entry = 'with Home chosen too'; layout = 'in Simple'; view = 'with the view of the layouts over it'; missing = 'with a missing entry of the menu' }[$case]
+                    Assert-Check (([string]$wpCoreSeen[$case]).Split('|')[0] -ceq 'refused') "a core view $wpSaid gets no record (W-pic-core-refuse-$case, $(([string]$wpCoreSeen[$case]).Split('|')[0]))"
+                }
+                $wpBad = @($wpIn | Where-Object { $_ -cnotmatch '^\S+ (Normal|Simple|Developer) \[\]$' -or $_ -cne "$($_.Split(' ')[0]) $(@{ 'Workspace-Simple' = 'Simple'; 'Workspace-Developer' = 'Developer' }[$_.Split(' ')[0]] ?? 'Normal') []" })
+                $wpWant = @($wpNames) + @($wpNew); $wpGot = @($wpIn | ForEach-Object { $_.Split(' ')[0] }); $wpInAll = @($wpIn)
+                $wpPlaces = @(for ($i = 0; $i -lt [Math]::Max($wpWant.Count, $wpGot.Count); $i++) { if ($wpWant[$i] -cne $wpGot[$i]) { "place $($i + 1) is [$($wpGot[$i])], not [$($wpWant[$i])]" } })
+                $wpBad += $wpPlaces
+                Assert-Check ($wpIn.Count -eq 17 -and -not $wpBad.Count) "a picture has the layout that it shows, and sees no open view, saved list, reading or reason of the window (W-pic-state-in, views $($wpIn.Count), wrong $($wpBad.Count), first [$($wpBad | Select-Object -First 1)])"
+                Assert-Check ($wpWant.Count -eq 17 -and -not $wpPlaces.Count) "the tour hands over exactly the seventeen views, each one time and in order (W-pic-state-order, views $($wpGot.Count), $($wpPlaces -join '; '))"
+                Assert-Check ((& $wpFirst $wpGot 15) -ceq ($wpNames -join ',')) "the first fifteen views that this check saw are the core views in their order (W-pic-state-core-order, $($wpGot.Count) seen)"
+                $wpBad = @(for ($i = 0; $i -lt 15; $i++) { if ($wpInAll[$i] -cne "$($wpNames[$i]) Normal []") { [string]$wpNames[$i] } })
+                Assert-Check (-not $wpBad.Count) "each of the fifteen core views is in Normal and sees nothing of the window (W-pic-state-core, wrong $($wpBad.Count) [$($wpBad -join ',')])"
+                Assert-Check ($wpAfter['pass'] -ceq '|' -and $wpAfter['Perf-Generation'] -ceq 'sample writer failed|') "a tour that draws Home gives the window its own layout, times, open view, readings, start and reason back, also when the writer fails (W-pic-state-back, pass [$($wpAfter['pass'])], fail [$($wpAfter['Perf-Generation'])])"
+                Assert-Check ($wpKept['pass'] -ceq 'same' -and $wpKept['Perf-Generation'] -ceq 'same') "the controls of a window in Developer or in Simple are the same after a tour and after a failed writer (W-pic-layout-kept, pass [$($wpKept['pass'])], fail [$($wpKept['Perf-Generation'])])"
+                $wpBad = @($wpNew | Where-Object { $wpAfter[$_] -cne 'sample writer failed|' -or $wpKept[$_] -cne 'same' })
+                Assert-Check (-not $wpBad.Count) "a writer that fails at one of the two views of Home is reached there and restores all (W-pic-new-faults, wrong [$($wpBad -join ',')], simple [$($wpAfter['Workspace-Simple'])], developer [$($wpAfter['Workspace-Developer'])])"
+                $wpBad = @($wpSeenWords | Where-Object { $_ -match 'Sentinel|old example|(?i)\\Users\\' -or $_.Length -lt 100 })
+                Assert-Check ($wpSeenWords.Count -eq 4 -and -not $wpBad.Count) "Home drawn in the sample window shows no reason, reading, activity or model of the window (W-pic-private, drawn $($wpSeenWords.Count), wrong $($wpBad.Count))"
+                Assert-Check ($wpReason.Shown -cmatch 'Sentinel reason' -and $wpReason.Shown -cmatch 'old example') "the reason and the model of a window show on its own Home, so the check of the private words can find them (W-pic-private-control, $($wpReason.Shown.Length) letters)"
+                Assert-Check ($wpPart.Sample -ceq "$wpModel|Q4_K_M, 4.4 GB") "the sample model has its name and both of its facts, as Home shows them (W-pic-sample, $($wpPart.Sample))"
+                Assert-Check ($wpPart.Control -ceq 'arrived, calls [server,server]') "the first button of Home in an ordinary window reaches the stand-in of the start, by a click and by UI Automation (W-pic-inert-control, $($wpPart.Control))"
+                Assert-Check ($wpPart.Twice -ceq 'arrived, calls [server,server,server,server]' -and $wpPart.Plain -ceq 'arrived, calls []' -and $wpPart.None -ceq 'a button is missing' -and $wpPart.Hole -ceq 'a button is missing') "a button that is two times in the list is pressed two times and counted right, and a list with no button is no pass (W-pic-press-twice, twice [$($wpPart.Twice)], plain [$($wpPart.Plain)], none [$($wpPart.None)], hole [$($wpPart.Hole)])"
+                $wpFacts = @{}; foreach ($record in $wpPressed) { $wpFacts[$record.At] = "$($record.Presses) $($record.Direct) $($record.Peer) $($record.Left) $($record.Right)" }
+                $wpWant = @{ 'sample Simple' = '1 1 1 0 True'; 'sample Developer' = '1 1 1 0 True'; 'late sample' = '2 2 2 0 True'; control = '1 1 1 0 True'; 'control twice' = '2 2 2 0 True'; plain = '3 3 3 0 True' }
+                $wpBad = @($wpWant.Keys | Sort-Object | Where-Object { $wpFacts[$_] -cne $wpWant[$_] }) + @($wpPressed | Where-Object { $_.At -cnotin 'none', 'hole' -and (-not $_.Right -or $_.Presses -lt 1) } | ForEach-Object { "$($_.At) wrong" })
+                Assert-Check (-not $wpBad.Count) "each click and each press of UI Automation arrives one time, and no counting handler stays (W-pic-press-counts, wrong [$($wpBad -join ',')], $(@($wpPressed | ForEach-Object { "$($_.At): $($_.Presses) of $($_.Distinct), direct $($_.Direct), peer $($_.Peer), left $($_.Left)" }) -join '; '))"
+                # The extra click of the press is a press too. The two views of Home stand alone: a tour without them has no such press.
+                $wpExtra = @{}; foreach ($name in 'sample Simple', 'sample Developer', 'late sample', 'late picture', 'picture Simple', 'picture Developer') { $own = @($wpPressed | Where-Object At -ceq $name); $wpExtra[$name] = if ($own.Count -gt 1) { "$($own.Count) records" } else { & $wpExtraWhy $own[0] } }
+                $wpBad = @(foreach ($name in 'sample Simple', 'sample Developer', 'late sample', 'late picture') { if ($wpExtra[$name]) { "$name $($wpExtra[$name])" } })
+                Assert-Check (-not $wpBad.Count) "one more click of a button of the sample window starts nothing, at once and later (W-pic-extra-sample, wrong [$($wpBad -join '; ')])"
+                $wpBad = @(foreach ($name in 'picture Simple', 'picture Developer') { if ($wpExtra[$name]) { "$name $($wpExtra[$name])" } })
+                $wpDone = [int](@($wpPressed | Where-Object { $_.At -cin 'sample Simple', 'sample Developer', 'picture Simple', 'picture Developer' }) | Measure-Object -Property Presses -Sum).Sum; $own = @($wpPressed | Where-Object At -ceq 'late picture')[0]
+                Assert-Check (-not $wpBad.Count -and $own -and $own.Presses -eq $wpDone) "one more click of a button of the two pictures of Home starts nothing, and all are pressed later too (W-pic-extra-picture, wrong [$($wpBad -join '; ')], later $($own.Presses) of $wpDone)"
+                $wpWant = [ordered]@{ control = 'server,server|server|True'; 'control twice' = 'server,server,server,server|server|True'; plain = '||True' }
+                $wpBad = @(foreach ($name in $wpWant.Keys) { $own = @($wpPressed | Where-Object At -ceq $name | ForEach-Object { "$($_.Calls)|$($_.Probe)|$($_.Right)" }) -join ' / '; if ($own -cne $wpWant[$name]) { "$name [$own]" } })
+                Assert-Check (-not $wpBad.Count) "the extra click reaches the stand-in from Home of an ordinary window, and a plain button reaches nothing (W-pic-extra-control, wrong [$($wpBad -join '; ')])"
+                $own = $wpCatch['extra']; $wpPlainOne = $wpCatch['ordinary']
+                Assert-Check ($own.Said -ceq 'arrived, calls []' -and (& $wpExtraWhy $own.Record) -ceq 'started [server]' -and $wpPlainOne.Said -ceq 'arrived, calls []' -and $wpPlainOne.Record -and (& $wpExtraWhy $wpPlainOne.Record) -ceq '' -and $wpPlainOne.Saw -ceq 'Direct True,Peer True,Left True') "a button that starts only by the extra click is found, and an ordinary one passes (W-pic-catch-extra, found [$(& $wpExtraWhy $own.Record)], ordinary [$(& $wpExtraWhy $wpPlainOne.Record)] saw [$($wpPlainOne.Saw)])"
+                # each made-up fault: the counts of its buttons in their order (clicks, presses of UI Automation, clicks after the handler), and what the record says
+                $wpFacts = { param($case) if (-not $case) { return 'not run' }; "$(@($case.Record.Hits | ForEach-Object { "$($_.Direct) $($_.Peer) $($_.Left)" }) -join ',')|$($case.Record.Probed) of $($case.Record.Distinct)|$($case.Record.Right)|$($case.Record.Calls)|$($case.Record.Probe)|$($case.Saw)|$($case.Rest)" }
+                $own = $wpCatch['throw']; $wpSaid = & $wpFacts $own
+                Assert-Check ($wpSaid -ceq '1 1 0,0 0 0|2 of 2|False|||Direct True,Peer True,Left True|' -and $own.Record.WantPeer -eq 1 -and $own.Record.Faults.Count -eq 1 -and $own.Record.Faults[0] -ceq 'press: made-up press error' -and $own.Said -clike 'arrived 2 of 3, calls*made-up press error*') "a press that waits is counted under the stand-in although the next click throws, and the error stays in the record and is no pass (W-pic-catch-throw, $wpSaid, $($own.Said))"
+                $wpWant = [ordered]@{ 'queued throw' = '1 0 0,1 1 0|2 of 2|False|||Direct True,Peer True,Left True|'; 'extra throw' = '1 1 0,1 1 0|2 of 2|False|||Direct True,Peer True,Left True|'; lost = '1 1 0|0 of 1|False|server,blocked|||'; 'no wait' = '1 0 0|1 of 1|False|||Direct True,Left True|' }
+                $wpBad = @(foreach ($name in $wpWant.Keys) { $own = $wpCatch[$name]; if ((& $wpFacts $own) -cne $wpWant[$name] -or -not $own.Record.Faults.Count -or $own.Said -cnotmatch '^arrived \d+ of \d+, calls .*, faults \[') { "$name [$(& $wpFacts $own)] $($own.Said)" } })
+                Assert-Check (-not $wpBad.Count) "a queued press that throws, an extra click that throws, a lost stand-in and a queue that does not end are no pass, and the rest is still pressed and counted (W-pic-catch-faults, wrong [$($wpBad -join '; ')], $(@($wpWant.Keys | ForEach-Object { "$($_): $($wpCatch[$_].Record.Faults -join ', ')" }) -join '; '))"
+                Assert-Check ($wpCatch.Late -ceq 'True Left True' -and $wpCatch.Clean -ceq 'True True 10 6 [] []' -and -not @($wpPressed | Where-Object { $_.At -cin $wpCatch.Keys }).Count) "after the made-up faults no press waits, no handler is left and no record of Home has them (W-pic-catch-clean, late [$($wpCatch.Late)], clean [$($wpCatch.Clean)])"
+                # Direct, Peer and Left of the three cases, in their order. In the first one the click threw, so no press of UI Automation came after it.
+                $own = $wpCatch.Thrower; $wpWant = 'Direct/Direct,Left/Direct,Direct/Peer,Peer/Peer,Left/Peer,Direct/Left,Peer/Left,Left/Left'
+                Assert-Check ($own -and $own.Before -ceq $wpWant -and $own.After -ceq $wpWant -and $own.Same -ceq 'True,True,True' -and $own.Errors -ceq '1,1,1' -and $own.Last -ceq 'new True, got True') "the button that throws calls its handler in all three cases, and the same button gets the last click with no call more (W-pic-throw-detached, before [$($own.Before)], after [$($own.After)], same button [$($own.Same)], errors [$($own.Errors)], last click [$($own.Last)])"
+                $wpWant = [ordered]@{ start = 'free'; cover = 'covered'; lifted = 'free'; glass = 'covered'; off = 'covered'; both = 'covered'; under = 'covered'; hidden = 'free'; raw = 'covered by TestLid'; end = 'free' }
+                $wpBad = @($wpWant.Keys | Where-Object { $wpCover[$_] -cne $wpWant[$_] } | ForEach-Object { "$_ [$($wpCover[$_])]" })
+                Assert-Check (-not $wpBad.Count) "a part over the first button of Home is found, also a clear one, one that is off and one below a hidden part, and only a hidden part does not count (W-pic-cover, wrong $($wpBad -join '; '))"
+                $wpDone = @($wpPart.Simple.Press, $wpPart.Developer.Press, $wpPart.Late)
+                Assert-Check (-not @($wpDone | Where-Object { $_ -cne 'arrived, calls []' }).Count) "the first button of Home in the sample window starts nothing, by a click, by UI Automation or later (W-pic-inert, $($wpDone -join ' / '))"
+                foreach ($layout in 'Simple', 'Developer') {
+                    $wpId = $layout.ToLowerInvariant(); $seen = $wpPart[$layout]; $wpSwept = @(if ($seen) { $seen.Sweep })
+                    $wpBad = @($wpSwept | Where-Object { -not @($_.Answer.Split(',') | Where-Object { $_ }).Count -or $_.Answer.Split(',') -cnotcontains $_.Want } | ForEach-Object { "$($_.Case) [$($_.Answer)]" })
+                    Assert-Check ($seen -and $seen.Before -ceq '' -and $seen.After -ceq '' -and $wpSwept.Count -eq 24 -and -not $wpBad.Count) "the check of a view of Home accepts Home as the window draws it in $layout, and finds each of the wrong ones (W-pic-detect-$wpId, before [$($seen.Before)], after [$($seen.After)], cases $($wpSwept.Count), wrong $($wpBad -join '; '))"
+                    Assert-Check ($seen -and $seen.Raw -ceq 'covered' -and $seen.Bounds -ceq '' -and $seen.Hit.Hidden -ceq 'LayoutView' -and $seen.Hit.Own) "the first button of Home in $layout is whole and on top there, and the full test meets only the collapsed view of the layouts from before (W-pic-hit-$wpId, full test [$($seen.Raw)], whole [$($seen.Bounds)], hit $($seen.Hit.Raw) in [$($seen.Hit.Hidden)], own $($seen.Hit.Own))"
+                    Assert-Check ($seen -and $seen.Cut -eq 0) "Home in $layout has no label that is cut at 1344x861 (W-pic-room-$wpId, $($seen.Room))"
+                    # the views of the tour itself: without them nothing below counts
+                    $seen = $wpHome[$layout]; $wpNone = if ($seen) { 'reached' } else { 'the tour has no such view' }; $wpSwept = @(if ($seen) { $seen.Sweep })
+                    Assert-Check ($seen -and $seen.Before -ceq '' -and $seen.After -ceq '') "the picture of Home in $layout is complete (W-pic-home-view-$wpId, $wpNone, before [$($seen.Before)], after [$($seen.After)])"
+                    Assert-Check ($seen -and $seen.Shot -ceq "Workspace-$layout|Workspace-$layout.png|Home|Stopped|$layout" -and $seen.Record -ceq "record Workspace-$layout, record Workspace-$layout") "the record of Home in $layout has its own name, page, state and detail (W-pic-home-shot-$wpId, $wpNone, $($seen.Shot), $($seen.Record))"
+                    $wpBad = @($wpSwept | Where-Object { $_.Answer -cne 'refused' } | ForEach-Object { "$($_.Case) [$($_.Answer)]" })
+                    Assert-Check ($seen -and $wpSwept.Count -eq 24 -and -not $wpBad.Count) "a wrong view of Home in $layout gets no record (W-pic-home-refuse-$wpId, $wpNone, cases $($wpSwept.Count), wrong $($wpBad -join '; '))"
+                    Assert-Check ($seen -and $seen.Buttons -ge 6 -and $seen.Press -ceq 'arrived, calls []' -and $wpHome.Late -ceq 'arrived, calls []') "the buttons of the picture of Home in $layout do nothing, also later (W-pic-home-inert-$wpId, $wpNone, $($seen.Press), later $($wpHome.Late))"
+                    # one drawing or one card of the same view: the right record stands before and after each change, the change was there, and all is back
+                    $own = "record Workspace-$layout"; $wpStopped = if ($seen) { $seen.Fault } else { 'not run' }; $wpDrawn = @(if ($seen) { $seen.Art }); $wpArts = $wpArtNames[$layout]; $wpTiles = $wpTaskNames[$layout]
+                    $wpNot = { param($wpList) @($wpList | Where-Object { -not $_.Made -or -not $_.Back -or $_.Before -cne $own -or $_.After -cne $own } | ForEach-Object { "$($_.Case) [$($_.Shown), before $($_.Before), after $($_.After), back $($_.Back)]" }) }
+                    $wpSame = (@($wpDrawn | ForEach-Object Case) -join ',') -ceq ((@($wpArts) + "$($wpArts[0]) and $($wpArts[1])") -join ','); $wpBad = @(& $wpNot $wpDrawn)
+                    Assert-Check ($seen -and -not $wpStopped -and $wpSame -and -not $wpBad.Count -and $seen.Arts -ceq (@($wpArts | Sort-Object) -join ',') -and $seen.Pixels -ceq "$($wpArts.Count) different, $($wpArts.Count) right") "each drawing of Home in $layout is the right one, and each wrong one was shown and held by the tour and is back (W-pic-art-setup-$wpId, $wpNone, fault [$wpStopped], cases $($wpDrawn.Count), $($seen.Pixels), wrong $($wpBad -join '; '))"
+                    $wpBad = @($wpDrawn | Where-Object { -not $_.Made -or $_.Answer -cne 'refused' } | ForEach-Object { "$($_.Case) [$($_.Answer)]" })
+                    Assert-Check ($seen -and $wpSame -and -not $wpBad.Count) "a wrong drawing of Home in $layout gets no record, also when the tour holds it as the right one (W-pic-art-refuse-$wpId, $wpNone, cases $($wpDrawn.Count), wrong $($wpBad -join '; '))"
+                    $wpBad = @(foreach ($wpTile in $wpTiles) { $wpList = @(if ($seen -and $seen.Cards[$wpTile]) { $seen.Cards[$wpTile] }); if ((@($wpList | ForEach-Object Case) -join ',') -cne ($wpCardCases.Keys -join ',')) { "$wpTile has $($wpList.Count) cases" }; & $wpNot $wpList | ForEach-Object { "$wpTile $_" } })
+                    Assert-Check ($seen -and -not $wpStopped -and $seen.Tasks -ceq ($wpTiles -join ',') -and ($seen.Words -join ',') -ceq (@($wpTiles | ForEach-Object { "$_ []" }) -join ',')) "each task card of Home in $layout shows its title and its line, and a screen reader gets the same words (W-pic-card-right-$wpId, $wpNone, fault [$wpStopped], $($seen.Words -join ', '))"
+                    Assert-Check ($seen -and -not $wpStopped -and -not $wpBad.Count) "each wrong state of a task card in $layout was there alone, with the button whole, and is back (W-pic-card-setup-$wpId, $wpNone, fault [$wpStopped], cards $($wpTiles.Count) with $($wpCardCases.Count) cases each, wrong $($wpBad -join '; '))"
+                    foreach ($wpTile in $wpTiles) {
+                        $wpList = @(if ($seen -and $seen.Cards[$wpTile]) { $seen.Cards[$wpTile] }); $wpBad = @($wpList | Where-Object { -not $_.Made -or $_.Answer -cne 'refused' } | ForEach-Object { "$($_.Case) [$($_.Answer)]" })
+                        Assert-Check ((@($wpList | ForEach-Object Case) -join ',') -ceq ($wpCardCases.Keys -join ',') -and -not $wpBad.Count) "the card $($wpTasks[$wpTile][0]) of Home in $layout with a wrong or missing title, line or help gets no record (W-pic-card-refuse-$wpId-$wpTile, $wpNone, cases $($wpList.Count), wrong $($wpBad -join '; '))"
+                    }
+                    # the same view with a plain box in the place of one drawing, and with one text of a card that ends in an ellipsis, or that may be shortened but fits
+                    $wpHoled = @(if ($seen) { $seen.Holes }); $wpSame = (@($wpHoled | ForEach-Object Case) -join ',') -ceq ($wpArts -join ','); $wpBad = @(& $wpNot $wpHoled)
+                    Assert-Check ($seen -and -not $wpStopped -and $wpSame -and -not $wpBad.Count) "a plain box took the place of each drawing of Home in $layout, with its size, name and entry, and each drawing is back (W-pic-shape-setup-$wpId, $wpNone, fault [$wpStopped], cases $($wpHoled.Count), wrong $($wpBad -join '; '))"
+                    $wpBad = @($wpHoled | Where-Object { -not $_.Made -or $_.Answer -cne 'refused' } | ForEach-Object { "$($_.Case) [$($_.Answer)]" })
+                    Assert-Check ($seen -and $wpSame -and -not $wpBad.Count) "Home in $layout with a plain box in the place of a drawing gets no record (W-pic-shape-refuse-$wpId, $wpNone, cases $($wpHoled.Count), wrong $($wpBad -join '; '))"
+                    $wpBad = @(foreach ($wpTile in $wpTiles) { $wpList = @(if ($seen -and $seen.Trims -and $seen.Trims[$wpTile]) { $seen.Trims[$wpTile] }); if ((@($wpList | ForEach-Object Case) -join ',') -cne ($wpTrimCases.Keys -join ',')) { "$wpTile has $($wpList.Count) cases" }; & $wpNot $wpList | ForEach-Object { "$wpTile $_" } })
+                    Assert-Check ($seen -and -not $wpStopped -and -not $wpBad.Count) "each text of a task card in $layout was drawn with an ellipsis or whole as its case says, with the same words, sight, name, help and button, and is back (W-pic-short-setup-$wpId, $wpNone, fault [$wpStopped], cards $($wpTiles.Count) with $($wpTrimCases.Count) cases each, wrong $($wpBad -join '; '))"
+                    $wpRows = @(foreach ($wpTile in $wpTiles) { if ($seen -and $seen.Trims -and $seen.Trims[$wpTile]) { $seen.Trims[$wpTile] | Where-Object { $_.Case -clike '* fits' } | ForEach-Object { [pscustomobject]@{ Name = "$wpTile $($_.Case)"; Good = $_.Made -and $_.Answer -ceq $own; Answer = $_.Answer } } } }); $wpBad = @($wpRows | Where-Object { -not $_.Good } | ForEach-Object { "$($_.Name) [$($_.Answer)]" })
+                    Assert-Check ((@($wpRows | ForEach-Object Name) -join ',') -ceq (@($wpTiles | ForEach-Object { "$_ title fits"; "$_ line fits" }) -join ',') -and -not $wpBad.Count) "a text of a task card in $layout that may be shortened but fits still gets its record (W-pic-short-fits-$wpId, $wpNone, cases $($wpRows.Count), wrong $($wpBad -join '; '))"
+                    foreach ($wpTile in $wpTiles) {
+                        $wpList = @(if ($seen -and $seen.Trims -and $seen.Trims[$wpTile]) { $seen.Trims[$wpTile] | Where-Object { $_.Case -clike '* short' } }); $wpBad = @($wpList | Where-Object { -not $_.Made -or $_.Answer -cne 'refused' } | ForEach-Object { "$($_.Case) [$($_.Answer)]" })
+                        Assert-Check ((@($wpList | ForEach-Object Case) -join ',') -ceq 'title short,line short' -and -not $wpBad.Count) "the card $($wpTasks[$wpTile][0]) of Home in $layout with a title or a line that ends in an ellipsis gets no record (W-pic-short-refuse-$wpId-$wpTile, $wpNone, cases $($wpList.Count), wrong $($wpBad -join '; '))"
+                    }
+                    # the same view while the entry of one area without words names the big drawing; an answer that is no record and not this refusal is a fault of the setup
+                    $wpRoled = @(if ($seen) { $seen.Roles }); $wpSame = (@($wpRoled | ForEach-Object Case) -join ',') -ceq ($wpRoleNames[$layout] -join ',')
+                    $wpBad = @(& $wpNot $wpRoled) + @($wpRoled | Where-Object { $_.Answer -cnotin 'refused', $own } | ForEach-Object { "$($_.Case) answer [$($_.Answer)]" })
+                    Assert-Check ($seen -and -not $wpStopped -and $wpSame -and $wpRoled.Count -eq @{ Simple = 3; Developer = 6 }[$layout] -and -not $wpBad.Count) "the entry of each area of Home in $layout without words named the big drawing, with the area and the drawing whole in their places, and each entry is back (W-pic-role-setup-$wpId, $wpNone, fault [$wpStopped], cases $($wpRoled.Count), wrong $($wpBad -join '; '))"
+                    $wpBad = @($wpRoled | Where-Object { -not $_.Made -or $_.Answer -cne 'refused' } | ForEach-Object { "$($_.Case) [$($_.Answer)]" })
+                    Assert-Check ($seen -and $wpSame -and -not $wpBad.Count) "Home in $layout with a drawing as the entry of an area without words gets no record (W-pic-role-refuse-$wpId, $wpNone, cases $($wpRoled.Count), wrong $($wpBad -join '; '))"
+                }
+                # A reading for the choice of the check in Forge: does WPF keep the bytes of the file, and are they the approved ones. A picture with no stream is no failure here.
+                $wpRows = @(foreach ($layout in 'Simple', 'Developer') { if ($wpHome[$layout]) { $wpHome[$layout].Streams } }); $wpBad = @($wpRows | Where-Object { $_.Fact -cmatch 'other bytes|^error' })
+                Assert-Check ((@($wpRows | ForEach-Object Slot) -join ',') -ceq (($wpArtNames.Simple + $wpArtNames.Developer) -join ',') -and @($wpRows | ForEach-Object File | Sort-Object -Unique).Count -eq 6 -and -not $wpBad.Count) "the stream of each drawing in the two pictures was read, and none has other bytes than its approved file (W-pic-art-stream, places $($wpRows.Count), files $(@($wpRows | ForEach-Object File | Sort-Object -Unique).Count), $(@($wpRows | ForEach-Object { "$($_.Slot) $($_.Fact)" }) -join '; '))"
+            } catch { $wpWhy = "$($_.Exception.GetType().Name) at $($_.InvocationInfo.ScriptLineNumber)" }
+            Assert-Check (-not $wpWhy) "the checks of Home in the pictures came to their last line (W-pic-end, $wpWhy)"
 
             # A label is short only when WPF clips it or draws its ellipsis. Two labels made 10 units too narrow on purpose
             # must be found; the whole labels of Datasets and of Setup must not.
