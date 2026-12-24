@@ -21,6 +21,13 @@
 The screenshots use sample data. Open a group, then select a picture to see it at full size.
 
 <details>
+<summary>Home in Simple and Developer</summary>
+<p>Simple makes Start a chat the main action.<br><a href="docs/screenshots/Workspace-Simple.png"><img src="docs/screenshots/Workspace-Simple.png" alt="Simple Home shows a model ready to start, Start a chat and three tasks under More ways to use Forge."></a></p>
+<p>Developer puts the inspector beside the task cards.<br><a href="docs/screenshots/Workspace-Developer.png"><img src="docs/screenshots/Workspace-Developer.png" alt="Developer Home shows Start server, four tasks, a preview of the next start and three memory readings marked Not read yet."></a></p>
+<p>Both examples show a stopped server before the first memory reading or speed test. The other screenshots use Normal. The Train page cannot start a run yet.</p>
+</details>
+
+<details>
 <summary>Run the server and chat</summary>
 <p>Stopped, with the start command.<br><a href="docs/screenshots/Server.png"><img src="docs/screenshots/Server.png" alt="Server page when stopped, with the sample model, the local address 127.0.0.1:8080 and the full start command"></a></p>
 <p>Chat and Code while a model loads.<br><a href="docs/screenshots/Loading-Chat.png"><img src="docs/screenshots/Loading-Chat.png" alt="Chat and Code page during the same load, with a matching progress bar and no conversation"></a></p>
@@ -52,6 +59,7 @@ The screenshots use sample data. Open a group, then select a picture to see it a
 
 ## New in Forge
 
+- **[Choose how much Home shows.](https://bankielewicz.github.io/Forge/whats-new.html#home)** Simple shows one next step, Normal keeps daily work on one page and Developer puts server settings beside it.
 - **[Preview a dataset.](https://bankielewicz.github.io/Forge/whats-new.html#datasets)** Read sample rows, pick question and answer columns and download a ready split. **Ready only** starts unchecked.
 - **Find the fastest settings.** One button measures your model and marks a recommended set. The mark can favor lower GPU memory over the highest speed. No more guessing GPU layers.
 - **Connect a coding tool.** A ready block for Claude Code, opencode or Continue.
@@ -68,7 +76,26 @@ cd Forge
 .\Start-Forge.cmd
 ```
 
-New computer? Forge opens **Setup** and takes you through the steps. Else pick a model and press **Start**.
+Forge opens **Setup** on a new computer. If you have finished Setup or Forge finds your llama.cpp folder, it opens **Home**.
+
+On Home, choose **Find a model** if you have none. With the server stopped, use **Change model** to pick an installed model. Choose **Start server** to run it, or **Start a chat** in Simple.
+
+## Choose a layout
+
+Choose **Simple**, **Normal** or **Developer** at the top right. Forge starts in Normal and remembers your choice. Switching layouts keeps your page, model, settings and running tasks.
+
+- **Simple** puts the next step first. Choose **Start a chat** to start the local server and open **Chat and Code**. You can write when the model is ready.
+- **Normal** keeps your model, tasks, recent activity and memory summary together beside the page menu.
+- **Developer** adds an inspector for tuning. It previews selected settings for the next start and leaves out the API key. The speed chart compares the two measured replies for the fastest setting when results are available.
+
+Choose **Workspace layout** beside the layout buttons to compare the three.
+
+### Find a task
+
+- Open **Quick actions** with **Ctrl+K**, the magnifier or **All actions** on Home. Type a few letters to find a task.
+- In Normal or Developer, choose **View all** under Recent activity to open **Activity**. It lists work from this session and saved records.
+- For **System resources**, choose **Inspect** in Normal or **Details** in Developer. Forge can read GPU memory, available RAM and Windows commit even with the server stopped. **Not read yet** and **Unavailable** both mean a reading is missing. A reading of zero is a measured value.
+- In Simple, open **Quick actions** and choose **View recent activity** or **Review memory**.
 
 ## Requirements
 
