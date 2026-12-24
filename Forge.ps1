@@ -528,15 +528,20 @@ function Get-Models([string]$dir, [switch]$LocalList) {
     <Style x:Key="Nav" TargetType="RadioButton">
       <Setter Property="FocusVisualStyle" Value="{StaticResource ShellFocus}"/><Setter Property="Foreground" Value="{StaticResource Soft}"/><Setter Property="Margin" Value="0,0,0,4"/><Setter Property="Cursor" Value="Hand"/>
       <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="RadioButton">
-        <Border x:Name="b" CornerRadius="8" Padding="12,10" Background="Transparent">
-          <StackPanel Orientation="Horizontal">
-            <Path x:Name="ico" Data="{Binding Tag, RelativeSource={RelativeSource TemplatedParent}}" Stroke="{StaticResource Soft}" StrokeThickness="1.6" StrokeLineJoin="Round" StrokeStartLineCap="Round" StrokeEndLineCap="Round" Width="20" Height="20" Margin="0,0,12,0"/>
-            <ContentPresenter VerticalAlignment="Center"/>
-          </StackPanel></Border>
+        <Grid>
+          <Border x:Name="b" CornerRadius="10" Padding="11,9" Background="Transparent" BorderBrush="Transparent" BorderThickness="1">
+            <StackPanel Orientation="Horizontal">
+              <Path x:Name="ico" Data="{Binding Tag, RelativeSource={RelativeSource TemplatedParent}}" Stroke="{StaticResource Soft}" StrokeThickness="1.6" StrokeLineJoin="Round" StrokeStartLineCap="Round" StrokeEndLineCap="Round" Width="20" Height="20" Margin="0,0,12,0"/>
+              <ContentPresenter VerticalAlignment="Center"/>
+            </StackPanel></Border>
+          <Border x:Name="mark" Width="3" CornerRadius="1.5" Margin="0,9" HorizontalAlignment="Left" Background="{StaticResource Ember}" Visibility="Hidden"/>
+        </Grid>
         <ControlTemplate.Triggers>
           <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="b" Property="Background" Value="#20242B"/></Trigger>
-          <Trigger Property="IsChecked" Value="True"><Setter TargetName="b" Property="Background" Value="#2A2F38"/><Setter TargetName="ico" Property="Stroke" Value="{StaticResource Ember}"/><Setter Property="Foreground" Value="#FFFFFF"/><Setter Property="FontWeight" Value="SemiBold"/></Trigger>
           <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="b" Property="Background" Value="#262B33"/></Trigger>
+          <Trigger Property="IsPressed" Value="True"><Setter TargetName="b" Property="Background" Value="#1F2329"/></Trigger>
+          <Trigger Property="IsChecked" Value="True"><Setter TargetName="b" Property="Background" Value="#3A2617"/><Setter TargetName="b" Property="BorderBrush" Value="#553823"/><Setter TargetName="mark" Property="Visibility" Value="Visible"/><Setter TargetName="ico" Property="Stroke" Value="{StaticResource Ember}"/><Setter Property="Foreground" Value="#FFB27D"/><Setter Property="FontWeight" Value="SemiBold"/></Trigger>
+          <Trigger Property="IsEnabled" Value="False"><Setter Property="Opacity" Value="0.42"/></Trigger>
         </ControlTemplate.Triggers>
       </ControlTemplate></Setter.Value></Setter>
     </Style>
@@ -625,48 +630,151 @@ function Get-Models([string]$dir, [switch]$LocalList) {
     <!-- the header, the menu of the other layouts, Home and the view of the layouts -->
     <Style x:Key="ShellBtn" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}"><Setter Property="FocusVisualStyle" Value="{StaticResource ShellFocus}"/></Style>
     <Style x:Key="ShellPri" TargetType="Button" BasedOn="{StaticResource Pri}"><Setter Property="FocusVisualStyle" Value="{StaticResource ShellFocus}"/></Style>
+    <!-- A button with a small drawing before its words. The drawing is its CommandParameter, so the content stays plain words. -->
+    <ControlTemplate x:Key="IconFace" TargetType="Button">
+      <Border Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="10" Padding="{TemplateBinding Padding}">
+        <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" VerticalAlignment="Center">
+          <Path Data="{Binding CommandParameter, RelativeSource={RelativeSource TemplatedParent}}" Stroke="{TemplateBinding Foreground}" StrokeThickness="1.7" StrokeLineJoin="Round" StrokeStartLineCap="Round" StrokeEndLineCap="Round" Width="20" Height="20" Margin="0,0,9,0"/>
+          <ContentPresenter VerticalAlignment="Center"/>
+        </StackPanel></Border>
+    </ControlTemplate>
+    <Style x:Key="SideBtn" TargetType="Button" BasedOn="{StaticResource ShellBtn}"><Setter Property="Template" Value="{StaticResource IconFace}"/><Setter Property="Padding" Value="17,0"/></Style>
+    <!-- the one next step: a new start button of Update-Home takes all of its look, also the drawing, from this style -->
+    <Style x:Key="NextBtn" TargetType="Button" BasedOn="{StaticResource ShellPri}">
+      <Setter Property="Template" Value="{StaticResource IconFace}"/><Setter Property="Padding" Value="20,0"/><Setter Property="Height" Value="48"/><Setter Property="FontSize" Value="16"/><Setter Property="CommandParameter" Value="M6 4 16 10 6 16z"/>
+    </Style>
     <Style x:Key="ShellLink" TargetType="Button">
       <Setter Property="FocusVisualStyle" Value="{StaticResource ShellFocus}"/><Setter Property="Foreground" Value="{StaticResource Ember}"/><Setter Property="Cursor" Value="Hand"/><Setter Property="MinHeight" Value="28"/>
       <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="Button">
         <Border Background="Transparent" Padding="6,0"><ContentPresenter VerticalAlignment="Center"/></Border>
       </ControlTemplate></Setter.Value></Setter>
-      <Style.Triggers><Trigger Property="IsMouseOver" Value="True"><Setter Property="Foreground" Value="#FFC79A"/></Trigger></Style.Triggers>
+      <Style.Triggers><Trigger Property="IsMouseOver" Value="True"><Setter Property="Foreground" Value="#FFC79A"/></Trigger><Trigger Property="IsPressed" Value="True"><Setter Property="Foreground" Value="#E87424"/></Trigger><Trigger Property="IsEnabled" Value="False"><Setter Property="Opacity" Value="0.42"/></Trigger></Style.Triggers>
     </Style>
-    <Style x:Key="HomeCard" TargetType="Button">
-      <Setter Property="FocusVisualStyle" Value="{StaticResource ShellFocus}"/><Setter Property="Foreground" Value="{StaticResource Text}"/><Setter Property="Cursor" Value="Hand"/><Setter Property="Width" Value="250"/><Setter Property="Margin" Value="0,0,14,14"/>
+    <Style x:Key="GoLink" TargetType="Button" BasedOn="{StaticResource ShellLink}">
       <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="Button">
-        <Border x:Name="bd" Background="{StaticResource Panel}" BorderBrush="{StaticResource Line}" BorderThickness="1" CornerRadius="12" Padding="16,12"><ContentPresenter VerticalAlignment="Top"/></Border>
-        <ControlTemplate.Triggers>
-          <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="bd" Property="BorderBrush" Value="#596170"/></Trigger>
-          <Trigger Property="IsPressed" Value="True"><Setter TargetName="bd" Property="Background" Value="{StaticResource Raised}"/></Trigger>
-        </ControlTemplate.Triggers>
+        <Border Background="Transparent" Padding="6,0"><StackPanel Orientation="Horizontal"><ContentPresenter VerticalAlignment="Center"/><Path Data="M0 0 4.5 4.5 0 9" Stroke="{TemplateBinding Foreground}" StrokeThickness="1.6" StrokeLineJoin="Round" StrokeStartLineCap="Round" StrokeEndLineCap="Round" Margin="8,1,1,0" VerticalAlignment="Center"/></StackPanel></Border>
+      </ControlTemplate></Setter.Value></Setter>
+    </Style>
+    <!-- the way from the memory of the inspector to System resources, in the color of its graphics card -->
+    <Style x:Key="MeterLink" TargetType="Button" BasedOn="{StaticResource GoLink}">
+      <Setter Property="Foreground" Value="#7FA8FF"/>
+      <Style.Triggers><Trigger Property="IsMouseOver" Value="True"><Setter Property="Foreground" Value="#B3CBFF"/></Trigger><Trigger Property="IsPressed" Value="True"><Setter Property="Foreground" Value="#5E8FF5"/></Trigger></Style.Triggers>
+    </Style>
+    <!-- a way that is no next step, as quiet as the words beside it -->
+    <Style x:Key="QuietLink" TargetType="Button" BasedOn="{StaticResource GoLink}">
+      <Setter Property="Foreground" Value="{StaticResource Muted}"/>
+      <Style.Triggers><Trigger Property="IsMouseOver" Value="True"><Setter Property="Foreground" Value="{StaticResource Text}"/></Trigger><Trigger Property="IsPressed" Value="True"><Setter Property="Foreground" Value="{StaticResource Soft}"/></Trigger></Style.Triggers>
+    </Style>
+    <!-- the start of a row: a drawing on a tile, whose ground is the color of the drawing and nearly clear -->
+    <Style x:Key="Tile" TargetType="Border">
+      <Setter Property="Width" Value="40"/><Setter Property="Height" Value="40"/><Setter Property="CornerRadius" Value="10"/><Setter Property="Margin" Value="0,0,14,0"/><Setter Property="VerticalAlignment" Value="Center"/>
+    </Style>
+    <Style x:Key="LineIcon" TargetType="Path">
+      <Setter Property="Width" Value="20"/><Setter Property="Height" Value="20"/><Setter Property="HorizontalAlignment" Value="Center"/><Setter Property="VerticalAlignment" Value="Center"/>
+      <Setter Property="StrokeThickness" Value="1.6"/><Setter Property="StrokeLineJoin" Value="Round"/><Setter Property="StrokeStartLineCap" Value="Round"/><Setter Property="StrokeEndLineCap" Value="Round"/>
+    </Style>
+    <Style x:Key="WideFocus">
+      <Setter Property="Control.Template"><Setter.Value><ControlTemplate>
+        <Rectangle Margin="-3" Stroke="#FFC79A" StrokeThickness="2" RadiusX="17" RadiusY="17" SnapsToDevicePixels="True"/>
+      </ControlTemplate></Setter.Value></Setter>
+    </Style>
+    <!-- The tasks of Home: one button for each, with its picture, its title and its line. Set-WorkspaceLayout gives them the large look
+         (Simple) or the low one with an icon, and Set-CardWidths their width. The arrow and the tile are only drawn. -->
+    <Style x:Key="HomeCard" TargetType="Button">
+      <Setter Property="FocusVisualStyle" Value="{StaticResource WideFocus}"/><Setter Property="Foreground" Value="{StaticResource Text}"/><Setter Property="Cursor" Value="Hand"/>
+      <Setter Property="Background" Value="{StaticResource Panel}"/><Setter Property="BorderBrush" Value="{StaticResource Line}"/><Setter Property="BorderThickness" Value="1"/>
+      <Style.Triggers>
+        <Trigger Property="IsMouseOver" Value="True"><Setter Property="Background" Value="#20242B"/><Setter Property="BorderBrush" Value="#596170"/></Trigger>
+        <Trigger Property="IsPressed" Value="True"><Setter Property="Background" Value="{StaticResource Raised}"/></Trigger>
+        <Trigger Property="IsEnabled" Value="False"><Setter Property="Opacity" Value="0.42"/></Trigger>
+      </Style.Triggers>
+    </Style>
+    <Style x:Key="TaskLarge" TargetType="Button" BasedOn="{StaticResource HomeCard}">
+      <Setter Property="Padding" Value="22,5,22,34"/>
+      <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="Button">
+        <Border x:Name="bd" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="16">
+          <Grid>
+            <Border Width="34" Height="34" CornerRadius="10" Background="#2A2F38" HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,18,18,0">
+              <Path x:Name="go" Data="M0 5h11M6.5 0 11.5 5 6.5 10" Stroke="{StaticResource Soft}" StrokeThickness="1.7" StrokeLineJoin="Round" StrokeStartLineCap="Round" StrokeEndLineCap="Round" HorizontalAlignment="Center" VerticalAlignment="Center"/></Border>
+            <ContentPresenter VerticalAlignment="Top" Margin="{TemplateBinding Padding}"/>
+          </Grid></Border>
+        <ControlTemplate.Triggers><Trigger Property="IsMouseOver" Value="True"><Setter TargetName="go" Property="Stroke" Value="{StaticResource Ember}"/></Trigger></ControlTemplate.Triggers>
+      </ControlTemplate></Setter.Value></Setter>
+    </Style>
+    <Style x:Key="TaskSmall" TargetType="Button" BasedOn="{StaticResource HomeCard}">
+      <Setter Property="Padding" Value="66,13,12,13"/>
+      <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="Button">
+        <Border x:Name="bd" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="13">
+          <Grid>
+            <Border Width="40" Height="40" CornerRadius="10" Background="#2A2F38" HorizontalAlignment="Left" VerticalAlignment="Top" Margin="14,13,0,0"/>
+            <Path x:Name="go" Data="M0 0 4.5 4.5 0 9" Stroke="{StaticResource Muted}" StrokeThickness="1.6" StrokeLineJoin="Round" StrokeStartLineCap="Round" StrokeEndLineCap="Round" HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,19,14,0"/>
+            <ContentPresenter VerticalAlignment="Top" Margin="{TemplateBinding Padding}"/>
+          </Grid></Border>
+        <ControlTemplate.Triggers><Trigger Property="IsMouseOver" Value="True"><Setter TargetName="go" Property="Stroke" Value="{StaticResource Ember}"/></Trigger></ControlTemplate.Triggers>
       </ControlTemplate></Setter.Value></Setter>
     </Style>
     <Style x:Key="LayoutTab" TargetType="RadioButton">
       <Setter Property="FocusVisualStyle" Value="{StaticResource ShellFocus}"/><Setter Property="Foreground" Value="{StaticResource Soft}"/><Setter Property="Cursor" Value="Hand"/><Setter Property="FontSize" Value="12"/>
       <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="RadioButton">
-        <Border x:Name="b" Background="Transparent" CornerRadius="7" Padding="9,6"><ContentPresenter VerticalAlignment="Center"/></Border>
+        <Border x:Name="b" Background="Transparent" BorderBrush="Transparent" BorderThickness="1" CornerRadius="7" Padding="8,5"><ContentPresenter VerticalAlignment="Center"/></Border>
         <ControlTemplate.Triggers>
           <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="b" Property="Background" Value="#20242B"/></Trigger>
-          <Trigger Property="IsChecked" Value="True"><Setter TargetName="b" Property="Background" Value="{StaticResource Ember}"/><Setter Property="Foreground" Value="{StaticResource EmberText}"/><Setter Property="FontWeight" Value="SemiBold"/></Trigger>
+          <Trigger Property="IsPressed" Value="True"><Setter TargetName="b" Property="Background" Value="#1F2329"/></Trigger>
+          <Trigger Property="IsChecked" Value="True"><Setter TargetName="b" Property="Background" Value="#313644"/><Setter TargetName="b" Property="BorderBrush" Value="#596170"/><Setter Property="Foreground" Value="#FFFFFF"/><Setter Property="FontWeight" Value="SemiBold"/></Trigger>
+          <Trigger Property="IsEnabled" Value="False"><Setter Property="Opacity" Value="0.42"/></Trigger>
         </ControlTemplate.Triggers>
       </ControlTemplate></Setter.Value></Setter>
     </Style>
     <Style x:Key="LayoutOption" TargetType="RadioButton">
-      <Setter Property="FocusVisualStyle" Value="{StaticResource ShellFocus}"/><Setter Property="Foreground" Value="{StaticResource Text}"/><Setter Property="Cursor" Value="Hand"/><Setter Property="FontWeight" Value="Medium"/>
+      <Setter Property="FocusVisualStyle" Value="{StaticResource ShellFocus}"/><Setter Property="Foreground" Value="{StaticResource Text}"/><Setter Property="Cursor" Value="Hand"/><Setter Property="FontWeight" Value="Medium"/><Setter Property="FontSize" Value="14.5"/><Setter Property="MinHeight" Value="43"/>
       <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="RadioButton">
-        <Border x:Name="b" Background="{StaticResource Raised}" BorderBrush="{StaticResource Line2}" BorderThickness="1" CornerRadius="8" Padding="16,9"><ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/></Border>
+        <Border x:Name="b" Background="{StaticResource Raised}" BorderBrush="{StaticResource Line2}" BorderThickness="1" CornerRadius="10" Padding="16,9"><ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/></Border>
         <ControlTemplate.Triggers>
           <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="b" Property="Background" Value="#2D323C"/></Trigger>
-          <Trigger Property="IsChecked" Value="True"><Setter TargetName="b" Property="Background" Value="#3A2617"/><Setter TargetName="b" Property="BorderBrush" Value="{StaticResource Ember}"/><Setter Property="Foreground" Value="#FFD9B8"/></Trigger>
+          <Trigger Property="IsPressed" Value="True"><Setter TargetName="b" Property="Background" Value="#1F2329"/></Trigger>
+          <Trigger Property="IsChecked" Value="True"><Setter TargetName="b" Property="Background" Value="#3A2617"/><Setter TargetName="b" Property="BorderBrush" Value="{StaticResource Ember}"/><Setter Property="Foreground" Value="#FFD9B8"/><Setter Property="FontWeight" Value="SemiBold"/></Trigger>
+          <Trigger Property="IsEnabled" Value="False"><Setter Property="Opacity" Value="0.42"/></Trigger>
         </ControlTemplate.Triggers>
       </ControlTemplate></Setter.Value></Setter>
     </Style>
-    <!-- an entry of Quick actions, and a row of Choose a model -->
+    <!-- the search of Choose a model and of Quick actions: its drawing is in the frame, and its Tag is the hint that shows while nothing is typed -->
+    <Style x:Key="FindBox" TargetType="TextBox" BasedOn="{StaticResource {x:Type TextBox}}">
+      <Setter Property="FontSize" Value="15"/><Setter Property="MinHeight" Value="46"/><Setter Property="Padding" Value="0,0,10,0"/><Setter Property="VerticalContentAlignment" Value="Center"/>
+      <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="TextBox">
+        <Border x:Name="b" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="10">
+          <DockPanel>
+            <Path DockPanel.Dock="Left" Data="M8.5 3a5.5 5.5 0 1 1 0 11a5.5 5.5 0 1 1 0-11M12.6 12.6 17 17" Stroke="{StaticResource Muted}" StrokeThickness="1.6" StrokeStartLineCap="Round" StrokeEndLineCap="Round" Width="20" Height="20" Margin="14,0,10,0" VerticalAlignment="Center"/>
+            <Grid>
+              <TextBlock x:Name="hint" Text="{TemplateBinding Tag}" Foreground="{StaticResource Muted}" TextTrimming="CharacterEllipsis" Margin="2,0,10,0" VerticalAlignment="Center" IsHitTestVisible="False" Visibility="Hidden"/>
+              <ScrollViewer x:Name="PART_ContentHost" Margin="0"/>
+            </Grid>
+          </DockPanel></Border>
+        <ControlTemplate.Triggers>
+          <Trigger Property="Text" Value=""><Setter TargetName="hint" Property="Visibility" Value="Visible"/></Trigger>
+          <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="b" Property="BorderBrush" Value="{StaticResource Ember}"/></Trigger>
+          <Trigger Property="IsEnabled" Value="False"><Setter Property="Opacity" Value="0.5"/></Trigger>
+        </ControlTemplate.Triggers>
+      </ControlTemplate></Setter.Value></Setter>
+    </Style>
+    <!-- the scroll view of the marked model: its bar is in the free edge of the card, so the picture and the words keep their width and their place when it comes -->
+    <!-- Tab stops at it only while the words are longer than their room. Then Page Down, Page Up and the arrows move them. A size that shows all of them does not take the focus away. -->
+    <Style x:Key="EdgeScroll" TargetType="ScrollViewer">
+      <Setter Property="Focusable" Value="False"/><Setter Property="IsTabStop" Value="True"/><Setter Property="FocusVisualStyle" Value="{StaticResource ShellFocus}"/>
+      <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="ScrollViewer">
+        <Grid>
+          <ScrollContentPresenter x:Name="PART_ScrollContentPresenter"/>
+          <ScrollBar x:Name="PART_VerticalScrollBar" HorizontalAlignment="Right" Margin="0,0,-18,0" Maximum="{TemplateBinding ScrollableHeight}" ViewportSize="{TemplateBinding ViewportHeight}" Value="{Binding VerticalOffset, Mode=OneWay, RelativeSource={RelativeSource TemplatedParent}}" Visibility="{TemplateBinding ComputedVerticalScrollBarVisibility}"/>
+        </Grid></ControlTemplate></Setter.Value></Setter>
+      <Style.Triggers>
+        <Trigger Property="IsFocused" Value="True"><Setter Property="Focusable" Value="True"/></Trigger>
+        <Trigger Property="ComputedVerticalScrollBarVisibility" Value="Visible"><Setter Property="Focusable" Value="True"/><Setter Property="AutomationProperties.HelpText" Value="Page Down shows the rest of the text. Page Up goes back."/></Trigger>
+      </Style.Triggers>
+    </Style>
+    <!-- an entry of Quick actions, with its line over it, and a row of Choose a model -->
     <Style x:Key="ActionRow" TargetType="Button">
-      <Setter Property="FocusVisualStyle" Value="{StaticResource ShellFocus}"/><Setter Property="Foreground" Value="{StaticResource Text}"/><Setter Property="Cursor" Value="Hand"/>
+      <Setter Property="FocusVisualStyle" Value="{StaticResource ShellFocus}"/><Setter Property="Foreground" Value="{StaticResource Text}"/><Setter Property="Cursor" Value="Hand"/><Setter Property="MinHeight" Value="60"/>
       <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="Button">
-        <Border x:Name="b" Background="{StaticResource Panel}" BorderBrush="{StaticResource Line}" BorderThickness="0,0,0,1" Padding="6,11"><ContentPresenter VerticalAlignment="Center"/></Border>
+        <Border x:Name="b" Background="{StaticResource Panel}" BorderBrush="{StaticResource Line}" BorderThickness="0,1,0,0" Padding="6,9"><ContentPresenter VerticalAlignment="Center"/></Border>
         <ControlTemplate.Triggers>
           <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="b" Property="Background" Value="{StaticResource Raised}"/></Trigger>
           <Trigger Property="IsPressed" Value="True"><Setter TargetName="b" Property="Background" Value="{StaticResource Bg}"/></Trigger>
@@ -675,40 +783,52 @@ function Get-Models([string]$dir, [switch]$LocalList) {
       </ControlTemplate></Setter.Value></Setter>
     </Style>
     <Style x:Key="ChoiceRow" TargetType="ListBoxItem">
-      <Setter Property="FocusVisualStyle" Value="{StaticResource ShellFocus}"/><Setter Property="Foreground" Value="{StaticResource Text}"/><Setter Property="Margin" Value="0,0,0,8"/>
+      <Setter Property="FocusVisualStyle" Value="{StaticResource ShellFocus}"/><Setter Property="Foreground" Value="{StaticResource Text}"/><Setter Property="Margin" Value="0,0,0,6"/><Setter Property="Background" Value="Transparent"/><Setter Property="BorderBrush" Value="Transparent"/>
       <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="ListBoxItem">
-        <Border x:Name="b" Background="{StaticResource Raised}" BorderBrush="{StaticResource Line2}" BorderThickness="1" CornerRadius="8" Padding="12,10">
+        <Border x:Name="b" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="1" CornerRadius="10" Padding="12,11">
           <DockPanel>
-            <Path x:Name="tick" DockPanel.Dock="Right" Data="M4 10.5l4 4 8-9" Stroke="{StaticResource Ember}" StrokeThickness="2" Width="20" Height="20" Margin="10,0,0,0" VerticalAlignment="Center" Visibility="Hidden"/>
+            <Grid DockPanel.Dock="Right" Margin="10,0,0,0" VerticalAlignment="Center">
+              <Path x:Name="go" Data="M8 5l5 5-5 5" Stroke="{StaticResource Muted}" StrokeThickness="1.6" StrokeLineJoin="Round" StrokeStartLineCap="Round" StrokeEndLineCap="Round" Width="20" Height="20"/>
+              <Path x:Name="tick" Data="M4 10.5l4 4 8-9" Stroke="{StaticResource Ember}" StrokeThickness="2" Width="20" Height="20" Visibility="Hidden"/>
+            </Grid>
             <ContentPresenter VerticalAlignment="Center"/>
           </DockPanel></Border>
         <ControlTemplate.Triggers>
-          <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="b" Property="BorderBrush" Value="#596170"/></Trigger>
-          <Trigger Property="IsSelected" Value="True"><Setter TargetName="b" Property="Background" Value="#3A2617"/><Setter TargetName="b" Property="BorderBrush" Value="{StaticResource Ember}"/><Setter TargetName="tick" Property="Visibility" Value="Visible"/></Trigger>
+          <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="b" Property="Background" Value="{StaticResource Raised}"/></Trigger>
+          <Trigger Property="IsSelected" Value="True"><Setter TargetName="b" Property="Background" Value="#3A2617"/><Setter TargetName="b" Property="BorderBrush" Value="{StaticResource Ember}"/><Setter TargetName="tick" Property="Visibility" Value="Visible"/><Setter TargetName="go" Property="Visibility" Value="Hidden"/></Trigger>
         </ControlTemplate.Triggers>
       </ControlTemplate></Setter.Value></Setter>
     </Style>
+    <!-- the row of the model of the next start: it keeps its own colors while another row is marked -->
+    <Style x:Key="ChoiceNow" TargetType="ListBoxItem" BasedOn="{StaticResource ChoiceRow}"><Setter Property="Background" Value="#2A2019"/><Setter Property="BorderBrush" Value="#7A4A24"/></Style>
     <Style x:Key="NavTop" TargetType="RadioButton">
       <Setter Property="FocusVisualStyle" Value="{StaticResource ShellFocus}"/><Setter Property="Foreground" Value="{StaticResource Soft}"/><Setter Property="Cursor" Value="Hand"/>
       <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="RadioButton">
-        <Border x:Name="b" Background="Transparent" BorderBrush="Transparent" BorderThickness="0,0,0,2" Padding="11,9,11,8"><ContentPresenter VerticalAlignment="Center"/></Border>
+        <Border x:Name="b" Background="Transparent" BorderBrush="Transparent" BorderThickness="0,0,0,3" Padding="11,9,11,7"><ContentPresenter VerticalAlignment="Center"/></Border>
         <ControlTemplate.Triggers>
           <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="b" Property="Background" Value="#20242B"/></Trigger>
+          <Trigger Property="IsPressed" Value="True"><Setter TargetName="b" Property="Background" Value="#1F2329"/></Trigger>
           <Trigger Property="IsChecked" Value="True"><Setter TargetName="b" Property="BorderBrush" Value="{StaticResource Ember}"/><Setter Property="Foreground" Value="{StaticResource Ember}"/><Setter Property="FontWeight" Value="SemiBold"/></Trigger>
+          <Trigger Property="IsEnabled" Value="False"><Setter Property="Opacity" Value="0.42"/></Trigger>
         </ControlTemplate.Triggers>
       </ControlTemplate></Setter.Value></Setter>
     </Style>
     <Style x:Key="NavRail" TargetType="RadioButton">
       <Setter Property="FocusVisualStyle" Value="{StaticResource ShellFocus}"/><Setter Property="Foreground" Value="{StaticResource Soft}"/><Setter Property="Cursor" Value="Hand"/><Setter Property="FontSize" Value="11"/><Setter Property="Margin" Value="0,0,0,2"/>
       <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="RadioButton">
-        <Border x:Name="b" CornerRadius="8" Padding="2,6" Background="Transparent">
-          <StackPanel>
-            <Path x:Name="ico" Data="{Binding Tag, RelativeSource={RelativeSource TemplatedParent}}" Stroke="{StaticResource Soft}" StrokeThickness="1.6" StrokeLineJoin="Round" StrokeStartLineCap="Round" StrokeEndLineCap="Round" Width="20" Height="20" Margin="0,0,0,2" HorizontalAlignment="Center"/>
-            <ContentPresenter HorizontalAlignment="Center"/>
-          </StackPanel></Border>
+        <Grid>
+          <Border x:Name="b" CornerRadius="10" Padding="1,5" Background="Transparent" BorderBrush="Transparent" BorderThickness="1">
+            <StackPanel>
+              <Path x:Name="ico" Data="{Binding Tag, RelativeSource={RelativeSource TemplatedParent}}" Stroke="{StaticResource Soft}" StrokeThickness="1.6" StrokeLineJoin="Round" StrokeStartLineCap="Round" StrokeEndLineCap="Round" Width="20" Height="20" Margin="0,0,0,2" HorizontalAlignment="Center"/>
+              <ContentPresenter HorizontalAlignment="Center"/>
+            </StackPanel></Border>
+          <Border x:Name="mark" Width="3" CornerRadius="1.5" Margin="0,8" HorizontalAlignment="Left" Background="{StaticResource Ember}" Visibility="Hidden"/>
+        </Grid>
         <ControlTemplate.Triggers>
           <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="b" Property="Background" Value="#20242B"/></Trigger>
-          <Trigger Property="IsChecked" Value="True"><Setter TargetName="b" Property="Background" Value="#2A2F38"/><Setter TargetName="ico" Property="Stroke" Value="{StaticResource Ember}"/><Setter Property="Foreground" Value="#FFFFFF"/></Trigger>
+          <Trigger Property="IsPressed" Value="True"><Setter TargetName="b" Property="Background" Value="#1F2329"/></Trigger>
+          <Trigger Property="IsChecked" Value="True"><Setter TargetName="b" Property="Background" Value="#3A2617"/><Setter TargetName="b" Property="BorderBrush" Value="#553823"/><Setter TargetName="mark" Property="Visibility" Value="Visible"/><Setter TargetName="ico" Property="Stroke" Value="{StaticResource Ember}"/><Setter Property="Foreground" Value="#FFB27D"/><Setter Property="FontWeight" Value="SemiBold"/></Trigger>
+          <Trigger Property="IsEnabled" Value="False"><Setter Property="Opacity" Value="0.42"/></Trigger>
         </ControlTemplate.Triggers>
       </ControlTemplate></Setter.Value></Setter>
     </Style>
@@ -719,6 +839,7 @@ function Get-Models([string]$dir, [switch]$LocalList) {
           <StackPanel Orientation="Horizontal"><ContentPresenter VerticalAlignment="Center"/><Path x:Name="arrow" Data="M0 0 4 4 8 0" Stroke="{StaticResource Soft}" StrokeThickness="1.6" Margin="7,2,0,0" VerticalAlignment="Center"/></StackPanel></Border>
         <ControlTemplate.Triggers>
           <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="b" Property="Background" Value="#20242B"/></Trigger>
+          <Trigger Property="IsPressed" Value="True"><Setter TargetName="b" Property="Background" Value="#1F2329"/></Trigger>
           <Trigger Property="IsChecked" Value="True"><Setter TargetName="arrow" Property="Data" Value="M0 4 4 0 8 4"/></Trigger>
         </ControlTemplate.Triggers>
       </ControlTemplate></Setter.Value></Setter>
@@ -1318,103 +1439,134 @@ function Get-Models([string]$dir, [switch]$LocalList) {
         </Border>
       </Grid>
 
-      <!-- Home: the next step, with the parts of the three layouts (Set-WorkspaceLayout, Update-Home) -->
+      <!-- Home: the next step, with the parts of the three layouts (Set-WorkspaceLayout, Set-WidthFit, Update-Home) -->
       <ScrollViewer x:Name="PageHome" Visibility="Collapsed" VerticalScrollBarVisibility="Auto" Focusable="False" Background="{StaticResource Bg}">
         <Grid Margin="26,22,12,8">
           <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-          <StackPanel x:Name="HomeMain">
-            <TextBlock x:Name="HomeTitle" Text="Workspace" Style="{StaticResource H1}" TextWrapping="Wrap"/>
-            <TextBlock x:Name="HomeLead" Text="Your model, your server and your next task." Foreground="{StaticResource Muted}" TextWrapping="Wrap" Margin="0,3,14,0"/>
-            <Border Style="{StaticResource Card}" Padding="24,20" Margin="0,16,14,18">
-              <Grid>
-                <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-                <StackPanel VerticalAlignment="Center">
-                  <Border x:Name="HomeChip" HorizontalAlignment="Left" CornerRadius="12" Padding="11,4" Background="#2A2F38"><TextBlock x:Name="HomeChipText" Text="Stopped" FontSize="12.5" TextWrapping="Wrap"/></Border>
-                  <TextBlock x:Name="HomeModelName" Text="No model yet" FontFamily="{StaticResource Head}" FontSize="22" FontWeight="SemiBold" TextWrapping="Wrap" Margin="0,12,0,0"/>
-                  <TextBlock x:Name="HomeModelFacts" Text="" Foreground="{StaticResource Soft}" TextWrapping="Wrap" Margin="0,4,0,0" Visibility="Collapsed"/>
-                  <TextBlock x:Name="HomeNext" Text="" Foreground="{StaticResource Muted}" TextWrapping="Wrap" Margin="0,8,0,0"/>
-                  <TextBlock x:Name="HomeReason" Text="" Foreground="#FFB27D" TextWrapping="Wrap" Margin="0,8,0,0" Visibility="Collapsed" AutomationProperties.LiveSetting="Assertive"/>
-                  <WrapPanel Margin="0,8,0,0">
-                    <!-- One button for each action, in the same place: Update-Home shows one of them -->
-                    <Button x:Name="HomeStartBtn" Content="Start server" Style="{StaticResource ShellPri}" Margin="0,8,8,0"/>
-                    <Button x:Name="HomeFindBtn" Content="Find a model" Style="{StaticResource ShellPri}" Margin="0,8,8,0" Visibility="Collapsed"/>
-                    <Button x:Name="HomeChatBtn" Content="Open chat" Style="{StaticResource ShellPri}" Margin="0,8,8,0" Visibility="Collapsed"/>
-                    <Button x:Name="HomeServerBtn" Content="View server" Style="{StaticResource ShellPri}" Margin="0,8,8,0" Visibility="Collapsed"/>
-                    <Button x:Name="HomeModelBtn" Content="Change model" Style="{StaticResource ShellBtn}" Margin="0,8,8,0"/>
-                    <Button x:Name="HomeActionsBtn" Content="All actions" Style="{StaticResource ShellBtn}" Margin="0,8,8,0" AutomationProperties.HelpText="Shows all tasks with a search. Ctrl+K does the same."/>
-                  </WrapPanel>
-                </StackPanel>
-                <Image x:Name="ArtInference" Grid.Column="1" Width="200" Height="200" Margin="16,0,0,0" Stretch="Uniform" VerticalAlignment="Center" AutomationProperties.Name="A drawing of a computer chip"/>
-              </Grid>
-            </Border>
-            <DockPanel Margin="0,0,14,10">
-              <Button x:Name="HomeSetupBtn" DockPanel.Dock="Right" Content="Set up a new computer" Style="{StaticResource ShellLink}" Visibility="Collapsed" AutomationProperties.HelpText="Opens the Setup page."/>
+          <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+          <StackPanel x:Name="HomeMain" RenderOptions.BitmapScalingMode="HighQuality">
+            <TextBlock x:Name="HomeTitle" Text="Workspace" Style="{StaticResource H1}" FontSize="30" TextWrapping="Wrap" Margin="0,0,164,0"/>
+            <TextBlock x:Name="HomeLead" Text="Your model, your server and your next task." Foreground="{StaticResource Muted}" FontSize="15" TextWrapping="Wrap" Margin="0,3,164,0"/>
+            <Grid Margin="0,14,14,0">
+              <Border x:Name="NextPanel" Style="{StaticResource Card}" CornerRadius="16" Padding="0" MinHeight="273">
+                <Grid>
+                  <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                  <!-- the light and the fine open lines behind the chip: only to look at. Set-WidthFit gives both their size -->
+                  <Ellipse x:Name="NextGlow" Grid.Column="1" Width="300" Height="270" Margin="1,0,143,0" VerticalAlignment="Center" IsHitTestVisible="False">
+                    <Ellipse.Fill><RadialGradientBrush><GradientStop Offset="0" Color="#52FF8A3D"/><GradientStop Offset="0.55" Color="#24FF8A3D"/><GradientStop Offset="1" Color="#00FF8A3D"/></RadialGradientBrush></Ellipse.Fill></Ellipse>
+                  <Path x:Name="NextWave" Grid.ColumnSpan="2" Width="535" Height="243" Margin="0,0,17,0" HorizontalAlignment="Right" VerticalAlignment="Center" Stretch="Fill" StrokeThickness="0.9" StrokeLineJoin="Round" IsHitTestVisible="False"
+                    Data="M0 399C37 474 74 524 111 535S185 521 222 498 296 461 333 471 407 514 444 536 519 562 556 525 630 407 667 322 741 154 778 124 852 119 889 189 963 367 1000 454
+                      M0 437C37 506 74 545 111 548S185 523 222 503 296 476 333 492 407 544 444 563 519 577 556 530 630 395 667 310 741 149 778 130 852 151 889 229 963 415 1000 497
+                      M0 473C37 534 74 562 111 559S185 526 222 510 296 494 333 516 407 575 444 589 519 588 556 532 630 381 667 298 741 148 778 141 852 187 889 271 963 462 1000 536
+                      M0 505C37 559 74 576 111 568S185 529 222 518 296 516 333 542 407 605 444 613 519 595 556 530 630 367 667 287 741 151 778 156 852 227 889 315 963 507 1000 573
+                      M0 535C37 580 74 588 111 575S185 534 222 528 296 540 333 569 407 635 444 635 519 598 556 526 630 352 667 276 741 158 778 175 852 269 889 360 963 550 1000 606
+                      M0 561C37 597 74 596 111 581S185 541 222 541 296 567 333 598 407 662 444 655 519 598 556 519 630 337 667 268 741 170 778 199 852 313 889 405 963 589 1000 636
+                      M0 584C37 612 74 603 111 586S185 550 222 556 296 596 333 628 407 687 444 671 519 593 556 509 630 323 667 262 741 186 778 226 852 359 889 451 963 625 1000 662
+                      M0 603C37 623 74 608 111 591S185 561 222 575 296 627 333 659 407 710 444 684 519 586 556 498 630 311 667 259 741 206 778 257 852 406 889 495 963 658 1000 685
+                      M0 620C37 632 74 612 111 597S185 576 222 596 296 659 333 689 407 729 444 693 519 576 556 485 630 300 667 259 741 231 778 292 852 454 889 539 963 687 1000 704
+                      M0 634C37 639 74 616 111 604S185 594 222 620 296 692 333 718 407 745 444 699 519 563 556 471 630 293 667 263 741 261 778 329 852 501 889 580 963 711 1000 720
+                      M0 645C37 644 74 620 111 612S185 614 222 646 296 725 333 746 407 757 444 702 519 548 556 457 630 289 667 271 741 294 778 369 852 547 889 620 963 732 1000 732
+                      M0 654C37 649 74 625 111 622S185 638 222 674 296 757 333 772 407 765 444 700 519 532 556 444 630 289 667 283 741 331 778 411 852 591 889 656 963 749 1000 742
+                      M0 662C37 653 74 632 111 634S185 665 222 704 296 789 333 796 407 769 444 696 519 515 556 431 630 293 667 299 741 370 778 454 852 633 889 690 963 763 1000 750
+                      M0 669C37 657 74 640 111 649S185 694 222 736 296 819 333 817 407 769 444 688 519 499 556 421 630 302 667 320 741 412 778 498 852 672 889 720 963 774 1000 755
+                      M0 675C37 663 74 651 111 667S185 726 222 768 296 846 333 835 407 765 444 678 519 483 556 412 630 315 667 344 741 456 778 541 852 708 889 746 963 782 1000 760
+                      M0 682C37 670 74 665 111 688S185 760 222 801 296 870 333 849 407 757 444 666 519 468 556 407 630 332 667 372 741 501 778 585 852 740 889 770 963 787 1000 763
+                      M0 689C37 679 74 682 111 711S185 794 222 834 296 891 333 860 407 747 444 652 519 456 556 404 630 354 667 404 741 547 778 627 852 769 889 790 963 791 1000 767
+                      M0 697C37 690 74 702 111 737S185 830 222 865 296 909 333 867 407 734 444 637 519 446 556 405 630 380 667 439 741 592 778 667 852 794 889 806 963 794 1000 771
+                      M0 707C37 704 74 725 111 766S185 866 222 896 296 922 333 870 407 718 444 622 519 440 556 411 630 411 667 476 741 636 778 706 852 816 889 820 963 796 1000 775">
+                    <Path.Stroke><LinearGradientBrush StartPoint="0,0" EndPoint="1,0"><GradientStop Offset="0" Color="#00FF8A3D"/><GradientStop Offset="0.12" Color="#24FF8A3D"/><GradientStop Offset="0.25" Color="#66FF8A3D"/><GradientStop Offset="0.4" Color="#80FF8146"/><GradientStop Offset="0.62" Color="#80FF8146"/><GradientStop Offset="0.76" Color="#66FF8A3D"/><GradientStop Offset="1" Color="#00FF8A3D"/></LinearGradientBrush></Path.Stroke></Path>
+                  <StackPanel x:Name="NextWords" Margin="36,14,0,14" VerticalAlignment="Center">
+                    <Border x:Name="HomeChip" HorizontalAlignment="Left" CornerRadius="12" Padding="11,4" Background="#2A2F38"><TextBlock x:Name="HomeChipText" Text="Stopped" FontSize="12.5" TextWrapping="Wrap"/></Border>
+                    <TextBlock x:Name="HomeModelName" Text="No model yet" FontFamily="{StaticResource Head}" FontSize="44" FontWeight="SemiBold" TextWrapping="Wrap" Margin="0,11,0,0"/>
+                    <TextBlock x:Name="HomeModelFacts" Text="" Foreground="{StaticResource Soft}" FontSize="16" TextWrapping="Wrap" Margin="0,4,0,0" Visibility="Collapsed"/>
+                    <TextBlock x:Name="HomeNext" Text="" Foreground="{StaticResource Muted}" FontSize="14.5" TextWrapping="Wrap" Margin="0,8,0,0"/>
+                    <TextBlock x:Name="HomeReason" Text="" Foreground="#FFB27D" FontSize="14.5" TextWrapping="Wrap" Margin="0,8,0,0" Visibility="Collapsed" AutomationProperties.LiveSetting="Assertive"/>
+                    <WrapPanel x:Name="NextButtons" Margin="0,12,0,0">
+                      <!-- One button for each action, in the same place: Update-Home shows one of them -->
+                      <Button x:Name="HomeStartBtn" Content="Start server" Style="{StaticResource NextBtn}" Margin="0,10,13,0"/>
+                      <Button x:Name="HomeFindBtn" Content="Find a model" Style="{StaticResource NextBtn}" CommandParameter="M8.5 3a5.5 5.5 0 1 1 0 11a5.5 5.5 0 1 1 0-11M12.6 12.6 17 17" Margin="0,10,13,0" Visibility="Collapsed"/>
+                      <Button x:Name="HomeChatBtn" Content="Open chat" Style="{StaticResource NextBtn}" CommandParameter="M3.5 4.5h13v9h-7l-3.5 3v-3h-2.5z" Margin="0,10,13,0" Visibility="Collapsed"/>
+                      <Button x:Name="HomeServerBtn" Content="View server" Style="{StaticResource NextBtn}" CommandParameter="M3 4h14v5H3zM3 11h14v5H3zM6 6.5h.1M6 13.5h.1" Margin="0,10,13,0" Visibility="Collapsed"/>
+                      <Button x:Name="HomeModelBtn" Content="Change model" Style="{StaticResource SideBtn}" Height="48" FontSize="15.5" CommandParameter="M3 6.5h14M13.5 3 17 6.5 13.5 10M17 13.5H3M6.5 10 3 13.5 6.5 17" Margin="0,10,0,0"/>
+                    </WrapPanel>
+                  </StackPanel>
+                  <Image x:Name="ArtInference" Grid.Column="1" Width="270" Height="270" Margin="16,0,158,0" Stretch="Uniform" VerticalAlignment="Center" AutomationProperties.Name="A drawing of a computer chip"/>
+                </Grid>
+              </Border>
+              <!-- All actions stands beside the title, above the panel. It comes after the buttons of the panel here, and so for the keyboard too -->
+              <Button x:Name="HomeActionsBtn" Content="All actions" Style="{StaticResource SideBtn}" Height="42" FontSize="15" CommandParameter="M3.5 3.5h5v5h-5zM11.5 3.5h5v5h-5zM3.5 11.5h5v5h-5zM11.5 11.5h5v5h-5z" HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,-67,0,0" AutomationProperties.HelpText="Shows all tasks with a search. Ctrl+K does the same."/>
+            </Grid>
+            <DockPanel Margin="0,18,14,11">
+              <Button x:Name="HomeSetupBtn" DockPanel.Dock="Right" Content="Set up a new computer" Style="{StaticResource GoLink}" Margin="0,0,-6,0" Visibility="Collapsed" AutomationProperties.HelpText="Opens the Setup page."/>
               <TextBlock x:Name="HomeMore" Text="Tasks" Style="{StaticResource H2}" Margin="0" TextWrapping="Wrap" VerticalAlignment="Center"/>
             </DockPanel>
             <WrapPanel x:Name="HomeCards">
-            <Button x:Name="HomeCardChat" Tag="Normal Developer" Style="{StaticResource HomeCard}" AutomationProperties.Name="Open chat" AutomationProperties.HelpText="Write to the model on the Chat page.">
+            <Button x:Name="HomeCardChat" Tag="Normal Developer" Style="{StaticResource TaskSmall}" AutomationProperties.Name="Open chat" AutomationProperties.HelpText="Write to the model on the Chat page.">
               <StackPanel>
-                <Image x:Name="ArtDialogue" Width="92" Height="92" HorizontalAlignment="Left" Stretch="Uniform" AutomationProperties.Name="A drawing of two speech bubbles"/>
-                <TextBlock Text="Open chat" FontFamily="{StaticResource Head}" FontSize="15.5" FontWeight="SemiBold" TextWrapping="Wrap" Margin="0,8,0,0"/>
-                <TextBlock Text="Write to the model on the Chat page." Foreground="{StaticResource Muted}" FontSize="12.5" TextWrapping="Wrap" Margin="0,4,0,0"/>
+                <Image x:Name="ArtDialogue" Width="40" Height="40" Margin="-52,0,0,0" HorizontalAlignment="Left" Stretch="Uniform" AutomationProperties.Name="A drawing of two speech bubbles"/>
+                <TextBlock Text="Open chat" FontFamily="{StaticResource Head}" FontSize="15.5" FontWeight="SemiBold" TextWrapping="Wrap" Margin="0,-40,18,0" VerticalAlignment="Top"/>
+                <TextBlock Text="Write to the model on the Chat page." Foreground="{StaticResource Muted}" FontSize="12.5" TextWrapping="Wrap" Margin="0,-15,0,0"/>
               </StackPanel>
             </Button>
-            <Button x:Name="HomeCardModels" Tag="Simple Normal Developer" Style="{StaticResource HomeCard}" AutomationProperties.Name="Find a model" AutomationProperties.HelpText="Choose one that fits this computer.">
+            <Button x:Name="HomeCardModels" Tag="Simple Normal Developer" Style="{StaticResource TaskSmall}" AutomationProperties.Name="Find a model" AutomationProperties.HelpText="Choose one that fits this computer.">
               <StackPanel>
-                <Image x:Name="ArtDataset" Width="92" Height="92" HorizontalAlignment="Left" Stretch="Uniform" AutomationProperties.Name="A drawing of stacked data"/>
-                <TextBlock Text="Find a model" FontFamily="{StaticResource Head}" FontSize="15.5" FontWeight="SemiBold" TextWrapping="Wrap" Margin="0,8,0,0"/>
-                <TextBlock Text="Choose one that fits this computer." Foreground="{StaticResource Muted}" FontSize="12.5" TextWrapping="Wrap" Margin="0,4,0,0"/>
+                <Image x:Name="ArtDataset" Width="40" Height="40" Margin="-52,0,0,0" HorizontalAlignment="Left" Stretch="Uniform" AutomationProperties.Name="A drawing of stacked data"/>
+                <TextBlock Text="Find a model" FontFamily="{StaticResource Head}" FontSize="15.5" FontWeight="SemiBold" TextWrapping="Wrap" Margin="0,-40,18,0" VerticalAlignment="Top"/>
+                <TextBlock Text="Choose one that fits this computer." Foreground="{StaticResource Muted}" FontSize="12.5" TextWrapping="Wrap" Margin="0,-15,0,0"/>
               </StackPanel>
             </Button>
-            <Button x:Name="HomeCardLearn" Tag="Simple" Style="{StaticResource HomeCard}" AutomationProperties.Name="Train with examples" AutomationProperties.HelpText="See the Train page. Training is not ready yet.">
+            <Button x:Name="HomeCardLearn" Tag="Simple" Style="{StaticResource TaskSmall}" AutomationProperties.Name="Train with examples" AutomationProperties.HelpText="See the Train page. Training is not ready yet.">
               <StackPanel>
-                <Image x:Name="ArtLearning" Width="92" Height="92" HorizontalAlignment="Left" Stretch="Uniform" AutomationProperties.Name="A drawing of a folded ribbon"/>
-                <TextBlock Text="Train with examples" FontFamily="{StaticResource Head}" FontSize="15.5" FontWeight="SemiBold" TextWrapping="Wrap" Margin="0,8,0,0"/>
-                <TextBlock Text="See the Train page. Training is not ready yet." Foreground="{StaticResource Muted}" FontSize="12.5" TextWrapping="Wrap" Margin="0,4,0,0"/>
+                <Image x:Name="ArtLearning" Width="40" Height="40" Margin="-52,0,0,0" HorizontalAlignment="Left" Stretch="Uniform" AutomationProperties.Name="A drawing of a folded ribbon"/>
+                <TextBlock Text="Train with examples" FontFamily="{StaticResource Head}" FontSize="15.5" FontWeight="SemiBold" TextWrapping="Wrap" Margin="0,-40,18,0" VerticalAlignment="Top"/>
+                <TextBlock Text="See the Train page. Training is not ready yet." Foreground="{StaticResource Muted}" FontSize="12.5" TextWrapping="Wrap" Margin="0,-15,0,0"/>
               </StackPanel>
             </Button>
-            <Button x:Name="HomeCardTrain" Tag="Normal Developer" Style="{StaticResource HomeCard}" AutomationProperties.Name="Train adapter" AutomationProperties.HelpText="See the Train page. Training is not ready yet.">
+            <Button x:Name="HomeCardTrain" Tag="Normal Developer" Style="{StaticResource TaskSmall}" AutomationProperties.Name="Train adapter" AutomationProperties.HelpText="See the Train page. Training is not ready yet.">
               <StackPanel>
-                <Image x:Name="ArtAdapter" Width="92" Height="92" HorizontalAlignment="Left" Stretch="Uniform" AutomationProperties.Name="A drawing of a part on a model"/>
-                <TextBlock Text="Train adapter" FontFamily="{StaticResource Head}" FontSize="15.5" FontWeight="SemiBold" TextWrapping="Wrap" Margin="0,8,0,0"/>
-                <TextBlock Text="See the Train page. Training is not ready yet." Foreground="{StaticResource Muted}" FontSize="12.5" TextWrapping="Wrap" Margin="0,4,0,0"/>
+                <Image x:Name="ArtAdapter" Width="40" Height="40" Margin="-52,0,0,0" HorizontalAlignment="Left" Stretch="Uniform" AutomationProperties.Name="A drawing of a part on a model"/>
+                <TextBlock Text="Train adapter" FontFamily="{StaticResource Head}" FontSize="15.5" FontWeight="SemiBold" TextWrapping="Wrap" Margin="0,-40,18,0" VerticalAlignment="Top"/>
+                <TextBlock Text="See the Train page. Training is not ready yet." Foreground="{StaticResource Muted}" FontSize="12.5" TextWrapping="Wrap" Margin="0,-15,0,0"/>
               </StackPanel>
             </Button>
-            <Button x:Name="HomeCardSpeed" Tag="Simple" Style="{StaticResource HomeCard}" AutomationProperties.Name="Improve speed" AutomationProperties.HelpText="Compare settings on the Performance page.">
+            <Button x:Name="HomeCardSpeed" Tag="Simple" Style="{StaticResource TaskSmall}" AutomationProperties.Name="Improve speed" AutomationProperties.HelpText="Compare settings on the Performance page.">
               <StackPanel>
-                <Image x:Name="ArtTuning" Width="92" Height="92" HorizontalAlignment="Left" Stretch="Uniform" AutomationProperties.Name="A drawing of a speed dial"/>
-                <TextBlock Text="Improve speed" FontFamily="{StaticResource Head}" FontSize="15.5" FontWeight="SemiBold" TextWrapping="Wrap" Margin="0,8,0,0"/>
-                <TextBlock Text="Compare settings on the Performance page." Foreground="{StaticResource Muted}" FontSize="12.5" TextWrapping="Wrap" Margin="0,4,0,0"/>
+                <Image x:Name="ArtTuning" Width="40" Height="40" Margin="-52,0,0,0" HorizontalAlignment="Left" Stretch="Uniform" AutomationProperties.Name="A drawing of a speed dial"/>
+                <TextBlock Text="Improve speed" FontFamily="{StaticResource Head}" FontSize="15.5" FontWeight="SemiBold" TextWrapping="Wrap" Margin="0,-40,18,0" VerticalAlignment="Top"/>
+                <TextBlock Text="Compare settings on the Performance page." Foreground="{StaticResource Muted}" FontSize="12.5" TextWrapping="Wrap" Margin="0,-15,0,0"/>
               </StackPanel>
             </Button>
-            <Button x:Name="HomeCardTest" Tag="Normal Developer" Style="{StaticResource HomeCard}" AutomationProperties.Name="Test speed" AutomationProperties.HelpText="Compare settings on the Performance page.">
+            <Button x:Name="HomeCardTest" Tag="Normal Developer" Style="{StaticResource TaskSmall}" AutomationProperties.Name="Test speed" AutomationProperties.HelpText="Compare settings on the Performance page.">
               <StackPanel>
-                <Image x:Name="ArtTuning2" Width="92" Height="92" HorizontalAlignment="Left" Stretch="Uniform" AutomationProperties.Name="A drawing of a speed dial"/>
-                <TextBlock Text="Test speed" FontFamily="{StaticResource Head}" FontSize="15.5" FontWeight="SemiBold" TextWrapping="Wrap" Margin="0,8,0,0"/>
-                <TextBlock Text="Compare settings on the Performance page." Foreground="{StaticResource Muted}" FontSize="12.5" TextWrapping="Wrap" Margin="0,4,0,0"/>
+                <Image x:Name="ArtTuning2" Width="40" Height="40" Margin="-52,0,0,0" HorizontalAlignment="Left" Stretch="Uniform" AutomationProperties.Name="A drawing of a speed dial"/>
+                <TextBlock Text="Test speed" FontFamily="{StaticResource Head}" FontSize="15.5" FontWeight="SemiBold" TextWrapping="Wrap" Margin="0,-40,18,0" VerticalAlignment="Top"/>
+                <TextBlock Text="Compare settings on the Performance page." Foreground="{StaticResource Muted}" FontSize="12.5" TextWrapping="Wrap" Margin="0,-15,0,0"/>
               </StackPanel>
             </Button>
             </WrapPanel>
             <!-- What Forge knows now: this session, the last reading of the memory (Normal) and the last speed test (Developer). Update-HomeParts fills it. -->
-            <Grid x:Name="HomeParts">
+            <Grid x:Name="HomeParts" Margin="0,0,14,0">
               <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
-              <Border Style="{StaticResource Card}" Margin="0,0,14,14">
+              <Border Style="{StaticResource Card}" Margin="0,0,8,14">
                 <Grid>
                   <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
                   <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
                   <TextBlock Text="Recent activity" Style="{StaticResource H2}" Margin="0" TextWrapping="Wrap" VerticalAlignment="Center"/>
-                  <Button x:Name="HomeActivityBtn" Grid.Column="1" Content="View all" Style="{StaticResource ShellLink}" VerticalAlignment="Top" AutomationProperties.HelpText="Shows this session and the saved records. It starts nothing."/>
+                  <Button x:Name="HomeActivityBtn" Grid.Column="1" Content="View all" Style="{StaticResource GoLink}" VerticalAlignment="Top" AutomationProperties.HelpText="Shows this session and the saved records. It starts nothing."/>
                   <StackPanel Grid.Row="1" Grid.ColumnSpan="2">
-                    <TextBlock x:Name="HomeDone1" Text="" TextWrapping="Wrap" Margin="0,10,0,0"/>
-                    <TextBlock x:Name="HomeDoneText1" Text="" Style="{StaticResource Hint}" Margin="0,2,0,0"/>
-                    <TextBlock x:Name="HomeDone2" Text="" TextWrapping="Wrap" Margin="0,10,0,0" Visibility="Collapsed"/>
-                    <TextBlock x:Name="HomeDoneText2" Text="" Style="{StaticResource Hint}" Margin="0,2,0,0" Visibility="Collapsed"/>
-                    <TextBlock x:Name="HomeDone3" Text="" TextWrapping="Wrap" Margin="0,10,0,0" Visibility="Collapsed"/>
-                    <TextBlock x:Name="HomeDoneText3" Text="" Style="{StaticResource Hint}" Margin="0,2,0,0" Visibility="Collapsed"/>
+                    <DockPanel Margin="0,10,0,0"><Border x:Name="HomeDoneTile1" Style="{StaticResource Tile}" Width="36" Height="36" Visibility="Collapsed"/><StackPanel VerticalAlignment="Center">
+                      <TextBlock x:Name="HomeDone1" Text="" TextWrapping="Wrap"/>
+                      <TextBlock x:Name="HomeDoneText1" Text="" Style="{StaticResource Hint}" Margin="0,2,0,0"/></StackPanel></DockPanel>
+                    <Border x:Name="HomeDoneRow2" BorderBrush="{StaticResource Line}" BorderThickness="0,1,0,0" Margin="0,10,0,0" Padding="0,10,0,0" Visibility="Collapsed"><DockPanel><Border x:Name="HomeDoneTile2" Style="{StaticResource Tile}" Width="36" Height="36" Visibility="Collapsed"/><StackPanel VerticalAlignment="Center">
+                      <TextBlock x:Name="HomeDone2" Text="" TextWrapping="Wrap" Visibility="Collapsed"/>
+                      <TextBlock x:Name="HomeDoneText2" Text="" Style="{StaticResource Hint}" Margin="0,2,0,0" Visibility="Collapsed"/></StackPanel></DockPanel></Border>
+                    <Border x:Name="HomeDoneRow3" BorderBrush="{StaticResource Line}" BorderThickness="0,1,0,0" Margin="0,10,0,0" Padding="0,10,0,0" Visibility="Collapsed"><DockPanel><Border x:Name="HomeDoneTile3" Style="{StaticResource Tile}" Width="36" Height="36" Visibility="Collapsed"/><StackPanel VerticalAlignment="Center">
+                      <TextBlock x:Name="HomeDone3" Text="" TextWrapping="Wrap" Visibility="Collapsed"/>
+                      <TextBlock x:Name="HomeDoneText3" Text="" Style="{StaticResource Hint}" Margin="0,2,0,0" Visibility="Collapsed"/></StackPanel></DockPanel></Border>
                   </StackPanel>
                 </Grid>
               </Border>
-              <Border x:Name="HomeMemory" Grid.Column="1" Style="{StaticResource Card}" Margin="0,0,14,14">
+              <Border x:Name="HomeMemory" Grid.Column="1" Style="{StaticResource Card}" Margin="8,0,0,14">
                 <Grid>
                   <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
                   <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
@@ -1431,96 +1583,240 @@ function Get-Models([string]$dir, [switch]$LocalList) {
                   </StackPanel>
                 </Grid>
               </Border>
-              <Border x:Name="HomeSpeed" Grid.Column="1" Style="{StaticResource Card}" Margin="0,0,14,14" Visibility="Collapsed">
+              <Border x:Name="HomeSpeed" Grid.Column="1" Style="{StaticResource Card}" Margin="8,0,0,14" Visibility="Collapsed">
                 <StackPanel>
                   <TextBlock x:Name="HomeSpeedTitle" Text="Speed" Style="{StaticResource H2}" Margin="0" TextWrapping="Wrap"/>
                   <TextBlock x:Name="HomeSpeedRate" Text="" FontFamily="{StaticResource Head}" FontSize="26" FontWeight="SemiBold" TextWrapping="Wrap" Margin="0,10,0,0" Visibility="Collapsed"/>
                   <TextBlock x:Name="HomeSpeedUnit" Text="tokens / sec" Foreground="{StaticResource Soft}" TextWrapping="Wrap" Visibility="Collapsed"/>
                   <TextBlock x:Name="HomeSpeedText" Text="No speed test yet." Style="{StaticResource Hint}" Margin="0,10,0,0"/>
+                  <!-- The two measured replies of the fastest setting of that test, or nothing. Show-HomeSpeedReplies fills it. The words say all of it, and the points and the line are only drawn. -->
+                  <StackPanel x:Name="HomeSpeedChart" Margin="0,10,0,0" Visibility="Collapsed">
+                    <TextBlock x:Name="HomeSpeedPick" Text="" FontSize="12.5" Foreground="{StaticResource Soft}" TextWrapping="Wrap" Margin="0,0,0,2"/>
+                    <TextBlock x:Name="HomeSpeedFast" Text="" FontSize="12.5" Foreground="{StaticResource Soft}" TextWrapping="Wrap"/>
+                    <TextBlock x:Name="HomeSpeedNote" Text="" Style="{StaticResource Hint}" Margin="0,2,0,0"/>
+                    <Grid Height="71" Margin="0,12,0,0" UseLayoutRounding="False" IsHitTestVisible="False">
+                      <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="*"/><ColumnDefinition Width="*"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+                      <Border Grid.ColumnSpan="4" Height="1" Margin="0,65,0,0" VerticalAlignment="Top" Background="{StaticResource Line2}"/>
+                      <Line x:Name="HomeSpeedTrace" Grid.Column="1" Grid.ColumnSpan="2" X1="0" X2="1" Stretch="Fill" Margin="0,4,0,0" VerticalAlignment="Top" Stroke="{StaticResource Ember}" StrokeThickness="2"/>
+                      <Ellipse x:Name="HomeSpeedMark1" Grid.ColumnSpan="2" Width="10" Height="10" HorizontalAlignment="Center" VerticalAlignment="Top" Fill="{StaticResource Ember}"/>
+                      <Ellipse x:Name="HomeSpeedMark2" Grid.Column="2" Grid.ColumnSpan="2" Width="10" Height="10" HorizontalAlignment="Center" VerticalAlignment="Top" Fill="{StaticResource Ember}"/>
+                    </Grid>
+                    <UniformGrid Columns="2" Margin="0,6,0,0">
+                      <TextBlock x:Name="HomeSpeedReply1" Text="" FontSize="12.5" Foreground="{StaticResource Soft}" TextAlignment="Center" TextWrapping="Wrap" Margin="2,0"/>
+                      <TextBlock x:Name="HomeSpeedReply2" Text="" FontSize="12.5" Foreground="{StaticResource Soft}" TextAlignment="Center" TextWrapping="Wrap" Margin="2,0"/>
+                    </UniformGrid>
+                    <TextBlock x:Name="HomeSpeedReason" Text="" Style="{StaticResource Hint}" Margin="0,10,0,0" Visibility="Collapsed"/>
+                  </StackPanel>
                 </StackPanel>
               </Border>
             </Grid>
           </StackPanel>
+          <!-- The inspector of Developer: the values of the next start, a preview of some of them as options and the last reading of the memory. Update-HomeDetails
+               fills it, and Set-WidthFit gives it its place beside the tasks or below them. -->
           <Border x:Name="HomeDetails" Grid.Column="1" Style="{StaticResource Card}" Width="248" Margin="0,0,14,14" VerticalAlignment="Top" Visibility="Collapsed">
-            <StackPanel>
-              <TextBlock Text="Server context" Style="{StaticResource H2}" Margin="0,0,0,4"/>
-              <TextBlock Text="The next start uses these values." Style="{StaticResource Hint}"/>
-            <DockPanel Margin="0,8,0,0"><TextBlock Text="llama.cpp" DockPanel.Dock="Left" Foreground="{StaticResource Muted}" Margin="0,0,10,0"/><TextBlock x:Name="HomeEngine" Text="-" TextWrapping="Wrap" TextAlignment="Right"/></DockPanel>
-            <DockPanel Margin="0,8,0,0"><TextBlock Text="Context" DockPanel.Dock="Left" Foreground="{StaticResource Muted}" Margin="0,0,10,0"/><TextBlock x:Name="HomeCtx" Text="-" TextWrapping="Wrap" TextAlignment="Right"/></DockPanel>
-            <DockPanel Margin="0,8,0,0"><TextBlock Text="GPU layers" DockPanel.Dock="Left" Foreground="{StaticResource Muted}" Margin="0,0,10,0"/><TextBlock x:Name="HomeLayers" Text="-" TextWrapping="Wrap" TextAlignment="Right"/></DockPanel>
-            <DockPanel Margin="0,8,0,0"><TextBlock Text="Threads" DockPanel.Dock="Left" Foreground="{StaticResource Muted}" Margin="0,0,10,0"/><TextBlock x:Name="HomeThreads" Text="-" TextWrapping="Wrap" TextAlignment="Right"/></DockPanel>
-            <DockPanel Margin="0,8,0,0"><TextBlock Text="Slots" DockPanel.Dock="Left" Foreground="{StaticResource Muted}" Margin="0,0,10,0"/><TextBlock x:Name="HomeSlots" Text="-" TextWrapping="Wrap" TextAlignment="Right"/></DockPanel>
-            <DockPanel Margin="0,8,0,0"><TextBlock Text="Port" DockPanel.Dock="Left" Foreground="{StaticResource Muted}" Margin="0,0,10,0"/><TextBlock x:Name="HomePort" Text="-" TextWrapping="Wrap" TextAlignment="Right"/></DockPanel>
-              <Button x:Name="HomeEditBtn" Content="Edit settings" Style="{StaticResource ShellBtn}" Margin="0,16,0,0" HorizontalAlignment="Left" AutomationProperties.HelpText="Opens the Performance page."/>
-            </StackPanel>
+            <WrapPanel Margin="0,0,0,-14">
+              <Border><StackPanel>
+                <DockPanel>
+                  <Path DockPanel.Dock="Right" Data="M1 2h14v11h-14zM4 5.5l2.2 2-2.2 2M8 10h4" Width="16" Height="15" Stroke="{StaticResource Muted}" StrokeThickness="1.2" StrokeLineJoin="Round"/>
+                  <TextBlock x:Name="HomeInspector" Text="INSPECTOR" Style="{StaticResource Cap}" VerticalAlignment="Center" AutomationProperties.Name="Inspector"/>
+                </DockPanel>
+                <TextBlock Text="Server context" Style="{StaticResource H2}" Margin="0,6,0,3"/>
+                <TextBlock x:Name="HomeDetailsText" Text="The next start uses these values." Style="{StaticResource Hint}"/>
+                <DockPanel Margin="0,6,0,0"><TextBlock Text="llama.cpp" DockPanel.Dock="Left" Foreground="{StaticResource Muted}" Margin="0,0,10,0"/><TextBlock x:Name="HomeEngine" Text="-" TextWrapping="Wrap" TextAlignment="Right"/></DockPanel>
+                <DockPanel Margin="0,6,0,0"><TextBlock Text="Context" DockPanel.Dock="Left" Foreground="{StaticResource Muted}" Margin="0,0,10,0"/><TextBlock x:Name="HomeCtx" Text="-" TextWrapping="Wrap" TextAlignment="Right"/></DockPanel>
+                <DockPanel Margin="0,6,0,0"><TextBlock Text="GPU layers" DockPanel.Dock="Left" Foreground="{StaticResource Muted}" Margin="0,0,10,0"/><TextBlock x:Name="HomeLayers" Text="-" TextWrapping="Wrap" TextAlignment="Right"/></DockPanel>
+                <DockPanel Margin="0,6,0,0"><TextBlock Text="Threads" DockPanel.Dock="Left" Foreground="{StaticResource Muted}" Margin="0,0,10,0"/><TextBlock x:Name="HomeThreads" Text="-" TextWrapping="Wrap" TextAlignment="Right"/></DockPanel>
+                <DockPanel Margin="0,6,0,0"><TextBlock Text="Slots" DockPanel.Dock="Left" Foreground="{StaticResource Muted}" Margin="0,0,10,0"/><TextBlock x:Name="HomeSlots" Text="-" TextWrapping="Wrap" TextAlignment="Right"/></DockPanel>
+                <DockPanel Margin="0,6,0,0"><TextBlock Text="Port" DockPanel.Dock="Left" Foreground="{StaticResource Muted}" Margin="0,0,10,0"/><TextBlock x:Name="HomePort" Text="-" TextWrapping="Wrap" TextAlignment="Right"/></DockPanel>
+              </StackPanel></Border>
+              <Border BorderBrush="{StaticResource Line}"><StackPanel>
+                <TextBlock x:Name="HomePreviewName" Text="Preview of the next start" Style="{StaticResource Hint}"/>
+                <Border Background="{StaticResource Bg}" BorderBrush="{StaticResource Line}" BorderThickness="1" CornerRadius="10" Padding="12,8" Margin="0,8,0,0">
+                  <TextBlock x:Name="HomePreview" Text="" FontFamily="{StaticResource Mono}" FontSize="12" LineHeight="18" LineStackingStrategy="BlockLineHeight" Foreground="{StaticResource Soft}" TextWrapping="Wrap"/>
+                </Border>
+                <TextBlock x:Name="HomePreviewText" Text="" Style="{StaticResource Hint}" Margin="0,6,0,0"/>
+                <Button x:Name="HomeEditBtn" Content="Edit settings" Style="{StaticResource ShellLink}" Margin="-6,4,0,0" HorizontalAlignment="Left" AutomationProperties.HelpText="Opens the Performance page."/>
+              </StackPanel></Border>
+              <Border BorderBrush="{StaticResource Line}"><StackPanel>
+                <Grid><Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                  <TextBlock x:Name="HomeMeters" Text="MEMORY" Style="{StaticResource Cap}" VerticalAlignment="Center" AutomationProperties.Name="Memory"/>
+                  <Button x:Name="HomeDetailsBtn" Grid.Column="1" Content="Details" Style="{StaticResource MeterLink}" Margin="0,0,-6,0" AutomationProperties.HelpText="Shows the memory of this computer and reads it each minute."/>
+                </Grid>
+                <Grid Margin="0,4,0,0"><Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                  <TextBlock x:Name="HomeMeterGpuName" Text="GPU used" Foreground="{StaticResource Muted}" TextWrapping="Wrap" Margin="0,0,10,0"/>
+                  <TextBlock x:Name="HomeMeterGpu" Grid.Column="1" Text="Not read yet" FontFamily="{StaticResource Mono}" FontSize="12.5" Foreground="{StaticResource Soft}" VerticalAlignment="Center"/>
+                </Grid>
+                <ProgressBar x:Name="HomeMeterGpuBar" Height="6" Minimum="0" Maximum="100" Value="0" Background="{StaticResource Line}" Foreground="#7FA8FF" BorderThickness="0" Margin="0,4,0,0" Visibility="Collapsed" AutomationProperties.Name="Graphics card memory in use"/>
+                <TextBlock x:Name="HomeMeterGpuRest" Text="" Style="{StaticResource Cap}" TextWrapping="Wrap" Margin="0,2,0,0" Visibility="Collapsed"/>
+                <Grid Margin="0,8,0,0"><Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                  <TextBlock x:Name="HomeMeterRamName" Text="RAM available" Foreground="{StaticResource Muted}" TextWrapping="Wrap" Margin="0,0,10,0"/>
+                  <TextBlock x:Name="HomeMeterRam" Grid.Column="1" Text="Not read yet" FontFamily="{StaticResource Mono}" FontSize="12.5" Foreground="{StaticResource Soft}" VerticalAlignment="Center"/>
+                </Grid>
+                <ProgressBar x:Name="HomeMeterRamBar" Height="6" Minimum="0" Maximum="100" Value="0" Background="{StaticResource Line}" Foreground="#B79CFF" BorderThickness="0" Margin="0,4,0,0" Visibility="Collapsed" AutomationProperties.Name="Available RAM"/>
+                <TextBlock x:Name="HomeMeterRamRest" Text="" Style="{StaticResource Cap}" TextWrapping="Wrap" Margin="0,2,0,0" Visibility="Collapsed"/>
+                <Grid Margin="0,8,0,0"><Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                  <TextBlock x:Name="HomeMeterCommitName" Text="Windows commit" Foreground="{StaticResource Muted}" TextWrapping="Wrap" Margin="0,0,10,0"/>
+                  <TextBlock x:Name="HomeMeterCommit" Grid.Column="1" Text="Not read yet" FontFamily="{StaticResource Mono}" FontSize="12.5" Foreground="{StaticResource Soft}" VerticalAlignment="Center"/>
+                </Grid>
+                <ProgressBar x:Name="HomeMeterCommitBar" Height="6" Minimum="0" Maximum="100" Value="0" Background="{StaticResource Line}" Foreground="{StaticResource Ember}" BorderThickness="0" Margin="0,4,0,0" Visibility="Collapsed" AutomationProperties.Name="Windows commit in use"/>
+                <TextBlock x:Name="HomeMeterCommitRest" Text="" Style="{StaticResource Cap}" TextWrapping="Wrap" Margin="0,2,0,0" Visibility="Collapsed"/>
+                <TextBlock x:Name="HomeMetersText" Text="" Style="{StaticResource Hint}" Margin="0,10,0,0"/>
+              </StackPanel></Border>
+            </WrapPanel>
           </Border>
         </Grid>
       </ScrollViewer>
 
       <!-- The view of the three layouts. It lies over the open page, which stays as it is (Open-LayoutView) -->
       <Grid x:Name="LayoutView" Visibility="Collapsed" Background="{StaticResource Bg}" KeyboardNavigation.TabNavigation="Cycle">
+        <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
         <ScrollViewer VerticalScrollBarVisibility="Auto" Focusable="False">
-          <StackPanel Margin="26,22,12,8">
-            <DockPanel Margin="0,0,14,16">
-              <Button x:Name="LayoutDoneBtn" DockPanel.Dock="Right" Content="Done" Style="{StaticResource ShellPri}" Margin="16,0,0,0" VerticalAlignment="Top" AutomationProperties.HelpText="Goes back to the open page. The Escape key does the same."/>
+          <StackPanel x:Name="LayoutViewPart" Margin="26,22,12,8">
+            <DockPanel Margin="0,0,14,18">
+              <Button x:Name="LayoutDoneBtn" DockPanel.Dock="Right" Content="Done" Style="{StaticResource NextBtn}" Height="42" FontSize="15" CommandParameter="M4 10.5l4 4 8-9" Margin="16,0,0,0" VerticalAlignment="Top" AutomationProperties.HelpText="Goes back to the open page. The Escape key does the same."/>
               <StackPanel>
-                <TextBlock Text="Workspace layout" Style="{StaticResource H1}" TextWrapping="Wrap"/>
-                <TextBlock Text="Change the level of detail. The page you are on stays open." Foreground="{StaticResource Muted}" TextWrapping="Wrap" Margin="0,3,0,0"/>
+                <TextBlock Text="Workspace layout" Style="{StaticResource H1}" FontSize="30" TextWrapping="Wrap"/>
+                <TextBlock Text="Change the level of detail. The page you are on stays open." Foreground="{StaticResource Muted}" FontSize="15" TextWrapping="Wrap" Margin="0,3,0,0"/>
               </StackPanel>
             </DockPanel>
-            <WrapPanel>
-          <Border x:Name="LayoutCardSimple" Style="{StaticResource Card}" Width="268" Margin="0,0,14,14">
-            <StackPanel>
-              <TextBlock Text="Simple" Style="{StaticResource H2}" Margin="0,0,0,10"/>
-              <Border Background="#0F1116" BorderBrush="{StaticResource Line}" BorderThickness="1" CornerRadius="8" HorizontalAlignment="Left"><Canvas Width="230" Height="110"><Rectangle Canvas.Left="8" Canvas.Top="8" Width="214" Height="10" RadiusX="3" RadiusY="3" Fill="#2E333D"/><Rectangle Canvas.Left="8" Canvas.Top="26" Width="214" Height="40" RadiusX="3" RadiusY="3" Fill="#2E333D"/><Rectangle Canvas.Left="16" Canvas.Top="34" Width="90" Height="7" RadiusX="3" RadiusY="3" Fill="#4A5160"/><Rectangle Canvas.Left="16" Canvas.Top="48" Width="46" Height="10" RadiusX="3" RadiusY="3" Fill="#FF8A3D"/><Rectangle Canvas.Left="8" Canvas.Top="74" Width="66" Height="28" RadiusX="3" RadiusY="3" Fill="#2E333D"/><Rectangle Canvas.Left="82" Canvas.Top="74" Width="66" Height="28" RadiusX="3" RadiusY="3" Fill="#2E333D"/><Rectangle Canvas.Left="156" Canvas.Top="74" Width="66" Height="28" RadiusX="3" RadiusY="3" Fill="#2E333D"/></Canvas></Border>
-              <TextBlock Text="A guide for each task." FontWeight="SemiBold" TextWrapping="Wrap" Margin="0,12,0,4"/>
-              <TextBlock Text="One clear next step" Foreground="{StaticResource Soft}" FontSize="12.5" TextWrapping="Wrap" Margin="0,4,0,0"/>
-              <TextBlock Text="Plain language" Foreground="{StaticResource Soft}" FontSize="12.5" TextWrapping="Wrap" Margin="0,4,0,0"/>
-              <TextBlock Text="A short menu, with More for the rest" Foreground="{StaticResource Soft}" FontSize="12.5" TextWrapping="Wrap" Margin="0,4,0,0"/>
-              <TextBlock x:Name="LayoutNowSimple" Text="Current layout" Foreground="{StaticResource Ember}" FontSize="12.5" Margin="0,12,0,6" Visibility="Hidden"/>
-              <RadioButton x:Name="UseSimple" GroupName="layoutview" Style="{StaticResource LayoutOption}" Content="Use Simple" AutomationProperties.HelpText="A guide for each task."/>
-            </StackPanel>
-          </Border>
-          <Border x:Name="LayoutCardNormal" Style="{StaticResource Card}" Width="268" Margin="0,0,14,14">
-            <StackPanel>
-              <TextBlock Text="Normal" Style="{StaticResource H2}" Margin="0,0,0,10"/>
-              <Border Background="#0F1116" BorderBrush="{StaticResource Line}" BorderThickness="1" CornerRadius="8" HorizontalAlignment="Left"><Canvas Width="230" Height="110"><Rectangle Canvas.Left="8" Canvas.Top="8" Width="214" Height="10" RadiusX="3" RadiusY="3" Fill="#2E333D"/><Rectangle Canvas.Left="8" Canvas.Top="26" Width="48" Height="76" RadiusX="3" RadiusY="3" Fill="#2E333D"/><Rectangle Canvas.Left="14" Canvas.Top="34" Width="36" Height="6" RadiusX="3" RadiusY="3" Fill="#FF8A3D"/><Rectangle Canvas.Left="14" Canvas.Top="46" Width="36" Height="6" RadiusX="3" RadiusY="3" Fill="#4A5160"/><Rectangle Canvas.Left="14" Canvas.Top="58" Width="36" Height="6" RadiusX="3" RadiusY="3" Fill="#4A5160"/><Rectangle Canvas.Left="14" Canvas.Top="70" Width="36" Height="6" RadiusX="3" RadiusY="3" Fill="#4A5160"/><Rectangle Canvas.Left="64" Canvas.Top="26" Width="158" Height="38" RadiusX="3" RadiusY="3" Fill="#2E333D"/><Rectangle Canvas.Left="72" Canvas.Top="44" Width="40" Height="10" RadiusX="3" RadiusY="3" Fill="#FF8A3D"/><Rectangle Canvas.Left="64" Canvas.Top="72" Width="34" Height="30" RadiusX="3" RadiusY="3" Fill="#2E333D"/><Rectangle Canvas.Left="105" Canvas.Top="72" Width="34" Height="30" RadiusX="3" RadiusY="3" Fill="#2E333D"/><Rectangle Canvas.Left="146" Canvas.Top="72" Width="34" Height="30" RadiusX="3" RadiusY="3" Fill="#2E333D"/><Rectangle Canvas.Left="187" Canvas.Top="72" Width="35" Height="30" RadiusX="3" RadiusY="3" Fill="#2E333D"/></Canvas></Border>
-              <TextBlock Text="Your everyday workspace." FontWeight="SemiBold" TextWrapping="Wrap" Margin="0,12,0,4"/>
-              <TextBlock Text="A menu at the side" Foreground="{StaticResource Soft}" FontSize="12.5" TextWrapping="Wrap" Margin="0,4,0,0"/>
-              <TextBlock Text="Model and next step together" Foreground="{StaticResource Soft}" FontSize="12.5" TextWrapping="Wrap" Margin="0,4,0,0"/>
-              <TextBlock Text="Four tasks close at hand" Foreground="{StaticResource Soft}" FontSize="12.5" TextWrapping="Wrap" Margin="0,4,0,0"/>
-              <TextBlock x:Name="LayoutNowNormal" Text="Current layout" Foreground="{StaticResource Ember}" FontSize="12.5" Margin="0,12,0,6" Visibility="Visible"/>
-              <RadioButton x:Name="UseNormal" GroupName="layoutview" Style="{StaticResource LayoutOption}" Content="Use Normal" IsChecked="True" AutomationProperties.HelpText="Your everyday workspace."/>
-            </StackPanel>
-          </Border>
-          <Border x:Name="LayoutCardDeveloper" Style="{StaticResource Card}" Width="268" Margin="0,0,14,14">
-            <StackPanel>
-              <TextBlock Text="Developer" Style="{StaticResource H2}" Margin="0,0,0,10"/>
-              <Border Background="#0F1116" BorderBrush="{StaticResource Line}" BorderThickness="1" CornerRadius="8" HorizontalAlignment="Left"><Canvas Width="230" Height="110"><Rectangle Canvas.Left="8" Canvas.Top="8" Width="214" Height="10" RadiusX="3" RadiusY="3" Fill="#2E333D"/><Rectangle Canvas.Left="8" Canvas.Top="26" Width="18" Height="76" RadiusX="3" RadiusY="3" Fill="#2E333D"/><Rectangle Canvas.Left="12" Canvas.Top="32" Width="10" Height="8" RadiusX="3" RadiusY="3" Fill="#FF8A3D"/><Rectangle Canvas.Left="12" Canvas.Top="46" Width="10" Height="8" RadiusX="3" RadiusY="3" Fill="#4A5160"/><Rectangle Canvas.Left="12" Canvas.Top="60" Width="10" Height="8" RadiusX="3" RadiusY="3" Fill="#4A5160"/><Rectangle Canvas.Left="12" Canvas.Top="74" Width="10" Height="8" RadiusX="3" RadiusY="3" Fill="#4A5160"/><Rectangle Canvas.Left="34" Canvas.Top="26" Width="128" Height="38" RadiusX="3" RadiusY="3" Fill="#2E333D"/><Rectangle Canvas.Left="42" Canvas.Top="44" Width="36" Height="10" RadiusX="3" RadiusY="3" Fill="#FF8A3D"/><Rectangle Canvas.Left="34" Canvas.Top="72" Width="60" Height="30" RadiusX="3" RadiusY="3" Fill="#2E333D"/><Rectangle Canvas.Left="102" Canvas.Top="72" Width="60" Height="30" RadiusX="3" RadiusY="3" Fill="#2E333D"/><Rectangle Canvas.Left="170" Canvas.Top="26" Width="52" Height="76" RadiusX="3" RadiusY="3" Fill="#2E333D"/><Rectangle Canvas.Left="176" Canvas.Top="34" Width="40" Height="5" RadiusX="3" RadiusY="3" Fill="#4A5160"/><Rectangle Canvas.Left="176" Canvas.Top="45" Width="40" Height="5" RadiusX="3" RadiusY="3" Fill="#4A5160"/><Rectangle Canvas.Left="176" Canvas.Top="56" Width="40" Height="5" RadiusX="3" RadiusY="3" Fill="#4A5160"/><Rectangle Canvas.Left="176" Canvas.Top="67" Width="40" Height="5" RadiusX="3" RadiusY="3" Fill="#4A5160"/></Canvas></Border>
-              <TextBlock Text="Details beside your work." FontWeight="SemiBold" TextWrapping="Wrap" Margin="0,12,0,4"/>
-              <TextBlock Text="A narrow menu" Foreground="{StaticResource Soft}" FontSize="12.5" TextWrapping="Wrap" Margin="0,4,0,0"/>
-              <TextBlock Text="The server settings beside the model" Foreground="{StaticResource Soft}" FontSize="12.5" TextWrapping="Wrap" Margin="0,4,0,0"/>
-              <TextBlock Text="The same four tasks" Foreground="{StaticResource Soft}" FontSize="12.5" TextWrapping="Wrap" Margin="0,4,0,0"/>
-              <TextBlock x:Name="LayoutNowDeveloper" Text="Current layout" Foreground="{StaticResource Ember}" FontSize="12.5" Margin="0,12,0,6" Visibility="Hidden"/>
-              <RadioButton x:Name="UseDeveloper" GroupName="layoutview" Style="{StaticResource LayoutOption}" Content="Use Developer" AutomationProperties.HelpText="Details beside your work."/>
-            </StackPanel>
-          </Border>
+            <!-- Each card has a ring, with a dot in it for the layout of now. Its small drawing has the menu and the details of that layout -->
+            <WrapPanel x:Name="LayoutCards">
+              <Border x:Name="LayoutCardSimple" Style="{StaticResource Card}" CornerRadius="16" Padding="20,18" Width="340" Margin="0,0,18,14">
+                <Grid>
+                  <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+                  <Grid>
+                    <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                    <TextBlock Text="Simple" Style="{StaticResource H2}" FontSize="20" Margin="0"/>
+                    <TextBlock x:Name="LayoutNowSimple" Grid.Column="1" Text="Current layout" Foreground="{StaticResource Ember}" FontSize="12.5" Margin="8,0,0,0" VerticalAlignment="Center" Visibility="Hidden"/>
+                    <Grid Grid.Column="2" Margin="8,0,0,0" VerticalAlignment="Center"><Ellipse x:Name="LayoutRingSimple" Width="20" Height="20" Stroke="{StaticResource Muted}" StrokeThickness="2"/><Ellipse x:Name="LayoutDotSimple" Width="10" Height="10" Fill="{StaticResource Ember}" Visibility="Hidden"/></Grid>
+                  </Grid>
+                  <Border Grid.Row="1" Background="#0F1116" BorderBrush="{StaticResource Line}" BorderThickness="1" CornerRadius="10" Margin="0,14,0,0"><Viewbox><Canvas Width="230" Height="110"><Rectangle Canvas.Left="8" Canvas.Top="8" Width="214" Height="10" RadiusX="3" RadiusY="3" Fill="#2E333D"/><Rectangle Canvas.Left="14" Canvas.Top="11" Width="22" Height="4" RadiusX="3" RadiusY="3" Fill="#FF8A3D"/><Rectangle Canvas.Left="42" Canvas.Top="11" Width="22" Height="4" RadiusX="3" RadiusY="3" Fill="#4A5160"/><Rectangle Canvas.Left="70" Canvas.Top="11" Width="22" Height="4" RadiusX="3" RadiusY="3" Fill="#4A5160"/><Rectangle Canvas.Left="98" Canvas.Top="11" Width="22" Height="4" RadiusX="3" RadiusY="3" Fill="#4A5160"/><Rectangle Canvas.Left="8" Canvas.Top="26" Width="214" Height="40" RadiusX="3" RadiusY="3" Fill="#2E333D"/><Rectangle Canvas.Left="16" Canvas.Top="34" Width="90" Height="7" RadiusX="3" RadiusY="3" Fill="#4A5160"/><Rectangle Canvas.Left="16" Canvas.Top="48" Width="46" Height="10" RadiusX="3" RadiusY="3" Fill="#FF8A3D"/><Rectangle Canvas.Left="178" Canvas.Top="32" Width="28" Height="28" RadiusX="3" RadiusY="3" Fill="#7A4A2C"/><Rectangle Canvas.Left="8" Canvas.Top="74" Width="66" Height="28" RadiusX="3" RadiusY="3" Fill="#2E333D"/><Rectangle Canvas.Left="14" Canvas.Top="79" Width="12" Height="9" RadiusX="3" RadiusY="3" Fill="#4A5160"/><Rectangle Canvas.Left="82" Canvas.Top="74" Width="66" Height="28" RadiusX="3" RadiusY="3" Fill="#2E333D"/><Rectangle Canvas.Left="88" Canvas.Top="79" Width="12" Height="9" RadiusX="3" RadiusY="3" Fill="#4A5160"/><Rectangle Canvas.Left="156" Canvas.Top="74" Width="66" Height="28" RadiusX="3" RadiusY="3" Fill="#2E333D"/><Rectangle Canvas.Left="162" Canvas.Top="79" Width="12" Height="9" RadiusX="3" RadiusY="3" Fill="#4A5160"/></Canvas></Viewbox></Border>
+                  <StackPanel Grid.Row="2" Margin="0,16,0,18">
+                    <TextBlock Text="A guide for each task." FontSize="15.5" FontWeight="SemiBold" TextWrapping="Wrap" Margin="0,0,0,4"/>
+                    <DockPanel Margin="0,7,0,0"><Path DockPanel.Dock="Left" Data="M4 10.5l4 4 8-9" Stroke="#5FD39A" StrokeThickness="1.8" StrokeLineJoin="Round" StrokeStartLineCap="Round" StrokeEndLineCap="Round" Width="20" Height="20" Margin="-2,0,7,0" VerticalAlignment="Top"/><TextBlock Text="One clear next step" Foreground="{StaticResource Soft}" FontSize="14" TextWrapping="Wrap"/></DockPanel>
+                    <DockPanel Margin="0,7,0,0"><Path DockPanel.Dock="Left" Data="M4 10.5l4 4 8-9" Stroke="#5FD39A" StrokeThickness="1.8" StrokeLineJoin="Round" StrokeStartLineCap="Round" StrokeEndLineCap="Round" Width="20" Height="20" Margin="-2,0,7,0" VerticalAlignment="Top"/><TextBlock Text="Plain language" Foreground="{StaticResource Soft}" FontSize="14" TextWrapping="Wrap"/></DockPanel>
+                    <DockPanel Margin="0,7,0,0"><Path DockPanel.Dock="Left" Data="M4 10.5l4 4 8-9" Stroke="#5FD39A" StrokeThickness="1.8" StrokeLineJoin="Round" StrokeStartLineCap="Round" StrokeEndLineCap="Round" Width="20" Height="20" Margin="-2,0,7,0" VerticalAlignment="Top"/><TextBlock Text="A short menu, with More for the rest" Foreground="{StaticResource Soft}" FontSize="14" TextWrapping="Wrap"/></DockPanel>
+                  </StackPanel>
+                  <RadioButton x:Name="UseSimple" Grid.Row="3" GroupName="layoutview" Style="{StaticResource LayoutOption}" Content="Use Simple" AutomationProperties.HelpText="A guide for each task."/>
+                </Grid>
+              </Border>
+              <Border x:Name="LayoutCardNormal" Style="{StaticResource Card}" CornerRadius="16" Padding="20,18" Width="340" Margin="0,0,18,14">
+                <Grid>
+                  <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+                  <Grid>
+                    <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                    <TextBlock Text="Normal" Style="{StaticResource H2}" FontSize="20" Margin="0"/>
+                    <TextBlock x:Name="LayoutNowNormal" Grid.Column="1" Text="Current layout" Foreground="{StaticResource Ember}" FontSize="12.5" Margin="8,0,0,0" VerticalAlignment="Center" Visibility="Visible"/>
+                    <Grid Grid.Column="2" Margin="8,0,0,0" VerticalAlignment="Center"><Ellipse x:Name="LayoutRingNormal" Width="20" Height="20" Stroke="{StaticResource Ember}" StrokeThickness="2"/><Ellipse x:Name="LayoutDotNormal" Width="10" Height="10" Fill="{StaticResource Ember}" Visibility="Visible"/></Grid>
+                  </Grid>
+                  <Border Grid.Row="1" Background="#0F1116" BorderBrush="{StaticResource Line}" BorderThickness="1" CornerRadius="10" Margin="0,14,0,0"><Viewbox><Canvas Width="230" Height="110"><Rectangle Canvas.Left="8" Canvas.Top="8" Width="214" Height="10" RadiusX="3" RadiusY="3" Fill="#2E333D"/><Rectangle Canvas.Left="8" Canvas.Top="26" Width="48" Height="76" RadiusX="3" RadiusY="3" Fill="#2E333D"/><Rectangle Canvas.Left="14" Canvas.Top="34" Width="36" Height="6" RadiusX="3" RadiusY="3" Fill="#FF8A3D"/><Rectangle Canvas.Left="14" Canvas.Top="46" Width="36" Height="6" RadiusX="3" RadiusY="3" Fill="#4A5160"/><Rectangle Canvas.Left="14" Canvas.Top="58" Width="36" Height="6" RadiusX="3" RadiusY="3" Fill="#4A5160"/><Rectangle Canvas.Left="14" Canvas.Top="70" Width="36" Height="6" RadiusX="3" RadiusY="3" Fill="#4A5160"/><Rectangle Canvas.Left="14" Canvas.Top="82" Width="36" Height="6" RadiusX="3" RadiusY="3" Fill="#4A5160"/><Rectangle Canvas.Left="64" Canvas.Top="26" Width="158" Height="38" RadiusX="3" RadiusY="3" Fill="#2E333D"/><Rectangle Canvas.Left="72" Canvas.Top="33" Width="62" Height="6" RadiusX="3" RadiusY="3" Fill="#4A5160"/><Rectangle Canvas.Left="72" Canvas.Top="46" Width="40" Height="10" RadiusX="3" RadiusY="3" Fill="#FF8A3D"/><Rectangle Canvas.Left="184" Canvas.Top="32" Width="26" Height="26" RadiusX="3" RadiusY="3" Fill="#7A4A2C"/><Rectangle Canvas.Left="64" Canvas.Top="72" Width="34" Height="12" RadiusX="3" RadiusY="3" Fill="#2E333D"/><Rectangle Canvas.Left="105" Canvas.Top="72" Width="34" Height="12" RadiusX="3" RadiusY="3" Fill="#2E333D"/><Rectangle Canvas.Left="146" Canvas.Top="72" Width="34" Height="12" RadiusX="3" RadiusY="3" Fill="#2E333D"/><Rectangle Canvas.Left="187" Canvas.Top="72" Width="35" Height="12" RadiusX="3" RadiusY="3" Fill="#2E333D"/><Rectangle Canvas.Left="64" Canvas.Top="88" Width="75" Height="14" RadiusX="3" RadiusY="3" Fill="#2E333D"/><Rectangle Canvas.Left="146" Canvas.Top="88" Width="76" Height="14" RadiusX="3" RadiusY="3" Fill="#2E333D"/></Canvas></Viewbox></Border>
+                  <StackPanel Grid.Row="2" Margin="0,16,0,18">
+                    <TextBlock Text="Your everyday workspace." FontSize="15.5" FontWeight="SemiBold" TextWrapping="Wrap" Margin="0,0,0,4"/>
+                    <DockPanel Margin="0,7,0,0"><Path DockPanel.Dock="Left" Data="M4 10.5l4 4 8-9" Stroke="#5FD39A" StrokeThickness="1.8" StrokeLineJoin="Round" StrokeStartLineCap="Round" StrokeEndLineCap="Round" Width="20" Height="20" Margin="-2,0,7,0" VerticalAlignment="Top"/><TextBlock Text="A menu at the side" Foreground="{StaticResource Soft}" FontSize="14" TextWrapping="Wrap"/></DockPanel>
+                    <DockPanel Margin="0,7,0,0"><Path DockPanel.Dock="Left" Data="M4 10.5l4 4 8-9" Stroke="#5FD39A" StrokeThickness="1.8" StrokeLineJoin="Round" StrokeStartLineCap="Round" StrokeEndLineCap="Round" Width="20" Height="20" Margin="-2,0,7,0" VerticalAlignment="Top"/><TextBlock Text="Model and next step together" Foreground="{StaticResource Soft}" FontSize="14" TextWrapping="Wrap"/></DockPanel>
+                    <DockPanel Margin="0,7,0,0"><Path DockPanel.Dock="Left" Data="M4 10.5l4 4 8-9" Stroke="#5FD39A" StrokeThickness="1.8" StrokeLineJoin="Round" StrokeStartLineCap="Round" StrokeEndLineCap="Round" Width="20" Height="20" Margin="-2,0,7,0" VerticalAlignment="Top"/><TextBlock Text="Four tasks close at hand" Foreground="{StaticResource Soft}" FontSize="14" TextWrapping="Wrap"/></DockPanel>
+                  </StackPanel>
+                  <RadioButton x:Name="UseNormal" Grid.Row="3" GroupName="layoutview" Style="{StaticResource LayoutOption}" Content="Use Normal" IsChecked="True" AutomationProperties.HelpText="Your everyday workspace."/>
+                </Grid>
+              </Border>
+              <Border x:Name="LayoutCardDeveloper" Style="{StaticResource Card}" CornerRadius="16" Padding="20,18" Width="340" Margin="0,0,0,14">
+                <Grid>
+                  <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+                  <Grid>
+                    <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                    <TextBlock Text="Developer" Style="{StaticResource H2}" FontSize="20" Margin="0"/>
+                    <TextBlock x:Name="LayoutNowDeveloper" Grid.Column="1" Text="Current layout" Foreground="{StaticResource Ember}" FontSize="12.5" Margin="8,0,0,0" VerticalAlignment="Center" Visibility="Hidden"/>
+                    <Grid Grid.Column="2" Margin="8,0,0,0" VerticalAlignment="Center"><Ellipse x:Name="LayoutRingDeveloper" Width="20" Height="20" Stroke="{StaticResource Muted}" StrokeThickness="2"/><Ellipse x:Name="LayoutDotDeveloper" Width="10" Height="10" Fill="{StaticResource Ember}" Visibility="Hidden"/></Grid>
+                  </Grid>
+                  <Border Grid.Row="1" Background="#0F1116" BorderBrush="{StaticResource Line}" BorderThickness="1" CornerRadius="10" Margin="0,14,0,0"><Viewbox><Canvas Width="230" Height="110"><Rectangle Canvas.Left="8" Canvas.Top="8" Width="214" Height="10" RadiusX="3" RadiusY="3" Fill="#2E333D"/><Rectangle Canvas.Left="8" Canvas.Top="26" Width="18" Height="76" RadiusX="3" RadiusY="3" Fill="#2E333D"/><Rectangle Canvas.Left="12" Canvas.Top="32" Width="10" Height="8" RadiusX="3" RadiusY="3" Fill="#FF8A3D"/><Rectangle Canvas.Left="12" Canvas.Top="46" Width="10" Height="8" RadiusX="3" RadiusY="3" Fill="#4A5160"/><Rectangle Canvas.Left="12" Canvas.Top="60" Width="10" Height="8" RadiusX="3" RadiusY="3" Fill="#4A5160"/><Rectangle Canvas.Left="12" Canvas.Top="74" Width="10" Height="8" RadiusX="3" RadiusY="3" Fill="#4A5160"/><Rectangle Canvas.Left="12" Canvas.Top="88" Width="10" Height="8" RadiusX="3" RadiusY="3" Fill="#4A5160"/><Rectangle Canvas.Left="34" Canvas.Top="26" Width="128" Height="38" RadiusX="3" RadiusY="3" Fill="#2E333D"/><Rectangle Canvas.Left="42" Canvas.Top="33" Width="50" Height="6" RadiusX="3" RadiusY="3" Fill="#4A5160"/><Rectangle Canvas.Left="42" Canvas.Top="46" Width="36" Height="10" RadiusX="3" RadiusY="3" Fill="#FF8A3D"/><Rectangle Canvas.Left="130" Canvas.Top="33" Width="24" Height="24" RadiusX="3" RadiusY="3" Fill="#7A4A2C"/><Rectangle Canvas.Left="34" Canvas.Top="72" Width="28" Height="12" RadiusX="3" RadiusY="3" Fill="#2E333D"/><Rectangle Canvas.Left="67" Canvas.Top="72" Width="28" Height="12" RadiusX="3" RadiusY="3" Fill="#2E333D"/><Rectangle Canvas.Left="100" Canvas.Top="72" Width="28" Height="12" RadiusX="3" RadiusY="3" Fill="#2E333D"/><Rectangle Canvas.Left="133" Canvas.Top="72" Width="29" Height="12" RadiusX="3" RadiusY="3" Fill="#2E333D"/><Rectangle Canvas.Left="34" Canvas.Top="88" Width="61" Height="14" RadiusX="3" RadiusY="3" Fill="#2E333D"/><Rectangle Canvas.Left="100" Canvas.Top="88" Width="62" Height="14" RadiusX="3" RadiusY="3" Fill="#2E333D"/><Rectangle Canvas.Left="170" Canvas.Top="26" Width="52" Height="76" RadiusX="3" RadiusY="3" Fill="#2E333D"/><Rectangle Canvas.Left="176" Canvas.Top="34" Width="40" Height="5" RadiusX="3" RadiusY="3" Fill="#4A5160"/><Rectangle Canvas.Left="176" Canvas.Top="45" Width="40" Height="5" RadiusX="3" RadiusY="3" Fill="#4A5160"/><Rectangle Canvas.Left="176" Canvas.Top="56" Width="40" Height="5" RadiusX="3" RadiusY="3" Fill="#4A5160"/><Rectangle Canvas.Left="176" Canvas.Top="67" Width="40" Height="5" RadiusX="3" RadiusY="3" Fill="#4A5160"/><Rectangle Canvas.Left="176" Canvas.Top="84" Width="26" Height="10" RadiusX="3" RadiusY="3" Fill="#FF8A3D"/></Canvas></Viewbox></Border>
+                  <StackPanel Grid.Row="2" Margin="0,16,0,18">
+                    <TextBlock Text="Details beside your work." FontSize="15.5" FontWeight="SemiBold" TextWrapping="Wrap" Margin="0,0,0,4"/>
+                    <DockPanel Margin="0,7,0,0"><Path DockPanel.Dock="Left" Data="M4 10.5l4 4 8-9" Stroke="#5FD39A" StrokeThickness="1.8" StrokeLineJoin="Round" StrokeStartLineCap="Round" StrokeEndLineCap="Round" Width="20" Height="20" Margin="-2,0,7,0" VerticalAlignment="Top"/><TextBlock Text="A narrow menu" Foreground="{StaticResource Soft}" FontSize="14" TextWrapping="Wrap"/></DockPanel>
+                    <DockPanel Margin="0,7,0,0"><Path DockPanel.Dock="Left" Data="M4 10.5l4 4 8-9" Stroke="#5FD39A" StrokeThickness="1.8" StrokeLineJoin="Round" StrokeStartLineCap="Round" StrokeEndLineCap="Round" Width="20" Height="20" Margin="-2,0,7,0" VerticalAlignment="Top"/><TextBlock Text="The server settings beside the model" Foreground="{StaticResource Soft}" FontSize="14" TextWrapping="Wrap"/></DockPanel>
+                    <DockPanel Margin="0,7,0,0"><Path DockPanel.Dock="Left" Data="M4 10.5l4 4 8-9" Stroke="#5FD39A" StrokeThickness="1.8" StrokeLineJoin="Round" StrokeStartLineCap="Round" StrokeEndLineCap="Round" Width="20" Height="20" Margin="-2,0,7,0" VerticalAlignment="Top"/><TextBlock Text="The same four tasks" Foreground="{StaticResource Soft}" FontSize="14" TextWrapping="Wrap"/></DockPanel>
+                  </StackPanel>
+                  <RadioButton x:Name="UseDeveloper" Grid.Row="3" GroupName="layoutview" Style="{StaticResource LayoutOption}" Content="Use Developer" AutomationProperties.HelpText="Details beside your work."/>
+                </Grid>
+              </Border>
             </WrapPanel>
-            <Border Background="#14261E" BorderBrush="#2B5A44" BorderThickness="1" CornerRadius="12" Padding="18,12" Margin="0,0,14,14">
-              <StackPanel>
-                <TextBlock Text="Switch at any time" FontWeight="SemiBold" TextWrapping="Wrap"/>
-                <TextBlock Text="Your model, your settings and work that runs stay as they are. A change of layout starts nothing." Foreground="{StaticResource Soft}" TextWrapping="Wrap" Margin="0,4,0,0"/>
-              </StackPanel>
+            <Border Background="#14261E" BorderBrush="#2B5A44" BorderThickness="1" CornerRadius="13" Padding="18,13" Margin="0,4,14,14">
+              <DockPanel>
+                <Path DockPanel.Dock="Left" Data="M10 2.5 16.5 5v5c0 4-2.7 6.3-6.5 7.5C6.2 16.3 3.5 14 3.5 10V5zM7 9.8l2.2 2.2 4-4.4" Stroke="#5FD39A" StrokeThickness="1.6" StrokeLineJoin="Round" StrokeStartLineCap="Round" StrokeEndLineCap="Round" Width="20" Height="20" Margin="0,1,14,0" VerticalAlignment="Top"/>
+                <StackPanel>
+                  <TextBlock Text="Switch at any time" FontWeight="SemiBold" TextWrapping="Wrap"/>
+                  <TextBlock Text="Your model, your settings and work that runs stay as they are. A change of layout starts nothing." Foreground="{StaticResource Soft}" TextWrapping="Wrap" Margin="0,4,0,0"/>
+                </StackPanel>
+              </DockPanel>
             </Border>
           </StackPanel>
         </ScrollViewer>
+        <!-- The inspector of Developer for the views over the page. There is only this one: Set-ViewDetails puts it into the view that is open, here beside the layouts. It has
+             the parts of the one of Home, and Update-HomeDetails fills both. The button that leads to System resources comes new with each opening. -->
+        <ScrollViewer x:Name="LayoutAsideScroll" Grid.Column="1" Width="274" VerticalScrollBarVisibility="Auto" Focusable="False" Visibility="Collapsed">
+          <Border x:Name="LayoutAside" Margin="0,22,0,8" HorizontalAlignment="Left" VerticalAlignment="Top">
+            <Border x:Name="ViewDetails" Style="{StaticResource Card}" Width="248" Margin="0,0,0,14" VerticalAlignment="Top" Visibility="Collapsed">
+              <WrapPanel Margin="0,0,0,-14">
+                <Border><StackPanel>
+                  <DockPanel>
+                    <Path DockPanel.Dock="Right" Data="M1 2h14v11h-14zM4 5.5l2.2 2-2.2 2M8 10h4" Width="16" Height="15" Stroke="{StaticResource Muted}" StrokeThickness="1.2" StrokeLineJoin="Round"/>
+                    <TextBlock Text="INSPECTOR" Style="{StaticResource Cap}" VerticalAlignment="Center" AutomationProperties.Name="Inspector"/>
+                  </DockPanel>
+                  <TextBlock Text="Server context" Style="{StaticResource H2}" Margin="0,6,0,3"/>
+                  <TextBlock x:Name="ViewDetailsText" Text="The next start uses these values." Style="{StaticResource Hint}"/>
+                  <DockPanel Margin="0,6,0,0"><TextBlock Text="llama.cpp" DockPanel.Dock="Left" Foreground="{StaticResource Muted}" Margin="0,0,10,0"/><TextBlock x:Name="ViewEngine" Text="-" TextWrapping="Wrap" TextAlignment="Right"/></DockPanel>
+                  <DockPanel Margin="0,6,0,0"><TextBlock Text="Context" DockPanel.Dock="Left" Foreground="{StaticResource Muted}" Margin="0,0,10,0"/><TextBlock x:Name="ViewCtx" Text="-" TextWrapping="Wrap" TextAlignment="Right"/></DockPanel>
+                  <DockPanel Margin="0,6,0,0"><TextBlock Text="GPU layers" DockPanel.Dock="Left" Foreground="{StaticResource Muted}" Margin="0,0,10,0"/><TextBlock x:Name="ViewLayers" Text="-" TextWrapping="Wrap" TextAlignment="Right"/></DockPanel>
+                  <DockPanel Margin="0,6,0,0"><TextBlock Text="Threads" DockPanel.Dock="Left" Foreground="{StaticResource Muted}" Margin="0,0,10,0"/><TextBlock x:Name="ViewThreads" Text="-" TextWrapping="Wrap" TextAlignment="Right"/></DockPanel>
+                  <DockPanel Margin="0,6,0,0"><TextBlock Text="Slots" DockPanel.Dock="Left" Foreground="{StaticResource Muted}" Margin="0,0,10,0"/><TextBlock x:Name="ViewSlots" Text="-" TextWrapping="Wrap" TextAlignment="Right"/></DockPanel>
+                  <DockPanel Margin="0,6,0,0"><TextBlock Text="Port" DockPanel.Dock="Left" Foreground="{StaticResource Muted}" Margin="0,0,10,0"/><TextBlock x:Name="ViewPort" Text="-" TextWrapping="Wrap" TextAlignment="Right"/></DockPanel>
+                </StackPanel></Border>
+                <Border BorderBrush="{StaticResource Line}"><StackPanel>
+                  <TextBlock Text="Preview of the next start" Style="{StaticResource Hint}"/>
+                  <Border Background="{StaticResource Bg}" BorderBrush="{StaticResource Line}" BorderThickness="1" CornerRadius="10" Padding="12,8" Margin="0,8,0,0">
+                    <TextBlock x:Name="ViewPreview" Text="" FontFamily="{StaticResource Mono}" FontSize="12" LineHeight="18" LineStackingStrategy="BlockLineHeight" Foreground="{StaticResource Soft}" TextWrapping="Wrap"/>
+                  </Border>
+                  <TextBlock x:Name="ViewPreviewText" Text="" Style="{StaticResource Hint}" Margin="0,6,0,0"/>
+                </StackPanel></Border>
+                <Border BorderBrush="{StaticResource Line}"><StackPanel>
+                  <Grid><Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                    <TextBlock Text="MEMORY" Style="{StaticResource Cap}" VerticalAlignment="Center" AutomationProperties.Name="Memory"/>
+                    <Border x:Name="ViewMemoryHold" Grid.Column="1" Margin="0,0,-6,0"/>
+                  </Grid>
+                  <Grid Margin="0,4,0,0"><Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                    <TextBlock Text="GPU used" Foreground="{StaticResource Muted}" TextWrapping="Wrap" Margin="0,0,10,0"/>
+                    <TextBlock x:Name="ViewMeterGpu" Grid.Column="1" Text="Not read yet" FontFamily="{StaticResource Mono}" FontSize="12.5" Foreground="{StaticResource Soft}" VerticalAlignment="Center"/>
+                  </Grid>
+                  <ProgressBar x:Name="ViewMeterGpuBar" Height="6" Minimum="0" Maximum="100" Value="0" Background="{StaticResource Line}" Foreground="#7FA8FF" BorderThickness="0" Margin="0,4,0,0" Visibility="Collapsed" AutomationProperties.Name="Graphics card memory in use"/>
+                  <TextBlock x:Name="ViewMeterGpuRest" Text="" Style="{StaticResource Cap}" TextWrapping="Wrap" Margin="0,2,0,0" Visibility="Collapsed"/>
+                  <Grid Margin="0,8,0,0"><Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                    <TextBlock Text="RAM available" Foreground="{StaticResource Muted}" TextWrapping="Wrap" Margin="0,0,10,0"/>
+                    <TextBlock x:Name="ViewMeterRam" Grid.Column="1" Text="Not read yet" FontFamily="{StaticResource Mono}" FontSize="12.5" Foreground="{StaticResource Soft}" VerticalAlignment="Center"/>
+                  </Grid>
+                  <ProgressBar x:Name="ViewMeterRamBar" Height="6" Minimum="0" Maximum="100" Value="0" Background="{StaticResource Line}" Foreground="#B79CFF" BorderThickness="0" Margin="0,4,0,0" Visibility="Collapsed" AutomationProperties.Name="Available RAM"/>
+                  <TextBlock x:Name="ViewMeterRamRest" Text="" Style="{StaticResource Cap}" TextWrapping="Wrap" Margin="0,2,0,0" Visibility="Collapsed"/>
+                  <Grid Margin="0,8,0,0"><Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                    <TextBlock Text="Windows commit" Foreground="{StaticResource Muted}" TextWrapping="Wrap" Margin="0,0,10,0"/>
+                    <TextBlock x:Name="ViewMeterCommit" Grid.Column="1" Text="Not read yet" FontFamily="{StaticResource Mono}" FontSize="12.5" Foreground="{StaticResource Soft}" VerticalAlignment="Center"/>
+                  </Grid>
+                  <ProgressBar x:Name="ViewMeterCommitBar" Height="6" Minimum="0" Maximum="100" Value="0" Background="{StaticResource Line}" Foreground="{StaticResource Ember}" BorderThickness="0" Margin="0,4,0,0" Visibility="Collapsed" AutomationProperties.Name="Windows commit in use"/>
+                  <TextBlock x:Name="ViewMeterCommitRest" Text="" Style="{StaticResource Cap}" TextWrapping="Wrap" Margin="0,2,0,0" Visibility="Collapsed"/>
+                  <TextBlock x:Name="ViewMetersText" Text="" Style="{StaticResource Hint}" Margin="0,10,0,0"/>
+                </StackPanel></Border>
+              </WrapPanel>
+            </Border>
+          </Border>
+        </ScrollViewer>
       </Grid>
 
-      <!-- Choose a model and Quick actions lie over the open page too, one of the three views at a time (Open-HomeView) -->
+      <!-- Choose a model and Quick actions lie over the open page too, one of the three views at a time (Open-HomeView). The part named Aside of each view holds the inspector of
+           Developer, beside the task or below it (Set-ViewFit). The marked model is beside the list, or below it where the window is narrow (Set-ModelFit). Beside each other the two
+           scroll by themselves, so Choose a model scrolls as a whole only for what is below them. -->
       <Grid x:Name="ModelView" Visibility="Collapsed" Background="{StaticResource Bg}">
-        <Grid x:Name="ModelViewPart" Margin="26,22,12,8">
-          <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
-          <Grid.ColumnDefinitions><ColumnDefinition Width="3*"/><ColumnDefinition Width="2*"/></Grid.ColumnDefinitions>
+        <ScrollViewer x:Name="ModelScroll" VerticalScrollBarVisibility="Disabled" Focusable="False"><Grid Margin="26,22,12,8">
+        <Grid.RowDefinitions><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions><Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+        <Grid x:Name="ModelViewPart">
+          <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+          <Grid.ColumnDefinitions><ColumnDefinition Width="59*"/><ColumnDefinition Width="41*"/></Grid.ColumnDefinitions>
           <DockPanel Grid.ColumnSpan="2" Margin="0,0,14,16">
             <Border x:Name="ModelBrowseHold" DockPanel.Dock="Right" Margin="16,0,0,0" VerticalAlignment="Top"/>
             <StackPanel>
@@ -1528,12 +1824,11 @@ function Get-Models([string]$dir, [switch]$LocalList) {
               <TextBlock Text="Mark a model, then use it for the next start. This starts nothing." Foreground="{StaticResource Muted}" TextWrapping="Wrap" Margin="0,3,0,0"/>
             </StackPanel>
           </DockPanel>
-          <Border Grid.Row="1" Style="{StaticResource Card}" Margin="0,0,14,14" VerticalAlignment="Top">
+          <Border x:Name="ModelListCard" Grid.Row="1" Style="{StaticResource Card}" Margin="0,0,18,14">
             <Grid>
               <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
-              <DockPanel><Path DockPanel.Dock="Left" Data="M8.5 3a5.5 5.5 0 1 1 0 11a5.5 5.5 0 1 1 0-11M12.6 12.6 17 17" Stroke="{StaticResource Muted}" StrokeThickness="1.6" StrokeStartLineCap="Round" StrokeEndLineCap="Round" Width="20" Height="20" Margin="0,0,10,0" VerticalAlignment="Center"/>
-                <TextBox x:Name="ModelFind" AutomationProperties.Name="Search models" AutomationProperties.HelpText="Shows the models that hold these words." ToolTip="Search models"/></DockPanel>
-              <TextBlock Grid.Row="1" Text="INSTALLED" Style="{StaticResource Cap}" Margin="4,14,0,6"/>
+              <TextBox x:Name="ModelFind" Style="{StaticResource FindBox}" Tag="Search installed models" AutomationProperties.Name="Search models" AutomationProperties.HelpText="Shows the models that hold these words." ToolTip="Search models"/>
+              <TextBlock Grid.Row="1" Text="INSTALLED" Style="{StaticResource Cap}" Margin="4,12,0,4"/>
               <TextBlock x:Name="ModelNone" Grid.Row="2" Text="" Foreground="{StaticResource Soft}" TextWrapping="Wrap" Margin="4,4,0,8" Visibility="Collapsed"/>
               <ListBox x:Name="ModelList" Grid.Row="2" AutomationProperties.Name="Installed models" AutomationProperties.HelpText="The arrows mark a model. They change nothing else." Background="Transparent" BorderThickness="0" Foreground="{StaticResource Text}" FocusVisualStyle="{StaticResource ShellFocus}" SelectionMode="Single" IsTabStop="True" KeyboardNavigation.TabNavigation="Once">
                 <ListBox.Template><ControlTemplate TargetType="ListBox"><ScrollViewer Focusable="False" CanContentScroll="False" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"><ItemsPresenter Margin="4,4,8,0"/></ScrollViewer></ControlTemplate></ListBox.Template>
@@ -1541,29 +1836,35 @@ function Get-Models([string]$dir, [switch]$LocalList) {
               </ListBox>
             </Grid>
           </Border>
-          <Border Grid.Row="1" Grid.Column="1" Style="{StaticResource Card}" Margin="0,0,14,14" VerticalAlignment="Top">
-            <DockPanel>
-              <WrapPanel DockPanel.Dock="Bottom" Margin="0,8,0,0">
+          <Border x:Name="ModelMarkCard" Grid.Row="1" Grid.Column="1" Style="{StaticResource Card}" Margin="0,0,14,14">
+            <!-- Tab comes to the words before the buttons, which are first here because they are at the foot of the card -->
+            <DockPanel KeyboardNavigation.TabNavigation="Local">
+              <WrapPanel x:Name="ModelWays" DockPanel.Dock="Bottom" Margin="0,8,0,0" VerticalAlignment="Top">
                 <Border x:Name="ModelUseHold" Margin="0,8,8,0"/>
                 <Border x:Name="ModelCancelHold" Margin="0,8,0,0"/>
               </WrapPanel>
-              <ScrollViewer VerticalScrollBarVisibility="Auto" Focusable="False">
-                <StackPanel>
-                  <Image x:Name="ArtInference2" Width="112" Height="112" HorizontalAlignment="Left" Stretch="Uniform" AutomationProperties.Name="A drawing of a computer chip"/>
-                  <TextBlock Text="MARKED" Foreground="#7FA8FF" FontSize="11.5" FontWeight="SemiBold" Margin="0,8,0,0"/>
-                  <TextBlock x:Name="ModelViewName" Text="Mark a model" FontFamily="{StaticResource Head}" FontSize="17" FontWeight="SemiBold" TextWrapping="Wrap" Margin="0,4,0,0"/>
-                  <TextBlock x:Name="ModelViewFacts" Text="" Foreground="{StaticResource Soft}" TextWrapping="Wrap" Margin="0,4,0,0" Visibility="Collapsed"/>
-                  <TextBlock x:Name="ModelViewText" Text="" Foreground="{StaticResource Muted}" TextWrapping="Wrap" Margin="0,8,0,0" AutomationProperties.LiveSetting="Assertive"/>
-                  <TextBlock x:Name="ModelViewTech" Text="" Style="{StaticResource Hint}" Margin="0,12,0,0" Visibility="Collapsed"/>
-                </StackPanel>
+              <ScrollViewer x:Name="ModelMarkScroll" Style="{StaticResource EdgeScroll}" VerticalScrollBarVisibility="Auto" TabIndex="0" AutomationProperties.Name="Text of the marked model">
+                <DockPanel>
+                  <Image x:Name="ArtInference2" DockPanel.Dock="Top" Width="245" Height="245" Margin="0,0,0,12" VerticalAlignment="Top" Stretch="Uniform" AutomationProperties.Name="A drawing of a computer chip"/>
+                  <StackPanel VerticalAlignment="Top">
+                    <TextBlock Text="MARKED" Foreground="#7FA8FF" FontSize="11.5" FontWeight="SemiBold"/>
+                    <TextBlock x:Name="ModelViewName" Text="Mark a model" FontFamily="{StaticResource Head}" FontSize="20" FontWeight="SemiBold" TextWrapping="Wrap" Margin="0,3,0,0"/>
+                    <TextBlock x:Name="ModelViewFacts" Text="" Foreground="{StaticResource Soft}" TextWrapping="Wrap" Margin="0,4,0,0" Visibility="Collapsed"/>
+                    <TextBlock x:Name="ModelViewText" Text="" Foreground="{StaticResource Muted}" FontSize="14" LineHeight="21" TextWrapping="Wrap" Margin="0,8,0,0" AutomationProperties.LiveSetting="Assertive"/>
+                    <TextBlock x:Name="ModelViewTech" Text="" Style="{StaticResource Hint}" Margin="0,12,0,0" Visibility="Collapsed"/>
+                  </StackPanel>
+                </DockPanel>
               </ScrollViewer>
             </DockPanel>
           </Border>
         </Grid>
+        <Border x:Name="ModelAside" VerticalAlignment="Top"/>
+        </Grid></ScrollViewer>
       </Grid>
       <Grid x:Name="ActionsView" Visibility="Collapsed" Background="{StaticResource Bg}">
-        <ScrollViewer x:Name="ActionsScroll" VerticalScrollBarVisibility="Auto" Focusable="False">
-          <StackPanel x:Name="ActionsViewPart" Margin="26,22,12,8">
+        <ScrollViewer x:Name="ActionsScroll" VerticalScrollBarVisibility="Auto" Focusable="False"><Grid Margin="26,22,12,8">
+          <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions><Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+          <StackPanel x:Name="ActionsViewPart" VerticalAlignment="Top">
             <DockPanel Margin="0,0,14,16">
               <Border x:Name="ActionsBackHold" DockPanel.Dock="Right" Margin="16,0,0,0" VerticalAlignment="Top"/>
               <StackPanel>
@@ -1573,22 +1874,26 @@ function Get-Models([string]$dir, [switch]$LocalList) {
             </DockPanel>
             <Border Style="{StaticResource Card}" Margin="0,0,14,14">
               <StackPanel>
-                <DockPanel><Path DockPanel.Dock="Left" Data="M8.5 3a5.5 5.5 0 1 1 0 11a5.5 5.5 0 1 1 0-11M12.6 12.6 17 17" Stroke="{StaticResource Muted}" StrokeThickness="1.6" StrokeStartLineCap="Round" StrokeEndLineCap="Round" Width="20" Height="20" Margin="0,0,10,0" VerticalAlignment="Center"/>
-                  <TextBox x:Name="ActionsFind" AutomationProperties.Name="Search actions" AutomationProperties.HelpText="Shows the actions that hold these words. Return opens the one that is left." ToolTip="Search actions"/></DockPanel>
+                <TextBox x:Name="ActionsFind" Style="{StaticResource FindBox}" Tag="Find a page or an action" AutomationProperties.Name="Search actions" AutomationProperties.HelpText="Shows the actions that hold these words. Return opens the one that is left." ToolTip="Search actions"/>
                 <TextBlock x:Name="ActionsNote" Text="" Foreground="#FFB27D" TextWrapping="Wrap" Margin="4,12,0,0" Visibility="Collapsed" AutomationProperties.LiveSetting="Assertive"/>
                 <TextBlock x:Name="ActionsNone" Text="No action fits this search." Foreground="{StaticResource Soft}" TextWrapping="Wrap" Margin="4,16,0,8" Visibility="Collapsed"/>
-                <WrapPanel x:Name="ActionsGroups" Margin="0,16,0,0"/>
+                <Grid x:Name="ActionsGroups" Margin="0,18,0,0">
+                  <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
+                  <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="28"/><ColumnDefinition Width="*"/><ColumnDefinition Width="28"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+                </Grid>
                 <TextBlock x:Name="ActionsTech" Text="" Style="{StaticResource Hint}" Margin="4,8,0,0" Visibility="Collapsed"/>
                 <TextBlock Text="Select an action to open it. Typed words only search." Style="{StaticResource Hint}" Margin="4,8,0,0"/>
               </StackPanel>
             </Border>
           </StackPanel>
-        </ScrollViewer>
+          <Border x:Name="ActionsAside" VerticalAlignment="Top"/>
+        </Grid></ScrollViewer>
       </Grid>
       <!-- Activity and System resources: two more views over the page (Open-HomeView). The title and the way back share one part with all the rest. -->
       <Grid x:Name="ActivityView" Visibility="Collapsed" Background="{StaticResource Bg}">
-        <ScrollViewer x:Name="ActivityScroll" VerticalScrollBarVisibility="Auto" Focusable="False">
-          <Grid x:Name="ActivityViewPart" Margin="26,22,12,8">
+        <ScrollViewer x:Name="ActivityScroll" VerticalScrollBarVisibility="Auto" Focusable="False"><Grid Margin="26,22,12,8">
+          <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions><Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+          <Grid x:Name="ActivityViewPart" VerticalAlignment="Top">
             <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
             <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
             <StackPanel Margin="0,0,0,16">
@@ -1600,80 +1905,83 @@ function Get-Models([string]$dir, [switch]$LocalList) {
             <Border Grid.Row="1" Grid.ColumnSpan="3" Style="{StaticResource Card}" Margin="0,0,14,14">
               <StackPanel>
                 <DockPanel><Border x:Name="ActivityLogHold" DockPanel.Dock="Right" Margin="12,0,0,0" VerticalAlignment="Center"/>
+                  <Path Style="{StaticResource LineIcon}" Data="M10 3a7 7 0 1 0 0 14 7 7 0 0 0 0-14zM10 6v4l3 2" Stroke="{StaticResource Ember}" Margin="0,0,10,0"/>
                   <TextBlock Text="What Forge knows now" Style="{StaticResource H2}" Margin="0" TextWrapping="Wrap" VerticalAlignment="Center"/></DockPanel>
-                <TextBlock x:Name="ActivityNote" Text="" Foreground="#FFB27D" TextWrapping="Wrap" Margin="0,10,0,0" Visibility="Collapsed" AutomationProperties.LiveSetting="Assertive"/>
+                <TextBlock x:Name="ActivityNote" Text="" Foreground="#FFB27D" TextWrapping="Wrap" MaxWidth="640" HorizontalAlignment="Left" Margin="0,10,0,0" Visibility="Collapsed" AutomationProperties.LiveSetting="Assertive"/>
                 <StackPanel x:Name="ActivityRows"/>
-                <TextBlock Text="A record opens its page and starts nothing. The page shows what is there now. A dataset is in Favorites only when you added it there." Style="{StaticResource Hint}" Margin="0,14,0,0"/>
+                <TextBlock Text="A record opens its page and starts nothing. The page shows what is there now. A dataset is in Favorites only when you added it there. Where no time is shown, the time is not known." Style="{StaticResource Hint}" MaxWidth="580" HorizontalAlignment="Left" Margin="0,16,0,0"/>
               </StackPanel>
             </Border>
           </Grid>
-        </ScrollViewer>
+          <Border x:Name="ActivityAside" VerticalAlignment="Top"/>
+        </Grid></ScrollViewer>
       </Grid>
       <Grid x:Name="ResourcesView" Visibility="Collapsed" Background="{StaticResource Bg}">
-        <ScrollViewer x:Name="ResourcesScroll" VerticalScrollBarVisibility="Auto" Focusable="False">
-          <Grid x:Name="ResourcesViewPart" Margin="26,22,12,8">
-            <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+        <ScrollViewer x:Name="ResourcesScroll" VerticalScrollBarVisibility="Auto" Focusable="False"><Grid Margin="26,22,12,8">
+          <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions><Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+          <Grid x:Name="ResourcesViewPart" VerticalAlignment="Top">
+            <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
             <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
             <StackPanel Margin="0,0,0,16">
               <TextBlock Text="System resources" Style="{StaticResource H1}" TextWrapping="Wrap"/>
               <TextBlock Text="Check the three limits separately before you load a model." Foreground="{StaticResource Muted}" TextWrapping="Wrap" Margin="0,3,0,0"/>
             </StackPanel>
             <Border x:Name="ResourcesBackHold" Grid.Column="1" Margin="16,0,14,0" VerticalAlignment="Top"/>
-            <UniformGrid Grid.Row="1" Grid.ColumnSpan="2" Columns="3">
+            <UniformGrid x:Name="ResourcesCards" Grid.Row="1" Grid.ColumnSpan="2" Columns="3">
                 <Border Style="{StaticResource Card}" Margin="0,0,14,14">
                   <StackPanel>
                     <DockPanel><Ellipse DockPanel.Dock="Left" Width="9" Height="9" Fill="#7FA8FF" Margin="0,0,9,0" VerticalAlignment="Center"/><TextBlock Text="GPU memory" Style="{StaticResource H2}" Margin="0" TextWrapping="Wrap"/></DockPanel>
-                    <TextBlock x:Name="GpuCardText" Text="Not read yet" FontFamily="{StaticResource Head}" FontSize="22" FontWeight="SemiBold" TextWrapping="Wrap" Margin="0,12,0,0"/>
-                    <TextBlock x:Name="GpuCardNote" Text="" Foreground="{StaticResource Soft}" TextWrapping="Wrap" Margin="0,4,0,0" Visibility="Collapsed"/>
+                    <TextBlock x:Name="GpuCardText" Text="Not read yet" FontFamily="{StaticResource Head}" FontSize="27" FontWeight="SemiBold" TextWrapping="Wrap" Margin="0,12,0,0"/>
+                    <TextBlock x:Name="GpuCardNote" Text="" Foreground="{StaticResource Soft}" FontSize="15" TextWrapping="Wrap" Margin="0,4,0,0" Visibility="Collapsed"/>
                     <ProgressBar x:Name="GpuCardBar" Height="6" Minimum="0" Maximum="100" Value="0" Background="{StaticResource Line}" Foreground="#7FA8FF" BorderThickness="0" Margin="0,12,0,0" AutomationProperties.Name="GPU memory in use"/>
                     <TextBlock x:Name="GpuCardMore" Text="" Style="{StaticResource Hint}" Margin="0,12,0,0" Visibility="Collapsed"/>
+                    <TextBlock x:Name="GpuCardFree" Text="Free GPU memory is an estimate. The driver may reserve some of it." Style="{StaticResource Hint}" Margin="0,8,0,0" Visibility="Collapsed"/>
                   </StackPanel>
                 </Border>
                 <Border Style="{StaticResource Card}" Margin="0,0,14,14">
                   <StackPanel>
                     <DockPanel><Ellipse DockPanel.Dock="Left" Width="9" Height="9" Fill="#FF8A3D" Margin="0,0,9,0" VerticalAlignment="Center"/><TextBlock Text="Windows commit" Style="{StaticResource H2}" Margin="0" TextWrapping="Wrap"/></DockPanel>
-                    <TextBlock x:Name="CommitCardText" Text="Not read yet" FontFamily="{StaticResource Head}" FontSize="22" FontWeight="SemiBold" TextWrapping="Wrap" Margin="0,12,0,0"/>
-                    <TextBlock x:Name="CommitCardNote" Text="" Foreground="{StaticResource Soft}" TextWrapping="Wrap" Margin="0,4,0,0" Visibility="Collapsed"/>
+                    <TextBlock x:Name="CommitCardText" Text="Not read yet" FontFamily="{StaticResource Head}" FontSize="27" FontWeight="SemiBold" TextWrapping="Wrap" Margin="0,12,0,0"/>
+                    <TextBlock x:Name="CommitCardNote" Text="" Foreground="{StaticResource Soft}" FontSize="15" TextWrapping="Wrap" Margin="0,4,0,0" Visibility="Collapsed"/>
                     <ProgressBar x:Name="CommitCardBar" Height="6" Minimum="0" Maximum="100" Value="0" Background="{StaticResource Line}" Foreground="#FF8A3D" BorderThickness="0" Margin="0,12,0,0" AutomationProperties.Name="Windows commit in use"/>
                   </StackPanel>
                 </Border>
                 <Border Style="{StaticResource Card}" Margin="0,0,14,14">
                   <StackPanel>
                     <DockPanel><Ellipse DockPanel.Dock="Left" Width="9" Height="9" Fill="#B79CFF" Margin="0,0,9,0" VerticalAlignment="Center"/><TextBlock Text="Available RAM" Style="{StaticResource H2}" Margin="0" TextWrapping="Wrap"/></DockPanel>
-                    <TextBlock x:Name="RamCardText" Text="Not read yet" FontFamily="{StaticResource Head}" FontSize="22" FontWeight="SemiBold" TextWrapping="Wrap" Margin="0,12,0,0"/>
-                    <TextBlock x:Name="RamCardNote" Text="" Foreground="{StaticResource Soft}" TextWrapping="Wrap" Margin="0,4,0,0" Visibility="Collapsed"/>
+                    <TextBlock x:Name="RamCardText" Text="Not read yet" FontFamily="{StaticResource Head}" FontSize="27" FontWeight="SemiBold" TextWrapping="Wrap" Margin="0,12,0,0"/>
+                    <TextBlock x:Name="RamCardNote" Text="" Foreground="{StaticResource Soft}" FontSize="15" TextWrapping="Wrap" Margin="0,4,0,0" Visibility="Collapsed"/>
                     <ProgressBar x:Name="RamCardBar" Height="6" Minimum="0" Maximum="100" Value="0" Background="{StaticResource Line}" Foreground="#B79CFF" BorderThickness="0" Margin="0,12,0,0" AutomationProperties.Name="Available RAM"/>
                   </StackPanel>
                 </Border>
             </UniformGrid>
-            <TextBlock x:Name="ResourcesTime" Grid.Row="2" Grid.ColumnSpan="2" Text="" Style="{StaticResource Hint}" Margin="4,0,14,14"/>
-            <Grid Grid.Row="3" Grid.ColumnSpan="2">
-              <Grid.ColumnDefinitions><ColumnDefinition Width="3*"/><ColumnDefinition Width="2*"/></Grid.ColumnDefinitions>
-              <Border Style="{StaticResource Card}" Margin="0,0,14,14">
+            <TextBlock x:Name="ResourcesTime" Grid.Row="2" Grid.ColumnSpan="2" Text="" Style="{StaticResource Hint}" MaxWidth="600" HorizontalAlignment="Left" Margin="4,0,14,14"/>
+            <Border Grid.Row="3" Grid.ColumnSpan="2" Style="{StaticResource Card}" Margin="0,0,14,14">
+              <StackPanel>
+                <DockPanel Margin="0,0,0,4"><Path Style="{StaticResource LineIcon}" Data="M6 6h8v8H6zM8 3v3M12 3v3M8 14v3M12 14v3M3 8h3M3 12h3M14 8h3M14 12h3" Stroke="{StaticResource Soft}" Margin="0,0,10,0"/><TextBlock Text="Before you start" Style="{StaticResource H2}" Margin="0" TextWrapping="Wrap" VerticalAlignment="Center"/></DockPanel>
                 <StackPanel>
-                  <TextBlock Text="Before you start" Style="{StaticResource H2}" Margin="0" TextWrapping="Wrap"/>
-                    <DockPanel Margin="0,14,0,0"><Border x:Name="ResourcesTuneHold" DockPanel.Dock="Right" Margin="14,0,0,0" VerticalAlignment="Center"/><StackPanel>
-                      <TextBlock Text="The graphics card" FontWeight="SemiBold" TextWrapping="Wrap"/>
-                      <TextBlock Text="Model weights and the context share GPU memory." Style="{StaticResource Hint}" Margin="0,3,0,0"/></StackPanel></DockPanel>
-                    <DockPanel Margin="0,14,0,0"><StackPanel>
-                      <TextBlock Text="The commit limit" FontWeight="SemiBold" TextWrapping="Wrap"/>
-                      <TextBlock Text="This limit covers memory that Windows has promised to programs." Style="{StaticResource Hint}" Margin="0,3,0,0"/></StackPanel></DockPanel>
-                    <DockPanel Margin="0,14,0,0"><Border x:Name="ResourcesServerHold" DockPanel.Dock="Right" Margin="14,0,0,0" VerticalAlignment="Center"/><StackPanel>
-                      <TextBlock Text="The RAM" FontWeight="SemiBold" TextWrapping="Wrap"/>
-                      <TextBlock Text="This is the physical memory that Windows can put to work now." Style="{StaticResource Hint}" Margin="0,3,0,0"/></StackPanel></DockPanel>
-                  <TextBlock Text="One GB here is 1024 MB, as on the other pages. The three amounts are not added." Style="{StaticResource Hint}" Margin="0,14,0,0"/>
+                    <Border BorderBrush="{StaticResource Line}" BorderThickness="0,0,0,0" Padding="0,14"><DockPanel><Border Style="{StaticResource Tile}" Background="#297FA8FF"><Path Style="{StaticResource LineIcon}" Data="M3 5h14v9H3zM7 14v3M11 14v3M12.2 9.5a2.2 2.2 0 1 1-4.4 0 2.2 2.2 0 0 1 4.4 0z" Stroke="#7FA8FF"/></Border><Border x:Name="ResourcesTuneHold" DockPanel.Dock="Right" Margin="12,0,0,0" VerticalAlignment="Center"/><StackPanel VerticalAlignment="Center">
+                      <TextBlock Text="Graphics card" FontSize="15" FontWeight="SemiBold" TextWrapping="Wrap"/>
+                      <TextBlock Text="Model weights and the context share GPU memory." Style="{StaticResource Hint}" FontSize="13" Margin="0,3,0,0"/></StackPanel></DockPanel></Border>
+                    <Border BorderBrush="{StaticResource Line}" BorderThickness="0,1,0,0" Padding="0,14"><DockPanel><Border Style="{StaticResource Tile}" Background="#29FF8A3D"><Path Style="{StaticResource LineIcon}" Data="M10 3l7 3.5-7 3.5-7-3.5zM3 10l7 3.5 7-3.5M3 13.5 10 17l7-3.5" Stroke="#FF8A3D"/></Border><StackPanel VerticalAlignment="Center">
+                      <TextBlock Text="Windows commit" FontSize="15" FontWeight="SemiBold" TextWrapping="Wrap"/>
+                      <TextBlock Text="This limit covers memory that Windows has promised to programs." Style="{StaticResource Hint}" FontSize="13" Margin="0,3,0,0"/></StackPanel></DockPanel></Border>
+                    <Border BorderBrush="{StaticResource Line}" BorderThickness="0,1,0,0" Padding="0,14"><DockPanel><Border Style="{StaticResource Tile}" Background="#29B79CFF"><Path Style="{StaticResource LineIcon}" Data="M3 6h14v7H3zM6 13v3M10 13v3M14 13v3M6.5 9.5h1M10 9.5h1M13.5 9.5h1" Stroke="#B79CFF"/></Border><Border x:Name="ResourcesServerHold" DockPanel.Dock="Right" Margin="12,0,0,0" VerticalAlignment="Center"/><StackPanel VerticalAlignment="Center">
+                      <TextBlock Text="Available RAM" FontSize="15" FontWeight="SemiBold" TextWrapping="Wrap"/>
+                      <TextBlock Text="This is the physical memory that Windows can put to work now." Style="{StaticResource Hint}" FontSize="13" Margin="0,3,0,0"/></StackPanel></DockPanel></Border>
                 </StackPanel>
-              </Border>
-              <Border Grid.Column="1" Style="{StaticResource Card}" Margin="0,0,14,14">
-                <StackPanel>
-                  <TextBlock x:Name="ResourcesModel" Text="No active model" Style="{StaticResource H2}" Margin="0" TextWrapping="Wrap"/>
-                  <TextBlock x:Name="ResourcesModelText" Text="" Foreground="{StaticResource Soft}" TextWrapping="Wrap" Margin="0,8,0,0"/>
-                  <Border x:Name="ResourcesChooseHold" HorizontalAlignment="Left" Margin="0,14,0,0"/>
-                </StackPanel>
-              </Border>
-            </Grid>
+                <TextBlock Text="One GB here is 1024 MB, as on the other pages. The three amounts are not added." Style="{StaticResource Hint}" Margin="0,4,0,0"/>
+              </StackPanel>
+            </Border>
+            <!-- the model of now, on a ground of its own -->
+            <Border Grid.Row="4" Grid.ColumnSpan="2" Style="{StaticResource Card}" Background="#222833" BorderBrush="#323E56" Margin="0,0,14,14">
+              <DockPanel><Path Style="{StaticResource LineIcon}" Data="M10 3a7 7 0 1 0 0 14 7 7 0 0 0 0-14zM10 9v5M10 6.2v.2" Stroke="#7FA8FF" Margin="0,0,14,0"/><Border x:Name="ResourcesChooseHold" DockPanel.Dock="Right" Margin="14,0,0,0" VerticalAlignment="Center"/><StackPanel VerticalAlignment="Center">
+                <TextBlock x:Name="ResourcesModel" Text="No active model" Style="{StaticResource H2}" Margin="0" TextWrapping="Wrap"/>
+                <TextBlock x:Name="ResourcesModelText" Text="" Foreground="{StaticResource Soft}" TextWrapping="Wrap" MaxWidth="640" HorizontalAlignment="Left" Margin="0,4,0,0"/></StackPanel></DockPanel>
+            </Border>
           </Grid>
-        </ScrollViewer>
+          <Border x:Name="ResourcesAside" VerticalAlignment="Top"/>
+        </Grid></ScrollViewer>
       </Grid>
     </Grid>
   </DockPanel>
@@ -1966,6 +2274,17 @@ $script:homePages = @{ HomeSetupBtn = 'Setup'; HomeEditBtn = 'Perf'; HomeCardCha
     HomeCardLearn = 'Train'; HomeCardTrain = 'Train'; HomeCardSpeed = 'Perf'; HomeCardTest = 'Perf' }
 # The first button of Home: one button for each action, and only the one of now shows (Get-HomeAction).
 $script:homeActions = @{ HomeStartBtn = 'start'; HomeFindBtn = 'models'; HomeChatBtn = 'chat'; HomeServerBtn = 'server' }
+# One handler for each part that follows its own width: Home and the view of the layouts, in this window and in a second one.
+$script:fitWidth = [Windows.SizeChangedEventHandler]{ param($sender, $e) if ($e.WidthChanged) { Set-WidthFit $sender } }
+# And one for the scroll view of such a part. In one step a scroll bar can come and the window can get wider by just the room of that bar. Then the
+# part keeps its width and tells of nothing, but its room without a bar is new. The same holds when the bar goes and the window gets narrower.
+# ViewportWidth is still the one of the layout before here. When the room of now is equal to it, the part is silent, so this one sets the sizes.
+$script:fitPage = [Windows.SizeChangedEventHandler]{ param($sender, $e)
+    $room = [Windows.Media.VisualTreeHelper]::GetParent($sender.Content).ActualWidth
+    if ($e.WidthChanged -and [Math]::Abs($room - $sender.ViewportWidth) -lt 0.01) { Set-WidthFit $sender.FindName($(if ($sender.Name -ceq 'PageHome') { 'HomeMain' } else { 'LayoutViewPart' })) }
+}
+# And one for the room of all views. The inspector of Developer and the columns of Choose a model and of Quick actions follow its width, and Choose a model follows its height too.
+$script:fitViews = [Windows.SizeChangedEventHandler]{ param($sender, $e) Set-ViewFit $sender }
 
 # The pictures of Home: only these six files, from lib\art. Each is read one time into memory, so no file stays open. A
 # picture that is missing or damaged leaves its place empty, and the words and the buttons are the same.
@@ -1976,7 +2295,7 @@ function Set-HomeArt([string]$dir = (Join-Path $PSScriptRoot 'lib\art')) {
         try {
             $memory = [System.IO.MemoryStream]::new([System.IO.File]::ReadAllBytes([System.IO.Path]::Combine($dir, "$name.png")))
             $picture = [Windows.Media.Imaging.BitmapImage]::new()
-            $picture.BeginInit(); $picture.CacheOption = 'OnLoad'; $picture.DecodePixelWidth = 400; $picture.StreamSource = $memory; $picture.EndInit()
+            $picture.BeginInit(); $picture.CacheOption = 'OnLoad'; $picture.DecodePixelWidth = if ($name -ceq 'Inference') { 640 } else { 400 }; $picture.StreamSource = $memory; $picture.EndInit()
             $picture.Freeze()
             $ui["Art$name"].Source = $picture
             if ($name -in 'Inference', 'Tuning') { $ui["Art$($name)2"].Source = $picture }
@@ -2014,6 +2333,151 @@ function Update-MoreEntries {
     foreach ($entry in $ui.NavServer, $ui.NavUpdate) { $entry.Visibility = if (-not $short -or $ui.MoreBtn.IsChecked -or $entry.IsChecked) { 'Visible' } else { 'Collapsed' } }
 }
 
+# Gives all shown cards of a row one width, in whole pixels of the screen, so that the first one and the last one reach both edges.
+function Set-CardWidths($cards, [double]$wide, [double]$gap, [double]$least) {
+    $shown = @($cards | Where-Object Visibility -EQ 'Visible')
+    if (-not $shown.Count) { return }
+    $dot = [Windows.Media.VisualTreeHelper]::GetDpi($shown[0]).DpiScaleX
+    $all = [Math]::Floor($wide * $dot + 0.01); $space = [Math]::Round($gap * $dot)
+    $many = [Math]::Max(1, [Math]::Min($shown.Count, [Math]::Floor(($all + $space) / ([Math]::Ceiling($least * $dot) + $space))))
+    if ($shown.Count -eq 4 -and $many -eq 3) { $many = 2 }      # two rows of two, so no card is alone
+    $free = $all - $space * ($many - 1); $each = [Math]::Floor($free / $many); $more = $free - $each * $many
+    for ($i = 0; $i -lt $shown.Count; $i++) {
+        $at = $i % $many
+        $shown[$i].Width = ($each + [int]($at -lt $more)) / $dot
+        $shown[$i].Margin = [Windows.Thickness]::new(0, 0, $(if ($at -eq $many - 1) { 0 } else { $space / $dot }), 14)
+    }
+}
+# The sizes of Home and of the view of the layouts that follow the room there is. A choice of a layout, a new width and a task that comes
+# or goes call this, not each second. It finds all in the window of the part, so a second window has its own sizes. It starts nothing.
+function Set-WidthFit($part) {
+    $look = $part.Tag; $wide = $part.ActualWidth - 14      # each part leaves 14 at its right side
+    if ($look -isnot [hashtable] -or $wide -lt 60) { return }
+    if ($part.Name -ceq 'LayoutViewPart') {
+        # A scroll bar makes the cards narrower. When their drawings got lower with them, the content fitted again, so the bar went, the cards
+        # got wider and the bar came back. So a drawing has the height that it gets without the bar, also beside it. Where a row holds fewer
+        # cards beside the bar they are wider, and their own width counts. A drawing is 240 high at most, also in a very wide window.
+        $cards = $part.FindName('LayoutCards').Children; $most = 0
+        $bar = $part.Parent.ActualWidth - [Windows.Media.VisualTreeHelper]::GetParent($part).ActualWidth      # the room that the bar takes now
+        foreach ($room in [Math]::Min($look.Main - 14, $wide + $bar), $wide) { Set-CardWidths $cards $room 18 260; $most = [Math]::Max($most, $cards[0].Width) }
+        # the second part of a card is the frame of its drawing. A card is 44 wider than its drawing, and a drawing is 230 by 110
+        foreach ($card in $cards) { $card.Child.Children[1].Child.Height = [Math]::Min(240, ($most - 44) * 110 / 230) }
+        return
+    }
+    # The letters and the heights ask for the room without a scroll bar, so the bar does not come and go by itself. The width of the page
+    # is no measure: a closed page has none, and a layout can be chosen while another page is open. A size in $look is the whole size,
+    # what it loses for each unit of missing room, and the room from which it does.
+    $bar = if ($part.FindName('PageHome').ComputedVerticalScrollBarVisibility -eq 'Visible') { [Windows.SystemParameters]::VerticalScrollBarWidth } else { 0 }
+    $room = [Math]::Min($look.Main - 14, $wide + $bar)
+    $size = { param($rule, [double]$least) [Math]::Max($least, $rule[0] - $rule[1] * [Math]::Max(0, $rule[2] - $room)) }
+    $chip = [Math]::Floor((& $size $look.Chip 110)); $high = [Math]::Floor((& $size $look.High 210))
+    # the middle of the chip is at three quarters of the panel, and nearer to its edge when the panel is narrow
+    $side = [Math]::Max(12, [Math]::Round($wide / 4 - $chip / 2 - 1 - [Math]::Max(0, 900 - $wide) / 10))
+    $part.FindName('HomeModelName').FontSize = [Math]::Round(2 * (& $size $look.Name 28)) / 2
+    $part.FindName('NextPanel').MinHeight = $high
+    $part.FindName('NextWords').Margin = [Windows.Thickness]::new($(if ($wide -lt 900) { 26 } else { 36 }), 14, 0, 14)
+    $art = $part.FindName('ArtInference'); $art.Width = $art.Height = $chip; $art.Margin = [Windows.Thickness]::new(16, 0, $side, 0)
+    $glow = $part.FindName('NextGlow'); $glow.Width = $chip + 30; $glow.Height = $chip; $glow.Margin = [Windows.Thickness]::new(1, 0, $side - 15, 0)
+    $wave = $part.FindName('NextWave'); $wave.Width = [Math]::Round(0.455 * $wide); $wave.Height = $high - 30
+    $wave.Margin = [Windows.Thickness]::new(0, 0, [Math]::Round(0.015 * $wide) - 1, 0)
+    Set-CardWidths $part.FindName('HomeCards').Children $wide $look.Gap $look.Least
+    # A closed page has no width and changes nothing.
+    $page = $part.FindName('PageHome').ActualWidth; $details = $part.FindName('HomeDetails')
+    if ($look.Aside -and $page -gt 0) { Set-AsidePlace $details $details $look $page $wide }
+}
+# The inspector of Developer is beside its task while that has 680 there, else below it. Only the width of the page decides, which is the same with and without a scroll bar and
+# does not follow that place. So each width has one place, and nothing goes back and forth.
+function Test-AsideBeside($look, [double]$page) { return $look.Aside -and $page - 38 - $look.Aside - 14 -ge 680 }
+# $hold is the part that gives the inspector its place: itself on Home
+function Set-AsidePlace($hold, $details, $look, [double]$page, [double]$wide) {
+    $beside = Test-AsideBeside $look $page; $sections = $details.Child.Children
+    [Windows.Controls.Grid]::SetColumn($hold, [int]$beside); [Windows.Controls.Grid]::SetRow($hold, [int](-not $beside))
+    $details.Width = if ($beside) { $look.Aside - 14 } else { [double]::NaN }
+    # its frame and the room in it take 38. Its three parts are one column with a line between them, or side by side
+    Set-CardWidths $sections $(if ($beside) { $look.Aside - 52 } else { $wide - 38 }) 24 210
+    foreach ($section in $sections[1], $sections[2]) { $section.BorderThickness = [Windows.Thickness]::new(0, [int]$beside, 0, 0); $section.Padding = [Windows.Thickness]::new(0, 10 * [int]$beside, 0, 0) }
+}
+# The same for the view that is open over the page, from the room that all views have. The three layouts always have it beside them. The width below a task is the one
+# beside a scroll bar, so the bar does not come and go by itself. Choose a model and Quick actions get their columns here too, in each layout.
+function Set-ViewFit($room) {
+    $look = $room.FindName('LayoutViewPart').Tag; $page = $room.ActualWidth
+    if ($look -isnot [hashtable] -or $page -le 0) { return }
+    $details = $room.FindName('ViewDetails'); $hold = $details.Parent
+    if ($details.Visibility -eq 'Visible') { Set-AsidePlace $hold $details $look $(if ($hold.Name -ceq 'LayoutAside') { [double]::PositiveInfinity } else { $page }) ($page - 52 - [Windows.SystemParameters]::VerticalScrollBarWidth) }
+    $wide = Get-TaskWidth $room; Set-ModelFit $room $look $wide; Set-ActionColumns $room.FindName('ActionsGroups') ($wide - 38); Set-RowFit $room $wide
+}
+# The cards of System resources, its next steps and the rows of Activity, from the width of the task. In less than 650 the cards are one column and each action is below its words. All parts stay
+# the same ones, so the focus stays too.
+function Set-RowFit($room, [double]$wide) {
+    $low = $wide -gt 0 -and $wide -lt 650; $room.FindName('ResourcesCards').Columns = if ($low) { 1 } else { 3 }
+    foreach ($act in @($room.FindName('ActivityRows').Children | ForEach-Object Tag) + $room.FindName('ResourcesTuneHold') + $room.FindName('ResourcesServerHold')) {
+        if (-not $act) { continue }
+        [Windows.Controls.DockPanel]::SetDock($act, $(if ($low) { 'Bottom' } else { 'Right' }))
+        $act.HorizontalAlignment = if ($low) { 'Left' } else { 'Right' }; $act.Margin = if ($low) { '-6,4,0,0' } else { '12,0,0,0' }
+    }
+    Set-CardLetters $room $wide
+}
+# The three numbers share one size, so that the longest of them is on one line: 27, or what a card leaves room for. 39 of a card are its frame, the room in it and one to spare, and 14 are between
+# two cards. The sample is as long as an ordinary amount, so ordinary amounts all get the same letters. The least is 15, as in the line below the number: what is too long even for that takes a
+# second line. The 300 ms timer comes here, so the numbers are measured only when one of them or the width is new. Tag keeps the last ones.
+function Set-CardLetters($room, [double]$wide) {
+    if ($wide -le 0) { return }
+    $cards = $room.FindName('ResourcesCards'); $many = $cards.Columns; $texts = @(foreach ($card in 'Gpu', 'Commit', 'Ram') { $room.FindName("$($card)CardText") })
+    $fit = "$wide $many $($texts.Text -join ' | ')"; if ([string]$cards.Tag -ceq $fit) { return }
+    $probe = [Windows.Controls.TextBlock]@{ FontFamily = $texts[0].FontFamily; FontWeight = $texts[0].FontWeight; FontSize = 27 }; $most = 0.0
+    foreach ($say in @('888.8 / 888.8 GB') + $texts.Text) {
+        $probe.Text = $say; $probe.Measure([Windows.Size]::new([double]::PositiveInfinity, [double]::PositiveInfinity)); $most = [Math]::Max($most, $probe.DesiredSize.Width)
+    }
+    $space = ($wide - 14 * ($many - 1)) / $many - 39; $size = [Math]::Max(15.0, [Math]::Floor(54 * [Math]::Min(1.0, $space / $most)) / 2)
+    foreach ($text in $texts) { $text.FontSize = $size }
+    $cards.Tag = $fit
+}
+# The width that a task has in the room of the views, without the 14 at its right side: the one beside a scroll bar, and beside the inspector when that has its place there. So each
+# width of the page gives one width, and a scroll bar changes nothing. 0 before the page has a size.
+function Get-TaskWidth($room) {
+    $look = $room.FindName('LayoutViewPart').Tag; $page = $room.ActualWidth
+    if ($look -isnot [hashtable] -or $page -le 0) { return 0 }
+    $aside = if (Test-AsideBeside $look $page) { $look.Aside } else { 0 }
+    return [Math]::Min($look.Main, $page - 38 - [Windows.SystemParameters]::VerticalScrollBarWidth - $aside) - 14
+}
+# Choose a model. The marked model is beside the list, and both end at the foot of the window. Where it would have less than 300 there, it is a low part below the list, and the list keeps a
+# height that leaves the button in view. Only then, and for an inspector below, the view scrolls as a whole. The list and the marked model scroll by themselves.
+function Set-ModelFit($room, $look, [double]$wide) {
+    $low = $wide -lt 752; $high = $room.ActualHeight; $part = $room.FindName('ModelViewPart'); $free = $low -or $look.Aside
+    $room.FindName('ModelScroll').VerticalScrollBarVisibility = if ($free) { 'Auto' } else { 'Disabled' }
+    foreach ($one in $part, $part.Parent) { $one.VerticalAlignment = if ($free) { 'Top' } else { 'Stretch' } }
+    $part.MaxHeight = if ($look.Aside -and -not $low) { [Math]::Max(0, $high - 32) } else { [double]::PositiveInfinity }
+    $part.MinHeight = if ($low -or -not (Test-AsideBeside $look $room.ActualWidth)) { 0 } else { $part.MaxHeight }
+    # below each other the cards have the width that they get beside a scroll bar, so they keep their place when the bar of the view comes or goes
+    $part.Width = if ($low) { [Math]::Max(0, $wide + 14) } else { [double]::NaN }; $part.HorizontalAlignment = if ($low) { 'Left' } else { 'Stretch' }
+    $list = $room.FindName('ModelListCard'); $mark = $room.FindName('ModelMarkCard'); $ways = $room.FindName('ModelWays'); $art = $room.FindName('ArtInference2')
+    $list.Height = if ($low) { [Math]::Max(260, $high - 290) } else { [double]::NaN }; $list.Margin = if ($low) { '0,0,14,14' } else { '0,0,18,14' }
+    foreach ($card in $list, $mark) { [Windows.Controls.Grid]::SetColumnSpan($card, 1 + [int]$low) }
+    [Windows.Controls.Grid]::SetRow($mark, 1 + [int]$low); [Windows.Controls.Grid]::SetColumn($mark, [int](-not $low))
+    # the picture over the words and the buttons at the foot, or both at the sides of the words
+    [Windows.Controls.DockPanel]::SetDock($art, $(if ($low) { 'Left' } else { 'Top' })); $art.Margin = if ($low) { '0,0,18,0' } else { '0,0,0,12' }
+    $art.Width = $art.Height = if ($low) { 88 } else { [Math]::Min(245, [Math]::Max(96, $high - 440)) }
+    [Windows.Controls.DockPanel]::SetDock($ways, $(if ($low) { 'Right' } else { 'Bottom' })); $ways.Margin = if ($low) { '18,0,0,0' } else { '0,8,0,0' }
+    $ways.MaxWidth = if ($low) { 200 } else { [double]::PositiveInfinity }
+}
+# The groups of Quick actions share the width of their card: as many columns as have 220 each with 28 between them, and no more than there are groups. The last column has the groups that are
+# left, one below the other. A new number of columns moves the same parts, so the focus, the entries and their order for the keyboard stay.
+function Set-ActionColumns($groups, [double]$wide) {
+    $parts = @($groups.Children); if (-not $parts.Count -or $wide -le 0) { return }
+    $many = [int][Math]::Max(1, [Math]::Min([Math]::Min(3, $parts.Count), [Math]::Floor(($wide + 28) / 248)))
+    for ($i = 0; $i -lt $parts.Count; $i++) {
+        $at = [Math]::Min($i, $many - 1); [Windows.Controls.Grid]::SetColumn($parts[$i], 2 * $at); [Windows.Controls.Grid]::SetRow($parts[$i], $i - $at)
+        [Windows.Controls.Grid]::SetRowSpan($parts[$i], $(if ($at -lt $many - 1) { 3 } else { 1 }))
+    }
+    foreach ($i in 1, 2) {
+        $groups.ColumnDefinitions[2 * $i - 1].Width = [Windows.GridLength]::new($(if ($i -lt $many) { 28 } else { 0 }))
+        $groups.ColumnDefinitions[2 * $i].Width = [Windows.GridLength]::new([int]($i -lt $many), $(if ($i -lt $many) { 'Star' } else { 'Pixel' }))
+    }
+}
+# The view of the layouts can keep its width while its scroll bar comes or goes: after a choice of another layout, or when it opens again. No
+# event tells of that, so it gets its new room first and then its sizes.
+function Update-LayoutViewFit { $ui.LayoutView.UpdateLayout(); Set-WidthFit $ui.LayoutViewPart }
+
 # Draws the window in a layout. It saves nothing: a choice of the user goes through Select-WorkspaceLayout.
 function Set-WorkspaceLayout([string]$name) {
     if ($name -cnotin $script:layoutNames) { $name = 'Normal' }
@@ -2021,16 +2485,28 @@ function Set-WorkspaceLayout([string]$name) {
     foreach ($n in $script:layoutNames) {
         $on = $n -ceq $name
         foreach ($choice in $ui["Layout$n"], $ui["Use$n"]) { if ($choice.IsChecked -ne $on) { $choice.IsChecked = $on } }
-        $ui["LayoutNow$n"].Visibility = if ($on) { 'Visible' } else { 'Hidden' }
+        # the words, the dot in the ring and the frame of a card belong together
+        $see = if ($on) { 'Visible' } else { 'Hidden' }
+        $ui["LayoutNow$n"].Visibility = $see; $ui["LayoutDot$n"].Visibility = $see
+        $ui["LayoutRing$n"].Stroke = $win.FindResource($(if ($on) { 'Ember' } else { 'Muted' }))
         $ui["LayoutCard$n"].BorderBrush = $win.FindResource($(if ($on) { 'Ember' } else { 'Line' }))
     }
+    # Letters: those of the title, of the line below it and of the heading of the tasks. Aside: the room of the details at the right.
     $look = switch ($name) {
-        'Simple' { @{ Dock = 'Top'; Way = 'Horizontal'; Width = [double]::NaN; Line = '0,0,0,1'; Pad = '14,0'; Entry = 'NavTop'; Main = 912; Card = 290
+        'Simple' { @{ Dock = 'Top'; Way = 'Horizontal'; Width = [double]::NaN; Line = '0,0,0,1'; Pad = '14,0'; Entry = 'NavTop'; Main = 1190; Aside = 0; Letters = 32, 15.5, 20
             Title = 'What would you like to do?'; Lead = 'Start a conversation, or pick a task below.'; More = 'More ways to use Forge' } }
-        'Developer' { @{ Dock = 'Left'; Way = 'Vertical'; Width = 108; Line = '0,0,1,0'; Pad = '6,10'; Entry = 'NavRail'; Main = [double]::PositiveInfinity; Card = 210
+        'Developer' { @{ Dock = 'Left'; Way = 'Vertical'; Width = 108; Line = '0,0,1,0'; Pad = '6,10'; Entry = 'NavRail'; Main = [double]::PositiveInfinity; Aside = 262; Letters = 28, 14.5, 15.5
             Title = 'Workspace overview'; Lead = 'The next start and the server, at a glance.'; More = 'Tasks' } }
-        default { @{ Dock = 'Left'; Way = 'Vertical'; Width = 212; Line = '0,0,1,0'; Pad = '12,10'; Entry = 'Nav'; Main = [double]::PositiveInfinity; Card = 250
+        default { @{ Dock = 'Left'; Way = 'Vertical'; Width = 212; Line = '0,0,1,0'; Pad = '12,10'; Entry = 'Nav'; Main = [double]::PositiveInfinity; Aside = 0; Letters = 30, 15, 15.5
             Title = 'Workspace'; Lead = 'Your model, your server and your next task.'; More = 'Tasks' } }
+    }
+    # The panel of the next step, and the tasks: large pictures over their words in Simple, low cards with an icon in the others.
+    $look += if ($name -ceq 'Simple') {
+        @{ Name = 49, 0.0515, 1176; Chip = 308, 0.45, 1176; High = 311, 0.3, 1076; Over = 12; Below = 20; Task = 'TaskLarge'; Gap = 20; Least = 250
+            Art = 124; ArtAt = '-12,0,0,0'; Head = 21; HeadAt = '0,11,0,0'; Text = 15; TextAt = '0,6,0,0' }
+    } else {
+        @{ Name = 44, 0.0515, 1029; Chip = 270, 0.23, 1176; High = 273, 0.3, 929; Over = 8; Below = 12; Task = 'TaskSmall'; Gap = 16; Least = 205
+            Art = 40; ArtAt = '-52,0,0,0'; Head = 15.5; HeadAt = '0,-40,18,0'; Text = 12.5; TextAt = '0,-15,0,0' }
     }
     [Windows.Controls.DockPanel]::SetDock($ui.NavSide, $look.Dock)
     $ui.NavSide.Width = $look.Width; $ui.NavSide.BorderThickness = $look.Line; $ui.NavSide.Padding = $look.Pad
@@ -2043,17 +2519,34 @@ function Set-WorkspaceLayout([string]$name) {
     }
     Update-MoreEntries
     $ui.HomeTitle.Text = $look.Title; $ui.HomeLead.Text = $look.Lead; $ui.HomeMore.Text = $look.More
-    foreach ($part in $ui.HomeMain, $ui.ModelViewPart, $ui.ActionsViewPart, $ui.ActivityViewPart, $ui.ResourcesViewPart) { $part.MaxWidth = $look.Main }
+    $ui.HomeTitle.FontSize, $ui.HomeLead.FontSize, $ui.HomeMore.FontSize = $look.Letters
+    $ui.HomeNext.Margin = "0,$($look.Over),0,0"; $ui.NextButtons.Margin = "0,$($look.Below),0,0"
+    foreach ($part in $ui.ActivityViewPart, $ui.ResourcesViewPart, $ui.ModelViewPart, $ui.ActionsViewPart) { $part.MaxWidth = $look.Main }      # each is as wide as Home
+    $ui.LayoutViewPart.Margin = "26,22,$(if ($look.Aside) { 0 } else { 12 }),8"; $ui.LayoutAsideScroll.Visibility = if ($look.Aside) { 'Visible' } else { 'Collapsed' }
+    $ui.ModelScroll.ScrollToVerticalOffset(0)      # how it scrolls is in Set-ModelFit
     $ui.HomeSetupBtn.Visibility = if ($name -ceq 'Simple') { 'Visible' } else { 'Collapsed' }
     $ui.HomeDetails.Visibility = if ($name -ceq 'Developer') { 'Visible' } else { 'Collapsed' }
     $ui.HomeParts.Visibility = if ($name -ceq 'Simple') { 'Collapsed' } else { 'Visible' }
     $ui.HomeMemory.Visibility = if ($name -ceq 'Normal') { 'Visible' } else { 'Collapsed' }
     $ui.HomeSpeed.Visibility = if ($name -ceq 'Developer') { 'Visible' } else { 'Collapsed' }
+    $cardStyle = $win.FindResource($look.Task)
     foreach ($card in $ui.HomeCards.Children) {
-        $card.Width = $look.Card
         $card.Visibility = if ($name -cin ([string]$card.Tag -split ' ')) { 'Visible' } else { 'Collapsed' }
+        $card.Style = $cardStyle
+        $art, $head, $line = @($card.Content.Children)
+        $art.Width = $art.Height = $look.Art; $art.Margin = $look.ArtAt
+        $head.FontSize = $look.Head; $head.Margin = $look.HeadAt; $line.FontSize = $look.Text; $line.Margin = $look.TextAt
     }
+    foreach ($part in $ui.HomeMain, $ui.LayoutViewPart) {
+        $part.MaxWidth = $look.Main; $part.Tag = $look
+        $part.Remove_SizeChanged($script:fitWidth); $part.Add_SizeChanged($script:fitWidth)      # so each part has it one time
+    }
+    foreach ($page in $ui.PageHome, $ui.LayoutViewPart.Parent) { $page.Remove_SizeChanged($script:fitPage); $page.Add_SizeChanged($script:fitPage) }      # and its scroll view
+    $room = $ui.LayoutView.Parent; $room.Remove_SizeChanged($script:fitViews); $room.Add_SizeChanged($script:fitViews)
+    Set-ViewDetails
     Update-Home
+    foreach ($part in $ui.HomeMain, $ui.LayoutViewPart) { Set-WidthFit $part }
+    if ($ui.LayoutView.Visibility -eq 'Visible') { Update-LayoutViewFit }
     Repair-ShellFocus
 }
 # A choice of the user: draw it, then save only its name.
@@ -2089,6 +2582,8 @@ function Open-LayoutView {
     Hide-HomeView
     $ui.LayoutView.Visibility = 'Visible'
     Set-ViewRules
+    Set-ViewDetails; Update-HomeView
+    Update-LayoutViewFit
     Set-ShellFocus $ui["Use$($script:workspaceLayout)"]
 }
 # -Leave: another page opens now, so the focus does not go back to the button of the view.
@@ -2096,6 +2591,7 @@ function Close-LayoutView([switch]$Leave) {
     if ($ui.LayoutView.Visibility -ne 'Visible') { return }
     $ui.LayoutView.Visibility = 'Collapsed'
     Reset-ViewRules
+    Set-ViewDetails
     if ($Leave) { Repair-ShellFocus } else { Set-ShellFocus $ui.LayoutViewBtn }
 }
 
@@ -2113,12 +2609,26 @@ function Get-HomeModelFacts($model) {
     )
     return ($facts -join ', ')
 }
-# A number of a box for the details of Developer. A text that is no number is not shown as it was typed.
-function Get-HomeNumber([string]$text, [string]$empty = 'default', [string]$words = '') {
+# A number of a box for the details of Developer, in one form for each value. A text that is no such number is not shown as it was typed.
+function Get-HomeNumber([string]$text, [string]$empty = 'default', [string]$words = '', [int]$least = 0, [int]$most = 999999999) {
     $text = $text.Trim()
     if (-not $text) { return $empty }
-    if ($text -match '^-?\d{1,9}$' -or ($words -and $text -match "^($words)$")) { return $text }
+    if ($words -and $text -match "^($words)\z") { return $text.ToLowerInvariant() }
+    # only the digits 0 to 9: a text can have digits of another script
+    if ($text -cmatch '^-?[0-9]{1,9}\z' -and [int]$text -ge $least -and [int]$text -le $most) { return [string][int]$text }
     return 'not valid'
+}
+# The settings of the next start that Developer shows, in the order of its rows: the option of llama-server and its value. A value is a checked number, a fixed
+# word, 'default' for an empty box, or 'not valid'. So nothing that the user typed goes further from here.
+function Get-HomeSettings {
+    $slots = $script:tune | Where-Object { $_.Name -ceq 'Parallel' }; $port = Get-PortNumber
+    return [ordered]@{
+        context = '-c', (Get-HomeNumber $ui.CtxBox.Text)
+        'GPU layers' = '-ngl', (Get-HomeNumber $ui.NglBox.Text 'default' 'auto|all' -1)
+        threads = '-t', (Get-HomeNumber $ui.ThreadsBox.Text 'default' '' -1)
+        slots = $slots.Flag, (Get-HomeNumber $ui.T_Parallel.Text 'default' '' $slots.Min $slots.Max)
+        port = '--port', $(if ($port) { [string]$port } else { 'not valid' })
+    }
 }
 # Draws Home from values that the window has already: no request, no file and no program. The timer calls it too, so a
 # reason goes away when its work ends.
@@ -2194,20 +2704,14 @@ function Update-Home {
         # Only a real move counts: a drawing that leaves the focus where it is does not change the time.
         if ([object]::ReferenceEquals([Windows.Input.FocusManager]::GetFocusedElement($win), $ui.HomeModelBtn)) { $script:homeFocusAt = [Environment]::TickCount }
     }
-    # with no model the first button is the way to find one
-    $ui.HomeCardModels.Visibility = if ($any) { 'Visible' } else { 'Collapsed' }
+    # With no model the first button is the way to find one. The other tasks take the room of a task that goes.
+    $find = if ($any) { 'Visible' } else { 'Collapsed' }
+    if ($ui.HomeCardModels.Visibility -ne $find) { $ui.HomeCardModels.Visibility = $find; Set-WidthFit $ui.HomeMain }
     Update-HomeParts
     # A screen reader reads a new reason, after all that it is about is drawn. An error of the reader changes nothing here.
     if ($why -and $why -cne $told) { try { & $script:copyAnnounce $ui.HomeReason } catch { } }
 
-    if ($ui.HomeDetails.Visibility -ne 'Visible') { return }
-    $ui.HomeEngine.Text = $ui.VerText.Text -replace '^llama\.cpp: '
-    $ui.HomeCtx.Text = Get-HomeNumber $ui.CtxBox.Text
-    $ui.HomeLayers.Text = Get-HomeNumber $ui.NglBox.Text 'default' 'auto|all'
-    $ui.HomeThreads.Text = Get-HomeNumber $ui.ThreadsBox.Text
-    $ui.HomeSlots.Text = Get-HomeNumber $ui.T_Parallel.Text
-    $port = Get-PortNumber
-    $ui.HomePort.Text = if ($port) { [string]$port } else { 'not valid' }
+    if ($ui.HomeDetails.Visibility -eq 'Visible') { Update-HomeDetails }
 }
 function Open-HomePage([string]$name) {
     Show-Page $name
@@ -2288,6 +2792,7 @@ $script:homeViewDraws = $false    # the list is drawn now, so a change of its ma
 $script:homeViewMark = $null      # the marked model: the object of the box at the top
 $script:homeViewUse = $null       # the button [Use this model] of now, with its model
 $script:homeViewEntries = @()     # the buttons of Quick actions of now, each with its action and the model of that time
+$script:homeViewBack = $null      # the task that Details led away from, as it was, while System resources is open: the way back opens it again
 # The actions, in the order of the view. Find: more words for the search. Do: what Invoke-ViewDeed does, or the page.
 $script:homeDeeds = @(
     [pscustomobject]@{ Group = 'Use a model'; Name = 'Run a local model'; Find = 'start server'; Do = 'start'; Help = 'Starts the server with the model at the top.'; Icon = 'M6 4l10 6-10 6z' }
@@ -2362,6 +2867,7 @@ function Invoke-ViewWay($source) {
     switch -CaseSensitive ($source.Tag.Do) {
         'browse' { Open-HomePage 'Models' }
         'resources' { Open-HomeView 'resources' }
+        'details' { Open-HomeView 'resources' -back (Get-HomeViewBack) }
         'choose' { Show-ModelChoice }
         default { Open-HomePage $_ }
     }
@@ -2374,8 +2880,45 @@ function Invoke-ViewEscape($e, [string]$kind) {
     if (-not $e.IsRepeat -and (Test-ViewOpen $script:homeViewId) -and -not (Test-LatePress $e.Timestamp $script:homeViewId.Since) -and -not (Test-LatePress $e.Timestamp $script:homeHiddenAt)) { Close-HomeView }
 }
 
+# The first control of the open view, for the focus when no better one is there. It is never the box at the top, also not for Choose a model.
+function Get-ViewFirst { switch -CaseSensitive ($script:homeView) { 'model' { $ui.ModelFind } 'actions' { $ui.ActionsFind } default { $ui["$($_)BackHold"].Child } } }
+function Set-ViewFocus { $way = $ui.ViewMemoryHold.Child; Set-ShellFocus $(if ($way) { $way } else { Get-ViewFirst }) }
+# What scrolls in the open view, the whole view first. The list of the models makes its scroll view with its first drawing, so it is made here when it is not there yet.
+function Get-ViewScrolls {
+    if ($script:homeView -cne 'model') { return $ui["$($script:homeView)Scroll"] }
+    [void]$ui.ModelList.ApplyTemplate()
+    return $ui.ModelScroll, [Windows.Media.VisualTreeHelper]::GetChild($ui.ModelList, 0), $ui.ModelMarkScroll
+}
+# The open task as Details leaves it: the search with its caret, the marked model, the saved records that it shows and the place of each scroll view
+function Get-HomeViewBack {
+    $find = Get-ViewFirst
+    return @{ Kind = $script:homeView; Title = @{ model = 'Choose a model'; actions = 'Quick actions'; activity = 'Activity' }[$script:homeView]; Text = [string]$find.Text; Start = [int]$find.SelectionStart; Length = [int]$find.SelectionLength
+        Mark = $script:homeViewMark; Saved = $script:homeActivitySaved; Places = @(Get-ViewScrolls | ForEach-Object VerticalOffset) }
+}
+# Developer has one inspector for all that lies over the page. A view that opens or closes and a new layout call this: it puts the inspector beside what is open now, or
+# away. A task gets a new button Details with it, the three layouts and System resources have none. A drawing and a new size make nothing here.
+function Set-ViewDetails {
+    $details = $ui.ViewDetails; $old = $ui.ViewMemoryHold.Child
+    $held = $old -and [object]::ReferenceEquals([Windows.Input.FocusManager]::GetFocusedElement($win), $old)
+    $kind = if ($script:workspaceLayout -cne 'Developer') { '' } elseif ($ui.LayoutView.Visibility -eq 'Visible') { 'Layout' } else { $script:homeView }
+    $ui.ViewMemoryHold.Child = $null; $details.Visibility = if ($kind) { 'Visible' } else { 'Collapsed' }
+    if ($kind) {
+        $hold = $ui["$($kind)Aside"]
+        if (-not [object]::ReferenceEquals($details.Parent, $hold)) { $details.Parent.Child = $null; $hold.Child = $details }
+        $details.Margin = if ($kind -ceq 'Layout') { '0,0,0,14' } else { '0,0,14,14' }
+        if ($kind -ceq 'Layout') { $ui.LayoutAsideScroll.ScrollToVerticalOffset(0) }
+        elseif ($kind -cne 'resources') {
+            Add-ViewWay $ui.ViewMemoryHold 'details' 'Details' 'Shows the memory of this computer and reads it each minute.' '' 'MeterLink'
+            $script:homeViewAt = [Environment]::TickCount
+        }
+    }
+    Set-ViewFit $ui.LayoutView.Parent
+    if ($held -and $script:homeView) { Set-ViewFocus }      # the button went away, and its view is still open
+}
 # $from: the control that gets the focus back. A view that takes the place of another one keeps the control of that one.
-function Open-HomeView([string]$kind, $from = $null) {
+# $back: a task from Get-HomeViewBack. System resources keeps it for the way back. The task itself opens with it as it was: no saved list is read again, but what it shows
+# is looked at now, so a model or a job that is gone meanwhile does not come back.
+function Open-HomeView([string]$kind, $from = $null, $back = $null) {
     if ($script:pictureActive -or (Test-WindowHidden) -or (Test-QuestionWaits)) { return }
     $hold = switch -CaseSensitive ($kind) { 'activity' { $ui.ActivityBackHold } 'resources' { $ui.ResourcesBackHold } }
     $first = if ($hold) { $hold.Child } elseif ($kind -ceq 'model') { $ui.ModelBox } else { $ui.ActionsFind }
@@ -2385,9 +2928,10 @@ function Open-HomeView([string]$kind, $from = $null) {
     elseif (-not $from) { $from = [Windows.Input.FocusManager]::GetFocusedElement($win) }
     if ($kind -ceq 'model') { $ui.ModelBox.IsDropDownOpen = $false }      # also a list that was only asked for
     $script:homeView = $kind; $script:homeViewAt = [Environment]::TickCount; $script:homeViewId = [pscustomobject]@{ Since = $script:homeViewAt }; $script:homeViewFrom = $from
+    $script:homeViewBack = if ($kind -ceq 'resources') { $back }
     Set-ViewRules
     if ($kind -ceq 'model') {
-        $ui.ModelView.Visibility = 'Visible'
+        $ui.ModelView.Visibility = 'Visible'; $ui.ModelScroll.ScrollToVerticalOffset(0)
         Add-ViewWay $ui.ModelBrowseHold 'browse' 'Browse models' 'Opens the Models page. It changes no model.' 'M4 6l6-3 6 3-6 3zM4 10l6 3 6-3M4 14l6 3 6-3'
         Add-ViewWay $ui.ModelCancelHold 'close' 'Cancel' 'Keeps the model and goes back. The Escape key does the same.'
         # A letter on the box would choose a model. The keys and the wheel are stopped in Stop-ModelBoxKey and its neighbor.
@@ -2396,32 +2940,41 @@ function Open-HomeView([string]$kind, $from = $null) {
         # until the view closes, so each entry says that it is off, also one that is made meanwhile. The box itself stays on.
         [void]$ui.ModelBox.ApplyTemplate()
         Set-LayoutViewValue $ui.ModelBox.Template.FindName('PART_Popup', $ui.ModelBox).Child ([Windows.UIElement]::IsEnabledProperty) $false
-        $script:homeViewMark = $ui.ModelBox.SelectedItem
+        $script:homeViewMark = if ($back) { $back.Mark } else { $ui.ModelBox.SelectedItem }
     } elseif ($kind -ceq 'activity') {
         $ui.ActivityView.Visibility = 'Visible'; $ui.ActivityScroll.ScrollToVerticalOffset(0)
         Add-ViewWay $hold 'close' 'Workspace' 'Goes back to the open page. The Escape key does the same.' 'M16 10H4M9 5l-5 5 5 5'
-        Add-ViewWay $ui.ActivityMemoryHold 'resources' 'View resources' 'Shows the memory of this computer and reads it each minute.'
-        Add-ViewWay $ui.ActivityLogHold 'Server' 'Server log' 'Opens the Server page, which has the log.' '' 'ShellLink'
-        $script:homeActivitySaved = @{ Models = (Read-ActivityModels); Data = (Read-ActivityData) }
+        Add-ViewWay $ui.ActivityMemoryHold 'resources' 'View resources' 'Shows the memory of this computer and reads it each minute.' 'M6 6h8v8H6zM8 3v3M12 3v3M8 14v3M12 14v3M3 8h3M3 12h3M14 8h3M14 12h3'
+        Add-ViewWay $ui.ActivityLogHold 'Server' 'Server log' 'Opens the Server page, which has the log.' '' 'QuietLink'
+        $script:homeActivitySaved = if ($back) { $back.Saved } else { @{ Models = (Read-ActivityModels); Data = (Read-ActivityData) } }
     } elseif ($kind -ceq 'resources') {
         $ui.ResourcesView.Visibility = 'Visible'; $ui.ResourcesScroll.ScrollToVerticalOffset(0)
-        Add-ViewWay $hold 'close' 'Workspace' 'Goes back to the open page. The Escape key does the same.' 'M16 10H4M9 5l-5 5 5 5'
-        Add-ViewWay $ui.ResourcesTuneHold 'Perf' 'Tune memory' 'Opens the Performance page.'
-        Add-ViewWay $ui.ResourcesServerHold 'Server' 'Server settings' 'Opens the Server page.'
+        if ($back) { Add-ViewWay $hold 'close' "Back to $($back.Title)" "Goes back to $($back.Title) as you left it. The Escape key does the same." 'M16 10H4M9 5l-5 5 5 5' }
+        else { Add-ViewWay $hold 'close' 'Workspace' 'Goes back to the open page. The Escape key does the same.' 'M16 10H4M9 5l-5 5 5 5' }
+        Add-ViewWay $ui.ResourcesTuneHold 'Perf' 'Tune memory' 'Opens the Performance page.' '' 'GoLink'
+        Add-ViewWay $ui.ResourcesServerHold 'Server' 'Server settings' 'Opens the Server page.' '' 'GoLink'
         Add-ViewWay $ui.ResourcesChooseHold 'choose' 'Choose model' 'Shows the installed models. A choice there starts nothing.'
         $script:homeMemoryDue = [long]0      # each opening asks for a reading of its own
     } else {
         $ui.ActionsView.Visibility = 'Visible'; $ui.ActionsScroll.ScrollToVerticalOffset(0)
         Add-ViewWay $ui.ActionsBackHold 'close' 'Back to workspace' 'Goes back to the open page. The Escape key does the same.' 'M16 10H4M9 5l-5 5 5 5'
     }
+    Set-ViewDetails
     if ($kind -ceq 'resources') { Update-HomeMemory }
+    elseif ($back) {
+        $find = Get-ViewFirst
+        if ($find -is [Windows.Controls.TextBox]) { $find.Text = $back.Text; $find.Select($back.Start, $back.Length) }
+        Update-HomeView
+        $i = 0; foreach ($scroll in Get-ViewScrolls) { $scroll.ScrollToVerticalOffset($back.Places[$i++]) }
+        Set-ViewFocus; return
+    }
     Update-HomeView
     Set-ShellFocus $(if ($hold) { $hold.Child } else { $first })
 }
 # Takes the open view away with all that was made for it. It moves no focus.
 function Hide-HomeView {
     if (-not $script:homeView) { return }
-    $script:homeView = ''; $script:homeViewId = $null; $script:homeViewFrom = $null
+    $script:homeView = ''; $script:homeViewId = $null; $script:homeViewFrom = $null; $script:homeViewBack = $null
     foreach ($view in $ui.ModelView, $ui.ActionsView, $ui.ActivityView, $ui.ResourcesView) { $view.Visibility = 'Collapsed' }
     Reset-ViewRules
     $script:homeViewRows = $null; $script:homeViewMark = $null; $script:homeViewUse = $null; $script:homeViewEntries = @()
@@ -2433,11 +2986,14 @@ function Hide-HomeView {
     foreach ($hold in $ui.ModelUseHold, $ui.ModelBrowseHold, $ui.ModelCancelHold, $ui.ActionsBackHold, $ui.ActivityBackHold, $ui.ActivityMemoryHold, $ui.ActivityLogHold,
         $ui.ResourcesBackHold, $ui.ResourcesTuneHold, $ui.ResourcesServerHold, $ui.ResourcesChooseHold) { $hold.Child = $null }
     $ui.ActionsGroups.Children.Clear()
+    Set-ViewDetails
 }
 # -Leave: a page opens now, so the focus does not go back.
 function Close-HomeView([switch]$Leave) {
     if (-not $script:homeView) { return }
-    $from = $script:homeViewFrom
+    $from = $script:homeViewFrom; $back = $script:homeViewBack
+    # From Details back to the task. While a question waits no view opens, so then the way out goes to the page.
+    if ($back -and -not $Leave) { Open-HomeView $back.Kind -back $back; if ($script:homeView -ceq $back.Kind) { return } }
     Hide-HomeView
     if (-not $Leave) {
         # the control from before can be gone or off now: another model gives Home a new start
@@ -2453,12 +3009,13 @@ function Set-ViewNote([string]$text, $line = $ui.ActionsNote) {
 # Draws the open view again when something that it shows changed. Update-Home calls it, so the timer, a new model, a new state
 # and a new layout all come here.
 function Update-HomeView {
+    if ($script:homeView -ceq 'resources') { Update-ResourceCards; return }      # with the inspector, from the same reading
+    Update-HomeDetails 'View'      # also beside the three layouts, which are no view of the next step
     if (-not $script:homeView) { return }
     if ($script:homeView -ceq 'activity') { Update-ActivityRows; return }
-    if ($script:homeView -ceq 'resources') { Update-ResourceCards; return }
-    $port = Get-PortNumber
     $tech = if ($script:workspaceLayout -cne 'Developer') { '' } else {
-        "Next start: context $(Get-HomeNumber $ui.CtxBox.Text), GPU layers $(Get-HomeNumber $ui.NglBox.Text 'default' 'auto|all'), threads $(Get-HomeNumber $ui.ThreadsBox.Text), port $(if ($port) { $port } else { 'not valid' })."
+        $set = Get-HomeSettings
+        "Next start: context $($set.context[1]), GPU layers $($set['GPU layers'][1]), threads $($set.threads[1]), port $($set.port[1])."
     }
     foreach ($line in $ui.ModelViewTech, $ui.ActionsTech) { $line.Text = $tech; $line.Visibility = if ($tech) { 'Visible' } else { 'Collapsed' } }
     if ($script:homeView -ceq 'model') { Update-ModelRows } else { Update-ActionRows }
@@ -2483,13 +3040,13 @@ function Get-ModelWords($models) {
 function New-ModelRow($about, [bool]$current) {
     $name = $about.Name; $facts = $about.Facts
     $words = [Windows.Controls.StackPanel]::new(); $words.VerticalAlignment = 'Center'
-    $line = New-ViewText $name; $line.FontWeight = 'SemiBold'; [void]$words.Children.Add($line)
-    if ($facts) { $line = New-ViewText $facts 'Soft' 12.5; $line.Margin = '0,3,0,0'; [void]$words.Children.Add($line) }
+    $line = New-ViewText $name '' 15; $line.FontWeight = 'SemiBold'; [void]$words.Children.Add($line)
+    if ($facts) { $line = New-ViewText $facts 'Muted' 13; $line.Margin = '0,3,0,0'; [void]$words.Children.Add($line) }
     if ($current) { $line = New-ViewText 'Current model' 'Ember' 12.5; $line.Margin = '0,3,0,0'; [void]$words.Children.Add($line) }
-    $tile = [Windows.Controls.Border]::new(); $tile.Width = 34; $tile.Height = 34; $tile.CornerRadius = '8'; $tile.Margin = '0,0,12,0'; $tile.VerticalAlignment = 'Center'
+    $tile = [Windows.Controls.Border]::new(); $tile.Width = 40; $tile.Height = 40; $tile.CornerRadius = '10'; $tile.Margin = '0,0,12,0'; $tile.VerticalAlignment = 'Center'
     $tile.Background = $win.FindResource('Bg'); $tile.Child = New-ShellIcon 'M10 3l6 3.5v7L10 17l-6-3.5v-7zM4 6.5l6 3.5 6-3.5M10 10v7' $(if ($current) { '#FF8A3D' } else { '#C9CDD6' }); $tile.Child.HorizontalAlignment = 'Center'
     $all = [Windows.Controls.DockPanel]::new(); [void]$all.Children.Add($tile); [void]$all.Children.Add($words)
-    $row = [Windows.Controls.ListBoxItem]::new(); $row.Style = $win.FindResource('ChoiceRow'); $row.Content = $all; $row.Tag = $about.Model
+    $row = [Windows.Controls.ListBoxItem]::new(); $row.Style = $win.FindResource($(if ($current) { 'ChoiceNow' } else { 'ChoiceRow' })); $row.Content = $all; $row.Tag = $about.Model
     [Windows.Automation.AutomationProperties]::SetName($row, $about.Heard)
     [Windows.Automation.AutomationProperties]::SetHelpText($row, (@(if ($about.Heard -ceq $name) { $facts }; if ($current) { 'the current model' }) | Where-Object { $_ }) -join ', ')
     [Windows.Controls.TextSearch]::SetText($row, $name)
@@ -2527,6 +3084,8 @@ function Update-ModelRows {
     $told = $ui.ModelViewText.Text; $ui.ModelViewText.Text = if ($why) { $why } else { 'Use this model makes it the model of the next start.' }
 
     $use = $script:homeViewUse
+    # The words of another model begin at the top. The same one keeps its place in a new drawing, and the way back from Details puts that place back after this.
+    if (-not $use -or -not [object]::ReferenceEquals($use.Model, $mark)) { $ui.ModelMarkScroll.ScrollToVerticalOffset(0) }
     if (-not $use -or $use.On -ne (-not $why) -or -not [object]::ReferenceEquals($use.Model, $mark) -or -not [object]::ReferenceEquals($use.Now, $now)) {
         $held = $use -and [object]::ReferenceEquals([Windows.Input.FocusManager]::GetFocusedElement($win), $use.Button)
         $button = [Windows.Controls.Button]::new(); $button.Content = 'Use this model'; $button.Style = $win.FindResource('ShellPri'); $button.Margin = '0'; $button.IsEnabled = -not $why
@@ -2600,8 +3159,8 @@ function Get-DeedReason([string]$do) {
 function New-ActionRow($deed, [string]$why) {
     $icon = New-ShellIcon $deed.Icon $(if ($why) { '#A3A9B5' } else { $script:homeDeedColors[$deed.Group] }); $icon.Margin = '0,0,12,0'
     $go = New-ShellIcon 'M8 5l5 5-5 5' '#A3A9B5'; $go.Margin = '8,0,0,0'; [Windows.Controls.DockPanel]::SetDock($go, 'Right')
-    $words = [Windows.Controls.StackPanel]::new(); $words.VerticalAlignment = 'Center'; [void]$words.Children.Add((New-ViewText $deed.Name))
-    if ($why) { $line = New-ViewText $why '' 12; $line.Margin = '0,3,0,0'; [void]$words.Children.Add($line) }
+    $words = [Windows.Controls.StackPanel]::new(); $words.VerticalAlignment = 'Center'; [void]$words.Children.Add((New-ViewText $deed.Name '' 15))
+    if ($why) { $line = New-ViewText $why '' 12.5; $line.Margin = '0,3,0,0'; [void]$words.Children.Add($line) }
     $all = [Windows.Controls.DockPanel]::new(); foreach ($part in $icon, $go, $words) { [void]$all.Children.Add($part) }
     $button = [Windows.Controls.Button]::new(); $button.Style = $win.FindResource('ActionRow'); $button.Content = $all; $button.IsEnabled = -not $why
     [Windows.Automation.AutomationProperties]::SetName($button, $deed.Name)
@@ -2621,8 +3180,8 @@ function Update-ActionRows {
     $ui.ActionsGroups.Children.Clear(); $group = $null; $title = ''
     $script:homeViewEntries = @(foreach ($row in $rows) {
         if ($row.Deed.Group -cne $title) {
-            $title = $row.Deed.Group; $group = [Windows.Controls.StackPanel]::new(); $group.Width = 262; $group.Margin = '0,0,16,14'
-            $head = New-ViewText $title.ToUpperInvariant() '' 11.5; $head.FontWeight = 'SemiBold'; $head.Margin = '6,0,0,4'
+            $title = $row.Deed.Group; $group = [Windows.Controls.StackPanel]::new(); $group.VerticalAlignment = 'Top'; $group.Margin = '0,0,0,18'
+            $head = New-ViewText $title.ToUpperInvariant() '' 12; $head.FontWeight = 'SemiBold'; $head.Margin = '6,0,0,10'
             $head.Foreground = [Windows.Media.BrushConverter]::new().ConvertFromString($script:homeDeedColors[$title])
             [Windows.Automation.AutomationProperties]::SetName($head, $title)
             [void]$group.Children.Add($head); [void]$ui.ActionsGroups.Children.Add($group)
@@ -2630,6 +3189,7 @@ function Update-ActionRows {
         $button = New-ActionRow $row.Deed $row.Why; [void]$group.Children.Add($button)
         [pscustomobject]@{ Button = $button; Deed = $row.Deed; Model = $model }
     })
+    Set-ActionColumns $ui.ActionsGroups ((Get-TaskWidth $ui.LayoutView.Parent) - 38)
     $ui.ActionsNone.Visibility = if ($rows.Count) { 'Collapsed' } else { 'Visible' }
     $script:homeViewAt = [Environment]::TickCount
     if ($held) { Set-ShellFocus $ui.ActionsFind }
@@ -2672,8 +3232,12 @@ $script:homeActivitySaved = $null      # what the opening read: Models and Data,
 $script:homeActivityDrawn = $null      # what the view was drawn from, with the buttons of now
 $script:homeActivityMost = 40          # the most records of one list that are drawn
 $script:homeActivityGroups = @{ now = 'RUNNING NOW'; session = 'THIS SESSION'; saved = 'SAVED ON THIS COMPUTER' }
-$script:homeActivityIcons = @{ Models = 'M10 3l6 3.5v7L10 17l-6-3.5v-7zM4 6.5l6 3.5 6-3.5M10 10v7'; Datasets = 'M4 5.5C4 4.1 6.7 3 10 3s6 1.1 6 2.5S13.3 8 10 8 4 6.9 4 5.5zM4 5.5v9C4 15.9 6.7 17 10 17s6-1.1 6-2.5v-9'
-    Perf = 'M4 14a6 6 0 1 1 12 0M10 14l3-4'; Server = 'M6 4l10 6-10 6z'; Update = 'M10 3v9M6.5 8.5 10 12l3.5-3.5M4 16h12'; Setup = 'M4 10.5l4 4 8-9'; '' = 'M4 10h12' }
+# the color and the drawing of each kind of record, in Activity and in the summary of Home
+$script:homeActivityLooks = @{
+    model = '#5FDDA0', 'M10 3l6 3.5v7L10 17l-6-3.5v-7zM4 6.5l6 3.5 6-3.5M10 10v7'; dataset = '#7FA8FF', 'M4 5.5C4 4.1 6.7 3 10 3s6 1.1 6 2.5S13.3 8 10 8 4 6.9 4 5.5zM4 5.5v9C4 15.9 6.7 17 10 17s6-1.1 6-2.5v-9'
+    speed = '#FF8A3D', 'M4 14a6 6 0 1 1 12 0M10 14l3-4'; speedtest = '#FF8A3D', 'M4 14a6 6 0 1 1 12 0M10 14l3-4'; start = '#FF8A3D', 'M6 4l10 6-10 6z'
+    transfer = '#F2C572', 'M10 3v9M6.5 8.5 10 12l3.5-3.5M4 16h12'; programs = '#F2C572', 'M3 5h14v10H3zM6 8l2 2-2 2M10 12h3'; build = '#B79CFF', 'M15.5 8A6 6 0 1 0 16 11M16 4v4h-4'
+    test = '#5FDDA0', 'M4 10.5l4 4 8-9'; setup = '#7FA8FF', 'M4 6h12M4 14h12M8 4v4M12 12v4'; other = '#A3A9B5', 'M4 10h12' }
 
 function Get-ActivityWords([string]$text) {
     $text = ($text -replace '\p{C}').Trim()
@@ -2763,6 +3327,11 @@ function Get-SpeedFact {
     if (-not $script:speedBest -or -not [double]::IsFinite($rate) -or $rate -le 0) { return }
     return @{ Rate = $rate.ToString('N1', [Globalization.CultureInfo]::InvariantCulture); Model = (Get-ActivityWords ([IO.Path]::GetFileNameWithoutExtension([string]$script:speedFor.Model))) }
 }
+# The two measured replies of the fastest set of that test (Get-SpeedFast), or nothing. They belong to one result, one model and one context.
+function Get-SpeedReplies {
+    $fast = $script:speedFor.Fast
+    if ($fast -and [object]::ReferenceEquals($fast.Best, $script:speedBest) -and $fast.Model -ceq $script:speedFor.Model -and $fast.Ctx -ceq $script:speedFor.Ctx) { return $fast }
+}
 # The same job: for the focus, which stays with a job also in its next step
 function Test-ActivityJob($one, $other) { return $one.Kind -ceq $other.Kind -and $one.Key -ceq $other.Key -and [object]::ReferenceEquals($one.Ref, $other.Ref) }
 # The same job in the same step, run and phase: for a click, and for a drawing that may keep its buttons
@@ -2813,25 +3382,33 @@ function Read-ActivityData {
     return $list
 }
 function Get-ActivityPage([string]$page) { if ($page -ceq 'Perf') { return 'Performance' }; return $page }
-# One row. A screen reader finds it as a whole by its AutomationId, which holds no name and no path.
-function New-ActivityRow($record, [string]$id) {
-    $icon = New-ShellIcon $script:homeActivityIcons[$record.Page] $(if ($record.Group -ceq 'now') { '#FF8A3D' } else { '#C9CDD6' }); $icon.Margin = '0,0,14,0'
+# A drawing on its tile. The ground of the tile is the color of the drawing, nearly clear.
+function Set-Tile($tile, [string]$color, [string]$data) {
+    $icon = New-ShellIcon $data $color; $icon.HorizontalAlignment = 'Center'; $ink = $icon.Stroke.Color
+    $tile.Background = [Windows.Media.SolidColorBrush]::new([Windows.Media.Color]::FromArgb(41, $ink.R, $ink.G, $ink.B)); $tile.Child = $icon
+}
+# One row: the drawing of its kind, its name over one line with the state, the facts and a time that is known, and the way to its page. A line over it parts it from the row before. A screen reader
+# finds it as a whole by its AutomationId, which holds no name and no path. Tag is its button, which Set-RowFit puts at the side or below the words.
+function New-ActivityRow($record, [string]$id, [bool]$parted) {
+    $tile = [Windows.Controls.Border]::new(); $tile.Style = $win.FindResource('Tile'); $color, $data = $script:homeActivityLooks[$record.Kind]; Set-Tile $tile $color $data
     $words = [Windows.Controls.StackPanel]::new(); $words.VerticalAlignment = 'Center'
-    $line = New-ViewText $record.Name 'Text'; $line.FontWeight = 'SemiBold'; [void]$words.Children.Add($line)
-    foreach ($pair in @($record.State, 'Soft'), @($record.Facts, 'Muted'), @($record.When, 'Muted')) { if ($pair[0]) { $line = New-ViewText $pair[0] $pair[1] 12.5; $line.Margin = '0,3,0,0'; [void]$words.Children.Add($line) } }
-    $all = [Windows.Controls.DockPanel]::new(); [void]$all.Children.Add($icon); $button = $null
+    $name = New-ViewText $record.Name 'Text' 15; $name.FontWeight = 'SemiBold'; [void]$words.Children.Add($name)
+    # one plain text, because the Text of a block with runs stays empty; the stroke between two facts stays at the end of a line
+    $facts = @($record.State; $record.Facts; if ($record.When -cne 'Time not known') { $record.When }) | Where-Object { $_ }
+    $line = New-ViewText ($facts -join "$([string][char]0xA0 * 3)/   ") 'Muted' 13; $line.Margin = '0,3,0,0'; [void]$words.Children.Add($line)
+    $all = [Windows.Controls.DockPanel]::new(); [void]$all.Children.Add($tile); $button = $null
     if ($record.Page) {
         $page = Get-ActivityPage $record.Page
-        $button = [Windows.Controls.Button]::new(); $button.Style = $win.FindResource('ShellLink'); $button.Content = "Open $page"; $button.Margin = '12,0,0,0'; $button.VerticalAlignment = 'Center'
+        $button = [Windows.Controls.Button]::new(); $button.Style = $win.FindResource('GoLink'); $button.Content = "Open $page"; $button.VerticalAlignment = 'Center'
         [Windows.Automation.AutomationProperties]::SetName($button, "Open $($page): $($record.Name)")
         [Windows.Automation.AutomationProperties]::SetHelpText($button, "Opens the $page page. It starts nothing.")
         Connect-ViewButton $button
         $button.Add_Click({ param($sender, $e) Invoke-ActivityRecord $sender })
-        [Windows.Controls.DockPanel]::SetDock($button, 'Right'); [void]$all.Children.Add($button)
+        [void]$all.Children.Add($button)
     }
     [void]$all.Children.Add($words)
-    $edge = [Windows.Controls.Border]::new(); $edge.BorderBrush = $win.FindResource('Line'); $edge.BorderThickness = '0,0,0,1'; $edge.Padding = '4,12'; $edge.Child = $all
-    $row = [Windows.Controls.UserControl]::new(); $row.Content = $edge
+    $edge = [Windows.Controls.Border]::new(); $edge.BorderBrush = $win.FindResource('Line'); $edge.BorderThickness = "0,$([int]$parted),0,0"; $edge.Padding = '0,14'; $edge.Child = $all
+    $row = [Windows.Controls.UserControl]::new(); $row.Content = $edge; $row.Tag = $button
     [Windows.Automation.AutomationProperties]::SetAutomationId($row, $id); [Windows.Automation.AutomationProperties]::SetName($row, "$($record.Name), $($record.State), $($record.When)")
     return [pscustomobject]@{ Row = $row; Button = $button; Record = $record }
 }
@@ -2856,15 +3433,17 @@ function Update-ActivityRows {
     $focus = [Windows.Input.FocusManager]::GetFocusedElement($win); $held = @($old.Entries | Where-Object { $_.Button -and [object]::ReferenceEquals($_.Button, $focus) })[0]
     $ui.ActivityRows.Children.Clear(); $group = ''; $count = @{}
     $entries = @(foreach ($record in $all) {
-        if ($record.Group -cne $group) {
-            $group = $record.Group; $head = New-ViewText $script:homeActivityGroups[$group] '' 11.5; $head.FontWeight = 'SemiBold'; $head.Margin = '4,16,0,0'
+        $parted = $record.Group -ceq $group
+        if (-not $parted) {
+            $group = $record.Group; $head = New-ViewText $script:homeActivityGroups[$group] '' 11.5; $head.FontWeight = 'SemiBold'; $head.Margin = '0,16,0,0'
             $head.Foreground = [Windows.Media.BrushConverter]::new().ConvertFromString('#7FA8FF'); [void]$ui.ActivityRows.Children.Add($head)
         }
         $count[$record.Kind]++
-        $entry = New-ActivityRow $record "ActivityRecord-$($record.Kind)-$($count[$record.Kind])"; [void]$ui.ActivityRows.Children.Add($entry.Row)
+        $entry = New-ActivityRow $record "ActivityRecord-$($record.Kind)-$($count[$record.Kind])" $parted; [void]$ui.ActivityRows.Children.Add($entry.Row)
         $entry
     })
-    foreach ($note in $notes) { $line = New-ViewText $note 'Soft'; $line.Margin = '4,14,0,0'; [void]$ui.ActivityRows.Children.Add($line) }
+    foreach ($note in $notes) { $line = New-ViewText $note 'Soft'; $line.Margin = '0,14,0,0'; $line.MaxWidth = 640; $line.HorizontalAlignment = 'Left'; [void]$ui.ActivityRows.Children.Add($line) }
+    $room = $ui.LayoutView.Parent; Set-RowFit $room (Get-TaskWidth $room)
     $script:homeActivityDrawn = @{ Text = $text; Records = $all; Entries = $entries }
     $script:homeViewAt = [Environment]::TickCount
     if ($held) {
@@ -3071,6 +3650,13 @@ function Set-ResourceCard([string]$card, $part, [string]$note, [string]$none) {
 }
 # What the view and Home say about a request of more than one minute. Its reading goes away after three minutes (Get-HomeMemoryNow).
 function Get-HomeMemoryOld($value) { if ([long](& $script:homeMemoryClock) - $value.Read -gt 60000) { return ' The request is older than a minute.' }; return '' }
+# The time of a reading and the age of its request, each with its own name: a request can wait for the reader before it, so its age is not the one of the numbers
+function Get-HomeMemoryTime($value) {
+    $age = [Math]::Max(0, [Math]::Floor(([long](& $script:homeMemoryClock) - $value.Read) / 1000))
+    return "Requested $(if ($age -lt 60) { "$age s" } else { "$([Math]::Floor($age / 60)) min" }) ago. Reading started at $($value.Time).$(Get-HomeMemoryOld $value)"
+}
+# The rest of an amount: what is free of the GPU memory, what remains of the commit, and what is in use of the RAM
+function Get-HomeRest([string]$card, $part) { return "$(Format-GpuGb ($part.Total - $part.Used)) GB $(@{ Gpu = 'free'; Commit = 'remaining'; Ram = 'in use' }[$card])" }
 # The test that runs its own server now, with what is known of its load. An older load, or one of another kind, tells nothing about it.
 function Get-HomeTest {
     if ($script:speedTest) { $name = 'The speed test runs now'; $for = 'SpeedTest' } elseif ($script:test) { $name = 'The test of Setup runs now'; $for = 'SetupTest' } else { return }
@@ -3082,22 +3668,22 @@ function Update-ResourceCards {
     $value = Get-HomeMemoryNow; $waits = [bool]$script:homeMemoryAsk
     $none = if ($script:homeMemoryValue) { 'Unavailable' } elseif ($waits) { 'Reading now' } else { 'Not read yet' }
     $gpus = @($value.Gpu | Where-Object { $_ }); $gpu = $gpus[0]; $commit = $value.Commit; $ram = $value.Ram
-    Set-ResourceCard 'Gpu' $gpu $(if ($gpu) { "$(Format-GpuGb ($gpu.Total - $gpu.Used)) GB free" }) $none
+    Set-ResourceCard 'Gpu' $gpu $(if ($gpu) { Get-HomeRest 'Gpu' $gpu }) $none
     $more = @(if ($gpu) { "Device $($gpu.Index), $($gpu.Name)" }
         foreach ($other in $gpus | Select-Object -Skip 1) { "Device $($other.Index), $($other.Name): $(Format-HomeAmount $other), $(Format-GpuGb ($other.Total - $other.Used)) GB free" }
         if ($gpus.Count -gt 1) { 'Forge does not know which one a model will use.' }
         if (-not $gpu -and -not $script:nvidiaSmi) { 'Forge reads this only from the NVIDIA tool, and it did not find that tool.' }) -join "`n"
     $ui.GpuCardMore.Text = $more; $ui.GpuCardMore.Visibility = if ($more) { 'Visible' } else { 'Collapsed' }
-    $left = if ($commit) { "$(Format-GpuGb ($commit.Total - $commit.Used)) GB remaining" }
+    $ui.GpuCardFree.Visibility = if ($gpu) { 'Visible' } else { 'Collapsed' }      # one time for all devices, and only with a number
+    $left = if ($commit) { Get-HomeRest 'Commit' $commit }
     if ($commit -and $commit.Total - $commit.Used -lt $commit.Total / 10) { $left += '. The commit is low: a load can fail before the graphics card is full.' }
     Set-ResourceCard 'Commit' $commit $left $none
-    Set-ResourceCard 'Ram' $ram $(if ($ram) { "$(Format-GpuGb ($ram.Total - $ram.Used)) GB in use" }) $none
-    $ui.ResourcesTime.Text = $(if ($value -and -not $value.Failed) {
-        $age = [Math]::Max(0, [Math]::Floor(([long](& $script:homeMemoryClock) - $value.Read) / 1000))
-        # two times, each with its own name: a request can wait for the reader before it, so its age is not the one of the numbers
-        "Requested $(if ($age -lt 60) { "$age s" } else { "$([Math]::Floor($age / 60)) min" }) ago. Reading started at $($value.Time).$(Get-HomeMemoryOld $value) Forge reads again each minute while this view is open."
-    } elseif ($value) { 'The memory could not be read. Forge tries again in a minute.' } elseif ($waits) { 'Forge reads the memory now.' } else { 'Forge reads the memory again in a moment.' }) +
-        "`nThe NVIDIA tool gives the GPU memory. Windows gives the commit and the RAM."
+    Set-ResourceCard 'Ram' $ram $(if ($ram) { Get-HomeRest 'Ram' $ram }) $none
+    $room = $ui.LayoutView.Parent; Set-CardLetters $room (Get-TaskWidth $room)
+    $time = if ($value -and -not $value.Failed) { Get-HomeMemoryTime $value }
+    $say = if ($time) { $time } elseif ($value) { 'The memory could not be read. Forge tries again in a minute.' } elseif ($waits) { 'Forge reads the memory now.' } else { 'Forge reads the memory again in a moment.' }
+    $ui.ResourcesTime.Text = "$say$(if ($time) { ' Forge reads again each minute while this view is open.' })`nThe NVIDIA tool gives the GPU memory. Windows gives the commit and the RAM."
+    Update-HomeDetails 'View' @{ Value = $value; None = $none; Time = $time; Each = 'The cards show each one.'; Say = $say }
 
     $runs = $script:external -or $script:state -in 'Loading', 'Ready'; $why = Get-DeedReason 'model'
     $test = if (-not $runs) { Get-HomeTest }; $note = if ($why) { $why } else { 'Loading a model can raise Windows commit before the GPU fills.' }
@@ -3112,17 +3698,52 @@ function Update-ResourceCards {
     }
 }
 
+# The two measured replies on the part of the last speed test, in the order they came, or nothing. They are drawn only when another result
+# comes, so the timer draws nothing. The base line is the speed 0, and each point stands over it at its real speed. A reply with no usable
+# speed has no point, and then there is no line.
+function Show-HomeSpeedReplies($fast) {
+    if ($ui.HomeSpeedChart.Tag -eq $fast) { return }
+    if ($fast) {
+        # from the middle of the highest point down to the base line
+        $high = 60.5; $one, $two = $fast.Replies; $most = [Math]::Max($one, $two)
+        $ui.HomeSpeedPick.Text = "Recommended setting: $($fast.Recommended)"; $ui.HomeSpeedPick.Visibility = if ($fast.Same) { 'Collapsed' } else { 'Visible' }
+        $ui.HomeSpeedFast.Text = "$(if ($fast.Same) { 'Fastest and recommended' } else { 'Fastest' }) setting: $($fast.Fastest)"
+        $ui.HomeSpeedNote.Text = "Its measured replies at context size $($fast.Ctx), without the warm-up"
+        foreach ($i in 1, 2) {
+            $rate = $fast.Replies[$i - 1]; $mark = $ui["HomeSpeedMark$i"]
+            $ui["HomeSpeedReply$i"].Text = "Reply $i`n$(if ($rate) { "$($rate.ToString('N1', [Globalization.CultureInfo]::InvariantCulture)) tokens / sec" } else { 'No speed' })"
+            $mark.Margin = [Windows.Thickness]::new(0, $high * (1 - $rate / $most), 0, 0); $mark.Visibility = if ($rate) { 'Visible' } else { 'Collapsed' }
+        }
+        # the line fills its box, which goes from the middle of one point to the middle of the other
+        $line = $ui.HomeSpeedTrace; $line.Height = $high * ([Math]::Abs($one - $two) / $most) + $line.StrokeThickness
+        $line.Y1 = [int]($one -lt $two); $line.Y2 = [int]($one -gt $two); $line.Visibility = if ($one -and $two) { 'Visible' } else { 'Collapsed' }
+        # why the recommended setting is not the fastest one, below the two replies, or no line at all
+        $ui.HomeSpeedReason.Text = $fast.Reason; $ui.HomeSpeedReason.Visibility = if ($fast.Reason) { 'Visible' } else { 'Collapsed' }
+    }
+    $ui.HomeSpeedChart.Visibility = if ($fast) { 'Visible' } else { 'Collapsed' }
+    $ui.HomeSpeedChart.Tag = $fast
+}
+
+# One row of the summary, with the look that its record has in Activity. With no record the first row is two plain lines, and the others are away. The timer comes here each second, so a drawing stays
+# while the kind is the same.
+function Set-HomeRow([int]$i, [string]$kind) {
+    $tile = $ui["HomeDoneTile$i"]; $name = $ui["HomeDone$i"]; if ([string]$tile.Tag -ceq $kind) { return }
+    $tile.Tag = $kind; $see = if ($kind) { 'Visible' } else { 'Collapsed' }; $tile.Visibility = $see; if ($i -gt 1) { $ui["HomeDoneRow$i"].Visibility = $see }
+    if ($kind) { $color, $data = $script:homeActivityLooks[$kind]; Set-Tile $tile $color $data; $name.FontSize = 14.5; $name.FontWeight = 'SemiBold' }
+    else { $tile.Child = $null; foreach ($font in [Windows.Controls.TextBlock]::FontSizeProperty, [Windows.Controls.TextBlock]::FontWeightProperty) { $name.ClearValue($font) } }
+}
 # The parts of Home about this session, from memory only: no list is read and no reading of the memory starts here.
 function Update-HomeParts {
     if ($ui.HomeParts.Visibility -ne 'Visible') { return }
     $rows = @(foreach ($record in Get-ActivitySession) {
         # the speed itself has a part of its own in Developer
-        , @($record.Name, $(if ($record.Kind -ceq 'speed') { 'The result is on the Performance page.' } elseif ($record.Group -ceq 'now') { $record.State } else { "$($record.State). $($record.When)." -replace '\.\. ', '. ' }))
+        , @($record.Name, $(if ($record.Kind -ceq 'speed') { 'The result is on the Performance page.' } elseif ($record.Group -ceq 'now') { $record.State } else { "$($record.State). $($record.When)." -replace '\.\. ', '. ' }), $record.Kind)
     })
-    if (-not $rows.Count) { $rows = @(, @('No activity yet in this session.', 'View all also reads the saved records.')) }
+    if (-not $rows.Count) { $rows = @(, @('No activity yet in this session.', 'View all also reads the saved records.', '')) }
     foreach ($i in 1..3) {
         $row = $rows[$i - 1]; $j = 0
         foreach ($line in $ui["HomeDone$i"], $ui["HomeDoneText$i"]) { $line.Text = if ($row) { $row[$j] } else { '' }; $line.Visibility = if ($row) { 'Visible' } else { 'Collapsed' }; $j++ }
+        Set-HomeRow $i $(if ($row) { $row[2] })
     }
     if ($ui.HomeMemory.Visibility -eq 'Visible') {
         $value = Get-HomeMemoryNow; $gpus = @($value.Gpu | Where-Object { $_ }); $gpu = if ($gpus.Count -eq 1) { $gpus[0] }
@@ -3139,7 +3760,48 @@ function Update-HomeParts {
         $ui.HomeSpeedRate.Text = if ($speed) { $speed.Rate } else { '' }
         foreach ($line in $ui.HomeSpeedRate, $ui.HomeSpeedUnit) { $line.Visibility = if ($speed) { 'Visible' } else { 'Collapsed' } }
         $ui.HomeSpeedText.Text = if (-not $speed) { 'No speed test yet. Test speed opens the page for one.' } elseif ($speed.Model) { "The best result, with $($speed.Model)" } else { 'The best result of this session' }
+        Show-HomeSpeedReplies $(if ($speed) { Get-SpeedReplies })
     }
+}
+# One meter of an inspector: the amount with its bar and its rest, or in its place why there is none. A screen reader gets all of it with the bar.
+function Set-HomeMeter([string]$to, [string]$card, $part, [string]$none, [string]$rest, [string]$time) {
+    $meter = "$($to)Meter$card"; $amount = if ($part) { Format-HomeAmount $part } else { $none }; $bar = $ui["$($meter)Bar"]; $line = $ui["$($meter)Rest"]
+    $ui[$meter].Text = $amount; Set-HomeBar $bar $part
+    $line.Text = $rest; $line.Visibility = if ($rest) { 'Visible' } else { 'Collapsed' }
+    [Windows.Automation.AutomationProperties]::SetHelpText($bar, $(if ($part) { "$amount, $rest. $time" } else { '' }))
+}
+# The inspector of Developer, the one of Home or the one of the views (View), from values that the window has already. The preview has only options with a checked value, so
+# it is a part of the command and no command to run, and it names what it leaves out. The extra options come after it in the command, so it says when there are some, and
+# nothing else of them goes further. The memory is the last reading while it counts. A drawing asks for none: Details opens System resources, which does.
+# $read: the reading that System resources draws now, so its cards and its inspector have one time.
+function Update-HomeDetails([string]$to = 'Home', $read = $null) {
+    if ($ui["$($to)Details"].Visibility -ne 'Visible') { return }
+    $set = Get-HomeSettings; $runs = $script:external -or $script:state -in 'Loading', 'Ready'
+    $ui["$($to)DetailsText"].Text = if ($runs) { 'For the next start, not for the server that runs now.' } else { 'The next start uses these values.' }
+    $ui["$($to)Engine"].Text = $ui.VerText.Text -replace '^llama\.cpp: '
+    foreach ($row in @('Ctx', 'context'), @('Layers', 'GPU layers'), @('Threads', 'threads'), @('Slots', 'slots'), @('Port', 'port')) { $ui[$to + $row[0]].Text = $set[$row[1]][1] }
+    $lines = @(foreach ($group in @('context', 'GPU layers'), @('threads', 'slots'), @('port')) {
+        $line = @(foreach ($name in $group) { if ($set[$name][1] -cnotin 'default', 'not valid') { $set[$name] -join ' ' } }) -join ' '; if ($line) { $line }
+    })
+    $gone = @(foreach ($name in $set.Keys) { if ($set[$name][1] -ceq 'default') { "$name (not set)" } elseif ($set[$name][1] -ceq 'not valid') { "$name (not valid)" } })
+    $more = if (-not [string]::IsNullOrWhiteSpace($ui.ExtraBox.Text)) { ' Extra options are left out and may change these settings.' }
+    $ui["$($to)Preview"].Text = if ($lines.Count) { $lines -join "`n" } else { 'No valid setting' }
+    $ui["$($to)PreviewText"].Text = "Some settings only, not the whole command.$(if ($gone.Count) { " Left out: $($gone -join ', ')." })$more"
+
+    if (-not $read) {
+        $value = Get-HomeMemoryNow; $waits = [bool]$script:homeMemoryAsk; $time = if ($value -and -not $value.Failed) { Get-HomeMemoryTime $value }
+        $way = $to -ceq 'Home' -or $ui.ViewMemoryHold.Child      # the three layouts have no button Details beside them
+        $read = @{ Value = $value; Time = $time; None = $(if ($value) { 'Unavailable' } elseif ($waits) { 'Reading now' } else { 'Not read yet' }); Each = "$(if ($way) { 'Details' } else { 'System resources' }) shows each one."
+            Say = $(if ($time) { $time } elseif ($value) { "The last reading failed.$(if ($way) { ' Details tries again.' })" } elseif ($waits) { 'Forge reads the memory now.' }
+                elseif ($way) { 'Details opens System resources and reads it.' } else { 'System resources reads it when it opens.' }) }
+    }
+    $gpus = @($read.Value.Gpu | Where-Object { $_ })
+    foreach ($pair in @('Gpu', $gpus[0]), @('Ram', $read.Value.Ram), @('Commit', $read.Value.Commit)) {
+        # the memory of two graphics cards is not one amount, and System resources has a line for each card
+        if ($pair[0] -ceq 'Gpu' -and $gpus.Count -gt 1) { Set-HomeMeter $to 'Gpu' $null "$($gpus.Count) devices" $read.Each $read.Time; continue }
+        Set-HomeMeter $to $pair[0] $pair[1] $read.None $(if ($pair[1]) { Get-HomeRest $pair[0] $pair[1] }) $read.Time
+    }
+    $ui["$($to)MetersText"].Text = $read.Say
 }
 
 function Set-ToolsBadge([string]$text, [string]$color) {
@@ -6229,6 +6891,25 @@ function Get-SpeedBest($rows) {
     if (-not $m) { return $null }
     return @($rows | Where-Object { $_.R -eq $m })[0]
 }
+# The two measured replies of the fastest set, for Home, as small values that stay when the rows go. The fastest set has the highest speed,
+# and it is the first one when two are just as fast, as in SpeedPlan.MarkNote, so it can be another set than the marked one. A reply with no
+# usable speed is 0 here. Nothing for a test with no result, with no known model or context, or whose fastest set has no usable reply: no
+# other set and no warm-up stands in for it.
+function Get-SpeedFast($t, $best) {
+    if (-not $best -or -not $t.Model -or $t.Ctx -notmatch '^\d+$') { return }
+    $top = $null
+    foreach ($r in $t.Rows) { if ($r.Loaded -and [double]::IsFinite($r.Gen) -and $r.Gen -gt 0 -and (-not $top -or $r.Gen -gt $top.Gen)) { $top = $r } }
+    if (-not $top -or $top.Replies.Count -gt 2) { return }
+    $replies = [double[]](0, 0)
+    for ($i = 0; $i -lt $top.Replies.Count; $i++) { if ([double]::IsFinite($top.Replies[$i]) -and $top.Replies[$i] -gt 0) { $replies[$i] = $top.Replies[$i] } }
+    if (-not ($replies -gt 0)) { return }
+    # Why the marked set is not the fastest one, by the two readings of the GPU memory as they came, where one under 0 is none (SpeedPlan.Mark).
+    # No words when it is the same set, or when the readings give no reason.
+    $used = $best.R.GpuMiB; $topUsed = $top.R.GpuMiB
+    $reason = if ($used -ge 0 -and $topUsed -lt 0) { 'The fastest setting has no GPU memory reading.' } elseif ($used -ge 0 -and $used -lt $topUsed) { 'At similar speeds, Forge favors the setting that uses less GPU memory.' }
+    return [pscustomobject]@{ Best = $best; Model = [string]$t.Model; Ctx = [string]$t.Ctx; Replies = $replies; Same = [object]::ReferenceEquals($top, $best)
+        Fastest = (Get-ActivityWords $top.Label); Recommended = (Get-ActivityWords $best.Label); Reason = [string]$reason }
+}
 # Use: the layers, the expert layers, -ub, flash attention and the KV types of the set; the context size stays (G-9).
 # A set that llama.cpp fitted writes auto, 0 and its free memory (decision 1 of the plan): llama.cpp fits again at
 # each start. The other values of the Performance page stay too (Set-TuneValues would clear them).
@@ -6281,11 +6962,13 @@ function New-SpeedTestState([string]$exe, [string]$model, [string]$ctx, [string[
         Buffers = [System.Collections.Generic.List[string]]::new(); Lines = [System.Collections.Generic.List[string]]::new(); LoadLog = [LoadLog]::new(); Facts = $null }
 }
 # one row of the table. $readings: the speeds of the questions (the first is the warm-up), for the lowest and highest.
+# Replies keeps the others in the order they came, for Home (Get-SpeedFast). All readings become numbers before the first is left out:
+# Select-Object passes no empty value on, and then the next reply would take its place.
 function New-SpeedResultRow($set, [bool]$loaded, [string]$why, [double]$gen = 0, [double]$prompt = 0, [double]$mib = 0, $fit = $null, $readings = @(), [switch]$Same) {
     $r = [SpeedRow]::new(); $r.Set = $set; $r.Loaded = $loaded; $r.Gen = $gen; $r.Prompt = $prompt; $r.GpuMiB = $mib; $r.Fit = $fit; $r.SamePlacement = [bool]$Same
     $counted = @(@($readings) | Select-Object -Skip 1)
     if ($counted.Count) { $r.GenLow = ($counted | Measure-Object -Minimum).Minimum; $r.GenHigh = ($counted | Measure-Object -Maximum).Maximum } else { $r.GenLow = $gen; $r.GenHigh = $gen }
-    return [pscustomobject]@{ R = $r; Label = [SpeedPlan]::Label($set); Loaded = $loaded; Why = $why; Gen = $gen; Prompt = $prompt; GpuGB = [Math]::Round($mib / 1024, 1); Placement = [SpeedPlan]::Placement($r) }
+    return [pscustomobject]@{ R = $r; Label = [SpeedPlan]::Label($set); Loaded = $loaded; Why = $why; Gen = $gen; Prompt = $prompt; GpuGB = [Math]::Round($mib / 1024, 1); Placement = [SpeedPlan]::Placement($r); Replies = [double[]]@([double[]]@($readings) | Select-Object -Skip 1) }
 }
 function Add-SpeedRow($set, [bool]$loaded, [string]$why, [double]$gen = 0, [double]$prompt = 0, [double]$mib = 0, $fit = $null, $readings = @(), [switch]$Same) {
     $row = New-SpeedResultRow $set $loaded $why $gen $prompt $mib $fit $readings -Same:$Same
@@ -6418,7 +7101,7 @@ function Complete-SpeedTest([string]$text = 'The test is complete.', [switch]$St
     # a test that stopped offers no set
     $script:speedBest = if ($Stopped) { $null } else { Get-SpeedBest $t.Rows }
     $note = [SpeedPlan]::MarkNote($t.Plan)
-    $script:speedFor = [pscustomobject]@{ Model = [string]$t.Model; Ctx = [string]$t.Ctx; Mmproj = [string]$t.Mmproj }
+    $script:speedFor = [pscustomobject]@{ Model = [string]$t.Model; Ctx = [string]$t.Ctx; Mmproj = [string]$t.Mmproj; Fast = (Get-SpeedFast $t $script:speedBest) }
     $ui.SpeedTestCancelBtn.Visibility = 'Collapsed'
     $ui.SpeedTestUseBtn.Visibility = if ($script:speedBest) { 'Visible' } else { 'Collapsed' }
     # with no marked set, the summary says whether a set loaded: a set that loaded and gave no speed (a question that
@@ -13781,6 +14464,11 @@ $ui.MoreBtn.Add_Unchecked({ Update-MoreEntries })
 $ui.LayoutViewBtn.Add_Click({ Open-LayoutView })
 $ui.LayoutDoneBtn.Add_Click({ Close-LayoutView })
 $ui.LayoutView.Add_KeyDown({ param($sender, $e) if ($e.Key -eq 'Escape') { $e.Handled = $true; Close-LayoutView } })
+# The inspector beside the three layouts has no control to go to, so these keys move it too when it is higher than the window
+$ui.LayoutView.Add_PreviewKeyDown({ param($sender, $e)
+    if ($ui.LayoutAsideScroll.Visibility -ne 'Visible') { return }
+    if ($e.Key -eq 'PageDown') { $ui.LayoutAsideScroll.PageDown() } elseif ($e.Key -eq 'PageUp') { $ui.LayoutAsideScroll.PageUp() }
+})
 foreach ($n in $script:homeActions.Keys) {
     Connect-HomeAction $ui[$n]
 }
@@ -13788,8 +14476,8 @@ $ui.HomeModelBtn.Add_Click({ param($sender, $e) if (Test-HomeSource $sender) { S
 foreach ($n in $script:homePages.Keys) { $ui[$n].Add_Click({ param($sender, $e) if (Test-HomeSource $sender) { Open-HomePage $script:homePages[$sender.Name] } }) }
 $ui.HomeActionsBtn.Add_Click({ param($sender, $e) if (Test-HomeSource $sender) { Open-HomeView 'actions' $sender } })
 $ui.HomeActivityBtn.Add_Click({ param($sender, $e) if (Test-HomeSource $sender) { Open-HomeView 'activity' $sender } })
-$ui.HomeResourcesBtn.Add_Click({ param($sender, $e) if (Test-HomeSource $sender) { Open-HomeView 'resources' $sender } })
-foreach ($n in @($script:homePages.Keys) + 'HomeModelBtn' + 'HomeActionsBtn' + 'HomeActivityBtn' + 'HomeResourcesBtn') {
+foreach ($n in 'HomeResourcesBtn', 'HomeDetailsBtn') { $ui[$n].Add_Click({ param($sender, $e) if (Test-HomeSource $sender) { Open-HomeView 'resources' $sender } }) }
+foreach ($n in @($script:homePages.Keys) + 'HomeModelBtn' + 'HomeActionsBtn' + 'HomeActivityBtn' + 'HomeResourcesBtn' + 'HomeDetailsBtn') {
     $ui[$n].Add_PreviewMouseLeftButtonDown({ param($sender, $e) if (Test-LatePress $e.Timestamp $script:homeHiddenAt) { $e.Handled = $true } })
     $ui[$n].Add_PreviewKeyDown({ param($sender, $e) Stop-LateKey $e $script:homeHiddenAt })
 }
@@ -13808,6 +14496,17 @@ $ui.ModelList.Add_SelectionChanged({ param($sender, $e)
     $script:homeViewMark = $sender.SelectedItem.Tag
     Update-HomeView
 })
+# The list and the marked model scroll by themselves. A scroll viewer takes the wheel also when it cannot move, so then the wheel goes on to the view when that can scroll.
+foreach ($part in $ui.ModelList, $ui.ModelMarkScroll) {
+    $part.Add_PreviewMouseWheel({ param($sender, $e)
+        $own = if ($sender -is [Windows.Controls.ScrollViewer]) { $sender } else { [Windows.Media.VisualTreeHelper]::GetChild($sender, 0) }
+        $can = if ($e.Delta -gt 0) { $own.VerticalOffset -gt 0.5 } else { $own.VerticalOffset -lt $own.ScrollableHeight - 0.5 }
+        if ($can -or $ui.ModelScroll.ComputedVerticalScrollBarVisibility -ne 'Visible') { return }
+        $e.Handled = $true
+        $made = [Windows.Input.MouseWheelEventArgs]::new($e.MouseDevice, $e.Timestamp, $e.Delta); $made.RoutedEvent = [Windows.UIElement]::MouseWheelEvent; $made.Source = $sender
+        $ui.ModelScroll.RaiseEvent($made)
+    })
+}
 $ui.ModelBox.Add_PreviewKeyDown({ param($sender, $e) Stop-ModelBoxKey $e })
 $ui.ModelBox.Add_PreviewMouseWheel({ param($sender, $e) if ($script:homeView -ceq 'model') { $e.Handled = $true } })
 $ui.ModelBox.Add_PreviewMouseLeftButtonDown({ param($sender, $e) if ($script:homeView -ceq 'model') { $e.Handled = $true; Set-ModelListFocus } })
@@ -14330,9 +15029,28 @@ $script:pictureHomes = @{
         HomeCardChat = 'Open chat'; HomeCardTrain = 'Train adapter'; HomeCardTest = 'Test speed'; ArtDialogue = ''; ArtAdapter = ''; ArtTuning2 = ''
         HomeParts = ''; HomeActivityBtn = 'View all'; HomeDone1 = 'No activity yet in this session.'; HomeDoneText1 = 'View all also reads the saved records.'
         HomeSpeed = ''; HomeSpeedTitle = 'Speed'; HomeSpeedText = 'No speed test yet. Test speed opens the page for one.'
-        HomeDetails = ''; HomeEngine = 'sample build 1234'; HomeCtx = '32768'; HomeLayers = 'auto'; HomeThreads = '12'; HomeSlots = 'default'; HomePort = '8080'
-        HomeEditBtn = 'Edit settings'
+        HomeDetails = ''; HomeInspector = 'INSPECTOR'; HomeDetailsText = 'The next start uses these values.'
+        HomeEngine = 'sample build 1234'; HomeCtx = '32768'; HomeLayers = 'auto'; HomeThreads = '12'; HomeSlots = 'default'; HomePort = '8080'
+        HomePreviewName = 'Preview of the next start'; HomePreview = "-c 32768 -ngl auto`n-t 12`n--port 8080"
+        HomePreviewText = 'Some settings only, not the whole command. Left out: slots (not set).'; HomeEditBtn = 'Edit settings'
+        HomeMeters = 'MEMORY'; HomeDetailsBtn = 'Details'; HomeMeterGpuName = 'GPU used'; HomeMeterGpu = 'Not read yet'; HomeMeterRamName = 'RAM available'; HomeMeterRam = 'Not read yet'
+        HomeMeterCommitName = 'Windows commit'; HomeMeterCommit = 'Not read yet'; HomeMetersText = 'Details opens System resources and reads it.'
     }
+}
+# What kind of control each of these parts is. The kinds are written here by name and are not read from the window: a text can say
+# Details as the button does, and an area has no words at all. A part with no kind here gets no picture.
+$script:pictureKinds = @{
+    HomeMain = 'StackPanel'; HomeCards = 'WrapPanel'; HomeParts = 'Grid'; HomeChip = 'Border'; HomeSpeed = 'Border'; HomeDetails = 'Border'
+    ArtInference = 'Image'; ArtDataset = 'Image'; ArtLearning = 'Image'; ArtTuning = 'Image'; ArtDialogue = 'Image'; ArtAdapter = 'Image'; ArtTuning2 = 'Image'
+    HomeStartBtn = 'Button'; HomeModelBtn = 'Button'; HomeActionsBtn = 'Button'; HomeSetupBtn = 'Button'; HomeActivityBtn = 'Button'; HomeEditBtn = 'Button'
+    HomeDetailsBtn = 'Button'; HomeCardModels = 'Button'; HomeCardLearn = 'Button'; HomeCardSpeed = 'Button'; HomeCardChat = 'Button'; HomeCardTrain = 'Button'
+    HomeCardTest = 'Button'
+    HomeTitle = 'TextBlock'; HomeLead = 'TextBlock'; HomeMore = 'TextBlock'; HomeChipText = 'TextBlock'; HomeModelName = 'TextBlock'; HomeModelFacts = 'TextBlock'
+    HomeNext = 'TextBlock'; HomeDone1 = 'TextBlock'; HomeDoneText1 = 'TextBlock'; HomeSpeedTitle = 'TextBlock'; HomeSpeedText = 'TextBlock'
+    HomeInspector = 'TextBlock'; HomeDetailsText = 'TextBlock'; HomeEngine = 'TextBlock'; HomeCtx = 'TextBlock'; HomeLayers = 'TextBlock'; HomeThreads = 'TextBlock'
+    HomeSlots = 'TextBlock'; HomePort = 'TextBlock'; HomePreviewName = 'TextBlock'; HomePreview = 'TextBlock'; HomePreviewText = 'TextBlock'
+    HomeMeters = 'TextBlock'; HomeMeterGpuName = 'TextBlock'; HomeMeterGpu = 'TextBlock'; HomeMeterRamName = 'TextBlock'; HomeMeterRam = 'TextBlock'
+    HomeMeterCommitName = 'TextBlock'; HomeMeterCommit = 'TextBlock'; HomeMetersText = 'TextBlock'
 }
 # The approved files of the drawings of Home: the SHA-256 of each file in lib\art, and the file that each place shows (two
 # files have a second place). After an approved change of a drawing, write the SHA-256 of its new file here.
@@ -14442,6 +15160,7 @@ function Test-PictureCard([string]$name, [string]$title, $controls, $root) {
 }
 
 # True when Home shows the sample model, a stopped server and the parts, words, drawings and help of this layout, and no more.
+# Each part must be the control with its own name and of its own kind. The right words in another control are not enough.
 function Test-PictureHome([string]$layout, $controls, $root) {
     if ($layout -cnotin 'Simple', 'Developer' -or -not $script:pictureArt -or $controls.PageHome.VerticalOffset -ne 0) { return $false }
     $model = $controls.ModelBox.SelectedItem
@@ -14454,9 +15173,11 @@ function Test-PictureHome([string]$layout, $controls, $root) {
         if ($name -cmatch '^(Home|Art)[A-Z]' -and -not $words.ContainsKey($name) -and (Get-PictureSight $controls[$name] $root) -cne 'none') { return $false }
     }
     $helps = @{ HomeStartBtn = $words.HomeNext; HomeModelBtn = 'Shows the installed models. A choice there starts nothing.'
-        HomeActionsBtn = 'Shows all tasks with a search. Ctrl+K does the same.' }
+        HomeActionsBtn = 'Shows all tasks with a search. Ctrl+K does the same.'; HomeDetailsBtn = 'Shows the memory of this computer and reads it each minute.' }
     foreach ($name in $words.Keys) {
         $part = $controls[$name]; $text = ''
+        # first the control itself, then what it shows
+        if (-not $part -or $part.Name -cne $name -or $part.GetType().FullName -cne "System.Windows.Controls.$($script:pictureKinds[$name])") { return $false }
         if ((Get-PictureSight $part $root) -cne 'whole') { return $false }
         if ($script:pictureArtPlaces.ContainsKey($name)) {
             # the place of a drawing has no words, so it must be an image, and the image must show the right drawing
@@ -14734,7 +15455,7 @@ function New-PictureState {
         shownModels = [Runtime.CompilerServices.ConditionalWeakTable[object,object]]::new()
         # Home: no layout, open view, reading, activity, time or start of the window shows in a picture
         workspaceLayout = 'Normal'; layoutViewPage = $null; layoutViewKeep = $null; homeShownAt = $null; homeHiddenAt = $null; homeFocusAt = $null
-        homeView = ''; homeViewId = $null; homeViewFrom = $null; homeViewAt = $null; homeViewRows = $null; homeViewDraws = $false
+        homeView = ''; homeViewId = $null; homeViewFrom = $null; homeViewBack = $null; homeViewAt = $null; homeViewRows = $null; homeViewDraws = $false
         homeViewMark = $null; homeViewUse = $null; homeViewEntries = @(); homeActivitySaved = $null; homeActivityDrawn = $null
         homeMemoryAsk = $null; homeMemoryValue = $null; homeMemoryDue = [long]0; homeMemoryOwner = $null; homeMemoryWork = $null; homeMemoryNext = $null
         startNote = $null; startAttempt = $null
@@ -17018,6 +17739,16 @@ if ($SelfTest) {
                 # The areas of Home that have no words of their own, each with its kind. None of them is a drawing.
                 $wpRoleNames = @{ Simple = 'HomeMain', 'HomeChip', 'HomeCards'; Developer = 'HomeMain', 'HomeChip', 'HomeCards', 'HomeParts', 'HomeSpeed', 'HomeDetails' }
                 $wpRoleKinds = @{ HomeMain = 'StackPanel'; HomeChip = 'Border'; HomeCards = 'WrapPanel'; HomeParts = 'Grid'; HomeSpeed = 'Border'; HomeDetails = 'Border' }
+                # Each named part of the two pictures of Home and its kind. They are written here by hand, so the checks of the kinds (W-V2-roles) do not ask the check of the picture for them.
+                $wpKindOf = @{}; $wpKindList = @{
+                    StackPanel = 'HomeMain'; WrapPanel = 'HomeCards'; Grid = 'HomeParts'; Border = 'HomeChip', 'HomeSpeed', 'HomeDetails'
+                    Image = 'ArtInference', 'ArtDataset', 'ArtLearning', 'ArtTuning', 'ArtDialogue', 'ArtAdapter', 'ArtTuning2'
+                    Button = 'HomeStartBtn', 'HomeModelBtn', 'HomeActionsBtn', 'HomeSetupBtn', 'HomeActivityBtn', 'HomeEditBtn', 'HomeDetailsBtn', 'HomeCardModels', 'HomeCardLearn', 'HomeCardSpeed', 'HomeCardChat', 'HomeCardTrain', 'HomeCardTest'
+                    TextBlock = 'HomeTitle', 'HomeLead', 'HomeMore', 'HomeChipText', 'HomeModelName', 'HomeModelFacts', 'HomeNext', 'HomeDone1', 'HomeDoneText1', 'HomeSpeedTitle', 'HomeSpeedText',
+                        'HomeInspector', 'HomeDetailsText', 'HomeEngine', 'HomeCtx', 'HomeLayers', 'HomeThreads', 'HomeSlots', 'HomePort', 'HomePreviewName', 'HomePreview', 'HomePreviewText',
+                        'HomeMeters', 'HomeMeterGpuName', 'HomeMeterGpu', 'HomeMeterRamName', 'HomeMeterRam', 'HomeMeterCommitName', 'HomeMeterCommit', 'HomeMetersText'
+                }
+                foreach ($wpKind in $wpKindList.Keys) { foreach ($wpKindRole in $wpKindList[$wpKind]) { $wpKindOf[$wpKindRole] = $wpKind } }
                 # The buttons of Home as a person and a screen reader press them. Start-Server is the stand-in of these checks, and nothing is pressed without it.
                 # Each press is made, also a second one of the same button, but each button gets the counting handler one time. Direct counts the
                 # clicks, Peer the presses of UI Automation, which wait in the queue, and Left a click after the handler is gone.
@@ -17309,6 +18040,140 @@ if ($SelfTest) {
                                             & $wpDetail $slot "^$($wpRoleKinds[$slot]) $slot whole, entry Image ArtInference same True, drawing whole approved True held True in place True, changed \[$slot\]$" $root $ask { $wpRole.Slot = $slot; $controls[$slot] = $wpHero } $roleSay $roleMark $seen.Roles
                                         }
                                     }
+                                    # Also in this view, only in Developer: the inspector has the words of the sample, no amount and its two buttons. Then each new text alone has
+                                    # another last letter, is gone, or has another part as its entry. The new button has other words, is off, has no help, is gone or has another
+                                    # entry. And each text and each bar that is hidden there shows. An error here is told by the two checks of this part and by no other.
+                                    $seen.Aside = [Collections.Generic.List[object]]::new(); $seen.AsideSaid = 'not run'; $seen.AsideWant = ''; $seen.AsideCut = ''; $seen.AsideWhy = ''; $seen.AsideCount = 0
+                                    if ($layout -ceq 'Developer') { try { & {
+                                        $sideNew = 'INSPECTOR', 'The next start uses these values.', 'Preview of the next start', "-c 32768 -ngl auto`n-t 12`n--port 8080", 'Some settings only, not the whole command. Left out: slots (not set).',
+                                            'MEMORY', 'GPU used', 'Not read yet', 'RAM available', 'Not read yet', 'Windows commit', 'Not read yet', 'Details opens System resources and reads it.'
+                                        $seen.AsideWant = @($sideNew[0]; 'Server context'; $sideNew[1]; 'llama.cpp', 'sample build 1234', 'Context', '32768', 'GPU layers', 'auto', 'Threads', '12', 'Slots', 'default', 'Port', '8080'
+                                            $sideNew[2..12]; '<Edit settings>', '<Details>') -join '|'
+                                        $sideAll = @(Get-PictureLabels $controls.HomeDetails); $sideSlot = @{ Name = ''; Item = $null }; $sideRest = $wpUndoAll
+                                        $sideKind = { param($node, [type]$kind) if ($node -is $kind) { $node } elseif ($node -is [Windows.DependencyObject]) { foreach ($child in [Windows.LogicalTreeHelper]::GetChildren($node)) { & $sideKind $child $kind } } }
+                                        $sideButtons = @(& $sideKind $controls.HomeDetails ([Windows.Controls.Button])); $sideBars = @(& $sideKind $controls.HomeDetails ([Windows.Controls.ProgressBar]))
+                                        $wpUndoAll = { if ($sideSlot.Name) { $controls[$sideSlot.Name] = $sideSlot.Item; $sideSlot.Name = '' }; & $sideRest }
+                                        # what the inspector shows now, or with one text in another way, where nothing takes the text away
+                                        $sideLine = { param($sideBut, $sideText)
+                                            $sideShown = @(foreach ($one in $sideAll) { if ([object]::ReferenceEquals($one, $sideBut)) { if ($null -ne $sideText) { $sideText } } elseif (Test-CheckShown $one $root) { $one.Text } }
+                                                foreach ($one in $sideButtons) { if (Test-CheckShown $one $root) { "<$($one.Content)$(if (-not $one.IsEnabled) { ', off' })$(if (-not $one.GetValue($wpHelp)) { ', no help' })>" } }
+                                                foreach ($one in $sideBars) { if (Test-CheckShown $one $root) { '<bar>' } })
+                                            "$($sideShown -join '|')$(if ($sideSlot.Name) { ", entry of $($sideSlot.Name) $($controls[$sideSlot.Name].GetType().Name)" })"
+                                        }
+                                        $sideMark = { "$(& $sideLine), $(@(foreach ($one in $sideAll) { "$($one.ReadLocalValue($wpText)) $($one.ReadLocalValue($wpSee))" }; foreach ($one in $sideButtons) { "$($one.ReadLocalValue($wpContent)) $($one.ReadLocalValue($wpSee)) $($one.ReadLocalValue([Windows.UIElement]::IsEnabledProperty)) $($one.ReadLocalValue($wpHelp))" }
+                                            foreach ($one in $sideBars) { "$($one.ReadLocalValue($wpSee))" }; foreach ($one in $sideAll + $sideButtons) { if ($one.Name) { [object]::ReferenceEquals($controls[$one.Name], $one) } }) -join ';')" }
+                                        $seen.AsideSaid = & $sideLine
+                                        $seen.AsideCut = @(foreach ($one in $sideAll + $sideButtons) { if (Test-CheckShown $one $root) { $why = Get-CheckViewProblem $one $root @($controls.PageHome); if ($why) { "$($one.Name) $why" } } }) -join ', '
+                                        if ($seen.AsideSaid -cne $seen.AsideWant) { return }      # with other words the cases below would say nothing
+                                        $sideTry = { param([string]$case, [string]$sideMade, [scriptblock]$change) $seen.AsideCount++; & $wpDetail $case "^$([regex]::Escape($sideMade))$" $root $ask $change $sideLine $sideMark $seen.Aside }
+                                        $sideEntry = { param($sideItem, [string]$sideCase) & $sideTry "$sideCase, another entry" "$(& $sideLine), entry of $($sideItem.Name) Grid" { $sideSlot.Item = $sideItem; $sideSlot.Name = $sideItem.Name; $controls[$sideItem.Name] = $controls.HomeParts } }
+                                        $n = 0
+                                        foreach ($label in @($sideAll | Where-Object { (Test-CheckShown $_ $root) -and $_.Text -cin $sideNew })) {
+                                            $n++; $case = "text $n"; $other = $label.Text.Substring(0, $label.Text.Length - 1) + '#'
+                                            & $sideTry "$case, another letter" (& $sideLine $label $other) { & $wpSet $label $wpText $other }; & $sideTry "$case, gone" (& $sideLine $label $null) { & $wpSet $label $wpSee $wpHide }
+                                            if ($label.Name) { & $sideEntry $label $case } else { $seen.AsideWhy = "$case has no name" }
+                                        }
+                                        $go = @($sideButtons | Where-Object Content -CEQ 'Details')[0]; $now = & $sideLine
+                                        foreach ($fault in @('other words', '<Detail#>', { & $wpSet $go $wpContent 'Detail#' }), @('off', '<Details, off>', { & $wpSet $go ([Windows.UIElement]::IsEnabledProperty) $false }),
+                                            @('no help', '<Details, no help>', { & $wpSet $go $wpHelp '' })) { & $sideTry "the button, $($fault[0])" ($now.Replace('<Details>', $fault[1])) $fault[2] }
+                                        & $sideTry 'the button, gone' ($now.Replace('|<Details>', '')) { & $wpSet $go $wpSee $wpHide }; & $sideEntry $go 'the button'
+                                        $n = 0
+                                        foreach ($label in @($sideAll | Where-Object { -not (Test-CheckShown $_ $root) })) { $n++; & $sideTry "hidden text $n shows" (& $sideLine $label '10.2 GB free') { & $wpSet $label $wpText '10.2 GB free'; & $wpSet $label $wpSee $wpShow } }
+                                        foreach ($bar in $sideBars) { $n++; & $sideTry "hidden part $n, a bar, shows" "$now|<bar>" { & $wpSet $bar $wpSee $wpShow } }
+                                    } } catch { $seen.AsideWhy = "$($_.Exception.GetType().Name) at $($_.InvocationInfo.ScriptLineNumber): $($_.Exception.Message)" } }
+                                    # Also in this view: each part of Home is of one kind and has its own name (W-V2-roles). One at a time, a new control of another kind gets the right words, name, help, mark
+                                    # and place, or a part gets another one with equal words as its entry. A new control of the right kind, made in the same way, shows that this work alone is no fault.
+                                    # Then each part is tried alone on a copy of the map. An error here is told by the checks of the kinds and by no other.
+                                    $seen.KindWhy = 'not finished'; $seen.KindReal = ''; $seen.KindSame = ''; $seen.KindBack = $false; $seen.Kinds = [Collections.Generic.List[object]]::new(); $seen.KindEach = [Collections.Generic.List[object]]::new()
+                                    try { & {
+                                        $kindRoles = @(@($script:pictureHomes.Both.Keys) + @($script:pictureHomes[$layout].Keys) | Sort-Object); $kindEvery = @{}; foreach ($key in @($controls.Keys)) { $kindEvery[$key] = $controls[$key] }
+                                        $seen.KindReal = @($controls.Keys | Where-Object { $_ -cmatch '^(Home|Art)[A-Z]' -and (Test-CheckShown $controls[$_] $root) } | Sort-Object | ForEach-Object { "$_ $($controls[$_].GetType().Name) $($controls[$_].Name)" }) -join ', '
+                                        # the text that draws the words of a part: the part itself, or the first text in a button. An area and a drawing have no words of their own.
+                                        $kindDrawn = { param($item)
+                                            if ($item -is [Windows.Controls.TextBlock]) { return $item }
+                                            if ($item -isnot [Windows.Controls.Button]) { return }
+                                            $nodes = [Collections.Generic.List[object]]::new(); $nodes.Add($item)
+                                            for ($n = 0; $n -lt $nodes.Count; $n++) {
+                                                if ($nodes[$n] -is [Windows.Controls.TextBlock]) { return $nodes[$n] }
+                                                for ($m = 0; $m -lt [Windows.Media.VisualTreeHelper]::GetChildrenCount($nodes[$n]); $m++) { $nodes.Add([Windows.Media.VisualTreeHelper]::GetChild($nodes[$n], $m)) }
+                                            }
+                                        }
+                                        $kindHad = @{}; foreach ($key in $kindRoles) { $kindHad[$key] = [string](& $kindDrawn $controls[$key]).Text }
+                                        # one control as a person and a screen reader get it, and the same line for the one that is wanted, which has the words of the real part
+                                        $kindFact = { param([string]$role, $item)
+                                            $drawn = & $kindDrawn $item; $sight = @(foreach ($one in $item, $drawn) { if ($one -and ($why = Get-CheckViewProblem $one $root @($controls.PageHome))) { $why } }) -join ' and '
+                                            "$role is a $($item.GetType().Name) named $($item.Name) with [$($drawn.Text)], $(if ($sight) { $sight } else { 'whole' }), help $([bool][Windows.Automation.AutomationProperties]::GetHelpText($item)), on $($item.IsEnabled)"
+                                        }
+                                        $kindFits = { param([string]$role, [string]$kind, [string]$name, [bool]$help) "$role is a $kind named $name with \[$([regex]::Escape($kindHad[$role]))\], whole, help $help, on True" }
+                                        $kindOther = { @(foreach ($key in $kindEvery.Keys) { if (-not [object]::ReferenceEquals($controls[$key], $kindEvery[$key])) { $key } }; foreach ($key in $controls.Keys) { if (-not $kindEvery.ContainsKey($key)) { "new $key" } }) | Sort-Object }
+                                        # what stands in the places of this trial, which entries are not the ones from before, and which other parts are not whole when a control went into the window
+                                        $kindSay = { "$(@(foreach ($key in $kindNow) { & $kindFact $key $controls[$key] }) -join '; '); changed [$(@(& $kindOther) -join ',')], the others [$(@(if ($kindMoved.Count) {
+                                            foreach ($key in $kindRoles) { if ($key -cnotin $kindNow -and ($why = Get-CheckViewProblem $controls[$key] $root @($controls.PageHome))) { "$key $why" } } }) -join ',')]" }
+                                        $kindMark = { "$(@($controls.Keys).Count) entries, changed [$(@(& $kindOther) -join ',')], $($kindStage.Children.Count) on the stage, $(@(foreach ($key in $kindRoles) { $item = $kindEvery[$key]; $hold = $item.Parent
+                                            "$key $(& $wpMark $item) $(& $wpMark $hold)$(if ($hold -is [Windows.Controls.Panel]) { " $($hold.Children.IndexOf($item)) of $($hold.Children.Count)" })" }) -join '; ')" }
+                                        # A text or a button goes into the place of the real one. For an area or a task card the new control lies on a stage over the page, which takes no room, and the real part stays with all that it holds.
+                                        $kindPage = $controls.PageHome.Content; $kindMany = $kindPage.Children.Count; $kindStage = [Windows.Controls.Canvas]::new(); $kindStage.IsHitTestVisible = $false
+                                        $kindMoved = [Collections.Generic.List[object]]::new(); $kindNow = @(); $kindUndo = $wpUndoAll
+                                        $wpUndoAll = {
+                                            for ($n = $kindMoved.Count - 1; $n -ge 0; $n--) { $panel, $at, $real, $new = $kindMoved[$n]; $panel.Children.Remove($new); if (-not $panel.Children.Contains($real)) { $panel.Children.Insert($at, $real) } }
+                                            $kindMoved.Clear(); $kindStage.Children.Clear(); foreach ($key in @(& $kindOther)) { if ($kindEvery.ContainsKey($key)) { $controls[$key] = $kindEvery[$key] } }
+                                            & $kindUndo
+                                        }
+                                        # a new control for one part, with its name, words, help and mark, and with its size when it has no words. A button takes no more room than its words, so the parts around it stay in view.
+                                        $kindNew = { param([string]$role, [string]$kind)
+                                            $real = $kindEvery[$role]; $kindClass = [type]"System.Windows.Controls.$kind"; $new = $kindClass::new(); $new.Name = $role; $new.Tag = $real.Tag
+                                            $help = [Windows.Automation.AutomationProperties]::GetHelpText($real); [Windows.Automation.AutomationProperties]::SetHelpText($new, $(if ($help) { $help } else { 'Shows it.' }))
+                                            if ($kind -ceq 'TextBlock') { $new.Text = $kindHad[$role] } elseif ($kind -ceq 'Button') { $new.Content = $kindHad[$role]; $new.MinHeight = 0; $new.Padding = [Windows.Thickness]::new(0) }
+                                            if (-not $kindHad[$role]) { $new.Width = $real.ActualWidth; $new.Height = $real.ActualHeight }
+                                            $new
+                                        }
+                                        $kindTry = { param([string]$case, [string]$role, [string]$kind, [string]$where)
+                                            $kindNow = @($role)
+                                            & $wpDetail $case "^$(& $kindFits $role $kind $role $true); changed \[$role\], the others \[\]$" $root $ask {
+                                                $real = $kindEvery[$role]; $new = & $kindNew $role $kind
+                                                if ($where -ceq 'in place') {
+                                                    foreach ($property in [Windows.FrameworkElement]::MarginProperty, [Windows.FrameworkElement]::HorizontalAlignmentProperty, [Windows.FrameworkElement]::VerticalAlignmentProperty,
+                                                        [Windows.Controls.Grid]::ColumnProperty, [Windows.Controls.DockPanel]::DockProperty) { $new.SetValue($property, $real.GetValue($property)) }
+                                                    $panel = $real.Parent; $at = $panel.Children.IndexOf($real); $kindMoved.Add(@($panel, $at, $real, $new)); $panel.Children.RemoveAt($at); $panel.Children.Insert($at, $new)
+                                                } else {
+                                                    $point = $real.TranslatePoint([Windows.Point]::new(0, 0), $kindStage); [Windows.Controls.Canvas]::SetLeft($new, $point.X); [Windows.Controls.Canvas]::SetTop($new, $point.Y); [void]$kindStage.Children.Add($new)
+                                                }
+                                                $controls[$role] = $new
+                                            } $kindSay $kindMark $seen.Kinds
+                                        }
+                                        # Only entries change here, and all stays in its place in the window: the map gives each part of the list the control of another part.
+                                        $kindSwap = { param([string]$case, [hashtable]$entry)
+                                            $kindNow = @($entry.Keys | Sort-Object); $fits = @(foreach ($key in $kindNow) { & $kindFits $key $wpKindOf[$key] $entry[$key] $false }) -join '; '
+                                            & $wpDetail $case "^$fits; changed \[$($kindNow -join ',')\], the others \[\]$" $root $ask { foreach ($key in $kindNow) { $controls[$key] = $kindEvery[$entry[$key]] } } $kindSay $kindMark $seen.Kinds
+                                        }
+                                        $kindRight = @{ Simple = @('HomeLead', 'in place'), @('HomeSetupBtn', 'in place'), @('HomeChip', 'over'); Developer = @('HomeInspector', 'in place'), @('HomeDetailsBtn', 'in place'), @('HomeSpeed', 'over') }
+                                        $kindWrong = @{
+                                            Simple = @('HomeStartBtn', 'TextBlock', 'in place'), @('HomeSetupBtn', 'TextBlock', 'in place'), @('HomeLead', 'Button', 'in place'), @('HomeCardLearn', 'TextBlock', 'over'), @('HomeChip', 'Grid', 'over'), @('HomeChip', 'TextBlock', 'over')
+                                            Developer = @('HomeDetailsBtn', 'TextBlock', 'in place'), @('HomeActionsBtn', 'TextBlock', 'in place'), @('HomeInspector', 'Button', 'in place'), @('HomeCardChat', 'TextBlock', 'over'), @('HomeDetails', 'Grid', 'over'), @('HomeSpeed', 'TextBlock', 'over')
+                                        }
+                                        try {
+                                            [void]$kindPage.Children.Add($kindStage); $root.UpdateLayout()
+                                            foreach ($row in $kindRight[$layout]) { & $kindTry "right: $($row[0]) as a new $($wpKindOf[$row[0]])" $row[0] $wpKindOf[$row[0]] $row[1] }
+                                            foreach ($row in $kindWrong[$layout]) { & $kindTry "kind: $($row[0]) as a $($row[1])" $row[0] $row[1] $row[2] }
+                                            if ($layout -ceq 'Simple') { & $kindSwap 'other: the panel around it for the chip' @{ HomeChip = 'NextPanel' } } else {
+                                                & $kindSwap 'other: two amounts change places' @{ HomeMeterGpu = 'HomeMeterRam'; HomeMeterRam = 'HomeMeterGpu' }; & $kindSwap 'other: one amount for another' @{ HomeMeterCommit = 'HomeMeterGpu' }
+                                                & $kindSwap 'other: two areas change places' @{ HomeChip = 'HomeSpeed'; HomeSpeed = 'HomeChip' }
+                                            }
+                                            # Then each part that is no drawing, on a copy of the map, with only the check of Home. All new controls lie on the stage from the start, so one drawing of the window is enough.
+                                            $seen.KindSame = [string](Test-PictureHome $layout $controls $root)
+                                            $kindMade = @(foreach ($role in $kindRoles) {
+                                                $others = switch ($wpKindOf[$role]) { 'Image' { } 'TextBlock' { 'Button' } 'Button' { 'TextBlock' } 'Grid' { 'Border', 'TextBlock' } default { 'Grid', 'TextBlock' } }
+                                                foreach ($kind in $others) { $new = & $kindNew $role $kind; [void]$kindStage.Children.Add($new); @{ Role = $role; Kind = $kind; Part = $new } }
+                                            })
+                                            $root.UpdateLayout()
+                                            foreach ($made in $kindMade) {
+                                                $map = $controls.Clone(); $map[$made.Role] = $made.Part; $fact = & $kindFact $made.Role $made.Part
+                                                $answer = try { [string](Test-PictureHome $layout $map $root) } catch { "error $($_.Exception.GetType().Name)" }
+                                                $seen.KindEach.Add([pscustomobject]@{ Case = "$($made.Role) as a $($made.Kind)"; Fact = $fact; Made = $fact -cmatch "^$(& $kindFits $made.Role $made.Kind $made.Role $true)$"; Answer = $answer })
+                                            }
+                                        } finally { & $wpUndoAll; $kindPage.Children.Remove($kindStage); $root.UpdateLayout() }
+                                        $seen.KindSame += ",$(Test-PictureHome $layout $controls $root)"; $seen.KindBack = $kindPage.Children.Count -eq $kindMany -and -not @(& $kindOther).Count
+                                    }; $seen.KindWhy = '' } catch { $seen.KindWhy = "$($_.Exception.GetType().Name) at $($_.InvocationInfo.ScriptLineNumber): $($_.Exception.Message)" }
                                     $seen.Fault = ''
                                 } catch { $seen.Fault = "$($_.Exception.GetType().Name) at $($_.InvocationInfo.ScriptLineNumber): $($_.Exception.Message)" }
                                 $buttons = @(& $buttonsOf $controls.PageHome | Where-Object { Test-CheckShown $_ $root })
@@ -17523,6 +18388,41 @@ if ($SelfTest) {
                     Assert-Check ($seen -and -not $wpStopped -and $wpSame -and $wpRoled.Count -eq @{ Simple = 3; Developer = 6 }[$layout] -and -not $wpBad.Count) "the entry of each area of Home in $layout without words named the big drawing, with the area and the drawing whole in their places, and each entry is back (W-pic-role-setup-$wpId, $wpNone, fault [$wpStopped], cases $($wpRoled.Count), wrong $($wpBad -join '; '))"
                     $wpBad = @($wpRoled | Where-Object { -not $_.Made -or $_.Answer -cne 'refused' } | ForEach-Object { "$($_.Case) [$($_.Answer)]" })
                     Assert-Check ($seen -and $wpSame -and -not $wpBad.Count) "Home in $layout with a drawing as the entry of an area without words gets no record (W-pic-role-refuse-$wpId, $wpNone, cases $($wpRoled.Count), wrong $($wpBad -join '; '))"
+                }
+                # The inspector of Developer in its picture: the right words, and then one wrong, missing or further part at a time. The words are written in the view above.
+                $seen = $wpHome['Developer']; $wpNone = if ($seen) { 'reached' } else { 'the tour has no such view' }; $own = 'record Workspace-Developer'
+                Assert-Check ($seen -and $seen.AsideWant -and $seen.AsideSaid -ceq $seen.AsideWant -and -not $seen.AsideCut -and -not $seen.AsideWhy) "the picture of Home in Developer has the inspector with its preview, a place for each of three amounts and none of them, and its two buttons, all whole (W-V2-inspector-pic-words, $wpNone, error [$($seen.AsideWhy)], cut [$($seen.AsideCut)], says [$($seen.AsideSaid -replace "`n", ' / ')], want [$($seen.AsideWant -replace "`n", ' / ')])"
+                $wpSide = @(if ($seen) { $seen.Aside }); $wpBad = @($wpSide | Where-Object { -not $_.Made -or -not $_.Back -or $_.Before -cne $own -or $_.After -cne $own -or $_.Answer -cne 'refused' } | ForEach-Object { "$($_.Case) [$($_.Answer), made $($_.Made), before $($_.Before), after $($_.After), back $($_.Back)]" })
+                Assert-Check ($seen -and $wpSide.Count -ge 50 -and $wpSide.Count -eq $seen.AsideCount -and -not $wpBad.Count) "Home in Developer gets no record with one wrong, missing or further part in the inspector, and gets it again with the right one (W-V2-inspector-pic-refuse, $wpNone, cases $($wpSide.Count) of $($seen.AsideCount), wrong $($wpBad -join '; '))"
+                # The kind and the name of each part in both pictures of Home (W-V2-roles). What stood in a place, its words, name, help and sight are read by the helpers of this test, and a trial counts only when it
+                # was made as wanted, with a record before and after it and all back. The first two checks are the controls: the real parts, and new ones of the right kind that are made in the same way.
+                $wpKindSaid = @(foreach ($wpKindIn in 'Simple', 'Developer') {
+                    $wpKindOwn = @(@($script:pictureHomes.Both.Keys) + @($script:pictureHomes[$wpKindIn].Keys) | Sort-Object); $wpKindWant = @($wpKindOwn | ForEach-Object { "$_ $($wpKindOf[$_]) $_" }) -join ', '
+                    if ($wpKindOwn.Count -ne @{ Simple = 21; Developer = 51 }[$wpKindIn]) { "$wpKindIn wants $($wpKindOwn.Count) parts" }
+                    if (-not $wpHome[$wpKindIn] -or $wpHome[$wpKindIn].KindReal -cne $wpKindWant) { "$wpKindIn shows [$($wpHome[$wpKindIn].KindReal)]" }
+                })
+                $wpKindAll = @(@($script:pictureHomes.Both.Keys) + @($script:pictureHomes.Simple.Keys) + @($script:pictureHomes.Developer.Keys) | Sort-Object -Unique)
+                $wpKindSum = @('TextBlock', 'Button', 'Image', 'Border', 'StackPanel', 'WrapPanel', 'Grid' | ForEach-Object { $wpKind = $_; "$wpKind $(@($wpKindOf.Values | Where-Object { $_ -ceq $wpKind }).Count)" }) -join ', '
+                Assert-Check (-not $wpKindSaid.Count -and ($wpKindAll -join ',') -ceq (@($wpKindOf.Keys | Sort-Object) -join ',') -and $wpKindSum -ceq 'TextBlock 30, Button 13, Image 7, Border 3, StackPanel 1, WrapPanel 1, Grid 1') "the picture of Home shows 21 named parts in Simple and 51 in Developer, 56 different ones, each of its kind and with its own name (W-V2-roles-real, parts $($wpKindAll.Count), $wpKindSum, wrong $($wpKindSaid -join '; '))"
+                $wpKindBad = { param($rows, [string]$right, [string]$want)
+                    @($rows | Where-Object { -not $_.Made -or -not $_.Back -or $_.Before -cne $right -or $_.After -cne $right -or $_.Answer -cne $want } |
+                        ForEach-Object { "$($_.Case) [$($_.Answer), made $($_.Made), before $($_.Before), after $($_.After), back $($_.Back)$(if (-not $_.Made) { ", it was [$($_.Shown)]" })]" }) -join '; ' }
+                $wpKindSaid = @(foreach ($wpKindIn in 'Simple', 'Developer') {
+                    $wpKindView = $wpHome[$wpKindIn]; $wpKindRec = "record Workspace-$wpKindIn"; $wpKindRow = @(if ($wpKindView) { $wpKindView.Kinds | Where-Object { $_.Case -clike 'right: *' } })
+                    if (-not $wpKindView -or $wpKindView.KindWhy -or -not $wpKindView.KindBack) { "$wpKindIn stopped [$($wpKindView.KindWhy)] or is not back" }; if ($wpKindRow.Count -ne 3) { "$wpKindIn has $($wpKindRow.Count) cases" }
+                    if ($wpKindLine = & $wpKindBad $wpKindRow $wpKindRec $wpKindRec) { $wpKindLine }
+                })
+                Assert-Check (-not $wpKindSaid.Count) "a new text, a new button and a new area of the right kind, with the right words, name, help and place, get a record in both pictures of Home, and all is back after the trials (W-V2-roles-control, wrong $($wpKindSaid -join '; '))"
+                foreach ($wpKindIn in 'Simple', 'Developer') {
+                    $wpKindView = $wpHome[$wpKindIn]; $wpKindId = $wpKindIn.ToLowerInvariant(); $wpKindRec = "record Workspace-$wpKindIn"
+                    $wpKindHere = if (-not $wpKindView) { 'the tour has no such view' } elseif ($wpKindView.KindWhy) { "stopped: $($wpKindView.KindWhy)" } else { 'reached' }
+                    $wpKindRow = @(if ($wpKindView) { $wpKindView.Kinds | Where-Object { $_.Case -clike 'kind: *' } }); $wpKindLine = & $wpKindBad $wpKindRow $wpKindRec 'refused'
+                    Assert-Check ($wpKindHere -ceq 'reached' -and $wpKindRow.Count -eq 6 -and -not $wpKindLine) "Home in $wpKindIn gets no record with a button or a task card that is only a text, with a text that is a button, or with an area of another kind, also with the right words, name, help and place (W-V2-roles-kind-$wpKindId, $wpKindHere, cases $($wpKindRow.Count) of 6, wrong $wpKindLine)"
+                    $wpKindRow = @(if ($wpKindView) { $wpKindView.KindEach }); $wpKindMany = @{ Simple = 20; Developer = 52 }[$wpKindIn]
+                    $wpKindOff = @($wpKindRow | Where-Object { -not $_.Made } | ForEach-Object { "$($_.Case) [$($_.Fact)]" }); $wpKindGot = @($wpKindRow | Where-Object { $_.Answer -cne 'False' } | ForEach-Object { "$($_.Case) $($_.Answer)" })
+                    Assert-Check ($wpKindHere -ceq 'reached' -and $wpKindView.KindSame -ceq 'True,True' -and $wpKindRow.Count -eq $wpKindMany -and -not $wpKindOff.Count -and -not $wpKindGot.Count) "the check of Home in $wpKindIn refuses each named part, except the drawings, as a control of another kind with the right words, name, help and mark, and takes the real parts before and after (W-V2-roles-each-$wpKindId, $wpKindHere, right $($wpKindView.KindSame), cases $($wpKindRow.Count) of $wpKindMany, not made [$($wpKindOff -join '; ')], taken $($wpKindGot.Count) [$($wpKindGot -join '; ')])"
+                    $wpKindRow = @(if ($wpKindView) { $wpKindView.Kinds | Where-Object { $_.Case -clike 'other: *' } }); $wpKindMany = @{ Simple = 1; Developer = 3 }[$wpKindIn]; $wpKindLine = & $wpKindBad $wpKindRow $wpKindRec 'refused'
+                    Assert-Check ($wpKindHere -ceq 'reached' -and $wpKindRow.Count -eq $wpKindMany -and -not $wpKindLine) "Home in $wpKindIn gets no record when another part of the same kind and with equal words stands for a part (W-V2-roles-other-$wpKindId, $wpKindHere, cases $($wpKindRow.Count) of $wpKindMany, wrong $wpKindLine)"
                 }
                 # A reading for the choice of the check in Forge: does WPF keep the bytes of the file, and are they the approved ones. A picture with no stream is no failure here.
                 $wpRows = @(foreach ($layout in 'Simple', 'Developer') { if ($wpHome[$layout]) { $wpHome[$layout].Streams } }); $wpBad = @($wpRows | Where-Object { $_.Fact -cmatch 'other bytes|^error' })
@@ -34127,6 +35027,7 @@ if ($SelfTest) {
     $used = @([regex]::Matches($text, '\$ui\.([A-Za-z_][A-Za-z_0-9]*)') | ForEach-Object { $_.Groups[1].Value }) + @([regex]::Matches($text, "\`$ui\['([A-Za-z_0-9]+)'\]") | ForEach-Object { $_.Groups[1].Value }) | Sort-Object -Unique
     $missing = @($used | Where-Object { $_ -notin 'Keys', 'Values', 'Count' -and -not $ui[$_] })
     "controls used: $($used.Count) | missing: [$($missing -join ', ')]"
+    Assert-Check ($used.Count -gt 0 -and $missing.Count -eq 0) "each control that the script uses is in the window, $(if ($used.Count) { "missing: [$($missing -join ', ')]" } else { 'but it uses none' }) (W-V2-controls-window)"
     $missingTune = @($script:tune | Where-Object { -not $ui["T_$($_.Name)"] } | ForEach-Object { $_.Name })
     "tune controls: $($script:tune.Count) | missing: [$($missingTune -join ', ')]"
     $keepTune = Get-TuneValues
@@ -35191,6 +36092,9 @@ if ($SelfTest) {
                     if ($item -is [Windows.Controls.Control]) { [Windows.Controls.Control]::BackgroundProperty; [Windows.Controls.Control]::ForegroundProperty; [Windows.Controls.Control]::BorderBrushProperty }
                     if ($item -is [Windows.Controls.ContentControl]) { [Windows.Controls.ContentControl]::ContentProperty }
                     if ($item -is [Windows.Controls.ComboBox]) { [Windows.Controls.ComboBox]::IsDropDownOpenProperty }
+                    # The chart of the last speed test moves its two points and gives its line a size.
+                    if ($name -cmatch '^HomeSpeedMark\d$') { [Windows.FrameworkElement]::MarginProperty }
+                    if ($name -ceq 'HomeSpeedTrace') { [Windows.FrameworkElement]::HeightProperty; [Windows.Shapes.Line]::Y1Property; [Windows.Shapes.Line]::Y2Property }
                     if ($item -is [Windows.Controls.ProgressBar]) { [Windows.Controls.Primitives.RangeBase]::ValueProperty; [Windows.Controls.ProgressBar]::IsIndeterminateProperty })
                 foreach ($property in $properties) { [pscustomobject]@{ Name = $name; Item = $item; Property = $property; Value = $item.ReadLocalValue($property) } }
             }
@@ -39662,6 +40566,3629 @@ if ($SelfTest) {
                     foreach ($name in 'Relay', 'RelayReal', 'RelayWas', 'Picks', 'SheetBox', 'FocusTo', 'FocusReal', 'Clip', 'GateReal', 'GateSteps', 'GateWas', 'GateAsk', 'GatePass', 'GateCalls') { if ($script:wLog.ContainsKey($name)) { $name } }; foreach ($sheetKind in 'model', 'actions') { if (& $sheetPart $sheetKind) { "the view $sheetKind" } })
                 Assert-Check (-not $relayLeft.Count) "the cases of the two views put back the real functions and close the views (W-views-restore, left [$($relayLeft -join ', ')])"
             } finally { if ($wSource) { $wSource.Dispose() } }
+            # ---- 8. the approved look of Home and of the view of the layouts (W-V1) ----
+            # Each number comes from the drawn parts, without their margins, in a window that never shows. At 1344 and 1440 there is room
+            # for the whole design. At the smaller sizes the tasks may take fewer columns. The models are made-up ones with the sample name.
+            $v1Items = @(foreach ($name in 'Qwen2.5-7B-Instruct-Q4_K_M', $longName) { [pscustomobject]@{ Label = "$name  (4.4 GB, 1 part)"; Path = "$($wBox)models\$name.gguf"; Mmproj = $null; Name = $name } })
+            $v1Four = 'Open chat', 'Find a model', 'Train adapter', 'Test speed'; $v1Tasks = @{ Simple = 'Find a model', 'Train with examples', 'Improve speed'; Normal = $v1Four; Developer = $v1Four }
+            $v1Goes = @{ 'Open chat' = 'Chat'; 'Find a model' = 'Models'; 'Train with examples' = 'Train'; 'Train adapter' = 'Train'; 'Improve speed' = 'Perf'; 'Test speed' = 'Perf' }
+            $v1Wide = @(1344, 861), @(1440, 920); $v1Seen = [Collections.Generic.List[string]]::new()
+            $v1Case = { param([scriptblock]$v1Body)
+                $v1Was = @($ui.ModelBox.Items)
+                try { & $v1Body } finally {
+                    $ui.ModelBox.Items.Clear(); foreach ($item in $v1Was) { [void]$ui.ModelBox.Items.Add($item) }
+                    $ui.ModelBox.SelectedIndex = 0; Set-WSize 1344 861
+                }
+            }
+            $v1Enter = { param([string]$layout, [string]$state)
+                $ui.ModelBox.Items.Clear(); if ($state -cne 'empty') { foreach ($item in $v1Items) { [void]$ui.ModelBox.Items.Add($item) } }
+                $ui.ModelBox.SelectedIndex = switch ($state) { 'selected' { 0 } 'long' { 1 } default { -1 } }
+                Enter-WHome $layout
+            }
+            $v1Box = { param($item) $item.TransformToAncestor($root).TransformBounds([Windows.Rect]::new(0, 0, $item.ActualWidth, $item.ActualHeight)) }
+            $v1Say = { param($box) "$([Math]::Round($box.Left, 1)) to $([Math]::Round($box.Right, 1)), $([Math]::Round($box.Top, 1)) to $([Math]::Round($box.Bottom, 1))" }
+            # the nearest part with a frame that holds an item, and the frame that a button draws for itself
+            $v1Panel = { param($item) for ($node = [Windows.LogicalTreeHelper]::GetParent($item); $node; $node = [Windows.LogicalTreeHelper]::GetParent($node)) { if ($node -is [Windows.Controls.Border] -and $node.BorderBrush -and $node.BorderThickness.Left -gt 0) { return $node } } }
+            $v1Frame = { param($button) Get-WVisuals $button | Where-Object { $_ -is [Windows.Controls.Border] -and $_.BorderBrush -and $_.BorderThickness.Left -gt 0 } | Select-Object -First 1 }
+            $v1Cards = { param([string]$layout)
+                $panel = & $v1Panel $ui.HomeModelName
+                foreach ($entry in Get-WControls $ui.PageHome ([Windows.Controls.Button])) { if ($v1Tasks[$layout] -ccontains $entry.Name -and -not $panel.IsAncestorOf($entry.Control)) { [pscustomobject]@{ Name = $entry.Name; Control = $entry.Control; Frame = (& $v1Frame $entry.Control) } } }
+            }
+            # the size of the letters as they are drawn, and the place that the words take, without the empty rest of their line
+            $v1Type = { param($text) $text.FontSize * $text.TransformToAncestor($root).TransformBounds([Windows.Rect]::new(0, 0, 100, 100)).Height / 100 }
+            $v1Words = { param($text)
+                $copy = [Windows.Controls.TextBlock]::new(); foreach ($name in 'Text', 'FontFamily', 'FontSize', 'FontWeight', 'FontStyle', 'FontStretch', 'TextWrapping', 'LineHeight', 'Padding') { $copy.$name = $text.$name }
+                $copy.Measure([Windows.Size]::new($text.ActualWidth + 0.5, [double]::PositiveInfinity))
+                $text.TransformToAncestor($root).TransformBounds([Windows.Rect]::new(0, 0, [Math]::Min($copy.DesiredSize.Width, $text.ActualWidth), $text.ActualHeight))
+            }
+            # the part of a picture that has paint: its file has a clear rim
+            $v1Rims = @{}
+            $v1Paint = { param($image)
+                if ($image.Source -isnot [Windows.Media.Imaging.BitmapSource]) { return }
+                if (-not $v1Rims.ContainsKey($image.Source)) { $v1Rims[$image.Source] = & $v1Rim $image.Source }
+                $rim = $v1Rims[$image.Source]; if ($null -eq $rim) { return }
+                $image.TransformToAncestor($root).TransformBounds([Windows.Rect]::new($rim.X * $image.ActualWidth, $rim.Y * $image.ActualHeight, $rim.Width * $image.ActualWidth, $rim.Height * $image.ActualHeight))
+            }
+            $v1Rim = { param($source)
+                $small = [Windows.Media.Imaging.TransformedBitmap]::new($source, [Windows.Media.ScaleTransform]::new(64.0 / $source.PixelWidth, 64.0 / $source.PixelHeight))
+                $plain = [Windows.Media.Imaging.FormatConvertedBitmap]::new($small, [Windows.Media.PixelFormats]::Bgra32, $null, 0); $w = $plain.PixelWidth; $h = $plain.PixelHeight
+                $bytes = [byte[]]::new($w * $h * 4); $plain.CopyPixels($bytes, $w * 4, 0); $left = $w; $top = $h; $right = -1; $bottom = -1
+                for ($i = 0; $i -lt $w * $h; $i++) { if ($bytes[4 * $i + 3] -ge 77) { $x = $i % $w; $y = [Math]::Floor($i / $w); if ($x -lt $left) { $left = $x }; if ($x -gt $right) { $right = $x }; if ($y -lt $top) { $top = $y }; if ($y -gt $bottom) { $bottom = $y } } }
+                if ($right -ge 0) { [Windows.Rect]::new($left / $w, $top / $h, ($right - $left + 1) / $w, ($bottom - $top + 1) / $h) }
+            }
+            # a line that turns up and down again, as a wave does
+            $v1Turns = { param($shape)
+                foreach ($figure in $shape.RenderedGeometry.GetFlattenedPathGeometry().Figures) {
+                    $last = $figure.StartPoint.Y; $way = 0; $turns = 0; $count = 1
+                    foreach ($part in $figure.Segments) { foreach ($point in $(if ($part -is [Windows.Media.PolyLineSegment]) { $part.Points } else { $part.Point })) { $count++; $now = [Math]::Sign([Math]::Round($point.Y - $last, 2)); if ($now) { if ($way -and $now -ne $way) { $turns++ }; $way = $now }; $last = $point.Y } }
+                    if ($count -gt 8 -and $turns) { return $true }
+                }
+                return $false
+            }
+            # the tasks: which ones, their edges against the panel of the model, the gaps and the widths of each row
+            $v1Edges = { param([string]$layout, [string]$state, [string]$at, [bool]$whole)
+                $edge = & $v1Box (& $v1Panel $ui.HomeModelName); $cards = @(& $v1Cards $layout)
+                $want = @($v1Tasks[$layout] | Where-Object { $state -cne 'empty' -or $_ -cne 'Find a model' }); $names = @($cards | ForEach-Object Name) -join ','
+                if ($names -cne ($want -join ',')) { return "$($at): the tasks are [$names], want [$($want -join ',')]" }
+                if (@(Get-WControls $ui.PageHome ([Windows.Controls.Button]) | Where-Object Name -CEQ 'Find a model').Count -ne 1) { "$($at): [Find a model] is not there one time" }
+                if (@($cards | Where-Object { -not $_.Frame }).Count) { return "$($at): a task has no frame" }
+                $rows = [Collections.Generic.List[object]]::new(); $row = $null
+                foreach ($card in $cards) { $box = & $v1Box $card.Frame; if (-not $row -or [Math]::Abs($row[0].Top - $box.Top) -gt 1.01) { $row = [Collections.Generic.List[object]]::new(); $rows.Add($row) }; $row.Add($box) }
+                $most = ($rows | ForEach-Object Count | Measure-Object -Maximum).Maximum; $view = (& $v1Box $ui.PageHome).Left + $ui.PageHome.ViewportWidth; $number = 0; $floor = $edge.Bottom
+                $v1Seen.Add("$layout $state $($at): panel $(& $v1Say $edge), view to $([Math]::Round($view, 1)), bar $($ui.PageHome.ComputedVerticalScrollBarVisibility), rows $(@($rows | ForEach-Object { '[' + (@($_ | ForEach-Object { "$([Math]::Round($_.Left, 1))-$([Math]::Round($_.Right, 1))" }) -join ' ') + ']' }) -join ' ')")
+                if ($whole -and $rows.Count -ne 1) { "$($at): the tasks take $($rows.Count) rows, want one" }
+                foreach ($row in $rows) {
+                    $number++; $first = $row[0]; $last = $row[$row.Count - 1]; $wide = $row | ForEach-Object Width | Measure-Object -Minimum -Maximum
+                    if ([Math]::Abs($first.Left - $edge.Left) -gt 1.01) { "$($at): row $number starts $([Math]::Round($first.Left - $edge.Left, 1)) from the left edge" }
+                    if ($row.Count -eq $most -and [Math]::Abs($last.Right - $edge.Right) -gt 1.01) { "$($at): row $number ends $([Math]::Round($edge.Right - $last.Right, 1)) before the right edge" }
+                    if ($last.Right -gt [Math]::Min($edge.Right, $view) + 1.01) { "$($at): row $number leaves the panel or the view" }
+                    if ($wide.Maximum - $wide.Minimum -gt 1.01) { "$($at): row $number has widths from $([Math]::Round($wide.Minimum, 1)) to $([Math]::Round($wide.Maximum, 1))" }
+                    if ($first.Top - $floor -lt 8) { "$($at): row $number is less than 8 below the part before it" }; $floor = $first.Bottom
+                    $gaps = @(for ($i = 1; $i -lt $row.Count; $i++) { $row[$i].Left - $row[$i - 1].Right }) | Measure-Object -Minimum -Maximum
+                    if ($gaps.Count -and ($gaps.Minimum -lt 8 -or $gaps.Maximum - $gaps.Minimum -gt 1.01)) { "$($at): row $number has gaps from $([Math]::Round($gaps.Minimum, 1)) to $([Math]::Round($gaps.Maximum, 1))" }
+                }
+                if ($layout -cne 'Simple') {
+                    $parts = @($ui.HomeParts.Children | Where-Object { $_.Visibility -eq 'Visible' } | ForEach-Object { & $v1Box $_ })
+                    if ($parts.Count -ne 2 -or [Math]::Abs($parts[0].Left - $edge.Left) -gt 1.01 -or [Math]::Abs($parts[1].Right - $edge.Right) -gt 1.01) { "$($at): the two parts below do not have the edges of the panel" }
+                }
+            }
+            # What Home shows with room for the whole design. Each one gives the list of what is wrong.
+            $v1Look = [ordered]@{
+                heading = 'the model is the large heading of its panel', { param([string]$layout, [string]$at)
+                    $size = & $v1Type $ui.HomeModelName; $low = if ($layout -ceq 'Simple') { 44 } else { 38 }; $v1Seen.Add("$layout $($at): heading $([Math]::Round($size, 1))")
+                    if ($size -lt $low) { "$($at): the model has letters of $([Math]::Round($size, 1)), want $low or more" }
+                    if (Test-WTextCut $ui.HomeModelName) { "$($at): the model is cut" }
+                }
+                chip = 'the drawing of the chip is large, has its own shape, and lies whole in the right half of the panel', { param([string]$layout, [string]$at)
+                    $image = $ui.ArtInference; $paint = & $v1Paint $image; if (-not $paint -or -not (Test-WShown $image)) { return "$($at): no drawing" }
+                    $size = & $v1Box $image; $edge = & $v1Box (& $v1Panel $ui.HomeModelName); $v1Seen.Add("$layout $($at): chip box $([Math]::Round($size.Width, 1)) by $([Math]::Round($size.Height, 1)), paint $([Math]::Round($paint.Width, 1)) by $([Math]::Round($paint.Height, 1)), panel $([Math]::Round($edge.Width, 1)) by $([Math]::Round($edge.Height, 1))")
+                    if ($size.Width -le 200 -or $size.Height -le 200) { "$($at): the drawing is $([Math]::Round($size.Width, 1)) by $([Math]::Round($size.Height, 1)), want more than 200" }
+                    if ([Math]::Abs($size.Width / $size.Height - $image.Source.Width / $image.Source.Height) -gt 0.02) { "$($at): the drawing has another shape than its file" }
+                    if ($paint.Left -lt $edge.Left - 1 -or $paint.Top -lt $edge.Top - 1 -or $paint.Right -gt $edge.Right + 1 -or $paint.Bottom -gt $edge.Bottom + 1) { "$($at): the drawing leaves the panel" }
+                    if ($paint.Left + $paint.Width / 2 -lt $edge.Left + $edge.Width / 2) { "$($at): the drawing is not in the right half" }
+                }
+                waves = 'fine waves lie behind the chip, on both sides of it, and no click or key goes to them', { param([string]$layout, [string]$at)
+                    $panel = & $v1Panel $ui.HomeModelName; $edge = & $v1Box $panel; $paint = & $v1Paint $ui.ArtInference; $order = @(Get-WVisuals $panel); $chip = [array]::IndexOf($order, $ui.ArtInference)
+                    $lines = @(for ($i = 0; $i -lt $order.Count; $i++) {
+                        $shape = $order[$i]; if ($shape -isnot [Windows.Shapes.Shape] -or -not $shape.Stroke -or $shape.StrokeThickness -le 0 -or $shape.RenderedGeometry.IsEmpty()) { continue }
+                        $own = $false; for ($node = $shape; $node -and -not [object]::ReferenceEquals($node, $panel); $node = [Windows.Media.VisualTreeHelper]::GetParent($node)) { if ($node -is [Windows.Controls.Control]) { $own = $true } }
+                        if (-not $own -and (& $v1Turns $shape)) { [pscustomobject]@{ Shape = $shape; At = $i; Box = $shape.TransformToAncestor($root).TransformBounds($shape.RenderedGeometry.Bounds) } }
+                    })
+                    $v1Seen.Add("$layout $($at): waves $($lines.Count)$(foreach ($line in $lines | Select-Object -First 1) { ", first $(& $v1Say $line.Box)" })"); if (-not $lines.Count) { return "$($at): no wave" }; if (-not $paint) { return "$($at): no chip" }
+                    $left = ($lines | ForEach-Object { $_.Box.Left } | Measure-Object -Minimum).Minimum; $right = ($lines | ForEach-Object { $_.Box.Right } | Measure-Object -Maximum).Maximum
+                    if ($left -ge $paint.Left -or $right -le $paint.Right) { "$($at): the waves do not show on both sides of the chip" }
+                    if ($left -lt $edge.Left + $edge.Width / 3 -or $right -gt $edge.Right + 1) { "$($at): the waves are not in their part of the panel" }
+                    if (@($lines | Where-Object { $_.At -gt $chip }).Count) { "$($at): a wave lies over the chip" }
+                    if (@($lines | Where-Object { $_.Shape.IsHitTestVisible -or $_.Shape.Focusable }).Count) { "$($at): a wave takes a click or a key" }
+                    if (@($lines | Where-Object { $_.Shape.StrokeThickness -gt 3 -or (Get-WSolid $_.Shape $root) -lt 0.05 }).Count) { "$($at): a wave is not a fine line to see" }
+                }
+                primary = 'the next step is the tallest and first action beside the model', { param([string]$layout, [string]$at)
+                    $panel = & $v1Panel $ui.HomeModelName; $buttons = @(Get-WControls $panel ([Windows.Controls.Button])); if ($buttons.Count -lt 2) { return "$($at): $($buttons.Count) actions" }
+                    $main = & $v1Box $buttons[0].Control; $v1Seen.Add("$layout $($at): [$($buttons[0].Name)] $([Math]::Round($main.Width, 1)) by $([Math]::Round($main.Height, 1))")
+                    $want = if ($script:state -ceq 'Ready') { @{ Simple = 'Open chat'; Normal = 'View server'; Developer = 'View server' }[$layout] } elseif ($ui.ModelBox.Items.Count) { $primary[$layout] } else { 'Find a model' }
+                    if ($buttons[0].Name -cne $want) { "$($at): the first action is [$($buttons[0].Name)], want [$want]" }
+                    if ($main.Height -lt 44) { "$($at): [$want] is $([Math]::Round($main.Height, 1)) high, want 44 or more" }
+                    if (@($buttons | Where-Object { (& $v1Box $_.Control).Height -gt $main.Height + 1.01 }).Count) { "$($at): another action is taller than [$want]" }
+                    if ([Math]::Abs($main.Left - (& $v1Box $ui.HomeModelName).Left) -gt 1.01) { "$($at): [$want] does not start under the model" }
+                }
+                actions = 'All actions is beside the heading of the page and not with the actions of the model', { param([string]$layout, [string]$at)
+                    $panel = & $v1Panel $ui.HomeModelName; $edge = & $v1Box $panel; $button = Find-WButton 'All actions'; if (-not $button) { return "$($at): not there one time" }
+                    $box = & $v1Box $button; $title = & $v1Words $ui.HomeTitle; $lead = & $v1Words $ui.HomeLead; $v1Seen.Add("$layout $($at): All actions $(& $v1Say $box), title $(& $v1Say $title)")
+                    if ($panel.IsAncestorOf($button)) { "$($at): it is in the panel of the model" }
+                    if ($box.Bottom -gt $edge.Top + 1 -or $box.Top -gt $lead.Bottom -or $box.Bottom -lt $title.Top -or $box.Left -lt [Math]::Max($title.Right, $lead.Right)) { "$($at): it is not beside the heading" }
+                    if ([Math]::Abs($box.Right - $edge.Right) -gt 1.01) { "$($at): it ends $([Math]::Round($edge.Right - $box.Right, 1)) before the right edge" }
+                    if (-not $button.IsEnabled -or -not (Get-WHelp $button).Contains('Ctrl+K')) { "$($at): it is off or lost its help" }
+                }
+                tasks = 'the tasks have the pictures and the rows of this layout, with all their words', { param([string]$layout, [string]$at)
+                    foreach ($card in & $v1Cards $layout) {
+                        $parts = @(Get-WVisuals $card.Control); $image = @($parts | Where-Object { $_ -is [Windows.Controls.Image] -and $_.Source })
+                        $title = @($parts | Where-Object { $_ -is [Windows.Controls.TextBlock] -and $_.Text -ceq $card.Name }); $line = @($parts | Where-Object { $_ -is [Windows.Controls.TextBlock] -and $_.Text -ceq (Get-WHelp $card.Control) })
+                        if ($image.Count -ne 1 -or $title.Count -ne 1 -or $line.Count -ne 1) { "$($at): [$($card.Name)] has $($image.Count) pictures, $($title.Count) titles and $($line.Count) lines"; continue }
+                        if ((Test-WTextCut $title[0]) -or (Test-WTextCut $line[0])) { "$($at): the words of [$($card.Name)] are cut" }
+                        $art = & $v1Box $image[0]; $head = & $v1Words $title[0]; $box = & $v1Box $card.Frame; $v1Seen.Add("$layout $($at): [$($card.Name)] $([Math]::Round($box.Width, 1)) by $([Math]::Round($box.Height, 1)), picture $([Math]::Round($art.Width, 1)) $(& $v1Say $art), title $(& $v1Say $head)")
+                        if ($layout -ceq 'Simple') {
+                            if ($art.Height -lt 112 -or $art.Height -gt 136) { "$($at): the picture of [$($card.Name)] is $([Math]::Round($art.Height, 1)) high, want about 124" }
+                            if ($art.Bottom -gt $head.Top + 1) { "$($at): the picture of [$($card.Name)] is not over its title" }
+                        } else {
+                            if ($art.Height -gt 64) { "$($at): the picture of [$($card.Name)] is $([Math]::Round($art.Height, 1)) high, want an icon of 64 or less" }
+                            if ($art.Right -gt $head.Left + 1 -or $art.Top -ge $head.Bottom -or $art.Bottom -le $head.Top) { "$($at): the icon and the title of [$($card.Name)] are not in one row" }
+                            if ($box.Height -gt 128) { "$($at): [$($card.Name)] is $([Math]::Round($box.Height, 1)) high, want 128 or less" }
+                        }
+                    }
+                }
+            }
+            # A second window in memory with its own controls, never shown, as the checks of the made-up scale have.
+            $v1Window = { param([double]$scale, [scriptblock]$v1Do)
+                $doc = $xaml.CloneNode($true); foreach ($group in $doc.SelectNodes('//*[@GroupName]')) { $group.SetAttribute('GroupName', 'v1-' + $group.GroupName) }
+                $win = [Windows.Markup.XamlReader]::Load([Xml.XmlNodeReader]::new($doc)); $ui = @{}; $root = $win.Content
+                foreach ($node in $doc.SelectNodes('//*[@*[local-name()="Name"]]')) { $ui[$node.Name] = $win.FindName($node.Name) }
+                foreach ($page in @($script:pages.Keys) + 'Home') { $ui["Nav$page"].Add_Checked({ param($sender, $e) Show-Page ($sender.Name.Substring(3)) }) }
+                [void]$ui.ModelBox.Items.Add($v1Items[0]); $ui.ModelBox.SelectedIndex = 0; Set-HomeArt; $root.LayoutTransform = [Windows.Media.ScaleTransform]::new($scale, $scale)
+                try { foreach ($layout in $layouts) { Set-WorkspaceLayout $layout; Open-WPage 'Home'; Set-WSize (1440 * $scale) (920 * $scale) $root; & $v1Do $layout } } finally { Set-WorkspaceLayout 'Normal' }      # as the real window has it
+            }
+
+            foreach ($layout in $layouts) {
+                foreach ($state in @{ Id = 'selected'; What = 'with a selected model' }, @{ Id = 'none'; What = 'with models and no selection' }, @{ Id = 'empty'; What = 'with no model' }) {
+                    Test-WCase "W-V1-edges-$layout-$($state.Id)" "in $layout $($state.What) the tasks reach both edges of the panel at each size, with one width, a gap and no second Find a model" { & $v1Case {
+                        $no = @(& $v1Enter $layout $state.Id); if ($no) { return $no }
+                        # the last two sizes are low, so the scroll bar takes its part of the width too
+                        foreach ($size in $sizes + @(1344, 480), @(1440, 480)) {
+                            Set-WSize $size[0] $size[1]; & $v1Edges $layout $state.Id ($size -join 'x') ($size[0] -ge 1344)
+                            if ($size[1] -eq 480 -and $ui.PageHome.ComputedVerticalScrollBarVisibility -ne 'Visible') { "$($size -join 'x'): no scroll bar" }
+                        }
+                    } }
+                }
+                foreach ($kind in $v1Look.Keys) {
+                    Test-WCase "W-V1-$kind-$layout" "in $layout $($v1Look[$kind][0])" { & $v1Case {
+                        foreach ($state in 'selected', 'empty', 'runs') {
+                            if ($state -cne 'selected' -and $kind -cne 'primary') { continue }
+                            $no = @(& $v1Enter $layout $(if ($state -ceq 'empty') { 'empty' } else { 'selected' })); if ($no) { return $no }; if ($state -ceq 'runs') { Set-State 'Ready' 'Ready' }
+                            foreach ($size in $v1Wide) { Set-WSize $size[0] $size[1]; & $v1Look[$kind][1] $layout "$($size -join 'x') $state" }
+                        }
+                    } }
+                }
+                Test-WCase "W-V1-keep-$layout" "in $layout the tasks keep their buttons, words, order and focus at each size, and each one opens its page" { & $v1Case {
+                    $no = @(& $v1Enter $layout 'selected'); if ($no) { return $no }
+                    Set-WSize 1440 920; $first = @(& $v1Cards $layout); $focus = $first[$first.Count - 1].Control; Set-WFocus $focus; Clear-WCalls
+                    foreach ($size in $sizes) {
+                        Set-WSize $size[0] $size[1]; $now = @(& $v1Cards $layout)
+                        for ($i = 0; $i -lt $first.Count; $i++) { if (-not $now[$i] -or -not [object]::ReferenceEquals($now[$i].Control, $first[$i].Control) -or $now[$i].Name -cne $v1Tasks[$layout][$i]) { "$($size -join 'x'): task $($i + 1) is another one" } }
+                        if (-not [object]::ReferenceEquals((Get-WFocus), $focus)) { "$($size -join 'x'): the focus moved" }
+                    }
+                    Get-WCallProblems
+                    foreach ($card in $first) {
+                        Open-WPage 'Home'; Invoke-WPress $card.Control; if ((Get-WPages) -cne "Page$($v1Goes[$card.Name])") { "[$($card.Name)] opens [$(Get-WPages)]" }
+                        if ($script:wLog.Starts.Count) { "[$($card.Name)] started a server" }
+                    }
+                } }
+                Test-WCase "W-V1-narrow-$layout" "in $layout a long model name fits at the small sizes with and without the drawings, the drawing covers no words, and Tab keeps its way" { & $v1Case {
+                    $no = @(& $v1Enter $layout 'long'); if ($no) { return $no }
+                    $way = @($primary[$layout]; 'Change model'; 'All actions'; if ($layout -ceq 'Simple') { 'Set up a new computer' }; $v1Tasks[$layout]; switch ($layout) { 'Normal' { 'View all'; 'Inspect' } 'Developer' { 'View all'; 'Edit settings' } }); Set-WSize 1344 861
+                    if ($layout -ceq 'Developer') { $way += 'Details' }      # the inspector has one more stop there, after Edit settings
+                    $images = @(Get-WVisuals $ui.PageHome | Where-Object { $_ -is [Windows.Controls.Image] -and $_.Source } | ForEach-Object { [pscustomobject]@{ Item = $_; Source = $_.Source } })
+                    if ($images.Count -ne 1 + $v1Tasks[$layout].Count) { "$($images.Count) drawings" }
+                    if (-not (Get-WName $ui.HomeModelName).Contains($longName)) { 'the whole name of the model is not there' }
+                    try {
+                        foreach ($art in 'with', 'without') {
+                            if ($art -ceq 'without') { foreach ($image in $images) { $image.Item.SetCurrentValue([Windows.Controls.Image]::SourceProperty, $null) } }
+                            foreach ($size in @(984, 601), @(1000, 640), @(1344, 861)) {
+                                Set-WSize $size[0] $size[1]; $at = "$($size -join 'x') $art drawings"; Get-WFitProblems $ui.PageHome | ForEach-Object { "$($at): $_" }
+                                $paint = & $v1Paint $ui.ArtInference; $panel = & $v1Panel $ui.HomeModelName
+                                if ($paint) { $v1Seen.Add("$layout $at, long name: chip $(& $v1Say $paint), letters $([Math]::Round((& $v1Type $ui.HomeModelName), 1)), panel $(& $v1Say (& $v1Box $panel))"); $paint = [Windows.Rect]::new($paint.X + 1, $paint.Y + 1, $paint.Width - 2, $paint.Height - 2)
+                                    foreach ($entry in Get-WControls $panel ([Windows.Controls.TextBlock])) { if ($paint.IntersectsWith((& $v1Words $entry.Control))) { "$($at): the chip lies on [$($entry.Name)]" } }
+                                    foreach ($entry in Get-WControls $panel ([Windows.Controls.Button])) { if ($paint.IntersectsWith((& $v1Box $entry.Control))) { "$($at): the chip lies on [$($entry.Name)]" } } }
+                                $path = @(Get-WTabPath $ui.PageHome); Get-WKeyProblems $path; $names = @($path | ForEach-Object Name) -join ','; if ($names -cne ($way -join ',')) { "$($at): Tab goes [$names], want [$($way -join ',')]" }
+                            }
+                        }
+                    } finally { foreach ($image in $images) { $image.Item.SetCurrentValue([Windows.Controls.Image]::SourceProperty, $image.Source) } }
+                } }
+            }
+            # This is no trial on a real display: only the made-up scale of a part in memory.
+            foreach ($percent in 150, 200) {
+                Test-WCase "W-V1-scale-$percent" "at a made-up scale of $percent percent the tasks and the panel of Home have the approved look in each layout" {
+                    & $v1Window ($percent / 100) { param([string]$layout) & $v1Edges $layout 'selected' $layout $true; foreach ($kind in $v1Look.Keys) { & $v1Look[$kind][1] $layout $layout | ForEach-Object { "$($kind): $_" } } }
+                }
+            }
+            # The control of the checks above: the same parts with the approved numbers, set by hand in a window of their own, have nothing wrong.
+            # Then one fault at a time must be found. This says nothing about the window of the user.
+            Test-WCase 'W-V1-control' 'the checks of the look accept a made-up Home with the approved numbers in each layout, and find each made-up fault' {
+                $v1Real = $v1Seen.Count
+                & $v1Window 1 { param([string]$layout)
+                    $simple = $layout -ceq 'Simple'; $gap = if ($simple) { 20 } else { 16 }; $ui.HomeModelName.FontSize = if ($simple) { 49 } else { 44 }; $ui.ArtInference.Width = 260; $ui.ArtInference.Height = 260
+                    foreach ($name in 'HomeStartBtn', 'HomeModelBtn') { $ui[$name].Height = 48 }
+                    $button = $ui.HomeActionsBtn; if (-not [object]::ReferenceEquals($button.Parent, $ui.HomeMain)) { $button.Parent.Children.Remove($button); $ui.HomeMain.Children.Insert(2, $button) }
+                    $button.HorizontalAlignment = 'Right'; $button.Height = 40; $button.Margin = '0,-44,14,4'; $ui.HomeTitle.HorizontalAlignment = 'Left'; $ui.HomeLead.HorizontalAlignment = 'Left'
+                    $stage = $ui.ArtInference.Parent; $wave = @($stage.Children | Where-Object { $_ -is [Windows.Shapes.Path] })[0]
+                    if (-not $wave) {
+                        $wave = [Windows.Shapes.Path]::new(); $wave.Data = [Windows.Media.Geometry]::Parse('M0 60 C80 0 120 120 200 60 S320 0 400 60'); $wave.Stroke = [Windows.Media.Brushes]::Orange; $wave.StrokeThickness = 1; $wave.IsHitTestVisible = $false
+                        $wave.HorizontalAlignment = 'Right'; $wave.VerticalAlignment = 'Center'; [Windows.Controls.Grid]::SetColumnSpan($wave, 2); $stage.Children.Insert(0, $wave)
+                    }
+                    Set-WSize 1440 920 $root; $cards = @(& $v1Cards $layout); $side = if ($simple) { 124 } else { 40 }
+                    # two times: the lower cards can take the scroll bar away, and then there is more room
+                    foreach ($pass in 1, 2) {
+                        $free = [Math]::Round((& $v1Box (& $v1Panel $ui.HomeModelName)).Width) - $gap * ($cards.Count - 1); $room = [Math]::Floor($free / $cards.Count); $more = $free - $room * $cards.Count; $count = 0
+                        foreach ($card in $cards) {
+                            $count++; $card.Control.Width = $room + [int]($count -le $more); $card.Control.Margin = "0,0,$(if ($count -lt $cards.Count) { $gap } else { 0 }),14"; $art, $head, $line = @($card.Control.Content.Children)
+                            $art.Width = $side; $art.Height = $side; $head.Margin = if ($simple) { '0,8,0,0' } else { '52,-40,0,0' }; $line.Margin = if ($simple) { '0,4,0,0' } else { '52,4,0,0' }
+                        }
+                        $root.UpdateLayout()
+                    }
+                    $ask = { $root.UpdateLayout(); & $v1Edges $layout 'selected' $layout $true; foreach ($kind in $v1Look.Keys) { & $v1Look[$kind][1] $layout $layout } }
+                    & $ask | ForEach-Object { "the made-up Home: $_" }
+                    $end = $cards[$cards.Count - 1].Control; $task = if ($simple) { @($end.Content.Children[0], 'Height', 92, 'the picture of') } else { @($end.Content.Children[1], 'Margin', '0,8,0,0', 'not in one row') }
+                    foreach ($fault in @(@($end, 'Width', ($room - 3), 'before the right edge'), @($cards[0].Control, 'Margin', "0,0,$($gap + 2),14", 'row'), @($ui.HomeModelName, 'FontSize', 37, 'letters'), @($ui.ArtInference, 'Width', 200, 'want more than 200'),
+                        @($ui.HomeStartBtn, 'Height', 40, 'high, want 44'), @($wave, 'IsHitTestVisible', $true, 'takes a click'), @($wave, 'StrokeThickness', 9, 'fine line'), @($wave, 'HorizontalAlignment', 'Left', 'part of the panel'),
+                        @($wave, 'Data', [Windows.Media.Geometry]::Parse('M0 60 L400 60'), 'no wave'), @($button, 'Margin', '0,8,14,4', 'beside the heading'), $task)) {
+                        $was = $fault[0].($fault[1]); $fault[0].($fault[1]) = $fault[2]; $found = @(& $ask) -join ' ; '; $fault[0].($fault[1]) = $was
+                        if (-not $found.Contains($fault[3])) { "$($layout): $($fault[1]) of $($fault[0].GetType().Name) $($fault[0].Name) is not found, saw [$found]" }
+                    }
+                    & $ask | ForEach-Object { "the made-up Home after the faults: $_" }
+                }
+                $v1Seen.RemoveRange($v1Real, $v1Seen.Count - $v1Real)      # the numbers of the made-up Home are no measure of Forge
+            }
+
+            # The view of the layouts. A small drawing is the part of a card that has only painted blocks. Its entries are three or more low
+            # blocks with one left edge, one below the other. The numbers are shares of the small drawing.
+            $v1Card = { param([string]$layout) & $v1Panel (Find-WControl $root ([Windows.Controls.RadioButton]) "Use $layout") }
+            $v1Mini = { param($card)
+                foreach ($node in Get-WVisuals $card) {
+                    if ($node -is [Windows.Controls.Control] -or $node -isnot [Windows.Controls.Panel]) { continue }
+                    $all = @(Get-WVisuals $node); $blocks = @($all | Where-Object { ($_ -is [Windows.Shapes.Shape] -and $_.Fill) -or ($_ -is [Windows.Controls.Border] -and $_.Background) })
+                    if ($blocks.Count -ge 6 -and -not @($all | Where-Object { $_ -is [Windows.Controls.TextBlock] -or $_ -is [Windows.Controls.Control] }).Count) {
+                        foreach ($block in $blocks) { $box = $block.TransformToAncestor($node).TransformBounds([Windows.Rect]::new(0, 0, $block.ActualWidth, $block.ActualHeight)); [Windows.Rect]::new($box.X / $node.ActualWidth, $box.Y / $node.ActualHeight, $box.Width / $node.ActualWidth, $box.Height / $node.ActualHeight) }
+                        return
+                    }
+                }
+            }
+            $v1Lists = { param($blocks) foreach ($set in $blocks | Where-Object { $_.Height -le 0.12 -and $_.Top -gt 0.2 } | Group-Object { [Math]::Round($_.Left, 2) } | Where-Object { @($_.Group | ForEach-Object { [Math]::Round($_.Top, 2) } | Select-Object -Unique).Count -ge 3 }) { [pscustomobject]@{ Left = [double]$set.Group[0].Left; Wide = ($set.Group | ForEach-Object Width | Measure-Object -Maximum).Maximum } } }
+            # the kinds and sizes of the marks of a card, without their color and without the small drawing and the words
+            $v1Mark = { param($card)
+                $skip = [Collections.Generic.HashSet[object]]::new(); $all = @(Get-WVisuals $card)
+                foreach ($node in $all) { if ($node -is [Windows.Controls.Panel] -and @(Get-WVisuals $node | Where-Object { $_ -is [Windows.Shapes.Shape] }).Count -ge 6 -and -not @(Get-WVisuals $node | Where-Object { $_ -is [Windows.Controls.TextBlock] }).Count) { foreach ($part in Get-WVisuals $node) { [void]$skip.Add($part) } } }
+                @(foreach ($node in $all) { if ($node -is [Windows.Shapes.Shape] -and -not $skip.Contains($node) -and ($node.Fill -or $node.Stroke) -and (Get-WSolid $node $root) -ge 0.3 -and [Math]::Min($node.ActualWidth, $node.ActualHeight) -ge 4) { "$($node.GetType().Name) $([Math]::Round($node.ActualWidth)) by $([Math]::Round($node.ActualHeight))$(if ($node.Fill) { ' full' })" } }) -join ', '
+            }
+            Test-WCase 'W-V1-picker-forms' 'each small drawing of the view of the layouts has the menu and the details that the window has in that layout' { & $v1Case {
+                $real = @{}; $mini = @{}
+                foreach ($layout in $layouts) { $no = @(& $v1Enter $layout 'selected'); if ($no) { return $no }; Set-WSize 1344 861; $side = $ui.NavList.Parent; $real[$layout] = @{ Side = $side.ActualHeight -gt $side.ActualWidth; Wide = $side.ActualWidth; Details = (Test-WShown $ui.HomeDetails) } }
+                if (-not (& $openChooser)) { return 'the view did not open' }; $root.UpdateLayout()
+                foreach ($layout in $layouts) {
+                    $blocks = @(& $v1Mini (& $v1Card $layout)); $lists = @(& $v1Lists $blocks); $menu = @($lists | Where-Object { $_.Left + $_.Wide -le 0.35 }); $details = @($lists | Where-Object Left -GE 0.65); $mini[$layout] = if ($menu.Count) { $menu[0].Wide } else { 0 }
+                    $v1Seen.Add("the small drawing of $($layout): blocks $($blocks.Count), menu $([Math]::Round($mini[$layout], 3)) wide, details $($details.Count); the window: menu $([Math]::Round($real[$layout].Wide, 1)), at the side $($real[$layout].Side), details $($real[$layout].Details)")
+                    if ($blocks.Count -lt 6) { "$($layout): no small drawing"; continue }
+                    if ([bool]$menu.Count -ne $real[$layout].Side) { "$($layout): the menu of the small drawing is not the one of the window" }
+                    if ([bool]$details.Count -ne $real[$layout].Details) { "$($layout): the details of the small drawing are not the ones of the window" }
+                    if (-not $real[$layout].Side -and -not @($blocks | Where-Object { $_.Width -ge 0.85 -and $_.Bottom -le 0.25 }).Count) { "$($layout): no bar at the top" }
+                }
+                if ($mini.Developer -gt 0.6 * $mini.Normal -or $real.Developer.Wide -gt 0.6 * $real.Normal.Wide) { 'Developer has no menu that is clearly narrower than the one of Normal' }
+            } }
+            foreach ($layout in $layouts) {
+                Test-WCase "W-V1-picker-mark-$layout" "the view of the layouts marks $layout as the current one by a shape and by its words, not only by a color" { & $v1Case {
+                    $no = @(& $v1Enter $layout 'selected'); if ($no) { return $no }; Set-WSize 1344 861
+                    if (-not (& $openChooser)) { return 'the view did not open' }; $root.UpdateLayout(); $marks = @{}
+                    foreach ($name in $layouts) {
+                        $card = & $v1Card $name; $marks[$name] = & $v1Mark $card; $told = @(Get-WVisuals $card | Where-Object { $_ -is [Windows.Controls.TextBlock] -and $_.Text -ceq 'Current layout' }).Count
+                        if ($told -ne [int]($name -ceq $layout)) { "$name says [Current layout] $told times" }
+                    }
+                    $v1Seen.Add("the view with $($layout): marks $(@(foreach ($name in $layouts) { "$name [$($marks[$name])]" }) -join ', ')"); $others = @($layouts | Where-Object { $_ -cne $layout })
+                    foreach ($name in $others) { if ($marks[$name] -ceq $marks[$layout]) { "the shapes of $layout and $name are the same: [$($marks[$name])]" } }
+                    if ($marks[$others[0]] -cne $marks[$others[1]]) { 'the two other layouts have different marks' }
+                } }
+            }
+            Test-WCase 'W-V1-picker-switch' 'a choice in the open view moves the words and the mark, keeps the view, the page, the model and the work for each of the six changes, and Done goes back' { & $v1Case {
+                foreach ($from in $layouts) { foreach ($to in $layouts) { foreach ($by in 'key', 'peer') {
+                    if ($from -ceq $to) { continue }; $at = "$from to $to, $by"
+                    $no = @(& $v1Enter $from 'selected'); if ($no) { return $no }; Set-WSize 1344 861; $script:step = @{ Name = 'made-up' }; $open = & $openChooser; if (-not $open) { return 'the view did not open' }
+                    $before = Get-WWork; $file = Get-WFile; Clear-WCalls; Select-WRadio (Find-WControl $root ([Windows.Controls.RadioButton]) "Use $to") $by; $root.UpdateLayout()
+                    Compare-WWork $before | ForEach-Object { "$($at): $_" }; Get-WCallProblems $to $file | ForEach-Object { "$($at): $_" }
+                    $told = @(foreach ($name in $layouts) { if (@(Get-WVisuals (& $v1Card $name) | Where-Object { $_ -is [Windows.Controls.TextBlock] -and $_.Text -ceq 'Current layout' }).Count) { $name } }) -join ','
+                    $checked = @(foreach ($name in $layouts) { if ((Find-WControl $root ([Windows.Controls.RadioButton]) "Use $name").IsChecked) { $name } }) -join ','
+                    if ($told -cne $to -or $checked -cne $to -or (Get-WLayout) -cne $to) { "$($at): the words are at [$told], the mark at [$checked], the layout is [$(Get-WLayout)]" }
+                    $now = Get-WFocus; if (-not $now -or -not (Test-WShown $now) -or -not $now.IsEnabled) { "$($at): the focus is on no control in view" }
+                    $done = Find-WButton 'Done' $root; if (-not $done) { "$($at): the view closed"; continue }
+                    Invoke-WPress $done; if ((Find-WButton 'Done' $root) -or (Get-WPages) -cne 'PageHome' -or -not [object]::ReferenceEquals((Get-WFocus), $open)) { "$($at): Done does not go back" }; $script:step = $null
+                } } }
+            } }
+            foreach ($line in $v1Seen | Select-Object -Unique) { "W-V1 measure: $line" }
+
+            # ---- 9. what a person really sees of that look, and the size of Simple (W-V1) ----
+            # The cases above can pass with clear waves, with a mark that stays at the old card, and with a small panel or a small chip. The
+            # cases below measure what is drawn. Each of their checks is also tried on made-up parts that take nothing from the window.
+            $v1More = [Collections.Generic.List[string]]::new()
+            $v1View = { param($page) $at = & $v1Box $page; [Windows.Rect]::new($at.X, $at.Y, $page.ViewportWidth, $page.ViewportHeight) }
+            # Simple in a wide window: the approved board has 132 free on each side, so 1176 of 1440, and the panel is in the middle of the
+            # view. A scroll bar takes its part of the view first.
+            $v1Fit = { param($page, $panel, [double]$room, [string]$at)
+                $view = & $v1View $page; $edge = & $v1Box $panel; $off = $edge.Left + $edge.Width / 2 - $view.Left - $view.Width / 2; $low = 0.95 * ($room - 264); $most = 1.05 * 1176
+                $v1More.Add("$($at): panel $(& $v1Say $edge), $([Math]::Round($edge.Width, 1)) wide, view $(& $v1Say $view), bar $($page.ComputedVerticalScrollBarVisibility), $([Math]::Round($off, 1)) from the middle")
+                if ($edge.Width -lt $low -or $edge.Width -gt $most) { "$($at): the panel is $([Math]::Round($edge.Width, 1)) wide, want $([Math]::Round($low, 1)) to $([Math]::Round($most, 1))" }
+                if ([Math]::Abs($off) -gt 1.01) { "$($at): the panel is $([Math]::Round($off, 1)) from the middle of the view" }
+                if (-not [Windows.Rect]::Inflate($view, 1, 1).Contains($edge)) { "$($at): the panel is not whole in the view" }
+            }
+            # at any size the panel, the buttons and the words of Home lie in the view from side to side
+            $v1Side = { param($page, $panel, [string]$at)
+                $view = & $v1View $page; $edge = & $v1Box $panel; $v1More.Add("$($at): panel $(& $v1Say $edge), view $(& $v1Say $view), $([Math]::Round($page.ScrollableWidth, 1)) more at the side")
+                if ($edge.Left -lt $view.Left - 1 -or $edge.Right -gt $view.Right + 1 -or $page.ScrollableWidth -gt 0) { "$($at): the panel $(& $v1Say $edge) leaves the view $(& $v1Say $view) at a side" }
+                foreach ($entry in @(Get-WControls $page ([Windows.Controls.Primitives.ButtonBase])) + @(Get-WControls $page ([Windows.Controls.TextBlock]) | Where-Object Name)) { if ((Get-WPlace $entry.Control $root) -ceq 'side') { "$($at): [$(Get-WLabel $entry.Control)] is cut at a side" } }
+            }
+            # what each clip on the way up leaves of the width of a box
+            $v1Cut = { param($item, $box)
+                for ($node = $item; $node -and -not $box.IsEmpty -and -not [object]::ReferenceEquals($node, $root); $node = [Windows.Media.VisualTreeHelper]::GetParent($node)) {
+                    $clip = [Windows.Media.VisualTreeHelper]::GetClip($node); if ($clip) { $box = [Windows.Rect]::Intersect($box, $node.TransformToAncestor($root).TransformBounds($clip.Bounds)) }
+                }
+                if ($box.IsEmpty) { 0.0 } else { $box.Width }
+            }
+            # The painted chip without the clear rim of its file, and its whole picture in the panel. A small window may go without the drawing.
+            $v1Chip = { param($panel, $image, [double]$want, [string]$at)
+                if (-not $want -and -not (Test-WShown $image)) { return }; $paint = & $v1Paint $image; if (-not $paint) { return "$($at): no drawing" }
+                $box = & $v1Box $image; $left = & $v1Cut $image $paint; $v1More.Add("$($at): chip box $(& $v1Say $box), paint $([Math]::Round($paint.Width, 1)) by $([Math]::Round($paint.Height, 1)), $([Math]::Round($left, 1)) wide in view")
+                if ($left -lt $want) { "$($at): the painted chip has $([Math]::Round($left, 1)) in view, want $want or more" }
+                if (-not [Windows.Rect]::Inflate((& $v1Box $panel), 1, 1).Contains($box)) { "$($at): the picture of the chip leaves the panel" }
+                if (-not (Test-WSeen $image $root 0.9)) { "$($at): the chip is faded, cut or covered" }
+            }
+            $v1Order = { param($letters) foreach ($layout in 'Normal', 'Developer') { if ($letters[$layout] -gt $letters.Simple - 0.5) { "$($layout): the model has letters of $([Math]::Round($letters[$layout], 1)), want less than the $([Math]::Round($letters.Simple, 1)) of Simple" } } }
+            # the words of the actions in the panel: whole, with letters no smaller than the 13.5 of today
+            $v1Acts = { param($panel, [string]$at)
+                $buttons = @(Get-WControls $panel ([Windows.Controls.Button])); if (-not $buttons.Count) { "$($at): no action" }
+                foreach ($entry in $buttons) {
+                    $words = @(Get-WVisuals $entry.Control | Where-Object { $_ -is [Windows.Controls.TextBlock] -and $_.Text.Trim() }); if (-not $words.Count) { "$($at): [$($entry.Name)] has no words" }
+                    foreach ($text in $words) { $size = & $v1Type $text; $v1More.Add("$($at): [$($entry.Name)] letters $([Math]::Round($size, 1))"); if ($size -lt 13.4 -or (Test-WTextCut $text)) { "$($at): the words of [$($entry.Name)] are cut or have letters of $([Math]::Round($size, 1))" } }
+                }
+            }
+
+            # The strongest share of its color that a brush can paint. A gradient counts from 0 to 1, also when no stop is at its two ends.
+            $v1Ink = { param($brush)
+                if ($brush -is [Windows.Media.SolidColorBrush]) { return $brush.Color.A / 255 * $brush.Opacity }
+                if ($brush -isnot [Windows.Media.GradientBrush] -or -not $brush.GradientStops.Count) { return 0.0 }
+                $stops = @($brush.GradientStops | Sort-Object Offset -Stable); $most = 0.0
+                foreach ($stop in $stops) { if ($stop.Offset -ge 0 -and $stop.Offset -le 1) { $most = [Math]::Max($most, [double]$stop.Color.A) } }
+                foreach ($at in 0.0, 1.0) {
+                    $low = @($stops | Where-Object Offset -LE $at); $high = @($stops | Where-Object Offset -GE $at); $one = if ($low.Count) { $low[-1] } else { $high[0] }; $two = if ($high.Count) { $high[0] } else { $one }
+                    $part = if ($two.Offset -gt $one.Offset) { ($at - $one.Offset) / ($two.Offset - $one.Offset) } else { 0.0 }; $most = [Math]::Max($most, [double]$one.Color.A + $part * ([double]$two.Color.A - [double]$one.Color.A))
+                }
+                return $most / 255 * $brush.Opacity
+            }
+            # What shapes really draw. Two pictures of the window in memory are compared, one with the shapes and one without them, at 25 places
+            # on the line of each shape and in the middle of a filled one. A step is the largest change of one color there, from 0 to 255. A
+            # shape with less ink than asked is left out, and what is cut away, covered or has the color of its ground makes no step. A shape is
+            # full only when its middle makes a step.
+            $v1Drawn = { param($shapes, [double]$ink, [int]$step)
+                $mine = @(foreach ($shape in $shapes) {
+                    $own = [Math]::Max([double](& $v1Ink $shape.Fill), [double]$(if ($shape.StrokeThickness -gt 0) { & $v1Ink $shape.Stroke } else { 0.0 })) * (Get-WSolid $shape $root)
+                    if ($own -ge $ink -and -not $shape.RenderedGeometry.IsEmpty()) { $shape }
+                })
+                if (-not $mine.Count) { return }
+                $wide = [int]$root.ActualWidth; $high = [int]$root.ActualHeight; $fade = [Windows.UIElement]::OpacityProperty
+                $shoot = { $bytes = [byte[]]::new($wide * $high * 4); (New-PictureBitmap $root).CopyPixels($bytes, $wide * 4, 0); , $bytes }
+                $was = @(foreach ($shape in $mine) { , @($shape, $shape.ReadLocalValue($fade)) }); $with = & $shoot
+                try { foreach ($shape in $mine) { $shape.SetValue($fade, 0.0) }; $without = & $shoot }
+                finally { foreach ($part in $was) { if ([object]::ReferenceEquals($part[1], [Windows.DependencyProperty]::UnsetValue)) { $part[0].ClearValue($fade) } else { $part[0].SetValue($fade, $part[1]) } } }
+                foreach ($shape in $mine) {
+                    $line = $shape.RenderedGeometry.GetFlattenedPathGeometry(); $to = $shape.TransformToAncestor($root); $point = [Windows.Point]::new(0, 0); $way = $point
+                    $room = $line.Bounds; $middle = if ($shape.Fill) { $to.Transform([Windows.Point]::new($room.X + $room.Width / 2, $room.Y + $room.Height / 2)) }
+                    $spots = @(foreach ($i in 0..24) { $line.GetPointAtFractionLength($i / 24, [ref]$point, [ref]$way); $to.Transform($point) }; if ($null -ne $middle) { $middle })
+                    $seen = @(foreach ($spot in $spots) {
+                        $x = [int][Math]::Floor($spot.X); $y = [int][Math]::Floor($spot.Y); $most = 0; if ($x -lt 1 -or $y -lt 1 -or $x -gt $wide - 2 -or $y -gt $high - 2) { continue }
+                        foreach ($next in 0, 1, -1, $wide, (-$wide)) { $n = ($y * $wide + $x + $next) * 4; foreach ($color in 0, 1, 2) { $most = [Math]::Max($most, [Math]::Abs([int]$with[$n + $color] - [int]$without[$n + $color])) } }
+                        if ($most -ge $step) { $spot }
+                    })
+                    [pscustomobject]@{ Shape = $shape; Of = $spots.Count; Seen = $seen; Full = ($null -ne $middle -and $seen -contains $middle) }
+                }
+            }
+            # The waves that a person sees: fine lines that turn, 100 wide or more, behind the chip and in no control, with a step at three
+            # places or more on each side of the painted chip. The faintest line of the approved board changes one color by 20.
+            $v1WavesSeen = { param($panel, $chip, [string]$at)
+                $order = @(Get-WVisuals $panel); $last = [array]::IndexOf($order, $chip); $paint = & $v1Paint $chip; $edge = & $v1Box $panel; if ($last -lt 0 -or -not $paint) { return "$($at): no chip" }
+                $lines = @(for ($i = 0; $i -lt $last; $i++) {
+                    $shape = $order[$i]; if ($shape -isnot [Windows.Shapes.Shape] -or -not $shape.Stroke -or $shape.StrokeThickness -gt 3 -or $shape.RenderedGeometry.IsEmpty() -or $shape.RenderedGeometry.Bounds.Width -lt 100 -or -not (& $v1Turns $shape)) { continue }
+                    $own = $false; for ($node = $shape; $node -and -not [object]::ReferenceEquals($node, $panel); $node = [Windows.Media.VisualTreeHelper]::GetParent($node)) { if ($node -is [Windows.Controls.Control]) { $own = $true } }
+                    if (-not $own) { $shape }
+                })
+                $seen = @(& $v1Drawn $lines 0.05 6 | Where-Object { $_.Seen.Count }); $spots = @(foreach ($line in $seen) { foreach ($spot in $line.Seen) { if ($edge.Contains($spot)) { $spot } } })
+                $left = @($spots | Where-Object { $_.X -lt $paint.Left }).Count; $right = @($spots | Where-Object { $_.X -gt $paint.Right }).Count
+                $v1More.Add("$($at): fine lines behind the chip $($lines.Count), drawn $($seen.Count), places to see at the left $left, at the right $right")
+                if (-not $seen.Count) { return "$($at): no wave can be seen, of $($lines.Count)" }
+                if ($left -lt 3 -or $right -lt 3) { "$($at): the waves to see are not on both sides of the chip, $left at the left, $right at the right" }
+                if (@($seen | Where-Object { $_.Shape.IsHitTestVisible -or $_.Shape.Focusable }).Count) { "$($at): a wave takes a click or a key" }
+            }
+            # The marks of the three cards that a person can see, as kinds and sizes without their color. What is clear or in the small drawing
+            # does not count.
+            $v1Marks = {
+                $own = @{}; $marks = @{}
+                foreach ($name in $layouts) {
+                    $all = @(Get-WVisuals (& $v1Card $name)); $skip = [Collections.Generic.HashSet[object]]::new()
+                    foreach ($node in $all) {
+                        if ($node -isnot [Windows.Controls.Panel]) { continue }; $parts = @(Get-WVisuals $node)
+                        if (@($parts | Where-Object { $_ -is [Windows.Shapes.Shape] -or ($_ -is [Windows.Controls.Border] -and $_.Background) }).Count -ge 6 -and -not @($parts | Where-Object { $_ -is [Windows.Controls.TextBlock] }).Count) { foreach ($part in $parts) { [void]$skip.Add($part) } }
+                    }
+                    $own[$name] = @($all | Where-Object { $_ -is [Windows.Shapes.Shape] -and -not $skip.Contains($_) -and [Math]::Min($_.ActualWidth, $_.ActualHeight) -ge 4 })
+                }
+                $drawn = @(& $v1Drawn @(foreach ($name in $layouts) { $own[$name] }) 0.3 30 | Where-Object { 2 * $_.Seen.Count -ge $_.Of })
+                foreach ($name in $layouts) { $marks[$name] = @(foreach ($mark in $drawn) { if ($own[$name] -contains $mark.Shape) { "$($mark.Shape.GetType().Name) $([Math]::Round($mark.Shape.ActualWidth)) by $([Math]::Round($mark.Shape.ActualHeight))$(if ($mark.Full) { ' full' })" } }) -join ', ' }
+                $marks
+            }
+            # the card that has other marks than the two others
+            $v1Where = { param($marks) $alone = @(foreach ($name in $layouts) { if (@($layouts | Where-Object { $marks[$_] -ceq $marks[$name] }).Count -eq 1) { $name } }); if ($alone.Count -eq 1) { $alone[0] } else { 'no card' } }
+            # All six changes, one after the other in one open view. At each one the shape, the words and the choice are at the new card, the
+            # old card has the marks that the new one had, and the third card keeps its own.
+            $v1Route = 'Simple', 'Normal', 'Simple', 'Developer', 'Normal', 'Developer', 'Simple'
+            $v1Moves = { param([string]$by, [string[]]$route)
+                $old = & $v1Marks; $v1More.Add("the open view with $($route[0]), $($by): marks to see $(@(foreach ($name in $layouts) { "$name [$($old[$name])]" }) -join ', ')")
+                if ((& $v1Where $old) -cne $route[0]) { "$($route[0]), $($by): the shape is at [$(& $v1Where $old)]" }
+                for ($i = 1; $i -lt $route.Count; $i++) {
+                    $from = $route[$i - 1]; $to = $route[$i]; $third = @($layouts | Where-Object { $_ -cne $from -and $_ -cne $to })[0]; $at = "$from to $to, $by"
+                    Select-WRadio (Find-WControl $root ([Windows.Controls.RadioButton]) "Use $to") $by; $root.UpdateLayout(); $new = & $v1Marks; $shape = & $v1Where $new
+                    $told = @(foreach ($name in $layouts) { if (@(Get-WVisuals (& $v1Card $name) | Where-Object { $_ -is [Windows.Controls.TextBlock] -and $_.Text -ceq 'Current layout' -and (Get-WRatio $_ $root) -ge 4.5 }).Count) { $name } }) -join ','
+                    $picked = @(foreach ($name in $layouts) { if ((Find-WControl $root ([Windows.Controls.RadioButton]) "Use $name").IsChecked) { $name } }) -join ','
+                    if ($shape -cne $to -or $told -cne $to -or $picked -cne $to) { "$($at): the shape is at [$shape], the words at [$told], the choice at [$picked]" }
+                    if ($new[$to] -cne $old[$from] -or $new[$from] -cne $old[$to]) { "$($at): the marks did not change places, $from has [$($new[$from])] and $to has [$($new[$to])]" }
+                    if ($new[$third] -cne $old[$third]) { "$($at): the marks of $third changed from [$($old[$third])] to [$($new[$third])]" }
+                    $old = $new
+                }
+            }
+
+            # ---- made-up parts for the trials: a panel in a page, and the three cards of the view ----
+            # The picture of this chip is a white square with a clear rim of 3 of its 32 points, close to the rim of the real drawing.
+            $v1Chalk = & {
+                $bytes = [byte[]]::new(32 * 32 * 4); foreach ($y in 3..28) { foreach ($x in 3..28) { foreach ($i in 0..3) { $bytes[($y * 32 + $x) * 4 + $i] = 255 } } }
+                [Windows.Media.Imaging.BitmapSource]::Create(32, 32, 96, 96, [Windows.Media.PixelFormats]::Bgra32, $null, $bytes, 128)
+            }
+            $v1Space = 'xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"'
+            $v1Board = '<Grid ' + $v1Space + ' Background="#14161A"><ScrollViewer x:Name="page" VerticalScrollBarVisibility="Visible"><Border x:Name="panel" Width="1176" Height="311" Margin="0,202,0,0" VerticalAlignment="Top" Background="#1C1F25" BorderBrush="#2E333D" BorderThickness="1"><Grid>' +
+                '<Grid x:Name="hold"><Path x:Name="wave" Data="M508 150C590 70 650 230 730 150S890 70 970 150S1090 230 1157 150" Stroke="#FF8A3D" StrokeThickness="0.9" IsHitTestVisible="False"/></Grid>' +
+                '<Image x:Name="chip" Width="300" Height="300" Margin="720,0,0,0" HorizontalAlignment="Left" VerticalAlignment="Center"/><Border x:Name="cover" Background="#1C1F25" Visibility="Hidden"/>' +
+                '<Button x:Name="act" Content="Start" FontSize="14" Margin="24,0,0,0" HorizontalAlignment="Left" VerticalAlignment="Center"/></Grid></Border></ScrollViewer></Grid>'
+            $v1Miss = { param([string]$found, [string]$want) if ($want) { -not $found.Contains($want) } else { [bool]$found } }
+            # one change at a time on a new board, with the text that the check must give, or no text for a right one
+            $v1Try = { param([double]$wide, [double]$high, [scriptblock]$v1Ask, $trials)
+                foreach ($trial in $trials) {
+                    $root = [Windows.Markup.XamlReader]::Parse($v1Board); $v1Bits = @{}; foreach ($name in 'page', 'panel', 'hold', 'wave', 'chip', 'cover', 'act') { $v1Bits[$name] = $root.FindName($name) }
+                    $v1Bits.chip.Source = $v1Chalk; Set-WSize $wide $high $root; & $trial[1]; $root.UpdateLayout()
+                    $found = @(& $v1Ask) -join ' ; '; if (& $v1Miss $found $trial[2]) { "$($trial[0]): saw [$found], want [$($trial[2])]" }
+                }
+            }
+            $v1Shade = { param($stops, [string]$from = '0,0', [string]$to = '1,0')
+                $brush = [Windows.Media.LinearGradientBrush]::new(); $brush.StartPoint = $from; $brush.EndPoint = $to
+                foreach ($stop in $stops) { $brush.GradientStops.Add([Windows.Media.GradientStop]::new([Windows.Media.ColorConverter]::ConvertFromString($stop[1]), $stop[0])) }
+                $brush
+            }
+            # A ring in each card and a dot in the ring of the current one. The six blocks stand for the small drawing.
+            $v1CardText = '<Border Width="260" Margin="10" BorderBrush="#2E333D" BorderThickness="1"><StackPanel><Grid Height="24"><Ellipse x:Name="ring{0}" Width="18" Height="18" Stroke="#515768" StrokeThickness="2"/><Ellipse x:Name="dot{0}" Width="8" Height="8" Fill="#FF8A3D" Visibility="Hidden"/></Grid>' +
+                '<Canvas Width="120" Height="40"><Rectangle x:Name="bit{0}" Width="20" Height="8" Fill="#4A5160"/>' + ('<Rectangle Canvas.Left="60" Width="20" Height="8" Fill="#4A5160"/>' * 5) + '</Canvas>' +
+                '<TextBlock x:Name="now{0}" Text="Current layout" Foreground="White" Visibility="Hidden"/><RadioButton x:Name="use{0}" GroupName="v1-made-up" Content="Use {0}"/></StackPanel></Border>'
+            $v1Fake = { param([string]$kind)
+                $view = [Windows.Markup.XamlReader]::Parse('<StackPanel ' + $v1Space + ' Orientation="Horizontal" Background="#1C1F25"><StackPanel.Resources><Style TargetType="RadioButton"><Setter Property="Template"><Setter.Value><ControlTemplate TargetType="RadioButton"><Border Background="#23272F"><ContentPresenter/></Border></ControlTemplate></Setter.Value></Setter></Style></StackPanel.Resources>' +
+                    (@(foreach ($name in $layouts) { $v1CardText -f $name }) -join '') + '</StackPanel>')
+                foreach ($name in $layouts) {
+                    $dot = $view.FindName("dot$name"); $first = $name -ceq 'Simple'
+                    switch ($kind) {
+                        'clear' { $dot.Fill = 'Transparent' }
+                        'ground' { $dot.Fill = '#1C1F25' }
+                        'stale' { if ($first) { $dot.Visibility = 'Visible' } }
+                        'words' { if ($first) { $view.FindName("now$name").Visibility = 'Visible' } }
+                        'size' { if ($name -ceq 'Normal') { $dot.Width = 12 } }
+                    }
+                    $radio = $view.FindName("use$name"); $radio.Tag = @{ Name = $name; Kind = $kind; View = $view }
+                    $radio.Add_Checked({ param($sender, $e)
+                        $tag = $sender.Tag
+                        foreach ($name in 'Simple', 'Normal', 'Developer') {
+                            $on = $name -ceq $tag.Name; $look = if ($on) { 'Visible' } else { 'Hidden' }; $ring = $tag.View.FindName("ring$name")
+                            if ($tag.Kind -cne 'words') { $tag.View.FindName("now$name").Visibility = $look }
+                            if ($tag.Kind -cnotin 'stale', 'color', 'small', 'fill') { $tag.View.FindName("dot$name").Visibility = $look }
+                            switch ($tag.Kind) {
+                                'color' { $ring.Stroke = if ($on) { '#FF8A3D' } else { '#515768' } }
+                                'small' { $tag.View.FindName("bit$name").Width = if ($on) { 40 } else { 20 } }
+                                'fill' { $ring.Fill = if ($on) { '#1C1F25' } else { $null } }
+                                'third' { if ($name -ceq 'Developer' -and $tag.Name -ceq 'Normal') { $ring.Visibility = 'Hidden' } }
+                            }
+                        }
+                    })
+                }
+                $view
+            }
+
+            # ---- the trials of the checks, then the window of Forge ----
+            Test-WCase 'W-V1-fit-control' 'the checks of the size accept a made-up panel with the approved numbers, with and without a scroll bar, and find each made-up fault' {
+                $v1More = [Collections.Generic.List[string]]::new()      # the numbers of made-up parts are no measure of Forge
+                & $v1Try 1440 920 { & $v1Fit $v1Bits.page $v1Bits.panel 1440 'made-up'; & $v1Side $v1Bits.page $v1Bits.panel 'made-up'; & $v1Chip $v1Bits.panel $v1Bits.chip 240 'made-up'; & $v1Acts $v1Bits.panel 'made-up' } @(
+                    @('the approved numbers', { }, ''),
+                    @('no scroll bar', { $v1Bits.page.VerticalScrollBarVisibility = 'Hidden' }, ''),
+                    @('the panel of today', { $v1Bits.panel.Width = 898 }, 'the panel is 898 wide'),
+                    @('a panel that is too wide', { $v1Bits.panel.Width = 1300 }, 'the panel is 1300 wide'),
+                    @('the middle of the window and not of the view', { $v1Bits.panel.Margin = '17,202,0,0' }, 'from the middle of the view'),
+                    @('a chip of 201', { $v1Bits.chip.Width = 201; $v1Bits.chip.Height = 201 }, 'in view, want 240'),
+                    @('a chip that is cut', { $v1Bits.chip.Clip = [Windows.Media.RectangleGeometry]::new([Windows.Rect]::new(0, 0, 150, 300)) }, 'in view, want 240'),
+                    @('a picture over the edge', { $v1Bits.chip.VerticalAlignment = 'Top'; $v1Bits.chip.Margin = '720,-20,0,0' }, 'leaves the panel'),
+                    @('a faded chip', { $v1Bits.chip.Opacity = 0.1 }, 'faded, cut or covered'),
+                    @('a covered chip', { $v1Bits.cover.Visibility = 'Visible' }, 'faded, cut or covered'),
+                    @('small words', { $v1Bits.act.FontSize = 9 }, 'letters of 9'),
+                    @('cut words', { $v1Bits.act.Width = 14 }, 'are cut'))
+                & $v1Try 984 601 { & $v1Side $v1Bits.page $v1Bits.panel 'made-up' } @(@('a panel that fits', { $v1Bits.panel.Width = 900 }, ''), @('a panel that does not get smaller', { }, 'leaves the view'))
+                foreach ($trial in @(@(49, 44, 44), ''), @(@(44, 44, 44), 'Normal'), @(@(49, 44, 49), 'Developer')) {
+                    $found = @(& $v1Order @{ Simple = $trial[0][0]; Normal = $trial[0][1]; Developer = $trial[0][2] }) -join ' ; '; if (& $v1Miss $found $trial[1]) { "letters of $($trial[0] -join ', '): saw [$found]" }
+                }
+            }
+            Test-WCase 'W-V1-waves-control' 'the check of the waves accepts a plain line, a line that fades at its ends and the faintest line of the board, and finds each line that nobody can see or that is in a wrong place' {
+                $v1More = [Collections.Generic.List[string]]::new(); $none = 'no wave can be seen'
+                & $v1Try 1200 520 { & $v1WavesSeen $v1Bits.panel $v1Bits.chip 'made-up' } @(
+                    @('a plain line', { }, ''),
+                    @('a line that fades at its ends', { $v1Bits.wave.Stroke = & $v1Shade @(@(0, '#00FF8A3D'), @(0.2, '#FF8A3D'), @(0.83, '#FF8A3D'), @(1, '#00FF8A3D')) }, ''),
+                    @('the faintest line of the board', { $v1Bits.wave.Stroke = '#302927' }, ''),
+                    @('a clear brush', { $v1Bits.wave.Stroke = 'Transparent' }, $none),
+                    @('a brush that is faded out', { $brush = [Windows.Media.SolidColorBrush]::new([Windows.Media.Colors]::Orange); $brush.Opacity = 0; $v1Bits.wave.Stroke = $brush }, $none),
+                    @('a shade of clear stops', { $v1Bits.wave.Stroke = & $v1Shade @(@(0, '#00FF8A3D'), @(1, '#00FF8A3D')) }, $none),
+                    @('a color only after the end of the shade', { $v1Bits.wave.Stroke = & $v1Shade @(@(0, '#00FF8A3D'), @(1, '#00FF8A3D'), @(1.5, '#FF8A3D')) }, $none),
+                    @('a shade that lies beside the line', { $v1Bits.wave.Stroke = & $v1Shade @(@(0, '#00FF8A3D'), @(1, '#FF8A3D')) '2,0' '3,0' }, $none),
+                    @('the color of the panel', { $v1Bits.wave.Stroke = '#1C1F25' }, $none),
+                    @('almost the color of the panel', { $v1Bits.wave.Stroke = '#212125' }, $none),
+                    @('a line that is faded out', { $v1Bits.wave.Opacity = 0 }, $none),
+                    @('a holder that is faded out', { $v1Bits.hold.Opacity = 0 }, $none),
+                    @('a page that is faded out', { $v1Bits.page.Opacity = 0 }, $none),
+                    @('a hidden holder', { $v1Bits.hold.Visibility = 'Hidden' }, $none),
+                    @('a line that is cut away', { $v1Bits.wave.Clip = [Windows.Media.RectangleGeometry]::new([Windows.Rect]::new(0, 0, 400, 300)) }, $none),
+                    @('a line under another part', { $v1Bits.cover.Visibility = 'Visible' }, $none),
+                    @('a line over the chip', { [Windows.Controls.Panel]::SetZIndex($v1Bits.hold, 5) }, $none),
+                    @('no wave', { $v1Bits.wave.Data = [Windows.Media.Geometry]::Parse('M508 150L1157 150') }, $none),
+                    @('a thick line', { $v1Bits.wave.StrokeThickness = 9 }, $none),
+                    @('a line that is cut after the chip', { $v1Bits.wave.Clip = [Windows.Media.RectangleGeometry]::new([Windows.Rect]::new(0, 0, 740, 300)) }, 'not on both sides'),
+                    @('a line that takes a click', { $v1Bits.wave.IsHitTestVisible = $true }, 'takes a click'))
+            }
+            Test-WCase 'W-V1-picker-control' 'the check of the marks accepts made-up cards with a dot that moves, for all six changes by key and by peer, and finds a dot or words that stay, a dot or a fill that nobody can see, a change of only a color or of the small drawing, another dot in the new card, and a change in the third card' {
+                $v1More = [Collections.Generic.List[string]]::new(); $none = 'the shape is at [no card], the words at [Normal], the choice at [Normal]'
+                $kinds = [ordered]@{ right = ''; stale = 'the shape is at [Simple], the words at [Normal], the choice at [Normal]'; words = 'the shape is at [Normal], the words at [Simple], the choice at [Normal]'
+                    clear = $none; ground = $none; fill = $none; color = $none; small = $none; size = 'the marks did not change places'; third = 'the marks of Developer changed' }
+                foreach ($kind in $kinds.Keys) { foreach ($by in 'key', 'peer') {
+                    $want = $kinds[$kind]; $root = & $v1Fake $kind; Set-WSize 860 240 $root; $root.FindName('useSimple').IsChecked = $true; $root.UpdateLayout()
+                    $found = @(& $v1Moves $by $(if ($want) { $v1Route[0..1] } else { $v1Route })) -join ' ; '; if (& $v1Miss $found $want) { "$kind, $($by): saw [$found], want [$want]" }
+                } }
+            }
+
+            Test-WCase 'W-V1-simple-width' 'in Simple the panel of the model has the width of the approved board and is in the middle of the view at both large sizes, also after the smallest one' { & $v1Case {
+                $no = @(& $v1Enter 'Simple' 'selected'); if ($no) { return $no }
+                foreach ($size in @(1440, 920), @(1344, 861), @(984, 601), @(1440, 920)) { Set-WSize $size[0] $size[1]; if ($size[0] -ge 1344) { & $v1Fit $ui.PageHome (& $v1Panel $ui.HomeModelName) $size[0] "Simple $($size -join 'x')" } }
+            } }
+            Test-WCase 'W-V1-simple-chip' 'in Simple 240 or more of the painted chip is in view at 1440x920, and its picture is whole in the panel at each size' { & $v1Case {
+                $no = @(& $v1Enter 'Simple' 'selected'); if ($no) { return $no }
+                foreach ($size in @(1440, 920), @(1344, 861), @(1000, 640), @(984, 601), @(1440, 920)) { Set-WSize $size[0] $size[1]; & $v1Chip (& $v1Panel $ui.HomeModelName) $ui.ArtInference $(if ($size[0] -eq 1440) { 240 } else { 0 }) "Simple $($size -join 'x')" }
+            } }
+            Test-WCase 'W-V1-simple-small' 'in Simple nothing is lost at a side at each size, the buttons stay the same ones, and the panel comes back to its place' { & $v1Case {
+                $no = @(& $v1Enter 'Simple' 'selected'); if ($no) { return $no }; $first = $null
+                foreach ($size in @(1440, 920), @(984, 601), @(1000, 640), @(1344, 861), @(1440, 920)) {
+                    Set-WSize $size[0] $size[1]; $at = "Simple $($size -join 'x')"; $panel = & $v1Panel $ui.HomeModelName; & $v1Side $ui.PageHome $panel $at
+                    $now = @(Get-WControls $ui.PageHome ([Windows.Controls.Button]) | ForEach-Object Control); if (-not $first) { $first = @{ Buttons = $now; Place = & $v1Say (& $v1Box $panel) } }
+                    if ($now.Count -ne $first.Buttons.Count -or @(for ($i = 0; $i -lt $now.Count; $i++) { if (-not [object]::ReferenceEquals($now[$i], $first.Buttons[$i])) { $i } }).Count) { "$($at): the buttons are other ones" }
+                }
+                $back = & $v1Say (& $v1Box $panel); if ($back -cne $first.Place) { "the panel is at $back, before at $($first.Place)" }
+            } }
+            Test-WCase 'W-V1-heading-order' 'at 1440x920 the model has smaller letters in Normal and Developer than in Simple, and the actions beside it stay whole with letters as large as today' { & $v1Case {
+                $letters = @{}
+                foreach ($layout in $layouts) { $no = @(& $v1Enter $layout 'selected'); if ($no) { return $no }; Set-WSize 1440 920; $letters[$layout] = & $v1Type $ui.HomeModelName; & $v1Acts (& $v1Panel $ui.HomeModelName) $layout }
+                & $v1Order $letters
+            } }
+            foreach ($layout in $layouts) {
+                Test-WCase "W-V1-waves-seen-$layout" "in $layout a person can see fine waves on both sides of the chip: they have paint, nothing cuts or covers them, and they stand out from the panel" { & $v1Case {
+                    $no = @(& $v1Enter $layout 'selected'); if ($no) { return $no }
+                    foreach ($size in $v1Wide) { Set-WSize $size[0] $size[1]; & $v1WavesSeen (& $v1Panel $ui.HomeModelName) $ui.ArtInference "$layout $($size -join 'x')" }
+                } }
+            }
+            foreach ($by in 'key', 'peer') {
+                Test-WCase "W-V1-picker-move-$by" "in the open view a choice by $($by) moves a shape that a person can see from the old card to the new one and leaves the third card alone, with the words and the choice, for each of the six changes" { & $v1Case {
+                    $no = @(& $v1Enter $v1Route[0] 'selected'); if ($no) { return $no }; Set-WSize 1344 861
+                    if (-not (& $openChooser)) { return 'the view did not open' }; $root.UpdateLayout()
+                    try {
+                        & $v1Moves $by $v1Route
+                        foreach ($name in $layouts) {
+                            $radio = Find-WControl $root ([Windows.Controls.RadioButton]) "Use $name"; $hover = @(@($radio.Template.Triggers) + @($radio.Style.Triggers) | Where-Object { $_ -is [Windows.Trigger] -and $_.Property.Name -ceq 'IsMouseOver' })
+                            if (-not (Test-WFocusCue $radio) -or -not $hover.Count) { "[Use $name] does not show the focus or the mouse" }
+                        }
+                    } finally { $done = Find-WButton 'Done' $root; if ($done) { Invoke-WPress $done } else { 'the view closed' } }
+                } }
+            }
+            foreach ($line in $v1More | Select-Object -Unique) { "W-V1 fit measure: $line" }
+
+            # ---- 10. a view that comes to rest, and the paint of one part by itself (W-V1) ----
+            # A scroll bar takes room from the width. When the content gets lower because of that, there are heights of the window for which it is
+            # too high only while there is no bar, and then no state fits. So the content is measured at one width of the window, in a high window
+            # and in a low one with a bar. The heights to try come from these two numbers: above both, at the larger one, between them and below
+            # both. One new height may change the width of the part one time. An observer counts the changes. After eight it takes the handler
+            # away, so a view that swings cannot hold the self test.
+            $v1Note = [Collections.Generic.List[string]]::new(); $v1Num = { param([double]$value) [Math]::Round($value, 1) }
+            $v1Rest = { param($v1Part, $v1Fix, [scriptblock]$v1Work, [double]$v1Room, [double]$v1Low, [string]$at, [scriptblock]$v1Also, [scriptblock]$v1Tell)
+                $v1Page = $v1Part.Parent; $v1Runs = [Collections.Generic.List[double]]::new(); $told = [Collections.Generic.List[string]]::new()
+                $v1Watch = [Windows.SizeChangedEventHandler]{ param($sender, $e) if ($e.WidthChanged) { $v1Runs.Add($e.NewSize.Width); if ($v1Runs.Count -ge 8) { $v1Part.Remove_SizeChanged($v1Fix) } } }
+                # the handler of the part one time, the right sizes in a high window, and then the height to start from
+                $v1Calm = { param([double]$high)
+                    $v1Part.Remove_SizeChanged($v1Fix); $v1Part.Add_SizeChanged($v1Fix); $v1Runs.Clear(); Set-WSize $v1Room 3000
+                    & $v1Work $v1Part | Out-Null; $root.UpdateLayout(); Set-WSize $v1Room $high; $still = $v1Runs.Count -lt 8; $v1Runs.Clear(); $still
+                }
+                $v1Size = { "$(& $v1Num $v1Part.ActualWidth) wide and $(& $v1Num $v1Page.ExtentHeight) high$(if ($v1Tell) { ", $(& $v1Tell)" })" }
+                try {
+                    $v1Part.Add_SizeChanged($v1Watch)
+                    [void](& $v1Calm 3000); $free = $v1Page.ExtentHeight; $open = & $v1Size; $rest = 3000 - $v1Page.ViewportHeight
+                    [void](& $v1Calm $v1Low); $held = $v1Page.ExtentHeight; $beside = & $v1Size
+                    if ($free - $held -gt 0.01) { "$($at): the content is $(& $v1Num $free) high with no scroll bar and $(& $v1Num $held) beside one, so there are heights that need a bar only while there is none" }
+                    $most = [Math]::Max($free, $held) + $rest; $least = [Math]::Min($free, $held) + $rest
+                    $heights = @{ above = [Math]::Ceiling($most) + 2; at = [Math]::Ceiling($most); between = [Math]::Floor(($most + $least) / 2); below = [Math]::Floor($least) - 2 }
+                    foreach ($move in @('above', 'between'), @('below', 'between'), @('above', 'below'), @('below', 'at')) {
+                        $trip = "from $($heights[$move[0]]) to $($heights[$move[1]])"
+                        if (-not (& $v1Calm $heights[$move[0]])) { "$($at), $($trip): no rest at the start"; $told.Add("$trip no start"); continue }
+                        Set-WSize $v1Room $heights[$move[1]]; $count = $v1Runs.Count; $bar = $v1Page.ComputedVerticalScrollBarVisibility -eq 'Visible'; $more = $v1Page.ScrollableHeight
+                        $told.Add("$trip $count, bar $bar, $(& $v1Num $v1Page.ViewportHeight) in view of $(& $v1Num $v1Page.ExtentHeight)")
+                        if ($count -ge 8) { $span = $v1Runs | Measure-Object -Minimum -Maximum; "$($at), $($trip): the width changed $count times between $(& $v1Num $span.Minimum) and $(& $v1Num $span.Maximum) and found no rest"; continue }
+                        if ($count -gt 1) { "$($at), $($trip): the width changed $count times" }
+                        $v1Runs.Clear(); $v1Part.InvalidateMeasure(); $v1Page.InvalidateMeasure(); $root.UpdateLayout(); if ($v1Runs.Count) { "$($at), $($trip): a second layout of the same size changed the width" }
+                        if ($bar -and $more -le 0) { "$($at), $($trip): a scroll bar with nothing to scroll" }
+                        if (-not $bar -and $more -gt 0.001) { "$($at), $($trip): $(& $v1Num $more) more than the view and no scroll bar" }
+                        if ($v1Also) { & $v1Also "$($at), $($trip)" }
+                    }
+                    $v1Note.Add("$($at): with no bar $open; beside a bar $beside; the window has $(& $v1Num $rest) more than the view; new heights with the changes of the width: $($told -join '; ')")
+                } finally { $v1Part.Remove_SizeChanged($v1Watch); $v1Part.Remove_SizeChanged($v1Fix); $v1Part.Add_SizeChanged($v1Fix) }
+                $v1Runs.Clear(); Set-WSize ($v1Room - 60) 3000; if ($v1Runs.Count) { "$($at): the observer is still there" }
+            }
+            # the cards of the open view: how many are in the first row, and the size of one card and of its drawing
+            $v1Rows = { param([string]$at)
+                $tops = @(foreach ($name in $layouts) { (& $v1Box $ui["LayoutCard$name"]).Top }); $across = @($tops | Where-Object { [Math]::Abs($_ - $tops[0]) -lt 1 }).Count
+                if ($across -ne $v1Across) { "$($at): $across cards in the first row, want $v1Across" }
+            }
+            $v1CardSize = {
+                $box = @(Get-WVisuals $ui.LayoutCardNormal | Where-Object { $_ -is [Windows.Controls.Viewbox] })[0]
+                "a card $(& $v1Num $ui.LayoutCardNormal.ActualWidth) by $(& $v1Num $ui.LayoutCardNormal.ActualHeight), its drawing $(& $v1Num $box.ActualWidth) by $(& $v1Num $box.ActualHeight)"
+            }
+            $v1Bench = '<Grid ' + $v1Space + '><ScrollViewer x:Name="page" VerticalScrollBarVisibility="Auto"><StackPanel x:Name="part"><Border x:Name="frame" HorizontalAlignment="Left"><Viewbox><Canvas Width="230" Height="110"/></Viewbox></Border><Border x:Name="more" Height="300"/></StackPanel></ScrollViewer></Grid>'
+            Test-WCase 'W-V1-steady-control' 'the check of the rest accepts a made-up view with a drawing of a fixed height and one with one more line beside the bar, and finds a drawing that follows the width, a bar with nothing to scroll and content that no bar reaches' {
+                $v1Note = [Collections.Generic.List[string]]::new()      # the numbers of made-up parts are no measure of Forge
+                $fixed = { param($part) $v1Bits.frame.Width = $part.ActualWidth; $v1Bits.frame.Height = 300 }; $follow = { param($part) $v1Bits.frame.Width = $part.ActualWidth }
+                foreach ($trial in @(
+                    @('a drawing of a fixed height', $fixed, { }, ''),
+                    @('one more line beside the bar', { param($part) $v1Bits.frame.Height = 300; $v1Bits.more.Height = if ($part.ActualWidth -lt 790) { 320 } else { 300 } }, { }, ''),
+                    @('a drawing that follows the width', $follow, { }, 'and found no rest'),
+                    @('its content without a bar and beside one', $follow, { }, 'need a bar only while there is none'),
+                    @('a drawing that follows the width by itself', { }, { $v1Bits.frame.HorizontalAlignment = 'Stretch' }, 'a scroll bar with nothing to scroll'),
+                    @('a bar that is always there', $fixed, { $v1Bits.page.VerticalScrollBarVisibility = 'Visible' }, 'a scroll bar with nothing to scroll'),
+                    @('no bar at all', $fixed, { $v1Bits.page.VerticalScrollBarVisibility = 'Hidden' }, 'more than the view and no scroll bar'))) {
+                    $root = [Windows.Markup.XamlReader]::Parse($v1Bench); $v1Bits = @{}; foreach ($name in 'page', 'part', 'frame', 'more') { $v1Bits[$name] = $root.FindName($name) }
+                    $v1Job = $trial[1]; & $trial[2]
+                    $found = @(& $v1Rest $v1Bits.part ([Windows.SizeChangedEventHandler]{ param($sender, $e) if ($e.WidthChanged) { & $v1Job $sender } }) $v1Job 800 200 'made-up') -join ' ; '
+                    if (& $v1Miss $found $trial[3]) { "$($trial[0]): saw [$found], want [$($trial[3])]" }
+                }
+            }
+            # the real view: three cards and two cards in a row, and Simple in a wide window, where the view has its largest width with and without a bar
+            foreach ($v1Set in @('Simple', 1440, 3), @('Simple', 984, 3), @('Normal', 1344, 3), @('Normal', 984, 2), @('Developer', 1344, 3), @('Developer', 984, 2)) {
+                $layout, $room, $v1Across = $v1Set
+                Test-WCase "W-V1-steady-$layout-$room" "in $layout the open view of the layouts comes to rest at each height of a window that is $room wide, with $v1Across cards in its first row: one new height changes its width one time at most, and it has a scroll bar only while there is more to see" { & $v1Case {
+                    $no = @(& $v1Enter $layout 'selected'); if ($no) { return $no }; Set-WSize 1344 861
+                    if (-not (& $openChooser)) { return 'the view did not open' }; $root.UpdateLayout(); Clear-WCalls
+                    try { & $v1Rest $ui.LayoutViewPart $script:fitWidth { param($part) Set-WidthFit $part } $room 601 "$layout $room" $v1Rows $v1CardSize; Get-WCallProblems }
+                    finally { $done = Find-WButton 'Done' $root; if ($done) { Invoke-WPress $done } else { 'the view closed' } }
+                } }
+            }
+            Test-WCase 'W-V1-steady-handler' 'after all six changes of the layout and one more, a new width of the window sets the cards of the open view one time and a new height sets them not at all, and a second handler is found' { & $v1Case {
+                $no = @(& $v1Enter $v1Route[0] 'selected'); if ($no) { return $no }; Set-WSize 1344 861
+                if (-not (& $openChooser)) { return 'the view did not open' }; $root.UpdateLayout()
+                try {
+                    foreach ($name in @($v1Route | Select-Object -Skip 1) + 'Normal') { Select-WRadio (Find-WControl $root ([Windows.Controls.RadioButton]) "Use $name"); $root.UpdateLayout() }
+                    Set-WSize 1344 3000; $v1Old = (Get-Item 'function:Set-WidthFit').ScriptBlock; $v1Count = @{ View = 0 }
+                    $v1Turn = { param([double]$wide, [double]$high) $v1Count.View = 0; Set-WSize $wide $high; $v1Count.View }
+                    Use-WStandIn @{ 'Set-WidthFit' = { param($part) if ($part.Name -ceq 'LayoutViewPart') { $v1Count.View++ }; & $v1Old $part } } {
+                        $found = @((& $v1Turn 1304 3000), (& $v1Turn 1304 2900), (& $v1Turn 1344 2900)); $ui.LayoutViewPart.Add_SizeChanged($script:fitWidth)
+                        try { $found += & $v1Turn 1304 2900 } finally { $ui.LayoutViewPart.Remove_SizeChanged($script:fitWidth) }
+                        $found += & $v1Turn 1344 2900; $v1Note.Add("sizes set in the open view after seven choices, for a new width, a new height, the old width, with a second handler, and without it: $($found -join ', ')")
+                        if (($found -join ',') -cne '1,0,1,2,1') { "the sizes were set $($found -join ', ') times, want 1, 0, 1, 2, 1" }
+                    }
+                } finally { $done = Find-WButton 'Done' $root; if ($done) { Invoke-WPress $done } else { 'the view closed' } }
+            } }
+            # The checks above count the changes of the width. A second pass of the sizes can also change only a height. So a view at rest is written
+            # down as numbers: its layout, its scroll bar, the view, the content, and the place of each card and of each drawing. Then the widths
+            # that the handler sets are spoiled, and WPF tells the part its same size again. The widths must be right when that call ends, so the
+            # handler puts nothing off. The numbers must be the same after the layout that follows, and after one more measure of all parts.
+            # Heights that change on the way and come back are only counted. Work that waits for a later turn of the window is not seen here.
+            $v1Touch = [Windows.FrameworkElement].GetMethod('OnRenderSizeChanged', [Reflection.BindingFlags]'Instance,NonPublic')
+            $v1State = { param($page, $part, $shapes)
+                $cut = { param([double]$value) [Math]::Round($value, 2) }
+                "layout $($script:workspaceLayout)"
+                "scroll bar $($page.ComputedVerticalScrollBarVisibility), $(& $cut $page.ScrollableHeight) to scroll, at $(& $cut $page.VerticalOffset)"
+                "view $(& $cut $page.ViewportWidth) by $(& $cut $page.ViewportHeight)"
+                "content $(& $cut $page.ExtentWidth) by $(& $cut $page.ExtentHeight), part $(& $cut $part.ActualWidth) by $(& $cut $part.ActualHeight)"
+                foreach ($name in $shapes.Keys) {
+                    $item = $shapes[$name]; $box = $item.TransformToAncestor($part).TransformBounds([Windows.Rect]::new(0, 0, $item.ActualWidth, $item.ActualHeight))
+                    "$name $(& $cut $box.Width) by $(& $cut $box.Height) at $(& $cut $box.X), $(& $cut $box.Y)"
+                }
+            }
+            $v1Twice = { param($page, $part, $shapes, $sized, [string]$at, [scriptblock]$slip)
+                $first = @(& $v1State $page $part $shapes); $widths = @(foreach ($item in $sized) { $item.Width }); $watched = @($part) + @($shapes.Values)
+                $v1Meter = [Windows.SizeChangedEventHandler]{ param($sender, $e) if ($e.HeightChanged) { $v1Tall.Times++ } }
+                $tell = { param([string]$when) $next = @(& $v1State $page $part $shapes)
+                    for ($i = 0; $i -lt $first.Count; $i++) { if ($first[$i] -cne $next[$i]) { "$($at), $($when): $($first[$i]) is now $($next[$i])" } }
+                }
+                try {
+                    foreach ($item in $watched) { $item.Add_SizeChanged($v1Meter) }
+                    foreach ($item in $sized) { $item.Width = 200 }
+                    [void]$v1Touch.Invoke($part, @([Windows.SizeChangedInfo]::new($part, $part.RenderSize, $true, $false)))
+                    for ($i = 0; $i -lt $sized.Count; $i++) { if ($sized[$i].Width -ne $widths[$i]) { "$($at): the handler did not set the widths before its call ended"; $sized[$i].Width = $widths[$i] } }
+                    $root.UpdateLayout(); & $tell 'after a second call of the handler'
+                    foreach ($node in @($page) + @(Get-WVisuals $part)) { if ($node -is [Windows.UIElement]) { $node.InvalidateMeasure(); $node.InvalidateArrange() } }
+                    if ($slip) { & $slip }
+                    $root.UpdateLayout(); & $tell 'after one more measure'
+                } finally { foreach ($item in $watched) { $item.Remove_SizeChanged($v1Meter) } }
+            }
+            Test-WCase 'W-V1-bound-control' 'the check of a second pass accepts a made-up view that stays as it is and one with a height that comes back, and finds a height that only a second call of the handler changes, one that only one more measure changes, and a handler that does not set the widths at once' {
+                $v1Put = { param($part) $v1Bits.frame.Width = $part.ActualWidth; $v1Bits.frame.Height = 300 }
+                foreach ($trial in @(
+                    @('a view that stays as it is', $v1Put, $null, '', $false),
+                    @('a height that comes back', { param($part) & $v1Put $part; $v1Bits.more.Height = 340; $root.UpdateLayout(); $v1Bits.more.Height = 300 }, $null, '', $true),
+                    @('another height at each call', { param($part) & $v1Put $part; $v1Bits.more.Height = 640 - $v1Bits.more.Height }, $null, 'after a second call of the handler: content', $true),
+                    @('another height at one more measure', $v1Put, { $v1Bits.more.Height = 340 }, 'after one more measure: content', $true),
+                    @('a handler that sets the widths later', { param($part) if ([double]::IsNaN($v1Bits.frame.Width)) { & $v1Put $part } }, $null, 'did not set the widths', $false))) {
+                    $root = [Windows.Markup.XamlReader]::Parse($v1Bench); $v1Bits = @{}; foreach ($name in 'page', 'part', 'frame', 'more') { $v1Bits[$name] = $root.FindName($name) }
+                    $v1Job = $trial[1]; $v1Bits.part.Add_SizeChanged([Windows.SizeChangedEventHandler]{ param($sender, $e) if ($e.WidthChanged) { & $v1Job $sender } })
+                    Set-WSize 800 400; $wide = $v1Bits.part.ActualWidth; $v1Tall = @{ Times = 0 }
+                    $found = @(& $v1Twice $v1Bits.page $v1Bits.part ([ordered]@{ frame = $v1Bits.frame; more = $v1Bits.more }) @($v1Bits.frame) 'made-up' $trial[2]) -join ' ; '
+                    if (& $v1Miss $found $trial[3]) { "$($trial[0]): saw [$found], want [$($trial[3])]" }
+                    if ([bool]$v1Tall.Times -ne $trial[4]) { "$($trial[0]): $($v1Tall.Times) heights changed on the way" }
+                    if ($v1Bits.part.ActualWidth -ne $wide) { "$($trial[0]): the width changed too" }
+                }
+            }
+            $v1Shapes = {
+                $all = [ordered]@{}
+                foreach ($name in $layouts) { $card = $ui["LayoutCard$name"]; $all["card $name"] = $card; $all["drawing $name"] = @(Get-WVisuals $card | Where-Object { $_ -is [Windows.Controls.Viewbox] })[0].Child }
+                $all
+            }
+            $v1Again = { param([string]$at) & $v1Twice $ui.LayoutViewPart.Parent $ui.LayoutViewPart (& $v1Shapes) @(foreach ($name in $layouts) { $ui["LayoutCard$name"] }) $at }
+            foreach ($layout in $layouts) {
+                Test-WCase "W-V1-bound-$layout" "in $layout the open view of the layouts stays as it is when its handler gets the same size again and when all is measured one more time: at each height at which it rests, from a higher window and from a lower one, and in a wide window" { & $v1Case {
+                    $no = @(& $v1Enter $layout 'selected'); if ($no) { return $no }; Set-WSize 1344 861
+                    if (-not (& $openChooser)) { return 'the view did not open' }; $root.UpdateLayout(); Clear-WCalls
+                    try {
+                        foreach ($room in $(if ($layout -ceq 'Simple') { 1440 } else { 1344 }), 984) {
+                            # The case of this view above names each way that finds no rest. All other ways are looked at here, and none may be left out
+                            $v1Tall = @{ Times = 0 }; $v1Ways = @{ Rest = 0 }; $v1Found = [Collections.Generic.List[string]]::new()
+                            $said = @(& $v1Rest $ui.LayoutViewPart $script:fitWidth { param($part) Set-WidthFit $part } $room 601 "$layout $room" { param([string]$at)
+                                $v1Ways.Rest++; foreach ($line in & $v1Again $at) { $v1Found.Add($line) }
+                            } $v1CardSize)
+                            $v1Found; $loose = @($said -like '*no rest*').Count
+                            if ($v1Ways.Rest + $loose -ne 4) { "$layout $($room): $($v1Ways.Rest) ways at rest and $loose with no rest, want 4 in all" }
+                            $v1Note.Add("a second pass, $layout $($room): $($v1Ways.Rest) of 4 ways at rest, numbers that were not the same $($v1Found.Count), heights that changed on the way $($v1Tall.Times)")
+                        }
+                        $v1Tall = @{ Times = 0 }; Set-WSize 2560 1440; & $v1Again "$layout 2560x1440"
+                        $v1Note.Add("a second pass, $layout 2560x1440: $(& $v1CardSize); heights that changed on the way $($v1Tall.Times)"); Get-WCallProblems
+                    } finally { $done = Find-WButton 'Done' $root; if ($done) { Invoke-WPress $done } else { 'the view closed' } }
+                } }
+            }
+            # Beside the bar a card can need one more line, or the cards one more row. Then the content is higher there, and at the heights between
+            # there are two right states: one with no bar, and one with a bar that it really needs. The window goes over both edges two times.
+            Test-WCase 'W-V1-bound-ways' 'where the cards need more lines or one more row beside the scroll bar, the open view rests at one height with a bar and with none: from above it has none until the content is too high, from below it has one until the content fits, and each way gives its same numbers again' { & $v1Case {
+                $page = $ui.LayoutViewPart.Parent
+                $needs = {
+                    $cards = @(foreach ($name in $layouts) { $ui["LayoutCard$name"] })
+                    [pscustomobject]@{
+                        Rows = @($cards | ForEach-Object { [Math]::Round((& $v1Box $_).Top) } | Select-Object -Unique).Count
+                        Text = ($cards | ForEach-Object { Get-WVisuals $_ } | Where-Object { $_ -is [Windows.Controls.TextBlock] } | Measure-Object ActualHeight -Sum).Sum
+                    }
+                }
+                foreach ($v1Set in @('Simple', 984), @('Developer', 1344), @('Normal', 1088)) {
+                    $layout, $room = $v1Set; $no = @(& $v1Enter $layout 'selected'); if ($no) { return $no }; Set-WSize 1344 861
+                    if (-not (& $openChooser)) { return "$($layout): the view did not open" }; $root.UpdateLayout(); Clear-WCalls; $v1Tall = @{ Times = 0 }; $kept = @{}; $need = @{}
+                    try {
+                        Set-WSize $room 3000; $free = $page.ExtentHeight; $rest = 3000 - $page.ViewportHeight; Set-WSize $room 601; $held = $page.ExtentHeight
+                        if ($held -le $free) { "$layout $($room): the content is $held high beside a bar and $free with none"; continue }
+                        $mid = [Math]::Floor(($held + $free) / 2 + $rest)
+                        $stops = @(@('high', ([Math]::Ceiling($held + $rest)), $false), @('between, from above', $mid, $false), @('low', ([Math]::Floor($free + $rest) - 2), $true), @('between, from below', $mid, $true))
+                        foreach ($round in 1, 2) {
+                            foreach ($stop in $stops) {
+                                $where, $high, $want = $stop; $at = "$layout $($room)x$high, $where"; Set-WSize $room $high; & $v1Again $at
+                                $bar = $page.ComputedVerticalScrollBarVisibility -eq 'Visible'; $more = $page.ScrollableHeight -gt 0
+                                if ($bar -ne $want -or $more -ne $want) { "$($at): scroll bar $bar, more to see $more, want $want" }
+                                $now = @(& $v1State $page $ui.LayoutViewPart (& $v1Shapes)) -join '; '
+                                if ($kept[$where] -and $kept[$where] -cne $now) { "$($at): the second round gives other numbers" }; $kept[$where] = $now; $need[$where] = & $needs
+                            }
+                        }
+                        $none, $with = $need['between, from above'], $need['between, from below']
+                        if ($with.Text -le $none.Text -and $with.Rows -le $none.Rows) { "$layout $($room): beside the bar no text needs more lines and the cards need no more rows" }
+                        $v1Note.Add("two states, $layout $($room)x$($mid): $(& $v1Num $page.ViewportHeight) in view, content $(& $v1Num $free) with no bar and $(& $v1Num $held) beside one, rows $($none.Rows) and $($with.Rows), heights of all texts $(& $v1Num $none.Text) and $(& $v1Num $with.Text), heights that changed on the way $($v1Tall.Times)")
+                        Get-WCallProblems
+                    } finally { $done = Find-WButton 'Done' $root; if ($done) { Invoke-WPress $done } else { 'the view closed' } }
+                }
+            } }
+            # A choice can keep the width of the view: in Simple it ends at 1190, and in a window that is 1440 wide Normal has the same room. The bar goes
+            # then, and no event tells of a new width. The sizes must be those of now, also when the choice came while the view was closed.
+            Test-WCase 'W-V1-bound-choice' 'after a choice of another layout the open view has the sizes that a second pass gives, also when it keeps its width while its scroll bar goes, and also when the choice came while it was closed' { & $v1Case {
+                $no = @(& $v1Enter 'Simple' 'selected'); if ($no) { return $no }; Set-WSize 1440 740; $page = $ui.LayoutViewPart.Parent
+                if (-not (& $openChooser)) { return 'the view did not open' }; $v1Tall = @{ Times = 0 }; $was = [Collections.Generic.List[string]]::new()
+                try {
+                    foreach ($step in 'Simple', 'Normal', 'Simple', 'Normal while closed') {
+                        $name = ($step -split ' ')[0]
+                        if ($step -like '*closed') {
+                            Invoke-WPress (Find-WButton 'Done' $root); Select-WLayout $name; $root.UpdateLayout(); if (-not (& $openChooser)) { 'the view did not open again' }
+                        } elseif ($script:workspaceLayout -cne $name) { Select-WRadio (Find-WControl $root ([Windows.Controls.RadioButton]) "Use $name") }
+                        $root.UpdateLayout(); $was.Add("$name $($page.ComputedVerticalScrollBarVisibility) $(& $v1Num $ui.LayoutViewPart.ActualWidth)"); & $v1Again "1440x740, $step"
+                    }
+                    $want = 'Simple Visible 1190, Normal Collapsed 1190, Simple Visible 1190, Normal Collapsed 1190'
+                    if (($was -join ', ') -cne $want) { "the view was [$($was -join ', ')], want [$want]" }
+                } finally { $done = Find-WButton 'Done' $root; if ($done) { Invoke-WPress $done } else { 'the view closed' } }
+            } }
+            # A window can get lower and wider in one step, so that a scroll bar comes and the new width is just the room of that bar. Then the part keeps
+            # its width, and WPF tells the part of no new one. But its room without a bar is new, and the letters, the chip and the drawings follow that
+            # room. The right numbers of a window are those that it gives when the part comes from another width. The step must give the same ones at
+            # once, there and back, and a second pass with one more measure must change nothing. The room of the bar is measured.
+            $v1Bar = { param($page) $page.ActualWidth - [Windows.Media.VisualTreeHelper]::GetParent($page.Content).ActualWidth }
+            # the height of a window that shows all of Home, and of a lower one that needs a scroll bar
+            $v1Heights = { param([double]$wide) Set-WSize $wide 3000; $need = $ui.PageHome.ExtentHeight + 3000 - $ui.PageHome.ViewportHeight; [Math]::Ceiling($need) + 80; [Math]::Floor($need) - 60 }
+            $v1Seat = { param([string]$kind)
+                if ($kind -ceq 'picker') {
+                    return @{ Page = $ui.LayoutViewPart.Parent; Part = $ui.LayoutViewPart; Shapes = & $v1Shapes; Sized = @(foreach ($name in $layouts) { $ui["LayoutCard$name"] })
+                        Tell = { & $v1CardSize }; Hide = { Invoke-WPress (Find-WButton 'Done' $root) }; Show = { if (-not (& $openChooser)) { 'the view did not open again' } } }
+                }
+                @{ Page = $ui.PageHome; Part = $ui.HomeMain; Sized = @($ui.HomeCards.Children | Where-Object Visibility -EQ 'Visible'); Hide = { Open-WPage 'Server' }; Show = { Open-WPage 'Home' }
+                    Shapes = [ordered]@{ panel = $ui.NextPanel; chip = $ui.ArtInference; light = $ui.NextGlow; waves = $ui.NextWave; 'model name' = $ui.HomeModelName; tasks = $ui.HomeCards }
+                    Tell = { param($shapes) "a chip of $(& $v1Num $shapes.chip.ActualWidth), a panel $(& $v1Num $shapes.panel.ActualHeight) high, letters of $($shapes['model name'].FontSize)" } }
+            }
+            $v1Step = { param($seat, [double]$wide, [double]$high, [double]$low, [string]$at, [bool]$closed)
+                $page, $part, $shapes = $seat.Page, $seat.Part, $seat.Shapes; $v1Tall = @{ Times = 0 }
+                $v1Read = { @(& $v1State $page $part $shapes) -notlike 'scroll bar *' }
+                $v1Come = { param($end) Set-WSize ($end.Wide - 60) $end.High; Set-WSize $end.Wide $end.High }
+                Set-WSize $wide $low
+                $ends = @{ Wide = $wide; High = $high; Bar = 'Collapsed'; Way = 'the bar goes' }, @{ Wide = $wide + (& $v1Bar $page); High = $low; Bar = 'Visible'; Way = 'the bar comes' }
+                foreach ($end in $ends) {
+                    & $v1Come $end; $end.Part = $part.ActualWidth; $end.Right = & $v1Read; $end.Tell = & $seat.Tell $shapes; $bar = [string]$page.ComputedVerticalScrollBarVisibility
+                    if ($bar -cne $end.Bar) { return "$($at): the scroll bar of a window of $($end.Wide) by $($end.High) is $bar, want $($end.Bar)" }
+                }
+                if ($ends[0].Part -ne $ends[1].Part) { return "$($at): the part is $($ends[0].Part) and $($ends[1].Part) wide, so it does not keep its width" }
+                if ((($ends[0].Right -notmatch '^(view|content) ') -join ';') -ceq (($ends[1].Right -notmatch '^(view|content) ') -join ';')) { "$($at): both windows have the same numbers" }
+                foreach ($trip in @(0, 1), @(1, 0)) {
+                    $start, $end = $ends[$trip]; $name = "$at, $($end.Way)"; & $v1Come $start
+                    if ($closed) { & $seat.Hide }; Set-WSize $end.Wide $end.High; if ($closed) { & $seat.Show; $root.UpdateLayout() }
+                    $now = & $v1Read; $said = & $seat.Tell $shapes
+                    $late = @(for ($i = 0; $i -lt $now.Count; $i++) { if ($now[$i] -cne $end.Right[$i]) { "[$($now[$i])], want [$($end.Right[$i])]" } })
+                    if ($late) { "$($name): $($late.Count) numbers are not those of the window, first $($late[0])" }
+                    $more = @(& $v1Twice $page $part $shapes $seat.Sized $name); if ($more) { "$($name): a second pass changes $($more.Count) numbers" }
+                    $v1Note.Add("one step, $($name)$(if ($closed) { ' while closed' }): $($start.Wide)x$($start.High) to $($end.Wide)x$($end.High), the part $($start.Part) and $($part.ActualWidth) wide, [$($start.Tell)] to [$said], right is [$($end.Tell)]")
+                }
+            }
+            Test-WCase 'W-V1-resize-control' 'the check of this step accepts a made-up view that follows its room without a bar, and finds one that hears only of its own width, one that hears only of a wider window, and one with a fixed size, where the step shows nothing' {
+                $v1Note = [Collections.Generic.List[string]]::new()      # the numbers of made-up parts are no measure of Forge
+                $v1Grow = { param($part) $v1Bits.frame.Width = $part.ActualWidth; $v1Bits.frame.Height = 100 + $v1Bits.page.ActualWidth / 4 }
+                foreach ($trial in @(
+                    @('a view that follows its room', $v1Grow, { $true }, ''),
+                    @('a view that hears only of its own width', $v1Grow, { $false }, 'made-up, the bar comes: 3 numbers*the bar comes: a second pass*the bar goes: 3 numbers*the bar goes: a second pass*'),
+                    @('a view that hears only of a wider window', $v1Grow, { param($e) $e.NewSize.Width -gt $e.PreviousSize.Width }, 'made-up, the bar goes: 3 numbers*'),
+                    @('a view with a fixed size', { param($part) $v1Bits.frame.Width = $part.ActualWidth; $v1Bits.frame.Height = 300 }, { $false }, 'made-up: both windows have the same numbers'))) {
+                    $root = [Windows.Markup.XamlReader]::Parse($v1Bench); $v1Bits = @{}; foreach ($name in 'page', 'part', 'frame', 'more') { $v1Bits[$name] = $root.FindName($name) }
+                    $v1Job = $trial[1]; $v1Hears = $trial[2]; $v1Bits.part.Add_SizeChanged([Windows.SizeChangedEventHandler]{ param($sender, $e) if ($e.WidthChanged) { & $v1Job $sender } })
+                    $v1Bits.page.Add_SizeChanged([Windows.SizeChangedEventHandler]{ param($sender, $e) if ($e.WidthChanged -and (& $v1Hears $e)) { & $v1Job $v1Bits.part } })
+                    $seat = @{ Page = $v1Bits.page; Part = $v1Bits.part; Shapes = [ordered]@{ frame = $v1Bits.frame; more = $v1Bits.more }; Sized = @($v1Bits.frame); Tell = { '' } }
+                    $found = @(& $v1Step $seat 800 900 400 'made-up' $false) -join ' ; '
+                    if ($found -cnotlike $trial[3]) { "$($trial[0]): saw [$found], want [$($trial[3])]" }
+                }
+            }
+            # the real parts: the open view of the layouts, and Home where its letters and its chip still grow with the room
+            $v1Trial = { param([string]$kind, [string]$layout, [double]$wide, [double]$high, [double]$low, [bool]$closed)
+                $no = @(& $v1Enter $layout 'selected'); if ($no) { return $no }; Set-WSize 1344 861
+                if ($kind -ceq 'picker' -and -not (& $openChooser)) { return 'the view did not open' }; $root.UpdateLayout(); Clear-WCalls
+                try {
+                    if (-not $high) { $high, $low = & $v1Heights $wide; if ($low -lt 601) { return 'the lowest window shows all of Home, so there is no scroll bar to try' } }
+                    & $v1Step (& $v1Seat $kind) $wide $high $low "$kind $layout" $closed; if (-not $closed) { Get-WCallProblems }
+                } finally { if ($kind -ceq 'picker') { $done = Find-WButton 'Done' $root; if ($done) { Invoke-WPress $done } else { 'the view closed' } } }
+            }
+            $v1What = @{ picker = 'the open view of the layouts'; home = 'Home' }
+            foreach ($v1Plan in @('picker', 'Normal', 1344, 861, 700), @('picker', 'Normal', 984, 1200, 1100), @('picker', 'Developer', 984, 1200, 1100), @('home', 'Simple', 984, 0, 0), @('home', 'Normal', 984, 0, 0), @('home', 'Developer', 1344, 0, 0)) {
+                $kind, $layout, $room, $v1Above, $v1Below = $v1Plan
+                Test-WCase "W-V1-resize-$kind-$layout-$room" "in $layout $($v1What[$kind]) has the right sizes at once when a window that is $room wide gets lower and as much wider as its scroll bar takes, and when it goes back" { & $v1Case { & $v1Trial $kind $layout $room $v1Above $v1Below $false } }
+            }
+            Test-WCase 'W-V1-resize-widest' 'in Simple, in a window that is 1440 wide, Home and the open view of the layouts have their largest width, so the same step changes no size of them' { & $v1Case {
+                foreach ($v1Plan in @('home', 0, 0), @('picker', 861, 700)) {
+                    $kind, $v1Above, $v1Below = $v1Plan; $found = @(& $v1Trial $kind 'Simple' 1440 $v1Above $v1Below $false)
+                    if ($found.Count -ne 1 -or $found[0] -cnotlike '*: both windows have the same numbers') { "$($kind): saw [$($found -join ' ; ')], want only that both windows have the same numbers" }
+                }
+            } }
+            foreach ($kind in 'picker', 'home') {
+                $v1Above, $v1Below = if ($kind -ceq 'picker') { 1200, 1100 } else { 0, 0 }
+                Test-WCase "W-V1-resize-closed-$kind" "in Normal $($v1What[$kind]) has the right sizes when it opens again after the window made this step, and the step back, while it was closed" { & $v1Case { & $v1Trial $kind 'Normal' 984 $v1Above $v1Below $true } }
+                Test-WCase "W-V1-resize-once-$kind" "after seven choices of the layout $($v1What[$kind]) gets its sizes one time for each new width of its part, one time for this step and one time for the step back, where the part has no new width, and not for a new height alone" { & $v1Case {
+                    $no = @(& $v1Enter $v1Route[0] 'selected'); if ($no) { return $no }; Set-WSize 1344 861
+                    if ($kind -ceq 'picker' -and -not (& $openChooser)) { return 'the view did not open' }; $root.UpdateLayout()
+                    try {
+                        foreach ($name in @($v1Route | Select-Object -Skip 1) + 'Normal') {
+                            if ($kind -ceq 'picker') { Select-WRadio (Find-WControl $root ([Windows.Controls.RadioButton]) "Use $name") } else { Select-WLayout $name }; $root.UpdateLayout()
+                        }
+                        $seat = & $v1Seat $kind; $high, $low = if ($kind -ceq 'picker') { $v1Above, $v1Below } else { & $v1Heights 984 }
+                        Set-WSize 984 $low; $bar = & $v1Bar $seat.Page; Set-WSize 924 $high; Set-WSize 984 $high; $v1Sets = @{ Part = $seat.Part; Times = 0; Widths = 0 }; $v1Sizer = (Get-Item 'function:Set-WidthFit').ScriptBlock
+                        $v1Widths = [Windows.SizeChangedEventHandler]{ param($sender, $e) if ($e.WidthChanged) { $v1Sets.Widths++ } }; $told = [Collections.Generic.List[string]]::new()
+                        Use-WStandIn @{ 'Set-WidthFit' = { param($part) if ([object]::ReferenceEquals($part, $v1Sets.Part)) { $v1Sets.Times++ }; & $v1Sizer $part } } {
+                            try {
+                                $seat.Part.Add_SizeChanged($v1Widths)
+                                # the size of the window, whether the part gets new widths, and the sets that only the scroll view tells of
+                                foreach ($turn in @('this step', (984 + $bar), $low, $false, 1), @('the step back', 984, $high, $false, 1), @('a new height', 984, ($high + 100), $false, 0), @('a wider window', 1024, ($high + 100), $true, 0),
+                                    @('a narrower window', 984, $high, $true, 0), @('a bar alone', 984, $low, $true, 0), @('no bar', 984, $high, $true, 0)) {
+                                    $v1Sets.Times = 0; $v1Sets.Widths = 0; Set-WSize $turn[1] $turn[2]; $want = $v1Sets.Widths + $turn[4]; $told.Add("$($turn[0]) $($v1Sets.Widths) and $($v1Sets.Times)")
+                                    if ([bool]$v1Sets.Widths -ne $turn[3]) { "$($turn[0]): the part got $($v1Sets.Widths) new widths" }
+                                    if ($v1Sets.Times -ne $want) { "$($turn[0]): the sizes were set $($v1Sets.Times) times, want $want" }
+                                }
+                            } finally { $seat.Part.Remove_SizeChanged($v1Widths) }
+                        }
+                        $v1Note.Add("the $kind after seven choices, with a bar of $($bar), new widths of the part and sets of its sizes: $($told -join ', ')")
+                    } finally { if ($kind -ceq 'picker') { $done = Find-WButton 'Done' $root; if ($done) { Invoke-WPress $done } else { 'the view closed' } } }
+                } }
+            }
+            # a second window in memory: its own parts must follow, also while $ui names the parts of the first one
+            Test-WCase 'W-V1-resize-window' 'in Normal Home of a second window has its own right sizes after this step and after the step back' { & $v1Case {
+                $v1First = $ui
+                & $v1Window 1 { param([string]$layout)
+                    if ($layout -cne 'Normal') { return }
+                    $high, $low = & $v1Heights 984; $seat = & $v1Seat 'home'; & { $ui = $v1First; & $v1Step $seat 984 $high $low 'second window' $false }
+                }
+            } }
+            # what a person reads and uses in the view at rest: no text and no ring is cut, and each drawing is whole, has its own shape and fills its place
+            $v1Small = { param([string]$at)
+                foreach ($text in Get-WVisuals $ui.LayoutView | Where-Object { $_ -is [Windows.Controls.TextBlock] }) { if (Test-WTextCut $text) { "$($at): [$($text.Text)] is cut" } }
+                if ((Get-WPlace $ui.LayoutDoneBtn $root) -cne '') { "$($at): Done is not in view" }; $sizes = [Collections.Generic.List[string]]::new()
+                foreach ($name in $layouts) {
+                    $card = $ui["LayoutCard$name"]; if ((Get-WPlace $ui["LayoutRing$name"] $card) -cne '') { "$($at): the ring of $name is cut" }
+                    $box = @(Get-WVisuals $card | Where-Object { $_ -is [Windows.Controls.Viewbox] })[0]; if (-not $box) { "$($at): $name has no drawing"; continue }
+                    $frame = $box.Parent; $draw = $box.Child; $seen = $draw.TransformToAncestor($frame).TransformBounds([Windows.Rect]::new(0, 0, $draw.ActualWidth, $draw.ActualHeight))
+                    $sizes.Add("$(& $v1Num $seen.Width) by $(& $v1Num $seen.Height)")
+                    if ([Math]::Abs($seen.Width * $draw.ActualHeight - $seen.Height * $draw.ActualWidth) -gt 0.01 * $seen.Height * $draw.ActualWidth) { "$($at): the drawing of $name lost its shape" }
+                    if (-not [Windows.Rect]::new(-1, -1, $frame.ActualWidth + 2, $frame.ActualHeight + 2).Contains($seen) -or [Windows.Controls.Primitives.LayoutInformation]::GetLayoutClip($box)) { "$($at): the drawing of $name is cut" }
+                    if ([Math]::Max($seen.Width / $frame.ActualWidth, $seen.Height / $frame.ActualHeight) -lt 0.9) { "$($at): the drawing of $name does not fill its place" }
+                }
+                $v1Note.Add("at rest, $($at): drawings $($sizes -join ', ')")
+            }
+            Test-WCase 'W-V1-picker-whole' 'at rest, with a scroll bar and with none, the open view shows each title, text, ring and drawing whole in each layout at 1440 and at 984, keeps Done and the last choice in reach, changes no work and starts nothing' { & $v1Case {
+                foreach ($layout in $layouts) {
+                    $no = @(& $v1Enter $layout 'selected'); if ($no) { return $no }; Set-WSize 1344 861
+                    if (-not (& $openChooser)) { return "$($layout): the view did not open" }; $root.UpdateLayout(); $before = Get-WWork; Clear-WCalls; $scroll = $ui.LayoutViewPart.Parent
+                    try {
+                        foreach ($room in 1440, 984) {
+                            Set-WSize $room 3000; $fit = [Math]::Ceiling($scroll.ExtentHeight + 3000 - $scroll.ViewportHeight) + 2
+                            foreach ($size in $fit, 601) { Set-WSize $room $size; & $v1Small "$layout $($room)x$size" }
+                            Get-WFitProblems $ui.LayoutView | ForEach-Object { "$layout $($room)x601: $_" }
+                        }
+                        Compare-WWork $before | ForEach-Object { "$($layout): $_" }; Get-WCallProblems | ForEach-Object { "$($layout): $_" }; if ((Get-WLayout) -cne $layout) { "$($layout): the layout changed" }
+                    } finally { $done = Find-WButton 'Done' $root; if ($done) { Invoke-WPress $done } else { "$($layout): the view closed" } }
+                }
+            } }
+
+            # One shape by itself: only this one goes from the picture and all others stay. It counts with its middle and half of its places or more.
+            $v1Own = { param($shape) $one = @(& $v1Drawn @($shape) 0.3 30); [bool]($one.Count -eq 1 -and $one[0].Full -and 2 * $one[0].Seen.Count -ge $one[0].Of) }
+            Test-WCase 'W-V1-dot-alone' 'in the open view the dot of the current layout changes the picture by itself while its ring stays, and a dot with the same disc behind it or over it does not count' { & $v1Case {
+                $no = @(& $v1Enter 'Normal' 'selected'); if ($no) { return $no }; Set-WSize 1344 861
+                if (-not (& $openChooser)) { return 'the view did not open' }; $root.UpdateLayout()
+                try {
+                    Select-WRadio (Find-WControl $root ([Windows.Controls.RadioButton]) 'Use Developer') 'key'; $root.UpdateLayout()
+                    $dot = $ui.LayoutDotDeveloper; $ring = $ui.LayoutRingDeveloper; $hold = $dot.Parent; $count = $hold.Children.Count; $fade = [Windows.UIElement]::OpacityProperty
+                    if (-not (& $v1Own $dot)) { 'the dot of Developer alone changes nothing' }
+                    $line = @(& $v1Drawn @($ring) 0.3 30); if ($line.Count -ne 1 -or $line[0].Full -or 2 * $line[0].Seen.Count -lt $line[0].Of) { 'the ring of Developer alone changes nothing' }
+                    foreach ($place in 'behind', 'over') {
+                        $twin = [Windows.Shapes.Ellipse]::new(); $twin.Width = $dot.ActualWidth; $twin.Height = $dot.ActualHeight; $twin.Fill = $dot.Fill
+                        try {
+                            $hold.Children.Insert($(if ($place -ceq 'behind') { 0 } else { $count }), $twin); $root.UpdateLayout()
+                            if (& $v1Own $dot) { "the same disc $place the dot: the dot still counts by itself" }
+                            # all marks away at one time, as above, cannot tell the two discs apart: both count
+                            $all = @(& $v1Drawn @($ring, $dot, $twin) 0.3 30 | Where-Object Full); if ($all.Count -ne 2) { "the same disc $place the dot: $($all.Count) of the two discs count in the group" }
+                            $dot.SetValue($fade, 0.0); if (-not (& $v1Own $twin)) { "the disc $place the dot was not drawn" }
+                        } finally { $dot.ClearValue($fade); $hold.Children.Remove($twin); $root.UpdateLayout() }
+                    }
+                    if ($hold.Children.Count -ne $count -or $dot.Opacity -ne 1 -or -not [object]::ReferenceEquals($hold.Children[$count - 1], $dot)) { 'the parts of the mark are not the old ones' }
+                    if (-not (& $v1Own $dot)) { 'the dot does not count again after the faults' }
+                } finally { $done = Find-WButton 'Done' $root; if ($done) { Invoke-WPress $done } else { 'the view closed' } }
+            } }
+
+            # Only the lines of the waves: two pictures of the panel, one with their strokes and one with clear strokes of the same width, so a fill
+            # is in both. A line counts when it is open, goes 100 or more to the side and turns three times or more. The step of 6 and the three
+            # places on each side of the painted chip are those of the check above.
+            $v1Strokes = { param($panel, $chip, [string]$at)
+                $order = @(Get-WVisuals $panel); $last = [array]::IndexOf($order, $chip); $paint = & $v1Paint $chip; $edge = & $v1Box $panel; if ($last -lt 0 -or -not $paint) { return "$($at): no chip" }
+                $lines = [Collections.Generic.List[object]]::new(); $bends = [Collections.Generic.List[int]]::new(); $spots = [Collections.Generic.List[object]]::new()
+                for ($i = 0; $i -lt $last; $i++) {
+                    $shape = $order[$i]; if ($shape -isnot [Windows.Shapes.Shape] -or -not $shape.Stroke -or $shape.StrokeThickness -gt 3 -or $shape.RenderedGeometry.IsEmpty()) { continue }
+                    $to = $shape.TransformToAncestor($root)
+                    foreach ($figure in $shape.RenderedGeometry.GetFlattenedPathGeometry().Figures) {
+                        $points = @($figure.StartPoint; foreach ($part in $figure.Segments) { if ($part -is [Windows.Media.PolyLineSegment]) { $part.Points } else { $part.Point } })
+                        if ($figure.IsClosed -or [Math]::Abs($points[-1].X - $points[0].X) -lt 100) { continue }; $way = 0; $turns = 0
+                        for ($n = 1; $n -lt $points.Count; $n++) { $now = [Math]::Sign([Math]::Round($points[$n].Y - $points[$n - 1].Y, 2)); if ($now) { if ($way -and $now -ne $way) { $turns++ }; $way = $now } }
+                        if ($turns -lt 3) { continue }; $bends.Add($turns); if (-not $lines.Contains($shape)) { $lines.Add($shape) }
+                        foreach ($n in 0..24) { $spots.Add($to.Transform($points[[int][Math]::Floor($n * ($points.Count - 1) / 24)])) }
+                    }
+                }
+                if (-not $lines.Count) { return "$($at): no open line that turns" }
+                $left = [int][Math]::Floor($edge.X); $top = [int][Math]::Floor($edge.Y); $wide = [int][Math]::Floor($edge.Width); $high = [int][Math]::Floor($edge.Height)
+                $shoot = { $root.UpdateLayout(); $bytes = [byte[]]::new(4 * $wide * $high); (New-PictureBitmap $root).CopyPixels([Windows.Int32Rect]::new($left, $top, $wide, $high), $bytes, 4 * $wide, 0); , $bytes }
+                $ink = [Windows.Shapes.Shape]::StrokeProperty; $was = @(foreach ($shape in $lines) { , @($shape, $shape.ReadLocalValue($ink)) }); $with = & $shoot
+                try { foreach ($shape in $lines) { $shape.SetValue($ink, [Windows.Media.Brushes]::Transparent) }; $without = & $shoot }
+                finally { foreach ($one in $was) { if ([object]::ReferenceEquals($one[1], [Windows.DependencyProperty]::UnsetValue)) { $one[0].ClearValue($ink) } else { $one[0].SetValue($ink, $one[1]) } }; $root.UpdateLayout() }
+                $seen = @(foreach ($spot in $spots) {
+                    $x = [int][Math]::Floor($spot.X) - $left; $y = [int][Math]::Floor($spot.Y) - $top; $most = 0; if ($x -lt 1 -or $y -lt 1 -or $x -gt $wide - 2 -or $y -gt $high - 2) { continue }
+                    foreach ($next in 0, 1, -1, $wide, (-$wide)) { $n = ($y * $wide + $x + $next) * 4; foreach ($color in 0, 1, 2) { $most = [Math]::Max($most, [Math]::Abs([int]$with[$n + $color] - [int]$without[$n + $color])) } }
+                    if ($most -ge 6) { $spot }
+                })
+                $before = @($seen | Where-Object { $_.X -lt $paint.Left }).Count; $after = @($seen | Where-Object { $_.X -gt $paint.Right }).Count; $span = $bends | Measure-Object -Minimum -Maximum
+                $v1Note.Add("the strokes, $($at): open lines $($bends.Count) that turn $($span.Minimum) to $($span.Maximum) times, places to see at the left $before, at the right $after, of $($spots.Count)")
+                if ($before -lt 3 -or $after -lt 3) { "$($at): no strokes to see on both sides of the chip, $before at the left, $after at the right" }
+            }
+            Test-WCase 'W-V1-wave-strokes' 'in each layout the strokes of open lines that turn three times or more change the picture on both sides of the chip, and a fill with a clear line, closed lines, a clear line and an almost clear one do not count' { & $v1Case {
+                foreach ($layout in 'Developer', 'Normal', 'Simple') { $no = @(& $v1Enter $layout 'selected'); if ($no) { return $no }; Set-WSize 1344 861; & $v1Strokes (& $v1Panel $ui.HomeModelName) $ui.ArtInference $layout }
+                $panel = & $v1Panel $ui.HomeModelName; $chip = $ui.ArtInference; $wave = $ui.NextWave
+                $was = @(foreach ($one in [Windows.Shapes.Shape]::StrokeProperty, [Windows.Shapes.Shape]::FillProperty, [Windows.Shapes.Path]::DataProperty) { , @($one, $wave.ReadLocalValue($one)) })
+                # each fault on the real lines, with the text that this check must give, and whether the check of whole shapes above accepts it
+                foreach ($fault in @('a fill with a clear line', { $wave.Fill = '#FF8A3D'; $wave.Stroke = 'Transparent' }, 'no strokes to see', $true),
+                    @('closed lines', { $shape = [Windows.Media.PathGeometry]::CreateFromGeometry($wave.Data).Clone(); foreach ($figure in $shape.Figures) { $figure.IsClosed = $true }; $wave.Data = $shape; $wave.Stroke = '#FF8A3D' }, 'no open line that turns', $true),
+                    @('a clear line', { $wave.Stroke = 'Transparent' }, 'no strokes to see', $false),
+                    @('an almost clear line', { $wave.Stroke = '#03FF8A3D' }, 'no strokes to see', $false)) {
+                    try {
+                        & $fault[1]; $root.UpdateLayout(); $found = @(& $v1Strokes $panel $chip $fault[0]) -join ' ; '; $old = @(& $v1WavesSeen $panel $chip $fault[0]) -join ' ; '
+                        if (& $v1Miss $found $fault[2]) { "$($fault[0]): saw [$found], want [$($fault[2])]" }; if ((-not $old) -ne $fault[3]) { "$($fault[0]): the check of whole shapes says [$old]" }
+                    } finally { foreach ($one in $was) { if ([object]::ReferenceEquals($one[1], [Windows.DependencyProperty]::UnsetValue)) { $wave.ClearValue($one[0]) } else { $wave.SetValue($one[0], $one[1]) } }; $root.UpdateLayout() }
+                }
+                foreach ($one in $was) { if (-not [object]::ReferenceEquals($wave.ReadLocalValue($one[0]), $one[1])) { "$($one[0].Name) of the lines is not the old one" } }
+                & $v1Strokes $panel $chip 'Simple after the faults'
+            } }
+
+            # The paint of a panel against the page around it: 3 inside each edge and 3 outside it, at three places of each side where the panel has no
+            # words, no line and no drawing. The step is the 6 of the waves. The panel has the size that its content asks for, and nothing cuts it.
+            $v1Surface = { param($panel, [string]$at)
+                $root.UpdateLayout(); $edge = & $v1Box $panel; $image = New-PictureBitmap $root; $steps = @{}; $natural = $panel.DesiredSize.Height - $panel.Margin.Top - $panel.Margin.Bottom
+                $color = { param([double]$x, [double]$y) $bytes = [byte[]]::new(4); $image.CopyPixels([Windows.Int32Rect]::new([int][Math]::Floor($x), [int][Math]::Floor($y), 1, 1), $bytes, 4, 0); , $bytes }
+                foreach ($side in 'left', 'right', 'top', 'bottom') {
+                    $steps[$side] = 255
+                    foreach ($share in 0.15, 0.3, 0.45) {
+                        $x = $edge.X + $share * $edge.Width; $y = $edge.Y + $share * $edge.Height; $most = 0
+                        $spots = @(switch ($side) { 'left' { ($edge.Left + 3), $y, ($edge.Left - 3), $y } 'right' { ($edge.Right - 3), $y, ($edge.Right + 3), $y } 'top' { $x, ($edge.Top + 3), $x, ($edge.Top - 3) } 'bottom' { $x, ($edge.Bottom - 3), $x, ($edge.Bottom + 3) } })
+                        $inner = & $color $spots[0] $spots[1]; $outer = & $color $spots[2] $spots[3]
+                        foreach ($i in 0, 1, 2) { $most = [Math]::Max($most, [Math]::Abs([int]$inner[$i] - [int]$outer[$i])) }; $steps[$side] = [Math]::Min($steps[$side], $most)
+                    }
+                    if ($steps[$side] -lt 6) { "$($at): the panel does not stand out at the $side, step $($steps[$side])" }
+                }
+                $v1Note.Add("the panel, $($at): $(& $v1Say $edge), steps to the page $(@(foreach ($side in 'left', 'right', 'top', 'bottom') { "$side $($steps[$side])" }) -join ', '), $(& $v1Num $panel.ActualHeight) high and $(& $v1Num $natural) asked for")
+                if ([Math]::Abs($edge.Width - $panel.ActualWidth) -gt 0.5 -or [Math]::Abs($edge.Height - $panel.ActualHeight) -gt 0.5 -or [Math]::Abs($natural - $panel.ActualHeight) -gt 1 -or [Windows.Controls.Primitives.LayoutInformation]::GetLayoutClip($panel)) { "$($at): the panel does not have its own size" }
+            }
+            Test-WCase 'W-V1-panel-paint' 'in each layout the panel of the model stands out from the page at all four sides and has its own size, and a panel with no paint or with the color of the page does not count, also where the check of its place accepts it' { & $v1Case {
+                foreach ($layout in 'Developer', 'Normal', 'Simple') { $no = @(& $v1Enter $layout 'selected'); if ($no) { return $no }; Set-WSize 1344 861; & $v1Surface (& $v1Panel $ui.HomeModelName) $layout }
+                $panel = & $v1Panel $ui.HomeModelName; $was = @(foreach ($one in [Windows.Controls.Border]::BackgroundProperty, [Windows.Controls.Border]::BorderBrushProperty) { , @($one, $panel.ReadLocalValue($one)) }); $look = $panel.Background, $panel.BorderBrush
+                foreach ($fault in @('no paint', 'Transparent'), @('the color of the page', $win.FindResource('Bg'))) {
+                    try {
+                        $panel.Background = $fault[1]; $panel.BorderBrush = $fault[1]; $found = @(& $v1Surface $panel $fault[0]); $place = @(& $v1Fit $ui.PageHome $panel 1344 $fault[0])
+                        if (@($found | Where-Object { $_ -like '*does not stand out*, step 0' }).Count -ne 4) { "$($fault[0]): saw [$($found -join ' ; ')], want all four sides" }; if ($place.Count) { "$($fault[0]): the check of the place says [$($place -join ' ; ')]" }
+                    } finally { foreach ($one in $was) { if ([object]::ReferenceEquals($one[1], [Windows.DependencyProperty]::UnsetValue)) { $panel.ClearValue($one[0]) } else { $panel.SetValue($one[0], $one[1]) } }; $root.UpdateLayout() }
+                }
+                if (-not [object]::ReferenceEquals($panel.Background, $look[0]) -or -not [object]::ReferenceEquals($panel.BorderBrush, $look[1])) { 'the paint of the panel is not the old one' }
+                & $v1Surface $panel 'Simple after the faults'
+            } }
+
+            # ---- 11. the two measured replies of the last speed test on Home of Developer (W-V2-chart) ----
+            # The speed test asks each setting three questions. The first answer is a warm-up, and the next two are measured. Home of Developer shows
+            # these two replies of the fastest setting in the order they came, beside the speed of the recommended setting. Here the replies are made
+            # up. They go through the real button, loads, rows and end of the test, and only the edges have stand-ins: the program, its port, its
+            # tools and its answers. What Home shows is read from its drawn parts and from the names that a screen reader gets.
+            $plotPlain = [Globalization.CultureInfo]::InvariantCulture; $plotModel = 'Made-Up-Model-Q4_K_M'; $plotNote = [Collections.Generic.List[string]]::new()
+            $plotStand = @{
+                'Start-SpeedTest' = $keep.Functions['Start-SpeedTest']; 'Set-ServerExe' = { }; 'Test-ServerOption' = { return $true }; 'Get-FreePort' = { return 8123 }
+                'Get-PortOwner' = { return [pscustomobject]@{ Found = $true; Proc = [pscustomobject]@{ Id = 4242 } } }
+                'Get-Text' = { return [pscustomobject]@{ Code = $script:wLog.Plot.Tools } }
+                # an answer with no speed has no timings, as a real one
+                'Start-TestQuestion' = {
+                    $plot = $script:wLog.Plot; $rate = $plot.Now.Said[$plot.At]; $plot.At++; $answer = [Net.Http.HttpResponseMessage]::new([Net.HttpStatusCode]::OK)
+                    $timings = if ($null -ne $rate) { ',"timings":{"prompt_per_second":' + $plot.Now.Prompt + ',"predicted_per_second":' + $rate + '}' } else { '' }
+                    $answer.Content = [Net.Http.StringContent]::new('{"choices":[{"message":{"content":"made-up"}}]' + $timings + '}')
+                    return [Threading.Tasks.Task]::FromResult($answer)
+                }
+            }
+            # a made-up program: each start takes the next load, and with no load left it ends at once
+            $plotRunner = {
+                $one = [pscustomobject]@{ Running = $false; ExitCode = 0; P = [pscustomobject]@{ Id = 4242 }; Lines = [Collections.Concurrent.ConcurrentQueue[string]]::new() }
+                $one.P | Add-Member ScriptMethod WaitForExit { return $true }
+                $one | Add-Member ScriptMethod Start {
+                    $plot = $script:wLog.Plot; $plot.Starts++; $plot.At = 0; $plot.Now = if ($plot.Loads.Count) { $plot.Loads.Dequeue() }
+                    $this.Running = [bool]$plot.Now; $this.ExitCode = if ($plot.Now) { 0 } else { 1 }
+                    if ($plot.Now) { $this.Lines.Enqueue("load_tensors:        CUDA0 model buffer size = $($plot.Now.MiB).00 MiB") }
+                }
+                $one | Add-Member ScriptMethod Stop { $this.Running = $false }
+                $one | Add-Member ScriptMethod WaitOutput { }
+                $one
+            }
+            $plotCase = { param([scriptblock]$plotBody)
+                $plotWas = Get-SampleKeep; $plotOld = $script:testRunner, $script:testCts; $plotOn = $ui.SpeedTestBtn.IsEnabled
+                # the five values that the chart gives its two points and its line, each as it was before or with no value of its own
+                $plotSpots = @(foreach ($plotPart in @($ui.HomeSpeedMark1, [Windows.FrameworkElement]::MarginProperty), @($ui.HomeSpeedMark2, [Windows.FrameworkElement]::MarginProperty),
+                        @($ui.HomeSpeedTrace, [Windows.FrameworkElement]::HeightProperty), @($ui.HomeSpeedTrace, [Windows.Shapes.Line]::Y1Property), @($ui.HomeSpeedTrace, [Windows.Shapes.Line]::Y2Property)) {
+                        [pscustomobject]@{ Item = $plotPart[0]; Property = $plotPart[1]; Value = $plotPart[0].ReadLocalValue($plotPart[1]) }
+                    })
+                try {
+                    $script:wLog.Plot = @{ Loads = [Collections.Generic.Queue[object]]::new(); Now = $null; At = 0; Starts = 0; Tools = 403 }; $script:wLog.Health = 'ready'
+                    $script:testRunner = & $plotRunner; $script:testCts = $null; $script:speedBest = $null; $script:speedFor = $null; $script:lastLaunch = $null
+                    $no = @(Enter-WHome 'Developer'); if ($no) { return $no }
+                    Set-WSize 1344 861; Use-WStandIn $plotStand $plotBody
+                } finally {
+                    # An error on the page is written down before the old words come back over it. The five values go back last, also when a line here fails.
+                    try {
+                    foreach ($plotText in Get-WHidden) { $script:wLog.Seen.Add($plotText) }
+                    $script:speedTest = $null; $script:testRunner = $plotOld[0]; $script:testCts = $plotOld[1]; $ui.ModelBox.SelectedIndex = 0; Restore-SampleKeep $plotWas
+                    $ui.SpeedTestBtn.IsEnabled = $plotOn; $script:wLog.Remove('Plot'); $ui.PageHome.ScrollToVerticalOffset(0); Set-WSize 1344 861
+                    } finally {
+                        foreach ($plotPart in $plotSpots) {
+                            if ([object]::ReferenceEquals($plotPart.Value, [Windows.DependencyProperty]::UnsetValue)) { $plotPart.Item.ClearValue($plotPart.Property) } else { $plotPart.Item.SetValue($plotPart.Property, $plotPart.Value) }
+                        }
+                    }
+                }
+            }
+            # the work of the timer for the speed test and Home, in its order
+            $plotTick = { Update-Home; Update-SpeedTest; Update-SpeedTestBtn }
+            $plotRun = { param($loads, [string]$at, [scriptblock]$each)
+                $script:wLog.Plot.Loads.Clear(); foreach ($load in $loads) { $script:wLog.Plot.Loads.Enqueue($load) }
+                Update-SpeedTestBtn; Invoke-WPress $ui.SpeedTestBtn; if (-not $script:speedTest) { return "$($at): the button starts no speed test" }
+                # An error on the page is told after the click and after each turn, because the next message takes its place.
+                $plotLook = { foreach ($plotText in Get-WHidden) { "$($at): $plotText" } }; & $plotLook
+                $plotEach = $each; $each = { if ($plotEach) { & $plotEach }; & $plotLook }
+                for ($i = 0; $i -lt 60 -and $script:speedTest; $i++) { & $plotTick; if ($each) { & $each } }
+                if ($script:speedTest) { "$($at): the speed test did not end" }; & $plotTick
+            }
+            # Rows for readings that no answer can give, through the real rows and the real end of the test. The readings hold the warm-up too.
+            $plotRow = { param([string]$name, [double]$gen, $said, [double]$mib = 8000, [bool]$loaded = $true) @{ Name = $name; Gen = $gen; Said = $said; MiB = $mib; Loaded = $loaded } }
+            $plotName = { param([string]$name) "yours: -ngl $name, moe 0" }
+            $plotEnd = { param($rows)
+                $script:speedTest = New-SpeedTestState $wProgram ([string]$ui.ModelBox.SelectedItem.Path) $ui.CtxBox.Text @() '' $true $true '99' '0'
+                foreach ($row in $rows) {
+                    $set = [SpeedSet]::new(); $set.Kind = 'yours'; $set.Ngl = $row.Name; $set.Moe = '0'; $set.UBatch = '512'; $set.Kv = 'f16'; $set.FitTargetMiB = -1
+                    Add-SpeedRow $set $row.Loaded $(if ($row.Loaded) { '' } else { 'a made-up failure' }) $row.Gen 500 $row.MiB $null $row.Said
+                }
+                Complete-SpeedTest; Update-Home
+            }
+            # Two settings: the first one is faster, and the second one uses less memory and gets the mark of the Performance page.
+            $plotExample = @{ Said = 900, 34, 26; Prompt = 500; MiB = 8000 }, @{ Said = 100, 27, 25; Prompt = 900; MiB = 3000 }
+            $plotA = 'auto, 1024 MiB free'; $plotB = 'auto, 512 MiB free'
+            # What Home must show: the speed of the recommended setting, both settings, and the two replies with 0 for a missing one. Without replies
+            # it is the old part with no chart, and nothing at all means that there is no result.
+            $plotWant = { param($replies, [string]$rate, [string]$fast, [string]$pick = $fast, [string]$model = $plotModel, [string]$ctx = '4096') @{ Replies = @($replies); Rate = $rate; Fast = $fast; Pick = $pick; Model = $model; Ctx = $ctx } }
+            # The two sentences that Home may say when the recommended setting is not the fastest one: both have a reading of their GPU memory and the
+            # recommended one has less, or the fastest one has no reading.
+            $plotWhy = 'At similar speeds, Forge favors the setting that uses less GPU memory.', 'The fastest setting has no GPU memory reading.'
+            # the words of a part in the order of the page, the round points, the lines, and the base line, which is thin and wide
+            $plotSee = { param($card)
+                $parts = @(Get-WVisuals $card); $shapes = @($parts | Where-Object { $_ -is [Windows.Shapes.Shape] -and -not $_.RenderedGeometry.IsEmpty() })
+                @{ Texts = @(Get-WControls $card ([Windows.Controls.TextBlock]) | Where-Object Name); Lines = @($shapes | Where-Object { $_.Stroke -and -not $_.Fill })
+                    Marks = @($shapes | Where-Object { $_.Fill -and $_.ActualWidth -ge 4 -and $_.ActualWidth -le 16 -and [Math]::Abs($_.ActualWidth - $_.ActualHeight) -le 1 })
+                    Base = @($parts | Where-Object { (($_ -is [Windows.Controls.Border] -and $_.Background) -or ($_ -is [Windows.Shapes.Shape] -and $_.Fill)) -and $_.ActualHeight -le 2 -and $_.ActualWidth -ge 100 }) }
+            }
+            $plotIs = { param($card, $want, [string]$at)
+                if (-not $card -or -not (Test-WShown $card)) { return "$($at): the part of the last speed test is not in view" }
+                $root.UpdateLayout(); $see = & $plotSee $card; $said = @($see.Texts | ForEach-Object { $_.Name -replace '\s+', ' ' }); $drawn = $see.Marks.Count + $see.Lines.Count + $see.Base.Count
+                $words = @(if ($want) { 'Last speed test'; $want.Rate; 'tokens / sec'; if ($want.Model) { "The best result, with $($want.Model)" } else { 'The best result of this session' } } else { 'Speed'; 'No speed test yet. Test speed opens the page for one.' })
+                if (-not $want -or -not $want.Replies) {
+                    if (($said -join '|') -cne ($words -join '|') -or $drawn) { "$($at): shows [$($said -join ' | ')] and $drawn drawn parts, want only [$($words -join ' | ')]" }
+                    return
+                }
+                if (($said[0..3] -join '|') -cne ($words -join '|')) { "$($at): the words of the result are [$($said[0..3] -join ' | ')], want [$($words -join ' | ')]" }
+                if ($said.Count -le 4 -and -not $drawn) { return "$($at): there is no chart of the measured replies" }
+                $words += @(if ($want.Fast -ceq $want.Pick) { "Fastest and recommended setting: $($want.Fast)" } else { "Recommended setting: $($want.Pick)"; "Fastest setting: $($want.Fast)" }
+                    "Its measured replies at context size $($want.Ctx), without the warm-up"
+                    foreach ($i in 0, 1) { "Reply $($i + 1) $(if ($want.Replies[$i]) { "$(([double]$want.Replies[$i]).ToString('N1', $plotPlain)) tokens / sec" } else { 'No speed' })" })
+                # With two settings the words end with the sentence for their made-up readings. A case of W-V2-reason names the sentence itself, or none. In the
+                # other cases, and in the sample, the recommended setting has the smaller reading. Only one of them has a fastest setting with no reading.
+                $plotAdd = if ($want.Contains('Why')) { $want.Why } elseif ($want.Fast -cne $want.Pick) { $plotWhy[[int]($at -ceq 'GPU memory that was not read')] }
+                if ($plotAdd) { $words += $plotAdd }
+                if (($said -join '|') -cne ($words -join '|')) { "$($at): says [$($said -join ' | ')], want [$($words -join ' | ')]" }
+                $labels = @($see.Texts | Where-Object Name -CMatch '^Reply \d' | ForEach-Object Control); if ($labels.Count -ne 2) { return "$($at): $($labels.Count) replies have words, want 2" }
+                # each point is over the words of its reply, and its height over the base line follows the real speed from zero
+                $on = @(0, 1 | Where-Object { $want.Replies[$_] }); $most = ($want.Replies | Measure-Object -Maximum).Maximum
+                $spots = @($see.Marks | ForEach-Object { $box = & $v1Box $_; [pscustomobject]@{ X = $box.X + $box.Width / 2; Y = $box.Y + $box.Height / 2; End = $box.Bottom } } | Sort-Object X)
+                if ($spots.Count -ne $on.Count -or $see.Base.Count -ne 1) { return "$($at): $($spots.Count) points and $($see.Base.Count) base lines, want $($on.Count) and 1" }
+                if (@($see.Marks | Where-Object { [Windows.Controls.Primitives.LayoutInformation]::GetLayoutClip($_) }).Count) { "$($at): a point is cut" }
+                $box = & $v1Box $see.Base[0]; $zero = $box.Y + $box.Height / 2; $high = $zero - ($spots | Measure-Object Y -Minimum).Minimum; if ($high -lt 40) { return "$($at): the highest point is $(& $v1Num $high) over the base line, want 40 or more" }
+                for ($n = 0; $n -lt $on.Count; $n++) {
+                    $box = & $v1Box $labels[$on[$n]]; $name = "the point of Reply $($on[$n] + 1)"
+                    if ([Math]::Abs($spots[$n].X - $box.X - $box.Width / 2) -gt 1.5 -or $spots[$n].End -gt $box.Y) { "$($at): $name is not over its words" }
+                    if ([Math]::Abs(($zero - $spots[$n].Y) / $high - $want.Replies[$on[$n]] / $most) -gt 0.005) { "$($at): $name is not at its speed" }
+                }
+                # one straight line from the first point to the second, and none when a reply is missing
+                if ($on.Count -ne 2) { if ($see.Lines.Count) { "$($at): a line goes over the missing reply" }; return }
+                if ($see.Lines.Count -ne 1) { return "$($at): $($see.Lines.Count) lines between the points, want 1" }
+                $path = $see.Lines[0].RenderedGeometry.GetFlattenedPathGeometry(); $to = $see.Lines[0].TransformToAncestor($root); $point = [Windows.Point]::new(0, 0); $way = $point
+                $ends = @(foreach ($part in 0, 0.5, 1) { $path.GetPointAtFractionLength($part, [ref]$point, [ref]$way); $to.Transform($point) }); if ($ends[0].X -gt $ends[2].X) { [array]::Reverse($ends) }
+                $goal = $spots[0], [pscustomobject]@{ X = ($spots[0].X + $spots[1].X) / 2; Y = ($spots[0].Y + $spots[1].Y) / 2 }, $spots[1]
+                if (@(0, 1, 2 | Where-Object { [Math]::Abs($ends[$_].X - $goal[$_].X) -gt 1.5 -or [Math]::Abs($ends[$_].Y - $goal[$_].Y) -gt 1.5 }).Count) { "$($at): the line does not go straight from Reply 1 to Reply 2" }
+            }
+            # what a person sees of the points and the line: a step of 30 of 255 at half of their places or more, and in the middle of a point
+            $plotPaint = { param($card, [string]$at)
+                $see = & $plotSee $card; $shapes = @($see.Marks) + @($see.Lines); if (-not $shapes.Count) { return }
+                $seen = @(& $v1Drawn $shapes 0.3 30 | Where-Object { 2 * $_.Seen.Count -ge $_.Of -and ($_.Full -or -not $_.Shape.Fill) }); if ($seen.Count -ne $shapes.Count) { "$($at): $($seen.Count) of $($shapes.Count) points and lines can be seen" }
+            }
+            # the end of the part, with its points and their words, in view
+            $plotShow = { $root.UpdateLayout(); $end = (& $v1Box $ui.HomeSpeed).Bottom - (& $v1Box $ui.PageHome).Bottom; $ui.PageHome.ScrollToVerticalOffset($ui.PageHome.VerticalOffset + $end + 8); $root.UpdateLayout() }
+
+            # ---- a made-up card for the trials of the check ----
+            $plotBoard = '<Grid ' + $v1Space + ' Background="#14161A"><Grid.Resources><Style TargetType="TextBlock"><Setter Property="Foreground" Value="#C9CDD6"/></Style></Grid.Resources><StackPanel x:Name="card" Width="480" Background="#1C1F25" VerticalAlignment="Top">' +
+                '<TextBlock Text="Last speed test"/><TextBlock Text="26.0"/><TextBlock Text="tokens / sec"/><TextBlock x:Name="model" Text="The best result, with Made-Up"/><TextBlock x:Name="pick" Text="Recommended setting: B"/><TextBlock x:Name="fast" Text="Fastest setting: A"/>' +
+                '<TextBlock x:Name="note" Text="Its measured replies at context size 4096, without the warm-up"/><Canvas Width="400" Height="80"><Rectangle x:Name="base" Canvas.Top="70" Width="400" Height="1" Fill="#3A404C"/><Polyline x:Name="line" Stroke="#FF8A3D" StrokeThickness="2"/>' +
+                (@(foreach ($i in 1, 2, 3) { '<Ellipse x:Name="mark' + $i + '" Width="10" Height="10" Fill="#FF8A3D" Canvas.Left="195" Canvas.Top="30" Visibility="Hidden"/>' }) -join '') + '<Border x:Name="cover" Width="400" Height="69" Background="#1C1F25" Visibility="Hidden"/></Canvas>' +
+                '<UniformGrid Columns="2" Width="400"><TextBlock x:Name="reply1" TextAlignment="Center"/><TextBlock x:Name="reply2" TextAlignment="Center"/></UniformGrid></StackPanel></Grid>'
+            # The card also has the sentence for its two settings, below the replies. It goes away with the words of the recommended setting.
+            $plotBoard = $plotBoard.Replace('</UniformGrid>', '</UniformGrid><TextBlock x:Name="why" TextWrapping="Wrap" Text="' + $plotWhy[0] + '" Visibility="{Binding Visibility, ElementName=pick}"/>')
+            $plotPut = { param([double]$one, [double]$two, [double]$least = 0)
+                $most = [Math]::Max($one, $two); $plotBits.line.Points = [Windows.Media.PointCollection]::new()
+                foreach ($i in 1, 2) {
+                    $rate = @($one, $two)[$i - 1]; $y = if ($most -gt $least) { 70.5 - 60 * ($rate - $least) / ($most - $least) } else { 10.5 }; $mark = $plotBits["mark$i"]
+                    [Windows.Controls.Canvas]::SetLeft($mark, 200 * $i - 105); [Windows.Controls.Canvas]::SetTop($mark, $y - 5); $mark.Visibility = if ($rate) { 'Visible' } else { 'Hidden' }
+                    $plotBits.line.Points.Add([Windows.Point]::new(200 * $i - 100, $y)); $plotBits["reply$i"].Text = "Reply $i`n$(if ($rate) { "$($rate.ToString('N1', $plotPlain)) tokens / sec" } else { 'No speed' })"
+                }
+                $plotBits.line.Visibility = if ($one -and $two) { 'Visible' } else { 'Hidden' }
+            }
+            Test-WCase 'W-V2-chart-control' 'the check of the chart accepts made-up cards with replies that fall, rise, stay level, are close or have one missing, and finds each wrong word, number, place, line and paint' {
+                foreach ($trial in @(
+                    @('falling', 34, 26, { }, ''), @('rising', 26, 34, { }, ''), @('level', 30, 30, { }, ''), @('close', 30.04, 30.01, { }, ''), @('no first reply', 0, 60, { }, ''), @('no second reply', 60, 0, { }, ''),
+                    @('one setting is both', 34, 26, { $plotBits.pick.Visibility = 'Collapsed'; $plotBits.fast.Text = 'Fastest and recommended setting: B'; $want.Fast = 'B' }, ''),
+                    @('the replies change places', 34, 26, { & $plotPut 26 34 }, 'made-up: says ['), @('the warm-up is the first reply', 34, 26, { & $plotPut 900 34 }, 'made-up: says ['),
+                    @('the settings change places', 34, 26, { $plotBits.pick.Text = 'Recommended setting: A'; $plotBits.fast.Text = 'Fastest setting: B' }, 'made-up: says ['),
+                    @('the recommended setting counts as the fastest', 34, 26, { $plotBits.pick.Visibility = 'Collapsed'; $plotBits.fast.Text = 'Fastest and recommended setting: B' }, 'made-up: says ['),
+                    @('another context', 34, 26, { $plotBits.note.Text = $plotBits.note.Text.Replace('4096', '8192') }, 'made-up: says ['), @('no unit', 34, 26, { $plotBits.reply1.Text = "Reply 1`n34.0" }, 'made-up: says ['),
+                    @('another model', 34, 26, { $plotBits.model.Text = 'The best result, with Other' }, 'the words of the result are ['), @('a chart that must not be there', 34, 26, { $want.Replies = $null }, 'drawn parts, want only ['),
+                    @('only the points change places', 34, 26, { $low = [Windows.Controls.Canvas]::GetTop($plotBits.mark2); [Windows.Controls.Canvas]::SetTop($plotBits.mark2, [Windows.Controls.Canvas]::GetTop($plotBits.mark1)); [Windows.Controls.Canvas]::SetTop($plotBits.mark1, $low) }, 'the point of Reply 1 is not at its speed'),
+                    @('a scale that does not start at zero', 34, 26, { & $plotPut 34 26 20 }, 'the point of Reply 2 is not at its speed'), @('a point beside its words', 34, 26, { [Windows.Controls.Canvas]::SetLeft($plotBits.mark2, 320) }, 'the point of Reply 2 is not over its words'),
+                    @('a third point', 34, 26, { $plotBits.mark3.Visibility = 'Visible' }, '3 points and 1 base lines, want 2 and 1'), @('a point for a missing reply', 60, 0, { $plotBits.mark2.Visibility = 'Visible' }, '2 points and 1 base lines, want 1 and 1'),
+                    @('no base line', 34, 26, { $plotBits.base.Visibility = 'Hidden' }, '2 points and 0 base lines, want 2 and 1'), @('a line over a missing reply', 60, 0, { $plotBits.line.Visibility = 'Visible' }, 'a line goes over the missing reply'),
+                    @('no line', 34, 26, { $plotBits.line.Visibility = 'Hidden' }, '0 lines between the points, want 1'), @('a line that ends lower', 34, 26, { $plotBits.line.Points[1] = [Windows.Point]::new(300, 40) }, 'the line does not go straight'),
+                    @('a line that turns', 34, 26, { $plotBits.line.Points.Insert(1, [Windows.Point]::new(200, 60)) }, 'the line does not go straight'), @('clear points', 34, 26, { $plotBits.mark1.Fill = '#00FF8A3D' }, '2 of 3 points and lines can be seen'),
+                    @('a covered chart', 34, 26, { $plotBits.cover.Visibility = 'Visible' }, '0 of 3 points and lines can be seen'))) {
+                    $root = [Windows.Markup.XamlReader]::Parse($plotBoard); $plotBits = @{}; foreach ($name in 'card', 'model', 'pick', 'fast', 'note', 'base', 'line', 'mark1', 'mark2', 'mark3', 'cover', 'reply1', 'reply2') { $plotBits[$name] = $root.FindName($name) }
+                    $want = & $plotWant ($trial[1], $trial[2]) '26.0' 'A' 'B' 'Made-Up'; & $plotPut $trial[1] $trial[2]; & $trial[3]; Set-WSize 600 420 $root
+                    $found = @(& $plotIs $plotBits.card $want 'made-up'; & $plotPaint $plotBits.card 'made-up') -join ' ; '; if (& $v1Miss $found $trial[4]) { "$($trial[0]): saw [$found], want [$($trial[4])]" }
+                }
+            }
+
+            Test-WCase 'W-V2-chart-keep' 'for a test where another setting is faster, the Performance page keeps its rows, its mark, its note and its button, and Home keeps the speed of the marked set and the old words for a result without single replies' { & $plotCase {
+                $no = @(& $plotRun $plotExample 'the example'); if ($no) { return $no }; $rows = $ui.SpeedTestBox.Text -split "`r`n"
+                if (@($rows -match '^> ').Count -ne 1 -or -not @($rows -match '^> auto, 512 MiB free +26\.0 t/s \(25\.0 to 27\.0\) +900\.0 ').Count -or -not @($rows -match '^  auto, 1024 MiB free +30\.0 t/s \(26\.0 to 34\.0\) +500\.0 ').Count) { "the rows are [$($rows -join ' / ')]" }
+                if ($script:speedBest.Label -cne $plotB -or $script:speedBest.Gen -ne 26 -or $ui.SpeedTestUseBtn.Visibility -ne 'Visible' -or -not $ui.SpeedTestUseBtn.IsEnabled) { 'the marked set or its button is not the old one' }
+                if (-not $ui.SpeedTestText.Text.Contains('The marked set is not the one with the highest speed (30.0 tokens each second)')) { "the note is [$($ui.SpeedTestText.Text)]" }
+                $script:speedFor = [pscustomobject]@{ Model = [string]$ui.ModelBox.SelectedItem.Path; Ctx = '4096'; Mmproj = '' }; Update-Home; & $plotIs $ui.HomeSpeed @{ Rate = '26.0'; Model = $plotModel } 'an older result'
+            } }
+            Test-WCase 'W-V2-chart-run' 'a speed test from its button shows no reply while it runs, then the two measured replies of the fastest setting in the order they came beside the lower speed of the recommended setting, and saves nothing' { & $plotCase {
+                & $plotRun $plotExample 'the example' { if ($script:speedTest) { & $plotIs $ui.HomeSpeed $null 'while the test runs' } }
+                if ($script:wLog.Plot.Starts -ne 4 -or $script:wLog.Writes.Count -ne 1) { "the test loaded $($script:wLog.Plot.Starts) times and the files were written $($script:wLog.Writes.Count) times, want 4 and 1 for the layout" }
+                & $plotIs $ui.HomeSpeed (& $plotWant (34, 26) '26.0' $plotA $plotB) 'the example'
+            } }
+            Test-WCase 'W-V2-chart-order' 'replies that fall, rise, stay level, are close to each other or far apart keep their order, their own numbers and heights by their real speeds' { & $plotCase {
+                foreach ($pair in @(34, 26), @(26, 34), @(30, 30), @(30.04, 30.01), @(212.25, 8.5)) {
+                    $rate = ([double]$pair[0] + $pair[1]) / 2; & $plotEnd (& $plotRow 'A' $rate (900, $pair[0], $pair[1])); & $plotIs $ui.HomeSpeed (& $plotWant $pair $rate.ToString('N1', $plotPlain) (& $plotName 'A')) ($pair -join ' then ')
+                }
+            } }
+            Test-WCase 'W-V2-chart-names' 'Home tells the fastest setting from the recommended one: the first of two that are just as fast, the faster of two that show the same number, one whose GPU memory was not read, one setting that is both, and one with a very long name' { & $plotCase {
+                $a = & $plotName 'A'; $b = & $plotName 'B'; $long = (& $plotName ('9' * 300)).Substring(0, 197) + '...'
+                foreach ($trial in @(
+                    @('two that are just as fast', @((& $plotRow 'A' 30 (900, 34, 26) 8000), (& $plotRow 'B' 30 (900, 31, 29) 3000)), (& $plotWant (34, 26) '30.0' $a $b)),
+                    @('two that show the same number', @((& $plotRow 'A' 30.01 (900, 30.02, 30) 3000), (& $plotRow 'B' 30.04 (900, 30, 30.08) 8000)), (& $plotWant (30, 30.08) '30.0' $b $a)),
+                    @('GPU memory that was not read', @((& $plotRow 'A' 30 (900, 34, 26) -1), (& $plotRow 'B' 26 (100, 27, 25) 3000)), (& $plotWant (34, 26) '26.0' $a $b)),
+                    @('one setting that is both', @((& $plotRow 'A' 30 (900, 34, 26) 3000), (& $plotRow 'B' 26 (100, 27, 25) 8000)), (& $plotWant (34, 26) '30.0' $a)),
+                    @('a very long name', @(, (& $plotRow ("9`t" + '9' * 299) 30 (900, 34, 26))), (& $plotWant (34, 26) '30.0' $long)))) { & $plotEnd $trial[1]; & $plotIs $ui.HomeSpeed $trial[2] $trial[0] }
+            } }
+            Test-WCase 'W-V2-chart-gap' 'a measured reply with no usable speed leaves its own place empty: the other reply keeps its place, and no number, point or line stands for the missing one' { & $plotCase {
+                & $plotRun @{ Said = 900, 0, 60; Prompt = 500; MiB = 8000 } 'a first answer with the speed 0'; & $plotIs $ui.HomeSpeed (& $plotWant (0, 60) '30.0' $plotA) 'a first answer with the speed 0'
+                foreach ($bad in 0, -5, [double]::NaN, [double]::PositiveInfinity, $null) {
+                    foreach ($pair in @($bad, 60), @(60, $bad)) { & $plotEnd (& $plotRow 'A' 30 (900, $pair[0], $pair[1])); & $plotIs $ui.HomeSpeed (& $plotWant @(foreach ($rate in $pair) { if ($rate -eq 60) { 60 } else { 0 } }) '30.0' (& $plotName 'A')) "replies [$($pair -join ', ')]" }
+                }
+                & $plotEnd (& $plotRow 'A' 60 (900, 60)); & $plotIs $ui.HomeSpeed (& $plotWant (60, 0) '60.0' (& $plotName 'A')) 'one measured reply'
+            } }
+            Test-WCase 'W-V2-chart-none' 'a fastest setting with no usable pair takes the chart away, and no warm-up, no other setting, no failed answer and no row without a speed stands in for it' { & $plotCase {
+                $right = & $plotRow 'B' 26 (100, 27, 25) 3000; $want = & $plotWant (27, 25) '26.0' (& $plotName 'B'); $old = @{ Rate = '26.0'; Model = $plotModel }
+                foreach ($trial in @('only a warm-up', @(, 900)), @('replies of 0', @(900, 0, 0)), @('no usable number', @(900, [double]::NaN, -5)), @('no reading', @()), @('no list', $null), @('three measured replies', @(900, 34, 30, 26))) {
+                    & $plotEnd $right; & $plotIs $ui.HomeSpeed $want "before $($trial[0])"; & $plotEnd @((& $plotRow 'A' 30 $trial[1] 8000), $right); & $plotIs $ui.HomeSpeed $old $trial[0]
+                }
+                & $plotEnd @((& $plotRow 'C' 99 (900, 99, 99) 1000 $false), (& $plotRow 'D' ([double]::NaN) (900, 98, 98) 1000), (& $plotRow 'E' 0 (900, 97, 97) 1000), $right); & $plotIs $ui.HomeSpeed $want 'rows without a speed'
+                & $plotEnd @((& $plotRow 'F' ([double]::PositiveInfinity) (900, 34, 26) 8000), $right); & $plotIs $ui.HomeSpeed $null 'a speed that is not finite'
+                & $plotRun @{ Said = 900, 34; Prompt = 500; MiB = 8000 } 'no speed in the last answer'; & $plotIs $ui.HomeSpeed $null 'no speed in the last answer'
+                & $plotRun @(@{ Said = 900, 34, 26; Prompt = 500; MiB = 8000 }, @{ Said = 100, 90; Prompt = 900; MiB = 3000 }) 'no speed in the last answer of the second setting'; & $plotIs $ui.HomeSpeed (& $plotWant (34, 26) '30.0' $plotA) 'no speed in the last answer of the second setting'
+            } }
+            Test-WCase 'W-V2-chart-source' 'the replies keep their numbers and their order when the lists of the test are emptied and changed after its end, also when the chart is drawn again' { & $plotCase {
+                $held = @{}; & $plotRun $plotExample 'the example' { if ($script:speedTest) { $held.Test = $script:speedTest } }; $want = & $plotWant (34, 26) '26.0' $plotA $plotB; & $plotIs $ui.HomeSpeed $want 'the example'
+                $rows = @($held.Test.Rows); if ($rows.Count -ne 4) { "the test has $($rows.Count) rows, want 4" }
+                foreach ($row in $rows) { foreach ($part in $row.PSObject.Properties) { if ($part.Value -is [array]) { for ($i = 0; $i -lt $part.Value.Count; $i++) { $part.Value[$i] = 1 } } } }
+                foreach ($name in 'Readings', 'Prompts', 'Rows', 'Plan') { $held.Test.$name.Clear() }; Update-Home; & $plotIs $ui.HomeSpeed $want 'after the change'
+                $best = $script:speedBest; $for = $script:speedFor; $script:speedBest = $null; $script:speedFor = $null; Update-Home; & $plotIs $ui.HomeSpeed $null 'with no result'
+                $script:speedBest = $best; $script:speedFor = $for; Update-Home; & $plotIs $ui.HomeSpeed $want 'drawn again'
+            } }
+            Test-WCase 'W-V2-chart-bound' 'the replies show only with their own result, model and context: another result, another model, another context or none of them takes the chart away, and the right ones bring it back' { & $plotCase {
+                & $plotRun $plotExample 'the example'; $want = & $plotWant (34, 26) '26.0' $plotA $plotB; & $plotIs $ui.HomeSpeed $want 'the example'; $best = $script:speedBest; $for = $script:speedFor
+                $other = New-SpeedResultRow $best.R.Set $true '' 26 900 3000 $null @(100, 27, 25)
+                foreach ($trial in @('another result', $other, @{ }, $plotModel), @('another model', $best, @{ Model = "$($wBox)models\Other.gguf" }, 'Other'), @('no model', $best, @{ Model = '' }, ''), @('another context', $best, @{ Ctx = '8192' }, $plotModel), @('no context', $best, @{ Ctx = '' }, $plotModel)) {
+                    $copy = $for.PSObject.Copy(); foreach ($name in $trial[2].Keys) { $copy.$name = $trial[2][$name] }
+                    $script:speedBest = $trial[1]; $script:speedFor = $copy; Update-Home; & $plotIs $ui.HomeSpeed @{ Rate = '26.0'; Model = $trial[3] } $trial[0]
+                    $script:speedBest = $best; $script:speedFor = $for; Update-Home; & $plotIs $ui.HomeSpeed $want "after $($trial[0])"
+                }
+            } }
+            Test-WCase 'W-V2-chart-stop' 'a new test takes the chart away at once, and a test that is cancelled, that stops because of the tools or that loads nothing brings none' { & $plotCase {
+                # how each of the three tests ends: its words, and the result of its last start
+                $plotEnds = @{ cancelled = 'The test was cancelled.', 'stopped'; 'without a load' = 'The test is complete. No set loaded at this context size.', 'exited'
+                    stopped = 'The test stopped: The test server has tools on (a config.ini (in %APPDATA%\llama.cpp or %PROGRAMDATA%\llama.cpp) or an MCP setting turns them on). No question was sent.', 'ready' }
+                foreach ($way in 'cancelled', 'stopped', 'without a load') {
+                    $script:wLog.Plot.Tools = 403; & $plotRun $plotExample "before a test that is $way"; & $plotIs $ui.HomeSpeed (& $plotWant (34, 26) '26.0' $plotA $plotB) "before a test that is $way"
+                    & $plotRun $(if ($way -cne 'without a load') { $plotExample }) $way {
+                        if ($script:speedTest) { & $plotIs $ui.HomeSpeed $null "$way, while it runs" }
+                        if ($script:speedTest.Rows.Count -eq 1) { if ($way -ceq 'cancelled') { Invoke-WPress $ui.SpeedTestCancelBtn } elseif ($way -ceq 'stopped') { $script:wLog.Plot.Tools = 200 } }
+                    }
+                    & $plotIs $ui.HomeSpeed $null $way; if ($script:speedBest) { "$($way): the test left a result" }
+                    if ($ui.SpeedTestText.Text -cne $plotEnds[$way][0]) { "$($way): the page does not have the words of this end" }
+                    if ([string]$script:lastLaunch.Result -cne $plotEnds[$way][1] -or $script:testRunner.Running) { "$($way): the last start has another result, or its program still runs" }
+                }
+            } }
+            Test-WCase 'W-V2-chart-refused' 'a test that is refused, for other work, for a model file that is gone or by the answer No, loads nothing and leaves the drawn chart as it is' { & $plotCase {
+                & $plotRun $plotExample 'the example'; $want = & $plotWant (34, 26) '26.0' $plotA $plotB; & $plotIs $ui.HomeSpeed $want 'the example'; $was = @(Get-WVisuals $ui.HomeSpeed); $path = [string]$ui.ModelBox.SelectedItem.Path; $starts = $script:wLog.Plot.Starts
+                # the words of each refusal, so an error or another reason does not count as this one
+                $plotWords = @{ 'other work' = 'Another task runs now. Try again when it is complete.'; 'the answer No' = 'Not started: the commit memory of Windows is low.'
+                    'no model file' = "Not started: the model file is not on the disk: $path Forge read the models folder again. Select a model." }
+                foreach ($why in 'other work', 'no model file', 'the answer No') {
+                    switch ($why) { 'other work' { $script:upd = 'building' } 'no model file' { [void]$script:wLog.Files.Remove($path) } 'the answer No' { $script:wLog.Ask = $true } }
+                    $plotAsked = @($script:wLog.Calls | Where-Object { $_ -ceq 'Confirm-WorkStart' }).Count
+                    $ui.SpeedTestText.Text = ''; $ui.SpeedTestBtn.RaiseEvent([Windows.RoutedEventArgs]::new([Windows.Controls.Primitives.ButtonBase]::ClickEvent)); & $plotTick
+                    if ($script:speedTest -or $script:wLog.Plot.Starts -ne $starts -or -not $ui.SpeedTestText.Text) { "$($why): the test was not refused" }; & $plotIs $ui.HomeSpeed $want $why
+                    foreach ($plotText in Get-WHidden) { "$($why): $plotText" }
+                    if ($ui.SpeedTestText.Text -cne $plotWords[$why]) { "$($why): the page does not have the words of this refusal" }
+                    if (@($script:wLog.Calls | Where-Object { $_ -ceq 'Confirm-WorkStart' }).Count - $plotAsked -ne [int]($why -ceq 'the answer No')) { "$($why): the question about the memory was not asked one time for the answer No only" }
+                    $script:upd = 'unknown'; Set-WFile $path 'made-up'; $script:wLog.Ask = $false; & $plotTick; $now = @(Get-WVisuals $ui.HomeSpeed)
+                    if ($now.Count -ne $was.Count -or @(for ($i = 0; $i -lt $now.Count; $i++) { if (-not [object]::ReferenceEquals($now[$i], $was[$i])) { $i } }).Count) { "$($why): the part was drawn anew" }
+                }
+            } }
+            Test-WCase 'W-V2-chart-again' 'a test of another model and context that ends while another page is open shows only its own replies, at once when Home opens' { & $plotCase {
+                & $plotRun $plotExample 'the first test'; & $plotIs $ui.HomeSpeed (& $plotWant (34, 26) '26.0' $plotA $plotB) 'the first test'
+                $no = @(Open-WPage 'Perf'); if ($no) { return $no }; $ui.ModelBox.SelectedIndex = 1; $ui.CtxBox.Text = '8192'; & $plotRun @{ Said = 80, 11, 13; Prompt = 90; MiB = 500 } 'the second test'
+                Open-WPage 'Home'; & $plotIs $ui.HomeSpeed (& $plotWant (11, 13) '12.0' $plotA $plotA $longName '8192') 'the second test'
+            } }
+            Test-WCase 'W-V2-chart-model' 'another model and context in the boxes do not take over the replies, and a sample result shows its own ones and then gives the old ones back' { & $plotCase {
+                & $plotRun $plotExample 'the example'; $want = & $plotWant (34, 26) '26.0' $plotA $plotB; & $plotIs $ui.HomeSpeed $want 'the example'
+                $ui.ModelBox.SelectedIndex = 1; $ui.CtxBox.Text = '8192'; & $plotTick; & $plotIs $ui.HomeSpeed $want 'with other choices in the boxes'; $sample = Show-SampleSpeedTest
+                try { Update-Home; & $plotIs $ui.HomeSpeed (& $plotWant (32.1, 32.6) '30.2' 'auto, 1024 MiB free, -ub 2048' 'auto, 1024 MiB free, KV q8_0' $longName '8192') 'the sample' } finally { Reset-SampleSpeedTest $sample }
+                Update-Home; & $plotIs $ui.HomeSpeed $want 'after the sample'
+            } }
+            Test-WCase 'W-V2-chart-layouts' 'the six changes of the layout keep the result, its replies, the work and a test that runs, start nothing, and show the chart only in Developer' { & $plotCase {
+                & $plotRun $plotExample 'the example'; $want = & $plotWant (34, 26) '26.0' $plotA $plotB; $best = $script:speedBest; $for = $script:speedFor
+                $look = { param($wanted, [string]$at) if ($script:workspaceLayout -ceq 'Developer') { & $plotIs $ui.HomeSpeed $wanted $at } elseif ((Test-WShown $ui.HomeSpeed) -or (Get-WHomeText) -match '\bReply \d|setting: ') { "$($at): the chart shows" } }
+                foreach ($from in $layouts) { foreach ($to in $layouts) { if ($from -ceq $to) { continue }
+                    $no = @(Select-WLayout $from); if ($no) { return $no }; $before = Get-WWork; $file = Get-WFile; Clear-WCalls; Select-WLayout $to; & $look $want "$from to $to"
+                    @(Compare-WWork $before) + @(Get-WCallProblems $to $file) | ForEach-Object { "$from to $($to): $_" }; if (-not [object]::ReferenceEquals($best, $script:speedBest) -or -not [object]::ReferenceEquals($for, $script:speedFor)) { "$from to $($to): the result is another one" }
+                } }
+                $next = [Collections.Generic.Queue[string]]::new([string[]]('Simple', 'Developer', 'Normal', 'Developer', 'Simple', 'Normal', 'Developer', 'Simple')); $no = @(Select-WLayout 'Developer'); if ($no) { return $no }
+                & $plotRun $plotExample 'a test with changes' { if ($script:speedTest -and $next.Count) { $test = $script:speedTest; $to = $next.Dequeue(); Select-WLayout $to; & $look $null "$to while the test runs"; if (-not [object]::ReferenceEquals($test, $script:speedTest)) { "$($to): the test is another one" } } }
+                if ($next.Count) { 'the test ended before all changes' }; Select-WLayout 'Developer'; & $look $want 'after a test with changes'
+            } }
+            Test-WCase 'W-V2-chart-look' 'in a small, a middle and a large window the points, their line and all words are whole, painted, readable and in their places, also with long names of the settings and the model' { & $plotCase {
+                foreach ($long in $false, $true) {
+                    $a, $b = foreach ($name in 'A', 'B') { if ($long) { "$name with a made-up name " + ('of many words ' * 8) + 'here' } else { $name } }; $ui.ModelBox.SelectedIndex = [int]$long
+                    & $plotEnd @((& $plotRow $a 30 (900, 34, 26) 8000), (& $plotRow $b 26 (100, 27, 25) 3000)); $want = & $plotWant (34, 26) '26.0' (& $plotName $a) (& $plotName $b) $(if ($long) { $longName } else { $plotModel })
+                    foreach ($size in @(984, 601), @(1344, 861), @(1440, 920)) {
+                        Set-WSize @size; & $plotShow; $at = "$($size -join 'x')$(if ($long) { ', long names' })"; & $plotIs $ui.HomeSpeed $want $at; & $plotPaint $ui.HomeSpeed $at
+                        @(Get-WFitProblems $ui.HomeSpeed) + @(Get-WContrastProblems $ui.HomeSpeed) | ForEach-Object { "$($at): $_" }
+                        $spots = @((& $plotSee $ui.HomeSpeed).Marks | ForEach-Object { & $v1Box $_ } | Sort-Object X); if ($spots.Count -ne 2) { continue }; $apart = $spots[1].X - $spots[0].X; if ($apart -lt 60) { "$($at): the points are $(& $v1Num $apart) apart, want 60 or more" }
+                        $plotNote.Add("$($at): the part is $(& $v1Num $ui.HomeSpeed.ActualWidth) by $(& $v1Num $ui.HomeSpeed.ActualHeight), the points are $(& $v1Num $apart) apart and $(& $v1Num ($spots[1].Y - $spots[0].Y)) in height")
+                    }
+                }
+            } }
+            # the words that a screen reader meets on Home, in its order
+            $plotRead = {
+                $walk = [Collections.Generic.Stack[object]]::new(); $walk.Push((Get-WPeer $ui.PageHome))
+                while ($walk.Count) {
+                    $peer = $walk.Pop(); if ([string]$peer.GetAutomationControlType() -ceq 'Text' -and $peer.GetName()) { $peer.GetName() -replace '\s+', ' ' }
+                    $peer.ResetChildrenCache(); $parts = @($peer.GetChildren() | Where-Object { $_ }); [array]::Reverse($parts); foreach ($part in $parts) { $walk.Push($part) }
+                }
+            }
+            Test-WCase 'W-V2-chart-reader' 'a screen reader gets the model, both settings, the context and each reply with its number, its speed and the unit in their order, and the part has no control, takes no focus and starts nothing' { & $plotCase {
+                Update-Home; $stops = @(Get-WTabPath | ForEach-Object Label) -join '|'; & $plotRun $plotExample 'the example'; & $plotIs $ui.HomeSpeed (& $plotWant (34, 26) '26.0' $plotA $plotB) 'the example'; Clear-WCalls; $starts = $script:wLog.Plot.Starts
+                $words = 'Last speed test', '26.0', 'tokens / sec', "The best result, with $plotModel", "Recommended setting: $plotB", "Fastest setting: $plotA", 'Its measured replies at context size 4096, without the warm-up', 'Reply 1 34.0 tokens / sec', 'Reply 2 26.0 tokens / sec'
+                $said = @(& $plotRead) -join '|'; if (-not $said.Contains($words -join '|')) { "a screen reader gets [$($said.Substring([Math]::Max(0, $said.IndexOf('Last speed test'))))], want [$($words -join '|')]" }
+                foreach ($part in Get-WVisuals $ui.HomeSpeed) { if ($part -is [Windows.Controls.Control] -or ($part -is [Windows.UIElement] -and $part.Focusable)) { "a $($part.GetType().Name) in the part takes the focus or is a control" } }
+                if ((@(Get-WTabPath | ForEach-Object Label) -join '|') -cne $stops) { 'the stops of Tab are not the old ones' }; foreach ($i in 1..3) { & $plotTick }; Get-WCallProblems; if ($script:speedTest -or $script:wLog.Plot.Starts -ne $starts) { 'the part started a test' }
+            } }
+            Test-WCase 'W-V2-chart-idle' 'while the timer runs and nothing changed, the chart keeps its parts and asks for no new layout' { & $plotCase {
+                & $plotRun $plotExample 'the example'; $want = & $plotWant (34, 26) '26.0' $plotA $plotB; & $plotIs $ui.HomeSpeed $want 'the example'; $root.UpdateLayout(); $was = @(Get-WVisuals $ui.HomeSpeed)
+                foreach ($i in 1..20) {
+                    & $plotTick; $now = @(Get-WVisuals $ui.HomeSpeed); $new = @(for ($n = 0; $n -lt $now.Count; $n++) { if (-not [object]::ReferenceEquals($now[$n], $was[$n])) { $n } }).Count; $old = @($now | Where-Object { $_ -is [Windows.UIElement] -and -not ($_.IsMeasureValid -and $_.IsArrangeValid) }).Count
+                    if ($now.Count -ne $was.Count -or $new -or $old) { "turn $($i): $($now.Count) parts of $($was.Count), $new new ones and $old that ask for a new layout"; break }
+                }
+                & $plotIs $ui.HomeSpeed $want 'after 20 turns'
+            } }
+            Test-WCase 'W-V2-chart-picture' 'the check of the pictures accepts Home of Developer with a stopped sample and no speed test, and refuses it with a speed test, and also when only a chart shows' { & $v1Case { & $plotCase {
+                $ask = { $root.UpdateLayout(); Test-PictureHome 'Developer' $ui $root }; $art = $script:pictureArt; $version = $ui.VerText.Text
+                try {
+                    $ui.ModelBox.Items.Clear(); [void]$ui.ModelBox.Items.Add([pscustomobject]@{ Label = "$($script:pictureModel)  (4.4 GB, 1 part)"; Path = "C:\Models\$($script:pictureModel).gguf"; Mmproj = $null; Name = $script:pictureModel }); $ui.ModelBox.SelectedIndex = 0
+                    $script:pictureArt = @{}; foreach ($name in $ui.Keys) { if ($name -clike 'Art*') { $script:pictureArt[$name] = $ui[$name].Source } }
+                    $ui.CtxBox.Text = '32768'; $ui.ThreadsBox.Text = '12'; $ui.VerText.Text = 'llama.cpp: sample build 1234'; $ui.VramText.Text = 'GPU memory: -'; $ui.SpeedText.Text = 'Speed: -'
+                    Update-Home; & $plotIs $ui.HomeSpeed $null 'the sample'; if (-not (& $ask)) { return 'the sample of Home is refused' }
+                    & $plotEnd @((& $plotRow 'A' 30 (900, 34, 26) 8000), (& $plotRow 'B' 26 (100, 27, 25) 3000)); & $plotIs $ui.HomeSpeed (& $plotWant (34, 26) '26.0' (& $plotName 'A') (& $plotName 'B') $script:pictureModel '32768') 'the sample with a speed test'
+                    if (& $ask) { 'the check accepts a speed test' }; $chart = @((& $plotSee $ui.HomeSpeed).Marks)[0]
+                    $script:speedBest = $null; $script:speedFor = $null; $script:lastLaunch = $null; Update-Home; & $plotIs $ui.HomeSpeed $null 'the sample again'; if (-not (& $ask)) { 'the sample of Home is refused after a speed test' }
+                    # only the chart shows again, and all words are those of the sample
+                    $hid = @(for ($node = $chart; $node -and -not [object]::ReferenceEquals($node, $ui.HomeSpeed); $node = [Windows.Media.VisualTreeHelper]::GetParent($node)) { if ($node.Visibility -ne 'Visible') { $node } }); if (-not $hid.Count) { return }
+                    try { foreach ($node in $hid) { $node.Visibility = 'Visible' }; if (& $ask) { 'the check accepts a chart in the sample' } } finally { foreach ($node in $hid) { $node.Visibility = 'Collapsed' } }
+                    if (-not (& $ask)) { 'the sample of Home is refused after the chart' }
+                } finally { $script:pictureArt = $art; $ui.VerText.Text = $version }
+            } } }
+            foreach ($line in $plotNote) { "W-V2-chart measure: $line" }
+
+            # ---- 12. what the cases of the chart must notice, and what they must give back (W-V2-restore) ----
+            # Two cases of the chart run again here, each time with something made up that they must name: an error in place of a refusal, the words of
+            # another reason, or an end that is not the real one. The case, its click and the handler of the click are the real ones. Only the result
+            # goes into a list, so a case that runs again is no check of its own. No text of an error is printed.
+            $redoFault = 'Failed: a made-up error'; $redoTold = 'an error is written in SpeedTestText'; $redoLow = 'Not started: the commit memory of Windows is low.'; $redoGone = 'The test was cancelled.'
+            $redoReal = @{}; foreach ($name in 'Update-Home', 'Test-LaunchRefused', 'Stop-SpeedTest', 'Complete-SpeedTest', 'Start-NextSpeedLoad') { $redoReal[$name] = (Get-Item "function:$name").ScriptBlock }
+            $redoSaid = [Collections.Generic.List[string]]::new(); $redoLast = @{}; $redoRuns = @{}; $redoSeen = [Collections.Generic.HashSet[string]]::new()
+            $redoPlace = $plotCase.Ast; while ($redoPlace -and $redoPlace -isnot [Management.Automation.Language.StatementBlockAst]) { $redoPlace = $redoPlace.Parent }
+            # the block of a case above, as this file has it
+            $redoBlock = { param([string]$redoId)
+                foreach ($redoLine in $redoPlace.Statements) {
+                    if ($redoLine -isnot [Management.Automation.Language.PipelineAst]) { continue }
+                    $redoWords = $redoLine.PipelineElements[0].CommandElements
+                    if ($redoWords.Count -eq 4 -and $redoWords[0].Value -ceq 'Test-WCase' -and $redoWords[1].Value -ceq $redoId) { return $redoWords[3].ScriptBlock.GetScriptBlock() }
+                }
+            }
+            # After it, $redoSaid has the words of the case. $redoLast has the last text of the speed test in each way of the case, $redoRuns the result of the
+            # last start then and if its program still ran, and $redoSeen has each text that was on the page when Home was drawn. The last block of a call
+            # gives the name of the way that the case is in. $redoTell says what came back, with no text of the page.
+            $redoCase = { param($redoRun, [hashtable]$redoWith, [scriptblock]$redoLoop)
+                Read-WHidden; $redoSaid.Clear(); $redoLast.Clear(); $redoRuns.Clear(); $redoSeen.Clear(); if (-not $redoRun) { return 'the case to run again is not there' }
+                $redoWith['Assert-Check'] = { param([bool]$ok, [string]$name) if (-not $ok) { foreach ($redoWord in ($name -creplace '^.*?, saw: ' -creplace '\)$') -split ' ; ') { $redoSaid.Add($redoWord) } } }
+                $redoWith['Update-Home'] = {
+                    $redoText = $ui.SpeedTestText.Text; [void]$redoSeen.Add($redoText)
+                    if ($redoLoop) { $redoNow = [string](& $redoLoop); $redoLast[$redoNow] = $redoText; $redoRuns[$redoNow] = "$($script:lastLaunch.Result), runs: $($script:testRunner.Running)" }
+                    & $redoReal['Update-Home'] @args
+                }
+                # An error that ends the case goes on to the case around it, whatever else the case says. Only one is meant, the throw that a trial of
+                # W-V2-restore-hidden ends with. It is known by its own place in this file, and not by its type or its words.
+                $redoEnds = [Collections.Generic.List[string]]::new(); $redoBody = $redoRun; $redoRun = { try { & $redoBody } catch { $redoEnds.Add("$($_.InvocationInfo.ScriptLineNumber):$($_.InvocationInfo.OffsetInLine)"); throw } }
+                $redoMeant = @((& $redoBlock 'W-V2-restore-hidden').Ast.FindAll({ param($redoNode) $redoNode -is [Management.Automation.Language.ThrowStatementAst] -and $redoNode.Extent.Text -ceq "throw 'a made-up end'" }, $true) | ForEach-Object { "$($_.Extent.StartLineNumber):$($_.Extent.StartColumnNumber)" })
+                try { Use-WStandIn $redoWith { Test-WCase 'again' '' $redoRun } } finally { while ($script:wLog.Errors.Remove('again')) { } }
+                $redoWrong = @($redoSaid -clike 'FIXTURE ERROR: *'); if ($redoWrong.Count -and ($redoEnds.Count -ne 1 -or $redoEnds[0] -cnotin $redoMeant)) { "the case that runs again has an error that is not meant: $($redoWrong -join ', ')" }
+            }
+            $redoTell = { "the case says [$($redoSaid -join ' | ')], and its ends are [$(@($redoRuns.Keys | Sort-Object | ForEach-Object { "$($_): $($redoRuns[$_])" }) -join ' | ')]" }
+            # the five values that the chart gives its two points and its line
+            $redoFive = @(foreach ($part in @('HomeSpeedMark1', [Windows.FrameworkElement]::MarginProperty), @('HomeSpeedMark2', [Windows.FrameworkElement]::MarginProperty),
+                    @('HomeSpeedTrace', [Windows.FrameworkElement]::HeightProperty), @('HomeSpeedTrace', [Windows.Shapes.Line]::Y1Property), @('HomeSpeedTrace', [Windows.Shapes.Line]::Y2Property)) {
+                    [pscustomobject]@{ Name = "$($part[0]) $($part[1].Name)"; Item = $ui[$part[0]]; Property = $part[1] }
+                })
+            $redoNone = [Windows.DependencyProperty]::UnsetValue
+            $redoRead = { foreach ($redoPart in $redoFive) { $redoPart.Item.ReadLocalValue($redoPart.Property) } }
+            $redoPut = { param($redoValues)
+                for ($redoAt = 0; $redoAt -lt $redoFive.Count; $redoAt++) {
+                    $redoPart = $redoFive[$redoAt]; if ([object]::ReferenceEquals($redoValues[$redoAt], $redoNone)) { $redoPart.Item.ClearValue($redoPart.Property) } else { $redoPart.Item.SetValue($redoPart.Property, $redoValues[$redoAt]) }
+                }
+            }
+            $redoMoved = { param($redoValues) $redoNow = @(& $redoRead); for ($redoAt = 0; $redoAt -lt $redoFive.Count; $redoAt++) { if (-not [object]::Equals($redoNow[$redoAt], $redoValues[$redoAt])) { $redoFive[$redoAt].Name } } }
+            Test-WCase 'W-V2-restore-control' 'the case of a refused test says nothing when it runs again with nothing wrong, and it names each refusal that has no words and no other one; and each of the five values of the points and the line is told from the others' {
+                $redoRight = @{ 'other work' = 'Another task runs now. Try again when it is complete.'; 'the answer No' = $redoLow }
+                $redoRight['no model file'] = "Not started: the model file is not on the disk: $($ui.ModelBox.SelectedItem.Path) Forge read the models folder again. Select a model."
+                & $redoCase (& $redoBlock 'W-V2-chart-refused') @{} { $why }; if ($redoSaid.Count) { "with nothing wrong the case says [$($redoSaid -join ' | ')]" }
+                foreach ($redoWay in $redoRight.Keys) { if ($redoLast[$redoWay] -cne $redoRight[$redoWay]) { "$($redoWay): the refusal has not the words of this reason, $(& $redoTell)" } }
+                & $redoCase (& $redoBlock 'W-V2-chart-refused') @{
+                    'Test-LaunchRefused' = { param([string]$For, [string]$Step, [string]$modelPath = '') $redoNo = & $redoReal['Test-LaunchRefused'] $For $Step $modelPath; if ($redoNo) { $ui.SpeedTestText.Text = '' }; return $redoNo }
+                } { $why }
+                foreach ($redoWay in $redoRight.Keys) { if ([bool]@($redoSaid -clike "$($redoWay): *").Count -ne ($redoWay -cne 'the answer No')) { "$($redoWay): a refusal that has no words is not told from the others" } }
+                $redoOld = @(& $redoRead); $redoOther = [Windows.Thickness]::new(1, 2, 3, 4), [Windows.Thickness]::new(1, 2, 3, 4), 77.0, 0.4, 0.6
+                try {
+                    for ($i = 0; $i -lt $redoFive.Count; $i++) {
+                        $redoFive[$i].Item.SetValue($redoFive[$i].Property, $redoOther[$i]); if ((@(& $redoMoved $redoOld) -join ' | ') -cne $redoFive[$i].Name) { "$($redoFive[$i].Name): another value is not told from the others" }
+                        & $redoPut $redoOld; if (@(& $redoMoved $redoOld).Count) { "$($redoFive[$i].Name): the old value does not come back" }
+                    }
+                } finally { & $redoPut $redoOld }
+            }
+            Test-WCase 'W-V2-restore-error' 'the case of a refused test names an error that the click catches in place of each refusal' {
+                & $redoCase (& $redoBlock 'W-V2-chart-refused') @{
+                    'Test-LaunchRefused' = { param([string]$For, [string]$Step, [string]$modelPath = '') if (& $redoReal['Test-LaunchRefused'] $For $Step $modelPath) { throw 'a made-up error' }; return $false }
+                    'Confirm-WorkStart' = { throw 'a made-up error' }
+                } { $why }
+                foreach ($redoWay in 'other work', 'no model file', 'the answer No') {
+                    if ($redoLast[$redoWay] -cne $redoFault) { "$($redoWay): the made-up error was not on the page, $(& $redoTell)" } elseif ($redoSaid -cnotcontains "$($redoWay): $redoTold") { "$($redoWay): an error counts as this refusal" }
+                }
+            }
+            Test-WCase 'W-V2-restore-reason' 'the case of a refused test names a refusal that has the words of another reason, and an answer No to a question that nobody asked' {
+                & $redoCase (& $redoBlock 'W-V2-chart-refused') @{
+                    'Test-LaunchRefused' = { param([string]$For, [string]$Step, [string]$modelPath = '') if (& $redoReal['Test-LaunchRefused'] $For $Step $modelPath) { $ui.SpeedTestText.Text = $redoLow; return $true }; return $false }
+                    'Confirm-LaunchMemory' = { param([string]$For) if (-not $script:wLog.Ask) { return $true }; $ui.SpeedTestText.Text = $redoLow; return $false }
+                } { $why }
+                foreach ($redoWay in 'other work', 'no model file', 'the answer No') {
+                    if ($redoLast[$redoWay] -cne $redoLow) { "$($redoWay): the made-up refusal was not on the page, $(& $redoTell)" }
+                    elseif (-not @($redoSaid -clike "$($redoWay): *").Count) { "$($redoWay): $(if ($redoWay -ceq 'the answer No') { 'the words count without the question' } else { 'the words of another reason count as this refusal' })" }
+                }
+            }
+            Test-WCase 'W-V2-restore-cancel' 'the case of a stopped test names a cancel that ends in an error, a cancel that leaves the program running, and an end that has the words of another one' {
+                $redoStop = & $redoBlock 'W-V2-chart-stop'
+                & $redoCase $redoStop @{
+                    'Stop-SpeedTest' = { & $redoReal['Stop-SpeedTest']; throw 'a made-up error' }
+                    'Complete-SpeedTest' = { param([string]$text = 'The test is complete.', [switch]$Stopped) & $redoReal['Complete-SpeedTest'] $text -Stopped:$Stopped; $ui.SpeedTestText.Text = $redoGone }
+                } { $at }
+                if ($redoLast['cancelled'] -cne $redoFault -or $redoRuns['cancelled'] -cne 'stopped, runs: False') { "cancelled: the made-up error was not on the page after a cancel, $(& $redoTell)" }
+                elseif ($redoSaid -cnotcontains "cancelled: $redoTold") { 'cancelled: an error counts as a cancel' }
+                foreach ($redoWay in 'stopped', 'without a load') {
+                    if ($redoLast[$redoWay] -cne $redoGone) { "$($redoWay): the words of a cancel were not on the page, $(& $redoTell)" } elseif (-not @($redoSaid -clike "$($redoWay): *").Count) { "$($redoWay): the words of a cancel count as this end" }
+                }
+                # only the words of a cancel, and the other two ends as they are
+                & $redoCase $redoStop @{ 'Stop-SpeedTest' = { $script:speedTest = $null; $ui.SpeedTestText.Text = $redoGone } } { $at }
+                if ($redoLast['cancelled'] -cne $redoGone -or $redoRuns['cancelled'] -cne 'loading, runs: True') { "cancelled: the program did not run on behind the words of a cancel, $(& $redoTell)" }
+                elseif (-not @($redoSaid -clike 'cancelled: *').Count) { 'cancelled: a cancel that leaves the program running counts as a cancel' }
+                foreach ($redoTrial in @(
+                    @('stopped', 'The test stopped: The test server has tools on (a config.ini (in %APPDATA%\llama.cpp or %PROGRAMDATA%\llama.cpp) or an MCP setting turns them on). No question was sent.', 'ready, runs: False'),
+                    @('without a load', 'The test is complete. No set loaded at this context size.', 'exited, runs: False'))) {
+                    if ($redoLast[$redoTrial[0]] -cne $redoTrial[1] -or $redoRuns[$redoTrial[0]] -cne $redoTrial[2]) { "$($redoTrial[0]): this end is not the real one, $(& $redoTell)" }
+                    if (@($redoSaid -clike "$($redoTrial[0]): *").Count) { "$($redoTrial[0]): the real end is named as wrong" }
+                }
+            }
+            Test-WCase 'W-V2-restore-hidden' 'an error that a click writes on the page in a case of the chart is told, also when the old text comes back over it, when the case has an error of its own, and when the next message of the test takes its place' {
+                $redoClick = { Update-SpeedTestBtn; Invoke-WPress $ui.SpeedTestBtn; & $plotTick }; $redoOnce = [Collections.Generic.Queue[int]]::new()
+                foreach ($redoTrial in @(
+                    @('the old text comes back', { & $redoClick }, '*', @{ 'Test-LaunchRefused' = { throw 'a made-up error' } }),
+                    @('the case has an error of its own', { & $redoClick; throw 'a made-up end' }, '*', @{ 'Test-LaunchRefused' = { throw 'a made-up error' } }),
+                    @('the next message comes', { & $plotRun $plotExample 'a made-up test' }, 'The test is complete.*', @{ 'Start-NextSpeedLoad' = { & $redoReal['Start-NextSpeedLoad']; if ($redoOnce.Count) { [void]$redoOnce.Dequeue(); throw 'a made-up error' } } }))) {
+                    $redoOnce.Clear(); $redoOnce.Enqueue(1); & $redoCase { & $plotCase $redoTrial[1] } $redoTrial[3]
+                    if (-not $redoSeen.Contains($redoFault) -or -not @($redoSeen -clike $redoTrial[2]).Count) { "$($redoTrial[0]): the made-up error was not on the page, $(& $redoTell)" }
+                    elseif (-not @($redoSaid -clike "*$redoTold").Count) { "$($redoTrial[0]): the error is not told" }
+                    if ([bool]@($redoSaid -clike 'FIXTURE ERROR: RuntimeException at *').Count -ne ($redoTrial[0] -ceq 'the case has an error of its own')) { "$($redoTrial[0]): an error of the case itself is not told as it is" }
+                }
+            }
+            Test-WCase 'W-V2-restore-values' 'a case of the chart that ends well, that finds a problem or that ends in an error gives back the last result, its words and the five values of the points and the line, each as it was before, also when it had no value of its own' {
+                # Before a case each point and the line have made-up values or none, by turns. The two replies then give all five another place or size.
+                $redoOld = @(& $redoRead)
+                $redoStart = @{ Name = 'a falling chart'; From = [Windows.Thickness]::new(0, 5, 0, 0), $redoNone, 33.0, 0.25, $redoNone; Said = 900, 34, 26 },
+                    @{ Name = 'a rising chart'; From = $redoNone, [Windows.Thickness]::new(0, 9, 0, 0), $redoNone, $redoNone, 0.75; Said = 900, 26, 34 }
+                try { & $plotCase {
+                    & $plotEnd @((& $plotRow 'A' 60 (900, 60, 48)), (& $plotRow 'B' 50 (900, 50, 50) 3000)); if (-not $script:speedBest) { return 'there is no last result' }
+                    foreach ($redoTrial in @(@('ends well', ''), @('finds a problem', 'a made-up problem'), @('ends in an error', 'a made-up error'))) { foreach ($redoSet in $redoStart) {
+                        & $redoPut $redoSet.From; $redoLook = @(foreach ($redoPart in $redoFive) { $redoPart.Item.GetValue($redoPart.Property) }); $redoKeep = Get-SampleKeep; $redoAfter = "$($redoSet.Name) that $($redoTrial[0])"
+                        $redoHeard = @(try { & $plotCase {
+                            & $plotEnd @((& $plotRow 'A' 30 $redoSet.Said), (& $plotRow 'B' 26 (900, 27, 25) 3000))
+                            for ($i = 0; $i -lt $redoFive.Count; $i++) { if ([object]::Equals($redoFive[$i].Item.GetValue($redoFive[$i].Property), $redoLook[$i])) { "the chart leaves $($redoFive[$i].Name) as it is" } }
+                            if ($redoTrial[0] -ceq 'finds a problem') { $redoTrial[1] } elseif ($redoTrial[0] -ceq 'ends in an error') { throw $redoTrial[1] }
+                        } } catch { if ($_.Exception.Message -ceq 'a made-up error') { 'a made-up error' } else { "another error: $($_.Exception.GetType().Name)" } })
+                        if (($redoHeard -join ' | ') -cne $redoTrial[1]) { "$($redoAfter): the case says [$($redoHeard -join ' | ')]" }
+                        $redoLeft = @(& $redoMoved $redoSet.From); if ($redoLeft.Count) { "$($redoAfter): not as before: $($redoLeft -join ', ')" }
+                        $redoThen = Get-SampleKeep; foreach ($redoEntry in $redoKeep.PSObject.Properties) {
+                            if (-not [object]::Equals($redoEntry.Value, $redoThen.($redoEntry.Name)) -and ($redoEntry.Name -cne 'LogLines' -or ($redoEntry.Value -join '|') -cne ($redoThen.LogLines -join '|'))) { "$($redoAfter): $($redoEntry.Name) is not as before" }
+                        }
+                    } }
+                } } finally { & $redoPut $redoOld }
+            }
+            Test-WCase 'W-V2-restore-list' 'the list of what the window showed before the cases of Home holds the five values of the points and the line, so the end of the cases puts them back too, and each is now as it was then' {
+                $redoRows = @(foreach ($redoRow in $keep.Drawn) { if ($redoRow.Name -cmatch '^HomeSpeed(Mark\d|Trace)$') { $redoRow } })
+                foreach ($redoPart in $redoFive) {
+                    $redoRow = @($redoRows | Where-Object { [object]::ReferenceEquals($_.Item, $redoPart.Item) -and [object]::ReferenceEquals($_.Property, $redoPart.Property) })
+                    if ($redoRow.Count -ne 1) { "$($redoPart.Name) is not in the list" } elseif (-not [object]::Equals($redoPart.Item.ReadLocalValue($redoPart.Property), $redoRow[0].Value)) { "$($redoPart.Name) is not as it was" }
+                }
+            }
+
+            # ---- 13. why Home recommends another setting than the fastest one, and an error in a case that runs again (W-V2-reason) ----
+            # The recommended setting is within 40 percent of the highest speed and has the smallest reading of the GPU memory. When it is not the fastest
+            # one, Home says why in one sentence below the two replies. Each case here names the sentence that its made-up numbers ask for, or none.
+            $whyWant = { param([string]$whyText, $replies, [string]$rate, [string]$fast, [string]$pick = $fast) $whyAll = & $plotWant $replies $rate $fast $pick; $whyAll.Why = $whyText; $whyAll }
+            $whyA = & $plotName 'A'; $whyB = & $plotName 'B'; $whyNote = [Collections.Generic.List[string]]::new()
+            # the end of a test with two settings, each with its name, its speed, its two replies and its reading in MiB, where -1 is no reading
+            $whyEnd = { param($whyOne, $whyTwo = @('B', 26, 27, 25, 3000)) & $plotEnd @(foreach ($whySet in $whyOne, $whyTwo) { & $plotRow $whySet[0] $whySet[1] (900, $whySet[2], $whySet[3]) $whySet[4] }) }
+            Test-WCase 'W-V2-reason-control' 'the check of the chart accepts a made-up card with the right sentence or with none, and finds the other sentence, a missing one, one with no reason, an old one, one with more words and one in another place' {
+                foreach ($trial in @(
+                    @('less memory', $plotWhy[0], { }, ''), @('no reading', $plotWhy[1], { $plotBits.why.Text = $plotWhy[1] }, ''), @('two settings with no reason', '', { $plotBits.why.Visibility = 'Collapsed' }, ''),
+                    @('one setting is both', '', { $plotBits.pick.Visibility = 'Collapsed'; $plotBits.fast.Text = 'Fastest and recommended setting: B'; $want.Fast = 'B' }, ''),
+                    @('the other sentence', $plotWhy[0], { $plotBits.why.Text = $plotWhy[1] }, 'made-up: says ['), @('no sentence', $plotWhy[0], { $plotBits.why.Visibility = 'Collapsed' }, 'made-up: says ['),
+                    @('a sentence with no reason', '', { }, 'made-up: says ['), @('a sentence with more words', $plotWhy[0], { $plotBits.why.Text += ' It uses 5000 MiB less.' }, 'made-up: says ['),
+                    @('an old sentence', '', { $plotBits.why.Visibility = 'Visible'; $plotBits.pick.Visibility = 'Collapsed'; $plotBits.fast.Text = 'Fastest and recommended setting: B'; $want.Fast = 'B' }, 'made-up: says ['),
+                    @('a sentence over the replies', $plotWhy[0], { $plotBits.card.Children.Remove($plotBits.why); $plotBits.card.Children.Insert(7, $plotBits.why) }, 'made-up: says ['))) {
+                    $root = [Windows.Markup.XamlReader]::Parse($plotBoard); $plotBits = @{}; foreach ($name in 'card', 'pick', 'fast', 'line', 'mark1', 'mark2', 'reply1', 'reply2', 'why') { $plotBits[$name] = $root.FindName($name) }
+                    $want = & $plotWant (34, 26) '26.0' 'A' 'B' 'Made-Up'; $want.Why = $trial[1]; & $plotPut 34 26; & $trial[2]; Set-WSize 600 420 $root
+                    $found = @(& $plotIs $plotBits.card $want 'made-up') -join ' ; '; if (& $v1Miss $found $trial[3]) { "$($trial[0]): saw [$found], want [$($trial[3])]" }
+                }
+            }
+            Test-WCase 'W-V2-reason-none' 'Home gives no reason for one setting that is both, for two settings whose readings give none, and for a test with no chart' { & $plotCase {
+                foreach ($trial in @(
+                    @('the fastest setting has the smaller reading', '30.0', @('A', 30, 34, 26, 3000), @('B', 26, 27, 25, 8000)), @('both have no reading', '30.0', @('A', 30, 34, 26, -1), @('B', 26, 27, 25, -1)),
+                    @('the other setting is too slow', '28.0', @('A', 28.01, 34, 22.02, 8000), @('B', 20, 21, 19, 3000)))) {
+                    & $whyEnd $trial[2] $trial[3]; & $plotIs $ui.HomeSpeed (& $whyWant '' $trial[2][2, 3] $trial[1] $whyA) $trial[0]
+                }
+                & $plotEnd @((& $plotRow 'A' 30 (, 900) 8000), (& $plotRow 'B' 26 (100, 27, 25) 3000)); & $plotIs $ui.HomeSpeed @{ Rate = '26.0'; Model = $plotModel } 'the fastest setting has no pair'
+                # The real mark never falls on the second setting here, so the mark is made up.
+                foreach ($trial in @(@('the same reading', 3000, 3000), @('a larger reading', 3000, 8000), @('no reading of the recommended setting', 8000, -1), @('no reading of the two settings', -1, -1))) {
+                    Use-WStandIn @{ 'Get-SpeedBest' = { param($rows) return @($rows)[1] } } { & $whyEnd ('A', 30, 34, 26, $trial[1]) ('B', 26, 27, 25, $trial[2]) }
+                    & $plotIs $ui.HomeSpeed (& $whyWant '' (34, 26) '26.0' $whyA $whyB) $trial[0]
+                }
+            } }
+            Test-WCase 'W-V2-reason-why' 'when the recommended setting is not the fastest one, Home says why in one sentence after the two replies, by the readings of that test as they came' { & $plotCase {
+                foreach ($trial in @(
+                    @('a slower setting with less memory', 0, '26.0', @('A', 30, 34, 26, 8000), @('B', 26, 27, 25, 3000)), @('two readings that both show 2.9 GB', 0, '26.0', @('A', 30, 34, 26, 3010), @('B', 26, 27, 25, 3000)),
+                    @('two that are just as fast', 0, '30.0', @('A', 30, 34, 26, 8000), @('B', 30, 31, 29, 3000)), @('a reading of 0', 0, '26.0', @('A', 30, 34, 26, 8000), @('B', 26, 27, 25, 0)),
+                    @('the last speed that counts as similar', 0, '20.0', @('A', 28, 29, 27, 8000), @('B', 20, 21, 19, 3000)), @('a fastest setting with no reading', 1, '26.0', @('A', 30, 34, 26, -1), @('B', 26, 27, 25, 3000)),
+                    @('two that are just as fast, the first with no reading', 1, '30.0', @('A', 30, 34, 26, -1), @('B', 30, 31, 29, 3000)))) {
+                    & $whyEnd $trial[3] $trial[4]; & $plotIs $ui.HomeSpeed (& $whyWant $plotWhy[$trial[1]] $trial[3][2, 3] $trial[2] $whyA $whyB) $trial[0]
+                }
+            } }
+            Test-WCase 'W-V2-reason-follow' 'the sentence belongs to its result: the next result brings its own, a later change of a row and a new drawing keep it, a sample shows its own and gives the old one back, and a new test, a cancel or one setting that is both takes it away' { & $plotCase {
+                $less = & $whyWant $plotWhy[0] (34, 26) '26.0' $whyA $whyB; $gap = & $whyWant $plotWhy[1] (34, 26) '26.0' $whyA $whyB
+                & $whyEnd ('A', 30, 34, 26, 8000); & $plotIs $ui.HomeSpeed $less 'the first result'; & $whyEnd ('A', 30, 34, 26, -1); & $plotIs $ui.HomeSpeed $gap 'the next result'
+                $best = $script:speedBest; $for = $script:speedFor; $best.R.GpuMiB = -1; $script:speedBest = $null; $script:speedFor = $null; Update-Home; & $plotIs $ui.HomeSpeed $null 'with no result'
+                $script:speedBest = $best; $script:speedFor = $for; Update-Home; & $plotIs $ui.HomeSpeed $gap 'drawn again'; $sample = Show-SampleSpeedTest
+                try { Update-Home; & $plotIs $ui.HomeSpeed (& $whyWant $plotWhy[0] (32.1, 32.6) '30.2' 'auto, 1024 MiB free, -ub 2048' 'auto, 1024 MiB free, KV q8_0') 'the sample' } finally { Reset-SampleSpeedTest $sample }
+                Update-Home; & $plotIs $ui.HomeSpeed $gap 'after the sample'
+                & $plotRun $plotExample 'a new test' { if ($script:speedTest) { & $plotIs $ui.HomeSpeed $null 'while a new test runs' } }; & $plotIs $ui.HomeSpeed (& $whyWant $plotWhy[0] (34, 26) '26.0' $plotA $plotB) 'after a new test'
+                & $whyEnd ('A', 30, 34, 26, 2000); & $plotIs $ui.HomeSpeed (& $whyWant '' (34, 26) '30.0' $whyA) 'one setting is both'; & $whyEnd ('A', 30, 34, 26, 8000); & $plotIs $ui.HomeSpeed $less 'two settings again'
+                & $plotRun $plotExample 'a cancelled test' { if ($script:speedTest.Rows.Count -eq 1) { Invoke-WPress $ui.SpeedTestCancelBtn } }; & $plotIs $ui.HomeSpeed $null 'after a cancel'
+            } }
+            Test-WCase 'W-V2-reason-look' 'in the smallest and in a large window the sentence is whole, readable and close below the two replies in the same part, and the page scrolls to it' { & $plotCase {
+                foreach ($trial in @(@('less memory', 8000, $plotWhy[0]), @('no reading', -1, $plotWhy[1]))) { & $whyEnd ('A', 30, 34, 26, $trial[1]); foreach ($size in @(984, 601), @(1440, 920)) {
+                    Set-WSize @size; & $plotShow; $at = "$($size -join 'x'), $($trial[0])"; $see = & $plotSee $ui.HomeSpeed; $text = @($see.Texts | Where-Object Name -CEQ $trial[2] | ForEach-Object Control)
+                    if ($text.Count -ne 1) { "$($at): the sentence is in the part $($text.Count) times, want 1"; continue }
+                    $box = & $v1Box $text[0]; $under = $box.Y - (@($see.Texts | Where-Object Name -CMatch '^Reply \d' | ForEach-Object { (& $v1Box $_.Control).Bottom }) | Measure-Object -Maximum).Maximum
+                    if ($under -lt 6 -or $under -gt 24) { "$($at): the sentence is $(& $v1Num $under) below the replies, want 6 to 24" }; if ($text[0].FontSize -lt 12) { "$($at): the letters are $($text[0].FontSize) high, want 12 or more" }
+                    if (-not (& $v1Box $ui.HomeSpeed).Contains($box)) { "$($at): the sentence leaves the part" }; if (-not (& $v1View $ui.PageHome).Contains($box)) { "$($at): the page does not scroll to the whole sentence" }
+                    @(Get-WFitProblems $ui.HomeSpeed) + @(Get-WContrastProblems $ui.HomeSpeed) | ForEach-Object { "$($at): $_" }
+                    $whyNote.Add("$($at): the sentence is $(& $v1Num $box.Width) by $(& $v1Num $box.Height), $(& $v1Num $under) below the replies, in a part of $(& $v1Num $ui.HomeSpeed.ActualWidth) by $(& $v1Num $ui.HomeSpeed.ActualHeight)")
+                } }
+            } }
+            Test-WCase 'W-V2-reason-reader' 'a screen reader gets the sentence one time, right after the second reply, and no sentence for one setting that is both' { & $plotCase {
+                foreach ($trial in @(@('less memory', 8000, 0), @('no reading', -1, 1), @('one setting is both', 2000, -1))) {
+                    & $whyEnd ('A', 30, 34, 26, $trial[1]); $said = @(& $plotRead); $at = [array]::IndexOf($said, 'Reply 2 26.0 tokens / sec'); $told = @($said | Where-Object { $_ -cin $plotWhy })
+                    if ($at -lt 0) { "$($trial[0]): a screen reader does not get the second reply" } elseif ($trial[2] -lt 0) { if ($told.Count) { "$($trial[0]): a screen reader gets [$($told -join ' | ')]" } }
+                    elseif ($told.Count -ne 1 -or $said[$at + 1] -cne $plotWhy[$trial[2]]) { "$($trial[0]): after the second reply a screen reader gets [$($said[$at + 1])], and $($told.Count) sentences in all, want one time [$($plotWhy[$trial[2]])]" }
+                }
+            } }
+            Test-WCase 'W-V2-reason-perf' 'the Performance page keeps its mark, its note and its button, and Home the speed of the marked set, for each kind of reason' { & $plotCase {
+                $done = 'The test is complete. The marked set (>) is the best one that loaded. Use these settings writes it on this page.'
+                $note = ' The marked set is not the one with the highest speed (30.0 tokens each second): the two are within 40 percent, which one load cannot tell apart, and '
+                foreach ($trial in @(@('less memory', 8000, 26, "$done$($note)the marked set leaves more free GPU memory."), @('no reading', -1, 26, "$done$($note)the GPU memory of the faster set was not read."), @('just as fast', 8000, 30, $done))) {
+                    & $whyEnd ('A', 30, 34, 26, $trial[1]) ('B', $trial[2], 27, 25, 3000); if ($ui.SpeedTestText.Text -cne $trial[3]) { "$($trial[0]): the note is [$($ui.SpeedTestText.Text)]" }
+                    $marked = @($ui.SpeedTestBox.Text -split '\r?\n' -clike '> *'); if ($marked.Count -ne 1 -or -not $marked[0].StartsWith("> $whyB ")) { "$($trial[0]): the marked rows are [$($marked -join ' / ')]" }
+                    if ($script:speedBest.Label -cne $whyB -or $ui.SpeedTestUseBtn.Visibility -ne 'Visible' -or -not $ui.SpeedTestUseBtn.IsEnabled) { "$($trial[0]): the marked set or its button is not the old one" }
+                    if ($ui.HomeSpeedRate.Text -cne ([double]$trial[2]).ToString('N1', $plotPlain)) { "$($trial[0]): Home shows the speed [$($ui.HomeSpeedRate.Text)]" }
+                }
+            } }
+            # W-V2-restore-hidden runs again here with its three trials. One of them ends in an error that it throws itself, and that one is meant. A stand-in
+            # throws another error in a trial after the words that the case looks for are on the page. $whyThrown counts that, apart from what the case says.
+            $whyHidden = & $redoBlock 'W-V2-restore-hidden'; $whyReal = (Get-Item 'function:Update-SpeedTestBtn').ScriptBlock; $whyThrown = [Collections.Generic.List[string]]::new()
+            $whyAgain = { param([string]$whyTrial, [scriptblock]$whyThrow)
+                $whyThrown.Clear(); if (-not $whyHidden) { return 'the case to run again is not there' }
+                Use-WStandIn @{ 'Update-SpeedTestBtn' = {
+                    & $whyReal @args; if ($whyTrial -and -not $whyThrown.Count -and $redoTrial[0] -ceq $whyTrial -and $ui.SpeedTestText.Text -ceq $redoFault) { $whyThrown.Add($whyTrial); & $whyThrow }
+                } } $whyHidden
+            }
+            Test-WCase 'W-V2-reason-known' 'the case with a known end says nothing when it runs again and nothing else goes wrong' { & $whyAgain; if ($whyThrown.Count) { 'a made-up error came' } }
+            Test-WCase 'W-V2-reason-nested' 'an error that ends a case that runs again reaches the case around it, also when all words that this case looks for are there: one of the same type and with the same words from another statement, and one of another type' {
+                foreach ($trial in @(@('the same type', 'the case has an error of its own', { throw 'a made-up end' }), @('another type', 'the old text comes back', { throw [InvalidOperationException]::new('a made-up end') }))) {
+                    $told = @(& $whyAgain $trial[1] $trial[2]); if ($whyThrown.Count -ne 1) { "$($trial[0]): the made-up error came $($whyThrown.Count) times, want 1" }
+                    elseif (-not $told.Count) { "$($trial[0]): the error is not told" } elseif (($told -join ' ').Contains('a made-up end')) { "$($trial[0]): the text of the error is told" }
+                }
+            }
+
+            # ---- 14. the inspector of Home in Developer: the settings of the next start, the memory and the way to System resources (W-V2-inspector) ----
+            # The inspector is the part HomeDetails. The cases find what is in it by the words, the kinds and the order that a person meets, and a part that is not
+            # there yet ends a case at its first line. The readings are the made-up ones of System resources, so nothing here asks this computer. The late presses
+            # need a source that has no window, as above. The help texts of the inspector are in no list of the clean-up, so they are kept here.
+            $asideNote = [Collections.Generic.List[string]]::new(); $asideHelp = [Windows.Automation.AutomationProperties]::HelpTextProperty; $wSource = $null
+            $asideEach = { param($asideNode) $asideNode; foreach ($asideChild in [Windows.LogicalTreeHelper]::GetChildren($asideNode)) { if ($asideChild -is [Windows.DependencyObject]) { & $asideEach $asideChild } } }
+            $asideOld = @{ Slots = $ui.T_Parallel.Text; Help = @(foreach ($node in & $asideEach $ui.HomeDetails) { , @($node, $node.ReadLocalValue($asideHelp)) }) }
+            try {
+            $asidePlace = [Windows.Interop.HwndSourceParameters]::new('Forge self test inspector'); $asidePlace.WindowStyle = 0; $asidePlace.ParentWindow = [IntPtr]::new(-3)
+            $wSource = [Windows.Interop.HwndSource]::new($asidePlace)
+            $asideSizes = @(984, 601), @(1000, 640), @(1344, 861), @(1440, 920)
+            $asideCase = { param([scriptblock]$asideBody) try { & $hubCase $asideBody } finally { $ui.T_Parallel.Text = ''; Set-WSize 1344 861 } }
+            $asideDoor = { Find-WButton 'Details' $ui.HomeDetails }; $asideNoDoor = 'not there yet: the button [Details] of the inspector'
+            # Where the inspector is: beside the tasks with the same top, or below them with the same left side
+            $asideAt = { $main = & $v1Box $ui.HomeMain; $part = & $v1Box $ui.HomeDetails
+                if ($part.Left -ge $main.Right - 0.5 -and [Math]::Abs($part.Top - $main.Top) -le 1) { return 'beside' }; if ($part.Top -ge $main.Bottom - 0.5 -and [Math]::Abs($part.Left - $main.Left) -le 1) { return 'below' }
+                return "at $(& $v1Say $part) with the tasks at $(& $v1Say $main)" }
+            # The least width of a window that has the inspector beside the tasks, to one unit, or 0 when it is there at the smallest size too
+            $asideEdge = { $low = 984; $high = 1344; Set-WSize $low 700; if ((& $asideAt) -ceq 'beside') { return 0 }
+                while ($high - $low -gt 1) { $mid = [Math]::Floor(($low + $high) / 2); Set-WSize $mid 700; if ((& $asideAt) -ceq 'beside') { $high = $mid } else { $low = $mid } }; return $high }
+
+            # The preview as one line: each text in view that holds an option. So a word that is no option and no value of one is found.
+            $asideOptions = { param($asideFrom = $ui.HomeDetails, $asideTop = $root) ((@(Get-WControls $asideFrom ([Windows.Controls.TextBlock]) $asideTop | ForEach-Object { $_.Control.Text } | Where-Object { $_ -cmatch '(^|\s)--?[A-Za-z]' }) -join ' ') -replace '\s+', ' ').Trim() }
+            # the settings that the preview leaves out, each with its reason
+            $asideLeft = { param($asideFrom = $ui.HomeDetails, $asideTop = $root) @(Get-WControls $asideFrom ([Windows.Controls.TextBlock]) $asideTop | ForEach-Object { if ($_.Control.Text -cmatch '\bLeft out: ([^.]*)\.') { $Matches[1] } }) -join ' and ' }
+            $asidePreview = { param([string]$asideWant, [string]$asideGone, [string]$what, $asideFrom = $ui.HomeDetails, $asideTop = $root)
+                $got = & $asideOptions $asideFrom $asideTop; if ($asideWant -and -not $got) { return "$($what): not there yet: the preview of the next start" }; if ($got -cne $asideWant) { "$($what): the preview is [$got], want [$asideWant]" }
+                $got = & $asideLeft $asideFrom $asideTop; if ($got -cne $asideGone) { "$($what): the inspector leaves out [$got], want [$asideGone]" }
+            }
+            # each setting of the next start: its box, its row in the inspector and its option, in the order of the rows
+            $asideSettings = [ordered]@{
+                context = @{ Box = 'CtxBox'; Row = 'HomeCtx'; Option = '-c' }; 'GPU layers' = @{ Box = 'NglBox'; Row = 'HomeLayers'; Option = '-ngl' }; threads = @{ Box = 'ThreadsBox'; Row = 'HomeThreads'; Option = '-t' }
+                slots = @{ Box = 'T_Parallel'; Row = 'HomeSlots'; Option = '-np' }; port = @{ Box = 'PortBox'; Row = 'HomePort'; Option = '--port' }
+            }
+            # Types five texts in this order and looks at the rows, the preview and what it leaves out. The wanted value is '' for a setting that is not set, and '!' for one that is not valid.
+            $asideType = { param([string[]]$asideTyped, [string[]]$asideWanted, [string]$what)
+                $i = 0; foreach ($name in $asideSettings.Keys) { $ui[$asideSettings[$name].Box].Text = $asideTyped[$i++] }; Update-Home; $root.UpdateLayout()
+                $options = [Collections.Generic.List[string]]::new(); $gone = [Collections.Generic.List[string]]::new(); $i = 0
+                foreach ($name in $asideSettings.Keys) {
+                    $want = $asideWanted[$i++]; $row = if ($want -ceq '!') { 'not valid' } elseif ($want) { $want } else { 'default' }
+                    if ($ui[$asideSettings[$name].Row].Text -cne $row) { "$($what): the row [$name] does not say [$row]" }
+                    if ($want -and $want -cne '!') { $options.Add("$($asideSettings[$name].Option) $want") } else { $gone.Add("$name ($(if ($want) { 'not valid' } else { 'not set' }))") }
+                }
+                & $asidePreview ($options -join ' ') ($gone -join ', ') $what
+            }
+
+            # The memory of the inspector as a person meets it, after its heading: each label, then its amount, its bar and what is left, up to the next label. A whole
+            # sentence belongs to all three, such as the one with the time.
+            $asideKinds = [ordered]@{ 'GPU memory' = @{ Label = '(?i)\b(GPU|graphics card)\b.*\b(used|in use)\b'; Color = '#FF7FA8FF' }
+                'Available RAM' = @{ Label = '(?i)^(?=.*\bRAM\b)(?=.*\b(available|free)\b)'; Color = '#FFB79CFF' }; 'Windows commit' = @{ Label = '(?i)\bcommit\b'; Color = '#FFFF8A3D' } }
+            $asideMemory = { param($asideFrom = $ui.HomeDetails, $asideTop = $root)
+                $found = @{ Head = $false; Say = [Collections.Generic.List[string]]::new() }; $now = $null
+                foreach ($entry in Get-WControls $asideFrom ([Windows.FrameworkElement]) $asideTop) {
+                    $item = $entry.Control; if ($item -is [Windows.Controls.ProgressBar]) { if ($now) { $now.Bars.Add($item) }; continue }
+                    if ($item -isnot [Windows.Controls.TextBlock] -or -not $item.Text.Trim()) { continue }; if ($entry.Name -match '^memory$') { $found.Head = $true; continue }; if (-not $found.Head) { continue }
+                    $kind = @($asideKinds.Keys | Where-Object { $item.Text -notmatch '[\d.]' -and $item.Text -match $asideKinds[$_].Label })
+                    if ($kind.Count -eq 1 -and -not $found.ContainsKey($kind[0])) { $now = @{ Texts = [Collections.Generic.List[string]]::new(); Bars = [Collections.Generic.List[object]]::new() }; $found[$kind[0]] = $now }
+                    elseif ($item.Text.Trim().EndsWith('.')) { $found.Say.Add($item.Text) } elseif ($now) { $now.Texts.Add($item.Text) }
+                }
+                return $found
+            }
+            # The amounts of the usual made-up reading: used or free, the total, and the words of what is left. One text alone stands for a source that gives no amount.
+            $asideAmounts = @{ 'GPU memory' = '1.8', '12.0', '10.2 GB free'; 'Available RAM' = '44.0', '64.0', '20.0 GB in use'; 'Windows commit' = '46.0', '128.0', '82.0 GB remaining' }
+            $asideAll = { param([string]$text) $all = @{}; foreach ($kind in $asideKinds.Keys) { $all[$kind] = $text }; $all }
+            $asideIs = { param([string]$what, [hashtable]$asideBut = @{}, $asideFrom = $ui.HomeDetails, $asideTop = $root)
+                $root.UpdateLayout(); $found = & $asideMemory $asideFrom $asideTop; if (-not $found.Head) { return "$($what): not there yet: the part [Memory] of the inspector" }
+                foreach ($kind in $asideKinds.Keys) {
+                    $meter = $found[$kind]; $want = if ($asideBut.ContainsKey($kind)) { $asideBut[$kind] } else { $asideAmounts[$kind] }; if (-not $meter) { "$($what): [$kind] is not there"; continue }
+                    $said = $meter.Texts -join ' | '; $ask = if ($want -is [array]) { "$($want[0]) / $($want[1]) GB | $($want[2])" } else { $want }; if ($said -cne $ask) { "$($what): [$kind] says [$said], want [$ask]" }
+                    if ($want -isnot [array]) { if ($meter.Bars.Count) { "$($what): [$kind] has a bar and no amount" }; continue }
+                    if ($meter.Bars.Count -ne 1) { "$($what): [$kind] has $($meter.Bars.Count) bars"; continue }; $bar = $meter.Bars[0]; $share = 100 * [double]($want[0] -replace ',') / [double]($want[1] -replace ',')
+                    if ($bar.Minimum -ne 0 -or $bar.Maximum -ne 100 -or $bar.IsIndeterminate -or [Math]::Abs($bar.Value - $share) -gt 0.6) { "$($what): the bar of [$kind] is at $($bar.Value) of $($bar.Maximum), want $([Math]::Round($share, 1))" }
+                    if ([string]$bar.Foreground.Color -cne $asideKinds[$kind].Color) { "$($what): the bar of [$kind] has the color $($bar.Foreground.Color)" }; if ($bar.ActualHeight -lt 5 -or $bar.ActualWidth -lt 150) { "$($what): the bar of [$kind] is $(& $v1Num $bar.ActualWidth) by $(& $v1Num $bar.ActualHeight)" }
+                    $name = Get-WName $bar; $help = Get-WHelp $bar; $word = ($kind -split ' ' | Where-Object { $_ -cin 'GPU', 'RAM', 'commit' })
+                    if ($name -notmatch "\b$word\b" -and -not ($word -ceq 'GPU' -and $name -match '\bgraphics card\b')) { "$($what): a screen reader gets the name [$name] for the bar of [$kind]" }
+                    foreach ($part in "$($want[0]) / $($want[1]) GB", $want[2]) { if (-not $help.Contains($part)) { "$($what): a screen reader does not get [$part] with the bar of [$kind]" } }
+                }
+            }
+            # The time of the reading and the age of its request, one time for all three amounts, and again with each bar for a screen reader. No sentence has both.
+            $asideTime = { param([string]$what, [string]$asideAge, [bool]$asideLate, $asideFrom = $ui.HomeDetails, $asideTop = $root)
+                $found = & $asideMemory $asideFrom $asideTop; $times = @($found.Say | Where-Object { $_.Contains('UTC') }); if ($times.Count -ne 1) { return "$($what): $($times.Count) texts give the time of the reading, want 1" }
+                $told = [ordered]@{ 'the text' = $times[0] }; foreach ($kind in $asideKinds.Keys) { if ($found[$kind].Bars.Count) { $told["the bar of [$kind]"] = Get-WHelp $found[$kind].Bars[0] } }
+                foreach ($where in $told.Keys) {
+                    $parts = @(($told[$where] -replace '\s+', ' ') -split '(?<=\.) '); $late = @($parts | Where-Object { $_ -match '\bolder than a minute\b' }).Count
+                    if (@($parts | Where-Object { $_ -cmatch "^Requested $asideAge ago\.$" }).Count -ne 1) { "$($what): $where does not tell the age [$asideAge] of the request by itself" }; if (@($parts | Where-Object { $_ -ceq 'Reading started at 03:04:05 UTC.' }).Count -ne 1) { "$($what): $where does not tell the time of the reading by itself" }
+                    if ($late -ne [int]$asideLate) { "$($what): $where tells of a request older than a minute $late times, want $([int]$asideLate)" }
+                }
+            }
+            # Home of Developer after one reading in System resources, which is closed again
+            $asideRead = { param([hashtable]$asideParts = @{}) $no = @(& $hubShow 'Developer' $asideParts); if ($no) { return $no }; Invoke-WPress (& $hubButton 'resources' 'Workspace'); if (& $hubPart 'resources') { return 'System resources did not close' }; Update-Home; $root.UpdateLayout() }
+
+            Test-WCase 'W-V2-inspector-control' 'the measures of the inspector accept a made-up one that is right, also with no amount, and find an option too many, a reason that is missing, a wrong amount, unit, bar, color or help, a meter that is not there, a time that is told two times or not, and a wrong place' {
+                $root = $null; $board = '<StackPanel ' + $v1Space + ' Width="240"><TextBlock x:Name="head0" Text="Preview of the next start"/><TextBlock x:Name="options" Text="-c 4096 -ngl auto"/><TextBlock x:Name="left" Text="Some settings only. Left out: threads (not valid), slots (not set)."/>' +
+                    '<TextBlock x:Name="head" Text="MEMORY" AutomationProperties.Name="Memory"/>' + (@(foreach ($row in @('gpu', 'GPU used', '1.8 / 12.0 GB', '10.2 GB free', 15, '#7FA8FF'), @('ram', 'RAM available', '44.0 / 64.0 GB', '20.0 GB in use', 68.75, '#B79CFF'), @('commit', 'Windows commit', '46.0 / 128.0 GB', '82.0 GB remaining', 35.94, '#FF8A3D')) {
+                        "<StackPanel x:Name='$($row[0])'><TextBlock Text='$($row[1])'/><TextBlock x:Name='$($row[0])Says' Text='$($row[2])'/><ProgressBar x:Name='$($row[0])Bar' Height='6' Maximum='100' Value='$($row[4])' Foreground='$($row[5])' AutomationProperties.Name='$($row[1])'" +
+                        " AutomationProperties.HelpText='$($row[2]), $($row[3]). Requested 5 s ago. Reading started at 03:04:05 UTC.'/><TextBlock x:Name='$($row[0])Rest' Text='$($row[3])'/></StackPanel>" }) -join '') + '<TextBlock x:Name="say" TextWrapping="Wrap" Text="Requested 5 s ago. Reading started at 03:04:05 UTC."/></StackPanel>'
+                $none = { foreach ($name in 'gpu', 'ram', 'commit') { $bits["$($name)Says"].Text = 'Not read yet'; $bits["$($name)Bar"].Visibility = 'Collapsed'; $bits["$($name)Rest"].Visibility = 'Collapsed' }; $bits.say.Text = 'Details reads it.'; $but = & $asideAll 'Not read yet' }
+                foreach ($trial in @(
+                    @('the right one', { }, ''), @('the right one with no amount', $none, 'made-up: 0 texts give the time'), @('a bar with no amount', { . $none; $bits.ramBar.Visibility = 'Visible' }, '[Available RAM] has a bar and no amount'),
+                    @('an option too many', { $bits.options.Text = 'llama-server -c 4096 -ngl auto' }, 'the preview is ['), @('an option in a text of its own', { $bits.head0.Text = '-m made-up' }, 'the preview is ['), @('no preview', { $bits.options.Text = '' }, 'not there yet: the preview'),
+                    @('no reason', { $bits.left.Text = 'Some settings only.' }, 'the inspector leaves out []'), @('no memory', { $bits.head.Text = 'Other'; [Windows.Automation.AutomationProperties]::SetName($bits.head, '') }, 'not there yet: the part [Memory]'),
+                    @('another unit', { $bits.gpuSays.Text = '1.8 / 12.0 GiB' }, '[GPU memory] says ['), @('two amounts in the place of each other', { $bits.ramSays.Text = '46.0 / 128.0 GB'; $bits.commitSays.Text = '44.0 / 64.0 GB' }, '[Available RAM] says ['),
+                    @('a 0 that nothing gave', { . $none; $bits.commitSays.Text = '0.0 / 0.0 GB' }, '[Windows commit] says ['), @('no words for what is left', { $bits.gpuRest.Visibility = 'Collapsed' }, '[GPU memory] says ['), @('a meter that is gone', { $bits.ram.Visibility = 'Collapsed' }, '[Available RAM] is not there'),
+                    @('no bar', { $bits.ramBar.Visibility = 'Collapsed' }, '[Available RAM] has 0 bars'), @('a bar of another amount', { $bits.commitBar.Value = 64 }, 'the bar of [Windows commit] is at 64'), @('a bar of another color', { $bits.gpuBar.Foreground = '#FF8A3D' }, 'the bar of [GPU memory] has the color'),
+                    @('a thin bar', { $bits.gpuBar.Height = 2 }, 'the bar of [GPU memory] is 240 by 2'), @('a bar with no help', { $bits.commitBar.ClearValue($asideHelp) }, 'does not get [82.0 GB remaining]'), @('a bar with another name', { [Windows.Automation.AutomationProperties]::SetName($bits.gpuBar, 'Made-up') }, 'gets the name [Made-up]'),
+                    @('two times', { $bits.gpuRest.Text = 'Read at 03:04:05 UTC.' }, '2 texts give the time'), @('no age', { $bits.say.Text = 'Reading started at 03:04:05 UTC.' }, 'does not tell the age'), @('another age', { $bits.say.Text = 'Requested 6 s ago. Reading started at 03:04:05 UTC.' }, 'does not tell the age'),
+                    @('one sentence with both', { $bits.say.Text = 'Requested 5 s ago, read at 03:04:05 UTC.' }, 'does not tell the time of the reading by itself'), @('told as old', { $bits.say.Text += ' The request is older than a minute.' }, 'older than a minute 1 times'))) {
+                    $root = [Windows.Markup.XamlReader]::Parse($board); $bits = @{}; foreach ($name in 'head0', 'options', 'left', 'head', 'say') { $bits[$name] = $root.FindName($name) }; foreach ($name in 'gpu', 'ram', 'commit') { foreach ($end in '', 'Says', 'Bar', 'Rest') { $bits["$name$end"] = $root.FindName("$name$end") } }
+                    $but = @{}; . $trial[1]; Set-WSize 240 600
+                    $found = @(& $asidePreview '-c 4096 -ngl auto' 'threads (not valid), slots (not set)' 'made-up' $root $root; & $asideIs 'made-up' $but $root $root; & $asideTime 'made-up' '5 s' $false $root $root) -join ' ; '
+                    if (& $v1Miss $found $trial[2]) { "$($trial[0]): saw [$found], want [$($trial[2])]" }
+                }
+                $root = [Windows.Controls.Canvas]::new(); $main = [Windows.Controls.Border]::new(); $part = [Windows.Controls.Border]::new(); foreach ($item in $main, $part) { $item.Width = 200; $item.Height = 100; [void]$root.Children.Add($item) }; $ui = @{ HomeMain = $main; HomeDetails = $part }
+                foreach ($trial in @(@(0, 200), 'beside'), @(@(100, 0), 'below'), @(@(0, 150), 'at 150 to 350*'), @(@(60, 0), 'at 0 to 200*'), @(@(100, 50), 'at 50 to 250*')) {
+                    [Windows.Controls.Canvas]::SetTop($part, $trial[0][0]); [Windows.Controls.Canvas]::SetLeft($part, $trial[0][1]); Set-WSize 800 600; $got = & $asideAt; if ($got -cnotlike $trial[1]) { "a part at $($trial[0] -join ', ') is [$got], want [$($trial[1])]" }
+                }
+            }
+
+            Test-WCase 'W-V2-inspector-place' 'in Developer the inspector is below the tasks at the two small sizes and beside them at the two large ones; it changes its place at one width, the same on the way up and down, and at both sides of that width all of Home fits, the keyboard goes its way and the focus stays' { & $asideCase {
+                $no = @(& $hubWith 'Developer' @()); if ($no) { return $no }; $stay = Find-WButton 'Edit settings'; Set-WFocus $stay; Clear-WCalls; $work = Get-WWork
+                foreach ($size in $asideSizes) { Set-WSize $size[0] $size[1]; $want = if ($size[0] -le 1000) { 'below' } else { 'beside' }; $at = & $asideAt; if ($at -cne $want) { "$($size -join 'x'): the inspector is $at, want $want" } }
+                $places = @{}; $list = @(for ($wide = 984; $wide -le 1440; $wide += 24) { $wide })
+                foreach ($way in 'up', 'down') {
+                    if ($way -ceq 'down') { [array]::Reverse($list) }; $last = ''; $turns = 0
+                    foreach ($wide in $list) {
+                        Set-WSize $wide 700; $at = & $asideAt; if ($last -and $at -cne $last) { $turns++ }; $last = $at
+                        if ($way -ceq 'up') { $places[$wide] = $at } elseif ($places[$wide] -cne $at) { "$($wide): $at on the way down and $($places[$wide]) on the way up" }
+                    }
+                    if ($turns -ne 1) { "on the way $way the place changed $turns times, want 1" }
+                }
+                $edge = & $asideEdge; if ($edge) {
+                    foreach ($wide in ($edge - 1), $edge) {
+                        Set-WSize $wide 861; $at = & $asideAt; if ($at -cne $(if ($wide -eq $edge) { 'beside' } else { 'below' })) { "$($wide): the inspector is $at" }; $task = & $v1Box $ui.HomeMain; $part = & $v1Box $ui.HomeDetails
+                        if ($at -ceq 'below' -and [Math]::Abs($part.Right - ($task.Right - 14)) -gt 1) { "$($wide): the inspector ends at $(& $v1Num $part.Right) and the tasks at $(& $v1Num ($task.Right - 14))" }
+                        Get-WFitProblems $ui.PageHome | ForEach-Object { "$($wide): $_" }; $path = @(Get-WTabPath $ui.PageHome); Get-WKeyProblems $path | ForEach-Object { "$($wide): $_" }; if (($path[-2..-1] | ForEach-Object Name) -join ',' -cne 'Edit settings,Details') { "$($wide): Tab ends with [$(($path[-2..-1] | ForEach-Object Name) -join ',')]" }
+                        $asideNote.Add("place, a window $wide wide: $at, the tasks $(& $v1Num $task.Width) wide and the inspector $(& $v1Num $part.Width) by $(& $v1Num $part.Height)")
+                    }
+                }
+                if (-not [object]::ReferenceEquals((Get-WFocus), $stay)) { 'the focus moved' }; Compare-WWork $work; Get-WCallProblems; & $hubAsks 0 'all the sizes'
+            } }
+            Test-WCase 'W-V2-inspector-rest' 'Home of Developer comes to rest at each new size, at both sides of the width where the inspector changes its place: the sizes change a few times at most and then no more, a second pass and one more measure change nothing, and one step of the room of a scroll bar gives the right sizes at once' { & $asideCase {
+                $no = @(& $hubWith 'Developer' @()); if ($no) { return $no }; Clear-WCalls; $edge = & $asideEdge; if (-not $edge) { return 'the inspector is beside the tasks at the smallest size too' }
+                $runs = @{ Times = 0 }; $count = [Windows.SizeChangedEventHandler]{ param($sender, $e) $runs.Times++ }; $told = [Collections.Generic.List[string]]::new(); $seat = & $v1Seat 'home'
+                try {
+                    foreach ($part in $ui.HomeMain, $ui.HomeDetails) { $part.Add_SizeChanged($count) }
+                    foreach ($step in @(984, 601), @(1440, 920), @(984, 601), @(($edge - 1), 861), @($edge, 861), @(($edge - 1), 861), @($edge, 601), @($edge, 2400), @(($edge - 1), 601)) {
+                        $at = $step -join 'x'; $runs.Times = 0; Set-WSize $step[0] $step[1]; $told.Add("$at $($runs.Times)"); if ($runs.Times -gt 10) { "$($at): $($runs.Times) new sizes" }
+                        $want = if ($step[0] -ge $edge) { 'beside' } else { 'below' }; $place = & $asideAt; if ($place -cne $want) { "$($at): the inspector is $place, want $want" }
+                        $was = & $v1Say (& $v1Box $ui.HomeDetails); $runs.Times = 0; foreach ($n in 1..3) { foreach ($part in $ui.PageHome, $ui.HomeMain, $ui.HomeDetails) { $part.InvalidateMeasure() }; $root.UpdateLayout() }; if ($runs.Times) { "$($at): $($runs.Times) new sizes with no new size of the window" }
+                        $v1Tall = @{ Times = 0 }; & $v1Twice $seat.Page $seat.Part $seat.Shapes $seat.Sized $at; $is = & $v1Say (& $v1Box $ui.HomeDetails); if ($is -cne $was) { "$($at): a second pass moves the inspector from $was to $is" }
+                    }
+                } finally { foreach ($part in $ui.HomeMain, $ui.HomeDetails) { $part.Remove_SizeChanged($count) } }
+                foreach ($room in 984, $edge) { $high, $low = & $v1Heights $room; if ($low -lt 601) { "$($room): the lowest window shows all of Home" } else { & $v1Step (& $v1Seat 'home') $room $high $low "Developer $room" $false } }
+                Get-WCallProblems; $asideNote.Add("rest, the least width with the inspector beside the tasks is $edge; new sizes of the two parts for each new size of the window: $($told -join ', ')")
+            } }
+
+            Test-WCase 'W-V2-inspector-preview' 'the inspector of Developer shows the values of the next start as options in the order of its rows, with a label and in letters of one width, names the settings that it leaves out, and says that this is not the whole command' { & $asideCase {
+                $no = @(& $hubWith 'Developer' @()); if ($no) { return $no }; Clear-WCalls
+                foreach ($trial in @(@('the first values', @('4096', 'auto', '2', '', '8080')), @('all five', @('32768', '33', '12', '4', '8081')), @('the largest and the least', @('131072', 'all', '-1', '256', '65535')), @('only the port', @('', '', '', '', '1234')))) { & $asideType $trial[1] $trial[1] $trial[0] }
+                & $asideType @('4096', 'auto', '2', '', '8080') @('4096', 'auto', '2', '', '8080') 'the first values again'; $texts = @(Get-WControls $ui.HomeDetails ([Windows.Controls.TextBlock]) | ForEach-Object Control)
+                if (-not @($texts | Where-Object { $_.Text -ceq 'Preview of the next start' }).Count) { 'the preview has no label [Preview of the next start]' }; if (-not @($texts | Where-Object { $_.Text -cmatch '\bnot the whole command\b' }).Count) { 'nothing says that the preview is not the whole command' }
+                foreach ($line in $texts | Where-Object { $_.Text -cmatch '(^|\s)--?[A-Za-z]' }) {
+                    if ($line.FontFamily.Source -notmatch 'Mono|Consolas') { "the preview has the font [$($line.FontFamily.Source)]" }; if (-not ($line.LineHeight -ge 1.3 * $line.FontSize)) { "the lines of the preview are $($line.LineHeight) high for letters of $($line.FontSize)" }
+                }
+                Get-WCallProblems; & $hubAsks 0 'the preview'
+            } }
+            Test-WCase 'W-V2-inspector-guard' 'a value that is missing or not valid is left out with its reason and never shown as it was typed, a valid one is shown in one form, and no key, no path, no other option and nothing else that was typed is in a text, a name, a help text, a tip or a value of the inspector, also not in a part that is hidden' { & $asideCase {
+                $no = @(& $hubWith 'Developer' @()); if ($no) { return $no }; Clear-WCalls; $usual = '4096', 'auto', '2', '4', '8080'; $other = -join [char[]](0x664, 0x660, 0x669, 0x666)
+                foreach ($trial in @(@(0, '', '', 'nothing'), @(0, '0', '0', '0'), @(0, ' 04096 ', '4096', 'a 0 and spaces around'), @(0, '-5', '!', 'less than 0'), @(0, '8k', '!', 'a letter'), @(0, $other, '!', 'digits of another script'), @(0, '12345678901', '!', '11 digits'), @(0, '4096 --host 0.0.0.0', '!', 'another option'),
+                    @(1, '', '', 'nothing'), @(1, 'ALL', 'all', 'large letters'), @(1, '007', '7', 'two 0'), @(1, '-1', '-1', 'the least number'), @(1, '-2', '!', 'too small'), @(1, 'auto,all', '!', 'two words'), @(1, "auto`n--api-key $hubSecret", '!', 'a second line'), @(1, $hubPrivate, '!', 'a path'),
+                    @(2, '', '', 'nothing'), @(2, '+8', '!', 'a sign'), @(2, '8.5', '!', 'a part of a number'), @(2, $hubSecret, '!', 'a key'), @(3, '1', '1', 'the least number'), @(3, '04', '4', 'a 0'), @(3, '0', '!', '0'), @(3, '257', '!', 'too large'), @(3, '-1', '!', 'less than 0'),
+                    @(4, '', '!', 'nothing'), @(4, '08080', '8080', 'a 0'), @(4, '0', '!', '0'), @(4, '70000', '!', 'too large'), @(4, '8080@made-up-value-92', '!', 'a host'))) {
+                    $typed = @($usual); $typed[$trial[0]] = $trial[1]; $want = @($usual); $want[$trial[0]] = $trial[2]; & $asideType $typed $want "$(@($asideSettings.Keys)[$trial[0]]), $($trial[3])"
+                }
+                # all at once, with a private text in each box that the inspector looks at and in two that it does not
+                $ui.ExtraBox.Text = "--api-key $hubSecret --host 10.9.8.7 --chat-template-file $($hubPrivate)made-up-file-18.txt"; $ui.MoeBox.Text = 'made-up-value-92'
+                & $asideType @("4096 --api-key $hubSecret", $hubPrivate, 'https://made-up-value-92/', "$hubSecret", "8080 $($hubPrivate)a.gguf") @('!', '!', '!', '!', '!') 'a private text in each box'
+                $nodes = @(& $asideEach $ui.HomeDetails); $said = @(foreach ($node in $nodes) {
+                    foreach ($name in 'Text', 'Content', 'ToolTip', 'Tag', 'Title') { if ($node.PSObject.Properties[$name] -and $node.$name -is [string]) { $node.$name } }
+                    if ($node -is [Windows.UIElement]) { Get-WName $node; Get-WHelp $node; $peer = Get-WPeer $node; if ($peer) { $peer.GetItemStatus(); $value = $peer.GetPattern([Windows.Automation.Peers.PatternInterface]::Value); if ($value) { [string]$value.Value } } }
+                    foreach ($name in 'GetName', 'GetHelpText', 'GetItemStatus', 'GetAutomationId') { [Windows.Automation.AutomationProperties]::$name($node) } }) -join ' | '
+                & $hubLeaks $said 'the inspector'; foreach ($mark in '10.9.8.7', '--host', '--api-key', '--chat-template', 'gguf', [string]$ui.ModelBox.SelectedItem.Path) { if ($mark -and $said.Contains($mark)) { "the inspector: [$(if ($mark -match '\\') { 'the path of the model' } else { $mark })] is shown" } }
+                $doors = @($nodes | Where-Object { $_ -is [Windows.Controls.Primitives.ButtonBase] } | ForEach-Object { Get-WName $_ }) -join ','; if ($doors -cne 'Edit settings,Details') { "the inspector has the buttons [$doors], want [Edit settings,Details]" }
+                foreach ($node in $nodes) { if ($node -is [Windows.Controls.Primitives.TextBoxBase] -or $node -is [Windows.Controls.Primitives.Selector] -or $node -is [Windows.Documents.Hyperlink] -or $node.ContextMenu) { "the inspector has a $($node.GetType().Name) that takes text, copies it or leads away" } }
+                Get-WCallProblems; & $hubAsks 0 'the values'
+            } }
+            Test-WCase 'W-V2-inspector-next' 'the inspector keeps the next start apart from a server that runs now: with a server that Forge did not start and with one that loads it says so and still shows the settings of the next start, and with no server it says that the next start uses them' { & $asideCase {
+                $no = @(& $hubWith 'Developer' @()); if ($no) { return $no }
+                $asideHint = { param([string]$what, [string]$want) Update-Home; $root.UpdateLayout()
+                    $got = @(Get-WControls $ui.HomeDetails ([Windows.Controls.TextBlock]) | ForEach-Object { $_.Control.Text } | Where-Object { $_ -cmatch '\bnext start\b' -and $_ -cne 'Preview of the next start' }) -join ' | '
+                    if ($got -cne $want) { "$($what): the inspector says [$got], want [$want]" }; & $asidePreview '-c 4096 -ngl auto -t 2 --port 8080' 'slots (not set)' $what }
+                $free = 'The next start uses these values.'; $runs = 'For the next start, not for the server that runs now.'
+                & $asideHint 'no server' $free; & $serverIs $true; & $asideHint 'a server from outside' $runs; & $serverIs $false; & $asideHint 'the server ended' $free
+                $script:external = $false; Set-State 'Loading' 'Loading'; & $asideHint 'a server that loads' $runs; Set-State 'Ready' 'Ready'; & $asideHint 'a server of Forge' $runs; Set-State 'Stopped' 'Stopped'; & $asideHint 'the server stopped' $free
+            } }
+
+            $asideZeros = @{ 'GPU memory' = '0.0', '12.0', '12.0 GB free'; 'Available RAM' = '0.0', '64.0', '64.0 GB in use'; 'Windows commit' = '0.0', '128.0', '128.0 GB remaining' }
+            $asideTwo = '0, Made-Up GPU A, 1843, 12288', '1, Made-Up GPU B, 5000, 24576'
+            $asideTells = { param([string]$what, [string]$want) $found = & $asideMemory; if ($found.Say -cnotcontains $want) { "$($what): the inspector says [$($found.Say -join ' | ')], want [$want]" } }
+            Test-WCase 'W-V2-inspector-meters' 'the inspector shows the GPU memory in use, the available RAM and the Windows commit, each of its total with a unit, a bar of its own color, what is left and the same words for a screen reader; one source with no number leaves the other two, a real 0 is a number, and two graphics cards are a count' { & $asideCase {
+                $no = @(& $asideRead); if ($no) { return $no }; & $asideIs 'the usual reading'
+                foreach ($one in $hubPieces.Keys) {
+                    $piece = $hubPieces[$one]; $given = @{}
+                    foreach ($bad in $piece.Bad[0], $piece.Bad[2]) { $given[$piece.Name] = $bad.Is; $no = @(& $asideRead $given); if ($no) { return $no }; $but = @{}; $but[$piece.Card] = 'Unavailable'; & $asideIs "$one with no number" $but }
+                    $given[$piece.Name] = $piece.Zero; $no = @(& $asideRead $given); if ($no) { return $no }; $but = @{}; $but[$piece.Card] = $asideZeros[$piece.Card]; & $asideIs "$one at 0" $but
+                }
+                $no = @(& $asideRead @{ Gpu = $asideTwo }); if ($no) { return $no }; & $asideIs 'two graphics cards' @{ 'GPU memory' = '2 devices' }; & $asideTells 'two graphics cards' 'Details shows each one.'
+                if (@(& $sheetWords $ui.HomeDetails) -cmatch 'Made-Up GPU') { 'the inspector names a graphics card' }; Get-WCallProblems
+            } }
+            Test-WCase 'W-V2-inspector-state' 'before a reading, while System resources reads and after a reading that failed the inspector says so in the place of each amount, with no number and no bar, and tells what Details does' { & $asideCase {
+                $no = @(& $hubWith 'Developer' @()); if ($no) { return $no }; & $asideIs 'before a reading' (& $asideAll 'Not read yet'); & $asideTells 'before a reading' 'Details opens System resources and reads it.'
+                $no = @(& $hubOpen 'Developer' 'resources'); if ($no) { return $no }; Update-Home; & $asideIs 'while it reads' (& $asideAll 'Reading now'); & $asideTells 'while it reads' 'Forge reads the memory now.'
+                $ask = $script:wLog.Hub.Requests[-1]; $ask.Failed = $true; $ask.IsCompleted = $true; $no = @(& $hubTick); if ($no) { return $no }; Update-Home; & $asideIs 'it failed, under the open view' (& $asideAll 'Unavailable')
+                Invoke-WPress (& $hubButton 'resources' 'Workspace'); Update-Home; & $asideIs 'it failed' (& $asideAll 'Unavailable'); & $asideTells 'it failed' 'The last reading failed. Details tries again.'
+                $no = @(& $hubWith 'Developer' @()); if ($no) { return $no }; $script:wLog.Hub.Throw = $true; $no = @(& $hubOpen 'Developer' 'resources'); if ($no) { return $no }; Invoke-WPress (& $hubButton 'resources' 'Workspace'); Update-Home; & $asideIs 'no reader' (& $asideAll 'Unavailable'); & $asideTells 'no reader' 'The last reading failed. Details tries again.'
+            } }
+            Test-WCase 'W-V2-inspector-age' 'the inspector tells when the reading started and how old its request is, one time for all three amounts and with each bar for a screen reader, warns after one minute and not before, and lets the reading go at three minutes, not before, and when the state changes, also when it changes back' { & $asideCase {
+                $no = @(& $asideRead); if ($no) { return $no }; $start = [long]$script:wLog.Hub.Clock
+                foreach ($step in @(5000, '5 s', $false), @(59999, '59 s', $false), @(60000, '1 min', $false), @(60001, '1 min', $true), @(179999, '2 min', $true)) {
+                    $script:wLog.Hub.Clock = $start + $step[0]; $no = @(& $hubTick); if ($no) { return $no }; Update-Home; & $asideIs "$($step[0]) ms"; & $asideTime "$($step[0]) ms" $step[1] $step[2]
+                }
+                $script:wLog.Hub.Clock = $start + 180000; Update-Home; & $asideIs '180000 ms' (& $asideAll 'Not read yet'); $no = @(& $hubTick); if ($no) { return $no }; Update-Home; & $asideIs '180000 ms and the timer' (& $asideAll 'Not read yet')
+                if (@((& $asideMemory).Say | Where-Object { $_.Contains('UTC') }).Count) { 'the time of the reading stays after three minutes' }
+                $no = @(& $asideRead); if ($no) { return $no }; Set-State 'Loading' 'Loading'; Update-Home; & $asideIs 'another state' (& $asideAll 'Not read yet'); Set-State 'Stopped' 'Stopped'; Update-Home; & $asideIs 'the state of before again' (& $asideAll 'Not read yet')
+                & $hubAsks 1 'the time and the state'
+            } }
+
+            Test-WCase 'W-V2-inspector-asks' 'Home of Developer asks for no memory when it opens, when it is drawn again and when its size or the layout changes, and makes no part again; Details asks one time; more drawings and another layout ask no more; and an answer that comes after the view closed or for another state changes nothing' { & $asideCase {
+                $no = @(& $hubWith 'Developer' @()); if ($no) { return $no }; $parts = @(& $asideEach $ui.HomeDetails)
+                foreach ($n in 1..3) { Update-Home; & $hubTick }; foreach ($size in $asideSizes) { Set-WSize $size[0] $size[1]; Update-Home }
+                foreach ($to in 'Normal', 'Simple', 'Developer') { $no = @(Select-WLayout $to); if ($no) { return $no }; Update-Home; & $hubTick }; $no = @(Open-WPage 'Server'; & $hubTick; Enter-WHome 'Developer'; & $hubTick); if ($no) { return $no }
+                & $hubAsks 0 'Home, its drawings, sizes and layouts'; $now = @(& $asideEach $ui.HomeDetails)
+                if ($now.Count -ne $parts.Count -or @(for ($i = 0; $i -lt $parts.Count; $i++) { if (-not [object]::ReferenceEquals($now[$i], $parts[$i])) { $i } }).Count) { 'a drawing made parts of the inspector again' }
+                $open = { $door = & $asideDoor; if (-not $door) { return $asideNoDoor }; Set-WFocus $door; & $goneBy $door 'reader' ([long][Environment]::TickCount + 60000); $root.UpdateLayout(); if (-not (& $hubPart 'resources')) { 'System resources did not open' } }
+                $no = @(& $open); if ($no) { return $no }; & $hubAsks 1 'Details'; foreach ($n in 1..3) { & $hubTick; Update-Home }; foreach ($to in 'Normal', 'Developer') { $no = @(Select-WLayout $to); if ($no) { return $no }; & $hubTick }; & $hubAsks 1 'more drawings and another layout'
+                Invoke-WPress (& $hubButton 'resources' 'Workspace'); if (& $hubPart 'resources') { return 'System resources did not close' }; $no = @(& $hubSay); if ($no) { return $no }; Update-Home
+                & $hubAsks 1 'an answer after the view closed'; & $asideIs 'an answer after the view closed' (& $asideAll 'Not read yet')
+                $no = @(& $hubWith 'Developer' @(); & $open); if ($no) { return $no }; Set-State 'Loading' 'Loading'; & $hubTick; $no = @(& $hubSay); if ($no) { return $no }; Update-Home
+                & $hubAsks 1 'an answer for another state'; & $asideIs 'an answer for another state' (& $asideAll 'Not read yet'); Set-State 'Stopped' 'Stopped'
+            } }
+            Test-WCase 'W-V2-inspector-stale' 'a late click of Details does nothing under the view of the layouts, under Quick actions, under the list of models, while System resources is open, in the tray, after another page opened and after a change to another layout' { & $asideCase {
+                foreach ($place in @(@('the view of the layouts', { if (-not (& $openChooser)) { 'the view did not open' } }), @('Quick actions', { & $sheetOpen 'Developer' 'actions' $false }), @('the list of models', { & $sheetOpen 'Developer' 'model' $false }),
+                    @('System resources', { & $hubOpen 'Developer' 'resources' }), @('the tray', { & $entryHide }), @('another page', { Open-WPage 'Update' }), @('another layout', { Select-WLayout 'Normal' }))) {
+                    $no = @(& $hubWith 'Developer' @()); if ($no) { return $no }; $door = & $asideDoor; if (-not $door) { return $asideNoDoor }
+                    $no = @(& $place[1]); if ($no) { return $no }; $asked = $script:wLog.Hub.Asked; $view = [string]$script:homeView
+                    & $entryNothing { & $goneBy $door 'reader' ([long][Environment]::TickCount + 60000); $root.UpdateLayout() } $place[0]; & $hubAsks $asked $place[0]; if ([string]$script:homeView -cne $view) { "$($place[0]): the open view changed from [$view] to [$script:homeView]" }
+                    foreach ($last in 'activity', 'resources') { Invoke-WPress (& $hubButton $last 'Workspace') }; foreach ($kind in 'actions', 'model') { Invoke-WPress (& $sheetButton $kind $sheetNames[$kind].Out) }; Invoke-WPress (Find-WButton 'Done' $root); if ($place[0] -ceq 'the tray') { & $entryShow }
+                }
+            } }
+            Test-WCase 'W-V2-inspector-way' 'Details opens System resources by a screen reader, by the mouse and by both keys, with one reading and the focus in it, and System resources has no Details of its own; Escape and Workspace go back to Details on Home, which then has the reading; the work, the boxes and the model stay as they were, also with another model that was only marked' { & $asideCase {
+                foreach ($way in @('reader', 'Escape'), @('mouse', 'Workspace'), @('Return', 'Escape'), @('Space', 'Workspace')) {
+                    $no = @(& $hubWith 'Developer' @()); if ($no) { return $no }; $door = & $asideDoor; if (-not $door) { return $asideNoDoor }; $no = @(& $sheetOn $door 'the button [Details]'); if ($no) { return $no }
+                    Set-WFocus $door; $work = Get-WWork; $time = [long][Environment]::TickCount + 60000; $said = "$($way[0]) and $($way[1])"
+                    & $sheetQuiet { & $goneBy $door $way[0] $time; $root.UpdateLayout() } "$($said): the way in"; $part = & $hubPart 'resources'; if (-not $part) { "$($said): System resources did not open"; continue }
+                    & $hubAsks 1 $said; $focus = Get-WFocus; if (-not $focus -or -not $part.IsAncestorOf($focus)) { "$($said): the focus is not in System resources" }; if (Find-WButton 'Details' $part) { "$($said): System resources has a button [Details]" }
+                    $no = @(& $hubSay); if ($no) { return $no }; & $sheetQuiet { if ($way[1] -ceq 'Escape') { & $sheetKey $focus 'Escape' $time } else { & $goneBy (& $hubButton 'resources' 'Workspace') 'reader' $time } } "$($said): the way back"
+                    if (& $hubPart 'resources') { "$($said): System resources stays open" }; if (-not [object]::ReferenceEquals((Get-WFocus), $door)) { "$($said): the focus is not back on Details" }
+                    Update-Home; & $asideIs "$said, back on Home"; Compare-WWork $work | ForEach-Object { "$($said): $_" }; & $hubAsks 1 "$said, back on Home"
+                }
+                $look = { "$(& $asideOptions) / $(& $asideLeft) / $(@(foreach ($name in 'HomeEngine', 'HomeCtx', 'HomeLayers', 'HomeThreads', 'HomeSlots', 'HomePort') { $ui[$name].Text }) -join ',')" }
+                $no = @(& $hubWith 'Developer' @(); & $sheetOpen 'Developer' 'model' $false); if ($no) { return $no }; $was = & $look; $model = $ui.ModelBox.SelectedItem; $rows = @(& $sheetRows); if ($rows.Count -lt 2) { return "the list has $($rows.Count) rows, want 2 or more" }
+                $rows[-1].IsSelected = $true; Update-Home; $root.UpdateLayout(); if ((& $look) -cne $was -or -not [object]::ReferenceEquals($ui.ModelBox.SelectedItem, $model)) { 'a model that is only marked changed the inspector or the model' }
+                Invoke-WPress (& $sheetButton 'model' 'Cancel'); Update-Home; if ((& $look) -cne $was -or -not [object]::ReferenceEquals($ui.ModelBox.SelectedItem, $model)) { 'Cancel changed the inspector or the model' }
+            } }
+            Test-WCase 'W-V2-inspector-held' 'a press or a key of Details from before Forge went to the tray and a held key do nothing after the window came back, and a new one opens System resources with one reading' { & $asideCase {
+                foreach ($by in 'mouse', 'Return', 'Space', 'held Return', 'held Space') {
+                    $no = @(& $hubWith 'Developer' @()); if ($no) { return $no }; $time = [long][Environment]::TickCount + $(if ($by.StartsWith('held')) { 60000 } else { -5000 }); $no = @(& $entryWait $entryTurn); if ($no) { return $no }
+                    $door = & $asideDoor; if (-not $door) { return $asideNoDoor }; & $entryNothing { & $press $door $by $time } $by; & $hubAsks 0 $by; if (& $hubPart 'resources') { "$($by): System resources opened"; Invoke-WPress (& $hubButton 'resources' 'Workspace') }
+                }
+                foreach ($by in 'mouse', 'Return', 'Space') {
+                    $no = @(& $hubWith 'Developer' @(); & $entryTurn); if ($no) { return $no }; $door = & $asideDoor; if (-not $door) { return $asideNoDoor }; $time = [long][Environment]::TickCount + 60000
+                    & $press $door $by $time; $root.UpdateLayout(); if (-not (& $hubPart 'resources')) { "a new $($by): System resources did not open" }; & $hubAsks 1 "a new $by"; Invoke-WPress (& $hubButton 'resources' 'Workspace')
+                }
+            } }
+            Test-WCase 'W-V2-inspector-look' 'the inspector is whole and readable with the usual reading, large amounts, a 0 in each, two graphics cards, no reading, one that failed, one that is old and with long words, at a small and at a large size, and in a window of 1344 by 861 the usual reading is in view with no scrolling' { & $asideCase {
+                $large = @{ Gpu = '0, Made-Up GPU A, 999999, 1048576'; Commit = [pscustomobject]@{ CommittedBytes = [uint64](1000 * 1GB); CommitLimit = [uint64](2048 * 1GB) }; Ram = [pscustomobject]@{ FreePhysicalMemory = [uint64](900 * 1MB); TotalVisibleMemorySize = [uint64](1024 * 1MB) } }
+                $states = @(
+                    @('the usual reading', { & $asideRead }, @{}), @('large amounts', { & $asideRead $large }, @{ 'GPU memory' = '976.6', '1,024.0', '47.4 GB free'; 'Available RAM' = '900.0', '1,024.0', '124.0 GB in use'; 'Windows commit' = '1,000.0', '2,048.0', '1,048.0 GB remaining' }),
+                    @('a 0 in each', { & $asideRead @{ Gpu = $hubPieces.gpu.Zero; Commit = $hubPieces.commit.Zero; Ram = $hubPieces.ram.Zero } }, $asideZeros), @('two graphics cards', { & $asideRead @{ Gpu = $asideTwo } }, @{ 'GPU memory' = '2 devices' }),
+                    @('no reading', { & $hubWith 'Developer' @() }, (& $asideAll 'Not read yet')), @('a reading that failed', { & $hubWith 'Developer' @(); $script:wLog.Hub.Throw = $true; & $hubOpen 'Developer' 'resources'; Invoke-WPress (& $hubButton 'resources' 'Workspace'); Update-Home }, (& $asideAll 'Unavailable')),
+                    @('an old reading', { & $asideRead; $script:wLog.Hub.Clock += 60001; Update-Home }, @{}),
+                    @('long words', { & $asideRead; $ui.VerText.Text = 'llama.cpp: version 12345 (0123456789abcdef0123456789abcdef01234567)'; foreach ($name in $asideSettings.Keys) { $ui[$asideSettings[$name].Box].Text = 'made-up' }; Update-Home }, @{}))
+                $words = $ui.VerText.Text; try { foreach ($state in $states) {
+                    $no = @(& $state[1]); if ($no) { return $no }; $root.UpdateLayout(); & $asideIs $state[0] $state[2]
+                    foreach ($size in @(984, 601), @(1344, 861)) { Set-WSize $size[0] $size[1]; $at = "$($state[0]), $($size -join 'x')"; Get-WFitProblems $ui.HomeDetails | ForEach-Object { "$($at): $_" }; Get-WContrastProblems $ui.HomeDetails | ForEach-Object { "$($at): $_" } }
+                    $part = & $v1Box $ui.HomeDetails; $page = & $v1Box $ui.PageHome; $asideNote.Add("look, 1344x861, $($state[0]): the inspector is $(& $v1Num $part.Height) high and ends at $(& $v1Num $part.Bottom), the page ends at $(& $v1Num $page.Bottom)")
+                    if ($state[0] -ceq 'the usual reading' -and ($ui.PageHome.VerticalOffset -ne 0 -or $part.Bottom -gt $page.Bottom + 0.5)) { "the usual reading ends at $(& $v1Num $part.Bottom), and the page of a window of 1344 by 861 ends at $(& $v1Num $page.Bottom)" }
+                } } finally { $ui.VerText.Text = $words }
+                $no = @(& $asideRead); if ($no) { return $no }; foreach ($size in @(1000, 640), @(1440, 920)) { Set-WSize $size[0] $size[1]; $at = $size -join 'x'; Get-WFitProblems $ui.HomeDetails | ForEach-Object { "$($at): $_" }; Get-WContrastProblems $ui.HomeDetails | ForEach-Object { "$($at): $_" } }
+            } }
+
+            # ---- the models of the box around the check of a second window, and in the parts after it (W-V3-isolate) ----
+            # The parts 15 to 17 work with the two models of the sample: a short one, which is the current model, and one with a name of 174 letters. These checks look at the objects in the box.
+            # Another object with the same words is another model. A look changes nothing. A fault tells places and numbers, but no name.
+            $stockLook = { @{ Items = @($ui.ModelBox.Items); At = $ui.ModelBox.SelectedIndex; Chosen = $ui.ModelBox.SelectedItem } }
+            $stockDiff = { param($stockWas, $stockIs)
+                if ($stockWas.Items.Count -lt 2 -or $null -eq $stockWas.Chosen) { return 'fewer than two models or no choice before, so this tells nothing' }
+                if ($stockIs.Items.Count -ne $stockWas.Items.Count) { return "the number of models is $($stockIs.Items.Count), want $($stockWas.Items.Count)" }
+                $stockOther = @(for ($i = 0; $i -lt $stockWas.Items.Count; $i++) { if (-not [object]::ReferenceEquals($stockIs.Items[$i], $stockWas.Items[$i])) { $i + 1 } }); if ($stockOther.Count) { "another object at place $($stockOther -join ', ')" }
+                if ($stockIs.At -ne $stockWas.At -or -not [object]::ReferenceEquals($stockIs.Chosen, $stockWas.Chosen)) { 'another model is chosen' }
+            }
+            $stockPut = { param($stockWhat) $ui.ModelBox.Items.Clear(); foreach ($stockOne in $stockWhat.Items) { [void]$ui.ModelBox.Items.Add($stockOne) }; $ui.ModelBox.SelectedIndex = $stockWhat.At }
+            $stockFound = & $stockLook
+            # The next check puts the two models of the sample into the box. The box gets its own models and its choice back, also after an error.
+            try {
+            Test-WCase 'W-V2-inspector-window' 'a second window puts its inspector beside or below its own tasks by its own size, and the first window keeps its place' {
+                try {
+                    $no = @(& $v1Enter 'Developer' 'selected'); if ($no) { return $no }; Set-WSize 1344 861; $at = & $asideAt; if ($at -cne 'beside') { return "the first window has the inspector $at, want beside" }; $was = & $v1Say (& $v1Box $ui.HomeDetails)
+                    & $v1Window 1 { param($layout) if ($layout -cne 'Developer') { return }
+                        foreach ($step in @(1440, 'beside'), @(984, 'below'), @(1440, 'beside')) { Set-WSize $step[0] 920 $root; $at = & $asideAt; if ($at -cne $step[1]) { "a second window of $($step[0]) has the inspector $at, want $($step[1])" } } }
+                    $root.UpdateLayout(); $is = & $v1Say (& $v1Box $ui.HomeDetails); if ($is -cne $was) { "the inspector of the first window went from $was to $is" }
+                } finally { Set-WSize 1344 861 }
+            }
+            } finally { & $stockPut $stockFound }
+            $stockLeft = & $stockLook; $stockWrong = @(& $stockDiff $stockFound $stockLeft)
+            Assert-Check (-not $stockWrong.Count) "the check of a second window leaves the models of the box as it found them: the same objects in the same order, with the same choice (W-V3-isolate-window$(if ($stockWrong.Count) { ", saw: $($stockWrong -join ' ; ')" }))"
+
+            # The parts 15 to 17 get the two models of the sample here, the short one as the current model, so they need nothing from the check above. The box gets back what it had, also after an error.
+            $stockKept = & $stockLook
+            try {
+            & $stockPut @{ Items = $v1Items; At = 0 }
+
+            # ---- 15. the inspector on the five other views of Developer, and the way through Details to System resources and back to the task (W-V2-views) ----
+            # A person finds the inspector of a view by its heading in the open view, and the measures of part 14 read it there too. They read the one of Home as well, so
+            # they work also while a view has none yet: then a case tells that and goes on with the next view. The readings are the made-up ones, so nothing here asks
+            # this computer. Each case ends on another page, so no view stays open. The help texts of the views are in no list of the clean-up, so they are kept here.
+            $nearNote = [Collections.Generic.List[string]]::new(); $nearTook = [Collections.Generic.List[string]]::new(); $nearUsual = '4096', 'auto', '2', '', '8080'
+            $nearTasks = 'model', 'actions', 'activity'; $nearOthers = $nearTasks + 'layouts'; $nearDoors = $nearTasks + 'home'
+            $nearViews = [ordered]@{
+                model = @{ View = 'ModelView'; Part = 'ModelViewPart'; Title = 'Choose a model'; Out = 'Cancel'; Door = 'Change model' }
+                actions = @{ View = 'ActionsView'; Part = 'ActionsViewPart'; Title = 'Quick actions'; Out = 'Back to workspace'; Door = 'All actions' }
+                activity = @{ View = 'ActivityView'; Part = 'ActivityViewPart'; Title = 'Activity'; Out = 'Workspace'; Door = 'View all' }
+                resources = @{ View = 'ResourcesView'; Part = 'ResourcesViewPart'; Title = 'System resources'; Out = 'Workspace' }
+                layouts = @{ View = 'LayoutView'; Part = 'LayoutViewPart'; Title = 'Workspace layout'; Out = 'Done' }
+            }
+            $nearHelp = @(foreach ($about in $nearViews.Values) { foreach ($node in & $asideEach $ui[$about.View]) { , @($node, $node.ReadLocalValue($asideHelp)) } })
+            try {
+            $nearCase = { param([scriptblock]$nearBody) $nearStart = [Environment]::TickCount64
+                & $asideCase { try { & $nearBody } finally { Show-Page 'Server'; $ui.ExtraBox.Text = ''; $nearTook.Add([string][Math]::Round(([Environment]::TickCount64 - $nearStart) / 1000, 1)) } } }
+            $nearSoon = { [long][Environment]::TickCount + 60000 }
+            $nearSeen = { param([string]$nearOf) $ui[$nearViews[$nearOf].View].Visibility -eq 'Visible' }
+            $nearOver = { @($nearViews.Keys | Where-Object { & $nearSeen $_ }) -join ',' }
+            # The inspector of an open view: the part with a frame around the one heading [Inspector] in it
+            $nearPanel = { param([string]$nearOf) $nearHead = Find-WControl $ui[$nearViews[$nearOf].View] ([Windows.Controls.TextBlock]) 'Inspector'; if ($nearHead) { & $v1Panel $nearHead } }
+            $nearNone = { param([string]$nearOf) "not there yet: the inspector of [$($nearViews[$nearOf].Title)]" }
+            $nearDoor = { param([string]$nearOf) $nearHold = & $nearPanel $nearOf; if ($nearHold) { Find-WButton 'Details' $nearHold } }
+            # its place, by the measure of Home: beside the task with the same top, or below it with the same left side
+            $nearAt = { param([string]$nearOf) $nearHold = & $nearPanel $nearOf; if (-not $nearHold) { return 'nowhere' }; $ui = @{ HomeMain = $ui[$nearViews[$nearOf].Part]; HomeDetails = $nearHold }; & $asideAt }
+            # Opens a view over Home, after a new start of Home with these records of Activity or over the Home of now, and closes it by its own button
+            $nearOpen = { param([string]$nearOf, [bool]$nearReady = $true, [string]$nearLayout = 'Developer', [string[]]$nearGiven = @())
+                if ($nearReady) { $no = @(& $hubWith $nearLayout $nearGiven); if ($no) { return $no } }
+                if ($nearOf -cin 'model', 'actions') { & $sheetOpen $nearLayout $nearOf $false } elseif ($nearOf -cne 'layouts') { & $hubOpen $nearLayout $nearOf } elseif (& $openChooser) { $root.UpdateLayout() } else { 'the view of the layouts did not open' }
+            }
+            $nearOut = { param([string]$nearOf) Invoke-WPress (Find-WButton $nearViews[$nearOf].Out $ui[$nearViews[$nearOf].View]); $root.UpdateLayout(); if (& $nearSeen $nearOf) { "$($nearOf): the view stays open" } }
+            # each of these views in its turn over the Home of now, with its inspector
+            $nearEach = { param([string[]]$nearOnes, [scriptblock]$nearDo)
+                foreach ($nearNow in $nearOnes) {
+                    $no = @(& $nearOpen $nearNow $false); if ($no) { $no; continue }; $nearHold = & $nearPanel $nearNow
+                    if ($nearHold) { & $nearDo $nearNow $nearHold } else { & $nearNone $nearNow }; & $nearOut $nearNow
+                }
+            }
+            # The way through Details of an open task, and the way back: Escape, or the one button of System resources whose name ends with the title of the task.
+            # Neither way chooses, opens, calls, starts or saves something.
+            $nearGo = { param([string]$nearOf, [string]$nearBy = 'reader')
+                $nearWay = & $nearDoor $nearOf; if (-not $nearWay) { return "not there yet: the button [Details] in the inspector of [$($nearViews[$nearOf].Title)]" }
+                $no = @(& $sheetOn $nearWay 'the button [Details]'); if ($no) { return $no }; Set-WFocus $nearWay; if ($nearOf -cin 'model', 'actions') { [void](& $sheetPart $nearOf) }
+                & $sheetQuiet { & $goneBy $nearWay $nearBy (& $nearSoon); $root.UpdateLayout() } "$nearOf, Details by $nearBy"; if ((& $nearOver) -cne 'resources') { "$($nearOf): Details by $nearBy shows [$(& $nearOver)], want System resources" }
+            }
+            $nearBack = { param([string]$nearOf) $nearAll = @(Get-WControls $ui.ResourcesView ([Windows.Controls.Button]) | Where-Object { $_.Name.EndsWith($nearViews[$nearOf].Title) }); if ($nearAll.Count -eq 1) { $nearAll[0].Control } }
+            $nearReturn = { param([string]$nearOf, [string]$nearBy = 'reader')
+                $nearWay = if ($nearBy -ceq 'Escape') { Get-WFocus } else { & $nearBack $nearOf }; if (-not $nearWay) { return "$($nearOf): no button of System resources has [$($nearViews[$nearOf].Title)] in its name, or nothing has the focus" }
+                & $sheetQuiet { if ($nearBy -ceq 'Escape') { & $sheetKey $nearWay 'Escape' (& $nearSoon) } else { & $goneBy $nearWay $nearBy (& $nearSoon) }; $root.UpdateLayout() } "$nearOf, the way back by $nearBy"
+                if ((& $nearOver) -cne $nearOf) { "$($nearOf): the task did not come back by $nearBy, open is [$(& $nearOver)]" }
+            }
+            # the place of each scroll view of a view, the outer one first, and half of the way down in each
+            $nearRolls = { param([string]$nearOf) Get-WVisuals $ui[$nearViews[$nearOf].View] | Where-Object { $_ -is [Windows.Controls.ScrollViewer] } }
+            $nearScrolls = { param([string]$nearOf) @(& $nearRolls $nearOf | ForEach-Object { [Math]::Round($_.VerticalOffset, 1) }) -join ',' }
+            # fourteen more models, so the list of Choose a model has to scroll
+            $nearMany = { foreach ($n in 1..14) { $name = "Made-Up-Kept-$n-Q4_K_M"; Set-WFile ($wBox + "models\$name.gguf") 'made-up'; [void]$ui.ModelBox.Items.Add([pscustomobject]@{ Label = "$name  (4.2 GB, 1 part)"; Path = $wBox + "models\$name.gguf"; Mmproj = $null; Name = $name }) } }
+            $nearHalf = { param([string]$nearOf) foreach ($nearRoll in @(& $nearRolls $nearOf)) { $nearRoll.ScrollToVerticalOffset([Math]::Floor($nearRoll.ScrollableHeight / 2)) }; $root.UpdateLayout() }
+
+            # Each row of the settings as a person reads it: the label, and the text beside it on the same line
+            $nearRows = { param($nearFrom)
+                $nearTexts = @(foreach ($entry in Get-WControls $nearFrom ([Windows.Controls.TextBlock])) { [pscustomobject]@{ Text = $entry.Control.Text; Box = (& $v1Box $entry.Control) } })
+                foreach ($name in 'llama.cpp', 'Context', 'GPU layers', 'Threads', 'Slots', 'Port') {
+                    $label = @($nearTexts | Where-Object Text -CEQ $name); if ($label.Count -ne 1) { "$name is there $($label.Count) times"; continue }
+                    $beside = @($nearTexts | Where-Object { $_.Box.Left -ge $label[0].Box.Right - 0.5 -and [Math]::Abs($_.Box.Top - $label[0].Box.Top) -le 1 } | Sort-Object { $_.Box.Left })
+                    "$name $(if ($beside.Count) { $beside[0].Text } else { 'nothing' })"
+                }
+            }
+            $nearType = { param([string[]]$nearTyped) $i = 0; foreach ($name in $asideSettings.Keys) { $ui[$asideSettings[$name].Box].Text = $nearTyped[$i++] }; Update-Home; $root.UpdateLayout() }
+            # The settings of the next start in an inspector: its rows, its preview and what that leaves out. A wanted value is '' for a setting that is not set, and '!' for one that is not valid.
+            $nearFacts = { param($nearFrom, [string[]]$nearWanted, [string]$what)
+                $rows = [Collections.Generic.List[string]]::new(); $options = [Collections.Generic.List[string]]::new(); $gone = [Collections.Generic.List[string]]::new(); $i = 0; $rows.Add("llama.cpp $($ui.VerText.Text -replace '^llama\.cpp: ')")
+                foreach ($name in $asideSettings.Keys) {
+                    $want = $nearWanted[$i++]; $rows.Add("$($name.Substring(0, 1).ToUpperInvariant())$($name.Substring(1)) $(if ($want -ceq '!') { 'not valid' } elseif ($want) { $want } else { 'default' })")
+                    if ($want -and $want -cne '!') { $options.Add("$($asideSettings[$name].Option) $want") } else { $gone.Add("$name ($(if ($want) { 'not valid' } else { 'not set' }))") }
+                }
+                $got = @(& $nearRows $nearFrom) -join ' | '; if ($got -cne ($rows -join ' | ')) { "$($what): the rows are [$got], want [$($rows -join ' | ')]" }
+                & $asidePreview ($options -join ' ') ($gone -join ', ') $what $nearFrom
+            }
+            # what an inspector says about the server of now
+            $nearFree = 'The next start uses these values.'; $nearRuns = 'For the next start, not for the server that runs now.'
+            $nearHint = { param($nearFrom, [string]$nearWant, [string]$what) Update-Home; $root.UpdateLayout()
+                $got = @(Get-WControls $nearFrom ([Windows.Controls.TextBlock]) | ForEach-Object { $_.Control.Text } | Where-Object { $_ -cmatch '\bnext start\b' -and $_ -cne 'Preview of the next start' }) -join ' | '; if ($got -cne $nearWant) { "$($what): the inspector says [$got], want [$nearWant]" } }
+            # All that a part holds for a person or a tool, also in what is hidden: texts, names, help texts, tips, marks and values
+            $nearSaid = { param($nearFrom) @(foreach ($node in & $asideEach $nearFrom) {
+                foreach ($name in 'Text', 'Content', 'ToolTip', 'Tag', 'Title') { if ($node.PSObject.Properties[$name] -and $node.$name -is [string]) { $node.$name } }
+                if ($node -is [Windows.UIElement]) { Get-WName $node; Get-WHelp $node; $peer = Get-WPeer $node; if ($peer) { $peer.GetItemStatus(); $value = $peer.GetPattern([Windows.Automation.Peers.PatternInterface]::Value); if ($value) { [string]$value.Value } } }
+                foreach ($name in 'GetName', 'GetHelpText', 'GetItemStatus', 'GetAutomationId') { [Windows.Automation.AutomationProperties]::$name($node) } }) -join ' | ' }
+            # The sentence about extra options, in a text that a screen reader gets too. Without it the words are exactly those of before.
+            $nearExtra = { param($nearFrom, [bool]$nearWant, [string]$what) $root.UpdateLayout(); $texts = @(Get-WControls $nearFrom ([Windows.Controls.TextBlock]) | Where-Object { $_.Control.Text -ceq $_.Name })
+                $told = @($texts | Where-Object { $_.Name -match '\bextra options\b[^.]*\b(left out|omitted)\b[^.]*\bmay change\b' }).Count; if ($told -ne [int]$nearWant) { "$($what): $told texts say that extra options are left out and may change the settings, want $([int]$nearWant)" }
+                if (-not $nearWant -and -not @($texts | Where-Object Name -CEQ 'Some settings only, not the whole command. Left out: slots (not set).').Count) { "$($what): the words about the preview changed" }
+                & $asidePreview '-c 4096 -ngl auto -t 2 --port 8080' 'slots (not set)' $what $nearFrom
+            }
+
+            Test-WCase 'W-V2-views-control' 'the measures of this part accept a made-up inspector that is right, beside its task or below it and with extra options, and find two headings, a hidden one, no frame, another place, a wrong, missing or moved row, an option too many, another reason, another hint, no Details, a sentence about extra options that is missing or too much, and a private text in each place that can hold one' {
+                $version = $ui.VerText.Text -replace '^llama\.cpp: '; $plain = 'Some settings only, not the whole command. Left out: slots (not set).'; $more = "$plain Extra options are left out and may change these settings."
+                $board = '<Grid ' + $v1Space + ' Width="600"><StackPanel x:Name="part" Width="300" Height="200" HorizontalAlignment="Left" VerticalAlignment="Top"/><Border x:Name="frame" Width="260" HorizontalAlignment="Right" VerticalAlignment="Top" BorderBrush="#FFFFFFFF" BorderThickness="1"><StackPanel x:Name="lines">' +
+                    '<TextBlock x:Name="head" Text="INSPECTOR" AutomationProperties.Name="Inspector"/><TextBlock x:Name="hint" TextWrapping="Wrap" Text="The next start uses these values."/>' +
+                    (@(foreach ($row in @('engine', 'llama.cpp', $version), @('context', 'Context', '4096'), @('layers', 'GPU layers', 'auto'), @('threads', 'Threads', '2'), @('slots', 'Slots', 'default'), @('port', 'Port', '8080')) {
+                        "<DockPanel x:Name='$($row[0])'><TextBlock DockPanel.Dock='Left' Text='$($row[1])'/><TextBlock x:Name='$($row[0])Says' TextWrapping='Wrap' TextAlignment='Right' Text='$([Security.SecurityElement]::Escape($row[2]))'/></DockPanel>" }) -join '') +
+                    '<TextBlock Text="Preview of the next start"/><TextBlock x:Name="options" Text="-c 4096 -ngl auto -t 2 --port 8080"/><TextBlock x:Name="left" TextWrapping="Wrap" Text="' + $plain + '"/><Button x:Name="door" Content="Details"/></StackPanel></Border></Grid>'
+                foreach ($trial in @(
+                    @('the right one', { }, ''), @('one below its task', { $bits.frame.HorizontalAlignment = 'Left'; $bits.frame.Margin = '0,200,0,0'; $place = 'below' }, ''), @('one with extra options', { $extra = $true; $bits.left.Text = $more }, ''),
+                    @('two headings', { $bits.hint.Text = 'Inspector' }, 'no inspector'), @('a hidden heading', { $bits.head.Visibility = 'Collapsed' }, 'no inspector'), @('no frame', { $bits.frame.BorderThickness = '0' }, 'no inspector'), @('another place', { $bits.frame.Margin = '0,40,0,0' }, 'the place is ['),
+                    @('another value', { $bits.contextSays.Text = '8192' }, 'the rows are ['), @('no row', { $bits.slots.Visibility = 'Collapsed' }, 'Slots is there 0 times'), @('a value on another line', { $bits.portSays.Margin = '0,30,0,0' }, 'Port nothing'), @('an option too many', { $bits.options.Text += ' -m made-up' }, 'the preview is ['),
+                    @('another reason', { $bits.left.Text = $plain.Replace('not set', 'not valid') }, 'leaves out [slots (not valid)]'), @('another hint', { $bits.hint.Text = 'The next start is made-up.' }, 'the inspector says ['), @('no button', { $bits.door.Visibility = 'Collapsed' }, 'no Details'),
+                    @('no word about extra options', { $extra = $true }, '0 texts say that extra options'), @('a word about extra options too much', { $bits.left.Text = $more }, '1 texts say that extra options'), @('other words', { $bits.left.Text += ' Made-up.' }, 'the words about the preview changed'),
+                    @('a private text that is hidden', { $line = [Windows.Controls.TextBlock]::new(); $line.Text = $hubSecret; $line.Visibility = 'Collapsed'; [void]$bits.lines.Children.Add($line) }, 'a private text'), @('one in a name', { [Windows.Automation.AutomationProperties]::SetName($bits.hint, $hubSecret) }, 'a private text'),
+                    @('one in a help text', { [Windows.Automation.AutomationProperties]::SetHelpText($bits.options, $hubSecret) }, 'a private text'), @('one in a tip', { $bits.door.ToolTip = $hubSecret }, 'a private text'), @('one in a mark', { $bits.frame.Tag = $hubSecret }, 'a private text'), @('one in an id', { [Windows.Automation.AutomationProperties]::SetAutomationId($bits.head, $hubSecret) }, 'a private text'))) {
+                    $root = [Windows.Markup.XamlReader]::Parse($board); $bits = @{}; foreach ($name in 'part', 'frame', 'lines', 'head', 'hint', 'contextSays', 'slots', 'portSays', 'options', 'left', 'door') { $bits[$name] = $root.FindName($name) }
+                    $place = 'beside'; $extra = $false; . $trial[1]; Set-WSize 600 800; $nearTable = ([hashtable]$ui).Clone(); $nearTable.NearView = $root; $nearTable.NearPart = $bits.part; $ui = $nearTable; $nearViews = @{ made = @{ View = 'NearView'; Part = 'NearPart'; Title = 'Made-up' } }
+                    $panel = & $nearPanel 'made'; $found = @(if (-not $panel) { 'no inspector' } else {
+                        $at = & $nearAt 'made'; if ($at -cne $place) { "the place is [$at]" }; if (-not [object]::ReferenceEquals((& $nearDoor 'made'), $bits.door)) { 'no Details' }; & $nearFacts $panel $nearUsual 'made-up'; & $nearHint $panel $nearFree 'made-up'; & $nearExtra $panel $extra 'made-up'
+                        if ((& $nearSaid $panel).Contains($hubSecret)) { 'a private text' } }) -join ' ; '
+                    if (& $v1Miss $found $trial[2]) { "$($trial[0]): saw [$found], want [$($trial[2])]" }
+                }
+            }
+            Test-WCase 'W-V2-views-control-way' 'the steps through Details are real ones: with a made-up inspector in Activity of Normal its button opens System resources by each way in with one reading, no way back to the task is seen while there is none, and with a made-up button that has the title of the task in its name the way back is seen' { & $nearCase {
+                foreach ($by in 'reader', 'mouse', 'Return', 'Space') {
+                    $no = @(& $nearOpen 'activity' $true 'Normal' @('model')); if ($no) { return $no }; if (& $nearPanel 'activity') { return 'Activity of Normal has an inspector' }
+                    $made = [Windows.Markup.XamlReader]::Parse('<Border ' + $v1Space + ' BorderBrush="#FFFFFFFF" BorderThickness="1" Width="240" Height="90"><StackPanel><TextBlock Text="Inspector"/><Border x:Name="hold"/></StackPanel></Border>'); [void]$ui.ActivityViewPart.Children.Add($made)
+                    $way = [Windows.Controls.Button]::new(); $way.Content = 'Back to Activity'; $way.Add_Click({ Open-HomeView 'activity' })
+                    try {
+                        Add-ViewWay $made.FindName('hold') 'resources' 'Details' 'made-up'; $root.UpdateLayout(); if (-not [object]::ReferenceEquals((& $nearPanel 'activity'), $made)) { 'the made-up inspector is not found' }
+                        & $nearGo 'activity' $by; & $hubAsks 1 $by; $said = @(& $nearReturn 'activity') -join ' ; '; if (-not $said.Contains('no button of System resources has [Activity] in its name')) { "$($by): a way back that is not there gives [$said]" }
+                        if ($by -cin 'reader', 'Return') { $said = @(& $nearReturn 'activity' 'Escape') -join ' ; '; if (-not $said.Contains('the task did not come back by Escape')) { "$($by): Escape gives [$said]" } }
+                        else { [void]$ui.ResourcesViewPart.Children.Add($way); $root.UpdateLayout(); & $nearReturn 'activity' $by; & $nearOut 'activity' }
+                    } finally { $ui.ActivityViewPart.Children.Remove($made); $ui.ResourcesViewPart.Children.Remove($way) }
+                }
+            } }
+
+            foreach ($nearOne in $nearViews.Keys) {
+                Test-WCase "W-V2-views-place-$nearOne" "in Developer [$($nearViews[$nearOne].Title)] has the inspector $(if ($nearOne -ceq 'layouts') { 'beside the three layouts at each size' } else { 'below the task at the two small sizes and beside it at the two large ones' }), all of it fits, $(if ($nearOne -cin $nearTasks) { 'Details is the last stop of the keyboard' } else { 'it adds no stop for the keyboard' }), nothing is read and the focus stays; Simple and Normal have none" { & $nearCase {
+                    foreach ($layout in 'Simple', 'Normal') { $no = @(& $nearOpen $nearOne $true $layout); if ($no) { return $no }; if (& $nearPanel $nearOne) { "$layout has an inspector" } }
+                    $no = @(& $nearOpen $nearOne); if ($no) { return $no }; $panel = & $nearPanel $nearOne; if (-not $panel) { return & $nearNone $nearOne }
+                    Clear-WCalls; $stay = Get-WFocus; $work = Get-WWork; $asked = $script:wLog.Hub.Asked; $told = [Collections.Generic.List[string]]::new()
+                    foreach ($size in $asideSizes) {
+                        Set-WSize $size[0] $size[1]; $at = $size -join 'x'; $want = if ($nearOne -ceq 'layouts' -or $size[0] -gt 1000) { 'beside' } else { 'below' }; $place = & $nearAt $nearOne; if ($place -cne $want) { "$($at): the inspector is $place, want $want" }
+                        Get-WFitProblems $panel | ForEach-Object { "$($at): $_" }; $path = @(Get-WTabPath $ui[$nearViews[$nearOne].View]); Get-WKeyProblems $path | ForEach-Object { "$($at): $_" }
+                        $stops = @($path | Where-Object { $panel.IsAncestorOf($_.Control) } | ForEach-Object Name) -join ','; $want = if ($nearOne -cin $nearTasks) { 'Details' } else { '' }
+                        if ($stops -cne $want -or ($want -and $path[-1].Name -cne $want)) { "$($at): Tab stops at [$stops] in the inspector and ends at [$($path[-1].Name)]" }
+                        $told.Add("$at $place, the task $(& $v1Num $ui[$nearViews[$nearOne].Part].ActualWidth) wide and the inspector $(& $v1Num $panel.ActualWidth) by $(& $v1Num $panel.ActualHeight)")
+                    }
+                    if (-not [object]::ReferenceEquals((Get-WFocus), $stay)) { 'the focus moved' }; Compare-WWork $work; Get-WCallProblems; & $hubAsks $asked 'all the sizes'; $nearNote.Add("place, $($nearOne): $($told -join '; ')")
+                } }
+            }
+            Test-WCase 'W-V2-views-rest' 'each view of a task and System resources come to rest at each new size, at both sides of the one width where the inspector changes its place: the sizes change a few times at most and then no more, one more measure changes nothing, and the way back gives the same places' { & $nearCase {
+                $no = @(& $hubWith 'Developer' @()); if ($no) { return $no }; $runs = @{ Times = 0; Edge = 0 }; $count = [Windows.SizeChangedEventHandler]{ param($sender, $e) $runs.Times++ }
+                & $nearEach ($nearTasks + 'resources') { param($one, $panel) $part = $ui[$nearViews[$one].Part]; $told = [Collections.Generic.List[string]]::new(); $was = @{}; $look = { "$(& $v1Say (& $v1Box $part)) and $(& $v1Say (& $v1Box $panel))" }; Clear-WCalls
+                    if (-not $runs.Edge) {
+                        $low = 984; $high = 1344; Set-WSize $high 700; if ((& $nearAt $one) -cne 'beside') { return "$($one): the inspector is not beside the task at a width of $high" }
+                        while ($high - $low -gt 1) { $mid = [Math]::Floor(($low + $high) / 2); Set-WSize $mid 700; if ((& $nearAt $one) -ceq 'beside') { $high = $mid } else { $low = $mid } }; $runs.Edge = $high
+                    }
+                    $edge = $runs.Edge; try {
+                        foreach ($item in $part, $panel) { $item.Add_SizeChanged($count) }
+                        foreach ($step in @(984, 601), @(1440, 920), @(984, 601), @(($edge - 1), 861), @($edge, 861), @($edge, 601), @(($edge - 1), 601), @($edge, 861), @(($edge - 1), 861)) {
+                            $size = $step -join 'x'; $at = "$one, $size"; $runs.Times = 0; Set-WSize $step[0] $step[1]; $told.Add("$size $($runs.Times)"); if ($runs.Times -gt 10) { "$($at): $($runs.Times) new sizes" }
+                            $want = if ($step[0] -ge $edge) { 'beside' } else { 'below' }; $place = & $nearAt $one; if ($place -cne $want) { "$($at): the inspector is $place, want $want" }
+                            $is = & $look; if (-not $was[$size]) { $was[$size] = $is } elseif ($was[$size] -cne $is) { "$($at): $($was[$size]) the first time and $is the second time" }
+                            $runs.Times = 0; foreach ($n in 1..2) { foreach ($item in $ui.LayoutView.Parent, $part, $panel) { $item.InvalidateMeasure() }; $root.UpdateLayout() }; if ($runs.Times -or (& $look) -cne $is) { "$($at): one more measure gives $($runs.Times) new sizes and [$(& $look)], before it [$is]" }
+                        }
+                    } finally { foreach ($item in $part, $panel) { $item.Remove_SizeChanged($count) } }
+                    Set-WSize 1344 861; Get-WCallProblems | ForEach-Object { "$($one): $_" }; $nearNote.Add("rest, $($one): the least width with the inspector beside the task is $edge; new sizes for each new size of the window: $($told -join ', ')")
+                }
+            } }
+
+            Test-WCase 'W-V2-views-facts' 'the inspector of each view of Developer shows the values of the next start in the rows of Home, a preview of the valid ones in letters of one width with a label, and what that leaves out with its reason; one value has one form, and a bad one is told as not valid' { & $nearCase {
+                $no = @(& $hubWith 'Developer' @()); if ($no) { return $no }
+                $look = { param($one, $panel) Clear-WCalls; $asked = $script:wLog.Hub.Asked
+                    foreach ($trial in @(@('the first values', $nearUsual, $nearUsual), @('all five', @('32768', '33', '12', '4', '8081'), @('32768', '33', '12', '4', '8081')), @('other forms and bad values', @(' 04096 ', 'ALL', '+8', '257', '70000'), @('4096', 'all', '!', '!', '!')), @('the first values again', $nearUsual, $nearUsual))) { & $nearType $trial[1]; & $nearFacts $panel $trial[2] "$one, $($trial[0])" }
+                    if (-not (Find-WControl $panel ([Windows.Controls.TextBlock]) 'Preview of the next start')) { "$($one): the preview has no label" }
+                    foreach ($line in @(Get-WControls $panel ([Windows.Controls.TextBlock]) | ForEach-Object Control | Where-Object { $_.Text -cmatch '(^|\s)--?[A-Za-z]' })) { if ($line.FontFamily.Source -notmatch 'Mono|Consolas' -or -not ($line.LineHeight -ge 1.3 * $line.FontSize)) { "$($one): the preview has the letters [$($line.FontFamily.Source)] of $($line.FontSize) in lines of $($line.LineHeight)" } }
+                    Get-WCallProblems | ForEach-Object { "$($one): $_" }; & $hubAsks $asked "$one, the values" }
+                & $look 'home' $ui.HomeDetails; & $nearEach $nearViews.Keys $look
+            } }
+            Test-WCase 'W-V2-views-guard' 'no key, no path, no other option and nothing else that was typed is in a text, a name, a help text, a tip, a mark or a value of the inspector of a view, also not in a part that is hidden, and it has no box, no list, no link, no menu and no button but Details' { & $nearCase {
+                $no = @(& $hubWith 'Developer' @()); if ($no) { return $no }
+                $look = { param($one, $panel) Clear-WCalls; $asked = $script:wLog.Hub.Asked; $ui.ExtraBox.Text = "--api-key $hubSecret --host 10.9.8.7 --chat-template-file $($hubPrivate)made-up-file-18.txt"; $ui.MoeBox.Text = 'made-up-value-92'
+                    & $nearType @("4096 --api-key $hubSecret", $hubPrivate, 'https://made-up-value-92/', $hubSecret, "8080 $($hubPrivate)a.gguf"); & $nearFacts $panel @('!', '!', '!', '!', '!') "$one, a private text in each box"
+                    $said = & $nearSaid $panel; & $hubLeaks $said "$one, the inspector"; foreach ($mark in '10.9.8.7', '--host', '--api-key', '--chat-template', 'gguf', [string]$ui.ModelBox.SelectedItem.Path) { if ($mark -and $said.Contains($mark)) { "$($one): [$(if ($mark -match '\\') { 'the path of the model' } else { $mark })] is shown" } }
+                    $nodes = @(& $asideEach $panel); $doors = @($nodes | Where-Object { $_ -is [Windows.Controls.Primitives.ButtonBase] } | ForEach-Object { Get-WName $_ }) -join ','; $want = if ($one -ceq 'home') { 'Edit settings,Details' } elseif ($one -cin $nearTasks) { 'Details' } else { '' }
+                    if ($doors -cne $want) { "$($one): the inspector has the buttons [$doors], want [$want]" }
+                    foreach ($node in $nodes) { if ($node -is [Windows.Controls.Primitives.TextBoxBase] -or $node -is [Windows.Controls.Primitives.Selector] -or $node -is [Windows.Documents.Hyperlink] -or $node.ContextMenu) { "$($one): the inspector has a $($node.GetType().Name) that takes text, copies it or leads away" } }
+                    $ui.ExtraBox.Text = ''; $ui.MoeBox.Text = '0'; & $nearType $nearUsual; Get-WCallProblems | ForEach-Object { "$($one): $_" }; & $hubAsks $asked "$one, the private texts" }
+                & $look 'home' $ui.HomeDetails; & $nearEach $nearViews.Keys $look
+            } }
+            Test-WCase 'W-V2-views-next' 'the inspector of a view keeps the next start apart from a server that runs now: with one that Forge did not start and with one that loads it says so and still shows the settings of the next start, and with no server it says that the next start uses them' { & $nearCase {
+                $no = @(& $hubWith 'Developer' @()); if ($no) { return $no }
+                $look = { param($one, $panel) & $nearHint $panel $nearFree "$one, no server"; & $serverIs $true; & $nearHint $panel $nearRuns "$one, a server from outside"; & $nearFacts $panel $nearUsual "$one, a server from outside"
+                    $script:external = $false; Set-State 'Loading' 'Loading'; & $nearHint $panel $nearRuns "$one, a server that loads"; & $serverIs $false; & $nearHint $panel $nearFree "$one, the server ended" }
+                & $look 'home' $ui.HomeDetails; & $nearEach $nearViews.Keys $look
+            } }
+
+            Test-WCase 'W-V2-views-memory' 'the inspector of each view shows the last reading: the GPU memory in use, the available RAM and the Windows commit, each of its total with a unit, a bar of its own color, what is left, the time and the age, all of it also for a screen reader; one source with no number leaves the other two, a real 0 is a number, and two graphics cards are a count' { & $nearCase {
+                foreach ($state in @(@('the usual reading', @{}, @{}), @('no number of the GPU and a real 0 of the RAM', @{ Gpu = $null; Ram = $hubPieces.ram.Zero }, @{ 'GPU memory' = 'Unavailable'; 'Available RAM' = $asideZeros['Available RAM'] }), @('two graphics cards', @{ Gpu = $asideTwo }, @{ 'GPU memory' = '2 devices' }))) {
+                    $look = { param($one, $panel) & $asideIs "$one, $($state[0])" $state[2] $panel; & $asideTime "$one, $($state[0])" '5 s' $false $panel; if (@(& $sheetWords $panel) -cmatch 'Made-Up GPU') { "$($one): the inspector names a graphics card" } }
+                    $no = @(& $hubShow 'Developer' $state[1]); if ($no) { return $no }; $script:wLog.Hub.Clock += 5000; Update-Home; $panel = & $nearPanel 'resources'; if ($panel) { & $look 'resources' $panel } else { & $nearNone 'resources' }
+                    & $nearOut 'resources'; Update-Home; & $look 'home' $ui.HomeDetails; & $nearEach $nearOthers $look; & $hubAsks 1 $state[0]
+                }
+            } }
+            Test-WCase 'W-V2-views-state' 'before a reading, while System resources reads and after a reading that failed the inspector of a view says so in the place of each amount, with no number and no bar, and in a sentence; only a view with the button tells about Details' { & $nearCase {
+                $look = { param($one, $panel) & $asideIs "$one, $when" (& $asideAll $amount) $panel; $say = (& $asideMemory $panel).Say -join ' '; $word = (& $nearSaid $panel) -cmatch '\bDetails\b'
+                    if ($one -cin $nearDoors) { if ($say -cne $told) { "$one, $($when): the inspector says [$say], want [$told]" } } elseif (-not $say -or $word) { "$one, $($when): the inspector says [$say], and it has the word Details: $word" } }
+                $no = @(& $hubWith 'Developer' @()); if ($no) { return $no }; $when = 'before a reading'; $amount = 'Not read yet'; $told = 'Details opens System resources and reads it.'; & $look 'home' $ui.HomeDetails; & $nearEach $nearOthers $look
+                $no = @(& $nearOpen 'resources' $false); if ($no) { return $no }; $panel = & $nearPanel 'resources'; if (-not $panel) { & $nearNone 'resources' }; Update-Home; $when = 'while it reads'; $amount = 'Reading now'; if ($panel) { & $look 'resources' $panel }
+                $ask = $script:wLog.Hub.Requests[-1]; $ask.Failed = $true; $ask.IsCompleted = $true; $no = @(& $hubTick); if ($no) { return $no }; $when = 'a reading that failed'; $amount = 'Unavailable'; $told = 'The last reading failed. Details tries again.'
+                if ($panel) { & $look 'resources' $panel }; & $nearOut 'resources'; Update-Home; & $look 'home' $ui.HomeDetails; & $nearEach $nearOthers $look
+            } }
+            Test-WCase 'W-V2-views-age' 'the inspector of a view tells when the reading started and how old its request is, warns after one minute and not before, and lets the reading go at three minutes, not before, and when the state changes, also when it changes back' { & $nearCase {
+                $no = @(& $hubShow 'Developer'); if ($no) { return $no }; $start = [long]$script:wLog.Hub.Clock
+                $look = { param($one, $panel)
+                    foreach ($step in @(60000, '1 min', $false), @(60001, '1 min', $true), @(179999, '2 min', $true)) { $script:wLog.Hub.Clock = $start + $step[0]; Update-Home; & $asideIs "$one, $($step[0]) ms" @{} $panel; & $asideTime "$one, $($step[0]) ms" $step[1] $step[2] $panel }
+                    $script:wLog.Hub.Clock = $start + 180000; Update-Home; & $asideIs "$one, 180000 ms" (& $asideAll $(if ($one -ceq 'resources') { 'Unavailable' } else { 'Not read yet' })) $panel; if (@((& $asideMemory $panel).Say | Where-Object { $_.Contains('UTC') }).Count) { "$($one): the time of the reading stays after three minutes" }
+                    $script:wLog.Hub.Clock = $start; Update-Home }
+                $panel = & $nearPanel 'resources'; if ($panel) { & $look 'resources' $panel } else { & $nearNone 'resources' }; & $nearOut 'resources'; Update-Home; & $look 'home' $ui.HomeDetails; & $nearEach $nearOthers $look; & $hubAsks 1 'the time'
+                foreach ($one in 'resources', 'model', 'layouts') {
+                    $no = @(if ($one -ceq 'resources') { & $hubShow 'Developer' } else { & $asideRead; & $nearOpen $one $false }); if ($no) { return $no }; $panel = & $nearPanel $one; if (-not $panel) { & $nearNone $one; continue }; & $asideIs "$one, the state of the reading" @{} $panel
+                    Set-State 'Loading' 'Loading'; Update-Home; & $asideIs "$one, another state" (& $asideAll 'Not read yet') $panel; Set-State 'Stopped' 'Stopped'; Update-Home; & $asideIs "$one, the state of before again" (& $asideAll 'Not read yet') $panel; & $hubAsks 1 "$one, another state"
+                }
+            } }
+            Test-WCase 'W-V2-views-asks' 'a view of Developer asks for no memory when it opens, when it is drawn again and when its size or the layout changes, and no drawing makes a part of its inspector again; Details asks one time, more drawings and another layout ask no more, the way back stops a reading that runs, and an answer that comes after it or for another state changes nothing' { & $nearCase {
+                $no = @(& $hubWith 'Developer' @()); if ($no) { return $no }
+                & $nearEach $nearOthers { param($one, $panel) $parts = @(& $asideEach $panel)
+                    foreach ($n in 1..3) { Update-Home; & $hubTick }; foreach ($size in $asideSizes) { Set-WSize $size[0] $size[1]; Update-Home }; $now = @(& $asideEach (& $nearPanel $one))
+                    if ($now.Count -ne $parts.Count -or @(for ($i = 0; $i -lt $parts.Count; $i++) { if (-not [object]::ReferenceEquals($now[$i], $parts[$i])) { $i } }).Count) { "$($one): a drawing or another size made parts of the inspector again" }
+                    Set-WSize 1344 861; foreach ($to in 'Normal', 'Simple', 'Developer') { Select-WLayout $to; Update-Home; & $hubTick }; if (-not (& $nearPanel $one)) { "$($one): the inspector did not come back with the layout" } }
+                & $hubAsks 0 'the views, their drawings, sizes and layouts'
+                $no = @(& $nearOpen 'actions'; & $nearGo 'actions'); if ($no) { return $no }; & $hubAsks 1 'Details'
+                foreach ($n in 1..3) { & $hubTick; Update-Home }; foreach ($to in 'Normal', 'Developer') { $no = @(Select-WLayout $to); if ($no) { return $no }; & $hubTick }; & $hubAsks 1 'more drawings and another layout'
+                $ask = $script:wLog.Hub.Requests[0]; $no = @(& $nearReturn 'actions'); if ($no) { return $no }; if ($ask.Stopped -ne 1) { "the way back stopped the reading $($ask.Stopped) times, want 1" }
+                $no = @(& $hubSay); if ($no) { return $no }; Update-Home; & $hubAsks 1 'an answer after the way back'; & $asideIs 'an answer after the way back' (& $asideAll 'Not read yet') (& $nearPanel 'actions')
+                $no = @(& $nearOpen 'activity'; & $nearGo 'activity'); if ($no) { return $no }; Set-State 'Loading' 'Loading'; & $hubTick; $no = @(& $hubSay); if ($no) { return $no }; Update-Home
+                & $hubAsks 1 'an answer for another state'; & $asideIs 'an answer for another state' (& $asideAll 'Not read yet') (& $nearPanel 'resources'); $no = @(& $nearReturn 'activity'); if ($no) { return $no }
+                & $asideIs 'back from another state' (& $asideAll 'Not read yet') (& $nearPanel 'activity'); Set-State 'Stopped' 'Stopped'
+            } }
+
+            foreach ($nearOne in $nearTasks) {
+                Test-WCase "W-V2-views-way-$nearOne" "Details in [$($nearViews[$nearOne].Title)] opens System resources by a screen reader, by the mouse and by both keys, with one reading and the focus in it; one button there names the task, and by it and by Escape the same task comes back with the focus on Details and with the reading; no way chooses, opens, starts or saves something, and the own way out of the task still goes to Home" { & $nearCase {
+                    foreach ($way in @('reader', 'Escape'), @('mouse', 'mouse'), @('Return', 'Escape'), @('Space', 'reader')) {
+                        $said = "$($way[0]) and $($way[1])"; $no = @(& $nearOpen $nearOne); if ($no) { return $no }; $work = Get-WWork; $no = @(& $nearGo $nearOne $way[0]); if ($no) { return $no }; & $hubAsks 1 $said
+                        $focus = Get-WFocus; if (-not $focus -or -not $ui.ResourcesView.IsAncestorOf($focus)) { "$($said): the focus is not in System resources" }
+                        foreach ($name in 'Details', 'Workspace') { if (@(Get-WControls $ui.ResourcesView ([Windows.Controls.Button]) | Where-Object Name -CEQ $name).Count) { "$($said): System resources has a button [$name]" } }
+                        $no = @(& $hubSay; & $nearReturn $nearOne $way[1]); if ($no) { return $no }; $focus = Get-WFocus; if (-not $focus -or -not [object]::ReferenceEquals($focus, (& $nearDoor $nearOne))) { return "$($said): the focus is not back on Details" }
+                        & $asideIs "$said, back" @{} (& $nearPanel $nearOne); Compare-WWork $work | ForEach-Object { "$($said): $_" }; & $hubAsks 1 "$said, back"
+                        if ($way[1] -ceq 'Escape') { & $sheetKey $focus 'Escape' (& $nearSoon); $root.UpdateLayout() } else { & $nearOut $nearOne }; $open = & $nearOver; if ($open) { "$($said): [$open] is open after the way out" }
+                        if (-not [object]::ReferenceEquals((Get-WFocus), (Find-WButton $nearViews[$nearOne].Door))) { "$($said): the focus is not on [$($nearViews[$nearOne].Door)] of Home after the way out" }
+                    }
+                } }
+            }
+            Test-WCase 'W-V2-views-keep-model' 'the way to System resources and back keeps Choose a model as it was left, at a small and at a large size and with another layout meanwhile: the search with its caret, the marked model that is not chosen yet and the place of the list and of the view; the model of the next start stays until Use this model, which then works one time' { & $nearCase {
+                foreach ($size in @(984, 601), @(1344, 861)) {
+                    $at = $size -join 'x'; $no = @(& $hubWith 'Developer' @()); if ($no) { return $no }
+                    & $nearMany; $no = @(& $nearOpen 'model' $false); if ($no) { return $no }; Set-WSize $size[0] $size[1]; $model = $ui.ModelBox.SelectedItem; $next = $ui.ModelBox.Items[$ui.ModelBox.Items.Count - 3]; $find = & $sheetFind 'model'; $find.Text = 'kept'; $find.Select(1, 2); $root.UpdateLayout()
+                    $rows = @(& $sheetRows); if ($rows.Count -ne 14) { return "$($at): the search shows $($rows.Count) models, want 14" }; $rows[11].IsSelected = $true; & $nearHalf 'model'
+                    $look = { "$($find.Text), caret $($find.SelectionStart) and $($find.SelectionLength), marked [$(@(& $sheetRows | Where-Object IsSelected | ForEach-Object { Get-WName $_ }) -join ',')] of $(@(& $sheetRows).Count), places $(& $nearScrolls 'model')" }; $was = & $look
+                    $no = @(& $nearGo 'model'; Select-WLayout 'Normal'; Select-WLayout 'Developer'; & $nearReturn 'model' 'Escape'); if ($no) { return $no }; $is = & $look; if ($is -cne $was) { "$($at): the view is [$is], and it was [$was]" }
+                    if (-not [object]::ReferenceEquals($ui.ModelBox.SelectedItem, $model)) { "$($at): the model of the next start changed" }; & $hubAsks 1 $at; & $sheetTake 'reader' (& $nearSoon) 11 $next $null "$at, the choice"; $open = & $nearOver; if ($open) { "$($at): [$open] is open after the choice" }
+                }
+            } }
+            Test-WCase 'W-V2-views-keep-actions' 'the way to System resources and back keeps Quick actions as it was left, at a small and at a large size: the search with its caret, the actions that it shows and the place of the view; an action then does its work one time' { & $nearCase {
+                foreach ($size in @(984, 601), @(1344, 861)) {
+                    $at = $size -join 'x'; $no = @(& $nearOpen 'actions'); if ($no) { return $no }; Set-WSize $size[0] $size[1]; $find = & $sheetFind 'actions'; $find.Text = 'o'; $find.Select(0, 1); & $nearHalf 'actions'
+                    $look = { "$($find.Text), caret $($find.SelectionStart) and $($find.SelectionLength), [$(@(Get-WControls $ui.ActionsViewPart ([Windows.Controls.Button]) | ForEach-Object Name) -join ',')], places $(& $nearScrolls 'actions')" }; $was = & $look
+                    $no = @(& $nearGo 'actions'; & $nearReturn 'actions'); if ($no) { return $no }; $is = & $look; if ($is -cne $was) { "$($at): the view is [$is], and it was [$was]" }; & $hubAsks 1 $at
+                    $go = & $sheetButton 'actions' 'Tune performance'; $no = @(& $sheetOn $go 'the button [Tune performance]'); if ($no) { return $no }; & $hubOpened (& $deedRun { [void]$onClick.Invoke($go, $null) } $false) 'Perf' "$at, an action after the way back"
+                }
+            } }
+            Test-WCase 'W-V2-views-keep-activity' 'the way to System resources and back keeps Activity as it was left: the same records in the same order and place with no new look at the saved lists, and a transfer that runs goes on untouched; a record then opens its page one time' { & $nearCase {
+                $no = @(& $nearOpen 'activity' $true 'Developer' @('model', 'dataset', 'speed', 'start', 'transfer')); if ($no) { return $no }; Set-WSize 984 601; & $nearHalf 'activity'; $reads = $script:wLog.Hub.Reads.Count; $job = & $hubJobNow; $all = @(& $hubAll).Count; if ($all -lt 5) { return "Activity has $all records, want 5 or more" }
+                $look = { "[$(@(Get-WControls $ui.ActivityViewPart ([Windows.Controls.Button]) | ForEach-Object Name) -join ',')], places $(& $nearScrolls 'activity')" }; $was = & $look; $no = @(& $nearGo 'activity'; & $nearReturn 'activity'); if ($no) { return $no }; $is = & $look; if ($is -cne $was) { "the view is [$is], and it was [$was]" }
+                if ($script:wLog.Hub.Reads.Count -ne $reads) { "the saved lists were read $($script:wLog.Hub.Reads.Count - $reads) times more" }; & $hubJobSame $job 'the transfer'; & $hubAsks 1 'the visit'
+                $go = & $hubRecord $hubJobs.model.Words; $no = @(& $sheetOn $go 'the record of a model'); if ($no) { return $no }; & $hubOpened (& $deedRun { [void]$onClick.Invoke($go, $null) } $false) 'Models' 'a record after the way back'
+            } }
+            Test-WCase 'W-V2-views-gone' 'the way back revives nothing that went away meanwhile: a marked model whose object a scan replaced is not marked and cannot be used, no model can be chosen while a server runs, a transfer that ended is not told as one that runs, and a click on a record that is gone gives the reason and opens nothing' { & $nearCase {
+                $no = @(& $nearOpen 'model'); if ($no) { return $no }; $rows = @(& $sheetRows); if ($rows.Count -lt 2) { return "the list has $($rows.Count) rows, want 2 or more" }; $rows[1].IsSelected = $true; Update-Home
+                $no = @(& $nearGo 'model'; & $twinScan; & $nearReturn 'model'); if ($no) { return $no }; if (@(& $sheetRows | Where-Object IsSelected).Count) { 'a model that a scan replaced is marked' }; $use = & $sheetButton 'model' 'Use this model'; if (-not $use -or $use.IsEnabled) { 'a model that a scan replaced can be used' }
+                $rows = @(& $sheetRows); $rows[1].IsSelected = $true; Update-Home; $use = & $sheetButton 'model' 'Use this model'; if (-not $use -or -not $use.IsEnabled) { 'a new mark after the way back cannot be used' }
+                $no = @(& $nearGo 'model'); if ($no) { return $no }; & $serverIs $true; $no = @(& $nearReturn 'model'); if ($no) { return $no }; $use = & $sheetButton 'model' 'Use this model'; if (-not $use -or $use.IsEnabled) { 'a model can be used while a server runs' }; & $serverIs $false
+                $no = @(& $nearOpen 'activity' $true 'Developer' @('model', 'transfer'); & $nearGo 'activity'); if ($no) { return $no }; & $hubJobs.transfer.Gone; & $hubJobs.model.Gone; $no = @(& $nearReturn 'activity'); if ($no) { return $no }; & $hubAfter $hubJobs.transfer.Words 'a transfer that ended'
+                $go = & $hubRecord $hubJobs.model.Words; $no = @(& $sheetOn $go 'the record of a model'); if ($no) { return $no }; $old = @(& $hubSeen (& $hubPart 'activity') | ForEach-Object Text)
+                & $sheetQuiet { [void]$onClick.Invoke($go, $null); $root.UpdateLayout() } 'a record that is gone'; if ((& $nearOver) -cne 'activity') { 'a record that is gone closed the view' } elseif (-not (& $hubNews $old (& $hubPart 'activity'))) { 'a record that is gone gives no reason' }
+            } }
+            Test-WCase 'W-V2-views-leave' 'a person who leaves System resources by another way does not come back to the task: after a page of the menu, Tune memory, the view of the layouts, Choose model and the way back while a question waits no task opens again, the button from before does nothing, Choose model starts with no search, and a later visit of System resources goes back to Home' { & $nearCase {
+                foreach ($way in @(@('the menu', 'model', { Open-WPage 'Server' }, ''), @('Tune memory', 'actions', { Invoke-WPress (Find-WButton 'Tune memory' $ui.ResourcesView) }, ''), @('the view of the layouts', 'activity', { if (-not (& $openChooser)) { 'it did not open' } }, 'layouts'), @('Choose model', 'model', { Invoke-WPress (Find-WButton 'Choose model' $ui.ResourcesView) }, 'model'),
+                    @('a question that waits', 'model', { $script:startQuestion = $true; try { Invoke-WPress $late } finally { $script:startQuestion = $false } }, ''))) {
+                    $one = $way[1]; $no = @(& $nearOpen $one); if ($no) { return $no }; $find = if ($one -cne 'activity') { & $sheetFind $one }; if ($find) { $find.Text = 'o' }; $no = @(& $nearGo $one); if ($no) { return $no }; $late = & $nearBack $one; if (-not $late) { return "$($way[0]): System resources has no way back to the task" }
+                    $no = @(& $way[2]); if ($no) { return $no }; $root.UpdateLayout(); $open = & $nearOver; if ($open -cne $way[3]) { "$($way[0]): open is [$open], want [$($way[3])]" }; if ($way[3] -ceq 'model' -and $find.Text) { "$($way[0]): the search of before is there" }
+                    & $entryNothing { & $goneBy $late 'reader' (& $nearSoon); $root.UpdateLayout() } "$($way[0]), the button from before"; if ((& $nearOver) -cne $open) { "$($way[0]): the button from before changed the open view to [$(& $nearOver)]" }
+                    if ($way[3]) { & $nearOut $way[3] }; $no = @(Open-WPage 'Home'); if ($no) { return $no }; $open = & $nearOver; if ($open) { "$($way[0]): [$open] is open on Home" }
+                    $no = @(& $nearOpen 'resources' $false); if ($no) { return $no }; if ((& $nearBack $one) -or -not (Find-WButton 'Workspace' $ui.ResourcesView)) { "$($way[0]): a later visit of System resources goes back to the task" }; & $nearOut 'resources'; $open = & $nearOver; if ($open) { "$($way[0]): [$open] is open after the later visit" }
+                }
+            } }
+
+            Test-WCase 'W-V2-views-stale' 'a late click of Details of a view does nothing after the way out, after a first click, under the view of the layouts, after the same view opened again, after another page or another layout and in the tray' { & $nearCase { $i = 0
+                foreach ($way in @(@('the way out', { & $nearOut $one }), @('a first click', { & $nearGo $one }), @('the view of the layouts', { if (-not (& $openChooser)) { 'it did not open' } }), @('the same view again', { & $nearOut $one; & $nearOpen $one $false }), @('another page', { Open-WPage 'Update' }), @('another layout', { Select-WLayout 'Normal' }), @('the tray', { & $entryHide }))) {
+                    $one = $nearTasks[($i++) % 3]; $what = "$one, $($way[0])"; $no = @(& $nearOpen $one); if ($no) { return $no }; $late = & $nearDoor $one; if (-not $late) { return & $nearNone $one }
+                    $no = @(& $way[1]); if ($no) { return $no }; $root.UpdateLayout(); $asked = $script:wLog.Hub.Asked; $open = & $nearOver
+                    & $entryNothing { & $goneBy $late 'reader' (& $nearSoon); $root.UpdateLayout() } $what; & $hubAsks $asked $what; if ((& $nearOver) -cne $open) { "$($what): open was [$open] and is [$(& $nearOver)]" }; if ($way[0] -ceq 'the tray') { & $entryShow }
+                }
+            } }
+            Test-WCase 'W-V2-views-held' 'a press or a key from before a view opened and a held key do nothing on Details of a view, on the way back in System resources and on Details after the way back, and a new one does its work one time' { & $nearCase { $i = 0
+                foreach ($by in 'mouse', 'Return', 'Space', 'held Return', 'held Space') {
+                    $one = $nearTasks[($i++) % 3]; $time = [long][Environment]::TickCount + $(if ($by.StartsWith('held')) { 60000 } else { -5000 }); $new = $by.Split(' ')[-1]; $no = @(& $nearOpen $one); if ($no) { return $no }; $door = & $nearDoor $one; if (-not $door) { return & $nearNone $one }
+                    & $entryNothing { & $press $door $by $time; $root.UpdateLayout() } "$one, $by on Details"; if ((& $nearOver) -cne $one) { return "$one, $($by): Details opened [$(& $nearOver)]" }; & $hubAsks 0 "$one, $by"; $no = @(& $nearGo $one $new); if ($no) { return $no }
+                    $back = & $nearBack $one; if (-not $back) { return "$($one): System resources has no way back to the task" }; & $entryNothing { & $press $back $by $time; $root.UpdateLayout() } "$one, $by on the way back"; if ((& $nearOver) -cne 'resources') { return "$one, $($by): the way back opened [$(& $nearOver)]" }
+                    $no = @(& $nearReturn $one $new); if ($no) { return $no }; $door = & $nearDoor $one; if (-not $door) { return & $nearNone $one }; & $entryNothing { & $press $door $by $time; $root.UpdateLayout() } "$one, $by after the way back"; if ((& $nearOver) -cne $one) { return "$one, $($by): Details opened [$(& $nearOver)] after the way back" }; & $hubAsks 1 "$one, $by"
+                }
+            } }
+            Test-WCase 'W-V2-views-resources' 'System resources shows one reading two times, on its cards and in its inspector: the same amounts, and one time and one age also while the clock goes on during the drawing; its inspector has no button and leads nowhere' { & $nearCase {
+                $no = @(& $hubShow 'Developer'); if ($no) { return $no }; $panel = & $nearPanel 'resources'; if (-not $panel) { return & $nearNone 'resources' }; foreach ($card in $hubCards) { & $hubReads $card $hubGood[$card] 'the cards' }; & $asideIs 'the inspector' @{} $panel
+                $script:homeMemoryClock = { $script:wLog.Hub.Clock += 1000; [long]$script:wLog.Hub.Clock }; foreach ($n in 1..3) {
+                    Update-Home; $root.UpdateLayout(); $said = @(Get-WControls $ui.ResourcesView ([Windows.Controls.TextBlock]) | ForEach-Object { $_.Control.Text }) + @(Get-WControls $panel ([Windows.Controls.ProgressBar]) | ForEach-Object { Get-WHelp $_.Control })
+                    $ages = @($said | ForEach-Object { if ($_ -cmatch '\bRequested (\d+ (?:s|min)) ago\.') { $Matches[1] } }); if ($ages.Count -ne 5 -or @($ages | Select-Object -Unique).Count -ne 1) { "drawing $($n): the ages are [$($ages -join ', ')], want one age 5 times" }
+                }
+                $script:homeMemoryClock = $hubClock; if (@(& $asideEach $panel | Where-Object { $_ -is [Windows.UIElement] -and $_.Focusable }).Count) { 'a part of the inspector takes the focus' }; Get-WCallProblems; & $hubAsks 1 'the drawings'
+            } }
+            Test-WCase 'W-V2-views-picker' 'the view of the layouts stays what it is: its inspector comes and goes with the chosen layout and has no stop and no action, the three choices and Done are in reach at each size, PageDown and PageUp bring the end and the heading of the inspector into view while the focus stays on the choice, and Done goes back to the button' { & $nearCase {
+                $no = @(& $hubWith 'Normal' @()); if ($no) { return $no }; $door = & $openChooser; if (-not $door) { return 'the view of the layouts did not open' }; $root.UpdateLayout()
+                $names = { @(Get-WTabPath $ui.LayoutView | ForEach-Object Name) -join ',' }; $choose = { param([string]$to) Select-WRadio (Find-WControl $ui.LayoutView ([Windows.Controls.RadioButton]) "Use $to"); $root.UpdateLayout(); if ((Get-WLayout) -cne $to) { "the choice of $to gives [$(Get-WLayout)]" } }
+                $stops = & $names; if ($stops -cne 'Done,Use Simple,Use Normal,Use Developer') { "Tab goes to [$stops] in Normal" }; if (& $nearPanel 'layouts') { 'Normal has an inspector' }; $no = @(& $choose 'Developer'); if ($no) { return $no }; $panel = & $nearPanel 'layouts'; if (-not $panel) { return & $nearNone 'layouts' }
+                if ((& $names) -cne $stops) { "Tab goes to [$(& $names)] in Developer, want [$stops]" }; foreach ($node in & $asideEach $panel) { if ($node -is [Windows.UIElement] -and $node.Focusable) { "[$(Get-WLabel $node)] of the inspector takes the focus" } }
+                foreach ($size in $asideSizes) { Set-WSize $size[0] $size[1]; Get-WFitProblems $ui.LayoutView | ForEach-Object { "$($size -join 'x'): $_" } }
+                Set-WSize 984 601; $focus = Get-WFocus; if (-not $focus -or -not $ui.LayoutView.IsAncestorOf($focus)) { return 'the focus is not in the view' }; $texts = @(Get-WControls $panel ([Windows.Controls.TextBlock]) | ForEach-Object Control)
+                foreach ($way in @('PageDown', $texts[-1]), @('PageUp', $texts[0])) { foreach ($n in 1..8) { & $sheetKey $focus $way[0] (& $nearSoon); $root.UpdateLayout() }; $place = Get-WPlace $way[1] $root; if ($place) { "$($way[0]) does not bring [$($way[1].Text)] into view ($place)" } }
+                if (-not [object]::ReferenceEquals((Get-WFocus), $focus)) { 'the keys moved the focus' }; if ((Get-WLayout) -cne 'Developer') { 'the keys changed the layout' }
+                foreach ($to in 'Normal', 'Developer', 'Simple', 'Developer') { & $choose $to; if ([bool](& $nearPanel 'layouts') -ne ($to -ceq 'Developer')) { "$($to): the inspector is there: $([bool](& $nearPanel 'layouts'))" } }
+                & $hubAsks 0 'the view of the layouts'; & $nearOut 'layouts'; if (-not [object]::ReferenceEquals((Get-WFocus), $door)) { 'the focus is not back on the button' }
+            } }
+            Test-WCase 'W-V2-views-keys' 'in a small window the keyboard reaches all of the inspector below the task: PageDown from the last stop of the view brings the end of the inspector into view, PageUp the title of the view, and the focus stays' { & $nearCase {
+                $no = @(& $hubWith 'Developer' @()); if ($no) { return $no }; Set-WSize 984 601
+                & $nearEach ($nearTasks + 'resources') { param($one, $panel) $view = $ui[$nearViews[$one].View]; $focus = @(Get-WTabPath $view)[-1].Control; Set-WFocus $focus
+                    foreach ($way in @('PageDown', @(Get-WControls $panel ([Windows.Controls.TextBlock]))[-1].Control), @('PageUp', (Find-WControl $view ([Windows.Controls.TextBlock]) $nearViews[$one].Title))) {
+                        foreach ($n in 1..8) { & $sheetKey $focus $way[0] (& $nearSoon); $root.UpdateLayout() }; $place = Get-WPlace $way[1] $root; if ($place) { "$($one): $($way[0]) does not bring [$($way[1].Text)] into view ($place)" }
+                    }
+                    if (-not [object]::ReferenceEquals((Get-WFocus), $focus)) { "$($one): the keys moved the focus" } }
+            } }
+            Test-WCase 'W-V2-views-wheel' 'in a small window the wheel over the list of Choose a model and over the marked model moves that part while it can move and after that the view, so the mouse too comes to the end of the inspector below the task and back to the title; no turn marks, chooses or reads something' { & $nearCase {
+                $no = @(& $hubWith 'Developer' @()); if ($no) { return $no }; & $nearMany; $no = @(& $nearOpen 'model' $false); if ($no) { return $no }; Set-WSize 984 601; $work = Get-WWork; $mark = $ui.ModelViewName.Text
+                $turn = { param($over, [int]$way, [int]$times) foreach ($n in 1..$times) {
+                    foreach ($phase in [Windows.UIElement]::PreviewMouseWheelEvent, [Windows.UIElement]::MouseWheelEvent) { $made = [Windows.Input.MouseWheelEventArgs]::new([Windows.Input.Mouse]::PrimaryDevice, 0, 120 * $way); $made.RoutedEvent = $phase; $over.RaiseEvent($made); if ($made.Handled) { break } }
+                    $root.UpdateLayout() } }
+                foreach ($place in @('the list', @(& $sheetRows)[0]), @('the marked model', $ui.ModelViewName)) {
+                    for ($own = $place[1]; $own -isnot [Windows.Controls.ScrollViewer]; $own = [Windows.Media.VisualTreeHelper]::GetParent($own)) { }; $can = $own.ScrollableHeight -gt 0.5; if ($place[0] -ceq 'the list' -and -not $can) { 'the list does not have to scroll' }
+                    & $turn $place[1] -1 1; $moved = @(& $nearRolls 'model' | Where-Object VerticalOffset -GT 0); if ($can -and ($moved.Count -ne 1 -or -not [object]::ReferenceEquals($moved[0], $own))) { "$($place[0]): one turn moves $($moved.Count) parts, want only this one" }
+                    $panel = & $nearPanel 'model'; if (-not $panel) { return & $nearNone 'model' }; $last = @(Get-WControls $panel ([Windows.Controls.TextBlock]))[-1].Control
+                    & $turn $place[1] -1 30; $hidden = Get-WPlace $last $root; if ($hidden) { "$($place[0]): 30 turns do not bring the end of the inspector into view ($hidden)" }
+                    & $turn $place[1] 1 30; $places = & $nearScrolls 'model'; if ($places -cmatch '[1-9]') { "$($place[0]): 30 turns back leave the places [$places]" }
+                }
+                Compare-WWork $work; if ($ui.ModelViewName.Text -cne $mark) { 'a turn changed the mark' }; & $hubAsks 0 'the wheel'
+            } }
+            Test-WCase 'W-V2-views-layout' 'a change of the layout under an open task brings the inspector with a new Details to Developer and takes both away for Simple: a press from before and the old button do nothing, the focus stays in the task, the search with its caret stays, and no saved list and no memory is read' { & $nearCase {
+                foreach ($one in $nearTasks) {
+                    $no = @(& $nearOpen $one $true 'Normal' @('model')); if ($no) { return $no }; $find = if ($one -cne 'activity') { & $sheetFind $one }; if ($find) { $find.Text = 'o'; $find.Select(0, 1) }; $reads = $script:wLog.Hub.Reads.Count; $time = [long][Environment]::TickCount - 5000
+                    $no = @(Select-WLayout 'Developer'); if ($no) { return $no }; $root.UpdateLayout(); $door = & $nearDoor $one; if (-not $door) { & $nearNone $one; continue }; & $entryNothing { & $press $door 'mouse' $time; $root.UpdateLayout() } "$one, a press from before"; if ((& $nearOver) -cne $one) { return "$($one): a press from before opened [$(& $nearOver)]" }
+                    Set-WFocus $door; $no = @(Select-WLayout 'Simple'); if ($no) { return $no }; $root.UpdateLayout(); if (& $nearPanel $one) { "$($one): Simple has the inspector" }; $focus = Get-WFocus; if (-not $focus -or -not (Test-WShown $focus) -or -not $focus.IsEnabled -or -not $ui[$nearViews[$one].View].IsAncestorOf($focus)) { "$($one): the focus is not in the task after Details went away" }
+                    & $entryNothing { & $goneBy $door 'reader' (& $nearSoon); $root.UpdateLayout() } "$one, Details of before"; if ((& $nearOver) -cne $one) { "$($one): Details of before opened [$(& $nearOver)]" }; if ($find -and "$($find.Text)|$($find.SelectionStart)|$($find.SelectionLength)" -cne 'o|0|1') { "$($one): the search is [$($find.Text)] with the caret at $($find.SelectionStart) and $($find.SelectionLength)" }
+                    if ($script:wLog.Hub.Reads.Count -ne $reads) { "$($one): the saved lists were read again" }; & $hubAsks 0 $one
+                }
+            } }
+            Test-WCase 'W-V2-views-look' 'the inspector of each view is whole and readable at a small and at a large size, with the usual reading and with long words, an old reading and extra options together, and in a window of 1344 by 861 the usual reading is in view with no scrolling' { & $nearCase { $words = $ui.VerText.Text; try {
+                $look = { param($one, $panel)
+                    foreach ($size in @(984, 601), @(1344, 861)) { Set-WSize $size[0] $size[1]; $at = "$one, $state, $($size -join 'x')"; Get-WFitProblems $panel | ForEach-Object { "$($at): $_" }; Get-WContrastProblems $panel | ForEach-Object { "$($at): $_" } }
+                    $part = & $v1Box $panel; $page = & $v1Box $ui.LayoutView.Parent; $nearNote.Add("look, $($at): the inspector is $(& $v1Num $part.Height) high and ends at $(& $v1Num $part.Bottom), the page ends at $(& $v1Num $page.Bottom)")
+                    if ($state -ceq 'the usual reading' -and ($part.Top -lt $page.Top - 0.5 -or $part.Bottom -gt $page.Bottom + 0.5)) { "$($at): the inspector is at $(& $v1Say $part) and the page at $(& $v1Say $page)" } }
+                foreach ($state in 'the usual reading', 'all that is long') {
+                    $no = @(& $hubShow 'Developer'); if ($no) { return $no }; if ($state -cne 'the usual reading') { $script:wLog.Hub.Clock += 60001; $ui.VerText.Text = 'llama.cpp: version 12345 (0123456789abcdef0123456789abcdef01234567)'; $ui.ExtraBox.Text = '--made-up'; & $nearType @('made-up', 'made-up', 'made-up', 'made-up', 'made-up') }
+                    $panel = & $nearPanel 'resources'; if ($panel) { & $look 'resources' $panel } else { & $nearNone 'resources' }; & $nearOut 'resources'; Update-Home; & $look 'home' $ui.HomeDetails; & $nearEach $nearOthers $look
+                } } finally { $ui.VerText.Text = $words }
+            } }
+
+            # Extra options come after the settings of the preview in the command line, so they can change them. The inspector asks only if that box holds something.
+            $nearExtras = { param($nearFrom, [string]$what) Clear-WCalls; $asked = $script:wLog.Hub.Asked
+                foreach ($typed in @('no extra options', '', $false), @('two options and a key', "--ctx-size 999 --port 1 --api-key $hubSecret", $true), @('only spaces', '   ', $false), @('one option', '-c 999', $true), @('no extra options again', '', $false)) {
+                    $ui.ExtraBox.Text = $typed[1]; & $nearExtra $nearFrom $typed[2] "$what, $($typed[0])"; $said = & $nearSaid $nearFrom; foreach ($mark in '--ctx-size', '--api-key', $hubSecret) { if ($said.Contains($mark)) { "$what, $($typed[0]): [$($mark.Replace($hubSecret, 'the key'))] is shown" } }
+                }
+                Get-WCallProblems | ForEach-Object { "$($what): $_" }; & $hubAsks $asked "$what, the extra options"
+                $ui.ExtraBox.Text = '-c 999'; & $serverIs $true; & $nearHint $nearFrom $nearRuns "$what, extra options and a server that runs"; & $nearExtra $nearFrom $true "$what, extra options and a server that runs"; & $serverIs $false; $ui.ExtraBox.Text = ''
+            }
+            Test-WCase 'W-V2-views-extra-home' 'the preview of Home in Developer says that extra options are left out and may change its settings while that box holds something, also to a screen reader, and else keeps its exact words; it shows nothing of what was typed there, and typing calls, starts, reads and saves nothing' { & $nearCase {
+                $no = @(& $hubWith 'Developer' @()); if ($no) { return $no }; & $nearExtras $ui.HomeDetails 'home'
+            } }
+            Test-WCase 'W-V2-views-extra' 'the preview of each view of Developer says the same about extra options as Home, only while that box holds something, and shows nothing of what was typed there' { & $nearCase {
+                $no = @(& $hubWith 'Developer' @()); if ($no) { return $no }; & $nearEach $nearViews.Keys { param($one, $panel) & $nearExtras $panel $one }
+            } }
+
+            # Choose a model in one layout, opened as the cases of these parts open it: its rows hold the two models of the sample, the short one is the current model, and the second row shows the whole long name.
+            $stockUses = { param([string]$stockLayout)
+                $no = @(& $nearOpen 'model' $true $stockLayout); if ($no) { return $no }
+                if ($v1Items.Count -ne 2 -or $v1Items[0].Name.Length -gt 40 -or $v1Items[1].Name.Length -ne 174) { 'the sample is not a short model and one with a name of 174 letters' }
+                $stockRows = @(foreach ($stockOne in & $sheetRows) { $stockOne.Tag }); & $stockDiff @{ Items = $v1Items; At = 0; Chosen = $v1Items[0] } @{ Items = $stockRows; At = $ui.ModelBox.SelectedIndex; Chosen = $ui.ModelBox.SelectedItem }
+                & $sheetMark 1 2; $root.UpdateLayout(); if (-not [object]::ReferenceEquals($ui.ModelList.SelectedItem.Tag, $v1Items[1]) -or $ui.ModelViewName.Text -cne $v1Items[1].Name) { "the marked model is not the long one of the sample, its name has $($ui.ModelViewName.Text.Length) letters" }
+                & $nearOut 'model'
+            }
+            Test-WCase 'W-V3-isolate-control' 'the look at the models of the box accepts the same objects, finds another object with the same words, another order, a missing model and another choice, and refuses an empty box; the models from before the check of a second window do not count as the sample, also the one with the same long name' {
+                $stockA, $stockB, $stockC = foreach ($n in 1..3) { [pscustomobject]@{ Name = 'made-up' } }; $stockMake = { param([object[]]$stockItems, [int]$stockAt) @{ Items = $stockItems; At = $stockAt; Chosen = $stockItems[$stockAt] } }; $stockWant = & $stockMake @($stockA, $stockB) 0
+                foreach ($stockTry in @('the same', (& $stockMake @($stockA, $stockB) 0), ''), @('another object', (& $stockMake @($stockA, $stockC) 0), 'another object at place 2'), @('another order', (& $stockMake @($stockB, $stockA) 1), 'another object at place 1, 2'),
+                    @('a missing model', (& $stockMake @(, $stockA) 0), 'the number of models is 1, want 2'), @('another choice', (& $stockMake @($stockA, $stockB) 1), 'another model is chosen')) {
+                    $stockGot = @(& $stockDiff $stockWant $stockTry[1]) -join ' ; '; if (& $v1Miss $stockGot $stockTry[2]) { "$($stockTry[0]): saw [$stockGot], want [$($stockTry[2])]" }
+                }
+                $stockGot = @(& $stockDiff @{ Items = @(); At = -1; Chosen = $null } $stockWant) -join ' ; '; if (& $v1Miss $stockGot 'so this tells nothing') { "an empty box: saw [$stockGot]" }
+                $stockNow = & $stockLook; try { & $stockPut $stockFound; $stockGot = @(& $nearCase { & $stockUses 'Developer' }) -join ' ; ' } finally { & $stockPut $stockNow }
+                foreach ($stockWant in 'another object at place 1, 2', 'another model is chosen', 'the marked model is not the long one of the sample, its name has 174 letters') { if (& $v1Miss $stockGot $stockWant) { "the models from before: saw [$stockGot], want [$stockWant]" } }
+            }
+            Test-WCase 'W-V3-isolate-views' 'the cases of the five other views work with the two models of the sample, the same objects: the short one as the current model, and the one with a name of 174 letters' { & $nearCase { & $stockUses 'Developer' } }
+
+            # ---- 16. the new look of Choose a model and of Quick actions (W-V3-choose) ----
+            # The measures read what a person sees: the two cards of Choose a model beside each other or one below the other, the columns, lines and letters of Quick actions, the looks
+            # of a row and of a search. Each view is opened by its own button on Home. The keys, the late events and the work of each entry have their cases in part 9.
+            $pickNote = [Collections.Generic.List[string]]::new(); $pickTook = [Collections.Generic.List[string]]::new()
+            # The first six faults of a case are told and the rest is a number, so one fault at each size does not fill the log
+            $pickCase = { param([scriptblock]$pickBody) $pickStart = [Environment]::TickCount64; $pickBad = [Collections.Generic.List[string]]::new()
+                & $asideCase { try { & $pickBody | Where-Object { $_ } | ForEach-Object { if (-not $pickBad.Contains([string]$_)) { $pickBad.Add([string]$_) } } } finally { Show-Page 'Server'; $pickTook.Add([string][Math]::Round(([Environment]::TickCount64 - $pickStart) / 1000, 1)) } }
+                $pickBad | Select-Object -First 6; if ($pickBad.Count -gt 6) { "and $($pickBad.Count - 6) more" }
+            }
+            # a color as text, and none for what is not drawn
+            $pickInk = { param($brush) if ($brush -is [Windows.Media.SolidColorBrush] -and $brush.Color.A) { [string]$brush.Color } else { 'none' } }
+            $pickOff = { param([double]$one, [double]$other) [Math]::Abs($one - $other) -gt 1 }
+            $pickSpan = { param([double]$from, [double]$to) "$(& $v1Num $from) to $(& $v1Num $to)" }
+            # the room inside the frame and the free edge of a card
+            $pickInside = { param($card) $box = & $v1Box $card; $line = $card.BorderThickness; $free = $card.Padding; $left = $box.Left + $line.Left + $free.Left; [Windows.Rect]::new($left, $box.Top, [Math]::Max(0, $box.Right - $line.Right - $free.Right - $left), $box.Height) }
+            # how many parts in view wait for a new layout
+            $pickStale = { param($from) @(Get-WVisuals $from | Where-Object { $_ -is [Windows.UIElement] -and -not ($_.IsMeasureValid -and $_.IsArrangeValid) }).Count }
+            # The first width at which a look is not the one of the least width, to one unit, or 0 when there is none
+            $pickEdge = { param([int]$low, [int]$high, [scriptblock]$look) Set-WSize $low 700; $old = & $look; Set-WSize $high 700; if ((& $look) -ceq $old) { return 0 }
+                while ($high - $low -gt 1) { $mid = [int][Math]::Floor(($low + $high) / 2); Set-WSize $mid 700; if ((& $look) -ceq $old) { $low = $mid } else { $high = $mid } }; return $high }
+
+            # Where the marked model is: beside the list, or below it
+            $pickForm = { param($list, $mark) $a = & $v1Box $list; $b = & $v1Box $mark; if ($b.Left -ge $a.Right - 0.5) { 'beside' } elseif ($b.Top -ge $a.Bottom - 0.5) { 'below' } else { 'over' } }
+            # The two cards take the whole task, which leaves 14 free at its right side. Beside each other they have one top, one foot and 16 to 20 between them, and the list has 55 to 61 of 100 parts of the width.
+            $pickCards = { param($list, $mark, $part, [string]$want, [string]$what)
+                $form = & $pickForm $list $mark; if ($form -cne $want) { return "$($what): the marked model is $form the list, want $want it" }
+                $a = & $v1Box $list; $b = & $v1Box $mark; $all = & $v1Box $part; $end = $all.Right - 14
+                if ((& $pickOff $a.Left $all.Left) -or (& $pickOff $b.Right $end)) { "$($what): the cards go from $(& $pickSpan $a.Left $b.Right) and the task from $(& $pickSpan $all.Left $end)" }
+                if ($want -ceq 'beside') {
+                    $gap = $b.Left - $a.Right; if ($gap -lt 16 -or $gap -gt 20) { "$($what): $(& $v1Num $gap) between the two cards, want 16 to 20" }
+                    $share = 100 * $a.Width / ($b.Right - $a.Left); if ($share -lt 55 -or $share -gt 61) { "$($what): the list has $(& $v1Num $share) of 100 parts of the width, want 55 to 61" }
+                    if ((& $pickOff $a.Top $b.Top) -or (& $pickOff $a.Bottom $b.Bottom)) { "$($what): the list is from $(& $pickSpan $a.Top $a.Bottom) high and the marked model from $(& $pickSpan $b.Top $b.Bottom)" }
+                } elseif ((& $pickOff $a.Right $b.Right) -or (& $pickOff $a.Left $b.Left) -or $b.Top - $a.Bottom -gt 20) { "$($what): the list is at $(& $v1Say $a) and the marked model at $(& $v1Say $b)" }
+            }
+            # The marked model in its card. Beside the list a large picture is in the middle over the name and the button is at the foot. Below the list the picture is left of the name. The button is in view with nothing scrolled.
+            $pickMarked = { param($card, $art, $name, $act, [string]$want, [double]$least, [string]$what)
+                $all = & $v1Box $card; $pic = & $v1Box $art; $say = & $v1Box $name; $go = & $v1Box $act; $size = & $v1Type $name
+                if ([Math]::Min($pic.Width, $pic.Height) -lt $least) { "$($what): the picture is $(& $v1Num $pic.Width) by $(& $v1Num $pic.Height), want $least at least" }
+                if ($want -ceq 'beside') {
+                    if ([Math]::Abs($pic.Left + $pic.Right - $all.Left - $all.Right) -gt 4) { "$($what): the picture is at $(& $pickSpan $pic.Left $pic.Right) and not in the middle of its card" }
+                    if ($pic.Bottom -gt $say.Top + 0.5) { "$($what): the picture is not over the name" }; if ($all.Bottom - $go.Bottom -gt 30) { "$($what): the button is $(& $v1Num ($all.Bottom - $go.Bottom)) over the foot of its card" }
+                } elseif ($pic.Right -gt $say.Left + 0.5) { "$($what): the picture is not left of the name" }
+                if ($size -lt 19) { "$($what): the name has letters of $(& $v1Num $size), want 19 at least" }
+                $place = Get-WPlace $act $root; if ($place) { "$($what): the button is not in view ($place)" }
+            }
+            $pickModel = { param([string]$want, [double]$least, [string]$what) $act = & $sheetButton 'model' 'Use this model'; if (-not $act) { return "$($what): no button [Use this model]" }
+                $list = & $v1Panel $ui.ModelList; $mark = & $v1Panel $ui.ModelViewName; & $pickCards $list $mark $ui.ModelViewPart $want $what; & $pickMarked $mark $ui.ArtInference2 $ui.ModelViewName $act $want $least $what }
+            # A row of the list: its ground, its frame, the color of its drawing, what is at its right end, whether it says that it is the current model, and its texts
+            $pickLook = { param($row) $bits = @(Get-WVisuals $row); $texts = @($bits | Where-Object { $_ -is [Windows.Controls.TextBlock] -and $_.Text }); $face = @($bits | Where-Object { $_ -is [Windows.Controls.Border] })[0]; $say = & $v1Box $texts[0]
+                $marks = @($bits | Where-Object { $_ -is [Windows.Shapes.Path] }); $icon = @($marks | Where-Object { (& $v1Box $_).Right -le $say.Left + 0.5 }); $end = @($marks | Where-Object { (& $v1Box $_).Left -ge $say.Right - 0.5 })
+                [pscustomobject]@{ Ground = (& $pickInk $face.Background); Frame = (& $pickInk $face.BorderBrush); Icon = $(if ($icon.Count -eq 1) { & $pickInk $icon[0].Stroke } else { 'none' }); End = $(if ($end.Count -eq 1) { [string]$end[0].Data } else { 'nothing' })
+                    Current = (@($texts | ForEach-Object Text) -ccontains 'Current model'); Texts = $texts }
+            }
+            # The search of a view: over the whole width of its card, high enough, with a drawing in it, and with a hint that shows only while nothing is typed
+            $pickField = { param($find, [string]$what) $room = & $pickInside (& $v1Panel $find); $box = & $v1Box $find; $size = & $v1Type $find; $bits = @(Get-WVisuals $find)
+                if ((& $pickOff $box.Left $room.Left) -or (& $pickOff $box.Right $room.Right)) { "$($what): the search goes from $(& $pickSpan $box.Left $box.Right) and its card has room from $(& $pickSpan $room.Left $room.Right)" }
+                if ($box.Height -lt 44 -or $size -lt 14.5) { "$($what): the search is $(& $v1Num $box.Height) high with letters of $(& $v1Num $size), want 44 and 14.5 at least" }
+                if (-not @($bits | Where-Object { $_ -is [Windows.Shapes.Path] }).Count) { "$($what): no drawing in the search" }
+                $hints = @($bits | Where-Object { $_ -is [Windows.Controls.TextBlock] -and $_.Text }); $want = [int](-not $find.Text); if ($hints.Count -ne $want) { "$($what): $($hints.Count) hints in the search while it holds [$($find.Text)], want $want" }
+                foreach ($hint in $hints) { $ratio = Get-WRatio $hint $root; if ($null -eq $ratio -or $ratio -lt 4.5) { "$($what): the hint cannot be read" } }
+            }
+            # the groups of Quick actions in view, in their order: each with its part, its place, its title and its entries
+            $pickGroups = { param($from) foreach ($title in 'Use a model', 'Build a skill', 'Manage Forge') { $part = & $deedNode $from $title; if (-not $part) { continue }
+                [pscustomobject]@{ Title = $title; Part = $part; Box = (& $v1Box $part); Head = @(Get-WControls $part ([Windows.Controls.TextBlock]) | Where-Object Name -EQ $title)[0].Control; Entries = @(Get-WControls $part ([Windows.Controls.Button])) } } }
+            # The groups share the room of their card: so many columns of one width, 16 to 40 between them, all in the order of the groups, and a group below another one begins right after it.
+            $pickColumns = { param($groups, $room, [int]$many, [string]$what)
+                if (-not $groups.Count) { return "$($what): no group" }
+                $lefts = [Collections.Generic.List[double]]::new(); $low = @{}; $last = $groups[0].Box.Left; $wide = $groups[0].Box.Width; $end = ($groups | ForEach-Object { $_.Box.Right } | Measure-Object -Maximum).Maximum
+                foreach ($group in $groups) { $box = $group.Box; $at = 0; while ($at -lt $lefts.Count -and (& $pickOff $lefts[$at] $box.Left)) { $at++ }
+                    if ($at -eq $lefts.Count) { $lefts.Add($box.Left); if (& $pickOff $box.Top $groups[0].Box.Top) { "$($what): [$($group.Title)] does not begin at the top" } }
+                    else { $gap = $box.Top - $low[$at]; if ($gap -lt 4 -or $gap -gt 44) { "$($what): [$($group.Title)] begins $(& $v1Num $gap) below the group over it" } }
+                    if ($box.Left -lt $last - 1) { "$($what): [$($group.Title)] is left of the group before it" }; $last = $box.Left; $low[$at] = $box.Bottom
+                    if (& $pickOff $box.Width $wide) { "$($what): [$($group.Title)] is $(& $v1Num $box.Width) wide and the first group $(& $v1Num $wide)" }
+                }
+                if ($lefts.Count -ne $many) { "$($what): $($lefts.Count) columns, want $many" }; if ($wide -lt 200) { "$($what): a column is only $(& $v1Num $wide) wide" }
+                if ((& $pickOff $lefts[0] $room.Left) -or (& $pickOff $end $room.Right)) { "$($what): the groups go from $(& $pickSpan $lefts[0] $end) and their card has room from $(& $pickSpan $room.Left $room.Right)" }
+                for ($i = 1; $i -lt $lefts.Count; $i++) { $gap = $lefts[$i] - $lefts[$i - 1] - $wide; if ($gap -lt 16 -or $gap -gt 40) { "$($what): $(& $v1Num $gap) between two columns, want 16 to 40" } }
+            }
+            $pickActs = { param([int]$many, [int]$count, [string]$what) $groups = @(& $pickGroups $ui.ActionsViewPart); $has = @($groups.Entries).Count; if ($has -ne $count) { "$($what): $has entries, want $count" }
+                & $pickColumns $groups (& $pickInside (& $v1Panel $ui.ActionsFind)) $many $what }
+            # The entries of a group. Each has one line over it from one side of the group to the other, also the first one, its drawing in the color of the title while it is on, its name in letters of
+            # 14.5 at least, and an arrow at the right end. All that show no more than one line are equally high.
+            $pickRows = { param($group, [string]$what)
+                $lines = @(Get-WVisuals $group.Part | Where-Object { $_ -is [Windows.Controls.Border] -and -not $_.BorderThickness.Left -and (& $pickInk $_.BorderBrush) -cne 'none' } | ForEach-Object { $box = & $v1Box $_
+                    if ($_.BorderThickness.Top) { [pscustomobject]@{ At = $box.Top; Box = $box } }; if ($_.BorderThickness.Bottom) { [pscustomobject]@{ At = $box.Bottom; Box = $box } } })
+                $over = (& $v1Box $group.Head).Bottom; $color = & $pickInk $group.Head.Foreground; $high = [Collections.Generic.List[double]]::new(); $all = $group.Box
+                foreach ($entry in $group.Entries) { $say = "$what, [$($entry.Name)]"; $bits = @(Get-WVisuals $entry.Control); $texts = @($bits | Where-Object { $_ -is [Windows.Controls.TextBlock] -and $_.Text })
+                    if (-not $texts.Count -or $texts[0].Text -cne $entry.Name) { "$($say): its name is not drawn first"; continue }
+                    $name = & $v1Box $texts[0]; $own = @($lines | Where-Object { $_.At -ge $over - 1 -and $_.At -le $name.Top + 1 }); $over = ($texts | ForEach-Object { (& $v1Box $_).Bottom } | Measure-Object -Maximum).Maximum
+                    if ($own.Count -ne 1) { "$($say): $($own.Count) lines over it, want 1" } elseif ((& $pickOff $own[0].Box.Left $all.Left) -or (& $pickOff $own[0].Box.Right $all.Right)) { "$($say): its line goes from $(& $pickSpan $own[0].Box.Left $own[0].Box.Right) and the group from $(& $pickSpan $all.Left $all.Right)" }
+                    $marks = @($bits | Where-Object { $_ -is [Windows.Shapes.Path] }); $icon = @($marks | Where-Object { (& $v1Box $_).Right -le $name.Left + 0.5 }); $end = @($marks | Where-Object { (& $v1Box $_).Left -ge $name.Right - 0.5 })
+                    if ($icon.Count -ne 1 -or ((& $pickInk $icon[0].Stroke) -ceq $color) -ne $entry.Control.IsEnabled) { "$($say): its drawing does not have the color of the title, or has it while the entry is off" }
+                    if ($end.Count -ne 1 -or $all.Right - (& $v1Box $end[0]).Right -gt 14) { "$($say): no arrow at the right end" }
+                    $size = & $v1Type $texts[0]; if ($size -lt 14.5) { "$($say): letters of $(& $v1Num $size), want 14.5 at least" }; if ($texts.Count -eq 1 -and $name.Height -lt 30) { $high.Add($entry.Control.ActualHeight) }
+                }
+                $most = $high | Measure-Object -Maximum -Minimum; if ($high.Count -and $most.Maximum - $most.Minimum -gt 1) { "$what, [$($group.Title)]: entries of one line are $(& $pickSpan $most.Minimum $most.Maximum) high" }
+            }
+
+            Test-WCase 'W-V3-choose-control' 'the measures of this part accept made-up cards, groups and searches that are right, beside and below each other, and find each fault: another gap, share, foot, width, order or number of columns, a small, moved or low picture, a button in the wrong place, small letters, a line that is missing, short or too much, another color, no arrow, and a hint that is missing or stays' {
+                $put = { param($bit, [double]$x, [double]$y, [double]$w = -1, [double]$h = -1) [Windows.Controls.Canvas]::SetLeft($bit, $x); [Windows.Controls.Canvas]::SetTop($bit, $y); if ($w -ge 0) { $bit.Width = $w }; if ($h -ge 0) { $bit.Height = $h } }
+                # one change at a time on a new board, with the text that the measure must give, or no text for a right one
+                $try = { param([string]$board, [scriptblock]$ask, $trials) foreach ($trial in $trials) {
+                    $root = [Windows.Markup.XamlReader]::Parse($board); $bits = @{}; foreach ($match in [regex]::Matches($board, 'x:Name=["''](\w+)')) { $bits[$match.Groups[1].Value] = $root.FindName($match.Groups[1].Value) }
+                    $want = 'beside'; $many = 3; . $trial[1]; Set-WSize 1100 600; $found = @(& $ask) -join ' ; '; if (& $v1Miss $found $trial[2]) { "$($trial[0]): saw [$found], want [$($trial[2])]" } } }
+                $top = '<Grid ' + $v1Space + ' Background="#14161A">'
+                $cards = $top + '<Canvas x:Name="part" Width="1014" Height="500" HorizontalAlignment="Left" VerticalAlignment="Top"><Border x:Name="list" Canvas.Top="60" Width="580" Height="400"/><Border x:Name="mark" Canvas.Left="598" Canvas.Top="60" Width="402" Height="400"/>' +
+                    '<Border x:Name="art" Canvas.Left="699" Canvas.Top="76" Width="200" Height="200"/><TextBlock x:Name="name" Canvas.Left="616" Canvas.Top="290" Text="Made-up" FontSize="20"/><Button x:Name="act" Canvas.Left="616" Canvas.Top="410" Width="120" Height="36" Content="Use"/></Canvas></Grid>'
+                $under = { & $put $bits.list 0 60 1000 250; & $put $bits.mark 0 324 1000 250; & $put $bits.art 16 340; & $put $bits.name 240 340; & $put $bits.act 870 340 }
+                & $try $cards { & $pickCards $bits.list $bits.mark $bits.part $want 'made-up'; & $pickMarked $bits.mark $bits.art $bits.name $bits.act $want 150 'made-up' } @(
+                    @('two right cards', { }, ''), @('right cards below each other', { $want = 'below'; . $under }, ''), @('cards below each other where they have room', { . $under }, 'is below the list'), @('cards beside each other where they have none', { $want = 'below' }, 'is beside the list'),
+                    @('another gap', { & $put $bits.mark 594 60 406 }, '14 between the two cards'), @('another share', { & $put $bits.list 0 60 480; & $put $bits.mark 498 60 502 }, 'the list has 48 of 100'), @('another foot', { $bits.list.Height = 300 }, 'high and the marked model from'), @('a free edge', { $bits.mark.Width = 380 }, 'and the task from'),
+                    @('a small picture', { $bits.art.Width = $bits.art.Height = 112 }, 'the picture is 112 by 112'), @('a picture at the side', { & $put $bits.art 616 76 }, 'not in the middle'), @('a picture that covers the name', { & $put $bits.name 616 100 }, 'not over the name'), @('a picture over the name in the low form', { $want = 'below'; . $under; & $put $bits.name 16 540 }, 'not left of the name'),
+                    @('a button in the middle', { & $put $bits.act 616 330 }, 'over the foot of its card'), @('a button out of view', { & $put $bits.act 616 580 }, 'the button is not in view'), @('small letters', { $bits.name.FontSize = 17 }, 'the name has letters of 17'))
+                $entry = { param([string]$id, [string]$name, [string]$color) "<Border x:Name='line$id' BorderBrush='#2E333D' BorderThickness='0,1,0,0'><Button x:Name='go$id' Height='50' HorizontalContentAlignment='Stretch' AutomationProperties.Name='$name'><DockPanel><Path x:Name='icon$id' Width='20' Height='20' Data='M0 0 20 20' Stroke='$color'/><Path x:Name='end$id' DockPanel.Dock='Right' Width='20' Height='20' Data='M0 0 20 20' Stroke='#A3A9B5'/><TextBlock x:Name='say$id' Text='$name' FontSize='15'/></DockPanel></Button></Border>" }
+                $groups = $top + '<Canvas><Border x:Name="card" Width="1002" Height="500" Padding="20" BorderBrush="#2E333D" BorderThickness="1"/>' + (@(foreach ($one in @(0, 'Use a model', '#FF8A3D'), @(1, 'Build a skill', '#7FA8FF'), @(2, 'Manage Forge', '#5FDDA0')) { $n = $one[0]
+                    "<StackPanel x:Name='group$n' Canvas.Left='$(21 + 330 * $n)' Canvas.Top='100' Width='300'><TextBlock Text='$($one[1])' Foreground='$($one[2])'/>$(& $entry "$($n)a" "First $n" $one[2])$(& $entry "$($n)b" "Second $n" $one[2])</StackPanel>" }) -join '') + '</Canvas></Grid>'
+                $pair = { $many = 2; & $put $bits.group0 21 100 465; & $put $bits.group1 516 100 465; & $put $bits.group2 516 240 465 }
+                & $try $groups { $all = @(& $pickGroups $root); & $pickColumns $all (& $pickInside $bits.card) $many 'made-up'; foreach ($one in $all) { & $pickRows $one 'made-up' } } @(
+                    @('three right columns', { }, ''), @('two right columns', { . $pair }, ''), @('one group alone', { $many = 1; $bits.group0.Width = 960; $bits.group1.Visibility = $bits.group2.Visibility = 'Collapsed' }, ''), @('no group', { foreach ($n in 0..2) { $bits["group$n"].Visibility = 'Collapsed' } }, 'no group'),
+                    @('columns that leave room', { foreach ($n in 0..2) { & $put $bits["group$n"] (21 + 278 * $n) 100 262 } }, 'their card has room from'), @('another width', { $bits.group1.Width = 280 }, '[Build a skill] is 280 wide'), @('too many columns', { $many = 2 }, '3 columns, want 2'), @('a hole in a column', { . $pair; & $put $bits.group2 516 320 }, 'below the group over it'),
+                    @('another order', { & $put $bits.group1 681 100; & $put $bits.group2 351 100 }, '[Manage Forge] is left of the group before it'), @('narrow columns', { foreach ($n in 0..2) { & $put $bits["group$n"] (21 + 390 * $n) 100 180 } }, 'a column is only 180 wide'), @('a wide gap', { foreach ($n in 0..2) { & $put $bits["group$n"] (21 + 350 * $n) 100 260 } }, '90 between two columns'),
+                    @('no first line', { $bits.line0a.BorderThickness = '0' }, '[First 0]: 0 lines over it'), @('two lines', { $bits.line0a.BorderThickness = '0,1,0,1' }, '[Second 0]: 2 lines over it'), @('a short line', { $bits.line0a.Width = 200 }, 'its line goes from'), @('a higher entry', { $bits.go0b.Height = 70 }, 'entries of one line are 50 to 70 high'),
+                    @('small letters in an entry', { $bits.say0a.FontSize = 13.5 }, 'letters of 13.5'), @('no arrow', { $bits.end0a.Visibility = 'Collapsed' }, 'no arrow at the right end'), @('another color', { $bits.icon0a.Stroke = $bits.end0a.Stroke }, 'does not have the color of the title'), @('an entry that is off in its color', { $bits.go0a.IsEnabled = $false }, 'while the entry is off'))
+                $search = $top + '<Border x:Name="card" Width="600" Padding="18" HorizontalAlignment="Left" VerticalAlignment="Top" BorderBrush="#2E333D" BorderThickness="1"><TextBox x:Name="find" Height="46" FontSize="15"><TextBox.Template><ControlTemplate TargetType="TextBox"><DockPanel Background="#14161A"><Path x:Name="icon" Width="20" Height="20" Data="M0 0 20 20" Stroke="#A3A9B5"/>' +
+                    '<Grid><TextBlock x:Name="hint" Text="Made-up" Foreground="#A3A9B5" Visibility="Hidden"/><ScrollViewer x:Name="PART_ContentHost"/></Grid></DockPanel><ControlTemplate.Triggers><Trigger Property="Text" Value=""><Setter TargetName="hint" Property="Visibility" Value="Visible"/></Trigger></ControlTemplate.Triggers></ControlTemplate></TextBox.Template></TextBox></Border></Grid>'
+                $inside = { param([string]$name) [void]$bits.find.ApplyTemplate(); $bits.find.Template.FindName($name, $bits.find) }
+                & $try $search { & $pickField $bits.find 'made-up' } @(@('a right search', { }, ''), @('a typed word', { $bits.find.Text = 'o' }, ''), @('a short search', { $bits.find.Width = 400 }, 'the search goes from'), @('a low search', { $bits.find.Height = 34 }, 'the search is 34 high'), @('small letters in a search', { $bits.find.FontSize = 13.5 }, 'letters of 13.5'),
+                    @('no drawing', { (& $inside 'icon').Visibility = 'Hidden' }, 'no drawing in the search'), @('no hint', { (& $inside 'hint').Visibility = 'Hidden' }, '0 hints in the search'), @('a hint that stays', { $bits.find.Text = 'o'; (& $inside 'hint').Visibility = 'Visible' }, '1 hints in the search'))
+            }
+
+            foreach ($layout in 'Simple', 'Normal', 'Developer') {
+                Test-WCase "W-V3-choose-model-wide-$layout" "in $layout the marked model has a card beside the list where there is room for it: the two cards have one top and one foot and take the whole task, the list has about 58 of 100 parts of the width, a large picture is in the middle over the name, and the button is in view at the foot, also with a long name" { & $pickCase {
+                    $no = @(& $nearOpen 'model' $true $layout); if ($no) { return $no }; $told = [Collections.Generic.List[string]]::new()
+                    foreach ($size in $asideSizes) { if ($layout -ceq 'Normal' -and $size[0] -le 1000) { continue }      # there the marked model is below the list, which has its own case
+                        Set-WSize $size[0] $size[1]; $at = $size -join 'x'; $least = if ($size[1] -gt 700) { 200 } else { 90 }
+                        foreach ($i in 0, 1) { & $sheetMark $i 2; $root.UpdateLayout(); & $pickModel 'beside' $least "$at, $(if ($i) { 'a long name' } else { 'a short name' })" }
+                        $a = & $v1Box (& $v1Panel $ui.ModelList); $b = & $v1Box (& $v1Panel $ui.ModelViewName); $told.Add("$at list $(& $v1Num $a.Width), marked model $(& $v1Num $b.Width), $(& $v1Num $b.Height) high, picture $(& $v1Num $ui.ArtInference2.ActualHeight)")
+                        if ($layout -ceq 'Simple' -and $size[0] -gt 1300 -and (& $pickOff ($b.Right - $a.Left) 1176)) { "$($at): the task is $(& $v1Num ($b.Right - $a.Left)) wide, want 1176" }
+                    }
+                    $pickNote.Add("model, $($layout): $($told -join '; ')")
+                } }
+            }
+            foreach ($layout in 'Normal', 'Developer') {
+                Test-WCase "W-V3-choose-model-narrow-$layout" "in $layout the marked model is below the list where the window is narrow, and beside it from one width on: at both sides of that width the cards take the whole task, the button is in view, the rows have room, the typed search, the marked model, the rows and the focus stay, the sizes come to rest, nothing asks for a file, a drawing with nothing new lays out nothing, and the button chooses one time" { & $pickCase {
+                    $no = @(& $hubWith $layout @()); if ($no) { return $no }; & $nearMany; $no = @(& $nearOpen 'model' $false $layout); if ($no) { return $no }
+                    $find = & $sheetFind 'model'; $list = & $v1Panel $ui.ModelList; $mark = & $v1Panel $ui.ModelViewName; $form = { & $pickForm $list $mark }; $low = if ($layout -ceq 'Normal') { 984 } else { 1110 }
+                    $edge = & $pickEdge $low 1344 $form; if (-not $edge) { "the marked model is $(& $form) the list at each width from $low to 1344, want below it where it is narrow"; $edge = 1200 } else { $pickNote.Add("model, $($layout): the least width with the marked model beside the list is $edge") }
+                    $pickFiles = @{ Times = 0 }; $ask = { $pickFiles.Times++ }; Use-WStandIn @{ 'Test-Path' = $ask; 'Get-Content' = $ask; 'Resolve-Path' = $ask } { Set-WSize ($edge - 1) 700; $find.Text = 'Kept-1'; $find.Text = ''; Set-WSize $edge 700 }; if ($pickFiles.Times) { "a new width or a search asks for a file $($pickFiles.Times) times" }
+                    & $sheetMark 3 16; $find.Text = 'Kept'; $find.Select(1, 2); Set-WFocus $find; $root.UpdateLayout(); $rows = @(& $sheetRows); $want = 'Kept, caret 1 and 2, Made-Up-Kept-2-Q4_K_M marked, 14 rows, the same: True, the focus: True'
+                    $look = { $now = @(& $sheetRows); $same = $now.Count -eq $rows.Count; for ($i = 0; $same -and $i -lt $rows.Count; $i++) { $same = [object]::ReferenceEquals($now[$i], $rows[$i]) }
+                        "$($find.Text), caret $($find.SelectionStart) and $($find.SelectionLength), $($ui.ModelViewName.Text) marked, $($now.Count) rows, the same: $same, the focus: $([object]::ReferenceEquals((Get-WFocus), $find))" }
+                    $steps = @(($edge - 1), 861, 'below'), @($edge, 861, 'beside'), @($edge, 601, 'beside'), @(($edge - 1), 601, 'below'); if ($layout -ceq 'Normal') { $steps += @(984, 601, 'below'), @(1000, 640, 'below') }
+                    $runs = @{ Times = 0 }; $count = [Windows.SizeChangedEventHandler]{ param($sender, $e) $runs.Times++ }; Clear-WCalls; $work = Get-WWork
+                    try { foreach ($item in $list, $mark) { $item.Add_SizeChanged($count) }
+                        foreach ($step in $steps) { $at = "$($step[0])x$($step[1])"; $runs.Times = 0; Set-WSize $step[0] $step[1]; if ($runs.Times -gt 10) { "$($at): $($runs.Times) new sizes of the two cards" }
+                            & $pickModel $step[2] $(if ($step[2] -ceq 'below') { 60 } elseif ($step[1] -gt 700) { 200 } else { 90 }) $at; $is = & $look; if ($is -cne $want) { "$($at): the view is [$is], want [$want]" }
+                            $roll = [Windows.Media.VisualTreeHelper]::GetChild($ui.ModelList, 0); if ($roll.ViewportHeight -lt 130) { "$($at): the rows have a height of $(& $v1Num $roll.ViewportHeight), want 130 at least" }
+                            $runs.Times = 0; foreach ($n in 1, 2) { foreach ($item in $ui.LayoutView.Parent, $ui.ModelViewPart, $list, $mark) { $item.InvalidateMeasure() }; $root.UpdateLayout() }
+                            $wait = & $pickStale $ui.ModelViewPart; Update-Home; $wait = (& $pickStale $ui.ModelViewPart) - $wait; if ($runs.Times -or $wait) { "$($at): with nothing new $($runs.Times) new sizes and $wait parts that need a new layout" }
+                        }
+                    } finally { foreach ($item in $list, $mark) { $item.Remove_SizeChanged($count) } }
+                    Compare-WWork $work; Get-WCallProblems
+                    if ($layout -ceq 'Developer') { Set-WSize ($edge - 1) 700      # the same window with another layout has another room for the task
+                        foreach ($pair in @('Normal', 'beside'), @('Simple', 'beside'), @('Developer', 'below')) { $no = @(Select-WLayout $pair[0]); if ($no) { return $no }; $root.UpdateLayout(); $at = "a change to $($pair[0])"
+                            if ((& $form) -cne $pair[1]) { "$($at): the marked model is $(& $form) the list, want $($pair[1]) it" }; $is = & $look; if ($is -cne $want) { "$($at): the view is [$is], want [$want]" } }
+                    }
+                    Set-WSize ($edge - 1) 601; Get-WFitProblems $ui.ModelViewPart | ForEach-Object { "$($edge - 1)x601: $_" }
+                    & $sheetTake 'Return' (& $nearSoon) 1 $ui.ModelBox.Items[3] $null 'the choice in the low form'; $open = & $nearOver; if ($open) { "[$open] is open after the choice" }
+                } }
+            }
+            Test-WCase 'W-V3-choose-model-rows' 'a row of the list shows its name in larger letters than its facts and an arrow at its right end; the current model keeps a ground, a frame and a drawing in its own colors and the words [Current model] while another model is marked, only the marked one has a check, and a mark that moves on leaves nothing behind' { & $pickCase {
+                $no = @(& $hubWith 'Normal' @()); if ($no) { return $no }; & $nearMany; $no = @(& $nearOpen 'model' $false 'Normal'); if ($no) { return $no }
+                & $sheetMark 2 16; $root.UpdateLayout(); $rows = @(& $sheetRows); $now = & $pickLook $rows[0]; $mark = & $pickLook $rows[2]; $plain = & $pickLook $rows[3]
+                if (-not $now.Current -or $mark.Current -or $plain.Current) { 'the words [Current model] are not on the current model alone' }
+                foreach ($name in 'Ground', 'Frame', 'Icon') { if ($now.$name -ceq $plain.$name) { "with another model marked the current one has the $($name.ToLowerInvariant()) of each other row, $($now.$name)" } }
+                if ($now.Ground -ceq $mark.Ground -and $now.Frame -ceq $mark.Frame) { 'the current model looks like the marked one' }; if ($plain.Frame -cne 'none') { "a row that is not marked has the frame $($plain.Frame)" }
+                if ('nothing' -cin $now.End, $mark.End, $plain.End -or $now.End -cne $plain.End -or $mark.End -ceq $plain.End) { "at the right end the current model has [$($now.End)], the marked one [$($mark.End)] and another one [$($plain.End)], want an arrow, a check and an arrow" }
+                $sizes = @($plain.Texts | ForEach-Object { & $v1Type $_ }); if ($sizes.Count -ne 2 -or $sizes[0] -lt 14.5 -or $sizes[0] - $sizes[1] -lt 1.5) { "a row has letters of $(@($sizes | ForEach-Object { & $v1Num $_ }) -join ' and '), want 14.5 at least and 1.5 less" }
+                foreach ($text in $now.Texts + $mark.Texts + $plain.Texts) { $ratio = Get-WRatio $text $root; if ($null -eq $ratio -or $ratio -lt 4.5) { "[$($text.Text)] cannot be read" } }
+                & $sheetMark 0 16; $root.UpdateLayout(); $both = & $pickLook $rows[0]; $left = & $pickLook $rows[2]; if (-not $both.Current -or $both.End -cne $mark.End) { "the current model has [$($both.End)] at its right end when it is marked, want the check" }
+                foreach ($name in 'Ground', 'Frame', 'Icon', 'End') { if ($left.$name -cne $plain.$name) { "the mark left its $($name.ToLowerInvariant()) $($left.$name) behind" } }
+            } }
+            Test-WCase 'W-V3-choose-model-none' 'a search that no model fits says so and changes nothing else, with the marked model beside the list and below it: the list keeps its place, the model of the next start stays, no model can be used, and with the search emptied all models are back with the current one, in the same place, and can be marked and used' { & $pickCase {
+                foreach ($trial in @('Simple', 1344, 861, 'beside', 200), @('Normal', 984, 601, 'below', 60)) {
+                    $no = @(& $nearOpen 'model' $true $trial[0]); if ($no) { return $no }; Set-WSize $trial[1] $trial[2]; $at = "$($trial[0]) $($trial[1])x$($trial[2])"; $find = & $sheetFind 'model'; Set-WFocus $find; $next = $ui.ModelBox.SelectedItem
+                    $list = & $v1Panel $ui.ModelList; $was = & $v1Say (& $v1Box $list); & $pickModel $trial[3] $trial[4] "$at, all models"
+                    & $sheetStill 'model' { $find.Text = 'made-up-words-of-no-model'; $root.UpdateLayout() } "$at, a search that finds nothing"
+                    if (@(& $sheetRows).Count -or -not (Find-WControl $ui.ModelViewPart ([Windows.Controls.TextBlock]) 'No model fits this search.')) { "$($at): the view does not say that no model fits" }
+                    $is = & $v1Say (& $v1Box $list); if ($is -cne $was) { "$($at): the card of the list was at $was, and it is at $is with nothing found" }; $use = & $sheetButton 'model' 'Use this model'; if (-not $use -or $use.IsEnabled) { "$($at): a model that is not in the list can be used" }
+                    & $sheetStill 'model' { $find.Text = ''; $root.UpdateLayout() } "$at, the search emptied"; $rows = @(& $sheetRows); $is = & $v1Say (& $v1Box $list); if ($is -cne $was) { "$($at): the card of the list was at $was, and it is at $is after the search" }
+                    if ($rows.Count -ne 2 -or -not (& $pickLook $rows[0]).Current) { "$($at): $($rows.Count) models are back, want 2 with the current one first" }
+                    & $sheetMark 1 2; $use = & $sheetButton 'model' 'Use this model'; if (-not $use -or -not $use.IsEnabled) { "$($at): a new mark cannot be used" }; if (-not [object]::ReferenceEquals($ui.ModelBox.SelectedItem, $next)) { "$($at): the model of the next start changed" }; & $nearOut 'model'
+                }
+            } }
+            Test-WCase 'W-V3-choose-search' 'the search of Choose a model and of Quick actions is a high field over the whole width of its card with a drawing in it, and it shows a hint only while nothing is typed' { & $pickCase {
+                foreach ($kind in 'model', 'actions') { $no = @(& $nearOpen $kind $true 'Normal'); if ($no) { return $no }; $find = & $sheetFind $kind
+                    foreach ($words in '', 'o', '') { $find.Text = $words; $root.UpdateLayout(); & $pickField $find $kind }; & $nearOut $kind }
+            } }
+
+            foreach ($layout in 'Simple', 'Normal', 'Developer') {
+                Test-WCase "W-V3-choose-acts-wide-$layout" "in $layout the groups of Quick actions share the whole room of their card at the four sizes, in $(if ($layout -ceq 'Normal') { 'two columns in the two small windows and three in the large ones' } else { 'three columns' }); two groups that a search leaves have one half each, one group has all of it, and with the search emptied each entry is back" { & $pickCase {
+                    $no = @(& $nearOpen 'actions' $true $layout); if ($no) { return $no }; $find = & $sheetFind 'actions'; $told = [Collections.Generic.List[string]]::new()
+                    foreach ($size in $asideSizes) { Set-WSize $size[0] $size[1]; $at = $size -join 'x'; $many = if ($layout -ceq 'Normal' -and $size[0] -le 1000) { 2 } else { 3 }
+                        foreach ($trial in @('', $many, 13), @('model', 2, 3), @('dataset', 1, 1), @('', $many, 13)) { $find.Text = $trial[0]; $root.UpdateLayout(); & $pickActs $trial[1] $trial[2] "$at$(if ($trial[0]) { ", the search [$($trial[0])]" })" }
+                        $card = & $v1Box (& $v1Panel $ui.ActionsFind); $told.Add("$at the card $(& $v1Num $card.Width) wide and $(& $v1Num $card.Height) high, a column $(& $v1Num @(& $pickGroups $ui.ActionsViewPart)[0].Box.Width)")
+                        if ($layout -ceq 'Simple' -and $size[0] -gt 1300 -and (& $pickOff $card.Width 1176)) { "$($at): the card is $(& $v1Num $card.Width) wide, want 1176" }
+                    }
+                    $pickNote.Add("actions, $($layout): $($told -join '; ')")
+                } }
+                Test-WCase "W-V3-choose-acts-wrap-$layout" "in $layout the groups of Quick actions go from two columns to three at one width and share the whole room at both sides of it, also with a search: each entry stays the same button, Tab goes through the groups in their order, the focus and the typed words stay, the sizes come to rest, a drawing with nothing new lays out nothing, and one key on an entry then does its work one time" { & $pickCase {
+                    $no = @(& $hubWith $layout @()); if ($no) { return $no }; $menu = & $deedRun { Select-WRadio $ui.NavPerf } $false; $no = @(& $nearOpen 'actions' $true $layout); if ($no) { return $no }
+                    $find = & $sheetFind 'actions'; $part = $ui.ActionsViewPart; $low = @{ Simple = 760; Normal = 984; Developer = 1110 }[$layout]; $look = { @(& $pickGroups $part | ForEach-Object { [Math]::Round($_.Box.Left) } | Select-Object -Unique).Count }
+                    $edge = & $pickEdge $low 1344 $look; if (-not $edge) { "the groups have $(& $look) columns at each width from $low to 1344, want fewer where it is narrow"; $edge = 1200 } else { $pickNote.Add("actions, $($layout): the least width with three columns is $edge") }
+                    $runs = @{ Times = 0 }; $count = [Windows.SizeChangedEventHandler]{ param($sender, $e) $runs.Times++ }
+                    foreach ($trial in @('', 13), @('o', 12)) {
+                        $find.Text = $trial[0]; $find.Select(0, $trial[0].Length); $root.UpdateLayout(); $groups = @(& $pickGroups $part); $old = @($groups.Entries.Control); $want = (@('Back to workspace', 'Search actions') + @($groups.Entries.Name)) -join ','
+                        Set-WFocus $old[-1]; Clear-WCalls; $work = Get-WWork
+                        try { foreach ($group in $groups) { $group.Part.Add_SizeChanged($count) }
+                            foreach ($step in @(($edge - 1), 2), @($edge, 3), @(($edge - 1), 2)) { $at = "$($step[0]) wide$(if ($trial[0]) { ', with a search' })"; $runs.Times = 0; Set-WSize $step[0] 700; if ($runs.Times -gt 9) { "$($at): $($runs.Times) new sizes of the groups" }
+                                & $pickActs $step[1] $trial[1] $at; $room = (& $pickInside (& $v1Panel $ui.ActionsFind)).Width; if ($step[1] -eq 2 -and ($room - 56) / 3 -ge 240) { "$($at): three columns have room, each would be $(& $v1Num (($room - 56) / 3)) wide" }
+                                $new = @((& $pickGroups $part).Entries.Control); $same = $new.Count -eq $old.Count; for ($i = 0; $same -and $i -lt $old.Count; $i++) { $same = [object]::ReferenceEquals($new[$i], $old[$i]) }
+                                if (-not $same -or -not [object]::ReferenceEquals((Get-WFocus), $old[-1]) -or "$($find.Text), $($find.SelectionLength)" -cne "$($trial[0]), $($trial[0].Length)") { "$($at): the entries, the focus or the search changed" }
+                                $path = @(Get-WTabPath $part | ForEach-Object Name) -join ','; if ($path -cne $want) { "$($at): Tab goes to [$path], want [$want]" }
+                                $runs.Times = 0; foreach ($n in 1, 2) { foreach ($item in $ui.LayoutView.Parent, $part) { $item.InvalidateMeasure() }; $root.UpdateLayout() }
+                                $wait = & $pickStale $part; Update-Home; $wait = (& $pickStale $part) - $wait; if ($runs.Times -or $wait) { "$($at): with nothing new $($runs.Times) new sizes and $wait parts that need a new layout" }
+                            }
+                        } finally { foreach ($group in $groups) { $group.Part.Remove_SizeChanged($count) } }
+                        Compare-WWork $work; Get-WCallProblems
+                    }
+                    Set-WSize ($edge - 1) 601; Get-WFitProblems $part | ForEach-Object { "$($edge - 1)x601: $_" }; $find.Text = ''; $go = & $sheetButton 'actions' 'Tune performance'; $no = @(& $sheetAim $go 'Return' 'the entry [Tune performance]'); if ($no) { return $no }
+                    $did = & $deedRun { & $goneBy $go 'Return' (& $nearSoon) } $false; if ($did -cne $menu) { "one key on an entry did [$did], and the menu does [$menu]" }; if (& $nearSeen 'actions') { 'the view stays open after an entry' }
+                } }
+            }
+            Test-WCase 'W-V3-choose-acts-rows' 'each entry of Quick actions has a line over it across its whole column, also the first one of a group, a drawing in the color of the group, its name in large letters and an arrow at the right end; an entry that is off gives its long reason in full, loses the color and grows, the others keep one height, and it comes back as it was' { & $pickCase {
+                $pickWhy = 'The speed test runs now. Wait until it is complete, or cancel it on the Performance page.'; $pickName = 'Run a local model'; $no = @(& $nearOpen 'actions' $true 'Normal'); if ($no) { return $no }
+                $look = { param([string]$what) foreach ($group in @(& $pickGroups $ui.ActionsViewPart)) { & $pickRows $group $what } }; & $look 'each entry on'; $old = (& $sheetButton 'actions' $pickName).ActualHeight
+                Use-WStandIn @{ 'Get-StartConflict' = { $pickWhy } } { Update-Home; $root.UpdateLayout(); & $look 'one entry off'; $go = & $sheetButton 'actions' $pickName; $texts = @(Get-WVisuals $go | Where-Object { $_ -is [Windows.Controls.TextBlock] -and $_.Text })
+                    if ($go.IsEnabled -or $texts.Count -ne 2 -or $texts[-1].Text -cne $pickWhy -or (Get-WHelp $go) -cne $pickWhy) { 'the entry that is off does not give its reason' }
+                    elseif ((Test-WTextCut $texts[-1]) -or $go.ActualHeight -lt $old + 14) { "with a long reason the entry is $(& $v1Num $go.ActualHeight) high, and it was $(& $v1Num $old)" } }
+                Update-Home; $root.UpdateLayout(); $go = & $sheetButton 'actions' $pickName; if (-not $go.IsEnabled -or (& $pickOff $go.ActualHeight $old)) { "the entry did not come back: on $($go.IsEnabled), $(& $v1Num $go.ActualHeight) high" }
+            } }
+            Test-WCase 'W-V3-isolate-choose' 'the cases of the new look of Choose a model work with the two models of the sample, the same objects in the same order' { & $pickCase { & $stockUses 'Normal' } }
+            foreach ($line in $pickNote) { "W-V3-choose measure: $line" }
+            "W-V3-choose measure: the seconds of each case are $($pickTook -join ', ')"
+
+            # ---- 17. the keyboard in the text of the marked model (W-V3-keys) ----
+            # In a small window the text of the marked model can be longer than its room beside the list. These cases measure the real scroll view around this text, find the stops of the Tab key in
+            # the order of WPF, and send real keys. Where the text has no stop, a case tells that as a fault and goes on with the scroll view itself, so the rest of the case is tried too.
+            $scanNote = [Collections.Generic.List[string]]::new(); $scanSkip = $pickTook.Count; $scanSmall = @('Simple', 984), @('Normal', 1040), @('Developer', 984)
+            # the nearest scroll view around a part, and the texts in view in a part
+            $scanRoll = { param($scanFrom) for ($node = [Windows.Media.VisualTreeHelper]::GetParent($scanFrom); $node -and $node -isnot [Windows.Controls.ScrollViewer]; $node = [Windows.Media.VisualTreeHelper]::GetParent($node)) { }; $node }
+            $scanTexts = { param($scanFrom) Get-WVisuals $scanFrom | Where-Object { $_ -is [Windows.Controls.TextBlock] -and $_.Text } }
+            # The stops of the Tab key in a part, in the order of WPF. A stop takes the focus, is a Tab stop, is on and is shown. A part with a Tab rule of its own has one place in the order around it.
+            # In each such part the lowest TabIndex comes first, and stops with the same one follow the tree.
+            $scanPath = { param($scanFrom)
+                $scanFound = [Collections.Generic.List[object]]::new(); $scanWalk = [Collections.Generic.Stack[object]]::new(); $scanWalk.Push($scanFrom)
+                while ($scanWalk.Count) {
+                    $node = $scanWalk.Pop(); if ($node -is [Windows.UIElement] -and $node.Visibility -ne 'Visible') { continue }
+                    $scanSelf = [object]::ReferenceEquals($node, $scanFrom); $scanRule = [string][Windows.Input.KeyboardNavigation]::GetTabNavigation($node); $scanOwn = -not $scanSelf -and $scanRule -cne 'Continue'
+                    $scanStop = $node -is [Windows.FrameworkElement] -and $node.Focusable -and $node.IsEnabled -and [Windows.Input.KeyboardNavigation]::GetIsTabStop($node)
+                    if ($scanOwn -or ($scanStop -and -not $scanSelf)) { $scanFound.Add([pscustomobject]@{ Item = $node; Stop = $scanStop; Rule = $(if ($scanOwn) { $scanRule } else { '' }); Index = [Windows.Input.KeyboardNavigation]::GetTabIndex($node); At = $scanFound.Count }) }
+                    if ($scanOwn) { continue }
+                    for ($i = [Windows.Media.VisualTreeHelper]::GetChildrenCount($node) - 1; $i -ge 0; $i--) { $scanWalk.Push([Windows.Media.VisualTreeHelper]::GetChild($node, $i)) }
+                }
+                foreach ($scanOne in $scanFound | Sort-Object Index, At) {
+                    if ($scanOne.Stop) { $scanOne.Item }
+                    if ($scanOne.Rule -ceq 'Once') { if (-not $scanOne.Stop) { & $scanPath $scanOne.Item | Select-Object -First 1 } } elseif ($scanOne.Rule -cnotin '', 'None') { & $scanPath $scanOne.Item }
+                }
+            }
+            # the stops that are this scroll view or are in it
+            $scanMine = { param($scanView, [object[]]$scanStops) $scanStops | Where-Object { $_ -and ([object]::ReferenceEquals($_, $scanView) -or $scanView.IsAncestorOf($_)) } }
+            # The one stop of a scroll view with the fault of its place, which is after $scanBefore and before $scanAfter
+            $scanFind = { param($scanView, [object[]]$scanStops, $scanBefore, $scanAfter)
+                $scanGot = @(& $scanMine $scanView $scanStops)
+                if ($scanGot.Count -ne 1) { return [pscustomobject]@{ Item = $scanView; Fault = "Tab has $($scanGot.Count) stops for the text, want 1, and $(& $v1Num $scanView.ScrollableHeight) of its $(& $v1Num $scanView.ExtentHeight) is below its room" } }
+                for ($i = 0; $i -lt $scanStops.Count -and -not [object]::ReferenceEquals($scanStops[$i], $scanGot[0]); $i++) { }; $scanFore = $null; if ($i) { $scanFore = $scanStops[$i - 1] }; $scanNext = $scanStops[$i + 1]
+                $scanGood = [object]::ReferenceEquals($scanFore, $scanBefore) -and [object]::ReferenceEquals($scanNext, $scanAfter); $scanSay = { param($scanOne) if ($scanOne) { Get-WLabel $scanOne } else { 'nothing' } }
+                [pscustomobject]@{ Item = $scanGot[0]; Fault = $(if (-not $scanGood) { "Tab comes to the text from [$(& $scanSay $scanFore)] and goes on to [$(& $scanSay $scanNext)]" }) }
+            }
+            # One key again and again until the scroll view rests. A step that is larger than the room leaves out lines.
+            $scanHold = { param($scanView, $scanItem, [string]$scanKey)
+                for ($n = 0; $n -lt 30; $n++) {
+                    $scanOld = $scanView.VerticalOffset; & $sheetKey $scanItem $scanKey (& $nearSoon); $root.UpdateLayout(); $scanStep = [Math]::Abs($scanView.VerticalOffset - $scanOld)
+                    if ($scanStep -lt 0.5) { return }; if ($scanStep -gt $scanView.ViewportHeight + 0.5) { "$scanKey leaves out lines" }
+                }
+                "$scanKey does not come to an end"
+            }
+            # The line that the focus draws around a control: its contrast to a color behind it, and its place. Nothing when the control has no such line of its own.
+            $scanFrame = { param($scanItem, $scanGround)
+                $scanSheet = @(for ($node = $scanItem.FocusVisualStyle; $node; $node = $node.BasedOn) { $node.Setters | Where-Object { $_.Property -eq [Windows.Controls.Control]::TemplateProperty } })[0]; if (-not $scanSheet) { return }
+                $scanLine = $scanSheet.Value.LoadContent(); if ($scanLine -isnot [Windows.Shapes.Shape] -or $scanLine.Stroke -isnot [Windows.Media.SolidColorBrush] -or $scanLine.StrokeThickness -lt 1) { return }
+                $scanLight = Get-WLight $scanLine.Stroke.Color; $scanDark = Get-WLight $scanGround; $box = & $v1Box $scanItem; $scanFree = $scanLine.Margin
+                [pscustomobject]@{ Ratio = ([Math]::Max($scanLight, $scanDark) + 0.05) / ([Math]::Min($scanLight, $scanDark) + 0.05)
+                    Box = [Windows.Rect]::new($box.Left + $scanFree.Left, $box.Top + $scanFree.Top, [Math]::Max(0, $box.Width - $scanFree.Left - $scanFree.Right), [Math]::Max(0, $box.Height - $scanFree.Top - $scanFree.Bottom)) }
+            }
+            # one more model, with a long name of the usual kind, in a folder and with pictures
+            $scanAdd = { $scanName = 'Made-Up-Coder-30B-A3B-Instruct-Reasoning-Distill-Long-Context-1M-Abliterated-i1-UD-Q4_K_XL'; Set-WFile ($wBox + "models\$scanName.gguf") 'made-up'
+                [void]$ui.ModelBox.Items.Add([pscustomobject]@{ Label = "$scanName  (18.6 GB, 1 part, vision)  [made-up-maker\Made-Up-Coder-30B-A3B-Instruct-GGUF]"; Path = $wBox + "models\$scanName.gguf"; Mmproj = $null; Name = $scanName }) }
+
+            Test-WCase 'W-V3-keys-control' 'the measures of this part find the stops of made-up parts in the order of WPF, a text with no stop or with one in the wrong place, the way of real keys in a scroll view and not beside it, and a line of the focus that can be seen' {
+                $scanBoard = "<StackPanel $v1Space Background='#14161A'><Button AutomationProperties.Name='first'/><Button IsTabStop='False'/><Button Focusable='False'/><Button IsEnabled='False'/><Border Visibility='Collapsed'><Button/></Border><StackPanel KeyboardNavigation.TabNavigation='None'><Button/></StackPanel>" +
+                    "<ListBox x:Name='list' IsTabStop='True' KeyboardNavigation.TabNavigation='Once' AutomationProperties.Name='list'><ListBoxItem>one</ListBoxItem><ListBoxItem>two</ListBoxItem></ListBox><DockPanel x:Name='part' KeyboardNavigation.TabNavigation='Local'><Button x:Name='go' DockPanel.Dock='Bottom' AutomationProperties.Name='go'/>" +
+                    "<ScrollViewer x:Name='roll' Height='100' IsTabStop='True' TabIndex='0' AutomationProperties.Name='text'><TextBlock Height='400' Text='made-up'/></ScrollViewer></DockPanel><Button AutomationProperties.Name='last'/></StackPanel>"
+                $scanMake = { $root = [Windows.Markup.XamlReader]::Parse($scanBoard); $scanBits = @{}; foreach ($name in 'list', 'part', 'go', 'roll') { $scanBits[$name] = $root.FindName($name) } }
+                foreach ($scanTry in @('a right order', { }, 'first,list,text,go,last', ''), @('a text after the button', { $scanBits.roll.ClearValue([Windows.Controls.Control]::TabIndexProperty) }, 'first,list,go,text,last', 'from [go] and goes on to [last]'),
+                    @('a part with no rule of its own', { $scanBits.part.ClearValue([Windows.Input.KeyboardNavigation]::TabNavigationProperty) }, 'text,first,list,go,last', 'from [nothing] and goes on to [first]'),
+                    @('a text that takes no focus', { $scanBits.roll.Focusable = $false }, 'first,list,go,last', 'Tab has 0 stops for the text'), @('a text that is no Tab stop', { $scanBits.roll.IsTabStop = $false }, 'first,list,go,last', 'Tab has 0 stops for the text')) {
+                    . $scanMake; . $scanTry[1]; Set-WSize 600 800; $scanStops = @(& $scanPath $root); $scanNames = @($scanStops | ForEach-Object { Get-WLabel $_ }) -join ','
+                    if ($scanNames -cne $scanTry[2]) { "$($scanTry[0]): the stops are [$scanNames], want [$($scanTry[2])]" }
+                    $scanGot = [string](& $scanFind $scanBits.roll $scanStops $scanBits.list $scanBits.go).Fault; if (& $v1Miss $scanGot $scanTry[3]) { "$($scanTry[0]): saw [$scanGot], want [$($scanTry[3])]" }
+                }
+                . $scanMake; Set-WSize 600 800; $scanView = $scanBits.roll; & $scanHold $scanView $scanBits.go 'PageDown'; if ($scanView.VerticalOffset) { 'a key beside the scroll view moves it' }
+                & $scanHold $scanView $scanView 'PageDown'; if (& $pickOff $scanView.VerticalOffset 300) { "Page Down ends at $($scanView.VerticalOffset), want 300" }; & $scanHold $scanView $scanView 'PageUp'; if ($scanView.VerticalOffset) { 'Page Up does not go back to the beginning' }
+                foreach ($scanTry in @('a clear line', '#FFC79A', $true), @('a dark line', '#2E333D', $false), @('the line of Windows', '', $false)) {
+                    if ($scanTry[1]) { $scanView.FocusVisualStyle = [Windows.Markup.XamlReader]::Parse("<Style $v1Space><Setter Property='Control.Template'><Setter.Value><ControlTemplate><Rectangle Margin='-3' Stroke='$($scanTry[1])' StrokeThickness='2'/></ControlTemplate></Setter.Value></Setter></Style>") }
+                    else { $scanView.ClearValue([Windows.FrameworkElement]::FocusVisualStyleProperty) }
+                    $scanGot = & $scanFrame $scanView $win.FindResource('Panel').Color; if ([bool]($scanGot -and $scanGot.Ratio -ge 3) -ne $scanTry[2]) { "$($scanTry[0]) counts as $(if ($scanTry[2]) { 'not ' })seen" }
+                }
+            }
+            Test-WCase 'W-V3-keys-more' 'beside the list in a small window the text of a marked model with a long name is longer than its room in each layout, and with the settings of Developer also with a usual long name: the end of the text is below the room, and Page Down on each button of the view leaves the text where it is' { & $pickCase {
+                foreach ($scanOne in $scanSmall) {
+                    $scanAt = "$($scanOne[0]) $($scanOne[1])x601"; $no = @(& $hubWith $scanOne[0] @()); if ($no) { return $no }; & $scanAdd; $no = @(& $nearOpen 'model' $false $scanOne[0]); if ($no) { return $no }; Set-WSize $scanOne[1] 601; $scanView = & $scanRoll $ui.ModelViewName
+                    foreach ($scanRow in 2, 1) {
+                        & $sheetMark $scanRow 3; $root.UpdateLayout(); $scanEnd = @(& $scanTexts $scanView)[-1]; $scanRoom = & $v1Box $scanView; $scanLast = & $v1Box $scanEnd; $scanState = "$scanAt, a name of $($ui.ModelViewName.Text.Length) letters"
+                        $scanNote.Add("$($scanState): the text is $(& $v1Num $scanView.ExtentHeight) high and its room $(& $v1Num $scanView.ViewportHeight), so $(& $v1Num $scanView.ScrollableHeight) is below it, and the last text is at $(& $pickSpan ($scanLast.Top - $scanRoom.Top) ($scanLast.Bottom - $scanRoom.Top))")
+                        if ($scanRow -eq 2 -and $scanOne[0] -cne 'Developer') { continue }      # there a usual name is only measured
+                        if ((Get-WPlace $scanEnd $root) -cne 'height' -or ($scanRow -eq 1 -and $scanLast.Top -lt $scanRoom.Bottom - 0.5)) { "$($scanState): the end of the text is in view with no key" }
+                        if ($scanEnd.Text.StartsWith('Next start: context') -ne ($scanOne[0] -ceq 'Developer')) { "$($scanState): the last text is [$($scanEnd.Text)]" }
+                    }
+                    & $sheetQuiet { foreach ($scanGo in @(& $scanPath $ui.ModelView | Where-Object { $_ -is [Windows.Controls.Primitives.ButtonBase] })) { Set-WFocus $scanGo; foreach ($scanKey in 'PageDown', 'PageUp') { $scanOld = $scanView.VerticalOffset; & $sheetKey $scanGo $scanKey (& $nearSoon); $root.UpdateLayout(); if ($scanView.VerticalOffset -ne $scanOld) { "$scanKey on [$(Get-WLabel $scanGo)] moves the text" } } } } "$scanAt, the buttons"
+                    & $nearOut 'model'
+                }
+            } }
+            Test-WCase 'W-V3-keys-place' 'a marked model shows the beginning of a text that is longer than its room, also when the text before it was moved to its end: after a key in the list, a mark on another row, a search that took the mark away, a new opening of the view, and the way back from Details to a list without the marked model; the same marked model keeps the place of its text when the view is drawn again and after Details and the way back' { & $pickCase {
+                $no = @(& $hubWith 'Developer' @()); if ($no) { return $no }; & $scanAdd; $ui.ModelBox.SelectedIndex = 1; $no = @(& $nearOpen 'model' $false 'Developer'); if ($no) { return $no }; Set-WSize 984 601
+                $scanView = & $scanRoll $ui.ModelViewName; $scanPage = & $scanRoll $scanView; $scanBox = & $sheetFind 'model'; $scanWent = @{ To = 0 }
+                # The wheel or real keys move the text to its end. This case sets no place by itself.
+                $scanLow = { param([string]$scanBy = 'keys')
+                    if ($scanBy -ceq 'keys') { & $scanHold $scanView $scanView 'PageDown' }
+                    else { for ($n = 0; $n -lt 30 -and $scanView.ScrollableHeight - $scanView.VerticalOffset -gt 0.5; $n++) { foreach ($scanPhase in [Windows.UIElement]::PreviewMouseWheelEvent, [Windows.UIElement]::MouseWheelEvent) { $scanMade = [Windows.Input.MouseWheelEventArgs]::new([Windows.Input.Mouse]::PrimaryDevice, 0, -120); $scanMade.RoutedEvent = $scanPhase; $ui.ModelViewName.RaiseEvent($scanMade); if ($scanMade.Handled) { break } }; $root.UpdateLayout() } }
+                    $scanWent.To = $scanView.VerticalOffset; if ($scanView.ScrollableHeight -lt 20 -or $scanView.ScrollableHeight - $scanWent.To -gt 0.5) { "by the $scanBy the text goes $(& $v1Num $scanWent.To) of $(& $v1Num $scanView.ScrollableHeight) down, want the end of a long text" }
+                }
+                # Where the text begins now. $scanKept: it is the text of the same marked model, so it stays where the last move brought it.
+                $scanPut = { param([string]$scanWhen, [bool]$scanKept = $false)
+                    $root.UpdateLayout(); $scanBits = @(& $scanTexts $scanView); $scanIs = "$(& $v1Num $scanView.VerticalOffset) of $(& $v1Num $scanView.ScrollableHeight) down"; $scanNote.Add("Developer 984x601, $($scanWhen): the text with a name of $($ui.ModelViewName.Text.Length) letters begins $scanIs, and the view is at $(& $v1Num $scanPage.VerticalOffset)")
+                    if ($scanView.ScrollableHeight -lt 20) { "$($scanWhen): the text has its room, so this tells nothing" }
+                    elseif ($scanKept) { if (& $pickOff $scanView.VerticalOffset $scanWent.To) { "$($scanWhen): the text begins $scanIs, before that it was $(& $v1Num $scanWent.To) down" } }
+                    elseif ($scanView.VerticalOffset -gt 0.5) { "$($scanWhen): the text begins $scanIs" } elseif (Get-WPlace $scanBits[0] $root) { "$($scanWhen): the first line of the text is not in view" }
+                }
+                & $sheetQuiet {
+                    & $scanPut 'the first opening'
+                    & $scanLow 'wheel'; $scanBox.Text = 'long'; if (@(& $sheetRows).Count -ne 2) { 'the search does not leave two rows' }; & $scanPut 'the same mark after a search made the rows again' $true
+                    $scanBox.Text = ''; Update-Home; & $scanPut 'the same mark with all rows again' $true
+                    Set-WFocus $ui.ModelList; & $sheetKey $ui.ModelList 'Down' (& $nearSoon); if ($ui.ModelList.SelectedIndex -ne 2) { 'a key in the list does not move the mark' }; & $scanPut 'the next model by a key'
+                    & $scanLow; & $sheetMark 1 3; & $scanPut 'a mark on another row'
+                    & $scanLow; $scanBox.Text = 'made-up-nothing'; $scanBox.Text = ''; if ($ui.ModelList.SelectedIndex -ne -1) { 'the search does not take the mark away' }; & $sheetMark 1 3; & $scanPut 'a mark after a search took it away'
+                    & $scanLow
+                } 'the marks and the search'
+                & $nearOut 'model'; $no = @(& $nearOpen 'model' $false 'Developer'); if ($no) { return $no }; & $scanPut 'the view opened again'
+                & $scanLow; $no = @(& $nearGo 'model'; & $nearReturn 'model' 'Escape'); if ($no) { return $no }; & $scanPut 'the same mark after Details and the way back' $true
+                & $sheetMark 2 3; & $scanLow; $no = @(& $nearGo 'model'); if ($no) { return $no }; $ui.ModelBox.Items.RemoveAt(2); $no = @(& $nearReturn 'model' 'Escape'); if ($no) { return $no }; & $sheetMark 1 2; & $scanPut 'a mark after the way back to a list without the marked model'
+                & $scanHold $scanView $scanView 'PageUp'; if ($scanView.VerticalOffset) { 'Page Up does not bring the text back' }      # so the next case begins as a new window does
+            } }
+            foreach ($scanOne in $scanSmall) { $layout, $scanWide = $scanOne
+                Test-WCase "W-V3-keys-way-$layout" "in $layout the keyboard reads all of a text that is longer than its room in a small window: Tab stops at it after the list and before the button, Page Down goes to its end with no line left out and Page Up back, an arrow moves it by a line, Tab leaves it, nothing else moves or changes, and the button still takes the model one time" { & $pickCase {
+                    $no = @(& $nearOpen 'model' $true $layout); if ($no) { return $no }; Set-WSize $scanWide 601; $scanBox = & $sheetFind 'model'; $scanBox.Text = 'q4_k'; $scanBox.Select(1, 2); & $sheetMark 1 2; $root.UpdateLayout()
+                    $scanView = & $scanRoll $ui.ModelViewName; $scanPage = & $scanRoll $scanView; $scanCard = & $v1Panel $ui.ModelViewName; $scanBits = @(& $scanTexts $scanView); $scanUse = & $sheetButton 'model' 'Use this model'
+                    if (-not (Get-WPlace $scanBits[-1] $root) -or $scanView.ScrollableHeight -lt 1) { return 'all of the text is in view with no key, so this case tells nothing' }
+                    $scanGot = & $scanFind $scanView @(& $scanPath $ui.ModelView) $ui.ModelList $scanUse; $scanGot.Fault; $scanItem = $scanGot.Item
+                    $scanLook = { "the card at $(& $v1Say (& $v1Box $scanCard)), the button at $(& $v1Say (& $v1Box $scanUse)), the view at $(& $v1Num $scanPage.VerticalOffset), [$($scanBox.Text)] with the caret at $($scanBox.SelectionStart) and $($scanBox.SelectionLength), row $($ui.ModelList.SelectedIndex) marked, the layout $script:workspaceLayout, $($script:wLog.Hub.Reads.Count) lists read, the memory asked for $($script:wLog.Hub.Asked) times" }; $scanWas = & $scanLook
+                    Set-WFocus $scanItem; & $sheetStill 'model' {
+                        & $scanHold $scanView $scanItem 'PageDown'; $scanPlace = Get-WPlace $scanBits[-1] $root; if ($scanPlace -or $scanView.ScrollableHeight - $scanView.VerticalOffset -gt 0.5) { "Page Down leaves the end of the text out of view ($scanPlace)" }
+                        & $scanHold $scanView $scanItem 'PageUp'; if ($scanView.VerticalOffset -or (Get-WPlace $scanBits[0] $root)) { 'Page Up does not bring back the beginning of the text' }
+                        foreach ($scanArrow in @('Down', 1, 100), @('Up', 0, 0)) { & $sheetKey $scanItem $scanArrow[0] (& $nearSoon); $root.UpdateLayout(); if ($scanView.VerticalOffset -lt $scanArrow[1] -or $scanView.VerticalOffset -gt $scanArrow[2]) { "the arrow $($scanArrow[0]) moves the text to $(& $v1Num $scanView.VerticalOffset)" } }
+                        $scanTab = & $keyEvent 'Tab' (& $nearSoon) ([Windows.Input.Keyboard]::KeyDownEvent); $scanItem.RaiseEvent($scanTab); if ($scanTab.Handled) { 'the text keeps the Tab key' }
+                        $scanIs = & $scanLook; if ($scanIs -cne $scanWas) { "the keys changed the view: $scanIs, before them $scanWas" }
+                    } 'the keys in the text'
+                    if ($layout -ceq 'Developer') {      # the view scrolls as a whole too
+                        Set-WFocus $scanUse; & $scanHold $scanPage $scanUse 'PageDown'; if (-not $scanPage.VerticalOffset -or $scanView.VerticalOffset) { "Page Down on the button moves the view to $(& $v1Num $scanPage.VerticalOffset) and the text to $(& $v1Num $scanView.VerticalOffset)" }; & $scanHold $scanPage $scanUse 'PageUp'
+                    }
+                    & $sheetTake 'Return' (& $nearSoon) 1 $ui.ModelBox.Items[1] $null 'the choice'; $scanOpen = & $nearOver; if ($scanOpen) { "[$scanOpen] is open after the choice" }
+                } }
+            }
+            Test-WCase 'W-V3-keys-rule' 'Tab stops at the text of the marked model only where this text is longer than its room, with a short and a long name at the four sizes in each layout, and the other stops keep their order; where the marked model is below the list its text has all its room, and Page Down on the button shows the end of it' { & $pickCase {
+                $scanCount = @(0, 0)
+                foreach ($layout in 'Simple', 'Normal', 'Developer') {
+                    $no = @(& $nearOpen 'model' $true $layout); if ($no) { return $no }; $scanView = & $scanRoll $ui.ModelViewName; $scanPage = & $scanRoll $scanView
+                    foreach ($scanSize in $asideSizes) { Set-WSize $scanSize[0] $scanSize[1]
+                        foreach ($scanRow in 0, 1) {
+                            & $sheetMark $scanRow 2; $root.UpdateLayout(); $scanAt = "$layout $($scanSize -join 'x'), $(if ($scanRow) { 'a long name' } else { 'a short name' })"; $scanNeed = [int]($scanView.ScrollableHeight -gt 0.01); $scanCount[$scanNeed]++
+                            $scanStops = @(& $scanPath $ui.ModelView); $scanGot = @(& $scanMine $scanView $scanStops); if ($scanGot.Count -ne $scanNeed) { "$($scanAt): Tab has $($scanGot.Count) stops for the text, and $(& $v1Num $scanView.ScrollableHeight) of it is below its room" }
+                            $scanOther = @($scanStops | Where-Object { -not (& $scanMine $scanView @($_)) }); $scanKnown = @(Get-WTabPath $ui.ModelView | Where-Object { -not $_.Why } | ForEach-Object Control)
+                            if (-not (Test-SameItems $scanOther $scanKnown)) { "$($scanAt): the other stops are [$(@($scanOther | ForEach-Object { Get-WLabel $_ }) -join ', ')], want [$(@($scanKnown | ForEach-Object { Get-WLabel $_ }) -join ', ')]" }
+                        }
+                    }
+                    if ($layout -ceq 'Normal') { Set-WSize 984 601; $scanBits = @(& $scanTexts $scanView); $scanUse = & $sheetButton 'model' 'Use this model'; Set-WFocus $scanUse
+                        & $sheetStill 'model' { foreach ($scanEnd in @('PageDown', $scanBits[-1]), @('PageUp', $scanBits[0])) { & $scanHold $scanPage $scanUse $scanEnd[0]; $scanPlace = Get-WPlace $scanEnd[1] $root; if ($scanPlace) { "$($scanEnd[0]) on the button leaves [$($scanEnd[1].Text)] out of view ($scanPlace)" } } } 'Normal 984x601, the keys on the button' }
+                    & $nearOut 'model'
+                }
+                $scanNote.Add("the text is longer than its room in $($scanCount[1]) of $($scanCount[0] + $scanCount[1]) states"); if (-not $scanCount[0] -or -not $scanCount[1]) { 'the text has its room in all states or in none, so this case tells nothing' }
+            } }
+            Test-WCase 'W-V3-keys-told' 'where the text of the marked model is longer than its room a bar at its side shows that, a screen reader hears what the text is and which keys move it, and the focus draws a clear line around it inside the card; in a large window all of the text is in view, with no bar and no word about keys' { & $pickCase {
+                $no = @(& $nearOpen 'model' $true 'Developer'); if ($no) { return $no }; Set-WSize 984 601; & $sheetMark 1 2; $root.UpdateLayout(); $scanView = & $scanRoll $ui.ModelViewName; $scanCard = & $v1Panel $ui.ModelViewName; $scanRoom = & $v1Box $scanCard
+                $scanBars = { Get-WVisuals $scanView | Where-Object { $_ -is [Windows.Controls.Primitives.ScrollBar] } }; $scanItem = (& $scanFind $scanView @(& $scanPath $ui.ModelView) $ui.ModelList (& $sheetButton 'model' 'Use this model')).Item
+                $scanGot = @(& $scanBars); if ($scanGot.Count -ne 1 -or $scanGot[0].ActualWidth -lt 8 -or -not $scanRoom.Contains((& $v1Box $scanGot[0]))) { "$($scanGot.Count) bars at the side of the text, want one inside the card" }
+                $scanName = Get-WName $scanItem; if ($scanName -notmatch 'marked model') { "a screen reader hears the name [$scanName] at the text" }; $scanHelp = Get-WHelp $scanItem; if ($scanHelp -notmatch 'Page Down' -or $scanHelp -notmatch 'Page Up') { "the help [$scanHelp] does not tell the keys" }
+                $scanGot = & $scanFrame $scanItem $scanCard.Background.Color; if (-not $scanGot) { 'the focus draws no line of its own around the text' }
+                elseif ($scanGot.Ratio -lt 3 -or -not $scanRoom.Contains($scanGot.Box)) { "the line of the focus has a contrast of $(& $v1Num $scanGot.Ratio) and is at $(& $v1Say $scanGot.Box), the card is at $(& $v1Say $scanRoom)" }
+                Set-WSize 1600 1100; $scanHelp = Get-WHelp $scanView; if ($scanView.ScrollableHeight -gt 0.01 -or @(& $scanBars).Count -or $scanHelp -match 'Page (Down|Up)') { "in a large window $(& $v1Num $scanView.ScrollableHeight) of the text is below its room, with $(@(& $scanBars).Count) bars and the help [$scanHelp]" }
+            } }
+            Test-WCase 'W-V3-keys-size' 'the stop of the text comes and goes with the size of the window: in a large window that shows all of the text the focus stays on a part that can hold it, and after Tab went on the text is no stop; back in a small window the keys show the end of the text again, the mark and the search stay, nothing is read or chosen, and Escape in the text closes the view' { & $pickCase {
+                $no = @(& $nearOpen 'model' $true 'Simple'); if ($no) { return $no }; Set-WSize 984 601; $scanBox = & $sheetFind 'model'; $scanBox.Text = 'q4_k'; $scanBox.Select(1, 2); & $sheetMark 1 2; $root.UpdateLayout()
+                $scanView = & $scanRoll $ui.ModelViewName; $scanUse = & $sheetButton 'model' 'Use this model'; $scanBits = @(& $scanTexts $scanView); $scanSeek = { & $scanFind $scanView @(& $scanPath $ui.ModelView) $ui.ModelList $scanUse }
+                & $sheetQuiet {
+                    $scanGot = & $scanSeek; if ($scanGot.Fault) { "984x601: $($scanGot.Fault)" }; Set-WFocus $scanGot.Item; & $scanHold $scanView $scanGot.Item 'PageDown'
+                    Set-WSize 1600 1100; if ($scanView.ScrollableHeight -gt 0.01) { 'the text is longer than its room also in a large window' }; $scanAt = Get-WFocus
+                    if (-not $scanAt -or -not $ui.ModelView.IsAncestorOf($scanAt) -or -not (Test-WShown $scanAt) -or -not $scanAt.IsEnabled -or -not $scanAt.Focusable) { 'in a large window the focus is on a part that cannot hold it' }
+                    Set-WFocus $scanUse; if (@(& $scanMine $scanView @(& $scanPath $ui.ModelView)).Count) { 'Tab stops at the text while all of it is in view' }
+                    Set-WSize 984 601; $scanGot = & $scanSeek; if ($scanGot.Fault) { "back at 984x601: $($scanGot.Fault)" }; Set-WFocus $scanGot.Item
+                    foreach ($scanEnd in @('PageUp', 0), @('PageDown', -1), @('PageUp', 0)) { & $scanHold $scanView $scanGot.Item $scanEnd[0]; $scanPlace = Get-WPlace $scanBits[$scanEnd[1]] $root; if ($scanPlace) { "back at 984x601 $($scanEnd[0]) leaves [$($scanBits[$scanEnd[1]].Text)] out of view ($scanPlace)" } }
+                } 'new sizes'
+                $scanIs = "$($scanBox.Text)|$($scanBox.SelectionStart)|$($scanBox.SelectionLength)|$($ui.ModelList.SelectedIndex)"; if ($scanIs -cne 'q4_k|1|2|1') { "the search, its caret and the mark are [$scanIs], want [q4_k|1|2|1]" }
+                & $sheetQuiet { & $sheetKey (Get-WFocus) 'Escape' (& $nearSoon); $root.UpdateLayout() } 'Escape in the text'; if (& $nearSeen 'model') { 'Escape in the text leaves the view open' }
+            } }
+            Test-WCase 'W-V3-isolate-keys' 'the cases of the keyboard in the text of the marked model work with the two models of the sample, the same objects in the same order' { & $pickCase { & $stockUses 'Simple' } }
+            foreach ($line in $scanNote) { "W-V3-keys measure: $line" }
+            "W-V3-keys measure: the seconds of each case are $(@($pickTook | Select-Object -Skip $scanSkip) -join ', ')"
+
+            # ---- 18. the new look of Activity and of System resources (W-V3-history) ----
+            # The measures read what a person sees: a row with its drawing on a tile, its one line of facts and its action, the fine lines between the rows, the three cards, and the two panels below
+            # them. What a record opens, the late events, the amounts with their age and the ways back have their cases in the parts 9 and 15.
+            $pastSkip = $pickTook.Count; $pastNote = [Collections.Generic.List[string]]::new(); $pastSizes = @(984, 601), @(1440, 920)
+            # tells each kind of fault one time, with the first part that has it
+            $pastTell = { param([string]$kind, [string]$text) if ($pastTold.Add($kind)) { "$($what), [$say]: $text" } }
+            # the room of a task, which leaves 14 free at its right side
+            $pastTask = { param($part) $box = & $v1Box $part; [Windows.Rect]::new($box.Left, $box.Top, [Math]::Max(0.0, $box.Width - 14), $box.Height) }
+            # whether an action has one arrow, after its words
+            $pastArrow = { param($button) $bits = @(Get-WVisuals $button); $mark = @($bits | Where-Object { $_ -is [Windows.Shapes.Path] }); $word = @($bits | Where-Object { $_ -is [Windows.Controls.TextBlock] -and $_.Text })
+                $mark.Count -eq 1 -and $word.Count -and (& $v1Box $mark[0]).Left -ge (& $v1Box $word[-1]).Right - 0.5 }
+            # A row: its texts with the name first, its drawing, the tile of that, and its action. A tile is a square of 36 to 44 with round corners and a ground of its own. Ratio is the contrast of the
+            # drawing with that ground.
+            $pastRow = { param($from) $bits = @(Get-WVisuals $from); $own = @($bits | Where-Object { -not (& $hubActs $_ $from) }); $texts = @($own | Where-Object { $_ -is [Windows.Controls.TextBlock] -and $_.Text }); if (-not $texts.Count) { return }
+                $mark = @($own | Where-Object { $_ -is [Windows.Shapes.Path] })[0]; $tile = $null
+                foreach ($bit in $own) {
+                    if (-not $mark -or $bit -isnot [Windows.Controls.Border] -or -not $bit.CornerRadius.TopLeft -or (& $pickInk $bit.Background) -ceq 'none' -or -not $bit.IsAncestorOf($mark)) { continue }
+                    $box = & $v1Box $bit; if ($box.Width -lt 35.5 -or $box.Width -gt 44.5 -or (& $pickOff $box.Width $box.Height)) { continue }
+                    $ground = $bit.Background; $share = $ground.Opacity * $ground.Color.A / 255; $under = (& $v1Panel $bit).Background.Color; $mix = @{}; foreach ($part in 'R', 'G', 'B') { $mix[$part] = $share * $ground.Color.$part + (1 - $share) * $under.$part }
+                    $lights = @(@((Get-WLight $mark.Stroke.Color), (Get-WLight $mix)) | Sort-Object); $tile = @{ Box = $box; In = $box.Contains((& $v1Box $mark)); Ratio = ($lights[1] + 0.05) / ($lights[0] + 0.05) }
+                }
+                [pscustomobject]@{ Name = $texts[0].Text; Texts = $texts; Drawing = [string]$mark.Data; Color = (& $pickInk $mark.Stroke); Tile = $tile; Go = @($bits | Where-Object { $_ -is [Windows.Controls.Button] })[0]
+                    Top = (& $v1Box $texts[0]).Top; Low = ($texts | ForEach-Object { (& $v1Box $_).Bottom } | Measure-Object -Maximum).Maximum }
+            }
+            # the row around a title: the largest part around it that has none of the other titles, up to the panel
+            $pastAround = { param($title, $others, $panel) $row = $title
+                for ($node = $title; $node -and -not [object]::ReferenceEquals($node, $panel); $node = [Windows.LogicalTreeHelper]::GetParent($node)) { if (@($others | Where-Object { -not [object]::ReferenceEquals($_, $title) -and $node.IsAncestorOf($_) }).Count) { break }; $row = $node }
+                $row }
+            # The rows of a panel. Each tile begins at the side of the panel, and all names begin at one place. An action is at the right end, or below the words in a narrow panel. One fine line is between
+            # two rows, or a heading in its place, and none is over the first row or below the last one.
+            $pastRows = { param($rows, $panel, [string]$form, [int]$acts, [string]$what)
+                $pastTold = [Collections.Generic.HashSet[string]]::new(); $room = & $pickInside $panel; $all = @(Get-WVisuals $panel); $mine = @($rows | ForEach-Object Texts); $first = $null; $end = $null
+                $lines = @($all | Where-Object { $_ -is [Windows.Controls.Border] -and -not $_.BorderThickness.Left -and (& $pickInk $_.BorderBrush) -cne 'none' } | ForEach-Object { $box = & $v1Box $_
+                    if ($_.BorderThickness.Top) { [pscustomobject]@{ At = $box.Top; Box = $box } }; if ($_.BorderThickness.Bottom) { [pscustomobject]@{ At = $box.Bottom; Box = $box } } })
+                $heads = @($all | Where-Object { $_ -is [Windows.Controls.TextBlock] -and $_.Text -and $mine -notcontains $_ } | ForEach-Object { & $v1Box $_ })
+                foreach ($row in $rows) { $say = if ($row.Name.Length -gt 30) { "$($row.Name.Substring(0, 30))..." } else { $row.Name }; $name = & $v1Box $row.Texts[0]; $low = $row.Low; if ($null -eq $first) { $first = $name.Left }
+                    if (-not $row.Tile) { & $pastTell 'tile' 'no drawing on a tile' } else { $box = $row.Tile.Box; $low = [Math]::Max($low, $box.Bottom); $gap = $name.Left - $box.Right
+                        if (-not $row.Tile.In) { & $pastTell 'drawing' 'its drawing is not inside its tile' } elseif ($row.Tile.Ratio -lt 3) { & $pastTell 'drawing' "its drawing has the contrast $(& $v1Num $row.Tile.Ratio) with its tile, want 3 at least" }
+                        if ((& $pickOff $box.Left $room.Left) -or $gap -lt 8 -or $gap -gt 24) { & $pastTell 'place' "its tile begins $(& $v1Num ($box.Left - $room.Left)) after the side of the panel, and its name $(& $v1Num $gap) after the tile" } }
+                    if (& $pickOff $name.Left $first) { & $pastTell 'begin' 'its name does not begin where the first one begins' }
+                    $size = & $v1Type $row.Texts[0]; $heavy = $row.Texts[0].FontWeight.ToOpenTypeWeight(); if ($size -lt 14.45 -or $heavy -lt 600) { & $pastTell 'name' "its name has letters of $(& $v1Num $size) and the weight $heavy, want 14.5 and 600 at least" }
+                    if ($row.Texts.Count -ne 2) { & $pastTell 'facts' "$($row.Texts.Count - 1) texts below its name, want one line of facts" } elseif ((& $v1Type $row.Texts[1]) -lt 12.45) { & $pastTell 'facts' "its facts have letters of $(& $v1Num (& $v1Type $row.Texts[1])), want 12.5 at least" }
+                    if ($row.Go) { $go = & $v1Box $row.Go; $right = ($row.Texts | ForEach-Object { (& $v1Box $_).Right } | Measure-Object -Maximum).Maximum; $word = @(Get-WVisuals $row.Go | Where-Object { $_ -is [Windows.Controls.TextBlock] })[0]; $low = [Math]::Max($low, $go.Bottom)
+                        $bad = @(if (-not (& $pastArrow $row.Go)) { 'no arrow after its words' }
+                            if ($form -ceq 'narrow') { if ($go.Top -lt $row.Low - 0.5 -or (& $pickOff (& $v1Box $word).Left $name.Left)) { 'it is not below the words of the row with the same left side' } }
+                            else { if (& $pickOff $go.Right $room.Right) { "it ends $(& $v1Num ($room.Right - $go.Right)) before the side of the panel" }; if ($go.Left -lt $right - 0.5) { 'it covers the words of the row' } })
+                        if ($bad.Count) { & $pastTell 'action' "its action: $($bad -join ', ')" } }
+                    $from = if ($null -eq $end) { -1e9 } else { $end - 1 }; $want = [int]($null -ne $end); $own = @($lines | Where-Object { $_.At -ge $from -and $_.At -le $row.Top + 1 }); $split = @($heads | Where-Object { $_.Top -ge $from -and $_.Bottom -le $row.Top + 1 }).Count
+                    if ($own.Count -gt $want -or ($own.Count -lt $want -and -not $split)) { & $pastTell 'line' "$($own.Count) lines over it, want $want" }
+                    elseif ($own.Count -and ((& $pickOff $own[0].Box.Left $room.Left) -or (& $pickOff $own[0].Box.Right $room.Right))) { & $pastTell 'line' "the line over it goes from $(& $pickSpan $own[0].Box.Left $own[0].Box.Right) and the panel has room from $(& $pickSpan $room.Left $room.Right)" }
+                    $end = $low
+                }
+                if (@($lines | Where-Object { $_.At -ge $end - 1 }).Count) { & $pastTell 'last' 'a line below it, and it is the last row' }
+                $has = @($rows | Where-Object Go).Count; if ($has -ne $acts) { "$($what): $has rows have an action, want $acts" }
+            }
+            # The three cards beside each other, or one below the other in a narrow panel: one size, 12 to 20 between them, and the whole task. Each has a dot and one bar in its color, a number in large
+            # letters on one line, then what is left, then the bar. The letters are 26 at least, or as large as a long amount leaves room for.
+            $pastThree = @(foreach ($one in @('Gpu', 'GPU memory', '#FF7FA8FF'), @('Commit', 'Windows commit', '#FFFF8A3D'), @('Ram', 'Available RAM', '#FFB79CFF')) { @{ Name = $one[1]; Color = $one[2]; Text = $ui["$($one[0])CardText"]; Note = $ui["$($one[0])CardNote"] } })
+            $pastCards = { param($cards, $room, [string]$form, [string]$what)
+                $pastTold = [Collections.Generic.HashSet[string]]::new(); $first = $null; $last = $null
+                foreach ($card in $cards) { $say = $card.Name; $panel = & $v1Panel $card.Text; $box = & $v1Box $panel; $bits = @(Get-WVisuals $panel); $number = & $v1Box $card.Text; $size = & $v1Type $card.Text
+                    if ($null -eq $first) { $first = $box; $letters = $size }
+                    else { $gap, $off = if ($form -ceq 'narrow') { ($box.Top - $last.Bottom), ($box.Left - $last.Left) } else { ($box.Left - $last.Right), ($box.Top - $last.Top) }
+                        if ($gap -lt 12 -or $gap -gt 20 -or [Math]::Abs($off) -gt 1) { & $pastTell 'order' "it is at $(& $v1Say $box) and the card before it at $(& $v1Say $last), want it $(if ($form -ceq 'narrow') { 'below' } else { 'beside' }) that one" } }
+                    if ((& $pickOff $box.Width $first.Width) -or (& $pickOff $box.Height $first.Height)) { & $pastTell 'size' "it is $(& $v1Num $box.Width) by $(& $v1Num $box.Height) and the first card $(& $v1Num $first.Width) by $(& $v1Num $first.Height)" }
+                    $probe = [Windows.Controls.TextBlock]@{ Text = '888.8 / 888.8 GB'; FontFamily = $card.Text.FontFamily; FontWeight = $card.Text.FontWeight; FontSize = 27 }; $probe.Measure([Windows.Size]::new([double]::PositiveInfinity, [double]::PositiveInfinity))
+                    $least = 27 * [Math]::Min(1.0, (& $pickInside $panel).Width / $probe.DesiredSize.Width) - 1; if ($size -lt $least -or [Math]::Abs($size - $letters) -gt 0.1) { & $pastTell 'number' "its number has letters of $(& $v1Num $size) and the first one of $(& $v1Num $letters), want one size and $(& $v1Num $least) at least" }
+                    if ($number.Height -gt 1.9 * $size) { & $pastTell 'lines' 'its number has more than one line' }
+                    $note = & $v1Box $card.Note; $small = & $v1Type $card.Note; $gap = $note.Top - $number.Bottom; if ($bits -notcontains $card.Note -or $small -lt 14.45 -or $gap -lt -0.5) { & $pastTell 'note' "what is left has letters of $(& $v1Num $small) and begins $(& $v1Num $gap) after the number, want 14.5 at least and below it" }
+                    $bars = @($bits | Where-Object { $_ -is [Windows.Controls.ProgressBar] }); if ($bars.Count -ne 1) { & $pastTell 'bar' "$($bars.Count) bars, want 1" }
+                    else { $ink = & $pickInk $bars[0].Foreground; $gap = (& $v1Box $bars[0]).Top - $note.Bottom; if ($ink -cne $card.Color -or $gap -lt -0.5 -or $gap -gt 18) { & $pastTell 'bar' "its bar is $ink and begins $(& $v1Num $gap) after what is left, want $($card.Color) and 0 to 18" } }
+                    if (@($bits | Where-Object { $_ -is [Windows.Shapes.Ellipse] -and (& $pickInk $_.Fill) -ceq $card.Color }).Count -ne 1) { & $pastTell 'dot' 'no dot in its color' }
+                    $last = $box
+                }
+                if ((& $pickOff $first.Left $room.Left) -or (& $pickOff $last.Right $room.Right)) { "$($what): the cards go from $(& $pickSpan $first.Left $last.Right) and the task from $(& $pickSpan $room.Left $room.Right)" }
+            }
+            # the two panels below the cards: the next steps, then the model, both over the whole task
+            $pastBelow = { param([double]$from, $steps, $ribbon, $room, [string]$what)
+                foreach ($pair in @('the next steps', $steps), @('the panel of the model', $ribbon)) { $box = & $v1Box $pair[1]
+                    if ($box.Top -lt $from - 0.5 -or (& $pickOff $box.Left $room.Left) -or (& $pickOff $box.Right $room.Right)) { "$($what): $($pair[0]) at $(& $v1Say $box), want it below $(& $v1Num $from) and from $(& $pickSpan $room.Left $room.Right)" }
+                    $from = $box.Bottom } }
+            # The panel of the model: a ground of its own, one drawing before the title, the line below the title, and the button in a frame at the right end, in the middle of the height
+            $pastRibbon = { param($ribbon, $steps, $title, $line, [string]$what)
+                if ((& $pickInk $ribbon.Background) -in 'none', (& $pickInk $steps.Background)) { "$($what): its ground is the one of the next steps" }
+                $bits = @(Get-WVisuals $ribbon); $mark = @($bits | Where-Object { $_ -is [Windows.Shapes.Path] -and -not (& $hubActs $_ $ribbon) }); $go = @($bits | Where-Object { $_ -is [Windows.Controls.Button] }); $a = & $v1Box $title; $b = & $v1Box $line
+                if ($mark.Count -ne 1 -or (& $v1Box $mark[0]).Right -gt $a.Left + 0.5) { "$($what): no drawing before the title" }
+                if ($b.Top -lt $a.Bottom - 0.5 -or (& $pickOff $a.Left $b.Left)) { "$($what): its line is not below the title" }
+                $in = & $pickInside $ribbon; $all = & $v1Box $ribbon; $box = if ($go.Count -eq 1) { & $v1Box $go[0] }
+                if ($null -eq $box -or (& $pickOff $box.Right $in.Right) -or $box.Left -lt [Math]::Max($a.Right, $b.Right) - 0.5 -or [Math]::Abs($box.Top + $box.Bottom - $all.Top - $all.Bottom) -gt 6 -or -not $go[0].BorderThickness.Left) { "$($what): no button in a frame at the right end" }
+            }
+            # How often a view says that the free GPU memory is an estimate. It names the driver, promises nothing, and is in the task, not in the inspector.
+            $pastSays = { param($from, $part, [int]$want, [string]$what) $root.UpdateLayout(); $said = @(Get-WVisuals $from | Where-Object { $_ -is [Windows.Controls.TextBlock] -and $_.Text -match '\bestimate\b' })
+                if ($said.Count -ne $want) { "$($what): $($said.Count) texts say that the free GPU memory is an estimate, want $want" }
+                foreach ($one in $said) { if ($one.Text -notmatch '\bfree GPU memory\b' -or $one.Text -notmatch '\bdriver\b' -or $one.Text -match '\b(fits?|enough|will)\b') { "$($what): it says [$($one.Text)]" }
+                    if (-not $part.IsAncestorOf($one) -or -not (Test-WSeen $one $root 0.9)) { "$($what): it is not in view in the task" } } }
+            # The sentences with a line of more than 110 letters, which is hard to read. A name or an amount alone is no sentence.
+            $pastLong = { param($from, [string]$what) $probe = [Windows.Controls.TextBlock]::new()
+                foreach ($text in @(Get-WVisuals $from | Where-Object { $_ -is [Windows.Controls.TextBlock] -and $_.Text -match '\.(\s|$)' })) {
+                    $probe.FontFamily = $text.FontFamily; $probe.FontSize = $text.FontSize; $probe.FontWeight = $text.FontWeight; $most = 0.0
+                    foreach ($line in $text.Text -split "`n") {
+                        $probe.Text = $line; $probe.Measure([Windows.Size]::new([double]::PositiveInfinity, [double]::PositiveInfinity)); $most = [Math]::Max($most, $line.Length * [Math]::Min(1.0, $text.ActualWidth / [Math]::Max(1.0, $probe.DesiredSize.Width))) }
+                    if ($most -gt 110.5) { "$($what): a line of $(& $v1Num $most) letters, [$($text.Text.Substring(0, 24))...]" }
+                } }
+            # what the view shows now: the rows of Activity in their panel, the next steps in theirs, each in the order of the cards, and the rows of Home's summary
+            $pastActivity = { param([int]$many, [string]$form, [string]$what) $panel = & $v1Panel $ui.ActivityRows; $rows = @(& $hubHolds $ui.ActivityViewPart | ForEach-Object { & $pastRow $_ } | Sort-Object Top); if ($rows.Count -ne $many) { "$($what): $($rows.Count) records, want $many" }
+                $box = & $v1Box $panel; $room = & $pastTask $ui.ActivityViewPart; if ((& $pickOff $box.Left $room.Left) -or (& $pickOff $box.Right $room.Right)) { "$($what): the panel goes from $(& $pickSpan $box.Left $box.Right) and the task from $(& $pickSpan $room.Left $room.Right)" }
+                & $pastRows $rows $panel $form $many $what }
+            $pastSteps = { $texts = @(Get-WVisuals $ui.ResourcesViewPart | Where-Object { $_ -is [Windows.Controls.TextBlock] -and $_.Text }); $head = @($texts | Where-Object Text -CEQ 'Before you start')[0]; $panel = & $v1Panel $head
+                $titles = @(foreach ($want in '^(The g|G)raphics card$', '^(The |Windows )commit( limit)?$', '^(The|Available) RAM$') { @($texts | Where-Object { $_.Text -cmatch $want -and $panel.IsAncestorOf($_) })[0] })
+                @{ Panel = $panel; Rows = @(foreach ($title in $titles) { & $pastRow (& $pastAround $title ($titles + $head) $panel) }) } }
+            $pastHome = { $panel = & $v1Panel $ui.HomeDone1; $texts = @(Get-WVisuals $panel | Where-Object { $_ -is [Windows.Controls.TextBlock] -and $_.Text }); $titles = @($texts | Where-Object { $_.Name -cmatch '^HomeDone\d$' }); $head = @($texts | Where-Object Text -CEQ 'Recent activity')
+                # a row that has no part of its own is its name and the text after that
+                foreach ($title in $titles) { $row = & $pastRow (& $pastAround $title ($titles + $head + $ui.HomeActivityBtn) $panel); $next = $texts[[Array]::IndexOf($texts, $title) + 1]
+                    if ($row.Texts.Count -eq 1 -and $next -and $titles -notcontains $next) { $row.Texts = @($title, $next); $row.Low = (& $v1Box $next).Bottom }; $row } }
+            # a name of 59 letters
+            $pastDevice = 'Made-Up Workstation Graphics Adapter With A Rather Long Name'
+            Test-WCase 'W-V3-history-control' 'the measures of this part accept made-up rows, cards and panels that are right, beside and below each other, and find each fault: a tile, a drawing, a name, facts, an arrow or a line that is missing, wrong or in the wrong place, cards of another size, order, letter or color, a panel that is short, plain or in the wrong place, and a sentence that is missing, there two times, a promise or in another part' {
+                $row = { param([int]$n, [string]$color, [string]$data) "<Border x:Name='edge$n' BorderBrush='#2E333D' BorderThickness='0,$([int][bool]$n),0,0' Padding='0,12'><DockPanel x:Name='row$n'><Border x:Name='tile$n' Width='40' Height='40' CornerRadius='10' Background='#29$color' Margin='0,0,14,0'><Path x:Name='mark$n' Width='20' Height='20' Data='$data' Stroke='#$color'/></Border>" +
+                    "<Button x:Name='go$n' DockPanel.Dock='Right' Padding='0' BorderThickness='0' VerticalAlignment='Center'><StackPanel Orientation='Horizontal'><TextBlock Text='Open'/><Path x:Name='arrow$n' Data='M0 0 4.5 4.5 0 9' Stroke='#FF8A3D' Margin='8,0,0,0'/></StackPanel></Button>" +
+                    "<StackPanel x:Name='words$n' VerticalAlignment='Center'><TextBlock x:Name='name$n' Text='Made-up $n' FontSize='15' FontWeight='SemiBold'/><TextBlock x:Name='facts$n' Text='Ready' FontSize='13'/></StackPanel></DockPanel></Border>" }
+                $card = { param([int]$n, [string]$color) "<Border x:Name='card$n' Background='#1C1F25' BorderBrush='#2E333D' BorderThickness='1' Padding='18,16' Margin='0,0,14,14'><StackPanel x:Name='bits$n'><Ellipse x:Name='dot$n' Width='9' Height='9' Fill='#$color'/><TextBlock x:Name='number$n' Text='1.8 / 12.0 GB' FontSize='27' TextWrapping='Wrap'/>" +
+                    "<TextBlock x:Name='note$n' Text='10.2 GB free' FontSize='15'/><ProgressBar x:Name='bar$n' Height='6' Margin='0,12,0,0' Foreground='#$color'/></StackPanel></Border>" }
+                $panel = 'BorderBrush="#2E333D" BorderThickness="1" Padding="18,16" Margin="0,0,14,14"'
+                $board = '<Grid ' + $v1Space + ' Background="#14161A" TextElement.Foreground="#F2F3F5"><StackPanel x:Name="part" Width="1014" HorizontalAlignment="Left" VerticalAlignment="Top"><UniformGrid x:Name="cards" Columns="3">' + (& $card 0 '7FA8FF') + (& $card 1 'FF8A3D') + (& $card 2 'B79CFF') + '</UniformGrid>' +
+                    '<Border x:Name="steps" Background="#1C1F25" ' + $panel + '><StackPanel x:Name="list"><TextBlock x:Name="head" Text="Made-up list"/>' + (& $row 0 '7FA8FF' 'M0 0 20 20') + (& $row 1 'FF8A3D' 'M0 20 20 0') + (& $row 2 'B79CFF' 'M0 10h20') + '</StackPanel></Border>' +
+                    '<Border x:Name="ribbon" Background="#1D2430" ' + $panel + '><DockPanel><Path x:Name="info" Width="20" Height="20" Data="M0 0 20 20" Stroke="#7FA8FF" Margin="0,0,14,0"/><Button x:Name="use" DockPanel.Dock="Right" Height="36" Content="Choose" BorderBrush="#3A404C" BorderThickness="1" VerticalAlignment="Center"/>' +
+                    '<StackPanel x:Name="told" VerticalAlignment="Center"><TextBlock x:Name="title" Text="Made-up model"/><TextBlock x:Name="line" Text="Made-up line"/></StackPanel></DockPanel></Border></StackPanel></Grid>'
+                # one change at a time on a new board, with the text that the measure must give, or no text for a right one
+                $try = { param([scriptblock]$ask, $trials) foreach ($trial in $trials) {
+                    $root = [Windows.Markup.XamlReader]::Parse($board); $bits = @{}; foreach ($match in [regex]::Matches($board, 'x:Name=["''](\w+)')) { $bits[$match.Groups[1].Value] = $root.FindName($match.Groups[1].Value) }
+                    $form = 'wide'; $many = 1; . $trial[1]; Set-WSize 1100 900; $found = @(& $ask) -join ' ; '; if (& $v1Miss $found $trial[2]) { "$($trial[0]): saw [$found], want [$($trial[2])]" } } }
+                $under = { foreach ($n in 0..2) { [Windows.Controls.DockPanel]::SetDock($bits["go$n"], 'Bottom'); $bits["go$n"].HorizontalAlignment = 'Left' } }
+                $new = { param([string]$text) [Windows.Controls.TextBlock]@{ Text = $text } }
+                & $try { $titles = @($bits.name0, $bits.name1, $bits.name2); & $pastRows @(foreach ($title in $titles) { & $pastRow (& $pastAround $title ($titles + $bits.head) $bits.steps) }) $bits.steps $form 3 'made-up' } @(
+                    @('three right rows', { }, ''), @('right rows with the link of Forge', { foreach ($n in 0..2) { $go = $bits["go$n"]; $go.Style = $win.FindResource('GoLink'); $go.Content = 'Open' } }, ''), @('right rows in a narrow panel', { $form = 'narrow'; . $under }, ''),
+                    @('right rows in a narrow panel with the link of Forge', { $form = 'narrow'; . $under; foreach ($n in 0..2) { $go = $bits["go$n"]; $go.Style = $win.FindResource('GoLink'); $go.Content = 'Open'; $go.Margin = '-6,4,0,0' } }, ''),
+                    @('a heading in the place of a line', { $bits.edge1.BorderThickness = '0'; $bits.list.Children.Insert(2, (& $new 'Made-up heading')) }, ''), @('an action at the side of a narrow row', { $form = 'narrow' }, '[Made-up 0]: its action: it is not below the words'), @('an action below the words of a wide row', { . $under }, 'before the side of the panel'),
+                    @('no tile', { $bits.tile1.Background = $null }, '[Made-up 1]: no drawing on a tile'), @('a small tile', { $bits.tile1.Width = $bits.tile1.Height = 28 }, 'no drawing on a tile'), @('no drawing', { $bits.mark1.Visibility = 'Collapsed' }, 'no drawing on a tile'), @('a drawing beside its tile', { $bits.mark1.Margin = '34,0,0,0' }, 'its drawing is not inside its tile'),
+                    @('a dark drawing', { $bits.mark1.Stroke = $bits.edge1.BorderBrush }, 'its drawing has the contrast'), @('a tile far from the side', { $bits.row1.Margin = '9,0,0,0' }, 'its tile begins 9 after the side'), @('a name close to its tile', { $bits.tile1.Margin = '0,0,3,0' }, 'its name 3 after the tile'), @('a name at another place', { $bits.tile1.Margin = '0,0,20,0' }, 'where the first one begins'),
+                    @('a light name', { $bits.name1.FontWeight = 'Normal' }, 'the weight 400'), @('a small name', { $bits.name1.FontSize = 13.5 }, 'its name has letters of 13.5'), @('no facts', { $bits.facts1.Visibility = 'Collapsed' }, '0 texts below its name'), @('two lines of facts', { [void]$bits.words1.Children.Add((& $new 'Made-up facts')) }, '2 texts below its name'),
+                    @('small facts', { $bits.facts1.FontSize = 11 }, 'its facts have letters of 11'), @('no arrow', { $bits.arrow1.Visibility = 'Collapsed' }, '[Made-up 1]: its action: no arrow'), @('an action before the end', { $bits.go1.Margin = '0,0,30,0' }, 'it ends 30 before the side'), @('an action over the words', { $bits.name1.Width = 930 }, 'it covers the words'),
+                    @('no action', { $bits.go1.Visibility = 'Collapsed' }, '2 rows have an action, want 3'), @('no line', { $bits.edge1.BorderThickness = '0' }, '[Made-up 1]: 0 lines over it, want 1'), @('two lines', { $bits.edge0.BorderThickness = '0,0,0,1' }, '[Made-up 1]: 2 lines over it, want 1'), @('a short line', { $bits.edge1.Width = 500 }, 'the line over it goes from'),
+                    @('a line over the first row', { $bits.edge0.BorderThickness = '0,1,0,0' }, '[Made-up 0]: 1 lines over it, want 0'), @('a line below the last row', { $bits.edge2.BorderThickness = '0,1,0,1' }, '[Made-up 2]: a line below it'))
+                & $try { $n = 0; & $pastCards @(foreach ($color in '#FF7FA8FF', '#FFFF8A3D', '#FFB79CFF') { @{ Name = "Made-up $n"; Color = $color; Text = $bits["number$n"]; Note = $bits["note$n"] }; $n++ }) (& $pastTask $bits.part) $form 'made-up' } @(
+                    @('three right cards', { }, ''), @('right cards in a narrow panel', { $form = 'narrow'; $bits.cards.Columns = 1 }, ''), @('cards beside each other in a narrow panel', { $form = 'narrow' }, 'want it below that one'), @('cards below each other in a wide panel', { $bits.cards.Columns = 1 }, 'want it beside that one'),
+                    @('another order', { $bits.cards.Children.Remove($bits.card0); [void]$bits.cards.Children.Add($bits.card0) }, '[Made-up 1]: it is at'), @('wide gaps', { foreach ($n in 0..2) { $bits["card$n"].Margin = '0,0,30,14' } }, 'want it beside that one'), @('a low card', { $bits.card1.Height = 90 }, 'by 90 and the first card'), @('cards that leave room', { $bits.cards.Margin = '0,0,90,0' }, 'the cards go from'),
+                    @('small numbers', { foreach ($n in 0..2) { $bits["number$n"].FontSize = 22 } }, 'its number has letters of 22'), @('one large number', { $bits.number1.FontSize = 30 }, '[Made-up 1]: its number has letters of 30 and the first one of 27'), @('a number on two lines', { $bits.number1.Text = '1.8 / 12.0 GB and much more of it' }, 'more than one line'),
+                    @('numbers as large as narrow cards leave room for', { $bits.part.Width = 560; foreach ($n in 0..2) { $bits["number$n"].FontSize = 19 } }, ''), @('small numbers in narrow cards', { $bits.part.Width = 560; foreach ($n in 0..2) { $bits["number$n"].FontSize = 14 } }, 'letters of 14 and the first one of 14, want one size and 1'),
+                    @('a small note', { $bits.note1.FontSize = 13.5 }, 'what is left has letters of 13.5'), @('no note', { $bits.note1.Visibility = 'Collapsed' }, '[Made-up 1]: what is left has'), @('a note over the number', { $bits.bits1.Children.Remove($bits.note1); $bits.bits1.Children.Insert(1, $bits.note1) }, 'after the number, want'), @('a bar far below', { $bits.bar1.Margin = '0,40,0,0' }, 'begins 40 after what is left'),
+                    @('no bar', { $bits.bar1.Visibility = 'Collapsed' }, '0 bars, want 1'), @('two bars', { [void]$bits.bits1.Children.Add([Windows.Controls.ProgressBar]@{ Height = 6 }) }, '2 bars, want 1'), @('a bar in another color', { $bits.bar1.Foreground = $bits.bar0.Foreground }, 'its bar is #FF7FA8FF'), @('no dot', { $bits.dot1.Visibility = 'Collapsed' }, 'no dot in its color'))
+                & $try { & $pastBelow ((& $v1Box $bits.cards).Bottom - 14) $bits.steps $bits.ribbon (& $pastTask $bits.part) 'made-up'; & $pastRibbon $bits.ribbon $bits.steps $bits.title $bits.line 'made-up' } @(
+                    @('two right panels', { }, ''), @('another order of the panels', { $bits.part.Children.Remove($bits.ribbon); $bits.part.Children.Insert(1, $bits.ribbon) }, 'the panel of the model at'), @('a short panel', { $bits.steps.Width = 600 }, 'the next steps at'),
+                    @('a plain panel', { $bits.ribbon.Background = $bits.steps.Background }, 'its ground is the one of the next steps'), @('no drawing in the panel', { $bits.info.Visibility = 'Collapsed' }, 'no drawing before the title'), @('a drawing after the words', { [Windows.Controls.DockPanel]::SetDock($bits.info, 'Right') }, 'no drawing before the title'),
+                    @('a line over the title', { $bits.told.Children.Remove($bits.line); $bits.told.Children.Insert(0, $bits.line) }, 'its line is not below the title'), @('a button before the words', { [Windows.Controls.DockPanel]::SetDock($bits.use, 'Left') }, 'no button in a frame at the right end'),
+                    @('a button with no frame', { $bits.use.BorderThickness = '0' }, 'no button in a frame'), @('no button', { $bits.use.Visibility = 'Collapsed' }, 'no button in a frame'))
+                $sentence = { param([string]$to, [string]$text = 'Free GPU memory is an estimate. The driver may reserve some of it.') [void]$bits[$to].Children.Add((& $new $text)) }
+                & $try { & $pastSays $bits.part $bits.steps $many 'made-up' } @(
+                    @('a right sentence', { & $sentence 'list' }, ''), @('a right view with none', { $many = 0 }, ''), @('no sentence', { }, '0 texts say'), @('the sentence two times', { & $sentence 'list'; & $sentence 'list' }, '2 texts say'), @('a sentence where none may be', { $many = 0; & $sentence 'list' }, '1 texts say'),
+                    @('a promise', { & $sentence 'list' 'Free GPU memory is an estimate. The driver takes some, and the model will fit.' }, 'it says [Free GPU memory'), @('a sentence with no driver', { & $sentence 'list' 'Free GPU memory is an estimate.' }, 'it says [Free GPU memory'), @('a sentence in another part', { & $sentence 'told' }, 'it is not in view in the task'))
+                & $try { & $pastLong $bits.part 'made-up' } @(
+                    @('a short sentence', { & $sentence 'list' }, ''), @('a line of 135 letters', { & $sentence 'list' ('Made-up words. ' * 9) }, 'a line of 135 letters'), @('two short lines', { & $sentence 'list' ((('Made-up words. ' * 5) + "`n") * 2) }, ''), @('a long name', { & $sentence 'list' ('Made-up-name-' * 12) }, ''),
+                    @('a long text on two lines', { $text = & $new ('Made-up words. ' * 9); $text.MaxWidth = 500; $text.TextWrapping = 'Wrap'; [void]$bits.list.Children.Add($text) }, ''))
+            }
+
+            foreach ($layout in $layouts) {
+                Test-WCase "W-V3-history-rows-$layout" "in $layout each record of Activity is a row of one look: its drawing on a tile, its name in heavy letters, one line of facts, and an action with an arrow at the right end of the panel; a fine line is between two rows and none below the last one, the panel takes the whole task$(if ($layout -ceq 'Simple') { ', which is as wide as Home' }), and nothing is cut, also with a long name" { & $pickCase {
+                    $no = @(& $hubWith $layout @('model', 'dataset', 'speed', 'start')); if ($no) { return $no }; $script:wLog.Hub.Files.Add(@{ Path = "$($hubPrivate)$longName.gguf"; repo = 'made-up/long'; sha256 = 'a' * 64; size = [long]4GB; written = [long]1 })
+                    $no = @(& $hubOpen $layout 'activity'); if ($no) { return $no }
+                    foreach ($size in $pastSizes) { Set-WSize $size[0] $size[1]; $at = $size -join 'x'; $wide = (& $pastTask $ui.ActivityViewPart).Width
+                        if ($layout -ceq 'Simple' -and $size[0] -gt 1300 -and (& $pickOff $wide 1176)) { "$($at): the task is $(& $v1Num $wide) wide, want 1176 as on Home" }
+                        & $pastLong $ui.ActivityViewPart $at; Get-WFitProblems $ui.ActivityViewPart | ForEach-Object { "$($at): $_" }; & $pastActivity 5 'wide' $at }
+                    if ($script:wLog.Hub.Reads.Count -ne 2) { "the saved lists were read $($script:wLog.Hub.Reads.Count) times, want 2" }
+                } }
+            }
+            Test-WCase 'W-V3-history-facts' 'a row of Activity tells its state, then its facts and a time that is known, on one line with a stroke between them; a time that is not known is left out there and told one time for the whole list; the heading has a drawing, the way to the log has an arrow and ends where the actions end, and the way to System resources has a drawing' { & $pickCase {
+                $no = @(& $hubWith 'Developer' @('model', 'dataset', 'speed', 'start', 'transfer'); & $hubOpen 'Developer' 'activity'); if ($no) { return $no }; $wrong = [Collections.Generic.List[string]]::new()
+                $panel = & $v1Panel $ui.ActivityRows; $room = & $pickInside $panel; $rows = @(& $hubHolds $ui.ActivityViewPart | ForEach-Object { & $pastRow $_ }); $mine = @($rows | ForEach-Object Texts); $bits = @(Get-WVisuals $panel); $texts = @($bits | Where-Object { $_ -is [Windows.Controls.TextBlock] -and $_.Text -and $mine -notcontains $_ })
+                foreach ($want in @('transfer', '(Running|Downloading)', 'config default, split train, 4\.0 GB', 'Now'), @('start', 'Became ready\. It does not run now\.', '\d\d:\d\d UTC'), @('speed', 'Best result 30\.2 tokens / sec', 'Made-Up-Tested-Q4_K_M'),
+                    @('model', 'Saved record of a model', '4\.5 GB, from made-up/Made-Up-Kept-GGUF'), @('dataset', 'Saved record of a dataset', 'config default, split train, 240 rows, 1\.0 GB')) {
+                    $row = @($rows | Where-Object { $_.Name -match $hubJobs[$want[0]].Words })[0]; $line = @($row.Texts | Select-Object -Skip 1 | ForEach-Object Text) -join ' | '; if ($line -cnotmatch "^$(($want | Select-Object -Skip 1) -join '\s{2,}/\s{2,}')$") { $wrong.Add("the one of [$($want[0])] tells [$line]") }
+                }
+                if ($wrong.Count) { "$($wrong.Count) of 5 rows do not tell their facts on one line: $($wrong[0])" }
+                $row = @($rows | Where-Object { @($_.Texts | Where-Object { $_.Text -match 'time (is )?(not known|unknown)' }).Count })[0]; if ($row) { "the row [$($row.Name)] tells a time that is not known" }
+                $count = @($texts | Where-Object { $_.Text -match '\btime is not known\b' }).Count; if ($count -ne 1) { "$count texts of the list tell that a time is not known, want 1" }
+                $head = @($texts | Where-Object Text -CEQ 'What Forge knows now')[0]; $box = & $v1Box $head; $mark = @($bits | Where-Object { $_ -is [Windows.Shapes.Path] -and -not (& $hubActs $_ $panel) } | ForEach-Object { & $v1Box $_ } | Where-Object { $_.Right -le $box.Left + 0.5 -and $_.Top -lt $box.Bottom -and $_.Bottom -gt $box.Top })
+                if ($mark.Count -ne 1) { 'the heading of the list has no drawing before it' }; $log = Find-WButton 'Server log' $ui.ActivityView; $end = (& $v1Box $log).Right
+                if (-not (& $pastArrow $log) -or (& $pickOff $end $room.Right)) { "[Server log] has no arrow, or it does not end at the side of the panel: it ends at $(& $v1Num $end) and the panel has room to $(& $v1Num $room.Right)" }
+                if (-not @(Get-WVisuals (Find-WButton 'View resources' $ui.ActivityView) | Where-Object { $_ -is [Windows.Shapes.Path] }).Count) { '[View resources] has no drawing' }
+            } }
+            Test-WCase 'W-V3-history-kinds' 'a model, a dataset, a speed test, a start, a download and a build each have a drawing of their own in Activity, in four colors or more, and the summary of Home draws the same work in the same way' { & $pickCase {
+                $seen = [ordered]@{}; $odd = [Collections.Generic.List[string]]::new()
+                foreach ($given in @('model', 'dataset', 'speed', 'start', 'transfer'), @(, 'build')) {
+                    $no = @(& $hubWith 'Normal' $given); if ($no) { return $no }; $root.UpdateLayout(); $short = @(& $pastHome); $no = @(& $hubOpen 'Normal' 'activity'); if ($no) { return $no }
+                    $rows = @(& $hubHolds $ui.ActivityViewPart | ForEach-Object { & $pastRow $_ }); foreach ($kind in $given) { $row = @($rows | Where-Object { $_.Name -match $hubJobs[$kind].Words })[0]; if ($row) { $seen[$kind] = "$($row.Drawing) $($row.Color)" } else { "Activity has no row of [$kind]" } }
+                    foreach ($one in $short) { $row = @($rows | Where-Object { $_.Name -ceq $one.Name })[0]; if (-not $one.Drawing -or $one.Drawing -cne $row.Drawing -or $one.Color -cne $row.Color) { $odd.Add("Home does not draw [$($one.Name)] as Activity does") } }
+                    if ($short.Count -ne [Math]::Min(3, $given.Count)) { "Home shows $($short.Count) rows for $($given.Count) records" }
+                }
+                $many = @($seen.Values | ForEach-Object { $_ -creplace ' #\w+$' } | Select-Object -Unique).Count; if ($many -ne 6) { "$many drawings for 6 kinds of work" }; $many = @($seen.Values | ForEach-Object { $_ -creplace '^.* (?=#)' } | Select-Object -Unique).Count; if ($many -lt 4) { "$many colors for 6 kinds of work, want 4 at least" }
+                if ($odd.Count) { "$($odd[0])$(if ($odd.Count -gt 1) { ", and $($odd.Count - 1) more" })" }
+            } }
+            foreach ($layout in 'Normal', 'Developer') {
+                Test-WCase "W-V3-history-home-$layout" "in $layout the summary of Home has the look of Activity: each record with its drawing on a tile, its name in heavy letters and one line with its state, a fine line between two of them, and [View all] with an arrow" { & $pickCase {
+                    $no = @(& $hubWith $layout @('speed', 'start', 'transfer')); if ($no) { return $no }; $panel = & $v1Panel $ui.HomeDone1
+                    foreach ($size in $pastSizes) { Set-WSize $size[0] $size[1]; $at = $size -join 'x'; $rows = @(& $pastHome); if ($rows.Count -ne 3) { "$($at): $($rows.Count) rows, want 3" }
+                        Get-WFitProblems $panel | ForEach-Object { "$($at): $_" }; if (-not (& $pastArrow $ui.HomeActivityBtn)) { '[View all] has no arrow' }; & $pastRows $rows $panel 'wide' 0 $at }
+                } }
+            }
+            Test-WCase 'W-V3-history-empty' 'the summary of Home with no activity stays as it was in Normal and in Developer, from a new start and after the last record went away: its two lines with their words, their places and light letters, with no drawing, no tile and no line' { & $pickCase {
+                foreach ($layout in 'Normal', 'Developer') { foreach ($given in 'no record', 'a record that went away') { $at = "$layout, $given"
+                    $no = @(& $hubWith $layout @(if ($given -cne 'no record') { 'transfer' })); if ($no) { return $no }; if ($given -cne 'no record') { $root.UpdateLayout(); $was = @(& $pastHome); if ($was.Count -ne 1 -or $was[0].Name -notmatch $hubJobs.transfer.Words) { "$($at): the record was not there" }; & $hubJobs.transfer.Gone; Update-Home }
+                    $root.UpdateLayout(); $rows = @(& $pastHome); $panel = & $v1Panel $ui.HomeDone1; $room = & $pickInside $panel; $a = & $v1Box $ui.HomeDone1; $b = & $v1Box $ui.HomeDoneText1; $said = @($rows | ForEach-Object Texts | ForEach-Object Text) -join ' | '
+                    if ($rows.Count -ne 1 -or $said -cne 'No activity yet in this session. | View all also reads the saved records.') { "$($at): $($rows.Count) rows with [$said]"; continue }
+                    if ($rows[0].Drawing -or $rows[0].Tile -or $ui.HomeDone1.FontWeight.ToOpenTypeWeight() -gt 400 -or $ui.HomeDone1.FontSize -ne [Windows.Documents.TextElement]::GetFontSize($panel)) { "$($at): a drawing, or other letters" }
+                    if (@(Get-WVisuals $panel | Where-Object { $_ -is [Windows.Controls.Border] -and ($_.BorderThickness.Top -or $_.BorderThickness.Bottom) -and -not [object]::ReferenceEquals($_, $panel) }).Count) { "$($at): a line" }
+                    if ((& $pickOff $a.Left $room.Left) -or (& $pickOff $b.Left $room.Left) -or (& $pickOff ($a.Top - (& $v1Box $ui.HomeActivityBtn).Bottom) 10) -or (& $pickOff ($b.Top - $a.Bottom) 2)) { "$($at): the two lines are at $(& $v1Say $a) and at $(& $v1Say $b), with [View all] at $(& $v1Say (& $v1Box $ui.HomeActivityBtn))" }
+                } }
+            } }
+            Test-WCase 'W-V3-history-gone' 'when a download ends while the focus is on its record, the record goes away with its button, the focus goes to the way back and to no other action, the other row stays, and a click that still waits for the old button does nothing' { & $pickCase {
+                $no = @(& $hubWith 'Developer' @('start', 'transfer'); & $hubOpen 'Developer' 'activity'); if ($no) { return $no }; $go = & $hubRecord $hubJobs.transfer.Words; $no = @(& $sheetOn $go 'the record of the download'); if ($no) { return $no }; Set-WFocus $go; & $hubJobs.transfer.Gone
+                & $sheetQuiet { Update-Home; $root.UpdateLayout(); if (-not [object]::ReferenceEquals((Get-WFocus), (& $hubButton 'activity' 'Workspace'))) { 'the focus is not on the way back' }; [void]$onClick.Invoke($go, $null); $root.UpdateLayout() } 'the end of the download'
+                $rows = @(& $hubHolds $ui.ActivityViewPart | ForEach-Object { & $pastRow $_ }); if ($rows.Count -ne 1 -or $rows[0].Name -notmatch $hubJobs.start.Words) { "Activity has the rows [$(@($rows | ForEach-Object Name) -join ', ')]" }; if (-not (& $hubPart 'activity')) { 'the click closed the view' }
+            } }
+            foreach ($layout in $layouts) {
+                Test-WCase "W-V3-history-cards-$layout" "in $layout the three cards of System resources have one size and take the whole task$(if ($layout -ceq 'Simple') { ', which is as wide as Home' }): GPU memory in blue, Windows commit in orange, available RAM in lilac, each with a number in large letters on one line, then what is left in letters that are easy to read, then one bar; the next steps are below them and the model is below those, all with the same sides, also with a long device name and a long amount" { & $pickCase {
+                    $no = @(& $hubShow $layout @{ Gpu = "0, $pastDevice, 81920, 98304"; Commit = [pscustomobject]@{ CommittedBytes = [uint64](888.8 * 1GB); CommitLimit = [uint64](999.9 * 1GB) } }); if ($no) { return $no }; $told = [Collections.Generic.List[string]]::new()
+                    foreach ($size in $pastSizes) { Set-WSize $size[0] $size[1]; $at = $size -join 'x'; $room = & $pastTask $ui.ResourcesViewPart; $steps = & $pastSteps; $card = & $v1Box (& $v1Panel $ui.GpuCardText)
+                        if ($layout -ceq 'Simple' -and $size[0] -gt 1300 -and (& $pickOff $room.Width 1176)) { "$($at): the task is $(& $v1Num $room.Width) wide, want 1176 as on Home" }
+                        & $pastLong $ui.ResourcesViewPart $at; Get-WFitProblems $ui.ResourcesViewPart | ForEach-Object { "$($at): $_" }; & $pastCards $pastThree $room 'wide' $at; & $pastBelow $card.Bottom $steps.Panel (& $v1Panel $ui.ResourcesModel) $room $at
+                        $told.Add("$at cards of $(& $v1Num $card.Width) by $(& $v1Num $card.Height) with letters of $(& $v1Num (& $v1Type $ui.GpuCardText))") }
+                    & $hubAsks 1 'the sizes'; $pastNote.Add("System resources, $($layout): $($told -join '; ')")
+                } }
+            }
+            Test-WCase 'W-V3-history-steps' 'the three next steps of System resources are rows with the names and the colors of the cards, in their order: each with its drawing on a tile, its name in heavy letters and one line, a fine line between two of them, and the ways to Performance and to the Server page with an arrow at the right end' { & $pickCase {
+                $no = @(& $hubShow 'Normal'); if ($no) { return $no }
+                $steps = & $pastSteps; $names = @($steps.Rows | ForEach-Object Name) -join ', '; if ($names -cne 'Graphics card, Windows commit, Available RAM') { "the steps are [$names], want the names of the cards" }
+                $inks = @($steps.Rows | ForEach-Object Color) -join ', '; $want = @($pastThree | ForEach-Object { $_.Color }) -join ', '; if ($inks -cne $want) { "the drawings of the steps are [$inks], want the colors of the cards [$want]" }
+                foreach ($size in $pastSizes) { Set-WSize $size[0] $size[1]; $at = $size -join 'x'; $steps = & $pastSteps; Get-WFitProblems $steps.Panel | ForEach-Object { "$($at): $_" }; & $pastRows $steps.Rows $steps.Panel 'wide' 2 $at }
+            } }
+            Test-WCase 'W-V3-history-ribbon' 'the panel below the next steps tells what runs now on a ground of its own, with a drawing before its title, and with [Choose model] in a frame at its right end: with no active model and while a server runs, where the button is off and the line tells why' { & $pickCase {
+                $no = @(& $hubShow 'Normal'); if ($no) { return $no }; $steps = & $pastSteps; $ribbon = & $v1Panel $ui.ResourcesModel
+                try {
+                    foreach ($runs in $false, $true) { & $serverIs $runs; Update-Home; $root.UpdateLayout(); $title = if ($runs) { 'A server runs now' } else { 'No active model' }
+                        Get-WFitProblems $ribbon | ForEach-Object { "$($title): $_" }; Get-WContrastProblems $ribbon | ForEach-Object { "$($title): $_" }
+                        $act = & $hubButton 'resources' 'Choose model'; if ($ui.ResourcesModel.Text -cne $title -or -not $ui.ResourcesModelText.Text -or $act.IsEnabled -eq $runs -or ($runs -and (Get-WHelp $act) -cne $ui.ResourcesModelText.Text)) { "$($title): the panel tells [$($ui.ResourcesModel.Text)] and [$($ui.ResourcesModelText.Text)], and the button is on: $($act.IsEnabled)" }
+                        & $pastRibbon $ribbon $steps.Panel $ui.ResourcesModel $ui.ResourcesModelText $title }
+                } finally { & $serverIs $false }
+            } }
+            Test-WCase 'W-V3-history-estimate' 'System resources says one time that the free GPU memory is an estimate and that the driver may take some of it: with one graphics card, with two of them that have long names, and with one that uses nothing; it does not say so while there is no such number: before the first reading, with no graphics card, with a number that cannot be, after a reading that failed and with one that is too old; Home and the inspector do not say it, and no reading more is asked for' { & $pickCase {
+                $no = @(& $hubWith 'Developer' @(); & $hubOpen 'Developer' 'resources'); if ($no) { return $no }; Set-WSize 984 601; $says = { param([int]$want, [string]$what) & $pastSays $ui.ResourcesView $ui.ResourcesViewPart $want $what }
+                & $says 0 'before the first reading'; & $hubSay; & $says 1 'one graphics card'
+                foreach ($step in @(@{ Gpu = "0, $pastDevice, 1843, 12288", "1, $pastDevice, 5000, 24576" }, 1, 'two graphics cards'), @(@{ Gpu = '0, Made-Up GPU A, 0, 12288' }, 1, 'a card that uses nothing'), @(@{ Gpu = @() }, 0, 'no graphics card'),
+                    @(@{ Gpu = '0, Made-Up GPU A, 13000, 12288' }, 0, 'a number that cannot be'), @(@{ At = $null }, 0, 'a reading that failed'), @(@{ }, 1, 'the next good reading')) {
+                    & $gaugeNext $step[0]; & $says $step[1] $step[2]; $hold = & $v1Panel $ui.GpuCardText; Get-WFitProblems $hold | ForEach-Object { "$($step[2]): $_" }; $amount = [bool]($ui.GpuCardText.Text -cmatch '\d GB'); if ($amount -ne [bool]$step[1]) { "$($step[2]): the card gives an amount: $amount" }
+                }
+                $script:wLog.Hub.Clock += 605000; & $hubTick; & $says 0 'a reading that is too old'; & $hubSay; & $says 1 'the last reading'; & $hubAsks 8 'the readings of this case'
+                Invoke-WPress (& $hubButton 'resources' 'Workspace'); Update-Home; $root.UpdateLayout(); $said = @(Get-WVisuals $ui.PageHome | Where-Object { $_ -is [Windows.Controls.TextBlock] -and $_.Text }); if (-not @($said | Where-Object { $_.Text -cmatch '\d GB free' }).Count) { 'the inspector of Home shows no free GPU memory' }
+                if (@($said | Where-Object { $_.Text -match '\bestimate\b' }).Count) { 'Home says it too' }; & $hubAsks 8 'the way back'
+            } }
+            Test-WCase 'W-V3-history-narrow' 'in a narrow panel the three cards are one below the other in their order, and each action is below its words with the same left side, also after the list is drawn again; in a wide one all of it is at the side again; nothing is cut, the focus stays on its record, the actions stay the same buttons at a new size, and no list and no memory is read for it' { & $pickCase {
+                $no = @(& $hubWith 'Normal' @('model', 'dataset', 'speed', 'start'); & $hubOpen 'Normal' 'resources'); if ($no) { return $no }; & $hubSay; $cut = [Collections.Generic.List[string]]::new()
+                $look = { param($view, [string]$at) foreach ($fault in Get-WFitProblems $view) { $cut.Add("$($at): $fault") } }; $ways = @(Get-WVisuals $ui.ResourcesViewPart | Where-Object { $_ -is [Windows.Controls.Button] })
+                foreach ($step in @(760, 'narrow'), @(984, 'wide')) { Set-WSize $step[0] 700; $at = "System resources, $($step[1])"; $steps = & $pastSteps
+                    & $pastCards $pastThree (& $pastTask $ui.ResourcesViewPart) $step[1] $at | Where-Object { $_ -match 'that one$|the cards go from' }; & $pastRows $steps.Rows $steps.Panel $step[1] 2 $at | Where-Object { $_ -match 'its action:' }; & $look $ui.ResourcesViewPart $at }
+                $same = @(Get-WVisuals $ui.ResourcesViewPart | Where-Object { $_ -is [Windows.Controls.Button] }); if ($ways.Count -ne 4 -or -not (Test-SameItems $ways $same)) { 'a new size made new buttons in System resources' }; & $hubAsks 1 'the sizes'
+                Invoke-WPress (& $hubButton 'resources' 'Workspace'); Set-WSize 1344 861; $no = @(& $hubOpen 'Normal' 'activity'); if ($no) { return $no }; $go = & $hubRecord $hubJobs.start.Words; $no = @(& $sheetOn $go 'the record of the start'); if ($no) { return $no }; Set-WFocus $go; $reads = $script:wLog.Hub.Reads.Count
+                foreach ($step in @(760, 'narrow', ''), @(760, 'narrow', ' and drawn again'), @(984, 'wide', '')) { Set-WSize $step[0] 700; $at = "Activity, $($step[1])$($step[2])"; if ($step[2]) { & $hubJobs.speed.Give; Update-Home; $root.UpdateLayout() }
+                    & $pastActivity 4 $step[1] $at | Where-Object { $_ -match 'its action:' }; & $look $ui.ActivityViewPart $at; $now = & $hubRecord $hubJobs.start.Words; if (-not [object]::ReferenceEquals((Get-WFocus), $now)) { "$($at): the focus left its record" }
+                    if (-not $step[2] -and $step[0] -lt 800 -and -not [object]::ReferenceEquals($now, $go)) { "$($at): a new size made a new button" } }
+                if ($script:wLog.Hub.Reads.Count -ne $reads) { 'a new size read the saved lists' }; $cut
+            } }
+            Test-WCase 'W-V3-history-keys' 'Tab reaches each action of Activity and of System resources one time and from the top to the bottom, in a narrow and in a wide panel: the ways at the top, then the actions of the records or of the next steps, then [Choose model]; each one has a line around it that can be seen while it has the focus' { & $pickCase {
+                $ground = $win.FindResource('Panel').Color
+                foreach ($kind in 'activity', 'resources') {
+                    $no = @(& $hubWith 'Normal' @('model', 'dataset', 'speed', 'start'); & $hubOpen 'Normal' $kind); if ($no) { return $no }; $view = if ($kind -ceq 'activity') { $ui.ActivityView } else { $ui.ResourcesView }
+                    foreach ($width in 760, 1440) {
+                        Set-WSize $width 800; $stops = @(& $scanPath $view); $seen = @($stops | ForEach-Object { Get-WLabel $_ }) -join ', '
+                        $rows = @(if ($kind -ceq 'activity') { & $hubHolds $ui.ActivityViewPart | ForEach-Object { & $pastRow $_ } | Sort-Object Top }); $want = if ($rows.Count) { @('View resources', 'Workspace', 'Server log') + @($rows | ForEach-Object { Get-WLabel $_.Go }) } else { 'Workspace', 'Tune memory', 'Server settings', 'Choose model' }
+                        if ($seen -cne ($want -join ', ') -or $rows.Count -ne @{ activity = 4; resources = 0 }[$kind]) { "$kind, $($width): Tab goes to [$seen], want [$($want -join ', ')]" }
+                        foreach ($stop in $stops) { $frame = & $scanFrame $stop $ground; if (-not $frame -or $frame.Ratio -lt 3) { "$kind, $($width): [$(Get-WLabel $stop)] shows no line for the focus" } }
+                    }
+                }
+            } }
+            foreach ($line in $pastNote) { "W-V3-history measure: $line" }
+            "W-V3-history measure: the seconds of each case are $(@($pickTook | Select-Object -Skip $pastSkip) -join ', ')"
+
+            # ---- 19. long amounts of memory in System resources (W-V3-totals) ----
+            # A number is right when it is whole on one line inside its card, in letters that the three cards share. A copy of it with no limit gives the width and the height of that line in the letters
+            # that the number has now, so nothing here says how the letters are chosen. All amounts are made up. The long ones of the commit and the RAM are those of W-V2-inspector-look.
+            $totSkip = $pickTook.Count; $totNote = [Collections.Generic.List[string]]::new()
+            $totLine = { param($text) $copy = [Windows.Controls.TextBlock]::new(); foreach ($name in 'Text', 'FontFamily', 'FontSize', 'FontWeight', 'FontStyle', 'FontStretch') { $copy.$name = $text.$name }
+                $copy.Measure([Windows.Size]::new([double]::PositiveInfinity, [double]::PositiveInfinity)); @{ Wide = $copy.DesiredSize.Width; High = $copy.DesiredSize.Height; Room = (& $pickInside (& $v1Panel $text)).Width } }
+            $totTell = { param($text) $line = & $totLine $text; "[$($text.Text)] is $(& $v1Num $line.Wide) wide in a room of $(& $v1Num $line.Room), letters $(& $v1Num $text.FontSize), lines $([Math]::Round($text.ActualHeight / $line.High))" }
+            # $want has for each card its number, the line below it and the used part in percent. With no amount there is no part and no bar.
+            $totLook = { param($cards, $want, [string]$what) $first = & $v1Type $cards[0].Text
+                foreach ($card in $cards) { $text = $card.Text; $told = $want[$card.Name]; $at = "$($what), [$($card.Name)]"; $own = & $v1Type $text; $line = & $totLine $text
+                    if ($text.Text -cne $told[0] -or $card.Note.Text -cne $told[1]) { "$($at): it tells [$($text.Text)] and [$($card.Note.Text)], want [$($told[0])] and [$($told[1])]" }
+                    if ($line.Wide -gt $line.Room + 0.5 -or $text.ActualHeight -gt $line.High + 1.5) { "$($at): its number is not on one line: $(& $totTell $text)" }
+                    if ((Test-WTextCut $text) -or -not (Test-WSeen $text $root 0.9)) { "$($at): its number is cut or not in view" }
+                    if ([Math]::Abs($own - $text.FontSize) -gt 0.1) { "$($at): its number is drawn in another size than its letters have" }
+                    if ([Math]::Abs($own - $first) -gt 0.1 -or $own -lt 18) { "$($at): its letters are $(& $v1Num $own) and those of the first card $(& $v1Num $first), want one size and 18 at least" }
+                    $bar = @(Get-WVisuals (& $v1Panel $text) | Where-Object { $_ -is [Windows.Controls.ProgressBar] })[0]; $part = if ($bar) { 100 * $bar.Value / $bar.Maximum }
+                    if ([bool]$bar -ne ($told.Count -gt 2) -or ($bar -and [Math]::Abs($part - $told[2]) -gt 0.01)) { "$($at): its bar is at [$part], want [$($told[2])]" }
+                } }
+            $totGives = @{ 'GPU memory' = '1.8 / 12.0 GB', '10.2 GB free', (184300 / 12288); 'Windows commit' = '46.0 / 128.0 GB', '82.0 GB remaining', 35.9375; 'Available RAM' = '44.0 / 64.0 GB', '20.0 GB in use', 68.75 }
+            $totWith = { param([hashtable]$other) $all = $totGives.Clone(); foreach ($name in $other.Keys) { $all[$name] = $other[$name] }; $all }
+            $totCommit = { param([double]$used, [double]$limit) [pscustomobject]@{ CommittedBytes = [uint64]($used * 1GB); CommitLimit = [uint64]($limit * 1GB) } }
+            $totRam = [pscustomobject]@{ FreePhysicalMemory = [uint64](900 * 1MB); TotalVisibleMemorySize = [uint64](1024 * 1MB) }; $totNone = 'Unavailable', 'There is no number that Forge can use now.'
+            $totOne = @{ 'Available RAM' = '900.0 / 1,024.0 GB', '124.0 GB in use', 87.890625 }; $totTwo = $totOne + @{ 'Windows commit' = '1,000.0 / 2,048.0 GB', '1,048.0 GB remaining', 48.828125 }; $totGpu = @{ 'GPU memory' = '1,100.0 / 2,048.0 GB', '948.0 GB free', 53.7109375 }
+            # the name of a state, the parts of its reading, what the cards tell then, and the card for the measure lines
+            $totStates = @(@('one long number', @{ Ram = $totRam }, (& $totWith $totOne), 'Ram'), @('two long numbers in a pair', @{ Ram = $totRam; Commit = & $totCommit 1000 2048 }, (& $totWith $totTwo), 'Commit'),
+                @('a graphics card with long numbers', @{ Gpu = '0, Made-Up GPU A, 1126400, 2097152' }, (& $totWith $totGpu), 'Gpu'))
+            Test-WCase 'W-V3-totals-control' 'the measure of this part accepts three made-up cards with long amounts that are right, and finds each fault: a number on two lines, one that is cut, hidden, drawn smaller, in letters of another size or too small to read, an amount that is told in another way, another line below it, and a wrong bar' {
+                $card = { param([int]$n) "<Border x:Name='card$n' BorderBrush='#2E333D' BorderThickness='1' Padding='18,16' Margin='0,0,14,14'><StackPanel><TextBlock x:Name='number$n' Text='1,000.0 / 2,048.0 GB' FontSize='19' TextWrapping='Wrap'/><TextBlock x:Name='note$n' Text='1,048.0 GB remaining' FontSize='15'/>" +
+                    "<ProgressBar x:Name='bar$n' Height='6' Maximum='100' Value='48.828125'/></StackPanel></Border>" }
+                $board = '<Grid ' + $v1Space + ' Background="#1C1F25" TextElement.Foreground="#F2F3F5"><UniformGrid Width="717" Columns="3" HorizontalAlignment="Left" VerticalAlignment="Top">' + (& $card 0) + (& $card 1) + (& $card 2) + '</UniformGrid></Grid>'
+                $want = @{}; foreach ($n in 0..2) { $want["Made-up $n"] = '1,000.0 / 2,048.0 GB', '1,048.0 GB remaining', 48.828125 }; $large = { foreach ($n in 0..2) { $bits["number$n"].FontSize = 27 } }
+                foreach ($trial in @('three right cards', { }, ''), @('letters for a shorter number', $large, 'its number is not on one line'), @('one narrow card', { $bits.card1.Width = 160 }, '[Made-up 1]: its number is not on one line'),
+                    @('a number that ends in dots', { . $large; $bits.number1.TextWrapping = 'NoWrap'; $bits.number1.TextTrimming = 'CharacterEllipsis' }, '[Made-up 1]: its number is cut'), @('a number with no room for its second line', { . $large; $bits.number1.MaxHeight = 36 }, '[Made-up 1]: its number is cut'),
+                    @('a hidden number', { $bits.number1.Visibility = 'Hidden' }, '[Made-up 1]: its number is cut or not in view'), @('a number that is drawn smaller', { $bits.number1.FontSize = 27; $bits.number1.LayoutTransform = [Windows.Media.ScaleTransform]::new(0.7, 0.7) }, '[Made-up 1]: its number is drawn in another size'),
+                    @('another size in one card', { $bits.number1.FontSize = 18 }, '[Made-up 1]: its letters are 18 and those of the first card 19'), @('letters that are too small', { foreach ($n in 0..2) { $bits["number$n"].FontSize = 12 } }, 'its letters are 12 and those of the first card 12, want'),
+                    @('another unit', { $bits.number1.Text = '1.0 / 2.0 TB' }, '[Made-up 1]: it tells [1.0 / 2.0 TB]'), @('no separators', { $bits.number1.Text = '1000.0 / 2048.0 GB' }, '[Made-up 1]: it tells [1000.0 / 2048.0 GB]'), @('another rounding', { $bits.number1.Text = '1,000 / 2,048 GB' }, '[Made-up 1]: it tells [1,000 / 2,048 GB]'),
+                    @('another line below it', { $bits.note1.Text = '1.0 TB remaining' }, 'and [1.0 TB remaining], want'), @('a bar at another place', { $bits.bar1.Value = 60 }, '[Made-up 1]: its bar is at [60]'), @('no bar', { $bits.bar1.Visibility = 'Collapsed' }, '[Made-up 1]: its bar is at []')) {
+                    $root = [Windows.Markup.XamlReader]::Parse($board); $bits = @{}; foreach ($n in 0..2) { foreach ($name in 'card', 'number', 'note', 'bar') { $bits["$name$n"] = $root.FindName("$name$n") } }
+                    . $trial[1]; Set-WSize 900 400; $found = @(& $totLook @(foreach ($n in 0..2) { @{ Name = "Made-up $n"; Text = $bits["number$n"]; Note = $bits["note$n"] } }) $want 'made-up') -join ' ; '
+                    if (& $v1Miss $found $trial[2]) { "$($trial[0]): saw [$found], want [$($trial[2])]" }
+                }
+            }
+            foreach ($layout in $layouts) {
+                Test-WCase "W-V3-totals-$layout" "in $layout System resources shows an amount from 1,000 GB up whole on one line inside its card, with its separator, its unit, what is left and its bar, in letters that the three cards share: one long number, two in a pair, and a graphics card with such numbers, in a small window, in a wide one and in the small one again; nothing covers another part, all of it can be reached, and the usual amounts have the same letters before and after" { & $pickCase {
+                    $no = @(& $hubShow $layout); if ($no) { return $no }; $told = [Collections.Generic.List[string]]::new(); $usual = @{}
+                    $look = { param($want, [int]$width, [string]$what) Set-WSize $width $(if ($width -gt 1000) { 920 } else { 601 }); $at = "$($what), $width"; $room = & $pastTask $ui.ResourcesViewPart; $steps = & $pastSteps
+                        & $totLook $pastThree $want $at; Get-WFitProblems $ui.ResourcesViewPart | ForEach-Object { "$($at): $_" }; & $pastCards $pastThree $room 'wide' $at | Where-Object { $_ -notmatch 'more than one line|want one size and' }
+                        & $pastBelow (& $v1Box (& $v1Panel $ui.GpuCardText)).Bottom $steps.Panel (& $v1Panel $ui.ResourcesModel) $room $at }
+                    foreach ($width in 984, 1440) { & $look $totGives $width 'usual amounts'; $usual[$width] = & $v1Type $ui.GpuCardText; $told.Add("usual amounts, $($width): $(& $totTell $ui.CommitCardText)") }
+                    foreach ($state in $totStates) { & $gaugeNext $state[1]; $small = 0
+                        foreach ($width in 984, 1440, 984) { & $look $state[2] $width $state[0]; $now = & $v1Type $ui.GpuCardText
+                            if ($width -gt 1000) { if ([Math]::Abs($now - $usual[$width]) -gt 0.1) { "$($state[0]), $($width): the letters are $(& $v1Num $now), and the usual amounts have $(& $v1Num $usual[$width])" }; continue }
+                            if (-not $small) { $small = $now; $told.Add("$($state[0]), $($width): $(& $totTell $ui["$($state[3])CardText"])") } elseif ([Math]::Abs($now - $small) -gt 0.1) { "$($state[0]): the letters are $(& $v1Num $now) after the wide window, and they were $(& $v1Num $small) before it" } } }
+                    & $gaugeNext; foreach ($width in 984, 1440) { & $look $totGives $width 'usual amounts again'; $now = & $v1Type $ui.GpuCardText; if ([Math]::Abs($now - $usual[$width]) -gt 0.1) { "usual amounts again, $($width): the letters are $(& $v1Num $now), and they were $(& $v1Num $usual[$width])" } }
+                    & $hubAsks 5 'the readings of this case'; $totNote.Add("$($layout): $($told -join '; ')")
+                } }
+            }
+            Test-WCase 'W-V3-totals-step' 'an amount that the rounding lifts to 1,000.0 GB is whole on one line, and an amount a little below it still tells 999.9 GB in the letters of the usual amounts, also when it comes back' { & $pickCase {
+                $no = @(& $hubShow 'Normal'); if ($no) { return $no }; Set-WSize 984 601; $usual = & $v1Type $ui.GpuCardText
+                foreach ($step in @(999.94, '999.9', '487.9'), @(999.96, '1,000.0', '488.0'), @(999.94, '999.9', '487.9')) { & $gaugeNext @{ Commit = & $totCommit 512 $step[0] }; $at = "a limit of $($step[0]) GB"
+                    & $totLook $pastThree (& $totWith @{ 'Windows commit' = "512.0 / $($step[1]) GB", "$($step[2]) GB remaining", (51200 / $step[0]) }) $at; $now = & $v1Type $ui.GpuCardText
+                    if ($step[0] -lt 999.95 -and [Math]::Abs($now - $usual) -gt 0.1) { "$($at): the letters are $(& $v1Num $now), and the usual amounts have $(& $v1Num $usual)" } }
+                & $hubAsks 4 'the readings of this case'
+            } }
+            Test-WCase 'W-V3-totals-change' 'at one width each new reading gives the three numbers letters that fit them: before the first one, with usual and with long amounts, with no graphics card, with two, with a commit that cannot be and after a reading that failed; usual amounts and a card with no number have the letters from before the first reading, and no reading more is asked for' { & $pickCase {
+                $no = @(& $hubWith 'Normal' @(); & $hubOpen 'Normal' 'resources'); if ($no) { return $no }; Set-WSize 984 601; $usual = & $v1Type $ui.GpuCardText; $two = $totStates[1]; $bad = @{}; foreach ($card in $pastThree) { $bad[$card.Name] = $totNone }
+                $is = { param([string]$what, $want, [bool]$plain) & $totLook $pastThree $want $what; $now = & $v1Type $ui.GpuCardText; if ($plain -and [Math]::Abs($now - $usual) -gt 0.1) { "$($what): the letters are $(& $v1Num $now), and they were $(& $v1Num $usual) before the first reading" } }
+                & $hubSay; & $is 'usual amounts' $totGives $true
+                foreach ($step in @('long amounts', $two[1], $two[2], $false), @('usual amounts again', @{}, $totGives, $true), @('long amounts with no graphics card', ($two[1] + @{ Gpu = @() }), (& $totWith ($totTwo + @{ 'GPU memory' = $totNone })), $false), @('a reading that failed', @{ At = $null }, $bad, $true),
+                    @('two graphics cards', @{ Gpu = "0, $pastDevice, 1126400, 2097152", "1, $pastDevice, 5000, 24576" }, (& $totWith $totGpu), $false), @('a commit that cannot be', @{ Commit = & $totCommit 3000 2048 }, (& $totWith @{ 'Windows commit' = $totNone }), $true), @('the last usual amounts', @{}, $totGives, $true)) {
+                    & $gaugeNext $step[1]; & $is $step[0] $step[2] $step[3] }
+                & $hubAsks 8 'the readings of this case'
+            } }
+            Test-WCase 'W-V3-totals-rest' 'the numbers get new letters only with a new amount or a new width: while the reading is the same, the 300 ms timer leaves letters alone that this check has changed, and asks for nothing; the next amounts set the letters of all three numbers again' { & $pickCase {
+                $no = @(& $hubShow 'Normal'); if ($no) { return $no }; Set-WSize 984 601; $usual = $ui.GpuCardText.FontSize; $all = { @($pastThree | ForEach-Object { & $v1Num $_.Text.FontSize }) -join ', ' }
+                try {
+                    $ui.CommitCardText.FontSize = $usual - 3; $root.UpdateLayout(); $was = & $all; $watch = [Diagnostics.Stopwatch]::StartNew(); foreach ($i in 1..100) { & $hubTick }; $totNote.Add("the timer looked 100 times at the same reading in $($watch.ElapsedMilliseconds) ms")
+                    if ((& $all) -cne $was) { "the timer changed the letters from [$was] to [$(& $all)], and no amount was new" }; & $hubAsks 1 'the timer'
+                    & $gaugeNext $totStates[1][1]; & $totLook $pastThree $totStates[1][2] 'new amounts'; & $hubAsks 2 'the new amounts'
+                } finally { foreach ($card in $pastThree) { $card.Text.FontSize = $usual } }
+            } }
+            Test-WCase 'W-V3-totals-least' 'a number never has smaller letters than the line below it: a page that is far too narrow gives no letters that are refused, the next window gives the usual ones again, and an amount that is too long for its card takes a second line and stays whole' { & $pickCase {
+                $no = @(& $hubShow 'Normal'); if ($no) { return $no }; Set-WSize 984 601; $usual = & $v1Type $ui.GpuCardText; $frame = 984 - $ui.LayoutView.Parent.ActualWidth
+                $least = { param([string]$what) foreach ($card in $pastThree) { if ($card.Text.FontSize -lt $card.Note.FontSize) { "$($what): the number of [$($card.Name)] has letters of $(& $v1Num $card.Text.FontSize), and the line below it has $(& $v1Num $card.Note.FontSize)" } } }
+                foreach ($page in 90, 110, 130) { $at = "a page of $page"; try { Set-WSize ($frame + $page) 601 } catch { $deep = $_.Exception; while ($deep.InnerException) { $deep = $deep.InnerException }; "$($at): $($deep.Message)" }; & $least $at }
+                Set-WSize 984 601; $now = & $v1Type $ui.GpuCardText; if ([Math]::Abs($now - $usual) -gt 0.1) { "the next window: the letters are $(& $v1Num $now), and they were $(& $v1Num $usual)" }; & $totLook $pastThree $totGives 'the next window'
+                & $gaugeNext @{ Commit = & $totCommit 12345678.9 23456789.1 }; $text = $ui.CommitCardText; & $least 'a very long amount'; Get-WFitProblems $ui.ResourcesViewPart | ForEach-Object { "a very long amount: $_" }
+                if ($text.Text -cne '12,345,678.9 / 23,456,789.1 GB' -or $ui.CommitCardNote.Text -cne '11,111,110.2 GB remaining' -or (Test-WTextCut $text) -or -not (Test-WSeen $text $root 0.9)) { "a very long amount: it is cut, or it tells [$($text.Text)] and [$($ui.CommitCardNote.Text)]" }
+                $totNote.Add("a very long amount, 984: $(& $totTell $text)"); & $hubAsks 2 'the readings of this case'
+            } }
+            foreach ($line in $totNote) { "W-V3-totals measure: $line" }
+            "W-V3-totals measure: the seconds of each case are $(@($pickTook | Select-Object -Skip $totSkip) -join ', ')"
+
+            # ---- 20. the six views in the three layouts, at the four client sizes and at three scales (W-V4) ----
+            # The window of the test is never shown, and a scale is a made-up one, as in W-scale: all of the window is drawn larger and its room grows with it, so a page keeps its client size. This is no
+            # trial on a real display. Each view opens one time for each layout, by its own button, and the one window then takes the twelve pairs of a size and a scale. A pair counts only when all of its
+            # measures came to their end, and the last case of the table counts the pairs. The parts before prove what does not follow the size: the words, the work, the questions, the errors and the late events.
+            $matSkip = $pickTook.Count; $matSeen = [Collections.Generic.List[string]]::new(); $matNote = [Collections.Generic.List[string]]::new(); $matJobs = 'model', 'dataset', 'speed', 'start'
+            $matSizes = @(984, 601), @(1000, 640), @(1344, 861), @(1440, 920); $matScales = 100, 150, 200; $matKnob = [Windows.Controls.Primitives.ButtonBase]; $matWords = [Windows.Controls.TextBlock]
+            $matViews = [ordered]@{
+                F001 = @{ Of = 'home'; Title = @{ Simple = 'What would you like to do?'; Normal = 'Workspace'; Developer = 'Workspace overview' }; Sample = 'a selected model and four records, no server' }
+                F002 = @{ Of = 'model'; Title = 'Choose a model'; Sample = '16 models, the third one marked'; More = { & $matField $ui.ModelFind; & $matRows $ui.ModelList @($ui.ModelBox.Items | ForEach-Object Name) } }
+                F003 = @{ Of = 'actions'; Title = 'Quick actions'; Sample = 'a selected model, no search, no server'; More = { & $matField $ui.ActionsFind } }
+                F004 = @{ Of = 'activity'; Title = 'Activity'; Sample = 'four records, no work that runs' }
+                F006 = @{ Of = 'layouts'; Title = 'Workspace layout'; Sample = 'open over Home, nothing chosen in it yet'
+                    More = { $matOn = @($layouts | Where-Object { $ui["LayoutNow$_"].Visibility -eq 'Visible' }) -join ','; if ($matOn -cne $layout) { "the view marks [$matOn] as the current layout" } } }
+                F007 = @{ Of = 'resources'; Title = 'System resources'; Sample = 'one made-up reading of the memory'; More = { & $totLook $pastThree $totGives 'the cards' } }
+            }
+            # The scale goes away again after a case, also after an error
+            $matScaled = { param([scriptblock]$matBody) $matProp = [Windows.FrameworkElement]::LayoutTransformProperty; $matBefore = $root.ReadLocalValue($matProp)
+                try { & $matBody } finally { if ([object]::ReferenceEquals($matBefore, [Windows.DependencyProperty]::UnsetValue)) { $root.ClearValue($matProp) } else { $root.SetValue($matProp, $matBefore) } } }
+            $matTurn = { param([int]$matWide, [int]$matHigh, [int]$matScale) $matBy = $matScale / 100; $root.LayoutTransform = [Windows.Media.ScaleTransform]::new($matBy, $matBy); Set-WSize ($matWide * $matBy) ($matHigh * $matBy)
+                $matDrawn = [Windows.Media.VisualTreeHelper]::GetTransform($root); $matGet = if ($matDrawn) { $matDrawn.Value.M11 } else { 1.0 }
+                if ([Math]::Abs($root.ActualWidth - $matWide) -gt 0.5 -or [Math]::Abs($root.ActualHeight - $matHigh) -gt 0.5 -or [Math]::Abs($matGet - $matBy) -gt 0.001) {
+                    "the page is $(& $v1Num $root.ActualWidth) by $(& $v1Num $root.ActualHeight) at a scale of $([Math]::Round(100 * $matGet))" } }
+            # What a person needs of a view at one size: its one title whole and in view with nothing scrolled, and each of its actions one time, on, with a stop of Tab that shows the focus, a way in for a
+            # screen reader, and in view or brought there by a real scroll. No button, choice or text of the view is cut, covered or lost. It gives the faults, and $matGot keeps what it found.
+            $matLook = { param($matHold, [string]$matTitle, [string[]]$matWant, $matFrom = $matHold)
+                $matGot.Title = $false; $matGot.Main = 'not reached'; $matGot.Acts = 0; $matGot.Parts = 0; $matGot.Names = ''; $matGot.Stops = @()
+                if (-not $matHold -or -not (Test-WShown $matHold)) { return 'the view is not open' }
+                if (Get-WPlace $matHold $root) { return 'the view is not whole in the window' }
+                $matAll = @(Get-WControls $matHold $matKnob); $matLines = @(Get-WControls $matHold $matWords | Where-Object Name)
+                $matGot.Parts = $matAll.Count + $matLines.Count; $matGot.Names = @($matAll + $matLines | ForEach-Object Name) -join '|'
+                $matHead = @($matLines | Where-Object { $_.Name -ceq $matTitle -and $_.Control.Text -ceq $matTitle })
+                if ($matHead.Count -ne 1) { "the title [$matTitle] is there $($matHead.Count) times" }
+                elseif ((Get-WPlace $matHead[0].Control $root) -or (Test-WTextCut $matHead[0].Control) -or -not (Test-WSeen $matHead[0].Control $root 0.9)) { "the title [$matTitle] is cut, covered or not in view" }
+                else { $matGot.Title = $true }
+                $matGot.Stops = @(Get-WTabPath $matHold); Get-WKeyProblems $matGot.Stops; $matFit = @(Get-WFitProblems $matFrom); $matFit
+                foreach ($matName in $matWant) {
+                    $matOne = @($matAll | Where-Object Name -CEQ $matName); if ($matOne.Count -ne 1) { "the action [$matName] is there $($matOne.Count) times"; continue }
+                    $matItem = $matOne[0].Control; $matPeer = Get-WPeer $matItem
+                    if (-not $matItem.IsEnabled) { "the action [$matName] is off" }
+                    elseif (-not @($matGot.Stops | Where-Object { [object]::ReferenceEquals($_.Control, $matItem) -and -not $_.Why }).Count) { "Tab does not stop at [$matName]" }
+                    if (-not $matPeer.GetPattern('Invoke') -and -not $matPeer.GetPattern('SelectionItem')) { "a screen reader has no way into [$matName]" }
+                    $matPlace = Get-WPlace $matItem $root; if ($matPlace -ceq 'side') { "the action [$matName] is cut or not in view"; continue }; if ($matPlace -and $matFit.Count) { continue }      # a scroll counts only when it shows each part
+                    $matGot.Acts++; if ($matName -ceq $matWant[0]) { $matGot.Main = if ($matPlace) { 'after a scroll' } else { 'in view' } }
+                }
+            }
+            $matField = { param($matBox) if (-not (Test-WShown $matBox) -or (Get-WPlace $matBox $root) -or (Test-WCovered $matBox $root)) { 'the search is cut, covered or not in view' }
+                if (-not @($matGot.Stops | Where-Object { [object]::ReferenceEquals($_.Control, $matBox) -and -not $_.Why }).Count) { 'Tab does not stop at the search' } }
+            # A list that is longer than its room: each row is made, none is only promised, and the first, the second and the last one come whole into view by a scroll, with the full name
+            $matRows = { param($matList, [string[]]$matNames) $root.UpdateLayout()
+                $matMade = @(for ($n = 0; $n -lt $matList.Items.Count; $n++) { $matRow = $matList.ItemContainerGenerator.ContainerFromIndex($n); if ($matRow) { $matRow } })
+                if ($matMade.Count -ne $matNames.Count) { return "$($matMade.Count) of $($matNames.Count) rows are made" }
+                $matRoll = @(Get-WVisuals $matList | Where-Object { $_ -is [Windows.Controls.ScrollViewer] })[0]; if (-not $matRoll -or $matRoll.ScrollableHeight -lt 1) { 'the list does not scroll, so this sample is too short' }
+                foreach ($n in 0, 1, ($matNames.Count - 1)) {
+                    $matRow = $matMade[$n]; $matRow.BringIntoView(); $root.UpdateLayout(); if (Get-WPlace $matRow $root) { "row $($n + 1) of the list is cut or does not come into view" }
+                    $matTexts = @(Get-WVisuals $matRow | Where-Object { $_ -is $matWords -and $_.Text })
+                    if (@($matTexts | Where-Object { Test-WTextCut $_ }).Count -or -not (@($matTexts | ForEach-Object Text) -join ' ').Contains($matNames[$n])) { "row $($n + 1) of the list does not show its full name" }
+                } }
+            # The inspector is there only in Developer: beside the three layouts at each size, and beside or below a task by the width of the window
+            $matSide = { param([string]$matOf, $matHold, [int]$matWide) $matNeed = if ($layout -cne 'Developer') { 'none' } elseif ($matOf -ceq 'layouts' -or $matWide -ge 1344) { 'beside' } else { 'below' }
+                $matNow = if (-not (Find-WControl $matHold $matWords 'Inspector')) { 'none' } elseif ($matOf -ceq 'home') { & $asideAt } else { & $nearAt $matOf }
+                if ($matNow -cne $matNeed) { "the place of the inspector is $matNow, want $matNeed" } }
+            # Opens a view with its sample by its own button, and names its actions with the main one first
+            $matOpen = { param([string]$matOf, [string]$matTo)
+                $no = @(& $hubWith $matTo $(if ($matOf -cin 'home', 'activity') { $matJobs } else { @() })); if ($no) { return $no }; if ($matOf -ceq 'home') { $root.UpdateLayout(); return }
+                if ($matOf -ceq 'model') { & $nearMany }; $no = @(& $nearOpen $matOf $false $matTo); if ($no) { return $no }
+                if ($matOf -ceq 'model') { & $sheetMark 2 16 } elseif ($matOf -ceq 'resources') { & $hubSay }; $root.UpdateLayout() }
+            $matDeeds = { param([string]$matOf, [string]$matTo) @(
+                switch ($matOf) {
+                    'home' { $primary[$matTo]; 'Change model'; 'All actions'; $v1Tasks[$matTo]; @{ Simple = @('Set up a new computer'); Normal = 'View all', 'Inspect'; Developer = 'View all', 'Edit settings' }[$matTo] }
+                    'model' { 'Use this model', 'Cancel', 'Browse models' }
+                    'actions' { 'Run a local model', 'Back to workspace' }
+                    'activity' { @(& $hubAll '^Open ') | ForEach-Object Name; 'View resources', 'Workspace', 'Server log' }
+                    'layouts' { "Use $matTo"; $layouts | Where-Object { $_ -cne $matTo } | ForEach-Object { "Use $_" }; 'Done' }
+                    'resources' { 'Tune memory', 'Server settings', 'Choose model', 'Workspace' }
+                }
+                if ($matTo -ceq 'Developer' -and $matOf -cnotin 'layouts', 'resources') { 'Details' }) }
+
+            Test-WCase 'W-V4-control' 'the measure of this table takes a made-up view that is right, with and without a scroll and at each scale, and finds each fault: a view that is closed, hidden, empty, nearly clear, without a size or outside of the window, a title or an action that is absent, hidden, cut, covered, out of reach or there two times, an action that is off or that the keyboard leaves out, a text that is cut, a page of another size, and a list that makes only some of its rows' {
+                $matBoard = "<Grid $v1Space Background='#14161A' TextElement.Foreground='#F2F3F5'><Grid x:Name='view'><ScrollViewer x:Name='roll' VerticalScrollBarVisibility='Auto' Focusable='False'><StackPanel x:Name='part' Margin='26,22,12,8'>" +
+                    "<TextBlock x:Name='title' Text='Made-up view' FontSize='25' HorizontalAlignment='Left'/><TextBlock x:Name='line' Text='A made-up line.' FontSize='15' Margin='0,8,0,0' HorizontalAlignment='Left'/><Border x:Name='space' Height='40'/>" +
+                    "<Button x:Name='act' Content='Do it' Width='140' HorizontalAlignment='Left'/></StackPanel></ScrollViewer><Border x:Name='cover' Background='#1C1F25' Width='300' Height='60' HorizontalAlignment='Left' VerticalAlignment='Top' Visibility='Collapsed'/></Grid></Grid>"
+                $matShut = 'the view is not open'; $matOut = 'the view is not whole in the window'; $matNone = 'the title [Made-up view] is there 0 times'; $matHurt = 'the title [Made-up view] is cut, covered or not in view'; $matLess = 'the action [Do it] is there 0 times'
+                $matTried = [Collections.Generic.List[string]]::new()      # for the log only
+                foreach ($matTrial in @('a right view', { }, '', 'in view'), @('a right view that scrolls', { $bits.space.Height = 900 }, '', 'after a scroll'), @('a closed view', { $bits.view.Visibility = 'Collapsed' }, $matShut), @('a hidden view', { $bits.view.Visibility = 'Hidden' }, $matShut),
+                    @('an empty view', { $bits.part.Children.Clear() }, $matNone), @('an empty view and its actions', { $bits.part.Children.Clear() }, $matLess), @('an empty view and its parts', { $bits.part.Children.Clear() }, 'nothing in view'),
+                    @('a view that is nearly clear', { $bits.view.Opacity = 0.05 }, $matOut), @('a view with no size', { $bits.view.Width = 0 }, $matOut), @('a view outside of the window', { $bits.view.Margin = '2000,0,-2000,0' }, $matOut), @('a view half outside', { $bits.view.Margin = '600,0,-600,0' }, $matOut),
+                    @('no title', { $bits.part.Children.Remove($bits.title) }, $matNone), @('a hidden title', { $bits.title.Visibility = 'Hidden' }, $matNone), @('two titles', { $bits.line.Text = 'Made-up view' }, 'the title [Made-up view] is there 2 times'), @('a cut title', { $bits.title.Width = 60 }, $matHurt),
+                    @('a covered title', { $bits.cover.Visibility = 'Visible' }, $matHurt), @('a title that needs a scroll', { $bits.title.Margin = '0,900,0,0' }, $matHurt), @('no action', { $bits.part.Children.Remove($bits.act) }, $matLess), @('a hidden action', { $bits.act.Visibility = 'Hidden' }, $matLess),
+                    @('an action with another name', { $bits.act.Content = 'Do that' }, $matLess), @('an action that is off', { $bits.act.IsEnabled = $false }, 'the action [Do it] is off'), @('an action that Tab leaves out', { $bits.act.IsTabStop = $false }, 'Tab does not stop at [Do it]'),
+                    @('two actions', { $matTwin = [Windows.Controls.Button]::new(); $matTwin.Content = 'Do it'; $matTwin.Width = 140; $matTwin.HorizontalAlignment = 'Left'; $matTwin.Style = $bits.act.Style; [void]$bits.part.Children.Add($matTwin) }, 'the action [Do it] is there 2 times'),
+                    @('an action with no frame for the focus', { $bits.act.FocusVisualStyle = $null }, '[Do it] shows no focus'), @('an action cut at a side', { $bits.act.Margin = '900,0,0,0' }, 'the action [Do it] is cut or not in view'), @('an action with a cut text', { $bits.act.Width = 44 }, 'the text of [Do it] is cut'),
+                    @('an action that no scroll reaches', { $bits.space.Height = 900; $bits.roll.VerticalScrollBarVisibility = 'Disabled' }, '[Do it] cannot be scrolled into view', 'not reached'), @('a covered action', { $bits.cover.Margin = '0,110,0,0'; $bits.cover.Visibility = 'Visible' }, 'is covered at point 1'),
+                    @('a cut text', { $bits.line.Width = 40 }, '[A made-up line.] is cut'), @('a page of another size', { $root.MaxWidth = 900 }, 'the page is 900 by 601')) {
+                    foreach ($matScale in 100, 200) {
+                        $matTry = { $matTried.Add("$($matTrial[0])@$matScale")
+                        $root = [Windows.Markup.XamlReader]::Parse($matBoard); $bits = @{}; foreach ($name in 'view', 'roll', 'part', 'title', 'line', 'space', 'act', 'cover') { $bits[$name] = $root.FindName($name) }; $bits.act.Style = $win.FindResource('ShellBtn'); $matGot = @{}
+                        . $matTrial[1]; $matFound = @(& $matTurn 984 601 $matScale; & $matLook $bits.view 'Made-up view' @('Do it')) -join ' ; '; $matAt = "$($matTrial[0]) at $matScale"
+                        if (& $v1Miss $matFound $matTrial[2]) { "$($matAt): saw [$matFound], want [$($matTrial[2])]" }; if ($matTrial[3] -and $matGot.Main -cne $matTrial[3]) { "$($matAt): the action is reached $($matGot.Main), want $($matTrial[3])" }
+                        }; . $matTry
+                    }
+                    $matScale = 150; . $matTry      # the third scale of the table, by the same lines
+                }
+                $matNote.Add("control: $(@($matTried | ForEach-Object { ($_ -split '@')[0] } | Select-Object -Unique).Count) made-up views at $(@($matTried | ForEach-Object { ($_ -split '@')[1] } | Select-Object -Unique) -join ', ') percent, $($matTried.Count) tries: $(@($matTried | ForEach-Object { ($_ -split '@')[0] } | Select-Object -Unique) -join ', ')")
+                foreach ($matTrial in @('a right list', $true, 40, ''), @('a list that makes only the rows in view', $false, 40, 'of 40 rows are made'), @('a list with room for all', $true, 2, 'the list does not scroll'), @('a row with another name', $true, 41, 'row 41 of the list does not show its full name')) {
+                    $root = [Windows.Markup.XamlReader]::Parse("<Grid $v1Space><ListBox x:Name='list' Width='400' Height='200'$(if ($matTrial[1]) { " ScrollViewer.CanContentScroll='False'><ListBox.ItemsPanel><ItemsPanelTemplate><StackPanel/></ItemsPanelTemplate></ListBox.ItemsPanel" })></ListBox></Grid>")
+                    $matNames = @(1..$matTrial[2] | ForEach-Object { "Made-up row $_." }); foreach ($name in $matNames) { [void]$root.FindName('list').Items.Add($(if ($name -ceq 'Made-up row 41.') { 'Another row' } else { $name })) }
+                    Set-WSize 600 400; $matFound = @(& $matRows $root.FindName('list') $matNames) -join ' ; '; if (& $v1Miss $matFound $matTrial[3]) { "$($matTrial[0]): saw [$matFound], want [$($matTrial[3])]" }
+                }
+            }
+            foreach ($matId in $matViews.Keys) { foreach ($layout in $layouts) {
+                $matView = $matViews[$matId]; $matOf = $matView.Of; $matTitle = if ($matOf -ceq 'home') { $matView.Title[$layout] } else { $matView.Title }
+                Test-WCase "W-V4-$matId-$layout" "in $layout [$matTitle] is whole at each of the four client sizes and at a made-up scale of 100, 150 and 200 percent: its title is in view, its actions are on, named, stops of the keyboard and reached, by a scroll where they need one, nothing is cut, covered or lost, and no size starts, asks, reads or saves something" { & $pickCase { & $matScaled {
+                    $matHold = if ($matOf -ceq 'home') { $ui.PageHome } else { $ui[$nearViews[$matOf].View] }
+                    $matGot = @{ Same = ''; Pairs = [Collections.Generic.List[string]]::new(); Bad = [Collections.Generic.List[string]]::new(); Titles = 0; In = 0; After = 0; Full = 0 }
+                    if (@(& $matLook $matHold $matTitle @('made-up'))[0] -cne 'the view is not open') { 'the view counts as open before it is' }
+                    $no = @(& $matOpen $matOf $layout); if ($no) { return $no }; $matWant = @(& $matDeeds $matOf $layout); if ($matOf -ceq 'activity' -and @($matWant -clike 'Open *').Count -ne 4) { 'the four records do not have four actions' }
+                    $matFocus = Get-WFocus; $matAsked = $script:wLog.Hub.Asked; $matReads = $script:wLog.Hub.Reads.Count; Clear-WCalls
+                    foreach ($matScale in $matScales) { foreach ($matSize in $matSizes) {
+                        $matPair = "$($matSize -join 'x')@$matScale"
+                        $matWrong = @(@(
+                            & $matTurn $matSize[0] $matSize[1] $matScale
+                            Get-WVisuals $matHold | Where-Object { $_ -is [Windows.Controls.ScrollViewer] } | ForEach-Object { $_.ScrollToVerticalOffset(0) }; $root.UpdateLayout()
+                            & $matLook $matHold $matTitle $matWant $(if ($matOf -ceq 'home') { $root } else { $matHold })
+                            if ($matView.More) { & $matView.More }
+                            & $matSide $matOf $matHold $matSize[0]
+                            if (-not $matGot.Same) { $matGot.Same = $matGot.Names } elseif ($matGot.Names -cne $matGot.Same) { 'the view does not have the parts of the first size' }
+                            if ($matPair -ceq '984x601@200') { Get-WContrastProblems $matHold | ForEach-Object { "contrast: $_" } }
+                        ) | Where-Object { $_ })
+                        foreach ($text in $matWrong) { "$($matPair): $text" }
+                        if ($matGot.Title) { $matGot.Titles++ }; if ($matGot.Main -ceq 'in view') { $matGot.In++ } elseif ($matGot.Main -ceq 'after a scroll') { $matGot.After++ }; if ($matGot.Acts -eq $matWant.Count) { $matGot.Full++ }
+                        $matGot.Pairs.Add($matPair); if ($matWrong.Count) { $matGot.Bad.Add($matPair) }; $matSeen.Add("$matId $layout $matPair")
+                    } }
+                    Get-WCallProblems; if ($script:wLog.Hub.Asked -ne $matAsked -or $script:wLog.Hub.Reads.Count -ne $matReads) { 'a size asked for the memory or read a list' }
+                    if ((& $nearOver) -cne $(if ($matOf -ceq 'home') { '' } else { $matOf })) { "the sizes left [$(& $nearOver)] open" }; if (-not [object]::ReferenceEquals((Get-WFocus), $matFocus)) { 'the sizes moved the focus' }
+                    $matNote.Add("$matId $layout $($matGot.Pairs -join ' '); $($matGot.Pairs.Count) measured, $($matGot.Bad.Count) with a fault$(if ($matGot.Bad.Count) { " ($($matGot.Bad -join ' '))" }); sample: $($matView.Sample); title [$matTitle] in view at $($matGot.Titles); action [$($matWant[0])] in view at $($matGot.In), after a scroll at $($matGot.After); all $($matWant.Count) actions reached at $($matGot.Full); $($matGot.Parts) parts")
+                } } }
+            } }
+            Test-WCase 'W-V4-count' 'the cases of this table measured each of the 216 combinations of a view, a layout, a client size and a scale one time, and no other one' {
+                $matAll = @(foreach ($one in 'F001', 'F002', 'F003', 'F004', 'F006', 'F007') { foreach ($two in 'Simple', 'Normal', 'Developer') { foreach ($three in '984x601', '1000x640', '1344x861', '1440x920') { foreach ($four in '100', '150', '200') { "$one $two $three@$four" } } } })
+                $matLost = @($matAll | Where-Object { $matSeen -cnotcontains $_ }); if ($matAll.Count -ne 216 -or $matSeen.Count -ne 216 -or $matLost.Count) { "$($matSeen.Count) of $($matAll.Count) were measured, missing: $(@($matLost | Select-Object -First 3) -join ', ')" }
+            }
+            # The size of an open view is set by one handler on the room of all views, and each change of the layout takes it away and puts it back. The real handler runs here. The two functions that set sizes count first and then
+            # do their work, so a handler that is there two times, or a look of the timer that sets sizes, gives another number.
+            $matCounted = { param([scriptblock]$matBody) $matDoes = @{ Views = (Get-Item 'function:Set-ViewFit').ScriptBlock; Parts = (Get-Item 'function:Set-WidthFit').ScriptBlock }; $matTimes = @{ Views = 0; Parts = 0 }
+                Use-WStandIn @{ 'Set-ViewFit' = { param($room) $matTimes.Views++; & $matDoes.Views $room }; 'Set-WidthFit' = { param($part) $matTimes.Parts++; & $matDoes.Parts $part } } $matBody }
+            foreach ($matOf in $nearViews.Keys) {
+                Test-WCase "W-V4-once-$matOf" "after all six changes of the layout and one more over [$($nearViews[$matOf].Title)], a new opening and the same layout put on again, each new width and each new height of the window sets the view one time, a size that is not new and a choice of the layout of now set nothing, and a second handler is found" { & $pickCase {
+                    $no = @(& $nearOpen $matOf $true $v1Route[0] $matJobs); if ($no) { return $no }; Set-WSize 1344 861
+                    foreach ($name in @($v1Route | Select-Object -Skip 1) + 'Developer') { $no = @(Select-WLayout $name); if ($no) { return $no }; $root.UpdateLayout(); if ((& $nearOver) -cne $matOf) { return "the change to $name shows [$(& $nearOver)]" } }
+                    $no = @(& $nearOut $matOf; & $nearOpen $matOf $false); if ($no) { return $no }; Set-WSize 1344 861
+                    & $matCounted {
+                        $matSet = { param([double]$matWide, [double]$matHigh) $matTimes.Views = 0; Set-WSize $matWide $matHigh; $matTimes.Views }
+                        $found = @((& $matSet 1343 861), (& $matSet 1343 861), (& $matSet 1343 921), (& $matSet 984 921))
+                        $matTimes.Views = 0; Select-WLayout 'Developer'; Select-WLayout 'Developer' 'key'; $root.UpdateLayout(); $found += $matTimes.Views
+                        Set-WorkspaceLayout 'Developer'; Set-WorkspaceLayout 'Developer'; $root.UpdateLayout(); $found += & $matSet 1344 921
+                        $matRoom = $ui.LayoutView.Parent; $matRoom.Add_SizeChanged($script:fitViews); try { $found += & $matSet 984 921 } finally { $matRoom.Remove_SizeChanged($script:fitViews) }
+                        $found += & $matSet 1344 921; $matNote.Add("once $($matOf): the view was set for one unit less, the same size, a new height, a small width, the layout of now, a width after it was put on again, a second handler, and without it $($found -join ', ') times")
+                        if (($found -join ',') -cne '1,0,1,1,0,1,2,1') { "the view was set $($found -join ', ') times, want 1, 0, 1, 1, 0, 1, 2, 1" }
+                    }
+                } }
+            }
+            # The looks at one view are one block, so the cases W-V4-idle-<layout> and the controls after them run the same lines. $matIdle keeps this block, and what it saw.
+            $matIdle = @{ Look = $null; Title = ''; Parts = 0; Print = ''; Also = '' }
+            # A look proves something only about a view that is there: the one that was opened, with no other view over Home and with nothing that hides it. $matIs gives what is missing, also the layout of now and the one title.
+            # It keeps that title, the count of the parts that are drawn, and all their texts with the state of each action.
+            $matShows = { (Test-WShown $matHold) -and (& $nearOver) -ceq $(if ($matOf -ceq 'home') { '' } else { $matOf }) }
+            $matIs = { $matLabel = $matViews[$matId].Title; if ($matOf -ceq 'home') { $matLabel = $matLabel[$layout] }; $matIdle.Title = $matLabel; $matIdle.Parts = 0; $matIdle.Print = ''
+                if (-not (& $matShows)) { return 'the view is not open' }
+                $matAll = @(Get-WVisuals $matHold); $matIdle.Parts = $matAll.Count; if ($matAll.Count -lt 2) { 'the view has no parts' }
+                $matIdle.Print = @($matAll | ForEach-Object { if ($_ -is $matWords) { $_.Text } elseif ($_ -is $matKnob) { [string]$_.IsEnabled } }) -join '|'
+                if ((Get-WLayout) -cne $layout) { 'the layout is another one' }
+                if (@(Get-WControls $matHold $matWords | Where-Object { $_.Name -ceq $matLabel -and $_.Control.Text -ceq $matLabel }).Count -ne 1) { "the title [$matLabel] is not there" }
+            }
+            foreach ($layout in $layouts) {
+                Test-WCase "W-V4-idle-$layout" "in $layout the looks of the 300 ms timer leave each of the six views alone while nothing changes: no part is made again, waits for a new layout or gets a new size, and nothing is asked, read, called or saved; a look that does draw the records again is found" { & $pickCase { & $matCounted {
+                    $matTold = [Collections.Generic.List[string]]::new()      # for the log only
+                    foreach ($matId in $matViews.Keys) {
+                        $matOf = $matViews[$matId].Of; $no = @(& $matOpen $matOf $layout); if ($no) { "$($matId): $($no -join ', ')"; continue }
+                        $matHold = if ($matOf -ceq 'home') { $ui.PageHome } else { $ui[$nearViews[$matOf].View] }; Set-WSize 1344 861; foreach ($n in 1, 2) { Update-Home; & $hubTick }
+                        $matIdle.Look = {
+                        # The right view has to be there before the first look, after each one and at the end, and no look may change its title, its texts, its actions, the work or the focus
+                        $matFirst = @(& $matIs); foreach ($text in $matFirst) { "$($matId): $text before the looks" }
+                        $matStill = $matIdle.Print; $matDoing = Get-WWork; $matGaze = Get-WFocus; $matIdle.Open = 0; $matTick = (Get-Item 'function:Update-HomeMemory').ScriptBlock
+                        $matOld = @(Get-WVisuals $matHold); $matRest = & $pickStale $matHold; $matAsked = $script:wLog.Hub.Asked; $matReads = $script:wLog.Hub.Reads.Count; $matTimes.Views = 0; $matTimes.Parts = 0; Clear-WCalls
+                        $matAgain = { $matNew = @(Get-WVisuals $matHold); $matNew.Count -ne $matOld.Count -or @(for ($i = 0; $i -lt $matOld.Count; $i++) { if (-not [object]::ReferenceEquals($matNew[$i], $matOld[$i])) { $i } }).Count -gt 0 }
+                        # Each look is read on its own, right after its real pair of calls and before its layout pass: the questions of both ends, and each part by itself. So a fault that is gone again at the end is told too, with the number of its look
+                        $matPulse = $matTick; $matIdle.Looks = [Collections.Generic.List[string]]::new()
+                        $matMarks = @(foreach ($matAny in $matOld) { if ($matAny -is $matWords) { $matAny.Text } elseif ($matAny -is $matKnob) { [string]$matAny.IsEnabled } else { '' } })
+                        $matEach = { $matNew = @(Get-WVisuals $matHold); $matHere = [Collections.Generic.HashSet[object]]::new([object[]]$matNew); $matShift = $false
+                            for ($i = 0; $i -lt $matOld.Count; $i++) { $matAny = $matOld[$i]; if (-not [object]::ReferenceEquals($matNew[$i], $matAny)) { $matShift = $true }
+                                if (-not $matHere.Remove($matAny)) { "the part [$(if ($matAny -is $matWords) { $matMarks[$i] } else { Get-WLabel $matAny })] is gone" }
+                                elseif ($matAny -is $matWords -and $matAny.Text -cne $matMarks[$i]) { "the text [$($matMarks[$i])] is [$($matAny.Text)] now" }
+                                elseif ($matAny -is $matKnob -and [string]$matAny.IsEnabled -cne $matMarks[$i]) { "the action [$(Get-WLabel $matAny)] is $(if ($matAny.IsEnabled) { 'on' } else { 'off' })" } }
+                            foreach ($matAny in $matHere) { "the part [$(Get-WLabel $matAny)] is new" }
+                            if ($matShift -and $matNew.Count -eq $matOld.Count -and -not $matHere.Count) { 'the parts have another order' } }
+                        $matTick = { & $matPulse; $matWrongs = @(& $matIs) + @(if ($matIdle.Parts) { & $matEach }) + @(Compare-WWork $matDoing) + @(if (-not [object]::ReferenceEquals((Get-WFocus), $matGaze)) { 'the focus is another one' })
+                            $matIdle.Looks.Add("$n $(if ($matWrongs) { 'wrong' } else { 'right' }) with $($matIdle.Parts)"); foreach ($text in $matWrongs) { "$($matId): look $($n): $text" } }
+                        Use-WStandIn @{ 'Update-HomeMemory' = { & $matTick; if (& $matShows) { $matIdle.Open++ } } } {
+                        foreach ($n in 1..5) { Update-Home; Update-HomeMemory; $matWaits = & $pickStale $matHold; if ($matWaits -ne $matRest) { "$($matId): a look lets $($matWaits - $matRest) parts wait for a new layout" }; $root.UpdateLayout() }
+                        }; if ($matIdle.Open -ne 5) { "$($matId): the view is open at $($matIdle.Open) of the 5 looks" }
+                        if (& $matAgain) { "$($matId): a look makes parts again" }; if ($matTimes.Views -or $matTimes.Parts) { "$($matId): the looks set the sizes $($matTimes.Views + $matTimes.Parts) times" }
+                        Get-WCallProblems | ForEach-Object { "$($matId): $_" }; if ($script:wLog.Hub.Asked -ne $matAsked -or $script:wLog.Hub.Reads.Count -ne $matReads) { "$($matId): a look asked for the memory or read a list" }
+                        $matEnd = @(& $matIs)
+                        $matEnd += @(if ($matIdle.Print -cne $matStill) { 'a text or an action is another one' }) + @(Compare-WWork $matDoing) + @(if (-not [object]::ReferenceEquals((Get-WFocus), $matGaze)) { 'the focus is another one' })
+                        foreach ($text in $matEnd) { "$($matId): $text after the looks" }
+                        $matIdle.Also = " before and $($matIdle.Parts) after, open at $($matIdle.Open) of 5 looks, $(if ($matFirst -or $matEnd) { 'not right' } else { 'right at both ends' })"
+                        $matIdle.Also += ", look by look $($matIdle.Looks -join ', ')"; if ($matIdle.Looks.Count -ne 5) { "$($matId): $($matIdle.Looks.Count) of the 5 looks were read" }
+                        }
+                        . $matIdle.Look
+                        $matTold.Add("$matId $($matOld.Count) parts$($matIdle.Also)")
+                        if ($matOf -ceq 'activity') { $script:homeActivityDrawn = $null; Update-Home; $matWaits = & $pickStale $matHold; $root.UpdateLayout(); if (-not (& $matAgain) -or $matWaits -le $matRest) { 'records that are drawn again are not found' } }
+                    }
+                    $matNote.Add("idle $($layout), what the looks compared: $($matTold -join '; ')")
+                } } }
+            }
+            # The controls of these looks. The right one is the view as it opens, with its title and its parts: the looks say nothing. The wrong ones follow at the same view, and the looks themselves have to say what is wrong. The records of
+            # Activity are not drawn again here. $matWhile gives one part another value, before the first look or only in some of the five, and puts the value, the layout pass, the focus and the calls back, also after an error.
+            $matWhile = { param($matPart, $matProp, $matValue, [int]$matSince, [int]$matUntil) $matWas = $matPart.ReadLocalValue($matProp); $matSpot = Get-WFocus; $matReal = (Get-Item 'function:Update-Home').ScriptBlock
+                $matUndo = { if ([object]::ReferenceEquals($matWas, [Windows.DependencyProperty]::UnsetValue)) { $matPart.ClearValue($matProp) } else { $matPart.SetValue($matProp, $matWas) }; $root.UpdateLayout() }
+                $matPut = { param([int]$matNth) if ($matNth -ge $matSince -and $matNth -le $matUntil) { $matPart.SetValue($matProp, $matValue); $root.UpdateLayout() } else { & $matUndo } }
+                try { if ($matSince) { Use-WStandIn @{ 'Update-Home' = { & $matReal; & $matPut $n } } { & $matIdle.Look } } else { & $matPut 0; & $matIdle.Look } }
+                finally { & $matUndo; if (-not [object]::ReferenceEquals((Get-WFocus), $matSpot)) { Set-WFocus $matSpot; $root.UpdateLayout() }; Clear-WCalls }
+            }
+            $matFinds = { param([string]$matKind, [string]$matExpect, $matPart, $matProp, $matValue, [int]$matSince = 0, [int]$matUntil = 5)
+                $matKept = @(Get-WVisuals $matHold | Where-Object { $_ -is [Windows.UIElement] }); $matDone = Get-WWork; $matEye = Get-WFocus
+                $matSays = @(& $matWhile $matPart $matProp $matValue $matSince $matUntil) -join ' ; '; $matTold.Add("$matId $matKind [$matSays]")
+                if (& $v1Miss $matSays "$($matId): $matExpect") { "$matId, $($matKind): the looks say [$matSays], want [$matExpect]" }
+                $matLast = @(Get-WVisuals $matHold | Where-Object { $_ -is [Windows.UIElement] })
+                $matMoved = $matLast.Count -ne $matKept.Count -or @(for ($i = 0; $i -lt $matKept.Count; $i++) { if (-not [object]::ReferenceEquals($matLast[$i], $matKept[$i])) { $i } }).Count -gt 0
+                foreach ($text in @(& $matIs) + @(Compare-WWork $matDone) + @(if ($matMoved) { 'other parts are there' }) + @(if (-not [object]::ReferenceEquals((Get-WFocus), $matEye)) { 'the focus is another one' })) { "$matId, after [$matKind]: $text" }
+            }
+            $matReady = { param([scriptblock]$matThen) if (-not $matIdle.Look) { return 'the looks of the cases before are not there' }
+                $matOf = $matViews[$matId].Of; $no = @(& $matOpen $matOf $layout); if ($no) { return "$($matId): $($no -join ', ')" }
+                $matHold = if ($matOf -ceq 'home') { $ui.PageHome } else { $ui[$nearViews[$matOf].View] }; Set-WSize 1344 861; foreach ($n in 1, 2) { Update-Home; & $hubTick }
+                $no = @(& $matIs) + @(& $matIdle.Look); $matTold.Add("$matId open with $($matIdle.Parts) parts [$($no -join ' ; ')]"); if ($no) { return "$($matId): the open view is no right control: $($no -join ' ; ')" }
+                & $matThen
+            }
+            $matSees = [Windows.UIElement]::VisibilityProperty; $matGone = [Windows.Visibility]::Collapsed
+            foreach ($layout in $layouts) {
+                Test-WCase "W-V4-idle-closed-$layout" "in $layout the looks of W-V4-idle-$layout say nothing while each of the six views is open with its title and its parts, and say that the view is not open while the same one is collapsed; after it the same parts, the work and the focus are there" { & $pickCase { & $matCounted {
+                    $matTold = [Collections.Generic.List[string]]::new()
+                    foreach ($matId in $matViews.Keys) { & $matReady { & $matFinds 'collapsed' 'the view is not open before the looks' $matHold $matSees $matGone } }
+                    $matNote.Add("idle control $($layout), what the looks say: $($matTold -join '; ')")
+                } } }
+            }
+            Test-WCase 'W-V4-idle-wrong' 'in Developer the same looks also find each of the six views while the part around it hides it, while another view is open with it, while its title is gone, when it is collapsed in two of the five looks only, and when its main action goes off during the looks; after each of them the same parts, the work and the focus are there' { & $pickCase { & $matCounted {
+                $layout = 'Developer'; $matTold = [Collections.Generic.List[string]]::new()
+                foreach ($matId in $matViews.Keys) { & $matReady {
+                    $matLead = @(Get-WControls $matHold $matWords | Where-Object Name -CEQ $matIdle.Title)[0].Control; $matDeed = @(& $matDeeds $matOf $layout)[0]; $matMain = @(Get-WControls $matHold $matKnob | Where-Object Name -CEQ $matDeed)[0].Control
+                    & $matFinds 'hidden by the part around it' 'the view is not open before the looks' ($matHold.Parent) $matSees $matGone
+                    & $matFinds 'open with another view' 'the view is not open before the looks' ($ui[$(if ($matOf -ceq 'layouts') { 'ModelView' } else { 'LayoutView' })]) $matSees ([Windows.Visibility]::Visible)
+                    & $matFinds 'without its title' "the title [$($matIdle.Title)] is not there before the looks" $matLead $matSees $matGone
+                    & $matFinds 'collapsed in looks 2 and 3' 'the view is open at 3 of the 5 looks' $matHold $matSees $matGone 2 3
+                    & $matFinds 'its main action off from look 3 on' 'a text or an action is another one after the looks' $matMain ([Windows.UIElement]::IsEnabledProperty) $false 3 5
+                } }
+                $matNote.Add("idle control of the other faults in Developer, what the looks say: $($matTold -join '; ')")
+            } } }
+            # A fault can also come and go between the first look and the last one. $matBlinks gives one part another value in looks 2 and 3 only, and the looks have to name this part in both of them and to say nothing else: not about looks 1, 4
+            # and 5, and not at the end. It also notes what the part itself is where a look ends, right after its real pair of calls, so a fault that did not come, or did not go again, proves nothing.
+            $matBlinks = { param([string]$matKind, [string[]]$matFaults, $matPart, $matProp, $matValue)
+                $matKept = @(Get-WVisuals $matHold | Where-Object { $_ -is [Windows.UIElement] }); $matFull = $matIdle.Parts; $matDone = Get-WWork; $matEye = Get-WFocus; $matLocal = $matPart.ReadLocalValue($matProp); $matWell = $matPart.GetValue($matProp)
+                $matSaw = [Collections.Generic.List[string]]::new(); $matBeat = (Get-Item 'function:Update-HomeMemory').ScriptBlock
+                $matSays = @(Use-WStandIn @{ 'Update-HomeMemory' = { & $matBeat; $matSaw.Add("$n $($matPart.GetValue($matProp))") } } { & $matWhile $matPart $matProp $matValue 2 3 }) -join ' ; '
+                $matExact = @(foreach ($n in 2, 3) { foreach ($text in $matFaults) { "$($matId): look $($n): $text" } }) -join ' ; '
+                $matTold.Add("$matId $($matKind), the part itself [$($matSaw -join ', ')], the looks say [$matSays], $matFull parts$($matIdle.Also)")
+                if (($matSaw -join ', ') -cne "1 $matWell, 2 $matValue, 3 $matValue, 4 $matWell, 5 $matWell" -or "$matWell" -ceq "$matValue") { "$matId, $($matKind): the part itself was [$($matSaw -join ', ')]" }
+                if ($matSays -cne $matExact) { "$matId, $($matKind): the looks say [$matSays], want [$matExact]" }
+                $matLast = @(Get-WVisuals $matHold | Where-Object { $_ -is [Windows.UIElement] })
+                $matMoved = $matLast.Count -ne $matKept.Count -or @(for ($i = 0; $i -lt $matKept.Count; $i++) { if (-not [object]::ReferenceEquals($matLast[$i], $matKept[$i])) { $i } }).Count -gt 0
+                foreach ($text in @(& $matIs) + @(if (-not [object]::Equals($matPart.ReadLocalValue($matProp), $matLocal)) { 'the part has another value of its own' }) + @(Compare-WWork $matDone) + @(if ($matMoved) { 'other parts are there' }) + @(if (-not [object]::ReferenceEquals((Get-WFocus), $matEye)) { 'the focus is another one' })) { "$matId, after [$matKind]: $text" }
+            }
+            foreach ($matId in $matViews.Keys) {
+                Test-WCase "W-V4-ticks-$matId" "in Developer the looks of W-V4-idle-Developer say nothing at $matId while it is right, name its title while it is hidden in looks 2 and 3 only, and name its main action while it is off in these two looks only, each time with both numbers and with nothing about looks 1, 4 and 5; both faults were there and gone again, and after each the same parts, the work and the focus are there" { & $pickCase { & $matCounted {
+                    $layout = 'Developer'; $matTold = [Collections.Generic.List[string]]::new()
+                    & $matReady {
+                        $matTold.Add("$matId good trial, $($matIdle.Parts) parts$($matIdle.Also)")
+                        $matLead = @(Get-WControls $matHold $matWords | Where-Object Name -CEQ $matIdle.Title)[0].Control; $matDeed = @(& $matDeeds $matOf $layout)[0]; $matMain = @(Get-WControls $matHold $matKnob | Where-Object Name -CEQ $matDeed)[0].Control
+                        & $matBlinks 'title hidden in looks 2 and 3' @("the title [$($matIdle.Title)] is not there", "the part [$($matIdle.Title)] is gone") $matLead $matSees ([Windows.Visibility]::Hidden)
+                        & $matBlinks 'main action off in looks 2 and 3' @("the action [$matDeed] is off") $matMain ([Windows.UIElement]::IsEnabledProperty) $false
+                    }
+                    $matNote.Add("ticks in Developer: $($matTold -join '; ')")
+                } } }
+            }
+
+            # The looks of a control. WPF alone sets the state of the mouse, and the focus of the keyboard needs a window that is shown, so these two looks are only read from the real template and style: they are declared and not
+            # seen here. A press is a real one: a made-up Space goes to the control, its own code holds it until another key ends the press with no click, and the look is the one that the window draws.
+            $matFace = { param($matItem) @(foreach ($node in Get-WVisuals $matItem) {
+                if ($node -is [Windows.Controls.Border]) { & $pickInk $node.Background; & $pickInk $node.BorderBrush } elseif ($node -is [Windows.Shapes.Shape]) { & $pickInk $node.Fill; & $pickInk $node.Stroke } elseif ($node -is $matWords) { & $pickInk $node.Foreground } }) -join ' ' }
+            $matApart = { param($matOne, $matTwo) $a = Get-WLight $matOne; $b = Get-WLight $matTwo; ([Math]::Max($a, $b) + 0.05) / ([Math]::Min($a, $b) + 0.05) }
+            $matSpoken = { param($matItem) Get-WVisuals $matItem | Where-Object { $_ -is $matWords -and $_.Text } }
+            # The colors that the style and the template declare for one state, each with whether it is another one than the same part has now. The first rule for a part wins, as the style of a style comes last here.
+            $matRules = { param($matItem, [string]$matState) $matMet = [Collections.Generic.List[string]]::new()
+                foreach ($matRule in @(for ($node = $matItem.Style; $node; $node = $node.BasedOn) { $node.Triggers }) + @(if ($matItem.Template) { $matItem.Template.Triggers })) {
+                    if ($matRule -isnot [Windows.Trigger] -or $matRule.Property.Name -cne $matState -or $matRule.Value -ne $true) { continue }
+                    foreach ($matSet in $matRule.Setters) {
+                        $matKey = "$($matSet.TargetName).$($matSet.Property.Name)"; if ($matSet.Value -isnot [Windows.Media.SolidColorBrush] -or $matMet.Contains($matKey)) { continue }; $matMet.Add($matKey)
+                        $matPart = if ($matSet.TargetName) { $matItem.Template.FindName($matSet.TargetName, $matItem) } else { $matItem }; $matHas = if ($matPart) { & $pickInk $matPart.GetValue($matSet.Property) }
+                        [pscustomobject]@{ Of = $matSet.Property.Name; Color = $matSet.Value.Color; New = $matHas -cne (& $pickInk $matSet.Value) }
+                    }
+                } }
+            $matHover = { param($matItem, $matLow) $matAll = @(& $matRules $matItem 'IsMouseOver'); if (-not @($matAll | Where-Object New).Count) { return 'it declares no look of its own under the mouse' }
+                $matGround = @($matAll | Where-Object Of -CEQ 'Background')[0]; $matFore = @($matAll | Where-Object Of -CEQ 'Foreground')[0]; $matBack = if ($matGround) { $matGround.Color } else { $matLow }; $matOwn = & $pickInk $matItem.Foreground
+                foreach ($text in @(& $matSpoken $matItem)) { $matInk = if ($matFore -and (& $pickInk $text.Foreground) -ceq $matOwn) { $matFore.Color } else { $text.Foreground.Color }
+                    if ((& $matApart $matInk $matBack) -lt 4.5) { "its words [$($text.Text)] cannot be read under the mouse, by the declared colors" } } }
+            $matHeld = { param($matItem, [bool]$matKeeps) $matOld = & $matFace $matItem; $matNew = $matOld; $matDown = [Windows.Input.Keyboard]::KeyDownEvent
+                $matItem.RaiseEvent((& $keyEvent 'Space' (& $nearSoon) $matDown)); if (-not $matItem.IsPressed) { return 'it does not take Space' }
+                try {
+                    $root.UpdateLayout(); $matNew = & $matFace $matItem
+                    foreach ($text in @(& $matSpoken $matItem)) { $matRead = Get-WRatio $text $root; if ($null -eq $matRead -or $matRead -lt 4.5) { "its words [$($text.Text)] cannot be read while Space holds it" } }
+                } finally { $matItem.RaiseEvent((& $keyEvent 'LeftShift' (& $nearSoon) $matDown)); $root.UpdateLayout() }
+                if ($matItem.IsPressed) { 'it stays pressed after another key' }; if ($matNew -ceq $matOld -and -not $matKeeps) { 'it looks the same while Space holds it' }; if ((& $matFace $matItem) -cne $matOld) { 'it does not get its old look back' } }
+            # the contrast of the frame for the keyboard to the lightest ground of a page: the frame of its own style, or the edge that a rule of its template colors
+            $matFrame = { param($matItem, $matLow) $matLine = & $scanFrame $matItem $matLow; if ($matLine) { return $matLine.Ratio }
+                $matEdge = @(& $matRules $matItem 'IsKeyboardFocused' | Where-Object { $_.Of -cin 'BorderBrush', 'Stroke' })[0]; if ($matEdge) { & $matApart $matEdge.Color $matLow } else { 0 } }
+            Test-WCase 'W-V4-press-control' 'the measures of the next cases take a made-up button that is right, and find each fault: the same look under the mouse or while Space holds it, words that cannot be read there, a frame for the keyboard that is as dark as the page, and a button that does not take Space' {
+                $matLow = $win.FindResource('Raised').Color; $matClear = '#FFC79A'
+                foreach ($matTrial in @('a right button', '#2D323C', '#1F2329', $matClear, '', '', $true), @('the same ground under the mouse', '#23272F', '#1F2329', $matClear, 'no look of its own under the mouse', '', $true), @('a light ground under the mouse', '#F0F0F0', '#1F2329', $matClear, 'cannot be read under the mouse', '', $true),
+                    @('the same ground in a press', '#2D323C', '#23272F', $matClear, '', 'it looks the same while Space holds it', $true), @('a light ground in a press', '#2D323C', '#F0F0F0', $matClear, '', 'cannot be read while Space holds it', $true), @('a dark frame', '#2D323C', '#1F2329', '#2E333D', '', '', $false)) {
+                    $root = [Windows.Markup.XamlReader]::Parse("<Grid $v1Space Background='#1C1F25'><Button x:Name='act' Content='Do it' Width='140' Height='40'><Button.FocusVisualStyle><Style><Setter Property='Control.Template'><Setter.Value><ControlTemplate><Rectangle Margin='-3' Stroke='$($matTrial[3])' StrokeThickness='2'/></ControlTemplate></Setter.Value></Setter></Style></Button.FocusVisualStyle>" +
+                        "<Button.Style><Style TargetType='Button'><Setter Property='Foreground' Value='#F2F3F5'/><Setter Property='Background' Value='#23272F'/><Setter Property='Template'><Setter.Value><ControlTemplate TargetType='Button'><Border Background='{TemplateBinding Background}'><ContentPresenter HorizontalAlignment='Center' VerticalAlignment='Center'/></Border></ControlTemplate></Setter.Value></Setter>" +
+                        "<Style.Triggers><Trigger Property='IsMouseOver' Value='True'><Setter Property='Background' Value='$($matTrial[1])'/></Trigger><Trigger Property='IsPressed' Value='True'><Setter Property='Background' Value='$($matTrial[2])'/></Trigger></Style.Triggers></Style></Button.Style></Button></Grid>")
+                    Set-WSize 400 200; $matItem = $root.FindName('act'); $matFound = @(& $matHover $matItem $matLow) -join ' ; '; if (& $v1Miss $matFound $matTrial[4]) { "$($matTrial[0]): saw [$matFound] for the mouse, want [$($matTrial[4])]" }
+                    $matFound = @(& $matHeld $matItem $false) -join ' ; '; if (& $v1Miss $matFound $matTrial[5]) { "$($matTrial[0]): saw [$matFound] for a press, want [$($matTrial[5])]" }
+                    if (((& $matFrame $matItem $matLow) -ge 3) -ne $matTrial[6]) { "$($matTrial[0]): its frame has a contrast of $(& $v1Num (& $matFrame $matItem $matLow))" }
+                }
+                $matItem.ClickMode = 'Hover'; $matFound = @(& $matHeld $matItem $false) -join ' ; '; if ($matFound -cne 'it does not take Space') { "a button without a press: saw [$matFound]" }
+            }
+            foreach ($layout in $layouts) {
+                Test-WCase "W-V4-press-$layout" "in $layout each button and choice of the six views, of the header and of the menu has another look while Space holds it, with words that can be read, gets its old look back and does nothing when another key ends the press; its look under the mouse and its frame for the keyboard, which only a window that is shown can have, are declared with colors that can be seen, also for the rows and the searches" { & $pickCase {
+                    $matLow = $win.FindResource('Raised').Color; $matTold = [Collections.Generic.List[string]]::new()
+                    $matOns = [Collections.Generic.List[string]]::new(); $matOffs = [Collections.Generic.List[string]]::new()      # for the log only: the choices and rows that are selected, and the others
+                    foreach ($matId in $matViews.Keys) {
+                        $matOf = $matViews[$matId].Of; $no = @(& $matOpen $matOf $layout); if ($no) { "$($matId): $($no -join ', ')"; continue }
+                        Set-WSize 1344 861; $matHold = if ($matOf -ceq 'home') { $root } else { $ui[$nearViews[$matOf].View] }; $matWork = Get-WWork; $matFocus = Get-WFocus; $matOver = & $nearOver; Clear-WCalls
+                        $matAll = @(Get-WControls $matHold $matKnob | Where-Object { $_.Control.IsEnabled }); if (-not $matAll.Count) { "$($matId): there is no button" }
+                        foreach ($matOne in $matAll) {
+                            $matItem = $matOne.Control; $matKeeps = $matItem -is [Windows.Controls.RadioButton] -and $matItem.IsChecked      # the look of a choice stays, also in a press
+                            if ($matItem -is [Windows.Controls.RadioButton]) { if ($matKeeps) { $matOns.Add("$matId [$($matOne.Name)]") } else { $matOffs.Add("$matId [$($matOne.Name)]") } }
+                            foreach ($text in @(if (-not $matKeeps) { & $matHover $matItem $matLow }) + @(& $matHeld $matItem $matKeeps) + @(if ((& $matFrame $matItem $matLow) -lt 3) { 'its frame for the keyboard cannot be seen' })) { "$matId [$($matOne.Name)]: $text" }
+                        }
+                        $matAlso = @(if ($matOf -ceq 'model') { & $sheetRows; $ui.ModelFind } elseif ($matOf -ceq 'actions') { $ui.ActionsFind })
+                        foreach ($matItem in $matAlso) { foreach ($text in @(if ($matItem -is [Windows.Controls.ListBoxItem] -and -not $matItem.IsSelected) { & $matHover $matItem $matLow }) + @(if ((& $matFrame $matItem $matLow) -lt 3) { 'its frame for the keyboard cannot be seen' })) { "$matId [$(Get-WName $matItem)]: $text" } }
+                        foreach ($matItem in $matAlso) { if ($matItem -is [Windows.Controls.ListBoxItem]) { if ($matItem.IsSelected) { $matOns.Add("$matId the marked row") } else { $matOffs.Add("$matId a row") } } }
+                        foreach ($text in @(Compare-WWork $matWork) + @(Get-WCallProblems) + @(if ((& $nearOver) -cne $matOver) { "a press shows [$(& $nearOver)]" }) + @(if (-not [object]::ReferenceEquals((Get-WFocus), $matFocus)) { 'a press moved the focus' })) { "$($matId): $text" }
+                        $matTold.Add("$matId $($matAll.Count)$(if ($matAlso.Count) { " and $($matAlso.Count) rows and searches" })")
+                    }
+                    $matNote.Add("press $($layout): the buttons and choices that took Space are $($matTold -join ', '), with the header and the menu at F001; the looks for the mouse and the frames for the keyboard are declared, not seen")
+                    $matRowCount = @($matOffs | Where-Object { $_ -clike '* a row' }).Count
+                    $matNote.Add("choices $($layout), not selected: the declared look under the mouse is checked for $($matOffs.Count - $matRowCount) choices, $(@($matOffs | Where-Object { $_ -cnotlike '* a row' }) -join ', '), and for $matRowCount rows of the list, as for each button that is no choice")
+                    $matNote.Add("choices $($layout), selected: $($matOns -join ', '). Their look under the mouse is not checked. A selected choice may keep its look while Space holds it; its words in the press, its old look after it and its declared frame are checked. A row gets no press here")
+                } }
+            }
+            $matNote.Add('not tried here, because the window is never shown: a real pointer over a control, a press by a real mouse or key, the focus of the keyboard with its drawn frame, and the scale, the text size and the contrast themes of Windows')
+            # An action that real work turns off: paler than before, refused to a screen reader, and with its reason in view and in its help text. After the work it is as it was.
+            $matTone = { param($matItem) $matText = @(& $matSpoken $matItem)[0]; [pscustomobject]@{ Look = "$(& $matFace $matItem) at $([Math]::Round((Get-WSolid $matItem $root), 2))"; Ratio = [double](Get-WRatio $matText $root) } }
+            foreach ($layout in $layouts) {
+                Test-WCase "W-V4-off-$layout" "in $layout the start of Home and of Quick actions, Change model, Use this model and Choose model get paler when work, a server or the model of now turns them off, refuse a screen reader, have their reason whole, in view and in words that can be read, and get their old look back after it" { & $pickCase {
+                    $matJob = { param([bool]$matOn) $script:step = if ($matOn) { @{ Name = 'made-up' } } else { $null }; Update-Home }; $matServer = { param([bool]$matOn) & $serverIs $matOn; Update-Home }; $matTold = [Collections.Generic.List[string]]::new()
+                    try { foreach ($matTrial in @(@('home', $primary[$layout], $matJob, { $ui.HomeReason }), @('home', 'Change model', $matServer, { $ui.HomeNext }), @('actions', 'Run a local model', $matJob, { @(& $matSpoken $matItem)[-1] }),
+                        @('model', 'Use this model', { param([bool]$matOn) @(& $sheetRows)[$(if ($matOn) { 0 } else { 2 })].IsSelected = $true }, { $ui.ModelViewText }), @('resources', 'Choose model', $matServer, { $ui.ResourcesModelText }))) {
+                        $matOf, $matName, $matDo, $matWhy = $matTrial; $matSay = "$matOf, [$matName]"; $no = @(& $matOpen $matOf $layout); if ($no) { "$($matSay): $($no -join ', ')"; continue }; Set-WSize 1344 861
+                        $matHold = if ($matOf -ceq 'home') { $ui.PageHome } else { $ui[$nearViews[$matOf].View] }
+                        $matItem = Find-WButton $matName $matHold; if (-not $matItem -or -not $matItem.IsEnabled) { "$($matSay): it is not on before the work"; continue }; $matOld = & $matTone $matItem
+                        & $matDo $true; $root.UpdateLayout(); $matItem = Find-WButton $matName $matHold; if (-not $matItem -or $matItem.IsEnabled) { "$($matSay): it does not turn off"; continue }
+                        $matNew = & $matTone $matItem; $matTold.Add("$matSay $(& $v1Num $matOld.Ratio) and $(& $v1Num $matNew.Ratio)"); if ($matNew.Ratio -le 1 -or $matNew.Ratio -ge $matOld.Ratio) { "$($matSay): its words have a contrast of $(& $v1Num $matNew.Ratio) while it is off, and $(& $v1Num $matOld.Ratio) before" }
+                        $matLine = & $matWhy; $matHelp = Get-WHelp $matItem; if (-not $matHelp -or -not ([string]$matLine.Text).Contains($matHelp)) { "$($matSay): its reason is [$($matLine.Text)] and its help text [$matHelp]" }
+                        $matRead = Get-WRatio $matLine $root; if ($null -eq $matRead -or $matRead -lt 4.5 -or (Test-WTextCut $matLine) -or -not (Test-WSeen $matLine $root 0.9)) { "$($matSay): its reason is cut, not in view or cannot be read" }
+                        try { (Get-WPeer $matItem).GetPattern('Invoke').Invoke(); "$($matSay): a screen reader can press it" } catch { $matDeep = $_.Exception; while ($matDeep.InnerException) { $matDeep = $matDeep.InnerException }; if ($matDeep.GetType().Name -cne 'ElementNotEnabledException') { throw } }
+                        & $matDo $false; $root.UpdateLayout(); $matItem = Find-WButton $matName $matHold; if (-not $matItem -or -not $matItem.IsEnabled -or (& $matTone $matItem).Look -cne $matOld.Look) { "$($matSay): it does not get its old look back" }
+                    } } finally { $script:step = $null; & $serverIs $false }
+                    $matNote.Add("off $($layout): the contrast of the words of an action while it is on and while it is off: $($matTold -join '; ')")
+                } }
+            }
+            Test-WCase 'W-V4-chosen' 'after each of the six changes of the layout the header marks the layout of now by a look that the two others, which look the same, do not have, all three can be read, and a screen reader hears the choice; words that are selected in the two searches can be read by the declared color of the selection' { & $pickCase {
+                $matTells = [Windows.Automation.Peers.RadioButtonAutomationPeer].GetInterface('System.Windows.Automation.Provider.ISelectionItemProvider').GetProperty('IsSelected')
+                $no = @(& $hubWith $v1Route[0] @()); if ($no) { return $no }; Set-WSize 984 601
+                foreach ($name in @($v1Route | Select-Object -Skip 1)) {
+                    $no = @(Select-WLayout $name); if ($no) { return $no }; $root.UpdateLayout(); $matTabs = @{}; $matLooks = @{}; $matRest = @($layouts | Where-Object { $_ -cne $name })
+                    foreach ($one in $layouts) {
+                        $matTabs[$one] = Find-WControl $root ([Windows.Controls.RadioButton]) "$one layout"; $matLooks[$one] = & $matFace $matTabs[$one]
+                        if ($matTells.GetValue((Get-WPeer $matTabs[$one]).GetPattern('SelectionItem')) -ne ($one -ceq $name)) { "$($name): a screen reader hears another choice at $one" }
+                        foreach ($text in @(& $matSpoken $matTabs[$one])) { $matRead = Get-WRatio $text $root; if ($null -eq $matRead -or $matRead -lt 4.5) { "$($name): the words of $one in the header cannot be read" } }
+                    }
+                    if ($matLooks[$name] -ceq $matLooks[$matRest[0]] -or $matLooks[$matRest[0]] -cne $matLooks[$matRest[1]]) { "$($name): the looks in the header are [$(@($layouts | ForEach-Object { $matLooks[$_] }) -join '] [')]" }
+                }
+                # WPF draws the color of the selection over the ground and over the words, here with the share that the box declares
+                foreach ($matOf in 'model', 'actions') {
+                    $no = @(& $nearOpen $matOf $true 'Normal'); if ($no) { return $no }; $matBox = & $sheetFind $matOf; $matBox.Text = 'model'; $matBox.Select(0, 5); $root.UpdateLayout(); if ($matBox.SelectedText -cne 'model') { "$($matOf): the words are not selected" }
+                    $matMix = { param($under) $over = $matBox.SelectionBrush.Color; $share = $matBox.SelectionOpacity; @{ R = $share * $over.R + (1 - $share) * $under.R; G = $share * $over.G + (1 - $share) * $under.G; B = $share * $over.B + (1 - $share) * $under.B } }
+                    $matBack = & $matMix $matBox.Background.Color; $matRead = & $matApart (& $matMix $matBox.Foreground.Color) $matBack; $matNote.Add("selected words in the search of [$($nearViews[$matOf].Title)]: a contrast of $(& $v1Num $matRead) by the declared colors")
+                    if ($matRead -lt 4.5 -or (& $matApart $matBack $matBox.Background.Color) -lt 1.3) { "$($matOf): selected words have a contrast of $(& $v1Num $matRead), or their ground is the one of the search" }; $matBox.Text = ''
+                }
+            } }
+            foreach ($line in $matNote) { "W-V4 measure $line" }
+            "W-V4 measure: $($matSeen.Count) combinations of a view, a layout, a client size and a scale were measured, $(@($matSeen | Select-Object -Unique).Count) different ones"
+            "W-V4 measure: the seconds of each case are $(@($pickTook | Select-Object -Skip $matSkip) -join ', ')"
+            } finally {
+                foreach ($pair in $nearHelp) { if ([object]::ReferenceEquals($pair[1], [Windows.DependencyProperty]::UnsetValue)) { $pair[0].ClearValue($asideHelp) } else { $pair[0].SetValue($asideHelp, $pair[1]) } }
+            }
+            foreach ($line in $nearNote) { "W-V2-views measure: $line" }
+            "W-V2-views measure: the seconds of each case are $($nearTook -join ', ')"
+            } finally { & $stockPut $stockKept }
+            $stockLast = & $stockLook; $stockWrong = @(& $stockDiff $stockFound $stockLast)
+            Assert-Check (-not $stockWrong.Count) "after the parts that work with the two models of the sample the box has the models from before the check of a second window: the same objects in the same order, with the same choice (W-V3-isolate-end$(if ($stockWrong.Count) { ", saw: $($stockWrong -join ' ; ')" }))"
+            } finally {
+                $ui.T_Parallel.Text = $asideOld.Slots; if ($wSource) { $wSource.Dispose() }
+                foreach ($pair in $asideOld.Help) { if ([object]::ReferenceEquals($pair[1], [Windows.DependencyProperty]::UnsetValue)) { $pair[0].ClearValue($asideHelp) } else { $pair[0].SetValue($asideHelp, $pair[1]) } }
+            }
+            foreach ($line in $asideNote) { "W-V2-inspector measure: $line" }
+            foreach ($line in $whyNote) { "W-V2-reason measure: $line" }
+            foreach ($line in $v1Note | Select-Object -Unique) { "W-V1 rest and paint measure: $line" }
             Assert-Check (-not $script:wLog.Errors.Count -and -not $script:wLog.Foreign.Count) "no case of Home ended in an error of its own, and none reached a file outside its made-up ones (W-fixture, errors [$($script:wLog.Errors -join ', ')], other files [$($script:wLog.Foreign -join ', ')])"
         } catch { $wErr.Add("$($_.Exception.GetType().Name) at $($_.InvocationInfo.ScriptLineNumber)") } finally {
             # Each step runs also when one before it failed. A setup that stopped before all was isolated changed no box, so
