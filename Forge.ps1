@@ -400,9 +400,10 @@ function Get-Models([string]$dir, [switch]$LocalList) {
         }
         # the picture file by the rule of Get-ModelMmproj; Start asks the rule again
         $mmproj = Get-ModelMmproj $f.FullName $recs
-        $gb = ($parts | Measure-Object Length -Sum).Sum / 1GB
-        $label = '{0}  ({1:N1} GB, {2} part{3}{4})' -f $name, $gb, $parts.Count, $(if ($parts.Count -ne 1) { 's' }), $(if ($mmproj) { ', vision' })
-        [pscustomobject]@{ Label = $label; Path = $f.FullName; Mmproj = $mmproj; Name = $name }
+        # the size in the words of the label, with the signs of the language of Windows. The model keeps these words, so nothing has to read them out of the label (Get-HomeModelFacts).
+        $size = '{0:N1} GB' -f (($parts | Measure-Object Length -Sum).Sum / 1GB)
+        $label = '{0}  ({1}, {2} part{3}{4})' -f $name, $size, $parts.Count, $(if ($parts.Count -ne 1) { 's' }), $(if ($mmproj) { ', vision' })
+        [pscustomobject]@{ Label = $label; Path = $f.FullName; Mmproj = $mmproj; Name = $name; SizeText = $size }
     }
     # two publishers can have one file name (<models>\owner\name): such labels also show the folder
     $dups = @($list | Group-Object Name | Where-Object Count -gt 1 | ForEach-Object Name)
@@ -772,7 +773,8 @@ function Get-Models([string]$dir, [switch]$LocalList) {
     </Style>
     <!-- the scroll view of all of Choose a model. The words of a marked model can fill the view, so that no control is completely in view where a person reads. Then the way back from the
          view of the layouts gives this one the focus (Get-ModelFocus), and the arrows, Page Up and Page Down go on from that place. It can hold the focus only while it has it. So Tab does
-         not stop at it, and a press of the mouse on the words does not give it the focus. Its line is inside its edge, because the window ends there. -->
+         not stop at it, and a press of the mouse on the words does not give it the focus. Its line is inside its edge, because the window ends there. Quick actions and Activity have the
+         same, each with its own name, for a window that is so low that no control of them is completely in view (Get-TaskFocus). -->
     <Style x:Key="ViewFocus">
       <Setter Property="Control.Template"><Setter.Value><ControlTemplate>
         <Rectangle Margin="3" Stroke="#FFC79A" StrokeThickness="2" RadiusX="10" RadiusY="10" SnapsToDevicePixels="True"/>
@@ -783,6 +785,12 @@ function Get-Models([string]$dir, [switch]$LocalList) {
       <Style.Triggers>
         <Trigger Property="IsFocused" Value="True"><Setter Property="Focusable" Value="True"/><Setter Property="AutomationProperties.Name" Value="Choose a model"/><Setter Property="AutomationProperties.HelpText" Value="Page Up and Page Down move this view. Tab goes to its controls."/></Trigger>
       </Style.Triggers>
+    </Style>
+    <Style x:Key="ActionsViewScroll" TargetType="ScrollViewer" BasedOn="{StaticResource ViewScroll}">
+      <Style.Triggers><Trigger Property="IsFocused" Value="True"><Setter Property="AutomationProperties.Name" Value="Quick actions"/></Trigger></Style.Triggers>
+    </Style>
+    <Style x:Key="ActivityViewScroll" TargetType="ScrollViewer" BasedOn="{StaticResource ViewScroll}">
+      <Style.Triggers><Trigger Property="IsFocused" Value="True"><Setter Property="AutomationProperties.Name" Value="Activity"/></Trigger></Style.Triggers>
     </Style>
     <!-- an entry of Quick actions, with its line over it, and a row of Choose a model -->
     <Style x:Key="ActionRow" TargetType="Button">
@@ -1876,7 +1884,7 @@ function Get-Models([string]$dir, [switch]$LocalList) {
         </Grid></ScrollViewer>
       </Grid>
       <Grid x:Name="ActionsView" Visibility="Collapsed" Background="{StaticResource Bg}">
-        <ScrollViewer x:Name="ActionsScroll" VerticalScrollBarVisibility="Auto" Focusable="False"><Grid Margin="26,22,12,8">
+        <ScrollViewer x:Name="ActionsScroll" Style="{StaticResource ActionsViewScroll}" VerticalScrollBarVisibility="Auto"><Grid Margin="26,22,12,8">
           <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions><Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
           <StackPanel x:Name="ActionsViewPart" VerticalAlignment="Top">
             <DockPanel Margin="0,0,14,16">
@@ -1905,7 +1913,7 @@ function Get-Models([string]$dir, [switch]$LocalList) {
       </Grid>
       <!-- Activity and System resources: two more views over the page (Open-HomeView). The title and the way back share one part with all the rest. -->
       <Grid x:Name="ActivityView" Visibility="Collapsed" Background="{StaticResource Bg}">
-        <ScrollViewer x:Name="ActivityScroll" VerticalScrollBarVisibility="Auto" Focusable="False"><Grid Margin="26,22,12,8">
+        <ScrollViewer x:Name="ActivityScroll" Style="{StaticResource ActivityViewScroll}" VerticalScrollBarVisibility="Auto"><Grid Margin="26,22,12,8">
           <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions><Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
           <Grid x:Name="ActivityViewPart" VerticalAlignment="Top">
             <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
@@ -2658,13 +2666,15 @@ function Get-HomeAction {
     if (-not $ui.ModelBox.Items.Count) { return 'models' }
     return 'start'
 }
-# The format and the size of a model, from its name and from the label that the scan of the models folder gave it. The name of a file or of a folder can hold the words of
-# a scan too, so the size and the image support file count only right behind the name, where the scan writes them (Get-Models), with nothing after them but the folder in its brackets.
+# The format of a model from its name, and the size and the image support file that the scan of the models folder found (Get-Models). A model with a label only, as the one of the
+# pictures, tells these two by its label. The name of a file or of a folder can hold the words of a scan too, so there they count only right behind the name, where the scan writes
+# them, with nothing after them but the folder in its brackets.
 function Get-HomeModelFacts($model) {
     $name = [string]$model.Name; $label = [string]$model.Label
     $facts = @(
         if ($name -match '(?i)(?:^|[-_.])((?:I?Q\d(?:_[0-9A-Z]+)*)|BF16|F16|F32)$') { $Matches[1] }
-        if ($name -and $label.StartsWith($name, [StringComparison]::Ordinal) -and $label.Substring($name.Length) -match '^  \(([\d.,]+ GB), \d+ parts?(, vision)?\)(?:  \[.*\])?\z') {
+        if ($model.SizeText) { $model.SizeText; if ($model.Mmproj) { 'image support file found' } }
+        elseif ($name -and $label.StartsWith($name, [StringComparison]::Ordinal) -and $label.Substring($name.Length) -match '^  \(([\d.,]+ GB), \d+ parts?(, vision)?\)(?:  \[.*\])?\z') {
             $Matches[1]; if ($Matches[2]) { 'image support file found' }
         }
     )
@@ -2948,10 +2958,20 @@ function Invoke-ViewEscape($e, [string]$kind) {
     $e.Handled = $true
     if (-not $e.IsRepeat -and (Test-ViewOpen $script:homeViewId) -and -not (Test-LatePress $e.Timestamp $script:homeViewId.Since) -and -not (Test-LatePress $e.Timestamp $script:homeHiddenAt)) { Close-HomeView }
 }
+# Escape on a layout in the header, which has the focus after a choice there and is no part of a view. It goes back from the view of the layouts, and from System resources to the
+# task that waits behind it. No view opens while a question waits, so that task could not come back then, and the key does nothing. It is no way out of another view, and none out of
+# System resources with no task behind it.
+function Invoke-HeaderEscape($e) {
+    if ($ui.LayoutView.Visibility -eq 'Visible') { Invoke-LayoutEscape $e }
+    elseif ($script:homeViewBack -and -not (Test-QuestionWaits)) { Invoke-ViewEscape $e 'resources' }
+}
 
 # The first control of the open view, for the focus when no better one is there. It is never the box at the top, also not for Choose a model.
 function Get-ViewFirst { switch -CaseSensitive ($script:homeView) { 'model' { $ui.ModelFind } 'actions' { $ui.ActionsFind } default { $ui["$($_)BackHold"].Child } } }
-function Set-ViewFocus { $way = $ui.ViewMemoryHold.Child; Set-ShellFocus $(if ($way) { $way } else { Get-ViewFirst }) }
+function Set-ViewFocus {
+    $way = $ui.ViewMemoryHold.Child
+    Set-ShellFocus $(if ($script:homeView -cin 'actions', 'activity') { Get-TaskFocus } elseif ($way) { $way } else { Get-ViewFirst })
+}
 # What scrolls in the open view, the whole view first. The list of the models makes its scroll view with its first drawing, so it is made here when it is not there yet.
 function Get-ViewScrolls {
     if ($script:homeView -cne 'model') { return $ui["$($script:homeView)Scroll"] }
@@ -2977,6 +2997,14 @@ function Get-ModelFocus([switch]$Details) {
     $ui.ModelView.UpdateLayout(); $way = $ui.ViewMemoryHold.Child
     foreach ($item in $(if ($Details) { $way }), $ui.ModelFind, $ui.ModelList.SelectedItem, $ui.ModelList, $ui.ModelUseHold.Child, $ui.ModelCancelHold.Child, $way) { if (Test-ViewSeen $item) { return $item } }
     return $ui.ModelScroll
+}
+# The same for Quick actions and Activity, when they come back from System resources and when a new layout takes Details away: Details, the first control, or else the first one in the
+# order of Tab that is completely in view. Each of the two scrolls as a whole, and when no control is in view, its scroll view gets the focus.
+function Get-TaskFocus {
+    $scroll = Get-ViewScrolls; $scroll.UpdateLayout()
+    $more = if ($script:homeView -ceq 'actions') { $ui.ActionsBackHold.Child; $script:homeViewEntries.Button } else { $ui.ActivityMemoryHold.Child; $ui.ActivityLogHold.Child; $script:homeActivityDrawn.Entries.Button }
+    foreach ($item in @($ui.ViewMemoryHold.Child; Get-ViewFirst; $more)) { if (Test-ViewSeen $item) { return $item } }
+    return $scroll
 }
 # The open task as Details or the view of the layouts leaves it: the search with its caret, the marked model, the saved records that it shows and the place of each scroll view
 function Get-HomeViewBack {
@@ -3454,10 +3482,11 @@ function Read-ActivityModels {
     if (-not $owners -or $owners.Unreadable) { return $list }
     $list.Unread = $false; if ($owners.Invalid) { $list.Bad = $owners.Invalid.psbase.Count }
     $models = @{}
-    foreach ($path in @($owners.files.psbase.Keys)) {
+    foreach ($path in @($owners.files.psbase.Keys | Sort-Object)) {      # so a record is the same one in each order of the list
         $name = [IO.Path]::GetFileName([string]$path)
         if ($name -match '^mmproj') { continue }      # the picture file of a model is no model
-        $key = [string]$path -replace '-\d{5}(?=-of-\d{5}\.gguf$)'
+        # The parts go together by folder, name and number of parts, as in Group-HfModels. No path has the sign |, so the key of parts is never the one of a single file.
+        $key = if ([string]$path -match '^(.*)-\d{5}-of-(\d{5})\.gguf$') { "$($Matches[1])|$($Matches[2])" } else { [string]$path }
         if (-not $models.ContainsKey($key)) { $models[$key] = @{ Name = $name -replace '(-\d{5}-of-\d{5})?\.gguf$'; Files = [Collections.Generic.List[object]]::new() } }
         $file = $owners.files[$path]
         $models[$key].Files.Add([pscustomobject]@{ Repo = [string]$file.repo; Size = $file.size; Mark = "$path|$($file.repo)|$($file.sha256)|$($file.size)|$($file.written)" })
@@ -14629,7 +14658,7 @@ foreach ($k in @($script:pages.Keys) + 'Home') {
 # Home and the three layouts. The state events of the choices, not Click: a screen reader changes them with no Click.
 if (-not $script:pictureMode) { Set-HomeArt }
 foreach ($n in $script:layoutNames) { foreach ($part in 'Layout', 'Use') { $ui["$part$n"].Add_Checked({ param($sender, $e) Select-WorkspaceLayout ($sender.Name -creplace '^(Layout|Use)') }) } }
-foreach ($n in $script:layoutNames) { $ui["Layout$n"].Add_KeyDown({ param($sender, $e) Invoke-LayoutEscape $e }) }
+foreach ($n in $script:layoutNames) { $ui["Layout$n"].Add_KeyDown({ param($sender, $e) Invoke-HeaderEscape $e }) }
 $ui.MoreBtn.Add_Checked({ Update-MoreEntries })
 $ui.MoreBtn.Add_Unchecked({ Update-MoreEntries })
 $ui.LayoutViewBtn.Add_Click({ Open-LayoutView })
@@ -46724,6 +46753,525 @@ if ($SelfTest) {
             Test-WCase 'W-R4-launch-works' 'a start and a test of Setup that work come to their load as before, each with a new record that becomes ready: a start with its question and its model, a start with no known model when the extra options name another one, and a test of Setup whose record is the one of that test' { & $dudCase { & $dudWorks 'after it' } }
             foreach ($line in $dudNote) { "W-R4 launch measure: $line" }
             "W-R4 launch measure: the 6 cases of part 29 took $([Math]::Round(([Environment]::TickCount64 - $dudFrom) / 1000, 1)) s. In $($dudSum.Own) of the $($dudSum.Calls) calls that were looked at the program saw a new record of its own attempt. Of the $($dudSum.Over) attempts that did not start, $($dudSum.Ended) ended with a record that tells it."
+
+            # 30. The last review found two ways that do not hold. While System resources lies over an unfinished choice of a model, a person can choose a layout in the header, and then the focus is on that layout and not in the view. Escape there has to bring the
+            # choice back one time, as it does for the view of the layouts (part 23c). And Windows in another language writes the size of a model with other signs: in French a small space stands in each thousand, and then Forge lost the size and the image support
+            # file. The keys are real events of WPF that begin at the control with the focus. The tray, the questions and the folder of the scan are the made-up ones of the parts before. No case sends a request, starts a program or reads a file.
+            $knobFrom = [Environment]::TickCount64; $knobNote = [Collections.Generic.List[string]]::new(); $knobSum = [ordered]@{}; $knob = @{ Came = 0; Taken = $false }; $wSource = [Windows.Interop.HwndSource]::new($pendPlace)
+            try {
+            # 30a. One key as a person presses it: the preview and then the key itself begin at the control that has the focus now. $knob tells how often the key came to that control and whether something took it, and $knobSort is its group in the
+            # counts at the end. No key may call, choose, open a page, start or save something.
+            $knobGo = 'a new Escape over a choice that waits'; $knobNot = 'an Escape that may do nothing'; $knobElse = 'another key, control or view'
+            $knobKey = { param([string]$knobSort, [string]$knobAt, [string]$knobName = 'Escape', [long]$knobTime = (& $nearSoon), [bool]$knobHeld = $false)
+                if (-not $knobSum.Contains($knobSort)) { $knobSum[$knobSort] = @(0, 0, 0) }; $knobOn = Get-WFocus; $knobOpen = & $nearOver; $knobKind = [Windows.Input.Keyboard]::KeyDownEvent; $knob.Taken = $false; $script:wLog.Due = 0
+                $knobHook = [Windows.Input.KeyEventHandler]{ param($sender, $e) if ([object]::ReferenceEquals($e.OriginalSource, $sender)) { $script:wLog.Due++ } }; $knobOn.AddHandler($knobKind, $knobHook, $true)
+                try {
+                    & $sheetQuiet {
+                        foreach ($knobStep in [Windows.Input.Keyboard]::PreviewKeyDownEvent, $knobKind) {
+                            $knobMade = & $keyEvent $knobName $knobTime $knobStep; if ($knobHeld) { if ($wRepeat) { [void]$wRepeat.Invoke($knobMade, @($true)) }; if (-not $knobMade.IsRepeat) { 'a held key could not be made' } }
+                            $knobOn.RaiseEvent($knobMade); if ($knobMade.Handled) { $knob.Taken = $true; break }
+                        }
+                        $root.UpdateLayout()
+                    } $knobAt
+                } finally { $knobOn.RemoveHandler($knobKind, $knobHook) }
+                $knob.Came = $script:wLog.Due; $knobNums = $knobSum[$knobSort]; $knobNums[0] += $knob.Came; $knobNums[1] += [int]$knob.Taken; $knobNums[2] += [int]((& $nearOver) -cne $knobOpen)
+            }
+            # the open choice as it is now, with the object of the marked model and the one of the next start
+            $knobKeep = { @{ Was = (& $pendLook); Places = @(& $pendPlaces); Mark = (& $stowMarked); Model = $ui.ModelBox.SelectedItem } }
+            # From the open choice by Details to System resources, and then these layouts in the header in turn, each as a person does it: the focus goes to the layout, and a click or Space chooses it. The last one has the focus then, and the choice waits.
+            $knobIn = { param($knobOld, [string[]]$knobTo, [string]$knobAt)
+                if (-not $knobOld.Mark -or [object]::ReferenceEquals($knobOld.Mark, $knobOld.Model)) { return "$($knobAt): no other model than the one of the next start is marked, so this tells nothing" }
+                $no = @(& $nearGo 'model'); if ($no) { return $no | ForEach-Object { "$($knobAt): $_" } }
+                foreach ($knobOne in $knobTo) { $knobRadio = $ui["Layout$knobOne"]; Set-WFocus $knobRadio; Select-WRadio $knobRadio 'key'; $root.UpdateLayout() }
+                if (-not [object]::ReferenceEquals((Get-WFocus), $knobRadio) -or -not $knobRadio.IsChecked -or $ui.ResourcesView.IsAncestorOf($knobRadio) -or (Get-WLayout) -cne $knobTo[-1] -or (& $nearOver) -cne 'resources' -or -not (Test-ModelChoice)) {
+                    "$($knobAt): the focus is on [$(Get-WLabel (Get-WFocus))] in the layout [$(Get-WLayout)] with [$(& $nearOver)] open, so this tells nothing"
+                }
+            }
+            # The choice came back as it was kept: its words, its scroll places, the object of the marked model, the model of the next start and the chosen layout. The focus is on a control of it that is completely in view, or on its scroll view when none is.
+            $knobSame = { param($knobOld, [string]$knobTo, [string]$knobAt)
+                & $pendSame $knobOld.Was $knobOld.Places $knobAt; $knobOn = Get-WFocus; $knobSeen = @(& $deepSeen); if (-not $knobSeen.Count) { $knobSeen = @($ui.ModelScroll) }
+                if (-not @($knobSeen | Where-Object { [object]::ReferenceEquals($_, $knobOn) }).Count) { "$($knobAt): the focus is on [$(& $deepName $knobOn)], which is not completely in view" }
+                if (-not [object]::ReferenceEquals((& $stowMarked), $knobOld.Mark)) { "$($knobAt): the marked model is another object" }; if (-not [object]::ReferenceEquals($ui.ModelBox.SelectedItem, $knobOld.Model)) { "$($knobAt): the model of the next start changed" }
+                if ((Get-WLayout) -cne $knobTo) { "$($knobAt): the layout is [$(Get-WLayout)], want [$knobTo]" }
+            }
+            # Nothing changed: the same System resources is open, the marked model waits behind it, and the focus and the model of the next start are as before
+            $knobWaits = { param($knobOld, $knobId, $knobOn, [string]$knobAt)
+                if ($knob.Came -ne 1) { "$($knobAt): the key came $($knob.Came) times, want 1" }
+                if ((& $nearOver) -cne 'resources' -or -not [object]::ReferenceEquals($script:homeViewId, $knobId) -or -not [object]::ReferenceEquals($script:homeViewBack.Mark, $knobOld.Mark)) { "$($knobAt): [$(& $nearOver)] is open, or the choice does not wait any more behind the same System resources" }
+                if (-not [object]::ReferenceEquals((Get-WFocus), $knobOn)) { "$($knobAt): the focus moved" }; if (-not [object]::ReferenceEquals($ui.ModelBox.SelectedItem, $knobOld.Model)) { "$($knobAt): the model of the next start changed" }
+            }
+            # A new Escape at the control with the focus is taken there, and the choice is open again
+            $knobBack = { param($knobOld, [string]$knobTo, [string]$knobAt)
+                $knobHead = Get-WLabel (Get-WFocus); $knobFirst = & $nearOver; & $knobKey $knobGo $knobAt; $knobNow = & $nearOver; $knobSays = "the key came $($knob.Came) times to [$knobHead], taken $($knob.Taken), over [$knobFirst], and [$knobNow] is open after it"
+                $knobNote.Add("$($knobAt): $knobSays$(if ($knobNow -ceq 'model') { ". The search is [$($ui.ModelFind.Text)] with its caret at $($ui.ModelFind.SelectionStart) and $($ui.ModelFind.SelectionLength), the same marked model $([object]::ReferenceEquals((& $stowMarked), $knobOld.Mark)), the same model of the next start $([object]::ReferenceEquals($ui.ModelBox.SelectedItem, $knobOld.Model)), the view was at $([Math]::Round($knobOld.Places[0][0])) of $([Math]::Round($knobOld.Places[0][1])) and is at $([Math]::Round($ui.ModelScroll.VerticalOffset)) of $([Math]::Round($ui.ModelScroll.ScrollableHeight)), the focus is on [$(& $deepName (Get-WFocus))]" })")
+                if ($knob.Came -ne 1 -or -not $knob.Taken -or $knobNow -cne 'model') { return "$($knobAt): $knobSays, want 1 time, taken, and Choose a model as it was left" }
+                & $knobSame $knobOld $knobTo $knobAt
+            }
+            foreach ($layout in $layouts) {
+                Test-WCase "W-R1-radio-$layout" "a person marks another model in Developer, opens System resources by Details and chooses $layout in the header, so that layout has the focus. Escape there is taken and brings the unfinished choice back one time: the search with its caret, the same marked model and each scroll place, with the focus on a control of the choice that is completely in view. The chosen layout and the model of the next start stay. The same key held down and an older one do nothing more, and a new one then leaves the choice for Change model. That holds in the usual window, and at the end of a small one after another layout" { & $sightCase {
+                    foreach ($way in @('usual', $layout), @('small', $(if ($layout -ceq 'Normal') { 'Simple' } else { 'Normal' }), $layout)) {
+                        $to = @($way[1..($way.Count - 1)]); $at = "$($to -join ' and then ') in the header, in the $($way[0]) window"
+                        $no = @(if ($way[0] -ceq 'small') { & $sightOpen 'Developer' 360; & $sightTo 1 } else { & $pendOpen 'Developer' }); if ($no) { return $no }; $old = & $knobKeep; $no = @(& $knobIn $old $to $at); if ($no) { return $no }
+                        $no = @(& $knobBack $old $layout $at); if ($no) { $no; continue }; $id = $script:homeViewId
+                        foreach ($more in @('held down', 60000, $true), @('from before', -60000, $false)) {
+                            $then = "$at, then an Escape $($more[0])"; & $knobKey $knobNot $then 'Escape' ([long][Environment]::TickCount + $more[1]) $more[2]; & $knobSame $old $layout $then; if (-not [object]::ReferenceEquals($script:homeViewId, $id)) { "$($then): the choice closed or opened again" }
+                        }
+                        & $knobKey 'a new Escape in the open choice' "$at, then a new Escape"; $open = & $nearOver; if ($open -or -not [object]::ReferenceEquals((Get-WFocus), $ui.HomeModelBtn)) { "$at, then a new Escape: [$open] is open, or the focus is not on Change model" }
+                        if (-not [object]::ReferenceEquals($ui.ModelBox.SelectedItem, $old.Model)) { "$at, then a new Escape: the model of the next start changed" }
+                    }
+                } }
+            }
+            Test-WCase 'W-R1-radio-door' 'after such a choice of a layout in the header both ways out of System resources itself bring the same choice back one time as before: its button with the name of the task, and Escape in the view. That holds in Normal and in Developer' { & $nearCase {
+                foreach ($to in 'Normal', 'Developer') { foreach ($by in 'reader', 'Escape') {
+                    $at = "$to in the header, then $(if ($by -ceq 'Escape') { 'Escape in the view' } else { 'the button of the view' })"; $no = @(& $pendOpen 'Developer'); if ($no) { return $no }; $old = & $knobKeep; $no = @(& $knobIn $old $to $at); if ($no) { return $no }
+                    Set-WFocus (& $nearBack 'model'); $no = @(& $nearReturn 'model' $by); if ($no) { return $no | ForEach-Object { "$($at): $_" } }; & $knobSame $old $to $at
+                    $no = @(& $nearOut 'model'); if ($no) { return $no }; $open = & $nearOver; if ($open) { "$at, then Cancel: [$open] is open" }
+                } }
+            } }
+            Test-WCase 'W-R1-radio-late' 'over System resources with an unfinished choice behind it these do nothing on a layout with the focus: an Escape that is held down, one from before the view, one while Forge is in the tray, and one from before the tray. The choice goes on waiting, and a new Escape then brings it back' { & $nearCase {
+                $no = @(& $pendOpen 'Developer'); if ($no) { return $no }; $old = & $knobKeep; $no = @(& $knobIn $old 'Normal' 'Normal in the header'); if ($no) { return $no }
+                # the view is 40 seconds old by hand, so one key can be newer than the view and older than the tray
+                $id = $script:homeViewId; $now = [long][Environment]::TickCount; $id.Since = & $wClock ($now - 40000)
+                foreach ($step in @('that is held down', 60000, $true), @('from before the view', -60000, $false), @('in the tray', 60000, $false), @('from before the tray', -1, $false)) {
+                    $tray = $step[0] -ceq 'in the tray'; if ($tray) { $no = @(& $entryHide); if ($no) { return $no } }
+                    & $knobKey $knobNot "an Escape $($step[0])" 'Escape' ($now + $step[1]) $step[2]; & $knobWaits $old $id $ui.LayoutNormal "an Escape $($step[0])"; if ($tray) { $no = @(& $entryShow); if ($no) { return $no } }
+                }
+                & $knobBack $old 'Normal' 'a new Escape after these four'
+            } }
+            Test-WCase 'W-R1-radio-question' 'while Forge waits for the answer to a question, Escape on a layout with the focus takes neither System resources nor the unfinished choice away, for each of the three questions. After the answer a new Escape brings the choice back' { & $hushCase {
+                foreach ($flag in $hushFlags) {
+                    $at = "Escape while $flag is set"; $no = @(& $pendOpen 'Developer'); if ($no) { return $no }; $old = & $knobKeep; $no = @(& $knobIn $old 'Normal' $at); if ($no) { return $no }; $id = $script:homeViewId
+                    Set-Variable -Name $flag -Value $true -Scope Script; if (-not (Test-QuestionWaits)) { return "$($at): no question waits, so this tells nothing" }
+                    & $knobKey $knobNot $at; & $knobWaits $old $id $ui.LayoutNormal $at; Set-Variable -Name $flag -Value $false -Scope Script; & $knobBack $old 'Normal' "$at, and again after the answer"
+                }
+            } }
+            Test-WCase 'W-R1-radio-other' 'nothing else at the top goes back to the unfinished choice: other keys on the layout with the focus, and Escape on Quick actions, on Workspace layout and on the box of the models. Escape on a layout is not taken and changes nothing with no view open, over Choose a model, Quick actions and Activity, and over System resources that came from Home, Quick actions or Activity' { & $nearCase {
+                $no = @(& $pendOpen 'Developer'); if ($no) { return $no }; $old = & $knobKeep; $no = @(& $knobIn $old 'Normal' 'Normal in the header'); if ($no) { return $no }; $id = $script:homeViewId
+                foreach ($way in @($ui.LayoutNormal, 'A'), @($ui.LayoutNormal, 'F5'), @($ui.LayoutNormal, 'Back'), @($ui.ActionsBtn, 'Escape'), @($ui.LayoutViewBtn, 'Escape'), @($ui.ModelBox, 'Escape')) {
+                    $at = "the key $($way[1]) on [$(Get-WLabel $way[0])]"; Set-WFocus $way[0]; & $knobKey $knobElse $at $way[1]; & $knobWaits $old $id $way[0] $at
+                    if ($knob.Taken -and -not [object]::ReferenceEquals($way[0], $ui.ModelBox)) { "$($at): the key is taken" }      # the box has keys of its own
+                }
+                foreach ($over in '', 'model', 'actions', 'activity', 'resources', 'actions,resources', 'activity,resources') {
+                    $no = @(& $hubWith 'Developer' @()); if ($no) { return $no }; $views = @($over.Split(',', [StringSplitOptions]::RemoveEmptyEntries)); $want = if ($views.Count) { $views[-1] } else { '' }
+                    # Two views: the first one opens System resources by its own direct way, the action of Quick actions or the button of Activity. So no task waits behind System resources.
+                    $no = @(if ($views.Count -gt 1) {
+                        & $nearOpen $views[0] $false 'Developer'; $door = if ($views[0] -ceq 'actions') { & $sheetButton 'actions' $hubNames.resources.Deed } else { & $hubButton 'activity' 'View resources' }
+                        & $sheetOn $door 'the direct way to System resources'; Set-WFocus $door; Invoke-WPress $door; $root.UpdateLayout(); if ($script:homeViewBack) { 'a task waits behind System resources, so this tells nothing' }
+                    } elseif ($views.Count) { Open-HomeView $want $ui.ActionsBtn; $root.UpdateLayout() }); if ($no) { return $no | ForEach-Object { "over [$over]: $_" } }
+                    $id = $script:homeViewId; $open = & $nearOver; if ($open -cne $want) { return "over [$over]: the open view is [$open], so this tells nothing" }
+                    foreach ($name in $layouts) {
+                        $at = "Escape on $name over [$over]"; $radio = $ui["Layout$name"]; Set-WFocus $radio; & $knobKey $knobElse $at; $open = & $nearOver
+                        if ($knob.Came -ne 1 -or $knob.Taken -or $open -cne $want -or -not [object]::ReferenceEquals($script:homeViewId, $id) -or -not [object]::ReferenceEquals((Get-WFocus), $radio)) { "$($at): came $($knob.Came) times, taken $($knob.Taken), and [$open] is open, want 1 time, not taken, and all as before" }
+                    }
+                }
+            } }
+            Test-WCase 'W-R1-radio-leave' 'an unfinished choice that a person left for good does not come back by Escape on a layout: after another page and after Home in the menu, after Tune memory in System resources, and after the view of the layouts' { & $nearCase {
+                foreach ($way in 'Performance in the menu', 'Home in the menu', 'Tune memory', 'the view of the layouts') {
+                    $no = @(& $pendOpen 'Developer'); if ($no) { return $no }; $old = & $knobKeep; $no = @(& $knobIn $old 'Normal' $way); if ($no) { return $no }
+                    $no = @(switch -CaseSensitive ($way) { 'Performance in the menu' { Select-WRadio $ui.NavPerf 'key' } 'Home in the menu' { Invoke-WPress $ui.NavHome } 'Tune memory' { Invoke-WPress $ui.ResourcesTuneHold.Child } default { & $tapOver; Invoke-WPress $ui.LayoutDoneBtn } }); if ($no) { return $no | ForEach-Object { "$($way): $_" } }
+                    $root.UpdateLayout(); $open = & $nearOver; if ($open -or (Test-ModelChoice)) { return "$($way): [$open] is open after it, or a choice still waits" }
+                    foreach ($name in $layouts) {
+                        $at = "$way, then Escape on $name"; $radio = $ui["Layout$name"]; Set-WFocus $radio; & $knobKey $knobElse $at; $open = & $nearOver
+                        if ($knob.Came -ne 1 -or $knob.Taken -or $open -or -not [object]::ReferenceEquals((Get-WFocus), $radio)) { "$($at): came $($knob.Came) times, taken $($knob.Taken), and [$open] is open, want 1 time, not taken, and no view" }
+                    }
+                    if (-not [object]::ReferenceEquals($ui.ModelBox.SelectedItem, $old.Model)) { "$($way): the model of the next start changed" }
+                }
+            } }
+
+            # 30b. The real scan in a Windows in French. The sign of each thousand is a space at which no line breaks, U+202F or U+00A0, as .NET has it on this computer. In these rows ~ stands for that sign and ; for the sign of the decimals, so the script stays
+            # ASCII, and each text that this part writes shows a sign that is not ASCII by its number. The language is set only for a scan and for a look at the window, and it is put back.
+            # Each row: the name, the size in GB, the parts, whether the scan finds an image support file, the folder, what the scan writes behind the name, and what Home says of the model.
+            $wrenForm = [Globalization.CultureInfo]::GetCultureInfo('fr-FR').NumberFormat; $wrenSay = { param([string]$wrenText) $wrenText.Replace('~', $wrenForm.NumberGroupSeparator).Replace(';', $wrenForm.NumberDecimalSeparator) }
+            $wrenSafe = { param([string]$wrenText) $wrenText -replace '[^\x20-\x7E]', { '[U+{0:X4}]' -f [int][char]$_.Value } }
+            $wrenAll = @(foreach ($wrenRow in @(
+                @('Kestrel-Q4_K_M', 1234.5, 1, $true, 'k', '  (1~234;5 GB, 1 part, vision)', 'Q4_K_M, 1~234;5 GB, image support file found'),
+                @('Lapwing', 12345.5, 3, $false, 'l', '  (12~345;5 GB, 3 parts)', '12~345;5 GB'),
+                @('Merlin-Q8_0', 7.5, 1, $true, 'm', '  (7;5 GB, 1 part, vision)', 'Q8_0, 7;5 GB, image support file found'),
+                @('Nightjar (9~876;5 GB, 1 part, vision)', 2345.5, 1, $false, 'n', '  (2~345;5 GB, 1 part)', '2~345;5 GB'),
+                @('Osprey (9~876;5 GB, 2 parts, vision)', 3456.5, 1, $false, 'one (8~765;5 GB, 1 part, vision)', '  (3~456;5 GB, 1 part)  [one (8~765;5 GB, 1 part, vision)]', '3~456;5 GB'),
+                @('Osprey (9~876;5 GB, 2 parts, vision)', 4567.5, 1, $true, 'two', '  (4~567;5 GB, 1 part, vision)  [two]', '4~567;5 GB, image support file found')
+            )) { [pscustomobject]@{ Name = (& $wrenSay $wrenRow[0]); Gb = $wrenRow[1]; Parts = $wrenRow[2]; Image = $wrenRow[3]; Folder = (& $wrenSay $wrenRow[4]); Text = (& $wrenSay $wrenRow[5]); Facts = (& $wrenSay $wrenRow[6]); Twin = $wrenRow[0].StartsWith('Osprey') } })
+            $wrenSaid = @(foreach ($wrenOne in $wrenAll) { @{ Scan = 'nothing'; Home = 'nothing'; Row = 'nothing' } })
+            $wrenIn = { param([scriptblock]$wrenBody) $wrenWas = [Globalization.CultureInfo]::CurrentCulture; try { [Globalization.CultureInfo]::CurrentCulture = [Globalization.CultureInfo]::GetCultureInfo('fr-FR'); & $wrenBody } finally { [Globalization.CultureInfo]::CurrentCulture = $wrenWas } }
+            $wrenCase = { param([scriptblock]$wrenBody) & $nearCase $wrenBody | ForEach-Object { & $wrenSafe $_ } }
+            # Home with the models of this scan behind the ones of the sample
+            $wrenOpen = { param([string]$wrenLayout)
+                $no = @(& $hubWith $wrenLayout @()); if ($no) { return $no }; $wrenMade = @(& $taleScan $wrenAll 'fr-FR'); if ($wrenMade.Count -ne $wrenAll.Count) { return "the scan gives $($wrenMade.Count) models, want $($wrenAll.Count)" }
+                foreach ($wrenOne in $wrenMade) { Set-WFile $wrenOne.Path 'made-up'; [void]$ui.ModelBox.Items.Add($wrenOne) }
+            }
+            Test-WCase 'W-R3-group-scan' 'a scan in a Windows in French writes a size from 1000 GB on with a sign in each thousand that is no digit, no period and no comma, and with a comma before the decimals. The models keep the order of the folder. Each text is the name, the size, the parts, the word vision for an image support file, and the folder of a second model with one name' { & $wrenCase {
+                $sign = $wrenForm.NumberGroupSeparator; if ($sign.Length -ne 1 -or $sign -match '[\d.,]' -or $wrenForm.NumberDecimalSeparator -cne ',') { return "the signs of this language are [$sign] and [$($wrenForm.NumberDecimalSeparator)], so this tells nothing" }
+                $made = @(& $taleScan $wrenAll 'fr-FR'); if ($made.Count -ne $wrenAll.Count) { return "the scan gives $($made.Count) models, want $($wrenAll.Count)" }
+                for ($i = 0; $i -lt $wrenAll.Count; $i++) {
+                    $one = $wrenAll[$i]; $wrenSaid[$i].Scan = $made[$i].Label; if ($made[$i].Name -cne $one.Name -or $made[$i].Label -cne ($one.Name + $one.Text) -or [bool]$made[$i].Mmproj -ne $one.Image) { "model $($i + 1): the scan writes [$($made[$i].Label)] with an image support file $([bool]$made[$i].Mmproj), want [$($one.Name)$($one.Text)] and $($one.Image)" }
+                }
+            } }
+            Test-WCase 'W-R3-group-home' 'Home of each layout tells the size of these models as the scan writes it, and says that an image support file was found only when the scan found one: for a size from 1000 GB on, for a model in parts, for a small size, and when the name of a model or of its folder holds the words of such a scan' { & $wrenCase {
+                foreach ($layout in $layouts) {
+                    $no = @(& $wrenOpen $layout); if ($no) { return $no }; $first = $ui.ModelBox.Items.Count - $wrenAll.Count
+                    & $wrenIn { for ($i = 0; $i -lt $wrenAll.Count; $i++) {
+                        $at = "$layout, model $($i + 1)"; $ui.ModelBox.SelectedIndex = $first + $i; & $revIs $wrenAll[$i].Name $wrenAll[$i].Facts $primary[$layout] $at; $wrenSaid[$i].Home = $ui.HomeModelFacts.Text; $says = Get-WHomeText
+                        $claim = $says -match '(?i)image support'; if ($claim -ne $wrenAll[$i].Image) { "$($at): Home speaks of an image support file: $claim, and the scan found one: $($wrenAll[$i].Image)" }; if ($says -match $captNever) { "$($at): Home says [$($Matches[0])]" }
+                    } }
+                }
+            } }
+            Test-WCase 'W-R3-group-rows' 'Choose a model tells the same facts of these models, in its row, to a screen reader and beside the list when the row is marked, with the folder of the two models with one name. A search for the size with a plain space finds the one model' { & $wrenCase {
+                $no = @(& $wrenOpen 'Normal'); if ($no) { return $no }; & $wrenIn {
+                    $no = @(& $nearOpen 'model' $false 'Normal'); if ($no) { return $no }; $rows = @(& $sheetRows); $first = $ui.ModelBox.Items.Count - $wrenAll.Count; if ($rows.Count -ne $ui.ModelBox.Items.Count) { return "the list has $($rows.Count) rows, want $($ui.ModelBox.Items.Count)" }
+                    for ($i = 0; $i -lt $wrenAll.Count; $i++) {
+                        $one = $wrenAll[$i]; $row = $rows[$first + $i]; $want = $one.Facts + $(if ($one.Twin) { ", folder $($one.Folder)" }); $at = "row $($i + 1)"; if (-not [object]::ReferenceEquals($row.Tag, $ui.ModelBox.Items[$first + $i])) { "$at is another model" }
+                        $told = @(Get-WControls $row ([Windows.Controls.TextBlock]) | ForEach-Object { $_.Control.Text }) -join ' | '; $wrenSaid[$i].Row = $told; if ($told -cne "$($one.Name) | $want") { "$at shows [$told], want [$($one.Name) | $want]" }
+                        $told = "$(Get-WName $row) | $(Get-WHelp $row)"; $hear = if ($one.Twin) { "$($one.Name), $want | " } else { "$($one.Name) | $want" }; if ($told -cne $hear) { "$at says to a screen reader [$told], want [$hear]" }
+                        $row.IsSelected = $true; $root.UpdateLayout(); $told = "$($ui.ModelViewName.Text) | $($ui.ModelViewFacts.Text)"; if ($told -cne "$($one.Name) | $want" -or -not (Test-WShown $ui.ModelViewFacts)) { "$at marked shows [$told], want [$($one.Name) | $want]" }
+                    }
+                    $ui.ModelFind.Text = '4 567,5 gb'; $told = @(& $sheetRows | ForEach-Object { $_.Tag.Label }) -join ' | '; $want = $wrenAll[5].Name + $wrenAll[5].Text; if ($told -cne $want) { "a search for the size shows [$told], want [$want]" }
+                }
+            } }
+            } finally { $wSource.Dispose() }
+            foreach ($line in $knobNote) { "W-R1 header measure: $line" }
+            for ($i = 0; $i -lt $wrenAll.Count; $i++) { "W-R3 language measure: $(& $wrenSafe "model $($i + 1), the scan writes [$($wrenSaid[$i].Scan)], Home says [$($wrenSaid[$i].Home)], Choose a model says [$($wrenSaid[$i].Row)]")" }
+            "W-R1 and W-R3 last measure: the 11 cases of part 30 took $([Math]::Round(([Environment]::TickCount64 - $knobFrom) / 1000, 1)) s. $(@(foreach ($knobSort in $knobSum.Keys) { $knobNums = $knobSum[$knobSort]; "$($knobSort): $($knobNums[0]) came to the control with the focus, $($knobNums[1]) taken, $($knobNums[2]) changed the open view" }) -join '; ')."
+
+            # 31. The last review found three more gaps. Details leads from Quick actions and from Activity to System resources too, so Escape on a layout in the header has to bring these two tasks back, as it does for Choose a model (part 30a). Both panels scroll as
+            # a whole, and after a way back the focus has to be on a control that a person sees completely, also when Details went away with Developer. And Activity took one file named X-of-00002.gguf and the two parts of X in the same folder for one model. The keys
+            # are real events of WPF that begin at the control with the focus. The saved records are made up. No case sends a request, starts a program or reads a file.
+            $fernFrom = [Environment]::TickCount64; $fernNote = [Collections.Generic.List[string]]::new(); $mossNote = [Collections.Generic.List[string]]::new(); $knobSum = [ordered]@{}; $wSource = [Windows.Interop.HwndSource]::new($pendPlace)
+            try {
+            $fernTasks = 'actions', 'activity'; $fernGoes = 'a new Escape on a layout over a task that waits'; $fernOuts = 'a new Escape in the open task'
+            $fernRoll = { param([string]$fernOf) if ($fernOf -ceq 'actions') { $ui.ActionsScroll } else { $ui.ActivityScroll } }
+            # the control that has the focus after a fresh way into the task
+            $fernFirst = { param([string]$fernOf) if ($fernOf -ceq 'actions') { $ui.ActionsFind } else { $ui.ActivityBackHold.Child } }
+            # Opens the task over Home, after a new start of Home or over the Home of now, and gives the window this size. Quick actions gets a search that fits each action, with its letter marked. Activity has eight records: a start, a speed test, five models and a dataset.
+            $fernOpen = { param([string]$fernOf, [bool]$fernNew = $true, [int]$fernWide = 1344, [int]$fernHigh = 861)
+                if ($fernNew) {
+                    $no = @(& $hubWith 'Developer' @('model', 'dataset', 'speed', 'start')); if ($no) { return $no }
+                    foreach ($n in 1..4) { $script:wLog.Hub.Files.Add(@{ Path = $hubPrivate + "Fern-$n.gguf"; repo = "made-up/fern-$n"; sha256 = 'c' * 64; size = [long]4GB; written = [long]638000000000000000 }) }
+                }
+                $no = @(Select-WLayout 'Developer'; & $nearOpen $fernOf $false 'Developer'); if ($no) { return $no }; Set-WSize $fernWide $fernHigh
+                if ($fernOf -ceq 'actions') { $ui.ActionsFind.Text = 'e'; $ui.ActionsFind.Select(0, 1); $root.UpdateLayout(); $fernHas = $script:homeViewEntries.Count; $fernNeed = $script:homeDeeds.Count } else { $fernHas = @(& $hubAll).Count; $fernNeed = 8 }
+                if ($fernHas -ne $fernNeed) { "$($fernOf): the task shows $fernHas actions or records, want $fernNeed" }
+            }
+            # The open task as it is: its search with the marked part, how often the saved lists were read, the stops of Tab in their order without Details, and the place of its scroll view with the end of it
+            $fernLook = { param([string]$fernOf)
+                $root.UpdateLayout(); $fernView = & $fernRoll $fernOf; $fernStops = @(& $scanPath $ui[$nearViews[$fernOf].View] | Where-Object { -not [object]::ReferenceEquals($_, $ui.ViewMemoryHold.Child) })
+                [pscustomobject]@{ Stops = $fernStops; Down = $fernView.VerticalOffset; End = $fernView.ScrollableHeight
+                    Words = "$($ui.ActionsFind.Text)|$($ui.ActionsFind.SelectionStart)|$($ui.ActionsFind.SelectionLength)|$($script:wLog.Hub.Reads.Count)|$(@($fernStops | ForEach-Object { Get-WLabel $_ }) -join ',')" }
+            }
+            # The controls that a person can use and sees completely now, in the order in which the way back gives them the focus: Details, the first control, and then the stops of Tab
+            $fernSeen = { param([string]$fernOf, $fernStops) foreach ($fernOne in @($ui.ViewMemoryHold.Child; & $fernFirst $fernOf; $fernStops)) { if ($fernOne -and $fernOne.IsEnabled -and (Test-WShown $fernOne) -and -not (Get-WPlace $fernOne $root)) { $fernOne } } }
+            # The task is as it was left: its words and its stops, its place, or the end where the view does not go down so far any more, and the layout of now. The focus is on the first of the controls that are completely in view, and on the scroll view of the panel only
+            # when there is none. With the last value any of them will do. Only when all of this is right, two drawings and a higher window follow, and the focus has to stay on that control and in view.
+            $fernIs = { param([string]$fernOf, $fernOld, [string]$fernTo, [string]$fernAt, [bool]$fernAny = $false)
+                $fernNew = & $fernLook $fernOf; $fernOn = Get-WFocus; $fernView = & $fernRoll $fernOf; $fernGoal = [Math]::Min($fernOld.Down, $fernNew.End); $fernAll = @(& $fernSeen $fernOf $fernNew.Stops | Select-Object -First $(if ($fernAny) { 99 } else { 1 })); if (-not $fernAll.Count) { $fernAll = @($fernView) }
+                $fernCut = if ($fernOn) { Get-WPlace $fernOn $root } else { 'side' }; $fernGot = "the view is at $([Math]::Round($fernNew.Down)) of $([Math]::Round($fernNew.End)), and the focus is on [$(& $deepName $fernOn)], $(if ($fernCut) { 'not ' })completely in view"
+                $fernNote.Add("$($fernAt): $fernGot"); $fernGood = if ($fernAny) { $fernAll } else { $fernAll[0] }
+                $fernBad = @(
+                    if ($fernNew.Words -cne $fernOld.Words) { "$($fernAt): the search, the records or the stops of Tab are not as they were left" }
+                    if ([Math]::Abs($fernNew.Down - $fernGoal) -gt 1) { "$($fernAt): $fernGot, want the place $([Math]::Round($fernGoal))" }
+                    if ($fernCut -or -not @($fernGood | Where-Object { [object]::ReferenceEquals($_, $fernOn) }).Count) { "$($fernAt): $fernGot, want [$(& $deepName $fernAll[0])]" }
+                    if ((Get-WLayout) -cne $fernTo) { "$($fernAt): the layout is [$(Get-WLayout)], want [$fernTo]" }
+                )
+                $fernBad; if ($fernBad.Count) { return }
+                $fernWide = $root.ActualWidth; $fernHigh = $root.ActualHeight; Update-Home; Update-Home; $root.UpdateLayout()
+                if (-not [object]::ReferenceEquals((Get-WFocus), $fernOn) -or [Math]::Abs($fernView.VerticalOffset - $fernNew.Down) -gt 1) { "$($fernAt): a later drawing moves the focus or the view" }
+                Set-WSize $fernWide ($fernHigh + 39); if (-not [object]::ReferenceEquals((Get-WFocus), $fernOn) -or -not $fernOn.IsEnabled -or (Get-WPlace $fernOn $root)) { "$($fernAt): in a higher window the focus is not on that control or not completely in view" }
+                Set-WSize $fernWide $fernHigh
+            }
+            # From the open task by Details to System resources, and then the focus on this layout in the header. With a true value that layout is chosen there too, by a click or Space.
+            $fernGo = { param([string]$fernOf, [string]$fernName, [bool]$fernTake, [string]$fernAt)
+                $no = @(& $nearGo $fernOf); if ($no) { return $no | ForEach-Object { "$($fernAt): $_" } }; $fernLast = if ($fernTake) { $fernName } else { Get-WLayout }
+                $fernRadio = $ui["Layout$fernName"]; Set-WFocus $fernRadio; if ($fernTake) { Select-WRadio $fernRadio 'key' }; $root.UpdateLayout()
+                if (-not [object]::ReferenceEquals((Get-WFocus), $fernRadio) -or (Get-WLayout) -cne $fernLast -or (& $nearOver) -cne 'resources' -or $script:homeViewBack.Kind -cne $fernOf) {
+                    "$($fernAt): the focus is on [$(& $deepName (Get-WFocus))] in the layout [$(Get-WLayout)] with [$(& $nearOver)] open, so this tells nothing"
+                }
+            }
+            # A new Escape at the control with the focus comes there one time, is taken there, and the task is open again as it was left
+            $fernBack = { param([string]$fernOf, $fernOld, [string]$fernTo, [string]$fernAt)
+                & $knobKey $fernGoes $fernAt; $fernNow = & $nearOver
+                if ($knob.Came -ne 1 -or -not $knob.Taken -or $fernNow -cne $fernOf) { return "$($fernAt): the key came $($knob.Came) times to the control with the focus, taken $($knob.Taken), and [$fernNow] is open after it, want 1 time, taken, and [$fernOf] as it was left" }
+                & $fernIs $fernOf $fernOld $fernTo $fernAt
+            }
+            # Nothing changed: the same System resources is open, the same task waits behind it, and the focus is where it was
+            $fernWaits = { param($fernHere, $fernWait, $fernOn, [string]$fernAt)
+                if ($knob.Came -ne 1) { "$($fernAt): the key came $($knob.Came) times, want 1" }; if (-not [object]::ReferenceEquals((Get-WFocus), $fernOn)) { "$($fernAt): the focus moved" }
+                if ((& $nearOver) -cne 'resources' -or -not [object]::ReferenceEquals($script:homeViewId, $fernHere) -or -not [object]::ReferenceEquals($script:homeViewBack, $fernWait)) { "$($fernAt): [$(& $nearOver)] is open, or the task does not wait any more behind the same System resources" }
+            }
+
+            # 31a. Escape on a layout in the header, over System resources that Details of one of these two tasks opened. The window is large and nothing is scrolled, so only the key counts here.
+            foreach ($of in $fernTasks) {
+                Test-WCase "W-R1-task-$of" "from [$($nearViews[$of].Title)] a person opens System resources by Details, and then the focus is on a layout in the header, with a choice there or without one. Escape there is taken and brings the task back one time: its words, its place and its stops, with the focus on a control that is completely in view. The layout of now stays. The same key held down, one from before and a new one on that layout do nothing more, and a new Escape in the task goes back to Home" { & $nearCase {
+                    $fresh = $true
+                    foreach ($way in @('Simple', $true), @('Normal', $true), @('Developer', $true), @('Simple', $false), @('Normal', $false)) {
+                        $at = "$of, $($way[0]) in the header$(if (-not $way[1]) { ' has only the focus' })"; $no = @(& $fernOpen $of $fresh); if ($no) { return $no | ForEach-Object { "$($at): $_" } }
+                        $old = & $fernLook $of; $no = @(& $fernGo $of $way[0] $way[1] $at); if ($no) { return $no }; $no = @(& $fernBack $of $old (Get-WLayout) $at); $fresh = [bool]$no.Count; if ($fresh) { $no; continue }
+                        $here = $script:homeViewId; $on = Get-WFocus
+                        foreach ($more in @('held down', 60000, $true), @('from before', -60000, $false)) {
+                            $then = "$at, then an Escape $($more[0])"; & $knobKey $knobNot $then 'Escape' ([long][Environment]::TickCount + $more[1]) $more[2]
+                            if ((& $nearOver) -cne $of -or -not [object]::ReferenceEquals($script:homeViewId, $here) -or -not [object]::ReferenceEquals((Get-WFocus), $on)) { "$($then): the task closed or opened again, or the focus moved" }
+                        }
+                        $radio = $ui["Layout$($way[0])"]; Set-WFocus $radio; $then = "$at, then a new Escape on that layout"; & $knobKey $knobElse $then
+                        if ($knob.Came -ne 1 -or $knob.Taken -or (& $nearOver) -cne $of -or -not [object]::ReferenceEquals($script:homeViewId, $here) -or -not [object]::ReferenceEquals((Get-WFocus), $radio)) { "$($then): it came $($knob.Came) times, taken $($knob.Taken), and [$(& $nearOver)] is open, want 1 time, not taken, and the task as it is" }
+                        Set-WFocus $on; $then = "$at, then a new Escape in the task"; & $knobKey $fernOuts $then; $open = & $nearOver; if ($open) { return "$($then): [$open] is open, want Home" }; & $sheetSafe $then
+                    }
+                } }
+            }
+            Test-WCase 'W-R1-task-late' 'over System resources with Quick actions or Activity behind it these do nothing on a layout with the focus: an Escape that is held down, one from before the view, one while Forge is in the tray, and one from before the tray. The task goes on waiting, and a new Escape then brings it back' { & $nearCase {
+                foreach ($of in $fernTasks) {
+                    $no = @(& $fernOpen $of); if ($no) { return $no }; $old = & $fernLook $of; $no = @(& $fernGo $of 'Normal' $true "$of, Normal in the header"); if ($no) { return $no }
+                    # the view is 40 seconds old by hand, so one key can be newer than the view and older than the tray
+                    $here = $script:homeViewId; $wait = $script:homeViewBack; $now = [long][Environment]::TickCount; $here.Since = & $wClock ($now - 40000)
+                    foreach ($step in @('that is held down', 60000, $true), @('from before the view', -60000, $false), @('in the tray', 60000, $false), @('from before the tray', -1, $false)) {
+                        $at = "$of, an Escape $($step[0])"; $tray = $step[0] -ceq 'in the tray'; if ($tray) { $no = @(& $entryHide); if ($no) { return $no } }
+                        & $knobKey $knobNot $at 'Escape' ($now + $step[1]) $step[2]; & $fernWaits $here $wait $ui.LayoutNormal $at; if ($tray) { $no = @(& $entryShow); if ($no) { return $no } }
+                    }
+                    & $fernBack $of $old 'Normal' "$of, a new Escape after these four"
+                }
+            } }
+            Test-WCase 'W-R1-task-question' 'while Forge waits for the answer to a question, Escape on a layout with the focus takes neither System resources nor Quick actions or Activity behind it away, for each of the three questions. After the answer a new Escape brings the task back' { & $hushCase {
+                foreach ($of in $fernTasks) {
+                    $no = @(& $fernOpen $of); if ($no) { return $no }; $old = & $fernLook $of; $no = @(& $fernGo $of 'Normal' $true "$of, Normal in the header"); if ($no) { return $no }; $here = $script:homeViewId; $wait = $script:homeViewBack
+                    foreach ($flag in $hushFlags) {
+                        $at = "$of, Escape while $flag is set"; Set-Variable -Name $flag -Value $true -Scope Script; if (-not (Test-QuestionWaits)) { return "$($at): no question waits, so this tells nothing" }
+                        & $knobKey $knobNot $at; & $fernWaits $here $wait $ui.LayoutNormal $at; Set-Variable -Name $flag -Value $false -Scope Script
+                    }
+                    & $fernBack $of $old 'Normal' "$of, a new Escape after the answer"
+                }
+            } }
+            Test-WCase 'W-R1-task-door' 'after such a choice of a layout in the header both ways out of System resources itself bring the same task back one time as before: its button with the name of the task, and Escape in the view. That holds for Quick actions and for Activity' { & $nearCase {
+                foreach ($of in $fernTasks) {
+                    $fresh = $true
+                    foreach ($way in @('Normal', 'reader'), @('Simple', 'Escape')) {
+                        $at = "$of, $($way[0]) in the header, then $(if ($way[1] -ceq 'Escape') { 'Escape in the view' } else { 'the button of the view' })"; $no = @(& $fernOpen $of $fresh); if ($no) { return $no }; $fresh = $false; $old = & $fernLook $of
+                        $no = @(& $fernGo $of $way[0] $true $at; Set-WFocus (& $nearBack $of); & $nearReturn $of $way[1]); if ($no) { return $no | ForEach-Object { "$($at): $_" } }; & $fernIs $of $old $way[0] $at
+                        $no = @(& $nearOut $of); if ($no) { return $no }; $open = & $nearOver; if ($open) { return "$at, then its own way out: [$open] is open" }
+                    }
+                }
+            } }
+            Test-WCase 'W-R1-task-leave' 'Quick actions or Activity that a person left for good does not come back by Escape on a layout: after another page and after Home in the menu, after Tune memory in System resources, and after the view of the layouts' { & $nearCase {
+                $turn = 0
+                foreach ($way in 'Performance in the menu', 'Home in the menu', 'Tune memory', 'the view of the layouts') {
+                    $of = $fernTasks[($turn++) % 2]; $at = "$of, $way"; $no = @(& $fernOpen $of; & $fernGo $of 'Normal' $true $at); if ($no) { return $no }
+                    $no = @(switch -CaseSensitive ($way) { 'Performance in the menu' { Select-WRadio $ui.NavPerf 'key' } 'Home in the menu' { Invoke-WPress $ui.NavHome } 'Tune memory' { Invoke-WPress $ui.ResourcesTuneHold.Child } default { & $tapOver; Invoke-WPress $ui.LayoutDoneBtn } }); if ($no) { return $no | ForEach-Object { "$($at): $_" } }
+                    $root.UpdateLayout(); $open = & $nearOver; if ($open -or $script:homeViewBack -or $script:layoutViewBack) { return "$($at): [$open] is open after it, or a task still waits" }
+                    foreach ($name in $layouts) {
+                        $then = "$at, then Escape on $name"; $radio = $ui["Layout$name"]; Set-WFocus $radio; & $knobKey $knobElse $then; $open = & $nearOver
+                        if ($knob.Came -ne 1 -or $knob.Taken -or $open -or -not [object]::ReferenceEquals((Get-WFocus), $radio)) { "$($then): it came $($knob.Came) times, taken $($knob.Taken), and [$open] is open, want 1 time, not taken, and no view" }
+                    }
+                }
+            } }
+
+            # 31b. The same way back by the ways of System resources itself, in the smallest window that Windows allows, 984x601 inside. Both panels are higher than that, so they scroll as a whole. The part -keys has the keyboard in the window (part 20): then WPF brings
+            # the control with the focus into view, and a wrong control loses the place too.
+            $fernModes = [ordered]@{ '' = $nearCase; '-keys' = $sightCase }; $fernKeys = @{ '' = ''; '-keys' = ', also with the keyboard in the window' }
+            # The task at one of these places. No name: at its top.
+            $fernPlace = { param([string]$fernOf, [string]$fernWhere)
+                $fernView = & $fernRoll $fernOf; $fernView.ScrollToVerticalOffset(0); $root.UpdateLayout()
+                $fernDown = switch -CaseSensitive ($fernWhere) { 'past its first control' { [Math]::Floor((& $fernFirst $fernOf).TranslatePoint([Windows.Point]::new(0, 0), $fernView).Y) + 20 } 'halfway' { [Math]::Floor($fernView.ScrollableHeight / 2) } 'at the end' { $fernView.ScrollableHeight } default { 0 } }
+                $fernView.ScrollToVerticalOffset($fernDown); $root.UpdateLayout()
+            }
+            # From the open task by Details to System resources, then these layouts in the header in turn, and back by its button (reader) or by Escape in that view. Then the look at the task.
+            $fernTrip = { param([string]$fernOf, [string[]]$fernTo, [string]$fernBy, [string]$fernAt)
+                $fernOld = & $fernLook $fernOf; $no = @(& $nearGo $fernOf; foreach ($fernOne in $fernTo) { Select-WLayout $fernOne; $root.UpdateLayout() }; Set-WFocus (& $nearBack $fernOf); & $nearReturn $fernOf $fernBy)
+                if ($no) { return $no | ForEach-Object { "$($fernAt): $_" } }; & $fernIs $fernOf $fernOld (Get-WLayout) $fernAt
+            }
+            # True when this place, or the end of the view of now, cuts the first control of the task at the top
+            $fernAbove = { param([string]$fernOf, [double]$fernDown) $fernView = & $fernRoll $fernOf; (& $fernFirst $fernOf).TranslatePoint([Windows.Point]::new(0, 0), $fernView).Y + $fernView.VerticalOffset + 1 -lt [Math]::Min($fernDown, $fernView.ScrollableHeight) }
+            foreach ($of in $fernTasks) { foreach ($mode in $fernModes.Keys) {
+                Test-WCase "W-R2-panel-$of$mode" "in the smallest window [$($nearViews[$of].Title)] is scrolled so far that its first control is above the view, and another layout in the header takes Details away. After the way back from System resources, by its button and by Escape, the task is at the place of before, or at the end of the shorter view. The focus is on the first control that is completely in view, and it stays there in later drawings and in a higher window$($fernKeys[$mode])" { & $fernModes[$mode] {
+                    $no = @(& $fernOpen $of $true 984 601); if ($no) { return $no }; $above = 0
+                    foreach ($way in @('past its first control', 'Normal', 'reader'), @('halfway', 'Simple', 'Escape'), @('at the end', 'Normal', 'Escape')) {
+                        $at = "$of$mode, $($way[0]), then $($way[1]) in the header and back by $($way[2])"; $no = @(Select-WLayout 'Developer'); if ($no) { return $no }; & $fernPlace $of $way[0]; $down = (& $fernRoll $of).VerticalOffset
+                        & $fernTrip $of $way[1] $way[2] $at; if (& $fernAbove $of $down) { $above++ }
+                    }
+                    if ($above -lt 2) { "$of$($mode): the first control is above the view after $above of 3 ways, so this tells too little" }
+                } }
+            } }
+            foreach ($mode in $fernModes.Keys) {
+                Test-WCase "W-R2-panel-cut$mode" "an accessibility tool can press Details below the view while Quick actions or Activity is at its top. After the way back, with no change of the layout, the task is at its top again, and the focus is on its first control, which is in view, and not on Details, which is not$($fernKeys[$mode])" { & $fernModes[$mode] {
+                    foreach ($of in $fernTasks) {
+                        $no = @(& $fernOpen $of $true 984 601); if ($no) { return $no }; & $fernPlace $of ''; if (-not (Get-WPlace $ui.ViewMemoryHold.Child $root)) { return "$($of): Details is in view at the top, so this tells nothing" }
+                        & $fernTrip $of @() $(if ($of -ceq 'actions') { 'reader' } else { 'Escape' }) "$of$mode, at the top, Details below the view"
+                    }
+                } }
+                Test-WCase "W-R2-panel-switch$mode" "the layout changes under open Quick actions and under open Activity while Details has the focus at the end of the small window. In Normal and in Simple the view stays as far down as it goes and does not jump to its top, and the focus is on a control that is completely in view$($fernKeys[$mode])" { & $fernModes[$mode] {
+                    foreach ($of in $fernTasks) {
+                        $no = @(& $fernOpen $of $true 984 601); if ($no) { return $no }
+                        foreach ($to in 'Normal', 'Simple') {
+                            $no = @(Select-WLayout 'Developer'); if ($no) { return $no }; & $fernPlace $of 'at the end'; Set-WFocus $ui.ViewMemoryHold.Child; $old = & $fernLook $of; $no = @(Select-WLayout $to); if ($no) { return $no }
+                            & $fernIs $of $old $to "$of$mode, at the end, $to while Details has the focus" $true
+                        }
+                    }
+                } }
+            }
+            Test-WCase 'W-R2-panel-details' 'Details that is completely in view gets the focus after the way back, as before: at the end of Quick actions and of Activity in the small window of Developer, and also when a person chose Normal and then Developer again in the header. The place of the view stays, also with the keyboard in the window' { & $sightCase {
+                foreach ($of in $fernTasks) {
+                    $no = @(& $fernOpen $of $true 984 601); if ($no) { return $no }
+                    foreach ($way in @('reader', ''), @('Escape', 'Normal,Developer')) {
+                        & $fernPlace $of 'at the end'; $at = "$of, at the end, back by $($way[0])$(if ($way[1]) { ' after Normal and Developer in the header' })"; if (Get-WPlace $ui.ViewMemoryHold.Child $root) { return "$($at): Details is not in view, so this tells nothing" }
+                        & $fernTrip $of $way[1].Split(',', [StringSplitOptions]::RemoveEmptyEntries) $way[0] $at; if (-not [object]::ReferenceEquals((Get-WFocus), $ui.ViewMemoryHold.Child)) { "$($at): the focus is not on Details" }
+                    }
+                }
+            } }
+            Test-WCase 'W-R2-panel-low' 'in a window that is lower than Windows allows no control is completely in view at the end of Quick actions and of Activity in Normal. Then the scroll view of that panel has the focus after the way back, at the same place. A screen reader hears the name of this panel and its keys, Page Up and Page Down move it, its line is inside the window, Tab does not stop at it, and no other scroll view changes. Escape goes out, and then it is an ordinary scroll view again' { & $sightCase {
+                $rolls = { foreach ($name in 'ModelScroll', 'ActionsScroll', 'ActivityScroll', 'ResourcesScroll') { "$name, focus $($ui[$name].Focusable), Tab $($ui[$name].IsTabStop), name [$(Get-WName $ui[$name])], help [$(Get-WHelp $ui[$name])]" } }
+                foreach ($of in $fernTasks) {
+                    $at = "$of in 984x140, at the end in Normal"; Set-WSize 1344 861; $no = @(& $fernOpen $of $true 984 140); if ($no) { return $no }; $usual = @(& $rolls); & $fernPlace $of 'at the end'
+                    $no = @(& $fernTrip $of 'Normal' $(if ($of -ceq 'actions') { 'reader' } else { 'Escape' }) $at); if ($no) { $no; continue }
+                    $view = & $fernRoll $of; if (-not [object]::ReferenceEquals((Get-WFocus), $view)) { "$($at): a control is completely in view there, so this tells nothing"; continue }; & $fernPlace $of 'at the end'      # the look in a higher window moved the end
+                    $name = Get-WName $view; $help = Get-WHelp $view; if ($name -cne $nearViews[$of].Title -or $help -notmatch 'Page Up' -or $help -notmatch 'Page Down') { "$($at): a screen reader hears the name [$name] and the help [$help], want [$($nearViews[$of].Title)] and both keys" }
+                    foreach ($ground in 'Bg', 'Panel') { $line = & $scanFrame $view $win.FindResource($ground).Color; if (-not $line -or $line.Ratio -lt 3 -or -not [Windows.Rect]::new(0, 0, $root.ActualWidth, $root.ActualHeight).Contains($line.Box)) { "$($at): the focus draws no clear line inside the window on [$ground]" } }
+                    $now = @(& $rolls); foreach ($i in 0..3) { if ($now[$i] -cne $usual[$i] -and -not [object]::ReferenceEquals($ui[$now[$i].Split(',')[0]], $view)) { "$($at): another scroll view is not as before: $($now[$i])" } }
+                    $foot = $view.VerticalOffset; & $sheetKey $view 'PageUp' (& $nearSoon); $root.UpdateLayout(); $up = $view.VerticalOffset; & $sheetKey $view 'PageDown' (& $nearSoon); $root.UpdateLayout(); $down = $view.VerticalOffset
+                    if ($up -gt $foot - 20 -or [Math]::Abs($down - $foot) -gt 1) { "$($at): Page Up goes from $([Math]::Round($foot)) to $([Math]::Round($up)) and Page Down then to $([Math]::Round($down))" }; $fernNote.Add("$($at): the name is [$name], Page Up goes from $([Math]::Round($foot)) to $([Math]::Round($up)) and Page Down back to $([Math]::Round($down))")
+                    & $knobKey $fernOuts "$at, Escape on the scroll view"; $open = & $nearOver; if ($open) { return "$($at): Escape on the scroll view leaves [$open] open" }
+                    $now = @(& $rolls); if (($now -join '; ') -cne ($usual -join '; ')) { "$($at): after the way out the scroll views are not as before: $($now -join '; ')" }
+                }
+            } }
+            # The place of the open task with the fewest controls completely in view. On the way down a control leaves the view right after its own top, so these places, the top and the end are enough. The count comes from the tops and the feet, and then a real look at that place follows.
+            $fernFewest = { param([string]$fernOf)
+                $fernView = & $fernRoll $fernOf; $fernView.ScrollToVerticalOffset(0); $root.UpdateLayout(); $fernHigh = $fernView.ViewportHeight; $fernEnd = $fernView.ScrollableHeight; $fernAll = @(@((& $fernLook $fernOf).Stops) + $ui.ViewMemoryHold.Child | Where-Object { $_ })
+                $fernParts = @(foreach ($fernOne in $fernAll) { $fernTop = $fernOne.TranslatePoint([Windows.Point]::new(0, 0), $fernView).Y; [pscustomobject]@{ Top = $fernTop; Foot = $fernTop + $fernOne.ActualHeight } })
+                $fernSpots = @(@(0, $fernEnd) + @($fernParts | ForEach-Object { $_.Top + 2 }) | Where-Object { $_ -ge 0 -and $_ -le $fernEnd })
+                $fernLeast = @($(foreach ($fernDown in $fernSpots) { [pscustomobject]@{ Down = $fernDown; Many = @($fernParts | Where-Object { $_.Top -ge $fernDown - 1 -and $_.Foot -le $fernDown + $fernHigh + 1 }).Count } }) | Sort-Object Many, Down)[0]
+                $fernView.ScrollToVerticalOffset($fernLeast.Down); $root.UpdateLayout()
+                [pscustomobject]@{ Down = $fernLeast.Down; Many = $fernLeast.Many; Real = @($fernAll | Where-Object { -not (Get-WPlace $_ $root) }).Count; End = $fernEnd; High = $fernHigh; All = $fernAll.Count }
+            }
+            Test-WCase 'W-R2-panel-always' 'in the smallest window that Windows allows at least one control of Quick actions and of Activity is completely in view at each place, in each layout, also when the names and the facts of the saved records are as long as they can be. So the scroll view of a panel gets the focus only in a lower window' { & $nearCase {
+                $fernLong = 'W' * 200; $fernHalf = 'W' * 95
+                Use-WStandIn @{ 'Get-DatasetsData' = { param([switch]$Fresh)
+                    $script:wLog.Hub.Reads.Add('data'); $fernSets = @(foreach ($n in 1, 2) { [ordered]@{ id = "made-up-id-$n"; root = 'C:\made-up\private'; repo = "made-up/$fernHalf$n"; config = $fernLong; split = $fernLong; rows = [long]240; license = 'mit'; columns = @(); bytes = [long]1GB; files = @() } })
+                    $script:dRecords = @{ favorites = @(); mappings = @(); installed = $fernSets }; return $script:dRecords
+                } } {
+                    foreach ($layout in $layouts) {
+                        $no = @(& $hubWith $layout @()); if ($no) { return $no }; $script:wLog.Hub.Files.Add(@{ Path = $hubPrivate + $fernLong + '.gguf'; repo = "$($fernHalf)a/$($fernHalf)b"; sha256 = 'c' * 64; size = [long]4GB; written = [long]638000000000000000 }); Set-WSize 984 601
+                        foreach ($of in $fernTasks) {
+                            $no = @(& $nearOpen $of $false $layout); if ($no) { return $no }; $at = "$of in $layout"; if ($of -ceq 'activity' -and @(& $hubAll).Count -ne 3) { return "$($at): $(@(& $hubAll).Count) records, want 3" }
+                            $few = & $fernFewest $of; $said = "the fewest are $($few.Many) of $($few.All) controls, $($few.Real) by a real look, at $([Math]::Round($few.Down)) of $([Math]::Round($few.End)) in a view of $([Math]::Round($few.High))"; $fernNote.Add("$($at): $said")
+                            if ($few.End -lt 1) { "$($at): the view does not scroll, so this tells nothing" }; if ($few.Many -lt 1 -or $few.Real -lt 1) { "$($at): $said, want 1 or more" }; $no = @(& $nearOut $of); if ($no) { return $no }
+                        }
+                    }
+                }
+            } }
+            Test-WCase 'W-R2-panel-fresh' 'after such a way back and the way out, a new way into Quick actions and into Activity starts at the top with the usual control and no search, and the scroll views of both panels hold no focus and have no name' { & $nearCase {
+                foreach ($of in $fernTasks) {
+                    $no = @(& $fernOpen $of $true 984 601; & $fernPlace $of 'at the end'; & $nearGo $of; Select-WLayout 'Normal'; & $nearReturn $of; & $nearOut $of; & $nearOpen $of $false 'Normal'); if ($no) { return $no | ForEach-Object { "$($of): $_" } }; $root.UpdateLayout(); $view = & $fernRoll $of
+                    if ($view.ScrollableHeight -lt 1) { "$($of): the view does not scroll, so this tells nothing" }; if ($ui.ActionsFind.Text) { "$($of): the search of before is there" }
+                    if ($view.VerticalOffset -ne 0 -or -not [object]::ReferenceEquals((Get-WFocus), (& $fernFirst $of))) { "$($of): the new way in starts at $([Math]::Round($view.VerticalOffset)) with the focus on [$(& $deepName (Get-WFocus))], want the top and [$(& $deepName (& $fernFirst $of))]" }
+                    foreach ($name in 'ActionsScroll', 'ActivityScroll') { if ($ui[$name].Focusable -or (Get-WName $ui[$name]) -or (Get-WHelp $ui[$name])) { "$($of): [$name] can hold the focus or has a name" } }; $no = @(& $nearOut $of); if ($no) { return $no }
+                }
+            } }
+            Test-WCase 'W-R1-task-both' 'both together, with the keyboard in the window: a person leaves Quick actions or Activity at its end in the small window by Details and chooses Normal or Simple in the header. Escape on that layout brings the task back as near to that place as it goes, with the focus on a control that is completely in view' { & $sightCase {
+                foreach ($of in $fernTasks) {
+                    $fresh = $true
+                    foreach ($to in 'Normal', 'Simple') {
+                        $at = "$of, at the end in 984x601, $to in the header"; $no = @(& $fernOpen $of $fresh 984 601; & $fernPlace $of 'at the end'); if ($no) { return $no }; $old = & $fernLook $of; $no = @(& $fernGo $of $to $true $at); if ($no) { return $no }
+                        $no = @(& $fernBack $of $old $to $at); $fresh = [bool]$no.Count; if ($fresh) { $no; continue }; if (-not (& $fernAbove $of $old.Down)) { "$($at): the first control is in view there, so this tells nothing" }; & $nearOut $of
+                    }
+                }
+            } }
+
+            # 31c. The saved records of one single file and of a model in two parts whose names are nearly the same: Kestrel-of-00002.gguf, Kestrel-00001-of-00002.gguf and Kestrel-00002-of-00002.gguf in one folder. They are two models, as on the Models page. Here the saved
+            # list comes in the order of $script:wLog.Hub.Files, so each order can be tried. No text of a case tells a path, a key or a mark of a record.
+            $mossCase = { param([scriptblock]$mossBody)
+                & $nearCase { Use-WStandIn @{ 'Get-ModelOwnerSnapshot' = {
+                    $script:wLog.Hub.Reads.Add('models'); $mossFiles = [ordered]@{}; foreach ($mossOne in $script:wLog.Hub.Files) { $mossFiles[$mossOne.Path] = @{ repo = $mossOne.repo; sha256 = $mossOne.sha256; size = $mossOne.size; written = $mossOne.written } }
+                    return @{ files = $mossFiles; parts = @{} }
+                } } $mossBody }
+            }
+            $mossFile = { param([string]$mossName, [string]$mossFrom, [long]$mossSize) @{ Path = $hubPrivate + $mossName; repo = "made-up/$mossFrom"; sha256 = 'c' * 64; size = $mossSize; written = [long]638000000000000000 } }
+            $mossTwins = { & $mossFile 'Kestrel-of-00002.gguf' 'whole' 32MB; & $mossFile 'Kestrel-00001-of-00002.gguf' 'parts' 20MB; & $mossFile 'Kestrel-00002-of-00002.gguf' 'parts' 28MB }
+            $mossPut = { param([object[]]$mossAll) $script:wLog.Hub.Files.Clear(); foreach ($mossOne in $mossAll) { $script:wLog.Hub.Files.Add($mossOne) } }
+            # what the records say, with the number of the files that each one stands for
+            $mossSay = { param($mossList) @($mossList.Records | ForEach-Object { "$($_.Name): $($_.Facts), files $(@($_.Mark -split '\n').Count)" }) }
+            # Activity in Normal with these files and nothing else, and the one button of the record with exactly this name
+            $mossOpen = { param([object[]]$mossAll) $no = @(& $hubWith 'Normal' @()); if ($no) { return $no }; & $mossPut $mossAll; & $nearOpen 'activity' $false 'Normal' }
+            $mossButton = { param([string]$mossName) $mossFound = @(& $hubAll "^Open Models: $([regex]::Escape($mossName))$"); if ($mossFound.Count -eq 1) { $mossFound[0].Control } }
+            # Whether a key could be the path of a file. The key of a model in parts must not be one. The next two checks ask this one block.
+            $mossPath = { param([string]$mossKey)
+                # The made-up folder has one of these signs in its own name, so only the part of the key behind exactly that folder counts. A key that does not begin with that folder is taken as a path.
+                -not $mossKey.StartsWith($hubPrivate, [StringComparison]::Ordinal) -or $mossKey.Substring($hubPrivate.Length).IndexOfAny([char[]]'<>"|?*') -lt 0
+            }
+            Test-WCase 'W-R4-twin-key' 'the question of the next check, whether a key could be the path of a file, has the right answer for three keys of the same made-up folder: no for the model in parts, yes for the single file, and yes for a plain file name. That folder has a sign in its own name that no file name can have, and this sign does not count' { & $mossCase {
+                $files = @(& $mossTwins); & $mossPut $files; $list = Read-ActivityModels; $said = @(& $mossSay $list) -join ' | '; $want = 'Kestrel: 48.0 MB, from made-up/parts, files 2 | Kestrel-of-00002: 32.0 MB, from made-up/whole, files 1'
+                if ($files.Count -ne 3 -or $list.Records.Count -ne 2 -or $said -cne $want) { return "$($files.Count) files give $($list.Records.Count) records, [$said], want 3 files and the 2 records [$want]" }
+                # in this order: the model in parts, the single file, and a plain file name that no record has
+                $keys = @($list.Records[0].Key, $list.Records[1].Key, ($hubPrivate + 'Kestrel-00002.gguf')); $inside = @($keys | Where-Object { $_ -is [string] -and $_.Length -gt $hubPrivate.Length -and $_.StartsWith($hubPrivate, [StringComparison]::Ordinal) })
+                if ($keys.Count -ne 3 -or $inside.Count -ne 3 -or @($keys | Select-Object -Unique).Count -ne 3 -or -not $files[0].Path.Equals($keys[1])) { return "$($inside.Count) of $($keys.Count) keys are in the made-up folder, want 3 different ones with the path of the single file as the second, so this tells nothing" }
+                $could = @(foreach ($key in $keys) { & $mossPath $key }); if ($could.Count -ne 3 -or @($could | Where-Object { $_ -isnot [bool] }).Count) { return "$($could.Count) answers for 3 keys, want one yes or no for each" }
+                $mossNote.Add("3 keys of one folder, could it be the path of a file: the model in parts $($could[0]), the single file $($could[1]), a plain file name $($could[2])")
+                if ($could[0]) { 'the key of the model in parts could be the path of a file' }
+                if (-not $could[1]) { 'the key of the single file, which is its path, counts as one that can be no path' }
+                if (-not $could[2]) { 'the key of a plain file name in that folder counts as one that can be no path' }
+            } }
+            Test-WCase 'W-R4-twin-read' 'one file of 32 MB named Kestrel-of-00002 and the two parts of Kestrel with 20 and 28 MB in the same folder are two saved models in each order of the list: Kestrel with 48.0 MB from its source and two files, and Kestrel-of-00002 with 32.0 MB from the other source and one file. The Models page counts them the same way. Their keys differ, the key of the model in parts cannot be a path, and keys and marks are the same in each order' { & $mossCase {
+                $files = @(& $mossTwins); $want = 'Kestrel: 48.0 MB, from made-up/parts, files 2 | Kestrel-of-00002: 32.0 MB, from made-up/whole, files 1'; $first = $null; $right = 0
+                $page = @(Group-HfModels @($files | ForEach-Object { [pscustomobject]@{ name = [IO.Path]::GetFileName($_.Path); size = $_.size } }) | ForEach-Object { "$($_.Name) $($_.Files.Count) $($_.Bytes / 1MB)" }) -join ', '; if ($page -cne 'Kestrel-of-00002 1 32, Kestrel 2 48') { "the Models page counts them as [$page]" }
+                foreach ($order in @(0, 1, 2), @(0, 2, 1), @(1, 0, 2), @(1, 2, 0), @(2, 0, 1), @(2, 1, 0)) {
+                    & $mossPut $files[$order]; $list = Read-ActivityModels; $said = @(& $mossSay $list) -join ' | '; if ($said -cne $want) { "in the order $($order -join ','): $($list.Records.Count) records, [$said], want [$want]"; continue }
+                    $split = $list.Records[0]; $whole = $list.Records[1]; $right++; if ($split.Key -eq $whole.Key -or $whole.Key -cne $files[0].Path) { "in the order $($order -join ','): the two records have one key, or the single file does not have its own" }
+                    if (& $mossPath $split.Key) { "in the order $($order -join ','): the key of the model in parts could be the path of a file" }
+                    $same = @($split.Key, $split.Mark, $whole.Key, $whole.Mark) -join '||'; if ($null -eq $first) { $first = $same } elseif ($same -cne $first) { "in the order $($order -join ','): a key or a mark is another one than in the first order" }
+                }
+                $mossNote.Add("Kestrel in $right of 6 orders two records, and the Models page says [$page]")
+            } }
+            Test-WCase 'W-R4-twin-more' 'the same names in two folders and with 2 and 3 parts are six saved models, three in parts and three single files, with the sizes and the sources of their own files. Large and small letters make no other model, the image support files are no model, and the list in the other direction gives the same records' { & $mossCase {
+                $files = @(
+                    & $mossFile 'a\Kestrel-00001-of-00002.gguf' 'a-two' 1MB; & $mossFile 'a\Kestrel-00002-of-00002.gguf' 'a-two' 2MB; & $mossFile 'a\Kestrel-of-00002.gguf' 'a-two-whole' 4MB
+                    & $mossFile 'a\Kestrel-00001-of-00003.gguf' 'a-three' 5MB; & $mossFile 'a\Kestrel-00002-of-00003.gguf' 'a-three' 6MB; & $mossFile 'a\Kestrel-00003-of-00003.gguf' 'a-three' 7MB; & $mossFile 'a\Kestrel-of-00003.gguf' 'a-three-whole' 8MB
+                    & $mossFile 'b\Kestrel-00001-of-00002.gguf' 'b-two' 10MB; & $mossFile 'b\KESTREL-00002-OF-00002.GGUF' 'b-two' 11MB; & $mossFile 'b\KESTREL-of-00002.GGUF' 'b-two-whole' 12MB
+                    & $mossFile 'a\mmproj-Kestrel-of-00002.gguf' 'a-two' 40MB; & $mossFile 'a\mmproj-Kestrel-00001-of-00002.gguf' 'a-two' 50MB
+                )
+                $want = @('kestrel: 3.0 MB, from made-up/a-two, files 2', 'kestrel-of-00002: 4.0 MB, from made-up/a-two-whole, files 1', 'kestrel: 18.0 MB, from made-up/a-three, files 3', 'kestrel-of-00003: 8.0 MB, from made-up/a-three-whole, files 1', 'kestrel: 21.0 MB, from made-up/b-two, files 2', 'kestrel-of-00002: 12.0 MB, from made-up/b-two-whole, files 1' | Sort-Object) -join ' | '
+                $told = @(foreach ($order in @(0..11), @(11..0)) {
+                    & $mossPut $files[$order]; $list = Read-ActivityModels; $said = @(& $mossSay $list | ForEach-Object { $_.Replace('KESTREL', 'kestrel').Replace('Kestrel', 'kestrel') } | Sort-Object) -join ' | '; $mossNote.Add("the same names in two folders give $($list.Records.Count) records")
+                    if ($said -cne $want) { "from file $($order[0] + 1) on: $($list.Records.Count) records, [$said], want 6, [$want]" }; if (@($list.Records | ForEach-Object Key | Sort-Object -Unique).Count -ne 6) { "from file $($order[0] + 1) on: the records do not have six keys" }
+                }); $told
+            } }
+            Test-WCase 'W-R4-twin-rows' 'Activity shows Kestrel and Kestrel-of-00002 in two rows, each with its own button, size and source. A screen reader hears two names, and no row shows a path or a sign of a key' { & $mossCase {
+                $no = @(& $mossOpen @(& $mossTwins)); if ($no) { return $no }; & $hubLeaks (& $hubText 'activity') 'Activity'; if (@(Get-WControls $ui.ActivityRows ([Windows.Controls.TextBlock]) | Where-Object { $_.Control.Text.Contains('|') }).Count) { 'a row shows a sign of a key' }
+                $many = @(& $hubAll).Count; $mossNote.Add("Activity has $many rows for Kestrel and Kestrel-of-00002"); if ($many -ne 2) { "Activity has $many rows, want 2" }
+                foreach ($way in @('Kestrel', '48.0 MB, from made-up/parts'), @('Kestrel-of-00002', '32.0 MB, from made-up/whole')) {
+                    $go = & $mossButton $way[0]; $no = @(& $sheetOn $go "the button of $($way[0])"); if ($no) { $no; continue }; for ($row = $go; $row -and $row -isnot [Windows.Controls.UserControl]; $row = [Windows.LogicalTreeHelper]::GetParent($row)) { }; if (-not $row) { "$($way[0]): its button is in no row"; continue }
+                    $told = @(Get-WControls $row ([Windows.Controls.TextBlock]) | ForEach-Object { $_.Control.Text }); $hear = Get-WName $row
+                    if ($told.Count -ne 2 -or $told[0] -cne $way[0] -or -not $told[1].EndsWith($way[1], [StringComparison]::Ordinal) -or -not $hear.StartsWith("$($way[0]), Saved record of a model", [StringComparison]::Ordinal)) { "$($way[0]): its row shows [$(& $wrenSafe ($told -join ' | '))] and says to a screen reader [$(& $wrenSafe $hear)], want the facts [$($way[1])]" }
+                }
+            } }
+            Test-WCase 'W-R4-twin-click' 'a click on Kestrel opens the Models page when its two parts are the same as before, also when the single file changed or went away meanwhile. When a part changed, the click opens nothing and says so, and the focus stays on Kestrel. When both parts are gone, it says that, and the focus does not go to the other model. The other model still opens its page then' { & $mossCase {
+                foreach ($way in 'the same files', 'another single file', 'no single file any more', 'another part', 'no parts any more') {
+                    $files = @(& $mossTwins); $no = @(& $mossOpen $files[1, 2, 0]); if ($no) { return $no }; $go = & $mossButton 'Kestrel'; $no = @(& $sheetOn $go "$($way): the button of Kestrel"); if ($no) { $no; continue }; Set-WFocus $go
+                    switch -CaseSensitive ($way) { 'another single file' { $files[0].sha256 = 'd' * 64 } 'no single file any more' { & $mossPut $files[1, 2] } 'another part' { $files[2].sha256 = 'd' * 64 } 'no parts any more' { & $mossPut @($files[0]) } }
+                    if ($way -cnotin 'another part', 'no parts any more') { & $hubOpened (& $deedRun { [void]$onClick.Invoke($go, $null) } $false) 'Models' $way; continue }
+                    & $sheetQuiet { [void]$onClick.Invoke($go, $null); $root.UpdateLayout() } $way; $open = & $nearOver; if ($open -cne 'activity') { "$($way): [$open] is open after the click, want Activity"; continue }
+                    $want = if ($way -ceq 'another part') { 'This activity has changed. The list shows it as it is now. Nothing was opened.' } else { 'This activity is no longer there. Nothing was opened.' }; if ($ui.ActivityNote.Text -cne $want -or -not (Test-WShown $ui.ActivityNote)) { "$($way): Activity says [$($ui.ActivityNote.Text)], want [$want]" }
+                    $next = if ($way -ceq 'another part') { & $mossButton 'Kestrel' } else { $ui.ActivityBackHold.Child }; $on = Get-WFocus; if (-not $next -or -not [object]::ReferenceEquals($on, $next)) { "$($way): after the click the focus is on [$(& $deepName $on)], want [$(& $deepName $next)]" }
+                    $go = & $mossButton 'Kestrel-of-00002'; $no = @(& $sheetOn $go "$($way): the button of Kestrel-of-00002"); if ($no) { $no; continue }; & $hubOpened (& $deedRun { [void]$onClick.Invoke($go, $null) } $false) 'Models' "$way, then Kestrel-of-00002"
+                }
+            } }
+            Test-WCase 'W-R4-twin-letters' 'the two parts of one model whose names have other large and small letters are one record, which is the same one in each order of the list: with the same name, key and mark. So a click on it still opens the Models page when the list comes in the other order' { & $mossCase {
+                $files = @(& $mossFile 'Merlin-00001-of-00002.gguf' 'merlin' 3MB; & $mossFile 'MERLIN-00002-OF-00002.GGUF' 'merlin' 4MB)
+                $both = @(foreach ($order in @(0, 1), @(1, 0)) { & $mossPut $files[$order]; (Read-ActivityModels).Records }); if ($both.Count -ne 2) { return "the two orders give $($both.Count) records, want one each" }
+                foreach ($part in 'Name', 'Key', 'Mark') { if ($both[0].$part -cne $both[1].$part) { "the $($part.ToLowerInvariant()) of the record depends on the order of the list" } }
+                $no = @(& $mossOpen $files); if ($no) { return $no }; $go = & $mossButton 'Merlin'; $no = @(& $sheetOn $go 'the button of Merlin'); if ($no) { return $no }; & $mossPut $files[1, 0]; & $hubOpened (& $deedRun { [void]$onClick.Invoke($go, $null) } $false) 'Models' 'the list in the other order'
+            } }
+            Test-WCase 'W-R4-twin-alone' 'models in parts with no such single file beside them are one record each, as before: 2 and 3 parts in one folder, the same name in another folder with other letters in one part, and a plain file. An image support file is none' { & $mossCase {
+                $files = @(
+                    & $mossFile 'a\Merlin-00002-of-00002.gguf' 'two' 2MB; & $mossFile 'a\Merlin-00001-of-00002.gguf' 'two' 1MB; & $mossFile 'a\Merlin-00001-of-00003.gguf' 'three' 4MB; & $mossFile 'a\Merlin-00003-of-00003.gguf' 'three' 6MB; & $mossFile 'a\Merlin-00002-of-00003.gguf' 'three' 5MB
+                    & $mossFile 'b\Merlin-00001-of-00002.gguf' 'other' 8MB; & $mossFile 'b\Merlin-00002-OF-00002.GGUF' 'other' 9MB; & $mossFile 'b\Osprey-Q4_K_M.gguf' 'osprey' 30MB; & $mossFile 'b\mmproj-Osprey.gguf' 'osprey' 60MB
+                )
+                & $mossPut $files; $list = Read-ActivityModels; $said = @(& $mossSay $list | Sort-Object) -join ' | '; $want = @('Merlin: 15.0 MB, from made-up/three, files 3', 'Merlin: 17.0 MB, from made-up/other, files 2', 'Merlin: 3.0 MB, from made-up/two, files 2', 'Osprey-Q4_K_M: 30.0 MB, from made-up/osprey, files 1' | Sort-Object) -join ' | '
+                if ($said -cne $want) { "$($list.Records.Count) records, [$said], want 4, [$want]" }; $mossNote.Add("models in parts with no such file beside them give $($list.Records.Count) records")
+            } }
+            Test-WCase 'W-R4-twin-same' 'the saved identity still counts for a model in parts and for a single file alone: a click opens the Models page when the record is the same, and opens nothing and says so when another file has its place' { & $mossCase {
+                foreach ($way in @('Merlin', 'the same'), @('Merlin', 'another one'), @('Osprey', 'the same'), @('Osprey', 'another one')) {
+                    $files = @(if ($way[0] -ceq 'Merlin') { & $mossFile 'Merlin-00001-of-00002.gguf' 'merlin' 3MB; & $mossFile 'Merlin-00002-of-00002.gguf' 'merlin' 4MB } else { & $mossFile 'Osprey.gguf' 'osprey' 5MB }); $at = "$($way[0]), $($way[1])"
+                    $no = @(& $mossOpen $files); if ($no) { return $no }; $go = & $mossButton $way[0]; $no = @(& $sheetOn $go "$($at): its button"); if ($no) { return $no }; if ($way[1] -ceq 'the same') { & $hubOpened (& $deedRun { [void]$onClick.Invoke($go, $null) } $false) 'Models' $at; continue }
+                    $files[-1].size++; & $sheetQuiet { [void]$onClick.Invoke($go, $null); $root.UpdateLayout() } $at; $open = & $nearOver; if ($open -cne 'activity' -or $ui.ActivityNote.Text -cne 'This activity has changed. The list shows it as it is now. Nothing was opened.') { "$($at): [$open] is open, and Activity says [$($ui.ActivityNote.Text)]" }
+                }
+            } }
+            } finally { $wSource.Dispose() }
+            foreach ($line in $fernNote) { "W-R1 and W-R2 task measure: $line" }
+            foreach ($line in $mossNote) { "W-R4 twin measure: $line" }
+            "W-R1, W-R2 and W-R4 last measure: the 27 cases of part 31 took $([Math]::Round(([Environment]::TickCount64 - $fernFrom) / 1000, 1)) s. $(@(foreach ($knobSort in $knobSum.Keys) { $knobNums = $knobSum[$knobSort]; "$($knobSort): $($knobNums[0]) came to the control with the focus, $($knobNums[1]) taken, $($knobNums[2]) changed the open view" }) -join '; ')."
 
             Assert-Check (-not $script:wLog.Errors.Count -and -not $script:wLog.Foreign.Count) "no case of Home ended in an error of its own, and none reached a file outside its made-up ones (W-fixture, errors [$($script:wLog.Errors -join ', ')], other files [$($script:wLog.Foreign -join ', ')])"
         } catch { $wErr.Add("$($_.Exception.GetType().Name) at $($_.InvocationInfo.ScriptLineNumber)") } finally {
