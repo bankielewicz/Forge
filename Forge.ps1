@@ -770,6 +770,20 @@ function Get-Models([string]$dir, [switch]$LocalList) {
         <Trigger Property="ComputedVerticalScrollBarVisibility" Value="Visible"><Setter Property="Focusable" Value="True"/><Setter Property="AutomationProperties.HelpText" Value="Page Down shows the rest of the text. Page Up goes back."/></Trigger>
       </Style.Triggers>
     </Style>
+    <!-- the scroll view of all of Choose a model. The words of a marked model can fill the view, so that no control is completely in view where a person reads. Then the way back from the
+         view of the layouts gives this one the focus (Get-ModelFocus), and the arrows, Page Up and Page Down go on from that place. It can hold the focus only while it has it. So Tab does
+         not stop at it, and a press of the mouse on the words does not give it the focus. Its line is inside its edge, because the window ends there. -->
+    <Style x:Key="ViewFocus">
+      <Setter Property="Control.Template"><Setter.Value><ControlTemplate>
+        <Rectangle Margin="3" Stroke="#FFC79A" StrokeThickness="2" RadiusX="10" RadiusY="10" SnapsToDevicePixels="True"/>
+      </ControlTemplate></Setter.Value></Setter>
+    </Style>
+    <Style x:Key="ViewScroll" TargetType="ScrollViewer">
+      <Setter Property="Focusable" Value="False"/><Setter Property="IsTabStop" Value="False"/><Setter Property="FocusVisualStyle" Value="{StaticResource ViewFocus}"/>
+      <Style.Triggers>
+        <Trigger Property="IsFocused" Value="True"><Setter Property="Focusable" Value="True"/><Setter Property="AutomationProperties.Name" Value="Choose a model"/><Setter Property="AutomationProperties.HelpText" Value="Page Up and Page Down move this view. Tab goes to its controls."/></Trigger>
+      </Style.Triggers>
+    </Style>
     <!-- an entry of Quick actions, with its line over it, and a row of Choose a model -->
     <Style x:Key="ActionRow" TargetType="Button">
       <Setter Property="FocusVisualStyle" Value="{StaticResource ShellFocus}"/><Setter Property="Foreground" Value="{StaticResource Text}"/><Setter Property="Cursor" Value="Hand"/><Setter Property="MinHeight" Value="60"/>
@@ -1812,7 +1826,7 @@ function Get-Models([string]$dir, [switch]$LocalList) {
            Developer, beside the task or below it (Set-ViewFit). The marked model is beside the list, or below it where the window is narrow (Set-ModelFit). Beside each other the two
            scroll by themselves, so Choose a model scrolls as a whole only for what is below them. -->
       <Grid x:Name="ModelView" Visibility="Collapsed" Background="{StaticResource Bg}">
-        <ScrollViewer x:Name="ModelScroll" VerticalScrollBarVisibility="Disabled" Focusable="False"><Grid Margin="26,22,12,8">
+        <ScrollViewer x:Name="ModelScroll" Style="{StaticResource ViewScroll}" VerticalScrollBarVisibility="Disabled"><Grid Margin="26,22,12,8">
         <Grid.RowDefinitions><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions><Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
         <Grid x:Name="ModelViewPart">
           <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
@@ -2556,10 +2570,11 @@ function Select-WorkspaceLayout([string]$name) {
     try { Save-WorkspaceLayout } catch { Add-Log 'The new layout is on, but it was not saved: Forge could not read or write the settings file.' }
 }
 
-# The view of the three layouts lies over the open page. The page stays open, but Tab does not go into it. The page of the
+# The view of the three layouts lies over the open page. The page stays open, but Tab, Ctrl+Tab and the arrows do not go into it. The page of the
 # server in Chat is a window of its own and would show over this view, so its holder is hidden until the view closes.
 $script:layoutViewPage = $null
 $script:layoutViewKeep = $null      # the own values that the open view changed, as they were: a value that was not set is cleared again
+$script:layoutViewBack = $null      # the choice of a model that the view was opened over, and the control that gets the focus after that choice
 function Set-LayoutViewValue($item, $property, $value) {
     $script:layoutViewKeep += , @($item, $property, $item.ReadLocalValue($property))
     $item.SetValue($property, $value)
@@ -2569,7 +2584,11 @@ function Set-ViewRules {
     $script:layoutViewKeep = @()
     Set-LayoutViewValue $ui.ChatHost ([Windows.UIElement]::VisibilityProperty) ([Windows.Visibility]::Hidden)
     $script:layoutViewPage = @(@($script:pages.Values) + 'PageHome' | Where-Object { $ui[$_].Visibility -eq 'Visible' } | ForEach-Object { $ui[$_] })[0]
-    if ($script:layoutViewPage) { Set-LayoutViewValue $script:layoutViewPage ([Windows.Input.KeyboardNavigation]::TabNavigationProperty) ([Windows.Input.KeyboardNavigationMode]::None) }
+    if (-not $script:layoutViewPage) { return }
+    # WPF has a rule for Tab, one for Ctrl+Tab and one for the arrows, and each of them can lead into the page behind the view
+    foreach ($rule in [Windows.Input.KeyboardNavigation]::TabNavigationProperty, [Windows.Input.KeyboardNavigation]::ControlTabNavigationProperty, [Windows.Input.KeyboardNavigation]::DirectionalNavigationProperty) {
+        Set-LayoutViewValue $script:layoutViewPage $rule ([Windows.Input.KeyboardNavigationMode]::None)
+    }
 }
 function Reset-ViewRules {
     foreach ($part in $script:layoutViewKeep) {
@@ -2579,6 +2598,8 @@ function Reset-ViewRules {
 }
 function Open-LayoutView {
     if ($ui.LayoutView.Visibility -eq 'Visible') { Close-LayoutView; return }
+    # a person can compare the layouts while a choice of a model is not done yet. It waits here until this view closes, and then its search has the focus, or what is in view of it (Find).
+    $script:layoutViewBack = if ($script:homeView -ceq 'model') { @{ From = $script:homeViewFrom; Task = (Get-HomeViewBack) + @{ Find = $true } } }
     Hide-HomeView
     $ui.LayoutView.Visibility = 'Visible'
     Set-ViewRules
@@ -2586,13 +2607,16 @@ function Open-LayoutView {
     Update-LayoutViewFit
     Set-ShellFocus $ui["Use$($script:workspaceLayout)"]
 }
-# -Leave: another page opens now, so the focus does not go back to the button of the view.
+# -Leave: another page opens now, so the focus does not go back to the button of the view, and no choice of a model comes back.
 function Close-LayoutView([switch]$Leave) {
     if ($ui.LayoutView.Visibility -ne 'Visible') { return }
+    $back = $script:layoutViewBack; $script:layoutViewBack = $null
     $ui.LayoutView.Visibility = 'Collapsed'
     Reset-ViewRules
     Set-ViewDetails
-    if ($Leave) { Repair-ShellFocus } else { Set-ShellFocus $ui.LayoutViewBtn }
+    if ($Leave) { Repair-ShellFocus; return }
+    if ($back) { Open-HomeView 'model' $back.From $back.Task; if ($script:homeView) { return } }
+    Set-ShellFocus $ui.LayoutViewBtn
 }
 
 # What the first button of Home does now.
@@ -2619,13 +2643,14 @@ function Get-HomeNumber([string]$text, [string]$empty = 'default', [string]$word
     return 'not valid'
 }
 # The settings of the next start that Developer shows, in the order of its rows: the option of llama-server and its value. A value is a checked number, a fixed
-# word, 'default' for an empty box, or 'not valid'. So nothing that the user typed goes further from here.
+# word, 'default' for an option that a start leaves out, or 'not valid'. So nothing that the user typed goes further from here. A start always gives the first
+# three options (Get-CoreArgs), so a blank box of these is not valid. Only the slots are left out with a blank box.
 function Get-HomeSettings {
     $slots = $script:tune | Where-Object { $_.Name -ceq 'Parallel' }; $port = Get-PortNumber
     return [ordered]@{
-        context = '-c', (Get-HomeNumber $ui.CtxBox.Text)
-        'GPU layers' = '-ngl', (Get-HomeNumber $ui.NglBox.Text 'default' 'auto|all' -1)
-        threads = '-t', (Get-HomeNumber $ui.ThreadsBox.Text 'default' '' -1)
+        context = '-c', (Get-HomeNumber $ui.CtxBox.Text 'not valid')
+        'GPU layers' = '-ngl', (Get-HomeNumber $ui.NglBox.Text 'not valid' 'auto|all' -1)
+        threads = '-t', (Get-HomeNumber $ui.ThreadsBox.Text 'not valid' '' -1)
         slots = $slots.Flag, (Get-HomeNumber $ui.T_Parallel.Text 'default' '' $slots.Min $slots.Max)
         port = '--port', $(if ($port) { [string]$port } else { 'not valid' })
     }
@@ -2649,8 +2674,11 @@ function Update-Home {
         elseif ($busy) { 'Busy'; '#3D3013' } elseif (-not $any) { 'No model yet'; '#2A2F38' } elseif (-not $model) { 'No model selected'; '#2A2F38' } else { 'Ready to start'; '#173A2B' }
     $ui.HomeChipText.Text = $chip
     if ([string]$ui.HomeChip.Background -ne "#FF$($color.Substring(1))") { $ui.HomeChip.Background = [Windows.Media.BrushConverter]::new().ConvertFromString($color) }
-    $ui.HomeModelName.Text = if ($model) { if ($model.Name) { [string]$model.Name } else { [string]$model.Label } } elseif ($any) { 'No model selected' } else { 'No model yet' }
-    $facts = Get-HomeModelFacts $model
+    # While a server runs, Home names the model of its start, not the one that is selected for the next start. The model is not known when another program started the
+    # server, or when the extra options of the start name another one, and Forge does not ask for it.
+    $shown = if (-not $runs) { $model } elseif (-not $script:external -and $script:lastLaunch.For -ceq 'Start') { $script:lastLaunch.Model }
+    $ui.HomeModelName.Text = if ($shown) { if ($shown.Name) { [string]$shown.Name } else { [string]$shown.Label } } elseif ($runs) { 'Unknown model' } elseif ($any) { 'No model selected' } else { 'No model yet' }
+    $facts = Get-HomeModelFacts $shown
     $ui.HomeModelFacts.Text = $facts; $ui.HomeModelFacts.Visibility = if ($facts) { 'Visible' } else { 'Collapsed' }
     $next = switch ($action) {
         'models' { 'Find a model that fits this computer and download it. Then Forge can start it.' }
@@ -2889,7 +2917,25 @@ function Get-ViewScrolls {
     [void]$ui.ModelList.ApplyTemplate()
     return $ui.ModelScroll, [Windows.Media.VisualTreeHelper]::GetChild($ui.ModelList, 0), $ui.ModelMarkScroll
 }
-# The open task as Details leaves it: the search with its caret, the marked model, the saved records that it shows and the place of each scroll view
+# True when a person can use a control of the open view and sees all of it: no scroll view around it cuts it above or below. New scroll places count from the next layout on.
+function Test-ViewSeen($item) {
+    if (-not $item -or -not $item.IsEnabled -or -not (Test-ShellShown $item)) { return $false }
+    foreach ($scroll in Get-ViewScrolls) {
+        if (-not $scroll.IsAncestorOf($item)) { continue }
+        $top = $item.TranslatePoint([Windows.Point]::new(0, 0), $scroll).Y
+        if ($top -lt -1 -or $top + $item.ActualHeight -gt $scroll.ViewportHeight + 1) { return $false }
+    }
+    return $true
+}
+# What gets the focus when a choice of a model comes back from the view of the layouts with its scroll places. A person must see where the focus is, so it is the first of these that is
+# completely in view: the search, the marked row, the list, the buttons, and Details of Developer. A row without a mark never gets it. A window with the keyboard brings the control with
+# the focus into view, so for one that is in view nothing moves. When none is, it is the scroll view of the whole choice: it moves nothing, and its keys go on from this place (ViewScroll).
+function Get-ModelFocus {
+    $ui.ModelView.UpdateLayout()
+    foreach ($item in $ui.ModelFind, $ui.ModelList.SelectedItem, $ui.ModelList, $ui.ModelUseHold.Child, $ui.ModelCancelHold.Child, $ui.ViewMemoryHold.Child) { if (Test-ViewSeen $item) { return $item } }
+    return $ui.ModelScroll
+}
+# The open task as Details or the view of the layouts leaves it: the search with its caret, the marked model, the saved records that it shows and the place of each scroll view
 function Get-HomeViewBack {
     $find = Get-ViewFirst
     return @{ Kind = $script:homeView; Title = @{ model = 'Choose a model'; actions = 'Quick actions'; activity = 'Activity' }[$script:homeView]; Text = [string]$find.Text; Start = [int]$find.SelectionStart; Length = [int]$find.SelectionLength
@@ -2924,7 +2970,7 @@ function Open-HomeView([string]$kind, $from = $null, $back = $null) {
     $first = if ($hold) { $hold.Child } elseif ($kind -ceq 'model') { $ui.ModelBox } else { $ui.ActionsFind }
     if ($script:homeView -ceq $kind) { Set-ShellFocus $first; return }
     if ($script:homeView) { $from = $script:homeViewFrom; Hide-HomeView }
-    elseif ($ui.LayoutView.Visibility -eq 'Visible') { $from = $ui.LayoutViewBtn; $ui.LayoutView.Visibility = 'Collapsed'; Reset-ViewRules }
+    elseif ($ui.LayoutView.Visibility -eq 'Visible') { $from = $ui.LayoutViewBtn; $ui.LayoutView.Visibility = 'Collapsed'; Reset-ViewRules; $script:layoutViewBack = $null }
     elseif (-not $from) { $from = [Windows.Input.FocusManager]::GetFocusedElement($win) }
     if ($kind -ceq 'model') { $ui.ModelBox.IsDropDownOpen = $false }      # also a list that was only asked for
     $script:homeView = $kind; $script:homeViewAt = [Environment]::TickCount; $script:homeViewId = [pscustomobject]@{ Since = $script:homeViewAt }; $script:homeViewFrom = $from
@@ -2966,7 +3012,7 @@ function Open-HomeView([string]$kind, $from = $null, $back = $null) {
         if ($find -is [Windows.Controls.TextBox]) { $find.Text = $back.Text; $find.Select($back.Start, $back.Length) }
         Update-HomeView
         $i = 0; foreach ($scroll in Get-ViewScrolls) { $scroll.ScrollToVerticalOffset($back.Places[$i++]) }
-        Set-ViewFocus; return
+        if ($back.Find) { Set-ShellFocus (Get-ModelFocus) } else { Set-ViewFocus }; return
     }
     Update-HomeView
     Set-ShellFocus $(if ($hold) { $hold.Child } else { $first })
@@ -3065,8 +3111,10 @@ function Update-ModelRows {
         $script:homeViewDraws = $true
         try {
             $list.Items.Clear()
+            # The descriptions and the models of the search are in the order of the box. So each description is compared with one model only: the next one of the search.
+            $next = 0
             foreach ($about in $script:homeViewRows.Words) {
-                $model = $about.Model; if (-not @($shown | Where-Object { [object]::ReferenceEquals($_, $model) }).Count) { continue }
+                $model = $about.Model; if ($next -ge $shown.Count -or -not [object]::ReferenceEquals($shown[$next], $model)) { continue }; $next++
                 $at = $list.Items.Add((New-ModelRow $about ([object]::ReferenceEquals($model, $now))))
                 if ($mark -and [object]::ReferenceEquals($model, $mark)) { $list.SelectedIndex = $at; $script:homeViewMark = $mark }
             }
@@ -3314,6 +3362,9 @@ function Get-ActivityLaunch {
         'stopped' { 'Stopped before the model was loaded' }
         'timeout' { 'Failed, the load took too long' }
         'same' { 'No new load was needed' }
+        'nokey' { 'Failed, the API key check did not pass' }
+        'nostart' { 'Failed, the program did not start' }
+        'other' { 'Failed, Forge could not verify the server that answered' }
         default { 'State not known' }
     }
     # the record of a start is changed in place, so its phase is kept as a word of its own
@@ -3573,7 +3624,14 @@ function Update-HomeMemory {
 $script:homeMemoryQuery = {
     param([string]$tool)
     $answer = [pscustomobject]@{ At = [datetime]::UtcNow; Gpu = $null; Commit = $null; Ram = $null }
-    if ($tool) { try { $answer.Gpu = [string[]]@(& $tool '--query-gpu=index,name,memory.used,memory.total' '--format=csv,noheader,nounits' 2>$null) } catch { } }
+    # The rows of the tool count only after the exit code 0, because a query that fails can give a good first row. PowerShell puts the code in the global variable of
+    # this runspace. It is emptied before the call and read right after it, so the code of another program never stands for it.
+    if ($tool) {
+        try {
+            $global:LASTEXITCODE = $null; $rows = [string[]]@(& $tool '--query-gpu=index,name,memory.used,memory.total' '--format=csv,noheader,nounits' 2>$null)
+            if ($global:LASTEXITCODE -eq 0) { $answer.Gpu = $rows }
+        } catch { }
+    }
     try {
         $found = @(Get-CimInstance Win32_PerfFormattedData_PerfOS_Memory -Property CommittedBytes, CommitLimit -OperationTimeoutSec 10 -ErrorAction Stop)
         if ($found.Count -eq 1) { $answer.Commit = [pscustomobject]@{ CommittedBytes = $found[0].CommittedBytes; CommitLimit = $found[0].CommitLimit } }
@@ -3759,7 +3817,10 @@ function Update-HomeParts {
         $ui.HomeSpeedTitle.Text = if ($speed) { 'Last speed test' } else { 'Speed' }
         $ui.HomeSpeedRate.Text = if ($speed) { $speed.Rate } else { '' }
         foreach ($line in $ui.HomeSpeedRate, $ui.HomeSpeedUnit) { $line.Visibility = if ($speed) { 'Visible' } else { 'Collapsed' } }
-        $ui.HomeSpeedText.Text = if (-not $speed) { 'No speed test yet. Test speed opens the page for one.' } elseif ($speed.Model) { "The best result, with $($speed.Model)" } else { 'The best result of this session' }
+        # with no result: a test runs, or the last one gave none, or this session had no test yet
+        $ui.HomeSpeedText.Text = if ($speed.Model) { "The best result, with $($speed.Model)" } elseif ($speed) { 'The best result of this session' }
+            elseif ($script:speedTest) { 'The speed test runs now. The Performance page shows its steps.' } elseif ($script:speedFor) { 'The last speed test gave no usable result. The Performance page says why.' }
+            else { 'No speed test yet. Test speed opens the page for one.' }
         Show-HomeSpeedReplies $(if ($speed) { Get-SpeedReplies })
     }
 }
@@ -3998,6 +4059,15 @@ function Test-ToolsOn($list) {
     }
     return $false
 }
+# True when a start gets another model than the one of the model box: one more -m, an address, a repository or a preset with a model, in the extra options.
+# The list of a start begins with -m and the model of the box.
+function Test-OtherModel($list) {
+    foreach ($t in @($list | Select-Object -Skip 2)) {
+        $name = ("$t".Trim('"', "'") -split '=', 2)[0].Replace('_', '-')
+        if ($name -cmatch '^-{1,2}(m|model|mu|model-url|hf|hfr|hf-repo|dr|docker-repo|(embd|fim|gpt-oss|vision)-.+-(default|spec))$') { return $true }
+    }
+    return $false
+}
 
 # Ask the running server itself. This also covers tools turned on by a config.ini file or by
 # MCP servers, which the options and the environment do not show.
@@ -4211,6 +4281,8 @@ function Get-LargestPrograms([int]$count = 2) {
 # the cause. The question is asked one time for a start; the speed test gives it to the record of each of its loads.
 # GpuTookMiB: the GPU memory that the server of Start took at Ready (Show-GpuTook).
 # Id: a mark of this one start with nothing in it, so another part can know the start again and not keep its record.
+# Model: only the record of a start of the server has it: the item of the model box that it loads, so Home can name it. A start whose extra options name another
+# model has none.
 $script:lastLaunch = $null
 $script:launchProblems = @()
 function New-LaunchRecord([string]$For, [string]$Arguments, $Facts, [string]$Which = '') {
@@ -4228,9 +4300,11 @@ function Add-LaunchLine([string]$line) {
     $r = $script:lastLaunch
     if ($r -and $r.Result -eq 'loading' -and $r.FitLines.Count -lt 300 -and $line -match 'MiB|layers to GPU|failed to fit') { $r.FitLines.Add($line) }
 }
-# the end of the load: ready, exited (with its cause) or stopped by the user. Only a record that still loads changes.
-function Set-LaunchResult([string]$For, [string]$Result, $ExitCode = $null, $Failure = $null) {
-    $r = $script:lastLaunch
+# The end of the load: ready, exited (with its cause), stopped by the user, same (the set needs no new load) or timeout. Three ends are failures that Forge finds, with
+# no code of a program: nokey (the check of the API key did not pass), nostart (the program did not start) and other (Forge could not verify the server
+# that answered). Only a record that still loads changes. Work that can end late gives the record of its own load, so a newer record stays as it is.
+function Set-LaunchResult([string]$For, [string]$Result, $ExitCode = $null, $Failure = $null, $Record = $script:lastLaunch) {
+    $r = $Record
     if (-not $r -or $r.For -ne $For -or $r.Result -ne 'loading') { return }
     $r.Result = $Result; $r.ExitCode = $ExitCode; $r.Failure = $Failure
     $r.Seconds = [Math]::Round(((Get-Date).ToUniversalTime() - $r.When).TotalSeconds, 1)
@@ -4249,7 +4323,8 @@ function Format-LastLaunch {
     if ($f) { $lines.Add("before: GPU $(& $gb $f.GpuFreeMiB $f.GpuTotalMiB), commit $(& $gb $f.CommitFreeMiB $f.CommitLimitMiB), RAM $(& $gb $f.RamFreeMiB $f.RamTotalMiB)") }
     foreach ($q in $r.Problems) { $lines.Add("question: $q (answer: start anyway)") }
     $secs = if ($null -ne $r.Seconds) { " after $($r.Seconds.ToString([Globalization.CultureInfo]::InvariantCulture)) s" } else { '' }
-    $lines.Add('result: ' + $(switch ($r.Result) { 'exited' { "exited with code $($r.ExitCode)$secs" } 'ready' { "ready$secs" } 'stopped' { "stopped by the user$secs" } 'same' { "stopped by Forge: the placement of an earlier set$secs" } 'timeout' { 'did not load in 15 minutes' } default { 'still loading' } }))
+    $lines.Add('result: ' + $(switch ($r.Result) { 'exited' { "exited with code $($r.ExitCode)$secs" } 'ready' { "ready$secs" } 'stopped' { "stopped by the user$secs" } 'same' { "stopped by Forge: the placement of an earlier set$secs" } 'timeout' { 'did not load in 15 minutes' }
+        'nokey' { "stopped by Forge$($secs): the API key check did not pass" } 'nostart' { 'failed: the server program did not start' } 'other' { "stopped by Forge$($secs): the server that answered could not be verified" } default { 'still loading' } }))
     if ($r.Failure) {
         $lines.Add("cause: $($r.Failure.Text) $($r.Failure.Remedy)".TrimEnd())
         if ($r.Failure.Line -and $r.Failure.Line -cne $r.Failure.Text) { $lines.Add("first error: $($r.Failure.Line)") }
@@ -5086,6 +5161,7 @@ function Start-Server([switch]$FromHome, $FromView = $null) {
     $runner.Start($exe, [string[]]$a, (Split-Path $exe), $script:startKey)
     if ($runner.JobError) { Add-Log "Note: this server does not end by itself if Forge is ended by force ($($runner.JobError))." }
     New-LaunchRecord 'Start' (Format-CommandLine -MaskSecrets -Arguments $a) $script:startFacts
+    if (-not (Test-OtherModel $a)) { $script:lastLaunch | Add-Member NoteProperty Model $ui.ModelBox.SelectedItem }
     $script:startSnapshot = Get-StartSnapshot
     $script:loadStart = Get-Date
     $script:loadModel = if ($ui.ModelBox.SelectedItem) { [string]$ui.ModelBox.SelectedItem.Path } else { '' }
@@ -5468,13 +5544,16 @@ function Update-Status {
                 return
             }
             if (-not $script:external -and $script:keyRequired) {
+                $record = $script:lastLaunch     # the one of this start, also when the answer comes late
                 $probe = try { (Get-Text "http://127.0.0.1:$port/v1/models").Code } catch { 0 }
                 if ($probe -ne 401) {
-                    Add-Log "Stopped: an API key is required, but the server answered a request without one (HTTP $probe)."
+                    # no answer (0) proves nothing about the server, so the texts tell only that the check did not pass; the log has the status of a real answer
+                    Add-Log "Stopped: the API key check did not pass$(if ($probe) { " (HTTP $probe)" })."
                     $script:stopAsked = $true
+                    Set-LaunchResult 'Start' 'nokey' -Record $record
                     $runner.Stop()
                     Hide-Chat
-                    Set-State 'Failed' 'Stopped: key not enforced'
+                    Set-State 'Failed' 'Stopped: API key check failed'
                     return
                 }
                 Add-Log 'Checked: the server refuses a request without the key. The "Invalid API Key" line above is from this one check.'
@@ -6577,7 +6656,7 @@ function Start-SetupSource {
 
 # ---- Setup: the test, the starting settings and the report ----
 
-$script:test = $null              # the test that runs: Port, Model, Ngl, Started, Rows
+$script:test = $null              # the test that runs: Port, Model, Ngl, Started, Rows, Record (the launch record of its load)
 $script:testRows = @()
 $script:testSettings = $null
 $script:testCtx = 4096            # the context size of the test server; the test row names it
@@ -6708,7 +6787,8 @@ function Show-TestRows {
 }
 
 function Stop-SetupTest([string]$text, [bool]$passed) {
-    Set-LaunchResult 'SetupTest' 'stopped'
+    # the record of this test, not a newer one that has the place of the last load
+    Set-LaunchResult 'SetupTest' 'stopped' -Record $script:test.Record
     try { if ($script:testCts) { $script:testCts.Cancel() } } catch { }
     try { $script:testRunner.Stop() } catch { }
     $script:test = $null; $script:setupBusy = $false
@@ -6737,7 +6817,7 @@ function Start-SetupTest([string]$modelPath = '', [int]$ngl = -1) {
     catch { Add-TestRow 'failed' 'llama-server did not start' "$_"; Stop-SetupTest 'The test failed: the server program did not start.' $false; return }
     New-LaunchRecord 'SetupTest' ("`"$exe`" " + ((Get-TestArgs $modelPath $port $ngl $noAgent | ForEach-Object { if ($_ -match '\s') { '"' + $_ + '"' } else { $_ } }) -join ' ')) $facts
     $script:test = [pscustomobject]@{ Port = $port; Model = $modelPath; Ngl = $ngl; Started = Get-Date; Hw = $hw; LoadLog = [LoadLog]::new(); Facts = $facts
-        Offloaded = -1; Layers = 0; Ask = $null; Asked = $null }
+        Offloaded = -1; Layers = 0; Ask = $null; Asked = $null; Record = $script:lastLaunch }
     $script:setupBusy = $true
     $ui.SetupLog.Visibility = 'Visible'
     Update-SetupNext
@@ -6764,7 +6844,7 @@ function Update-SetupTest {
         try { $script:testRunner.WaitOutput(2000) } catch { }
         while ($script:testRunner.Lines.TryDequeue([ref]$line)) { $t.LoadLog.Add($line); Add-LaunchLine $line; $ui.SetupLog.AppendText($line + "`r`n") }
         $failNow = Get-LoadFailure $t.LoadLog $script:testRunner.ExitCode $t.Facts
-        Set-LaunchResult 'SetupTest' 'exited' $script:testRunner.ExitCode $failNow
+        Set-LaunchResult 'SetupTest' 'exited' $script:testRunner.ExitCode $failNow -Record $t.Record
         Add-TestRow 'failed' 'The server stopped before the model was ready' (Format-LoadFailure $failNow)
         Stop-SetupTest 'The test failed. The log below has the reason.' $false; return
     }
@@ -6772,12 +6852,13 @@ function Update-SetupTest {
     if ($secs -gt 900) { Set-LaunchResult 'SetupTest' 'timeout'; Add-TestRow 'failed' 'The model did not load in 15 minutes' ''; Stop-SetupTest 'The test failed: the load took too long.' $false; return }
     $h = Get-LlamaHealth ([string]$t.Port)
     if ($h -ne 'ready') { $ui.SetupText.Text = "The test loads the model... $secs s"; return }
-    Set-LaunchResult 'SetupTest' 'ready'
-    # the answer must come from the server that this test started
-    $owner = Get-PortOwner ([string]$t.Port)
+    # the load is a good one only when the answer comes from the server that this test started
+    $record = $script:lastLaunch; $owner = Get-PortOwner ([string]$t.Port)
     if (-not $owner.Found -or -not $owner.Proc -or $owner.Proc.Id -ne $script:testRunner.P.Id) {
-        Add-TestRow 'failed' 'Another program answered on the test port' ''; Stop-SetupTest 'The test failed: another program uses the test port. Run the test again.' $false; return
+        Set-LaunchResult 'SetupTest' 'other' -Record $record
+        Add-TestRow 'failed' 'Forge could not verify the server that answered' ''; Stop-SetupTest 'The test failed: Forge could not verify the server that answered. Run the test again.' $false; return
     }
+    Set-LaunchResult 'SetupTest' 'ready' -Record $record
     Add-TestRow 'ok' 'The model loaded' "$secs seconds"
     # the server says itself whether it has tools: a config.ini or an MCP setting can turn them on
     $toolsCode = try { (Get-Text "http://127.0.0.1:$($t.Port)/tools").Code } catch { 0 }
@@ -6964,14 +7045,15 @@ function New-SpeedTestState([string]$exe, [string]$model, [string]$ctx, [string[
 # one row of the table. $readings: the speeds of the questions (the first is the warm-up), for the lowest and highest.
 # Replies keeps the others in the order they came, for Home (Get-SpeedFast). All readings become numbers before the first is left out:
 # Select-Object passes no empty value on, and then the next reply would take its place.
-function New-SpeedResultRow($set, [bool]$loaded, [string]$why, [double]$gen = 0, [double]$prompt = 0, [double]$mib = 0, $fit = $null, $readings = @(), [switch]$Same) {
+# -Unverified marks a load whose server Forge could not verify. The texts ask this mark and never the words of the reason: the error of a program can begin with the same words.
+function New-SpeedResultRow($set, [bool]$loaded, [string]$why, [double]$gen = 0, [double]$prompt = 0, [double]$mib = 0, $fit = $null, $readings = @(), [switch]$Same, [switch]$Unverified) {
     $r = [SpeedRow]::new(); $r.Set = $set; $r.Loaded = $loaded; $r.Gen = $gen; $r.Prompt = $prompt; $r.GpuMiB = $mib; $r.Fit = $fit; $r.SamePlacement = [bool]$Same
     $counted = @(@($readings) | Select-Object -Skip 1)
     if ($counted.Count) { $r.GenLow = ($counted | Measure-Object -Minimum).Minimum; $r.GenHigh = ($counted | Measure-Object -Maximum).Maximum } else { $r.GenLow = $gen; $r.GenHigh = $gen }
-    return [pscustomobject]@{ R = $r; Label = [SpeedPlan]::Label($set); Loaded = $loaded; Why = $why; Gen = $gen; Prompt = $prompt; GpuGB = [Math]::Round($mib / 1024, 1); Placement = [SpeedPlan]::Placement($r); Replies = [double[]]@([double[]]@($readings) | Select-Object -Skip 1) }
+    return [pscustomobject]@{ R = $r; Label = [SpeedPlan]::Label($set); Loaded = $loaded; Unverified = [bool]$Unverified; Why = $why; Gen = $gen; Prompt = $prompt; GpuGB = [Math]::Round($mib / 1024, 1); Placement = [SpeedPlan]::Placement($r); Replies = [double[]]@([double[]]@($readings) | Select-Object -Skip 1) }
 }
-function Add-SpeedRow($set, [bool]$loaded, [string]$why, [double]$gen = 0, [double]$prompt = 0, [double]$mib = 0, $fit = $null, $readings = @(), [switch]$Same) {
-    $row = New-SpeedResultRow $set $loaded $why $gen $prompt $mib $fit $readings -Same:$Same
+function Add-SpeedRow($set, [bool]$loaded, [string]$why, [double]$gen = 0, [double]$prompt = 0, [double]$mib = 0, $fit = $null, $readings = @(), [switch]$Same, [switch]$Unverified) {
+    $row = New-SpeedResultRow $set $loaded $why $gen $prompt $mib $fit $readings -Same:$Same -Unverified:$Unverified
     $script:speedTest.Plan.Add($row.R); $script:speedTest.Rows.Add($row)
 }
 function Start-SpeedTest {
@@ -7019,8 +7101,9 @@ function Start-NextSpeedLoad {
     $spArgs = Get-SpeedArgs $t.Base $t.Port $set $t.NoAgent
     $script:launchProblems = @($t.Problems)     # the one question of the test, in the record of each load
     New-LaunchRecord 'SpeedTest' ("`"$($t.Exe)`" " + (($spArgs | ForEach-Object { if ($_ -match '\s') { '"' + $_ + '"' } else { $_ } }) -join ' ')) $t.Facts "load $($t.Load) of at most $([SpeedPlan]::MaxLoads)"
+    $record = $script:lastLaunch
     try { $script:testRunner.Start($t.Exe, $spArgs, (Split-Path $t.Exe), '', (Get-TestEnv)) }
-    catch { Add-SpeedRow $set $false "the server did not start: $_"; Start-NextSpeedLoad; return }
+    catch { Set-LaunchResult 'SpeedTest' 'nostart' -Record $record; Add-SpeedRow $set $false "the server did not start: $_"; Start-NextSpeedLoad; return }
     Show-SpeedTable "Load $($t.Load) of at most $([SpeedPlan]::MaxLoads)..."
 }
 # runs on the 300 ms timer while the speed test runs
@@ -7074,10 +7157,13 @@ function Update-SpeedTest {
     }
     if ($secs -gt 900) { Set-LaunchResult 'SpeedTest' 'timeout'; Add-SpeedRow $set $false 'it did not load in 15 minutes'; Start-NextSpeedLoad; return }
     if ((Get-LlamaHealth ([string]$t.Port)) -ne 'ready') { Show-SpeedTable "${n}: $secs s"; return }
-    Set-LaunchResult 'SpeedTest' 'ready'
-    # the answer must come from the server that this test started
-    $owner = Get-PortOwner ([string]$t.Port)
-    if (-not $owner.Found -or -not $owner.Proc -or $owner.Proc.Id -ne $script:testRunner.P.Id) { Add-SpeedRow $set $false 'another program answered on the test port'; Start-NextSpeedLoad; return }
+    # the load is a good one only when the answer comes from the server that this test started
+    $record = $script:lastLaunch; $owner = Get-PortOwner ([string]$t.Port)
+    if (-not $owner.Found -or -not $owner.Proc -or $owner.Proc.Id -ne $script:testRunner.P.Id) {
+        Set-LaunchResult 'SpeedTest' 'other' -Record $record
+        Add-SpeedRow $set $false 'stopped: Forge could not verify the server that answered' -Unverified; Start-NextSpeedLoad; return
+    }
+    Set-LaunchResult 'SpeedTest' 'ready' -Record $record
     # Tools off: only an answer of 403 at /tools says so, as for the Setup test. Any other answer stops the whole
     # test before a question (Codex review F5): a config.ini with MCP servers can turn tools on.
     $toolsRow = Get-TestToolsRow $(try { (Get-Text "http://127.0.0.1:$($t.Port)/tools").Code } catch { 0 })
@@ -7107,9 +7193,11 @@ function Complete-SpeedTest([string]$text = 'The test is complete.', [switch]$St
     # with no marked set, the summary says whether a set loaded: a set that loaded and gave no speed (a question that
     # failed) names its reason (nit 6 of the review of 25a830f). It never says that the sets loaded: some may not have.
     # A measured row whose answers gave the speed 0 has no reason: then the sentence says that.
+    # A load whose server Forge could not verify does not prove that the set did not load: then the sentence says that.
     $noSpeed = @($t.Rows | Where-Object { $_.Loaded -and $_.Gen -le 0 })
     $done = if ($Stopped) { $text } elseif ($script:speedBest) { "$text The marked set (>) is the best one that loaded. Use these settings writes it on this page.$(if ($note) { ' ' + $note })" }
             elseif ($noSpeed.Count) { "$text No set gave a speed. $(if ($noSpeed[0].Why) { "The test question failed: $($noSpeed[0].Why.TrimEnd('.'))." } else { 'The answers of the test question gave a speed of 0.' })" }
+            elseif (@($t.Rows | Where-Object Unverified).Count) { "$text No set gave a speed. Forge could not verify the server that answered. Run the test again." }
             else { "$text No set loaded at this context size." }
     $script:speedDoneText = if ($t.Note) { "$done $($t.Note)" } else { $done }
     Show-SpeedTable $script:speedDoneText $t
@@ -7155,7 +7243,10 @@ function Get-SpeedTableRows($t) {
     foreach ($r in $t.Rows) {
         $head = $(if ($r -eq $best) { '> ' } else { '  ' }) + ('{0,-36}' -f $r.Label)
         $values = @(); $reason = ''
+        # a load that Forge stopped says so, and not that the set did not load: the placement of an earlier set, or a server that Forge could not verify.
+        # The error of a program that ended stays as it is, whatever its first words are.
         if ($r.R.SamePlacement) { $line = "$head stopped: $($r.Why)" -replace 'stopped: stopped: ', 'stopped: ' }
+        elseif ($r.Unverified) { $line = "$head $($r.Why)" }
         elseif (-not $r.Loaded) { $line = "$head did not load: $($r.Why)" }
         elseif ($r.Gen -le 0) { $line = "$head loaded, no speed: $($r.Why)" }
         else {
@@ -41734,7 +41825,8 @@ if ($SelfTest) {
             $plotExample = @{ Said = 900, 34, 26; Prompt = 500; MiB = 8000 }, @{ Said = 100, 27, 25; Prompt = 900; MiB = 3000 }
             $plotA = 'auto, 1024 MiB free'; $plotB = 'auto, 512 MiB free'
             # What Home must show: the speed of the recommended setting, both settings, and the two replies with 0 for a missing one. Without replies
-            # it is the old part with no chart, and nothing at all means that there is no result.
+            # it is the old part with no chart, and nothing at all means that this session had no test yet. With a word of $plotNone it is the state
+            # that the word names: a test runs, or the last one gave no result.
             $plotWant = { param($replies, [string]$rate, [string]$fast, [string]$pick = $fast, [string]$model = $plotModel, [string]$ctx = '4096') @{ Replies = @($replies); Rate = $rate; Fast = $fast; Pick = $pick; Model = $model; Ctx = $ctx } }
             # The two sentences that Home may say when the recommended setting is not the fastest one: both have a reading of their GPU memory and the
             # recommended one has less, or the fastest one has no reading.
@@ -41746,10 +41838,11 @@ if ($SelfTest) {
                     Marks = @($shapes | Where-Object { $_.Fill -and $_.ActualWidth -ge 4 -and $_.ActualWidth -le 16 -and [Math]::Abs($_.ActualWidth - $_.ActualHeight) -le 1 })
                     Base = @($parts | Where-Object { (($_ -is [Windows.Controls.Border] -and $_.Background) -or ($_ -is [Windows.Shapes.Shape] -and $_.Fill)) -and $_.ActualHeight -le 2 -and $_.ActualWidth -ge 100 }) }
             }
+            $plotNone = @{ runs = 'The speed test runs now. The Performance page shows its steps.'; ended = 'The last speed test gave no usable result. The Performance page says why.' }
             $plotIs = { param($card, $want, [string]$at)
                 if (-not $card -or -not (Test-WShown $card)) { return "$($at): the part of the last speed test is not in view" }
                 $root.UpdateLayout(); $see = & $plotSee $card; $said = @($see.Texts | ForEach-Object { $_.Name -replace '\s+', ' ' }); $drawn = $see.Marks.Count + $see.Lines.Count + $see.Base.Count
-                $words = @(if ($want) { 'Last speed test'; $want.Rate; 'tokens / sec'; if ($want.Model) { "The best result, with $($want.Model)" } else { 'The best result of this session' } } else { 'Speed'; 'No speed test yet. Test speed opens the page for one.' })
+                $words = @(if ($want -is [string]) { 'Speed'; $plotNone[$want] } elseif ($want) { 'Last speed test'; $want.Rate; 'tokens / sec'; if ($want.Model) { "The best result, with $($want.Model)" } else { 'The best result of this session' } } else { 'Speed'; 'No speed test yet. Test speed opens the page for one.' })
                 if (-not $want -or -not $want.Replies) {
                     if (($said -join '|') -cne ($words -join '|') -or $drawn) { "$($at): shows [$($said -join ' | ')] and $drawn drawn parts, want only [$($words -join ' | ')]" }
                     return
@@ -41839,7 +41932,7 @@ if ($SelfTest) {
                 $script:speedFor = [pscustomobject]@{ Model = [string]$ui.ModelBox.SelectedItem.Path; Ctx = '4096'; Mmproj = '' }; Update-Home; & $plotIs $ui.HomeSpeed @{ Rate = '26.0'; Model = $plotModel } 'an older result'
             } }
             Test-WCase 'W-V2-chart-run' 'a speed test from its button shows no reply while it runs, then the two measured replies of the fastest setting in the order they came beside the lower speed of the recommended setting, and saves nothing' { & $plotCase {
-                & $plotRun $plotExample 'the example' { if ($script:speedTest) { & $plotIs $ui.HomeSpeed $null 'while the test runs' } }
+                & $plotRun $plotExample 'the example' { if ($script:speedTest) { & $plotIs $ui.HomeSpeed 'runs' 'while the test runs' } }
                 if ($script:wLog.Plot.Starts -ne 4 -or $script:wLog.Writes.Count -ne 1) { "the test loaded $($script:wLog.Plot.Starts) times and the files were written $($script:wLog.Writes.Count) times, want 4 and 1 for the layout" }
                 & $plotIs $ui.HomeSpeed (& $plotWant (34, 26) '26.0' $plotA $plotB) 'the example'
             } }
@@ -41870,8 +41963,8 @@ if ($SelfTest) {
                     & $plotEnd $right; & $plotIs $ui.HomeSpeed $want "before $($trial[0])"; & $plotEnd @((& $plotRow 'A' 30 $trial[1] 8000), $right); & $plotIs $ui.HomeSpeed $old $trial[0]
                 }
                 & $plotEnd @((& $plotRow 'C' 99 (900, 99, 99) 1000 $false), (& $plotRow 'D' ([double]::NaN) (900, 98, 98) 1000), (& $plotRow 'E' 0 (900, 97, 97) 1000), $right); & $plotIs $ui.HomeSpeed $want 'rows without a speed'
-                & $plotEnd @((& $plotRow 'F' ([double]::PositiveInfinity) (900, 34, 26) 8000), $right); & $plotIs $ui.HomeSpeed $null 'a speed that is not finite'
-                & $plotRun @{ Said = 900, 34; Prompt = 500; MiB = 8000 } 'no speed in the last answer'; & $plotIs $ui.HomeSpeed $null 'no speed in the last answer'
+                & $plotEnd @((& $plotRow 'F' ([double]::PositiveInfinity) (900, 34, 26) 8000), $right); & $plotIs $ui.HomeSpeed 'ended' 'a speed that is not finite'
+                & $plotRun @{ Said = 900, 34; Prompt = 500; MiB = 8000 } 'no speed in the last answer'; & $plotIs $ui.HomeSpeed 'ended' 'no speed in the last answer'
                 & $plotRun @(@{ Said = 900, 34, 26; Prompt = 500; MiB = 8000 }, @{ Said = 100, 90; Prompt = 900; MiB = 3000 }) 'no speed in the last answer of the second setting'; & $plotIs $ui.HomeSpeed (& $plotWant (34, 26) '30.0' $plotA) 'no speed in the last answer of the second setting'
             } }
             Test-WCase 'W-V2-chart-source' 'the replies keep their numbers and their order when the lists of the test are emptied and changed after its end, also when the chart is drawn again' { & $plotCase {
@@ -41898,10 +41991,10 @@ if ($SelfTest) {
                 foreach ($way in 'cancelled', 'stopped', 'without a load') {
                     $script:wLog.Plot.Tools = 403; & $plotRun $plotExample "before a test that is $way"; & $plotIs $ui.HomeSpeed (& $plotWant (34, 26) '26.0' $plotA $plotB) "before a test that is $way"
                     & $plotRun $(if ($way -cne 'without a load') { $plotExample }) $way {
-                        if ($script:speedTest) { & $plotIs $ui.HomeSpeed $null "$way, while it runs" }
+                        if ($script:speedTest) { & $plotIs $ui.HomeSpeed 'runs' "$way, while it runs" }
                         if ($script:speedTest.Rows.Count -eq 1) { if ($way -ceq 'cancelled') { Invoke-WPress $ui.SpeedTestCancelBtn } elseif ($way -ceq 'stopped') { $script:wLog.Plot.Tools = 200 } }
                     }
-                    & $plotIs $ui.HomeSpeed $null $way; if ($script:speedBest) { "$($way): the test left a result" }
+                    & $plotIs $ui.HomeSpeed 'ended' $way; if ($script:speedBest) { "$($way): the test left a result" }
                     if ($ui.SpeedTestText.Text -cne $plotEnds[$way][0]) { "$($way): the page does not have the words of this end" }
                     if ([string]$script:lastLaunch.Result -cne $plotEnds[$way][1] -or $script:testRunner.Running) { "$($way): the last start has another result, or its program still runs" }
                 }
@@ -41942,7 +42035,7 @@ if ($SelfTest) {
                     @(Compare-WWork $before) + @(Get-WCallProblems $to $file) | ForEach-Object { "$from to $($to): $_" }; if (-not [object]::ReferenceEquals($best, $script:speedBest) -or -not [object]::ReferenceEquals($for, $script:speedFor)) { "$from to $($to): the result is another one" }
                 } }
                 $next = [Collections.Generic.Queue[string]]::new([string[]]('Simple', 'Developer', 'Normal', 'Developer', 'Simple', 'Normal', 'Developer', 'Simple')); $no = @(Select-WLayout 'Developer'); if ($no) { return $no }
-                & $plotRun $plotExample 'a test with changes' { if ($script:speedTest -and $next.Count) { $test = $script:speedTest; $to = $next.Dequeue(); Select-WLayout $to; & $look $null "$to while the test runs"; if (-not [object]::ReferenceEquals($test, $script:speedTest)) { "$($to): the test is another one" } } }
+                & $plotRun $plotExample 'a test with changes' { if ($script:speedTest -and $next.Count) { $test = $script:speedTest; $to = $next.Dequeue(); Select-WLayout $to; & $look 'runs' "$to while the test runs"; if (-not [object]::ReferenceEquals($test, $script:speedTest)) { "$($to): the test is another one" } } }
                 if ($next.Count) { 'the test ended before all changes' }; Select-WLayout 'Developer'; & $look $want 'after a test with changes'
             } }
             Test-WCase 'W-V2-chart-look' 'in a small, a middle and a large window the points, their line and all words are whole, painted, readable and in their places, also with long names of the settings and the model' { & $plotCase {
@@ -42195,9 +42288,9 @@ if ($SelfTest) {
                 $script:speedBest = $best; $script:speedFor = $for; Update-Home; & $plotIs $ui.HomeSpeed $gap 'drawn again'; $sample = Show-SampleSpeedTest
                 try { Update-Home; & $plotIs $ui.HomeSpeed (& $whyWant $plotWhy[0] (32.1, 32.6) '30.2' 'auto, 1024 MiB free, -ub 2048' 'auto, 1024 MiB free, KV q8_0') 'the sample' } finally { Reset-SampleSpeedTest $sample }
                 Update-Home; & $plotIs $ui.HomeSpeed $gap 'after the sample'
-                & $plotRun $plotExample 'a new test' { if ($script:speedTest) { & $plotIs $ui.HomeSpeed $null 'while a new test runs' } }; & $plotIs $ui.HomeSpeed (& $whyWant $plotWhy[0] (34, 26) '26.0' $plotA $plotB) 'after a new test'
+                & $plotRun $plotExample 'a new test' { if ($script:speedTest) { & $plotIs $ui.HomeSpeed 'runs' 'while a new test runs' } }; & $plotIs $ui.HomeSpeed (& $whyWant $plotWhy[0] (34, 26) '26.0' $plotA $plotB) 'after a new test'
                 & $whyEnd ('A', 30, 34, 26, 2000); & $plotIs $ui.HomeSpeed (& $whyWant '' (34, 26) '30.0' $whyA) 'one setting is both'; & $whyEnd ('A', 30, 34, 26, 8000); & $plotIs $ui.HomeSpeed $less 'two settings again'
-                & $plotRun $plotExample 'a cancelled test' { if ($script:speedTest.Rows.Count -eq 1) { Invoke-WPress $ui.SpeedTestCancelBtn } }; & $plotIs $ui.HomeSpeed $null 'after a cancel'
+                & $plotRun $plotExample 'a cancelled test' { if ($script:speedTest.Rows.Count -eq 1) { Invoke-WPress $ui.SpeedTestCancelBtn } }; & $plotIs $ui.HomeSpeed 'ended' 'after a cancel'
             } }
             Test-WCase 'W-V2-reason-look' 'in the smallest and in a large window the sentence is whole, readable and close below the two replies in the same part, and the page scrolls to it' { & $plotCase {
                 foreach ($trial in @(@('less memory', 8000, $plotWhy[0]), @('no reading', -1, $plotWhy[1]))) { & $whyEnd ('A', 30, 34, 26, $trial[1]); foreach ($size in @(984, 601), @(1440, 920)) {
@@ -42402,7 +42495,7 @@ if ($SelfTest) {
 
             Test-WCase 'W-V2-inspector-preview' 'the inspector of Developer shows the values of the next start as options in the order of its rows, with a label and in letters of one width, names the settings that it leaves out, and says that this is not the whole command' { & $asideCase {
                 $no = @(& $hubWith 'Developer' @()); if ($no) { return $no }; Clear-WCalls
-                foreach ($trial in @(@('the first values', @('4096', 'auto', '2', '', '8080')), @('all five', @('32768', '33', '12', '4', '8081')), @('the largest and the least', @('131072', 'all', '-1', '256', '65535')), @('only the port', @('', '', '', '', '1234')))) { & $asideType $trial[1] $trial[1] $trial[0] }
+                foreach ($trial in @(@('the first values', @('4096', 'auto', '2', '', '8080')), @('all five', @('32768', '33', '12', '4', '8081')), @('the largest and the least', @('131072', 'all', '-1', '256', '65535')), @('only the port', @('', '', '', '', '1234'), @('!', '!', '!', '', '1234')))) { & $asideType $trial[1] $trial[-1] $trial[0] }
                 & $asideType @('4096', 'auto', '2', '', '8080') @('4096', 'auto', '2', '', '8080') 'the first values again'; $texts = @(Get-WControls $ui.HomeDetails ([Windows.Controls.TextBlock]) | ForEach-Object Control)
                 if (-not @($texts | Where-Object { $_.Text -ceq 'Preview of the next start' }).Count) { 'the preview has no label [Preview of the next start]' }; if (-not @($texts | Where-Object { $_.Text -cmatch '\bnot the whole command\b' }).Count) { 'nothing says that the preview is not the whole command' }
                 foreach ($line in $texts | Where-Object { $_.Text -cmatch '(^|\s)--?[A-Za-z]' }) {
@@ -42412,9 +42505,9 @@ if ($SelfTest) {
             } }
             Test-WCase 'W-V2-inspector-guard' 'a value that is missing or not valid is left out with its reason and never shown as it was typed, a valid one is shown in one form, and no key, no path, no other option and nothing else that was typed is in a text, a name, a help text, a tip or a value of the inspector, also not in a part that is hidden' { & $asideCase {
                 $no = @(& $hubWith 'Developer' @()); if ($no) { return $no }; Clear-WCalls; $usual = '4096', 'auto', '2', '4', '8080'; $other = -join [char[]](0x664, 0x660, 0x669, 0x666)
-                foreach ($trial in @(@(0, '', '', 'nothing'), @(0, '0', '0', '0'), @(0, ' 04096 ', '4096', 'a 0 and spaces around'), @(0, '-5', '!', 'less than 0'), @(0, '8k', '!', 'a letter'), @(0, $other, '!', 'digits of another script'), @(0, '12345678901', '!', '11 digits'), @(0, '4096 --host 0.0.0.0', '!', 'another option'),
-                    @(1, '', '', 'nothing'), @(1, 'ALL', 'all', 'large letters'), @(1, '007', '7', 'two 0'), @(1, '-1', '-1', 'the least number'), @(1, '-2', '!', 'too small'), @(1, 'auto,all', '!', 'two words'), @(1, "auto`n--api-key $hubSecret", '!', 'a second line'), @(1, $hubPrivate, '!', 'a path'),
-                    @(2, '', '', 'nothing'), @(2, '+8', '!', 'a sign'), @(2, '8.5', '!', 'a part of a number'), @(2, $hubSecret, '!', 'a key'), @(3, '1', '1', 'the least number'), @(3, '04', '4', 'a 0'), @(3, '0', '!', '0'), @(3, '257', '!', 'too large'), @(3, '-1', '!', 'less than 0'),
+                foreach ($trial in @(@(0, '', '!', 'nothing'), @(0, '0', '0', '0'), @(0, ' 04096 ', '4096', 'a 0 and spaces around'), @(0, '-5', '!', 'less than 0'), @(0, '8k', '!', 'a letter'), @(0, $other, '!', 'digits of another script'), @(0, '12345678901', '!', '11 digits'), @(0, '4096 --host 0.0.0.0', '!', 'another option'),
+                    @(1, '', '!', 'nothing'), @(1, 'ALL', 'all', 'large letters'), @(1, '007', '7', 'two 0'), @(1, '-1', '-1', 'the least number'), @(1, '-2', '!', 'too small'), @(1, 'auto,all', '!', 'two words'), @(1, "auto`n--api-key $hubSecret", '!', 'a second line'), @(1, $hubPrivate, '!', 'a path'),
+                    @(2, '', '!', 'nothing'), @(2, '+8', '!', 'a sign'), @(2, '8.5', '!', 'a part of a number'), @(2, $hubSecret, '!', 'a key'), @(3, '1', '1', 'the least number'), @(3, '04', '4', 'a 0'), @(3, '0', '!', '0'), @(3, '257', '!', 'too large'), @(3, '-1', '!', 'less than 0'),
                     @(4, '', '!', 'nothing'), @(4, '08080', '8080', 'a 0'), @(4, '0', '!', '0'), @(4, '70000', '!', 'too large'), @(4, '8080@made-up-value-92', '!', 'a host'))) {
                     $typed = @($usual); $typed[$trial[0]] = $trial[1]; $want = @($usual); $want[$trial[0]] = $trial[2]; & $asideType $typed $want "$(@($asideSettings.Keys)[$trial[0]]), $($trial[3])"
                 }
@@ -44189,6 +44282,1022 @@ if ($SelfTest) {
             foreach ($line in $asideNote) { "W-V2-inspector measure: $line" }
             foreach ($line in $whyNote) { "W-V2-reason measure: $line" }
             foreach ($line in $v1Note | Select-Object -Unique) { "W-V1 rest and paint measure: $line" }
+
+            # ---- 14. findings 4, 5, 3 and 8 of the review of Home (W-R4, W-R5, W-R3 and W-R8) ----
+            # Each case goes the real way through Forge: the first button of Home, the stop, the test of Setup, the speed test with its cancel, and the turns of the
+            # timers. Only the edges are made up: the program, the port with its owner, and the answers. So no server starts and no request goes out. What is read
+            # after it is the record of the load, its copy, the row of Home and Activity.
+            # Who holds the port of a load: the program that Forge started for it, or one of three answers that prove nothing
+            $revOwner = @{
+                right = [pscustomobject]@{ Found = $true; Proc = [pscustomobject]@{ Id = 4242; ProcessName = 'llama-server'; StartTime = [datetime]'2026-12-10T10:00:00' } }
+                'another program' = [pscustomobject]@{ Found = $true; Proc = [pscustomobject]@{ Id = 5151; ProcessName = 'llama-server'; StartTime = [datetime]'2026-12-10T09:00:00' } }
+                'no owner' = [pscustomobject]@{ Found = $false; Proc = $null }; 'an owner with no process' = [pscustomobject]@{ Found = $true; Proc = $null }
+            }
+            $revWrong = 'another program', 'no owner', 'an owner with no process'
+            # A newer record in the place of the one that the work of now belongs to. The edge that a case names makes it, one time.
+            $revSwap = { param([string]$edge) $rev = $script:wLog.Rev; if ($rev.Swap -ceq $edge) { $rev.Swap = ''; New-LaunchRecord $rev.SwapFor 'made-up' $null; $rev.Newer = $script:lastLaunch } }
+            # A made-up program for the server, for the test of Setup and for the loads of the speed test. Stops has what the record says at each stop. A load of the
+            # speed test with no answers left (part 11) does not start, and its error has a path and an option that nobody may see.
+            $revRunner = {
+                $one = [pscustomobject]@{ JobError = ''; Running = $false; ExitCode = 0; Lines = [Collections.Concurrent.ConcurrentQueue[string]]::new(); P = [pscustomobject]@{ Id = 4242; StartTime = [datetime]'2026-12-10T10:00:00' } }
+                $one.P | Add-Member ScriptMethod WaitForExit { return $true }
+                $one | Add-Member ScriptMethod Start {
+                    $this.Running = $true; $this.ExitCode = 0; $rev = $script:wLog.Rev; $plot = $script:wLog.Plot
+                    if ($plot) {
+                        $rev.Records.Add($script:lastLaunch); $plot.Starts++; $plot.At = 0; $plot.Now = if ($plot.Loads.Count) { $plot.Loads.Dequeue() }
+                        if (-not $plot.Now) { $this.Running = $false; & $rev.Make 'start'; throw 'a made-up failure at C:\made-up\private --made-up-option' }
+                        $this.Lines.Enqueue("load_tensors:        CUDA0 model buffer size = $($plot.Now.MiB).00 MiB")
+                    }
+                }
+                $one | Add-Member ScriptMethod Stop { $script:wLog.Rev.Stops.Add([string]$script:lastLaunch.Result); $this.Running = $false }
+                $one | Add-Member ScriptMethod WaitOutput { }
+                $one
+            }
+            # The edges. The list Said has what the record says each time when Forge looks who holds the port. The owners answer in their order, and the last one
+            # answers all later looks. Asks has each address that Forge asks, and Sent counts the questions to the model.
+            $revStand = @{
+                'Start-SetupTest' = $keep.Functions['Start-SetupTest']; 'Set-ServerExe' = { }; 'Test-ServerOption' = { return $true }; 'Get-FreePort' = { return 8123 }; 'Update-SetupNext' = { }
+                'Get-StartSettings' = { return [pscustomobject]@{ Ngl = 'auto'; Moe = '0'; Threads = 2 } }; 'Test-PortIsOurs' = { return $true }; 'Open-CheckedConnection' = { return [pscustomobject]@{ MadeUp = $true } }
+                'Update-Monitor' = { }; 'Update-GpuNumbers' = { }
+                'Get-PortOwner' = { $rev = $script:wLog.Rev; $rev.Said.Add([string]$script:lastLaunch.Result); & $rev.Make 'port'; $owners = @($rev.Owners); return $owners[[Math]::Min($rev.Said.Count, $owners.Count) - 1] }
+                'Get-Text' = { param([string]$url) $rev = $script:wLog.Rev; $rev.Asks.Add($url); & $rev.Make 'key'; return [pscustomobject]@{ Code = $(if ($url.EndsWith('/tools')) { $rev.Tools } else { $rev.Key }); Body = '' } }
+                'Start-TestQuestion' = {
+                    $rev = $script:wLog.Rev; $rev.Sent++; if ($script:wLog.Plot) { return (& $plotStand['Start-TestQuestion']) }
+                    $answer = [Net.Http.HttpResponseMessage]::new($rev.Reply); $answer.Content = [Net.Http.StringContent]::new('{"choices":[{"message":{"content":"made-up"}}],"timings":{"predicted_per_second":30}}')
+                    return [Threading.Tasks.Task]::FromResult($answer)
+                }
+            }
+            $revClear = { $rev = $script:wLog.Rev; foreach ($list in 'Records', 'Stops', 'Asks', 'Said') { $rev[$list].Clear() }; $rev.Sent = 0; $rev.Newer = $null }
+            $revCase = { param([scriptblock]$revBody)
+                $revKept = @{}; foreach ($revName in 'runner', 'testRunner', 'testCts', 'testRows', 'testSettings', 'tick', 'nvidiaSmi') { $revKept[$revName] = (Get-Variable -Name $revName -Scope Script).Value }
+                $revSeen = @(foreach ($revPart in $ui.SetupLog, $ui.SetupUseBtn, $ui.SetupTestPanel) { , @($revPart, $revPart.ReadLocalValue([Windows.UIElement]::VisibilityProperty)) })
+                try {
+                    $script:wLog.Rev = @{ Records = [Collections.Generic.List[object]]::new(); Stops = [Collections.Generic.List[string]]::new(); Asks = [Collections.Generic.List[string]]::new(); Said = [Collections.Generic.List[string]]::new()
+                        Owners = @($revOwner.right); Key = 401; Tools = 403; Reply = [Net.HttpStatusCode]::OK; Sent = 0; Swap = ''; SwapFor = ''; Newer = $null; Make = $revSwap }
+                    $script:runner = & $revRunner; $script:testRunner = & $revRunner; $script:testCts = $null; $script:testRows = @(); $script:testSettings = $null; $script:nvidiaSmi = $null
+                    Set-WSize 1344 861; & $hubCase { Use-WStandIn $revStand $revBody }
+                } finally {
+                    foreach ($revName in $revKept.Keys) { Set-Variable -Name $revName -Value $revKept[$revName] -Scope Script }
+                    $script:test = $null; Show-TestRows; Hide-Chat; $script:wLog.Remove('Rev')
+                    foreach ($revPart in $revSeen) { if ([object]::ReferenceEquals($revPart[1], [Windows.DependencyProperty]::UnsetValue)) { $revPart[0].ClearValue([Windows.UIElement]::VisibilityProperty) } else { $revPart[0].SetValue([Windows.UIElement]::VisibilityProperty, $revPart[1]) } }
+                }
+            }
+            # the same for the speed test, inside the case of its chart (part 11)
+            $revPlot = { param([scriptblock]$revPlotBody) & $revCase { & $plotCase { $script:testRunner = & $revRunner; Use-WStandIn $revStand $revPlotBody } } }
+            # a start of the server by the first button of Home, up to its load
+            $revStart = { param([string]$layout, [string]$extra = '')
+                $no = @(& $hubWith $layout @()); if ($no) { return $no }; $script:wLog.Ask = $false; $ui.ExtraBox.Text = $extra; & $revClear; Invoke-WPress (Find-WButton $primary[$layout])
+                if ($script:state -cne 'Loading' -or $script:lastLaunch.For -cne 'Start' -or $script:lastLaunch.Result -cne 'loading') { "$($layout): the start does not come to its load, the state is [$($script:state)]" }
+            }
+            # one turn of the timer of the server and one drawing of Home, with this answer of the health check
+            $revTurn = { param([string]$health) $script:wLog.Health = $health; [void]@(Update-Status); Update-Home }
+            # one speed test from its button to its end with these loads (part 11)
+            $revTest = { param($loads)
+                & $revClear; $rev = $script:wLog.Rev; $plot = $script:wLog.Plot; $plot.Starts = 0; $plot.Loads.Clear(); foreach ($load in $loads) { $plot.Loads.Enqueue($load) }; $script:wLog.Health = 'ready'; $script:wLog.Ask = $false
+                [void]@(Update-SpeedTestBtn; Invoke-WPress $ui.SpeedTestBtn; for ($turn = 0; $turn -lt 60 -and $script:speedTest; $turn++) { & $plotTick }; & $plotTick)
+                if ($script:speedTest -or -not $rev.Records.Count) { 'the speed test does not start or does not end' }
+            }
+            $revLine = { return @((Format-LastLaunch) -split '\r\n' -clike 'result: *') -join ' / ' }      # what the copied text says of the end
+            $revRow = { param([string]$title) return @(foreach ($i in 1..3) { if ((Test-WShown $ui["HomeDone$i"]) -and $ui["HomeDone$i"].Text -ceq $title) { $ui["HomeDoneText$i"].Text } }) -join ' / ' }
+            # what the one record with this title draws in Activity, without the text of a button
+            $revRecord = { param([string]$title) $root.UpdateLayout()
+                $found = @(foreach ($one in & $hubHolds (& $hubPart 'activity')) { if ((@(& $hubSeen $one $root 'all' | ForEach-Object Text) -join ' | ').Contains($title)) { @(& $hubSeen $one $root 'record' | ForEach-Object Text) -join ' | ' } })
+                if ($found.Count -eq 1) { return $found[0] }
+            }
+            # A load that Forge ended itself, or whose program did not start: the record keeps an end of its own with no code of a program. After more turns of the
+            # timers its copy, the row of Home and Activity all tell the cause. None of them says that it loads, was ready, was stopped by the user or ended with a
+            # code, and none has a text of an error, a path or an option.
+            $revCause = @{ key = '(?i)\bAPI key\b'; start = '(?i)\bdid not start\b'; owner = '(?i)\bcould not (be verified|verify)\b' }
+            $revNever = '(?i)loading|\bready\b|was loaded|by the user|\bcode\b|15 minutes|earlier set|made-up|private|[a-z]:\\|--'
+            $revEnded = { param($record, [string]$layout, [string]$title, [string]$cause, [string]$at)
+                $mark = $record.Id; if (-not $record.Result -or $record.Result -cin 'loading', 'ready', 'stopped', 'exited', 'timeout', 'same') { "$($at): the record says [$($record.Result)]" }
+                if ($null -ne $record.ExitCode -or $record.Failure) { "$($at): the record has a code or a cause that no program gave" }
+                & $revTurn 'none'; & $revTurn 'none'; $places = [ordered]@{ 'the copy' = (& $revLine); 'the row of Home' = (& $revRow $title) }
+                $no = @(& $hubOpen $layout 'activity'); if ($no) { return $no }; & $revTurn 'none'; $places['Activity'] = [string](& $revRecord $title); Invoke-WPress (& $hubButton 'activity' 'Workspace')
+                foreach ($place in $places.Keys) { $told = $places[$place]; if ($told -notmatch $revCause[$cause] -or $told -match $revNever -or ($place -cne 'the copy' -and $told -notmatch '(?i)\bfailed\b')) { "$($at): $place says [$told]" } }
+                if (-not [object]::ReferenceEquals($script:lastLaunch, $record) -or -not [object]::ReferenceEquals($record.Id, $mark)) { "$($at): the record is not kept" }
+            }
+            # an end that was there before, with its own words in the copy and in the row of Home
+            $revWords = { param([string]$copy, [string]$row, [string]$title = 'Last start of the server')
+                $told = & $revLine; if ($told -notmatch "^result: $copy\z") { "the copy says [$told], want [$copy]" }; $told = & $revRow $title; if (-not $told.StartsWith("$row. ")) { "the row of Home says [$told], want [$row]" }
+            }
+            # an end that comes late, when a newer record has the place of its own one
+            $revLate = { param($record, [string]$at) $newer = $script:wLog.Rev.Newer
+                if (-not $newer -or [object]::ReferenceEquals($newer, $record)) { return "$($at): there is no newer record" }
+                if ($record.Result -cin 'loading', 'ready') { "$($at): the record of the load that ended says [$($record.Result)]" }
+                if (-not [object]::ReferenceEquals($script:lastLaunch, $newer) -or $newer.Result -cne 'loading' -or $null -ne $newer.Seconds) { "$($at): the newer record says [$($newer.Result)], want [loading]" }
+            }
+            # the model of Home as a person sees it and as a screen reader gets it, its line of facts, and the first button
+            $revIs = { param([string]$model, [string]$facts, [string]$deed, [string]$at)
+                $root.UpdateLayout(); $head = $ui.HomeModelName; $told = if (Test-WShown $head) { $head.Text } else { '' }; if ($told -cne $model -or (Get-WName $head) -cne $model) { "$($at): the model is [$told], want [$model]" }
+                $told = if (Test-WShown $ui.HomeModelFacts) { $ui.HomeModelFacts.Text } else { '' }; if ($told -cne $facts -or $ui.HomeModelFacts.Text -cne $facts) { "$($at): the facts are [$told], want [$facts]" }
+                if (-not (Find-WButton $deed)) { "$($at): the first button is not [$deed]" }
+            }
+            $revNext = [pscustomobject]@{ Label = 'Made-Up-Other-Model-Q8_0  (7.5 GB, 1 part, vision)'; Path = $wBox + 'models\Made-Up-Other-Model-Q8_0.gguf'; Mmproj = $null; Name = 'Made-Up-Other-Model-Q8_0' }
+            # The speed test on Home of Developer when it has no result to show: the title, the words of its state, and no speed, unit, setting or chart
+            $revNone = @{ first = 'No speed test yet. Test speed opens the page for one.'; runs = 'The speed test runs now. The Performance page shows its steps.'; ended = 'The last speed test gave no usable result. The Performance page says why.' }
+            $revEmpty = { param([string]$phase, [string]$at)
+                if (-not (Test-WShown $ui.HomeSpeed)) { return "$($at): the part of the speed test is not in view" }; $root.UpdateLayout(); $see = & $plotSee $ui.HomeSpeed; $drawn = $see.Marks.Count + $see.Lines.Count + $see.Base.Count
+                $told = @($see.Texts | ForEach-Object { $_.Name -replace '\s+', ' ' }) -join ' | '; $want = "Speed | $($revNone[$phase])"; if ($told -cne $want -or $drawn) { "$($at): shows [$told] and $drawn drawn parts, want only [$want]" }
+            }
+
+            # Finding 4: the end of a start that Forge refuses because of the key, and of a load of the speed test whose program does not start
+            Test-WCase 'W-R4-key' 'a server that answers without the key, or gives that check no answer, is stopped as before, and the record of its start ends before the stop as a failure of that check: in the record, its copy, the row of Home and Activity, also after more turns of the timers' { & $revCase {
+                foreach ($trial in @('an answer without the key', 200, 'Developer'), @('no answer', 0, 'Normal')) {
+                    $at = $trial[0]; $no = @(& $revStart $trial[2]); if ($no) { return $no }; $rev = $script:wLog.Rev; $rev.Key = $trial[1]; $record = $script:lastLaunch; & $revTurn 'ready'
+                    if ($script:state -cne 'Failed' -or $ui.StateText.Text -cne 'Stopped: API key check failed' -or -not $script:stopAsked -or $rev.Stops.Count -ne 1 -or $script:wLog.Calls -ccontains 'Open-Chat') { "$($at): the server is not stopped as before" }
+                    if ($rev.Stops -ccontains 'loading') { "$($at): the server is stopped while its record still loads" }
+                    & $revEnded $record $trial[2] 'Last start of the server' 'key' $at
+                }
+            } }
+            Test-WCase 'W-R4-start' 'a program of the speed test that does not start ends the record of its load before the next load or the end of the test, as the only load and as the last one after a load that worked: the record, its copy, the row of Home and Activity tell it with nothing of the error, and the page keeps its row' { & $revPlot {
+                foreach ($trial in @('the only load', 1), @('the last load', 4)) {
+                    $at = $trial[0]; $count = $trial[1]; $rev = $script:wLog.Rev; $no = @(& $revTest @(if ($count -gt 1) { $plotExample[0] })); if ($no) { return $no }
+                    if ($rev.Records.Count -ne $count) { return "$($at): the test loaded $($rev.Records.Count) times, want $count" }; $record = $rev.Records[$count - 1]
+                    if ($rev.Stops -ccontains 'loading') { "$($at): the next load or the end of the test comes while a record still loads" }
+                    $ends = @($rev.Records | ForEach-Object { [string]$_.Result }); if ($ends -ccontains 'loading' -or @($ends -ceq 'ready').Count -ne [int]($count -gt 1)) { "$($at): the loads ended with [$($ends -join ', ')]" }
+                    & $revEnded $record 'Developer' 'Last load for the speed test' 'start' $at
+                    if ((Format-LastLaunch) -match 'made-up failure|made-up-option') { "$($at): the copy has a text of the error" }
+                    if (-not $ui.SpeedTestBox.Text.Contains('did not load: the server did not start: ')) { "$($at): the page has no row for the load" }
+                }
+            } }
+            Test-WCase 'W-R4-late' 'an end that comes late closes the record of its own load and leaves the newer one that took its place as it is: after the check of the key, and after a program that does not start' {
+                & $revCase {
+                    $no = @(& $revStart 'Normal'); if ($no) { return $no }; $rev = $script:wLog.Rev; $rev.Key = 200; $rev.Swap = 'key'; $rev.SwapFor = 'Start'; $record = $script:lastLaunch
+                    & $revTurn 'ready'; & $revLate $record 'the check of the key'
+                }
+                & $revPlot { $rev = $script:wLog.Rev; $rev.Swap = 'start'; $rev.SwapFor = 'SpeedTest'; $no = @(& $revTest @()); if ($no) { return $no }; & $revLate $rev.Records[0] 'a program that does not start' }
+            }
+            Test-WCase 'W-R4-next' 'a start after a refused key has a record of its own, the old one stays as it ended, and the other ends keep their words: ready, stopped by the user, ended with a code, and no load in 15 minutes' { & $revCase {
+                $no = @(& $revStart 'Normal'); if ($no) { return $no }; $rev = $script:wLog.Rev; $rev.Key = 200; $old = $script:lastLaunch; & $revTurn 'ready'; & $revTurn 'none'; $rev.Key = 401; $was = "$($old.Result)|$($old.Seconds)|$($old.ExitCode)"
+                $again = { $script:wLog.Health = 'none'; Invoke-WPress (Find-WButton $primary.Normal); if ($script:state -cne 'Loading' -or $script:lastLaunch.Result -cne 'loading') { "the next start does not come to its load, the state is [$($script:state)]" } }
+                $no = @(& $again); if ($no) { return $no }; $record = $script:lastLaunch; if ([object]::ReferenceEquals($record, $old) -or [object]::ReferenceEquals($record.Id, $old.Id)) { return 'the next start has no record of its own' }
+                & $revWords 'still loading' 'Loading the model'; & $revTurn 'ready'; & $revWords 'ready after [\d.]+ s' 'Ready'
+                if ("$($old.Result)|$($old.Seconds)|$($old.ExitCode)" -cne $was) { 'the next start changed the record of the refused one' }
+                Invoke-WPress $ui.StopBtn; & $revWords 'ready after [\d.]+ s' 'Became ready. It does not run now'
+                $no = @(& $again); if ($no) { return $no }; Invoke-WPress $ui.StopBtn; & $revWords 'stopped by the user after [\d.]+ s' 'Stopped before the model was loaded'
+                $no = @(& $again); if ($no) { return $no }; $script:runner.Running = $false; $script:runner.ExitCode = 7; & $revTurn 'none'; & $revWords 'exited with code 7 after [\d.]+ s' 'Failed with code 7'
+                Start-SetupTest; if (-not $script:test) { return 'the test of Setup does not start' }; $script:test.Started = (Get-Date).AddSeconds(-901); Update-SetupTest; Update-Home
+                & $revWords 'did not load in 15 minutes' 'Failed, the load took too long' 'Last load for the test of Setup'
+            } }
+
+            # Finding 5: a load of the two tests is good only when the port showed the program that the test started
+            Test-WCase 'W-R5-setup' 'the test of Setup calls its load ready only after the port showed the server of this test, and asks it one question; another program, a port with no owner and an owner with no process end the record as a failure, with no request and no question, and nothing calls that load a good one' { & $revCase {
+                foreach ($way in @('right') + $revWrong) {
+                    $no = @(& $hubWith 'Normal' @()); if ($no) { return $no }; & $revClear; $rev = $script:wLog.Rev; $rev.Owners = @($revOwner[$way]); Start-SetupTest
+                    $record = $script:lastLaunch; if (-not $script:test -or $record.For -cne 'SetupTest') { return "$($way): the test of Setup does not start" }
+                    foreach ($health in 'loading', 'ready') { $script:wLog.Health = $health; if ($record.Result -cne 'loading') { "$($way): the record says [$($record.Result)] before the server answers" }; Update-SetupTest }
+                    if (($rev.Said -join ',') -cne 'loading') { "$($way): the record says [$($rev.Said -join ', ')] when Forge looks who holds the port, want [loading]" }
+                    if ($way -ceq 'right') {
+                        if ($record.Result -cne 'ready' -or $rev.Sent -ne 1 -or ($rev.Asks -join ',') -cne 'http://127.0.0.1:8123/tools') { "$($way): the record says [$($record.Result)], with $($rev.Sent) questions and the requests [$($rev.Asks -join ', ')]" }
+                        Update-SetupTest; Update-Home; if ($script:test -or $ui.SetupText.Text -cne 'The test passed. This computer runs the model.') { "$($way): the test did not pass, it says [$($ui.SetupText.Text)]" }
+                        & $revWords 'ready after [\d.]+ s' 'The model was loaded' 'Last load for the test of Setup'; continue
+                    }
+                    if ($rev.Sent -or $rev.Asks.Count) { "$($way): Forge sent $($rev.Sent) questions and $($rev.Asks.Count) requests" }
+                    if ($script:test -or $rev.Stops.Count -ne 1 -or $rev.Stops -ccontains 'loading' -or $ui.SetupText.Text -cne 'The test failed: Forge could not verify the server that answered. Run the test again.') { "$($way): the test did not end as before" }
+                    & $revEnded $record 'Normal' 'Last load for the test of Setup' 'owner' $way
+                }
+            } }
+            Test-WCase 'W-R5-speed' 'the speed test calls a load ready only after the port showed the server of this load: one good load, then another program, no owner and an owner with no process at the last load end three records as failures with no request and no question, and the result of the good load stays' { & $revPlot {
+                $rev = $script:wLog.Rev; $rev.Owners = @($revOwner.right) + @($revWrong | ForEach-Object { $revOwner[$_] }); $no = @(& $revTest @($plotExample[0], $plotExample[1], $plotExample[0], $plotExample[0])); if ($no) { return $no }
+                if ($rev.Records.Count -ne 4) { return "the test loaded $($rev.Records.Count) times, want 4" }; $record = $rev.Records[3]
+                if (($rev.Said -join ',') -cne 'loading,loading,loading,loading') { "the records say [$($rev.Said -join ', ')] when Forge looks who holds the port, want [loading] each time" }
+                $ends = @($rev.Records | ForEach-Object { [string]$_.Result }); if ($ends[0] -cne 'ready' -or $ends[1..3] -ccontains 'loading' -or $ends[1..3] -ccontains 'ready') { "the loads ended with [$($ends -join ', ')], want ready and three failures" }
+                if ($rev.Sent -ne 3 -or ($rev.Asks -join ',') -cne 'http://127.0.0.1:8123/tools') { "Forge sent $($rev.Sent) questions and the requests [$($rev.Asks -join ', ')], want the three questions and the one request of the good load" }
+                if ([regex]::Matches($ui.SpeedTestBox.Text, 'stopped: Forge could not verify the server that answered').Count -ne 3) { 'the page does not have the three rows' }
+                & $revEnded $record 'Developer' 'Last load for the speed test' 'owner' 'the last load'; & $plotIs $ui.HomeSpeed (& $plotWant (34, 26) '30.0' $plotA) 'the result of the good load'
+                $rev.Owners = @($revOwner['another program']); $rev.Swap = 'port'; $rev.SwapFor = 'SpeedTest'; $no = @(& $revTest $plotExample[0]); if ($no) { return $no }; & $revLate $rev.Records[0] 'a look at the port'
+            } }
+            Test-WCase 'W-R5-kept' 'a load of the right server stays a good one when its tools are on or its question fails, in the test of Setup and in the speed test' {
+                & $revCase {
+                    foreach ($trial in @('tools that are on', 200, 0), @('a question that fails', 403, 1)) {
+                        $at = "Setup, $($trial[0])"; $no = @(& $hubWith 'Normal' @()); if ($no) { return $no }; & $revClear; $rev = $script:wLog.Rev; $rev.Tools = $trial[1]; $rev.Reply = [Net.HttpStatusCode]::InternalServerError; Start-SetupTest
+                        $record = $script:lastLaunch; $script:wLog.Health = 'ready'; Update-SetupTest; Update-SetupTest; Update-Home; if ($script:test -or $record.Result -cne 'ready' -or $rev.Sent -ne $trial[2]) { "$($at): the record says [$($record.Result)], with $($rev.Sent) questions" }
+                        & $revWords 'ready after [\d.]+ s' 'The model was loaded' 'Last load for the test of Setup'
+                    }
+                }
+                & $revPlot {
+                    foreach ($trial in @('tools that are on', 200, 0), @('a question that fails', 403, 1)) {
+                        $at = "Speed test, $($trial[0])"; $rev = $script:wLog.Rev; $rev.Tools = $trial[1]; $no = @(& $revTest @{ Said = @(); Prompt = 500; MiB = 8000 }); if ($no) { return $no }
+                        if ($rev.Records.Count -ne 1 -or $rev.Records[0].Result -cne 'ready' -or $rev.Sent -ne $trial[2]) { "$($at): the record says [$($rev.Records[0].Result)], with $($rev.Sent) questions" }
+                        & $revWords 'ready after [\d.]+ s' 'The model was loaded' 'Last load for the speed test'
+                    }
+                }
+            }
+
+            # Finding 3: the model that Home names while a server runs
+            foreach ($layout in $layouts) {
+                Test-WCase "W-R3-out-$layout" "in $layout the model of a server from outside is unknown on Home while it loads and when it is ready, with a model selected, with none selected and with none there; no fact of a model of this PC stands beside it, and Forge asks that server for no more than before" { & $revCase {
+                    $kinds = [ordered]@{ 'a model is selected' = $plotModel, 'Q4_K_M, 4.2 GB', $primary[$layout]; 'no model is selected' = 'No model selected', '', $primary[$layout]; 'there is no model' = 'No model yet', '', 'Find a model' }
+                    foreach ($kind in $kinds.Keys) {
+                        $no = @(& $hubWith $layout @()); if ($no) { return $no }; & $revClear; $rev = $script:wLog.Rev; $rev.Owners = @($revOwner['another program']); $rest = $kinds[$kind]
+                        if ($kind -ceq 'no model is selected') { $ui.ModelBox.SelectedIndex = -1 } elseif ($kind -ceq 'there is no model') { $ui.ModelBox.Items.Clear() }; Update-Home; Clear-WCalls
+                        foreach ($health in 'loading', 'ready') {
+                            & $revTurn $health; if (-not $script:external -or $script:state -ine $health) { return "$($kind): Forge does not take the server from outside, the state is [$($script:state)]" }
+                            & $revIs 'Unknown model' '' $running[$layout] "$kind, $health"; if ((Get-WHomeText).Contains($plotModel)) { "$kind, $($health): Home names a model of this PC" }
+                        }
+                        $did = $script:wLog.Calls -join ','; if ($did -cne 'Get-LlamaHealth,progress,Get-LlamaHealth,Open-Chat' -or ($rev.Asks -join ',') -cne 'http://127.0.0.1:8080/tools') { "$($kind): Forge did [$did] with the requests [$($rev.Asks -join ', ')]" }
+                        & $revTurn 'none'; & $revIs $rest[0] $rest[1] $rest[2] "$kind, after that server is gone"
+                    }
+                } }
+                Test-WCase "W-R3-own-$layout" "in $layout Home names the model that the server of this window has, also when another one or none is selected for the next start, and after the stop the one that is selected" { & $revCase {
+                    $no = @(& $revStart $layout; if ($layout -ceq 'Simple') { Open-WPage 'Home' }); if ($no) { return $no }; [void]$ui.ModelBox.Items.Add($revNext); Set-WFile $revNext.Path 'made-up'
+                    $facts = 'Q4_K_M, 4.2 GB'; $nextFacts = 'Q8_0, 7.5 GB, reads pictures'; $deed = $running[$layout]; & $revIs $plotModel $facts $deed 'while it loads'
+                    $ui.ModelBox.SelectedIndex = 2; & $revIs $plotModel $facts $deed 'while it loads, with another model selected'
+                    & $revTurn 'ready'; if ($script:state -cne 'Ready') { return "the server does not become ready, the state is [$($script:state)]" }; & $revIs $plotModel $facts $deed 'when it is ready, with another model selected'
+                    $ui.ModelBox.SelectedIndex = -1; & $revIs $plotModel $facts $deed 'when it is ready, with no model selected'; $ui.ModelBox.SelectedIndex = 2
+                    Invoke-WPress $ui.StopBtn; if ($script:state -cne 'Stopped') { return "the stop does not work, the state is [$($script:state)]" }; & $revIs $revNext.Name $nextFacts $primary[$layout] 'after the stop'
+                    $script:wLog.Health = 'none'; Invoke-WPress (Find-WButton $primary[$layout]); if ($script:state -cne 'Loading') { return "the next start does not come to its load, the state is [$($script:state)]" }; if ($layout -ceq 'Simple') { Open-WPage 'Home' }
+                    $ui.ModelBox.SelectedIndex = 0; & $revIs $revNext.Name $nextFacts $deed 'after the next start, with the first model selected'
+                } }
+            }
+            Test-WCase 'W-R3-extra' 'a start whose extra options name a model of their own has an unknown model on Home, and with other extra options it has the selected one' { & $revCase {
+                foreach ($trial in @('-m C:\made-up\other.gguf', $false), @('--hf_repo made-up/other', $false), @('--slots', $true)) {
+                    $no = @(& $revStart 'Normal' $trial[0]); if ($no) { return $no }; if ($trial[1]) { & $revIs $plotModel 'Q4_K_M, 4.2 GB' $running.Normal $trial[0] } else { & $revIs 'Unknown model' '' $running.Normal $trial[0] }
+                }
+            } }
+
+            # Finding 8: the four phases of the speed test on Home of Developer
+            Test-WCase 'W-R8-states' 'Home of Developer tells a session with no speed test, a test that runs, one that ended with no usable result and a result from each other: after a cancel, a load that fails, an answer with no speed and tools that are on, and again after each of them, with no chart, speed or setting of an earlier test' { & $plotCase {
+                & $revEmpty 'first' 'a session with no test'; $good = @{ Said = 900, 34, 26; Prompt = 500; MiB = 8000 }; $want = & $plotWant (34, 26) '30.0' $plotA
+                $ways = [ordered]@{ 'a test that is cancelled' = $good; 'a test whose load fails' = @(); 'a test whose answer has no speed' = @{ Said = @(); Prompt = 500; MiB = 8000 }; 'a test with tools that are on' = $good }
+                foreach ($way in $ways.Keys) {
+                    $script:wLog.Plot.Tools = 403; & $plotRun $good "a good test before $way" { if ($script:speedTest) { & $revEmpty 'runs' "a good test before $way, while it runs" } }; & $plotIs $ui.HomeSpeed $want "a good test before $way"
+                    $script:wLog.Plot.Tools = if ($way -clike '*tools*') { 200 } else { 403 }
+                    & $plotRun $ways[$way] $way { if ($script:speedTest) { & $revEmpty 'runs' "$way, while it runs"; if ($way -clike '*cancelled') { Invoke-WPress $ui.SpeedTestCancelBtn } } }
+                    if ($script:speedBest -or -not $script:speedFor) { "$($way): the test has a result, or it did not end" }; foreach ($turn in 1, 2) { & $plotTick; & $revEmpty 'ended' $way }
+                }
+                & $plotEnd (& $plotRow 'F' ([double]::PositiveInfinity) (900, 34, 26) 8000); & $revEmpty 'ended' 'a speed that is not finite'
+            } }
+
+            # ---- 15. what a failed check proves, and whose record a test of Setup ends (W-R4-told, W-R5-told and W-R5-late) ----
+            # These cases go the way of part 14, with the real log. A check of the key that did not pass proves only that: when no answer came, nobody knows if the
+            # server takes a request without the key. A port with no owner, or an owner with no process, proves no other program. So each text tells what Forge
+            # knows and no more. A text in Key is the error that the request for the check of the key ends with.
+            $toldStand = @{ 'Get-Text' = { param([string]$url) $rev = $script:wLog.Rev; if ($rev.Key -is [string]) { $rev.Asks.Add($url); throw $rev.Key }; return (& $revStand['Get-Text'] $url) } }
+            $toldIs = { param([string]$text, [string]$says, [string]$never, [string]$what) if ($text -notmatch $says -or $text -match $never) { "$what says [$text]" } }
+            $toldKey = '(?i)\bAPI key check (did not pass|failed)\b'; $toldKeyNever = '(?i)enforce|refus|accept|answer|request|require|without|made-up|private'; $toldPortNever = '(?i)another|did not load|no set loaded'
+            Test-WCase 'W-R4-told' 'after a check of the API key that did not pass, the state, the log and the copy tell only that: with no answer, with an error of the request, and with a status other than 401; only the log has the status, and only one that the server gave. The server is stopped after the end of its record as before, Home keeps its words, and with 401 the start becomes ready' { & $revCase { Use-WStandIn $toldStand {
+                foreach ($trial in @('no answer', 0), @('an error', 'a made-up failure at C:\made-up\private'), @('status 200', 200), @('status 403', 403), @('status 500', 500), @('status 401', 401)) {
+                    $at = $trial[0]; $no = @(& $revStart 'Normal'); if ($no) { return $no }; $rev = $script:wLog.Rev; $rev.Key = $trial[1]; $record = $script:lastLaunch; $toldFrom = $script:logLines.Count; & $revTurn 'ready'
+                    $toldLines = @($script:logLines | Select-Object -Skip $toldFrom); $toldLog = @($toldLines -clike 'Stopped:*') -join ' | '; $toldState = $ui.StateText.Text; $toldCopy = & $revLine
+                    if (-not $rev.Asks.Count -or $rev.Asks[0] -cne 'http://127.0.0.1:8080/v1/models') { "$($at): the key is not checked" }; if ($ui.HomeChipText.Text -cne $toldState) { "$($at): Home shows the state [$($ui.HomeChipText.Text)]" }
+                    if ($at -ceq 'status 401') {
+                        if ($script:state -cne 'Ready' -or $toldState -cne 'Ready' -or $record.Result -cne 'ready' -or $rev.Stops.Count -or $toldCopy -notmatch '^result: ready after [\d.]+ s\z') { "$($at): the start does not become ready" }
+                        if ($toldLog -or @($toldLines -clike 'Checked: the server refuses a request without the key.*').Count -ne 1) { "$($at): the log says [$($toldLines -join ' | ')]" }; continue
+                    }
+                    if ($script:state -cne 'Failed' -or -not $script:stopAsked -or $rev.Stops.Count -ne 1 -or $rev.Stops -ccontains 'loading' -or $record.Result -cne 'nokey' -or $script:wLog.Calls -ccontains 'Open-Chat') { "$($at): the server is not stopped as before" }
+                    foreach ($toldOne in @($toldState, 'the state'), @($toldLog, 'the log'), @($toldCopy, 'the copy')) { & $toldIs $toldOne[0] $toldKey $toldKeyNever "$($at): $($toldOne[1])" }
+                    $want = if ($at -clike 'status *') { "HTTP $($trial[1])" } else { '' }; $toldSeen = @([regex]::Matches("$toldState | $toldLog | $toldCopy", '(?i)\bHTTP\b( \d+)?') | ForEach-Object Value) -join ', '; if ($toldSeen -cne $want) { "$($at): the texts have the status [$toldSeen], want [$want]" }
+                    $toldRow = [string](& $revRow 'Last start of the server'); if (-not $toldRow.StartsWith('Failed, the API key check did not pass. ')) { "$($at): the row of Home says [$toldRow]" }; if ("$toldState $toldLog $toldRow $(Format-LastLaunch)".Contains('made-up-key-0001')) { "$($at): a text has the key" }
+                }
+            } } }
+            Test-WCase 'W-R5-told-setup' 'in the test of Setup a port with no owner and an owner with no process bring a row and an end text that tell only that Forge could not verify the server. They and another program on the port tell to run the test again, and the test of the right server has nothing of it' { & $revCase {
+                foreach ($way in @('right') + $revWrong) {
+                    $no = @(& $hubWith 'Normal' @()); if ($no) { return $no }; & $revClear; $rev = $script:wLog.Rev; $rev.Owners = @($revOwner[$way]); Start-SetupTest; if (-not $script:test) { return "$($way): the test of Setup does not start" }
+                    $script:wLog.Health = 'ready'; Update-SetupTest; Update-SetupTest; $toldEnd = $ui.SetupText.Text; $toldRows = @($script:testRows | Where-Object State -CEQ 'failed'); $toldDrawn = @($ui.SetupTestRows.Children | ForEach-Object { $_.Child.Children[1].Children[0].Text })
+                    if ($way -ceq 'right') { if ($toldRows.Count -or $toldEnd -cne 'The test passed. This computer runs the model.' -or $toldDrawn -cnotcontains 'The model loaded') { "$($way): the page says [$($toldDrawn -join ' | ')] and [$toldEnd]" }; continue }
+                    if ($script:test -or $toldRows.Count -ne 1 -or $toldDrawn -cnotcontains $toldRows[0].Name -or $rev.Sent -or $rev.Asks.Count) { "$($way): the test does not end with one row and no question" }
+                    if (-not $toldEnd.StartsWith('The test failed: ') -or -not $toldEnd.EndsWith(' Run the test again.')) { "$($way): the end text is [$toldEnd]" }
+                    if ($way -cne 'another program') { & $toldIs "$($toldRows[0].Name) $($toldRows[0].Detail)" $revCause.owner $toldPortNever "$($way): the row"; & $toldIs $toldEnd $revCause.owner $toldPortNever "$($way): the end text" }
+                }
+            } }
+            Test-WCase 'W-R5-told-speed' 'in the speed test a port with no owner and an owner with no process bring a row and an end text that tell only that Forge could not verify the server, not that another program is there and not that a set did not load. A program that does not start and a good load keep their words' { & $revPlot {
+                $rev = $script:wLog.Rev; $toldRead = { @($ui.SpeedTestBox.Text -split '\r\n' | Select-Object -Skip 1 | Where-Object { $_ }) }
+                foreach ($way in $revWrong) {
+                    $rev.Owners = @($revOwner[$way]); $no = @(& $revTest @($plotExample[0], $plotExample[0], $plotExample[0], $plotExample[0])); if ($no) { return $no }; $toldRows = @(& $toldRead); $toldEnd = $ui.SpeedTestText.Text
+                    if ($toldRows.Count -ne $rev.Records.Count -or $rev.Stops -ccontains 'loading' -or $rev.Sent -or $rev.Asks.Count -or $script:speedBest) { "$($way): the test does not end with a row for each load and no question" }
+                    if ($way -cne 'another program') { & $toldIs ($toldRows -join ' | ') $revCause.owner $toldPortNever "$($way): the row"; & $toldIs $toldEnd $revCause.owner $toldPortNever "$($way): the end text" }
+                }
+                $rev.Owners = @($revOwner.right); $no = @(& $revTest @()); if ($no) { return $no }; $toldRows = @(& $toldRead)
+                if ($toldRows.Count -ne 1 -or -not $toldRows[0].Contains(' did not load: the server did not start: ') -or $ui.SpeedTestText.Text -cne 'The test is complete. No set loaded at this context size.') { "a program that does not start: the page says [$($toldRows -join ' | ')] and [$($ui.SpeedTestText.Text)]" }
+                $no = @(& $revTest $plotExample); if ($no) { return $no }; $toldRows = @(& $toldRead); if (-not $script:speedBest -or $toldRows[0] -notmatch '\bt/s\b' -or "$toldRows $($ui.SpeedTestText.Text)" -match $revCause.owner) { "a good load: the page says [$($toldRows -join ' | ')] and [$($ui.SpeedTestText.Text)]" }
+            } }
+            Test-WCase 'W-R5-late' 'when a newer load of a test of Setup has the place of the record since the look at the port, the older test ends and leaves the newer record as it is: after a wrong or a missing owner, after a test that passes, and after a server that ends during its question. With no newer record a cancel and an end with a code end the record of their own test as before' { & $revCase {
+                foreach ($way in $revWrong + @('it passes', 'its server ends')) {
+                    $no = @(& $hubWith 'Normal' @()); if ($no) { return $no }; & $revClear; $rev = $script:wLog.Rev; $toldOwn = if ($way -cin $revWrong) { $way } else { 'right' }; $rev.Owners = @($revOwner[$toldOwn]); $rev.Swap = 'port'; $rev.SwapFor = 'SetupTest'
+                    Start-SetupTest; $record = $script:lastLaunch; $script:wLog.Health = 'ready'; Update-SetupTest; if ($way -ceq 'its server ends') { $script:testRunner.ExitCode = 7; $script:testRunner.Running = $false }; Update-SetupTest
+                    $newer = $rev.Newer; if (-not $newer -or [object]::ReferenceEquals($newer, $record)) { return "$($way): there is no newer record" }
+                    $want = if ($toldOwn -ceq 'right') { 'ready' } else { 'other' }; if ($script:test -or $rev.Stops.Count -ne 1 -or $record.Result -cne $want) { "$($way): the older test did not end, or its record says [$($record.Result)], want [$want]" }
+                    if (-not [object]::ReferenceEquals($script:lastLaunch, $newer) -or $newer.For -cne 'SetupTest' -or $newer.Result -cne 'loading' -or $null -ne $newer.Seconds -or $null -ne $newer.ExitCode) { "$($way): the newer record says [$($newer.Result)], want [loading]" }
+                }
+                foreach ($trial in @('a cancel', 'stopped by the user', 'Stopped before the model was loaded'), @('an end with a code', 'exited with code 7', 'Failed with code 7')) {
+                    $no = @(& $hubWith 'Normal' @()); if ($no) { return $no }; & $revClear; Start-SetupTest; if (-not $script:test) { return "$($trial[0]): the test of Setup does not start" }
+                    if ($trial[0] -ceq 'a cancel') { Stop-SetupTest 'The test was cancelled.' $false } else { $script:testRunner.ExitCode = 7; $script:testRunner.Running = $false; Update-SetupTest }; Update-Home
+                    & $revWords "$($trial[1]) after [\d.]+ s" $trial[2] 'Last load for the test of Setup'
+                }
+            } }
+
+            # ---- 16. an error of a program that begins like a stop of Forge (W-R5-raw) ----
+            # The speed test shows the first error of a program that ended as the log has it. That line is free text, so it can begin with the words that Forge writes for a
+            # load that it stopped itself. It still tells how a program ended, and Forge looked at no port then, so neither the row nor the end text may tell of a server that
+            # Forge could not verify. The made-up log has no letters for its levels, so LoadLog takes a line with error or failed as the error, and its cause is not known. A
+            # load with Lines writes them before it answers, and one with a Code then ends with it. The rows are read from the plain text and from the drawn cells.
+            $rawStand = @{ 'Get-LlamaHealth' = {
+                    $rawNow = $script:wLog.Plot.Now; if (-not $rawNow -or -not $rawNow.Lines) { return $script:wLog.Health }
+                    foreach ($rawOne in $rawNow.Lines) { $script:testRunner.Lines.Enqueue($rawOne) }; $rawNow.Lines = $null
+                    if ($rawNow.Code) { $script:testRunner.ExitCode = $rawNow.Code; $script:testRunner.Running = $false }; return 'loading'
+                } }
+            $rawLoad = { param([string]$rawText, [int]$rawCode = 0) @{ Said = 900, 34, 26; Prompt = 500; MiB = 8000; Lines = @($rawText); Code = $rawCode } }
+            $rawErrors = 'error: a made-up reader failed', 'stopped: failed to read a made-up tensor', 'stopped: Forge could not verify the server that answered, error 5', 'error: a made-up tensor did not load: stopped: made-up'
+            $rawFit = 'common_params_fit_impl:   - CUDA0 (NVIDIA GeForce RTX 4070): 41 layers (29 overflowing),  9929 MiB used,  1105 MiB free'
+            $rawStop = 'stopped: Forge could not verify the server that answered'
+            # the rows after the head, with single spaces: as plain text, and as the cells of each drawn line
+            $rawPlain = { @($ui.SpeedTestBox.Text -split '\r\n' | Select-Object -Skip 1 | Where-Object { $_ } | ForEach-Object { ($_ -replace '\s+', ' ').Trim() }) }
+            $rawDrawn = { @($ui.SpeedRowsPanel.Children | ForEach-Object { @($_.Children | ForEach-Object Text) -join ' ' }) }
+            $rawIs = { param([string[]]$rawWant, [string]$rawAt)
+                $rawSaid = @(& $rawPlain); $rawSeen = @(& $rawDrawn)
+                foreach ($rawOne in $rawWant) {
+                    if ($rawSaid -cnotcontains $rawOne) { "$($rawAt): the plain text has no row [$rawOne], it has [$($rawSaid -join ' | ')]" }
+                    if ($rawSeen -cnotcontains $rawOne) { "$($rawAt): no line is drawn as [$rawOne], drawn is [$($rawSeen -join ' | ')]" }
+                }
+            }
+            $rawEnds = { param([string]$rawWant, [string]$rawAt) if ($ui.SpeedTestText.Text -cne $rawWant) { "$($rawAt): the end text is [$($ui.SpeedTestText.Text)], want [$rawWant]" } }
+            Test-WCase 'W-R5-raw' 'a program of the speed test that ended with an error did not load, also when its error begins with the word stopped or with the words that Forge has for a server that it could not verify: the plain row, the drawn row and the copy have the whole error as the log has it, and the end text tells that no set loaded' { & $revPlot { Use-WStandIn $rawStand {
+                foreach ($rawLine in $rawErrors) {
+                    $at = "the error [$rawLine]"; $no = @(& $revTest @(& $rawLoad $rawLine 7)); if ($no) { return $no }; $rev = $script:wLog.Rev; $record = $rev.Records[0]; $rawWhy = $record.Failure
+                    if ($rev.Records.Count -ne 1 -or $record.Result -cne 'exited' -or $record.ExitCode -ne 7 -or -not $rawWhy -or [string]$rawWhy.Cause -cne 'Unknown' -or $rawWhy.Text -cne $rawLine -or $rawWhy.Line -cne $rawLine -or $rev.Said.Count -or $script:speedBest) {
+                        return "$($at): this is not the end of one program with its own unknown error and no look at a port, so it tells nothing"
+                    }
+                    & $rawIs "auto, 1024 MiB free did not load: $rawLine The log has the details." $at; & $rawEnds 'The test is complete. No set loaded at this context size.' $at
+                    $rawCopy = @((Format-LastLaunch) -split '\r\n'); if ($rawCopy -cnotcontains "cause: $rawLine The log has the details." -or (& $revLine) -notmatch '^result: exited with code 7 after [\d.]+ s\z') { "$($at): the copy says [$($rawCopy -join ' | ')]" }
+                }
+            } } }
+            Test-WCase 'W-R5-raw-mix' 'beside such an error each other end of a load keeps its own words: a server that Forge could not verify, before it or after it, alone brings its row and its end text, the same placement tells its stop, a good load keeps its speed and its mark, and the record of each load keeps its own result' { & $revPlot { Use-WStandIn $rawStand {
+                $rev = $script:wLog.Rev; $rawLayers = $ui.NglBox.Text; $rawLine = $rawErrors[1]; $rawNo = "did not load: $rawLine The log has the details."
+                try {
+                    foreach ($way in 'no owner', 'another program') { foreach ($rawFirst in $true, $false) {
+                        $at = "$way, $(if ($rawFirst) { 'after' } else { 'before' }) the error"; $ui.NglBox.Text = '20'; $rev.Owners = @($revOwner[$way])
+                        $rawLoads = @((& $rawLoad $rawLine 7), $plotExample[0]); $rawSets = 'auto, 1024 MiB free', 'yours: -ngl 20, moe 0'; $rawWant = 'exited,other'
+                        if (-not $rawFirst) { $rawLoads = @($rawLoads[1], $rawLoads[0]); $rawSets = $rawSets[1], $rawSets[0]; $rawWant = 'other,exited' }
+                        $no = @(& $revTest $rawLoads); if ($no) { return $no }; $rawGot = @($rev.Records | ForEach-Object Result) -join ','; if ($rawGot -cne $rawWant) { return "$($at): the records say [$rawGot], want [$rawWant]" }
+                        & $rawIs @("$($rawSets[0]) $rawNo", "$($rawSets[1]) $rawStop") $at; & $rawEnds 'The test is complete. No set gave a speed. Forge could not verify the server that answered. Run the test again.' $at
+                    } }
+                    $at = 'all together'; $ui.NglBox.Text = 'auto'; $rev.Owners = @($revOwner.right, $revOwner['no owner'])
+                    $no = @(& $revTest @((& $rawLoad $rawFit), (& $rawLoad $rawFit), (& $rawLoad $rawLine 7), $plotExample[0])); if ($no) { return $no }
+                    $rawGot = @($rev.Records | ForEach-Object Result) -join ','; if ($rawGot -cne 'ready,same,exited,other') { return "$($at): the records say [$rawGot], want [ready,same,exited,other]" }
+                    & $rawIs @('auto, 512 MiB free stopped: the same placement as auto, 1024 MiB free: stopped, no measurement', "auto, 1024 MiB free, -ub 2048 $rawNo", "auto, 1024 MiB free, KV q8_0 $rawStop") $at
+                    $rawTop = [string]@(& $rawPlain)[0]; $rawEnd = $ui.SpeedTestText.Text
+                    if (-not $script:speedBest -or $rawTop -cnotmatch '^> auto, 1024 MiB free 30\.0 t/s ' -or $rawEnd -cnotmatch '^The test is complete\. The marked set \(>\) is the best one that loaded\.') { "$($at): the good load shows [$rawTop] and [$rawEnd]" }
+                } finally { $ui.NglBox.Text = $rawLayers }
+            } } }
+
+            # ---- 17. how often a search looks at the models (W-R9-work and W-R9-rows) ----
+            # A search in Choose a model looks at each model of the box one time and keeps the ones with its words. The rows come in the order of the box, so no row needs
+            # another walk over the kept ones. The counter stands in for Where-Object while the view draws: it counts each model and each description of a model that comes to
+            # a filter, and then the real filter does its work. So the numbers are the looks of the real drawing, with no time in them. The box has the two models of the
+            # sample, fourteen more, and two with the same words at the places 5 and 10.
+            $cntNote = [Collections.Generic.List[string]]::new()
+            $cntRun = { param([scriptblock]$cntAct)
+                $cntSeen = @{ Models = 0; Words = 0 }
+                [void]@(& {
+                    function Where-Object { process {
+                        if ($_) { if ($_.PSObject.Properties['Mmproj']) { $cntSeen.Models++ } elseif ($_.PSObject.Properties['Heard']) { $cntSeen.Words++ } }
+                        , $_ | Microsoft.PowerShell.Core\Where-Object @args
+                    } }
+                    & $cntAct
+                })
+                return $cntSeen
+            }
+            $cntFill = {
+                & $nearMany
+                foreach ($n in 1, 2) { $file = $wBox + "models\pair-$n\Made-Up-Pair-Q4_K_M.gguf"; Set-WFile $file 'made-up'; $ui.ModelBox.Items.Insert(5 * $n, [pscustomobject]@{ Label = 'Made-Up-Pair-Q4_K_M  (4.2 GB, 1 part)'; Path = $file; Mmproj = $null; Name = 'Made-Up-Pair-Q4_K_M' }) }
+            }
+            Test-WCase 'W-R9-work' 'a search in Choose a model looks at each model of the box no more than one time, for a search that keeps all models, some, two or none, and the same search again looks no more often and makes no row again' { & $nearCase {
+                $no = @(& $hubWith 'Normal' @()); if ($no) { return $no }; & $cntFill; $no = @(& $nearOpen 'model' $false 'Normal'); if ($no) { return $no }; $find = $ui.ModelFind; $cntAll = $ui.ModelBox.Items.Count
+                foreach ($way in @('two models', 'pair', 2), @('all models', 'made-up', 18), @('fourteen models', 'kept', 14), @('no model', 'nothing-like-this', 0), @('all models with no words', '', 18)) {
+                    foreach ($again in $false, $true) {
+                        $at = "$($way[0])$(if ($again) { ' again' })"; $cntHad = @($ui.ModelList.Items); $cntWas = $script:homeViewRows; $cntDo = if ($again) { { Update-HomeView } } else { { $find.Text = $way[1] } }
+                        $cntGot = & $cntRun $cntDo; $cntRows = @($ui.ModelList.Items); $cntNote.Add("$($at): $($cntRows.Count) rows of $cntAll models, $($cntGot.Models) looks at a model and $($cntGot.Words) at a description")
+                        if ($cntRows.Count -ne $way[2] -or [object]::ReferenceEquals($script:homeViewRows, $cntWas) -ne $again) { return "$($at): the list has $($cntRows.Count) rows, want $($way[2]), or it was made again and must not, or was not and must" }
+                        if ($again -and @(for ($i = 0; $i -lt $cntRows.Count; $i++) { if (-not [object]::ReferenceEquals($cntRows[$i], $cntHad[$i])) { $i } }).Count) { "$($at): a row was made again" }
+                        if ($cntGot.Models -lt 1 -or $cntGot.Models -gt $cntAll -or $cntGot.Words -gt $cntAll) { "$($at): the drawing looked $($cntGot.Models) times at a model and $($cntGot.Words) times at a description, want no more than $cntAll each" }
+                    }
+                }
+            } }
+            foreach ($line in $cntNote) { "W-R9 measure: $line" }
+            Test-WCase 'W-R9-rows' 'the rows of a search keep the order of the box and what a person and a screen reader read among all models: the numbers of two models with the same words, the current model and the marked one. A search without the marked model takes the mark away, and so does another object with the same path and name in its place, and no other model gets it' { & $nearCase {
+                $no = @(& $hubWith 'Normal' @()); if ($no) { return $no }; & $cntFill; $ui.ModelBox.SelectedIndex = 10; $no = @(& $nearOpen 'model' $false 'Normal'); if ($no) { return $no }; $find = $ui.ModelFind
+                $cntSay = { foreach ($row in @(& $sheetRows)) { $i = 0; while ($i -lt 18 -and -not [object]::ReferenceEquals($ui.ModelBox.Items[$i], $row.Tag)) { $i++ }; "$i [$(Get-WName $row)] [$(Get-WHelp $row)] $($row.IsSelected)" } }
+                $cntIs = { param($want, [string]$at) $is = @(& $cntSay) -join ' / '; $want = @($want) -join ' / '; if ($is -cne $want) { "$($at): the rows are $is, want $want" } }
+                $cntRows = @(& $sheetRows); if ($cntRows.Count -ne 18) { return "the list has $($cntRows.Count) rows, want 18" }; $cntRows[5].IsSelected = $true; $cntAll = @(& $cntSay); $cntFree = @($cntAll | ForEach-Object { $_ -creplace 'True$', 'False' })
+                for ($i = 0; $i -lt 18; $i++) { if (-not $cntAll[$i].StartsWith("$i [") -or $cntAll[$i].EndsWith('True') -ne ($i -eq 5) -or $cntAll[$i].Contains('the current model') -ne ($i -eq 10)) { "row $i is $($cntAll[$i])" } }
+                foreach ($n in 1, 2) { if ($cntAll[5 * $n] -cnotmatch "^\d+ \[Made-Up-Pair-Q4_K_M, .*\b$n of 2 with these words\]") { "a model of the pair is $($cntAll[5 * $n])" } }
+                foreach ($way in @('pair', @(5, 10)), @('made-up', @(0..17)), @('pair', @(5, 10)), @('', @(0..17))) { $find.Text = $way[0]; & $cntIs ($cntAll[$way[1]]) "the search [$($way[0])]" }
+                $find.Text = 'kept'; & $cntIs ($cntFree[@(2..4) + @(6..9) + @(11..17)]) 'a search without the marked model'; $find.Text = ''; & $cntIs $cntFree 'no search after it'
+                $cntRows = @(& $sheetRows); $cntRows[5].IsSelected = $true; & $cntIs $cntAll 'a new mark'; $use = & $sheetButton 'model' 'Use this model'; if (-not $use -or -not $use.IsEnabled) { 'the marked model cannot be used' }
+                $old = $ui.ModelBox.Items[5]; $ui.ModelBox.Items[5] = [pscustomobject]@{ Label = $old.Label; Path = $old.Path; Mmproj = $old.Mmproj; Name = $old.Name }; Update-HomeView; & $cntIs $cntFree 'another object with the same path and name'
+                $use = & $sheetButton 'model' 'Use this model'; if (-not $use -or $use.IsEnabled) { 'a model can be used, and none is marked' }; $find.Text = 'pair'; & $cntIs ($cntFree[5, 10]) 'a search after it'
+            } }
+
+            # ---- 18. the view of the layouts over an unfinished choice of a model (W-R1) ----
+            # A person can compare the layouts while Choose a model has a search and a marked model that is not chosen yet. The ways out of that view go back to the choice as it
+            # was left: Done, Escape and the button of the header again. A page of the menu and another view are ways away from it. The cases press the real button of the header
+            # and the real choices of the view, and the model of the next start stays until Use this model. A key needs a source that has no window, as in the parts above.
+            $pendPlace = [Windows.Interop.HwndSourceParameters]::new('Forge self test choice'); $pendPlace.WindowStyle = 0; $pendPlace.ParentWindow = [IntPtr]::new(-3)
+            $wSource = [Windows.Interop.HwndSource]::new($pendPlace)
+            try {
+            # Choose a model over Home with a search and its caret, the twelfth of the fourteen models that the search keeps as the marked one, and each scroll view half of the way down
+            $pendOpen = { param([string]$pendLayout, [int]$pendWide = 1344, [int]$pendHigh = 861)
+                $no = @(& $hubWith $pendLayout @()); if ($no) { return $no }; & $nearMany; $no = @(& $nearOpen 'model' $false $pendLayout); if ($no) { return $no }
+                Set-WSize $pendWide $pendHigh; $ui.ModelFind.Text = 'kept'; $ui.ModelFind.Select(1, 2); $pendRows = @(& $sheetRows); if ($pendRows.Count -ne 14) { return "$($pendLayout): the search shows $($pendRows.Count) models, want 14" }
+                $pendRows[11].IsSelected = $true; & $nearHalf 'model'
+            }
+            $pendLook = { "[$($ui.ModelFind.Text)], caret $($ui.ModelFind.SelectionStart) and $($ui.ModelFind.SelectionLength), marked [$(@(& $sheetRows | Where-Object IsSelected | ForEach-Object { Get-WName $_ }) -join ',')] of $($ui.ModelList.Items.Count)" }
+            # the place and the end of each scroll view of the open choice
+            $pendPlaces = { $root.UpdateLayout(); foreach ($pendRoll in Get-ViewScrolls) { , @($pendRoll.VerticalOffset, $pendRoll.ScrollableHeight) } }
+            # The way through the view of the layouts: the button of the header, a layout by its name in the view or in the header, and the way out
+            $pendTrip = { param([string]$pendChoice, [string]$pendBy)
+                $pendDoor = & $openChooser; $root.UpdateLayout(); if (-not $pendDoor -or (& $nearOver) -cne 'layouts') { return "the button of the header shows [$(& $nearOver)], want the view of the layouts" }
+                if ($pendChoice) { $pendRadio = Find-WControl $root ([Windows.Controls.RadioButton]) $pendChoice; if (-not $pendRadio) { return "there is no choice [$pendChoice]" }; Select-WRadio $pendRadio; $root.UpdateLayout() }
+                if ($pendBy -ceq 'Escape') { $pendOn = Get-WFocus; if (-not $pendOn) { return 'nothing has the focus in the view of the layouts' }; & $sheetKey $pendOn 'Escape' (& $nearSoon) }
+                else { Invoke-WPress $(if ($pendBy -ceq 'Done') { $ui.LayoutDoneBtn } else { $pendDoor }) }
+                $root.UpdateLayout(); if ((& $nearOver) -cne 'model') { "after $pendBy the open view is [$(& $nearOver)], want Choose a model with the choice as it was left" }
+            }
+            # The choice is as it was before, each scroll view is at its place, or at the end where the way is shorter now, and the focus is on a control of the choice that can be used
+            $pendSame = { param([string]$pendWas, $pendFrom, [string]$pendAt)
+                $pendIs = & $pendLook; if ($pendIs -cne $pendWas) { "$($pendAt): the choice is $pendIs, and it was $pendWas" }; $pendNow = @(& $pendPlaces)
+                for ($i = 0; $i -lt $pendNow.Count; $i++) { $pendWant = [Math]::Min($pendFrom[$i][0], $pendNow[$i][1]); if ([Math]::Abs($pendNow[$i][0] - $pendWant) -gt 1) { "$($pendAt): scroll view $i is at $([Math]::Round($pendNow[$i][0], 1)), want $([Math]::Round($pendWant, 1))" } }
+                $pendOn = Get-WFocus; if (-not $pendOn -or -not $ui.ModelView.IsAncestorOf($pendOn)) { "$($pendAt): the focus is not in Choose a model" }; & $sheetSafe $pendAt
+            }
+            foreach ($layout in $layouts) {
+                Test-WCase "W-R1-back-$layout" "in $layout the view of the layouts goes back to an unfinished choice of a model as it was left, again and again: by Done and by Escape with the same layout, by both with another one, and by the button of the header again. The search with its caret, the marked model and each scroll place come back, the focus is in the view, the model of the next start stays, and Use this model then works one time" { & $nearCase {
+                    $no = @(& $pendOpen $layout); if ($no) { return $no }; $model = $ui.ModelBox.SelectedItem; $next = $ui.ModelBox.Items[$ui.ModelBox.Items.Count - 3]; $other = $layouts[([array]::IndexOf($layouts, $layout) + 1) % 3]
+                    foreach ($way in @("Use $layout", 'Done', $layout), @("Use $layout", 'Escape', $layout), @("Use $other", 'Escape', $other), @("$layout layout", 'Done', $layout), @('', 'the button of the header', $layout)) {
+                        $at = @($way[0..1] | Where-Object { $_ }) -join ' and '; $was = & $pendLook; $places = @(& $pendPlaces); $no = @(& $pendTrip $way[0] $way[1]); if ($no) { return $no | ForEach-Object { "$($at): $_" } }
+                        & $pendSame $was $places $at; if ((Get-WLayout) -cne $way[2]) { "$($at): the layout is [$(Get-WLayout)], want [$($way[2])]" }; if (-not [object]::ReferenceEquals($ui.ModelBox.SelectedItem, $model)) { "$($at): the model of the next start changed" }
+                    }
+                    & $sheetTake 'reader' (& $nearSoon) 11 $next $null 'the choice'; $open = & $nearOver; if ($open) { "[$open] is open after the choice" }
+                } }
+            }
+            Test-WCase 'W-R1-from' 'after the view of the layouts the way out of Choose a model goes where it went before, by Cancel and by Escape: to Change model of Home, or to All actions when Quick actions led to the choice. The model of the next start stays' { & $nearCase {
+                foreach ($way in @('Home', 'Cancel'), @('Home', 'Escape'), @('Quick actions', 'Cancel'), @('Quick actions', 'Escape')) {
+                    $at = $way -join ' and '; $no = @(& $hubWith 'Normal' @()); if ($no) { return $no }; $model = $ui.ModelBox.SelectedItem
+                    if ($way[0] -ceq 'Home') { $from = $ui.HomeModelBtn; $no = @(& $nearOpen 'model' $false 'Normal') } else { $from = $ui.HomeActionsBtn; $no = @(& $nearOpen 'actions' $false 'Normal'); Invoke-WPress (& $sheetButton 'actions' 'Change model'); $root.UpdateLayout() }
+                    if ($no) { return $no }; $open = & $nearOver; if ($open -cne 'model') { return "$($at): the open view is [$open], want Choose a model" }; $no = @(& $sheetMark 1 2; & $pendTrip '' 'Done'); if ($no) { return $no | ForEach-Object { "$($at): $_" } }
+                    if ($way[1] -ceq 'Cancel') { & $nearOut 'model' } else { & $sheetKey (Get-WFocus) 'Escape' (& $nearSoon); $root.UpdateLayout() }; $open = & $nearOver; if ($open) { "$($at): [$open] is open after the way out" }
+                    if (-not [object]::ReferenceEquals((Get-WFocus), $from)) { "$($at): the focus is not on [$(Get-WName $from)] after the way out" }; if (-not [object]::ReferenceEquals($ui.ModelBox.SelectedItem, $model)) { "$($at): the model of the next start changed" }
+                }
+            } }
+            Test-WCase 'W-R1-scan' 'a scan while the view of the layouts lies over the choice takes away only what is gone: with the same objects the marked model is still marked, and with another object for the same file, or without that file, the search and its caret come back with no marked model, none with the same name gets the mark, and Use this model is off' { & $nearCase {
+                foreach ($way in 'the same objects', 'other objects', 'the marked one is gone') {
+                    $no = @(& $pendOpen 'Normal'); if ($no) { return $no }; $mark = @(& $sheetRows | Where-Object IsSelected)[0].Tag; $was = & $pendLook; $path = $ui.ModelBox.SelectedItem.Path; [void](& $openChooser); $open = & $nearOver; if ($open -cne 'layouts') { return "$($way): the open view is [$open], want the view of the layouts" }
+                    if ($way -ceq 'other objects') { $no = @(& $twinScan); if ($no) { return $no } } else { $script:wLog.Next = @($ui.ModelBox.Items | Where-Object { $way -ceq 'the same objects' -or -not [object]::ReferenceEquals($_, $mark) }); [void]@(& $script:wLog.Scan '') }
+                    Invoke-WPress $ui.LayoutDoneBtn; $root.UpdateLayout(); $open = & $nearOver; if ($open -cne 'model') { return "$($way): after Done the open view is [$open], want Choose a model with the search as it was left" }
+                    $want = if ($way -ceq 'the same objects') { $was } else { "[kept], caret 1 and 2, marked [] of $(if ($way -ceq 'other objects') { 14 } else { 13 })" }; $is = & $pendLook; if ($is -cne $want) { "$($way): the choice is $is, want $want" }
+                    $rows = @(& $sheetRows | Where-Object IsSelected); $use = & $sheetButton 'model' 'Use this model'; $on = $way -ceq 'the same objects'; if ($on -and ($rows.Count -ne 1 -or -not [object]::ReferenceEquals($rows[0].Tag, $mark))) { "$($way): the marked model is another object" }
+                    if (-not $use -or $use.IsEnabled -ne $on) { "$($way): Use this model is $(if ($on) { 'off' } else { 'on' })" }; if ($ui.ModelBox.SelectedItem.Path -cne $path) { "$($way): the model of the next start changed" }
+                }
+            } }
+            Test-WCase 'W-R1-leave' 'a person who leaves the view of the layouts by a page of the menu or by Quick actions, or who came to it from System resources, does not come back to the choice: no view opens by itself, also not on Home or after a later look at the layouts, which goes back to the button of the header' { & $nearCase {
+                foreach ($way in @('a page of the menu', 'Normal', { }, { Open-WPage 'Update' }), @('Home in the menu', 'Normal', { }, { Open-WPage 'Home' }), @('Quick actions', 'Normal', { }, { Open-HomeView 'actions'; & $nearOut 'actions' }), @('System resources', 'Developer', { & $nearGo 'model' }, { Invoke-WPress $ui.LayoutDoneBtn })) {
+                    $at = $way[0]; $no = @(& $pendOpen $way[1]; & $way[2]); if ($no) { return $no }; [void](& $openChooser); $open = & $nearOver; if ($open -cne 'layouts') { return "$($at): the open view is [$open], want the view of the layouts" }
+                    $no = @(& $way[3]); if ($no) { return $no | ForEach-Object { "$($at): $_" } }; $root.UpdateLayout(); $open = & $nearOver; if ($open) { "$($at): [$open] is open after it" }
+                    $no = @(Open-WPage 'Home'); if ($no) { return $no }; $open = & $nearOver; if ($open) { "$($at): [$open] is open on Home" }
+                    [void](& $openChooser); Invoke-WPress $ui.LayoutDoneBtn; $root.UpdateLayout(); $open = & $nearOver; if ($open -or -not [object]::ReferenceEquals((Get-WFocus), $ui.LayoutViewBtn)) { "$($at): a later look at the layouts ends with [$open] open, or the focus is not on its button" }
+                }
+            } }
+            Test-WCase 'W-R1-keys' 'the Escape that closed the view of the layouts does not close the choice too while it is held down, an older one does not either, a second click of Done does nothing, and a new Escape then goes back to Change model with the model of the next start as it was' { & $nearCase {
+                $no = @(& $pendOpen 'Normal'); if ($no) { return $no }; $model = $ui.ModelBox.SelectedItem; $was = & $pendLook; $places = @(& $pendPlaces); $no = @(& $pendTrip '' 'Escape'); if ($no) { return $no }
+                foreach ($step in @('the held key', { & $exitKey (Get-WFocus) (& $nearSoon) $true }), @('an older key', { & $exitKey (Get-WFocus) ([long][Environment]::TickCount - 60000) }), @('a second click of Done', { Invoke-WPress $ui.LayoutDoneBtn })) {
+                    & $step[1]; $root.UpdateLayout(); $open = & $nearOver; if ($open -cne 'model') { return "$($step[0]): the open view is [$open], want Choose a model" }; & $pendSame $was $places $step[0]
+                }
+                & $exitKey (Get-WFocus) (& $nearSoon); $root.UpdateLayout(); $open = & $nearOver; if ($open) { "a new Escape leaves [$open] open" }
+                if (-not [object]::ReferenceEquals((Get-WFocus), $ui.HomeModelBtn)) { 'a new Escape does not go back to Change model' }; if (-not [object]::ReferenceEquals($ui.ModelBox.SelectedItem, $model)) { 'the model of the next start changed' }
+            } }
+            # This window is never shown, so no control gets the keyboard. In a window that has it WPF brings the control with the focus into view, so the stand-in does that too.
+            Test-WCase 'W-R1-place' 'each scroll place of the choice also comes back where the window has the keyboard and brings the control with the focus into view: in a small window of Developer, where the whole view scrolls, and in the usual one' { & $nearCase {
+                $pendShell = (Get-Item 'function:Set-ShellFocus').ScriptBlock
+                Use-WStandIn @{ 'Set-ShellFocus' = { param($item) & $pendShell $item; if ($item) { $item.BringIntoView() } } } {
+                    foreach ($size in @(984, 601), @(1344, 861)) { foreach ($by in 'Done', 'Escape') {
+                        $at = "$($size -join 'x'), $by"; $no = @(& $pendOpen 'Developer' $size[0] $size[1]); if ($no) { return $no }; $was = & $pendLook; $places = @(& $pendPlaces); if ($size[0] -eq 984 -and $places[0][0] -lt 10) { return "$($at): the whole view does not scroll here, so this tells nothing" }
+                        $no = @(& $pendTrip 'Use Developer' $by); if ($no) { return $no | ForEach-Object { "$($at): $_" } }; & $pendSame $was $places $at
+                    } }
+                }
+            } }
+            Test-WCase 'W-R1-details' 'after the view of the layouts Details of the choice still opens System resources, and the way back from there still brings the choice as it was left' { & $nearCase {
+                $no = @(& $pendOpen 'Developer'); if ($no) { return $no }; $was = & $pendLook; $places = @(& $pendPlaces); $no = @(& $pendTrip 'Use Developer' 'Done'; & $nearGo 'model'; & $nearReturn 'model' 'Escape'); if ($no) { return $no }; & $pendSame $was $places 'the way back'
+            } }
+            } finally { $wSource.Dispose() }
+
+            # ---- 19. the way of the keys while a view lies over a page (W-R2) ----
+            # WPF goes through a window in three ways: with Tab, with Ctrl+Tab and with the arrows. Each way has a rule of its own, and the rule None leaves a part out of that one
+            # way. While a view lies over a page, all three must leave the page out. When the view closes, each own value of the page is as it was, also one that was not set.
+            # W-R2-rules reads the rules of the real window. W-R2-keys takes the steps: WPF looks for the next control itself (MoveFocus), and the case reads which control has the
+            # focus then. For that the real markup is loaded one more time, with the real functions of the views. It is in memory only and not shown, and a step asks Windows for no
+            # keyboard. So the case reads the focus inside the window. It is no proof with a real keyboard on a real screen.
+            $hopRules = [ordered]@{ 'Tab' = [Windows.Input.KeyboardNavigation]::TabNavigationProperty; 'Ctrl+Tab' = [Windows.Input.KeyboardNavigation]::ControlTabNavigationProperty; 'an arrow' = [Windows.Input.KeyboardNavigation]::DirectionalNavigationProperty }
+            $hopUnset = [Windows.DependencyProperty]::UnsetValue; $hopSight = [Windows.UIElement]::VisibilityProperty
+            $hopPut = { param($hopPart, $hopRule, $hopValue) if ([object]::ReferenceEquals($hopValue, $hopUnset)) { $hopPart.ClearValue($hopRule) } else { $hopPart.SetValue($hopRule, $hopValue) } }
+            foreach ($hopOver in 'Server', 'Perf', 'Home') {
+                Test-WCase "W-R2-rules-$hopOver" "while a view lies over $hopOver, the rules of Tab, of Ctrl+Tab and of the arrows leave that page out, the page of the server is hidden and no other part gets a rule. After the way out of each view, and after another view in its place and a page of the menu, each own value is as it was, set or not set, and the focus is back" { & $nearCase {
+                    $no = @(& $hubWith 'Normal' @(); Open-WPage $hopOver); if ($no) { return $no }; $hopPage = $ui["Page$hopOver"]; $hopParts = @(& $asideEach $root)
+                    # each own value of the three rules in the whole window, and that of the page of the server
+                    $hopRead = { foreach ($hopPart in $hopParts) { foreach ($hopRule in $hopRules.GetEnumerator()) { $hopValue = $hopPart.ReadLocalValue($hopRule.Value); if (-not [object]::ReferenceEquals($hopValue, $hopUnset)) { "$($hopPart.Name) $($hopPart.GetType().Name) has $hopValue for $($hopRule.Key)" } } }; "ChatHost is $($ui.ChatHost.ReadLocalValue($hopSight))" }
+                    $hopOthers = { param([string[]]$hopList) @($hopList | Where-Object { -not $_.StartsWith("Page$hopOver ") -and -not $_.StartsWith('ChatHost ') }) -join ', ' }
+                    $hopLook = { param([string]$hopAt, [string[]]$hopWas)
+                        foreach ($hopRule in $hopRules.GetEnumerator()) { $hopValue = [string]$hopPage.GetValue($hopRule.Value); if ($hopValue -cne 'None') { "$($hopAt): $($hopRule.Key) can go into the page behind the view, its rule is $hopValue" } }
+                        if ($ui.ChatHost.Visibility -ne 'Hidden') { "$($hopAt): the page of the server is $($ui.ChatHost.Visibility)" }
+                        $hopIs = & $hopOthers @(& $hopRead); $hopHad = & $hopOthers $hopWas; if ($hopIs -cne $hopHad) { "$($hopAt): the other parts have [$hopIs], want [$hopHad]" }
+                    }
+                    $hopBack = { param([string]$hopAt, [string[]]$hopWas) $hopIs = @(& $hopRead) -join ', '; $hopHad = $hopWas -join ', '; if ($hopIs -cne $hopHad) { "$($hopAt): the own values are [$hopIs], want [$hopHad]" } }
+                    $hopFirst = @(foreach ($hopRule in $hopRules.Values) { , @($hopPage, $hopRule, $hopPage.ReadLocalValue($hopRule)) }); $hopFirst += , @($ui.ChatHost, $hopSight, $ui.ChatHost.ReadLocalValue($hopSight))
+                    try {
+                        foreach ($way in @('layouts', $false), @('layouts', $true), @('actions', $true), @('model', $false), @('activity', $true), @('resources', $false)) {
+                            $at = "$($way[0])$(if ($way[1]) { ', with own values' })"; $i = 0
+                            foreach ($hopOne in $hopFirst) {
+                                $hopOwn = @([Windows.Input.KeyboardNavigationMode]::Once, [Windows.Input.KeyboardNavigationMode]::Contained, [Windows.Input.KeyboardNavigationMode]::Cycle, [Windows.Visibility]::Collapsed)[$i++]
+                                & $hopPut $hopOne[0] $hopOne[1] $(if ($way[1]) { $hopOwn } else { $hopUnset })
+                            }
+                            $was = @(& $hopRead); $hopDoor = if ($way[0] -ceq 'layouts') { $ui.LayoutViewBtn } else { $ui.ActionsBtn }
+                            if ($way[0] -ceq 'layouts') { [void](& $openChooser) } else { Open-HomeView $way[0] $hopDoor }
+                            $root.UpdateLayout(); $open = & $nearOver; if ($open -cne $way[0]) { return "$($at): the open view is [$open]" }
+                            & $hopLook $at $was; $no = @(& $nearOut $way[0]); if ($no) { return $no }; & $hopBack "$at, after its way out" $was
+                            if (-not [object]::ReferenceEquals((Get-WFocus), $hopDoor)) { "$($at): the focus is not back on [$(Get-WName $hopDoor)]" }
+                        }
+                        $was = @(& $hopRead); [void](& $openChooser); Open-HomeView 'actions' $ui.ActionsBtn; $root.UpdateLayout(); $open = & $nearOver; if ($open -cne 'actions') { return "after the layouts the open view is [$open], want Quick actions" }
+                        & $hopLook 'Quick actions in the place of the layouts' $was; $no = @(Open-WPage 'Update'); if ($no) { return $no }; $open = & $nearOver; if ($open) { "a page of the menu leaves [$open] open" }; & $hopBack 'after a page of the menu' $was
+                    } finally { foreach ($hopOne in $hopFirst) { & $hopPut $hopOne[0] $hopOne[1] $hopOne[2] } }
+                } }
+            }
+            # WPF takes steps only in a part that is visible, and a window is visible only when it is shown. So here the content of the window is the top, with the names, the
+            # resources, the letters and the three rules of the window. Its source is a window for messages only. WPF asks before it gives the keyboard to a control, and the
+            # answer here is no, so it sets only the focus inside the window.
+            $hopWindow = { param([scriptblock]$hopDo)
+                $doc = $xaml.CloneNode($true); foreach ($group in $doc.SelectNodes('//*[@GroupName]')) { $group.SetAttribute('GroupName', 'hop-' + $group.GroupName) }
+                $hopFrame = [Windows.Markup.XamlReader]::Load([Xml.XmlNodeReader]::new($doc)); $ui = @{}; $root = $hopFrame.Content
+                foreach ($node in $doc.SelectNodes('//*[@*[local-name()="Name"]]')) { $ui[$node.Name] = $hopFrame.FindName($node.Name) }
+                foreach ($name in @($script:pages.Keys) + 'Home') { $ui["Nav$name"].Add_Checked({ param($sender, $e) Show-Page ($sender.Name.Substring(3)) }) }
+                $ui.LayoutViewBtn.Add_Click({ Open-LayoutView }); $ui.LayoutDoneBtn.Add_Click({ Close-LayoutView }); $ui.ActionsBtn.Add_Click({ param($sender, $e) Open-HomeView 'actions' $sender })
+                $hopFrame.Content = $null; $root.Resources.MergedDictionaries.Add($hopFrame.Resources); [Windows.NameScope]::SetNameScope($root, [Windows.NameScope]::GetNameScope($hopFrame))
+                $hopTake = @($hopRules.Values) + @([Windows.Documents.TextElement]::FontFamilyProperty, [Windows.Documents.TextElement]::FontSizeProperty, [Windows.Documents.TextElement]::ForegroundProperty)
+                foreach ($hopRule in $hopTake) { $root.SetValue($hopRule, $hopFrame.GetValue($hopRule)) }
+                [Windows.Input.FocusManager]::SetIsFocusScope($root, $true); $win = $root; $root.Add_PreviewGotKeyboardFocus({ param($sender, $e) $e.Handled = $true })
+                $hopPlace = [Windows.Interop.HwndSourceParameters]::new('Forge self test keys'); $hopPlace.WindowStyle = 0; $hopPlace.ParentWindow = [IntPtr]::new(-3)
+                $hopSource = [Windows.Interop.HwndSource]::new($hopPlace)
+                try {
+                    $hopSource.RootVisual = $root; [void]$ui.ModelBox.Items.Add($v1Items[0]); $ui.ModelBox.SelectedIndex = 0; Set-HomeArt; Set-WorkspaceLayout 'Normal'; Set-WSize 1344 861 $root
+                    & $hopDo
+                } finally { Close-LayoutView -Leave; Close-HomeView -Leave; $hopSource.RootVisual = $null; $hopSource.Dispose() }
+            }
+            # Where a key can stand outside of the page: a control that is shown and on, that Tab stops at and that is no part of another control
+            $hopStops = { param($hopPage) foreach ($hopItem in @(Get-WVisuals $root)) {
+                if ($hopItem -is [Windows.Controls.Control] -and $hopItem.IsVisible -and $hopItem.IsEnabled -and $hopItem.Focusable -and $hopItem.IsTabStop -and -not $hopItem.TemplatedParent -and -not (Test-WShown $hopItem $hopPage)) { $hopItem }
+            } }
+            # Tab and Ctrl+Tab take the same way through the parts, each by its own rule: WPF looks at the Ctrl key and then reads the one or the other. While the act runs, both rules
+            # of each part have the value of the asked one. So the way is the one that WPF takes for these keys, and no key has to be held down.
+            $hopLay = { param([string]$hopKey, [scriptblock]$hopAct)
+                $hopFrom = $hopRules[$hopKey]; $hopTo = $hopRules[$(if ($hopKey -ceq 'Tab') { 'Ctrl+Tab' } else { 'Tab' })]; $hopHeld = [Collections.Generic.List[object]]::new()
+                try {
+                    foreach ($hopPart in @(Get-WVisuals $root)) { $hopValue = $hopPart.GetValue($hopFrom); if ($hopPart.GetValue($hopTo) -ne $hopValue) { $hopHeld.Add(@($hopPart, $hopPart.ReadLocalValue($hopTo))); $hopPart.SetValue($hopTo, $hopValue) } }
+                    & $hopAct
+                } finally { foreach ($hopPair in $hopHeld) { & $hopPut $hopPair[0] $hopTo $hopPair[1] } }
+            }
+            # one step from a control, and what has the focus then
+            $hopGo = { param($hopItem, [string]$hopWay) Set-WFocus $null; [void]$hopItem.MoveFocus([Windows.Input.TraversalRequest]::new([Windows.Input.FocusNavigationDirection]$hopWay)); Get-WFocus }
+            # the steps with each key from each control outside of the page, and if the step ends in the page
+            $hopMap = { param($hopPage)
+                $hopAll = @(& $hopStops $hopPage)
+                foreach ($hopKind in $hopRules.Keys) {
+                    $hopWays = if ($hopKind -ceq 'an arrow') { 'Left', 'Right', 'Up', 'Down' } else { 'Next', 'Previous' }
+                    $hopTurn = { foreach ($hopStand in $hopAll) { foreach ($hopWay in $hopWays) { $hopGot = & $hopGo $hopStand $hopWay; [pscustomobject]@{ Kind = $hopKind; Way = $hopWay; From = $hopStand; To = $hopGot; Behind = [bool]($hopGot -and (Test-WShown $hopGot $hopPage)) } } } }
+                    if ($hopKind -ceq 'an arrow') { & $hopTurn } else { & $hopLay $hopKind $hopTurn }
+                }
+            }
+            $hopNote = [Collections.Generic.List[string]]::new()
+            foreach ($hopOver in 'Server', 'Perf') {
+                Test-WCase "W-R2-keys-$hopOver" "while a view lies over $hopOver, no step with Tab, Ctrl+Tab, both with Shift, or an arrow goes from a control that a person sees to one of the page behind the view, so no press can work there. Ctrl+Tab still goes round through the view, the header and the menu, the arrows go between the three layouts, and after the way out each step is as it was" { & $nearCase { & $hopWindow {
+                    $hopSince = [Environment]::TickCount64; $no = @(Open-WPage $hopOver); if ($no) { return $no }; $root.UpdateLayout(); $hopPage = $ui["Page$hopOver"]; $hopFired = [Collections.Generic.List[string]]::new()
+                    foreach ($hopItem in @(Get-WVisuals $hopPage)) { if ($hopItem -is [Windows.Controls.Primitives.ButtonBase]) { $hopItem.Add_Click({ param($sender, $e) $hopFired.Add((Get-WLabel $sender)) }) } }
+                    $hopBefore = @(& $hopMap $hopPage)
+                    foreach ($hopKind in $hopRules.Keys) { if (-not @($hopBefore | Where-Object { $_.Kind -ceq $hopKind -and $_.Behind }).Count) { return "with no view no step with $hopKind goes from the header or the menu into the page, so this case tells nothing" } }
+                    foreach ($hopOf in $(if ($hopOver -ceq 'Server') { 'layouts', 'actions' } else { 'layouts' })) {
+                        $hopDoor = if ($hopOf -ceq 'layouts') { $ui.LayoutViewBtn } else { $ui.ActionsBtn }; Set-WFocus $hopDoor; Invoke-WPress $hopDoor; $root.UpdateLayout(); $open = & $nearOver; if ($open -cne $hopOf) { return "$($hopOf): the open view is [$open]" }
+                        $hopStart = Get-WFocus; $hopSteps = @(& $hopMap $hopPage); $hopSay = "$hopOf over $($hopOver):"; $hopFired.Clear()
+                        foreach ($hopKind in $hopRules.Keys) {
+                            $hopSome = @($hopSteps | Where-Object { $_.Kind -ceq $hopKind }); $hopBad = @($hopSome | Where-Object { $_.Behind }); $hopSay += " $($hopBad.Count) of $($hopSome.Count) steps with $hopKind end behind the view,"
+                            if ($hopBad.Count) { "$($hopOf): with $hopKind $($hopBad.Count) of $($hopSome.Count) steps end in the page behind the view, the first from [$(Get-WLabel $hopBad[0].From)] with $($hopBad[0].Way) at [$(Get-WLabel $hopBad[0].To)]" }
+                            foreach ($hopStep in $hopBad) { if ($hopStep.To -is [Windows.Controls.Primitives.ButtonBase]) { Set-WFocus $hopStep.To; Invoke-WPress (Get-WFocus); break } }
+                        }
+                        if ($hopFired.Count) { "$($hopOf): a press on what has the focus then works in the page behind the view: [$($hopFired -join '], [')]" }
+                        $hopRound = @(& $hopLay 'Ctrl+Tab' { $hopItem = $hopStart; foreach ($hopTurn in 1..400) { $hopItem = & $hopGo $hopItem 'Next'; if (-not $hopItem) { break }; $hopItem; if ([object]::ReferenceEquals($hopItem, $hopStart)) { break } } })
+                        if (-not $hopRound.Count -or -not [object]::ReferenceEquals($hopRound[-1], $hopStart)) { "$($hopOf): Ctrl+Tab does not come round to [$(Get-WLabel $hopStart)]" }
+                        $hopOut = if ($hopOf -ceq 'layouts') { $ui.LayoutDoneBtn } else { $ui.ActionsBackHold.Child }; $hopNeed = @($hopOut, $hopStart, $ui.LayoutViewBtn, $ui.ActionsBtn, $ui.ModelBox) + @(foreach ($name in @($script:pages.Keys) + 'Home') { $ui["Nav$name"] })
+                        if ($hopOf -ceq 'layouts') { $hopNeed += $ui.UseSimple, $ui.UseNormal, $ui.UseDeveloper } else { $hopNeed += $ui.ActionsFind }
+                        foreach ($hopItem in $hopNeed) { if ($hopItem.IsVisible -and -not @($hopRound | Where-Object { [object]::ReferenceEquals($_, $hopItem) }).Count) { "$($hopOf): Ctrl+Tab does not reach [$(Get-WLabel $hopItem)]" } }
+                        if ($hopOf -ceq 'layouts') {
+                            $hopMet = [Collections.Generic.List[object]]::new(); $hopMet.Add($ui.UseNormal)
+                            for ($i = 0; $i -lt $hopMet.Count; $i++) { foreach ($hopStep in $hopSteps) { if ($hopStep.Kind -ceq 'an arrow' -and $hopStep.To -and -not $hopStep.Behind -and [object]::ReferenceEquals($hopStep.From, $hopMet[$i]) -and -not $hopMet.Contains($hopStep.To)) { $hopMet.Add($hopStep.To) } } }
+                            foreach ($hopItem in $ui.UseSimple, $ui.UseDeveloper) { if (-not $hopMet.Contains($hopItem)) { "the arrows do not go from [Use Normal] to [$(Get-WLabel $hopItem)]" } }
+                        }
+                        Set-WFocus $hopOut; Invoke-WPress (Get-WFocus); $root.UpdateLayout(); $open = & $nearOver; if ($open) { return "$($hopOf): its button leaves [$open] open" }
+                        if (-not [object]::ReferenceEquals((Get-WFocus), $hopDoor)) { "$($hopOf): the focus is not back on [$(Get-WLabel $hopDoor)]" }
+                        $hopAfter = @(& $hopMap $hopPage); $hopNew = 0; for ($i = 0; $i -lt $hopBefore.Count; $i++) { if ($i -ge $hopAfter.Count -or -not [object]::ReferenceEquals($hopBefore[$i].From, $hopAfter[$i].From) -or -not [object]::ReferenceEquals($hopBefore[$i].To, $hopAfter[$i].To)) { $hopNew++ } }
+                        if ($hopNew -or $hopAfter.Count -ne $hopBefore.Count) { "$($hopOf): after the way out $hopNew of $($hopBefore.Count) steps are not as they were" }
+                        $hopNote.Add("$hopSay and a round of Ctrl+Tab has $($hopRound.Count) stops, $(@($hopRound | Where-Object { Test-WShown $_ $hopPage }).Count) of them behind the view")
+                    }
+                    $hopNote.Add("$hopOver took $([Math]::Round(([Environment]::TickCount64 - $hopSince) / 1000, 1)) s")
+                } } }
+            }
+            foreach ($line in $hopNote) { "W-R2 measure: $line" }
+
+            # ---- 20. a focus that a person can see after the view of the layouts (W-R1-sight) ----
+            # In a small window of Normal and of Developer the whole view Choose a model scrolls, and the view of the layouts gives each scroll place back. So the search can be out of view
+            # then. The focus must be on a control of the choice that is completely in view: the search when it is, else the marked row when that is, else another one that can be used, but
+            # no row without a mark. Each look comes after the layout moved all scroll views. It takes the control that has the focus inside the window and its real place there: each part
+            # that holds it can cut it (Get-WPlace). The window is never shown, so no keyboard of Windows is part of this. As in W-R1-place the stand-in brings the control with the focus
+            # into view, because WPF does that in a window that has the keyboard.
+            $sightNote = [Collections.Generic.List[string]]::new(); $wSource = [Windows.Interop.HwndSource]::new($pendPlace)
+            try {
+            $sightCase = { param([scriptblock]$sightBody)
+                $sightShell = (Get-Item 'function:Set-ShellFocus').ScriptBlock
+                & $nearCase { Use-WStandIn @{ 'Set-ShellFocus' = { param($item) & $sightShell $item; if ($item) { $item.BringIntoView() } } } $sightBody }
+            }
+            # Choose a model in this layout with each scroll view halfway, as the parts above open it. With a number the marked model is a fifteenth one: its name has 220 letters, and so
+            # many more are in the name of its folder. In a small window of Normal the words of the marked model are below the list, so they make the whole view longer.
+            $sightOpen = { param([string]$sightLayout, $sightFolder = $null, [int]$sightWide = 984, [int]$sightHigh = 601)
+                $no = @(& $pendOpen $sightLayout $sightWide $sightHigh); if ($no -or $null -eq $sightFolder) { return $no }
+                $sightLong = ('Made-Up-Kept-Long-' + 'Wide-Words-' * 20).Substring(0, 220); $sightFile = $wBox + 'models\Made-Up-Kept-Long.gguf'; Set-WFile $sightFile 'made-up'
+                $sightMore = if ($sightFolder) { "  [$(('a-folder-with-long-words-' * 20).Substring(0, $sightFolder))]" }
+                [void]$ui.ModelBox.Items.Add([pscustomobject]@{ Label = "$sightLong  (4.2 GB, 1 part)$sightMore"; Path = $sightFile; Mmproj = $null; Name = $sightLong }); Update-Home
+                $sightRows = @(& $sheetRows); if ($sightRows.Count -ne 15) { return "$($sightLayout): the search shows $($sightRows.Count) models, want 15" }; $sightRows[14].IsSelected = $true; & $nearHalf 'model'
+            }
+            # the whole view this part of its way down
+            $sightTo = { param([double]$sightPart) $ui.ModelScroll.ScrollToVerticalOffset([Math]::Floor($ui.ModelScroll.ScrollableHeight * $sightPart)); $root.UpdateLayout() }
+            $sightMarked = { @(& $sheetRows | Where-Object IsSelected)[0] }
+            # a control of the choice in words, with its place from the top of the view
+            $sightSay = { param($sightItem)
+                $sightRect = $sightItem.TransformToAncestor($ui.ModelScroll).TransformBounds([Windows.Rect]::new(0, 0, $sightItem.ActualWidth, $sightItem.ActualHeight))
+                "$(if ($sightItem -is [Windows.Controls.ListBoxItem]) { "the row $($ui.ModelList.Items.IndexOf($sightItem) + 1) of $($ui.ModelList.Items.Count)" } else { "[$(Get-WLabel $sightItem)]" }) at $([Math]::Round($sightRect.Top)) to $([Math]::Round($sightRect.Bottom))"
+            }
+            # The control with the focus and where it is, for the record. Then what is wrong with it.
+            $sightLook = { param([string]$sightWhen)
+                $root.UpdateLayout(); $sightOn = Get-WFocus; if (-not $sightOn -or -not $ui.ModelView.IsAncestorOf($sightOn)) { return "$($sightWhen): the focus is not in Choose a model" }
+                $sightMark = & $sightMarked; $sightCut = Get-WPlace $sightOn $root; $sightIs = & $sightSay $sightOn; $sightRoom = [Math]::Round($ui.ModelScroll.ViewportHeight)
+                $sightSeen = @(foreach ($sightOne in $ui.ModelFind, $sightMark, $ui.ModelList, $ui.ModelUseHold.Child, $ui.ModelCancelHold.Child, $ui.ViewMemoryHold.Child) { if ($sightOne -and $sightOne.IsEnabled -and (Test-WShown $sightOne) -and -not (Get-WPlace $sightOne $root)) { & $sightSay $sightOne } })
+                $sightNote.Add("$($sightWhen): the view is $([Math]::Round($ui.ModelScroll.VerticalOffset)) of $([Math]::Round($ui.ModelScroll.ScrollableHeight)) down and $sightRoom high, $(& $sightSay $ui.ModelFind), the focus is on $sightIs, $(if ($sightCut) { 'not ' })completely in view. All of these can be seen: $($sightSeen -join ', ')")
+                if ($sightCut) { "$($sightWhen): the focus is on $sightIs, and the view of $sightRoom does not show all of it" }
+                $sightWant = if (-not (Get-WPlace $ui.ModelFind $root)) { $ui.ModelFind } elseif ($sightMark -and -not (Get-WPlace $sightMark $root)) { $sightMark }
+                if ($sightWant -and -not [object]::ReferenceEquals($sightOn, $sightWant)) { "$($sightWhen): the focus is on $sightIs, want $(& $sightSay $sightWant), which is in view" }
+                if ($sightOn -is [Windows.Controls.ListBoxItem] -and -not [object]::ReferenceEquals($sightOn, $sightMark)) { "$($sightWhen): the focus is on a row without a mark" }
+            }
+            # One way through the view of the layouts from the places of now. Then Home draws two times, as the timer does it. The choice, its scroll places and the control with the focus stay.
+            $sightTrip = { param([string]$sightWhen, [string]$sightChoice, [string]$sightBy)
+                $sightWas = & $pendLook; $sightFrom = @(& $pendPlaces); $no = @(& $pendTrip $sightChoice $sightBy); if ($no) { return $no | ForEach-Object { "$($sightWhen): $_" } }
+                & $pendSame $sightWas $sightFrom $sightWhen; & $sightLook $sightWhen
+                $sightOn = Get-WFocus; Update-Home; Update-Home; & $pendSame $sightWas $sightFrom "$sightWhen, after two drawings"; if (-not [object]::ReferenceEquals((Get-WFocus), $sightOn)) { "$($sightWhen): a later drawing moves the focus" }
+            }
+            foreach ($layout in 'Normal', 'Developer') {
+                Test-WCase "W-R1-sight-$layout" "in a small window of $layout, where Choose a model scrolls as a whole, the focus after the view of the layouts is on a control of the choice that is completely in view, halfway and at the end, by Done, by Escape and by the button of the header again. It stays there, and so do the choice and each scroll place, when the view is drawn again. The model of the next start stays too" { & $sightCase {
+                    $no = @(& $sightOpen $layout $(if ($layout -ceq 'Normal') { 360 })); if ($no) { return $no }; $model = $ui.ModelBox.SelectedItem; $gone = 0
+                    foreach ($part in 0.5, 1) { foreach ($by in 'Done', 'Escape', 'the button of the header') {
+                        & $sightTo $part; if (Get-WPlace $ui.ModelFind $root) { $gone++ }; & $sightTrip "$layout, $(if ($part -eq 1) { 'at the end' } else { 'halfway' }), $by" "Use $layout" $by
+                    } }
+                    if (-not $gone) { 'the search is in view at each place, so this tells nothing' }; if (-not [object]::ReferenceEquals($ui.ModelBox.SelectedItem, $model)) { 'the model of the next start changed' }
+                } }
+            }
+            Test-WCase 'W-R1-sight-mark' 'when the search is cut off and the marked row is completely in view, the focus after the view of the layouts is on that row, in Normal and in Developer. It is still the only marked row, and an arrow on it marks the row beside it' { & $sightCase {
+                foreach ($layout in 'Normal', 'Developer') {
+                    $no = @(& $sightOpen $layout $(if ($layout -ceq 'Normal') { 0 })); if ($no) { return $no }; if ($layout -ceq 'Developer') { $rows = @(& $sheetRows); $rows[7].IsSelected = $true }
+                    # the marked row comes into view in its list, and the whole view goes down until the search is cut
+                    $row = & $sightMarked; $row.BringIntoView(); $root.UpdateLayout(); & $sightTo 0; $down = [Math]::Ceiling($ui.ModelFind.TranslatePoint([Windows.Point]::new(0, 0), $ui.ModelScroll).Y) + 6
+                    $ui.ModelScroll.ScrollToVerticalOffset($down); $root.UpdateLayout(); if (-not (Get-WPlace $ui.ModelFind $root) -or (Get-WPlace $row $root)) { return "$($layout): the search is in view or the marked row is not, so this tells nothing" }
+                    & $sightTrip "$layout, with the marked row in view" '' 'Done'; $row = & $sightMarked; if (-not [object]::ReferenceEquals((Get-WFocus), $row)) { continue }
+                    $at = $ui.ModelList.SelectedIndex; & $sheetKey $row 'Up' (& $nearSoon); if ($ui.ModelList.SelectedIndex -ne $at - 1) { "$($layout): an arrow on the row $($at + 1) marks the row $($ui.ModelList.SelectedIndex + 1), want the one before it" }
+                }
+            } }
+            Test-WCase 'W-R1-sight-other' 'also where another layout or a scan gives the choice other places, the focus after the view of the layouts is on a control of the choice that is completely in view and on: from the end of the way in Developer to Normal, in Normal to Developer and to Simple, in Developer with its inspector beside the choice, and after a scan that took the marked model away' { & $sightCase {
+                foreach ($way in @('Developer', 'Normal', 'Escape', 984), @('Normal', 'Developer', 'Done', 984), @('Normal', 'Simple', 'the button of the header', 984), @('Developer', 'Developer', 'Done', 1160)) {
+                    $at = "$($way[0]) to $($way[1]), $($way[3]) wide, $($way[2])"; $no = @(& $sightOpen $way[0] 360 $way[3]); if ($no) { return $no }
+                    & $sightTo 1; & $sightTrip $at "Use $($way[1])" $way[2]; if ((Get-WLayout) -cne $way[1]) { "$($at): the layout is [$(Get-WLayout)]" }
+                }
+                $no = @(& $sightOpen 'Developer'); if ($no) { return $no }; & $sightTo 1; $mark = (& $sightMarked).Tag; $places = @(& $pendPlaces); [void](& $openChooser); $open = & $nearOver; if ($open -cne 'layouts') { return "the open view is [$open], want the view of the layouts" }
+                $script:wLog.Next = @($ui.ModelBox.Items | Where-Object { -not [object]::ReferenceEquals($_, $mark) }); [void]@(& $script:wLog.Scan ''); Invoke-WPress $ui.LayoutDoneBtn; $root.UpdateLayout(); $open = & $nearOver; if ($open -cne 'model') { return "after the scan the open view is [$open], want Choose a model" }
+                & $pendSame '[kept], caret 1 and 2, marked [] of 13' $places 'after the scan'; & $sightLook 'after the scan'
+            } }
+            Test-WCase 'W-R1-sight-top' 'the search has the focus again after the view of the layouts while it is completely in view: at the top of a small window of Normal and of Developer, and in the usual window of Simple and of Normal, where Choose a model does not scroll as a whole. Another control that a person takes then, and a scroll, stay when the view is drawn again' { & $sightCase {
+                foreach ($way in @('Normal', 360, 984, 601), @('Developer', $null, 984, 601), @('Simple', $null, 1344, 861), @('Normal', $null, 1344, 861)) {
+                    $at = "$($way[0]), $($way[2])x$($way[3]), at the top"; $no = @(& $sightOpen $way[0] $way[1] $way[2] $way[3]); if ($no) { return $no }; & $sightTo 0; if (Get-WPlace $ui.ModelFind $root) { return "$($at): the search is not in view, so this tells nothing" }
+                    & $sightTrip $at '' 'Done'; if (-not [object]::ReferenceEquals((Get-WFocus), $ui.ModelFind)) { "$($at): the focus is not on the search" }
+                    $out = & $sheetButton 'model' 'Cancel'; Set-WFocus $out; & $sightTo 1; $down = $ui.ModelScroll.VerticalOffset; Update-Home; Update-Home; $root.UpdateLayout()
+                    if (-not [object]::ReferenceEquals((Get-WFocus), $out) -or [Math]::Abs($ui.ModelScroll.VerticalOffset - $down) -gt 0.5) { "$($at): a later drawing moves the focus or the view that the person chose" }
+                }
+            } }
+            } finally { $wSource.Dispose() }
+            foreach ($line in $sightNote) { "W-R1 measure: $line" }
+            "W-R1 measure: the seconds of the five cases are $($nearTook.GetRange($nearTook.Count - 5, 5) -join ', ')"
+
+            # ---- 21. a place in the words of a model where no whole control is in view (W-R1-deep) ----
+            # Two models can have one file name. Then the scan writes the folder of each one behind its name, with all folders below the folder of the models. In a small window of Normal and of
+            # Developer the words of the marked model are below the list, so a deep folder gives places in these words where no control of the choice is completely in view. A person who reads
+            # there finds exactly the same place after the view of the layouts, also in a window that has the keyboard: the stand-in of part 20 brings the control with the focus into view. The
+            # focus is then on a part of the choice that is completely in view and can be used, so that the next key goes on from there. The real scan makes the two models from made-up answers
+            # about the folder, so nothing is read. The window is never shown, so no keyboard of Windows is part of this.
+            $deepNote = [Collections.Generic.List[string]]::new(); $wSource = [Windows.Interop.HwndSource]::new($pendPlace)
+            try {
+            $deepStem = 'Made-Up-Kept-Deep-Coder-30B-A3B-Instruct-Reasoning-Distill-Long-Context-1M-Abliterated-i1-UD-Q4_K_XL'; $deepWide = @{ Normal = 984; Developer = 1160 }
+            $deepFolder = @(foreach ($n in 1..21) { 'Archive-{0:00}-of-the-research-models-for-long-texts-and-code-with-all-quantizations-and-notes' -f $n }) -join '\'
+            # In a case the name Get-Models is a stand-in that gives $script:wLog.Next (part 7b). So the real scan is taken here.
+            $deepReal = (Get-Item 'function:Get-Models').ScriptBlock
+            # the two models of the real scan: the first one in the deep folder, the other one with the same name in a short one
+            $deepScan = {
+                $deepRoot = $wBox + 'models'
+                function Test-Path { param($LiteralPath) $true }
+                function Get-ChildItem { [CmdletBinding()] param($LiteralPath, [switch]$Recurse, $Filter, [switch]$File)
+                    foreach ($deepPlace in $deepFolder, 'Short') { [pscustomobject]@{ Name = "$deepStem.gguf"; BaseName = $deepStem; DirectoryName = "$deepRoot\$deepPlace"; FullName = "$deepRoot\$deepPlace\$deepStem.gguf"; Length = [long]19900000000 } }
+                }
+                function Get-ModelsData { @{ files = @{} } }
+                function Get-ModelMmproj { $null }
+                & $deepReal $deepRoot
+            }
+            # marks the model in the deep folder in the list, and its words then tell the whole folder
+            $deepMark = {
+                $deepRow = @(& $sheetRows | Where-Object { $_.Tag.Path.Contains($deepFolder) })[0]; if (-not $deepRow) { return 'the model in the deep folder is not in the list' }
+                $deepRow.IsSelected = $true; $root.UpdateLayout(); if (-not $ui.ModelViewFacts.Text.EndsWith("folder $deepFolder", [StringComparison]::Ordinal)) { 'the words of the marked model do not end with its folder' }
+            }
+            # Choose a model in a window 601 high, opened as in the parts above. The search keeps the fourteen models and these two, the one in the deep folder is marked, each scroll view is halfway.
+            $deepOpen = { param([string]$deepLayout, [int]$deepRoom)
+                $no = @(& $pendOpen $deepLayout $deepRoom 601); if ($no) { return $no }; $deepTwo = @(& $deepScan)
+                if ($deepTwo.Count -ne 2 -or -not $deepTwo[0].Label.EndsWith("[$deepFolder]", [StringComparison]::Ordinal)) { return "the scan gives $($deepTwo.Count) models, want two, and the first one with its folder behind its name" }
+                foreach ($deepOne in $deepTwo) { Set-WFile $deepOne.Path 'made-up'; [void]$ui.ModelBox.Items.Add($deepOne) }; Update-Home
+                $deepRows = @(& $sheetRows); if ($deepRows.Count -ne 16) { return "$($deepLayout): the search shows $($deepRows.Count) models, want 16" }; & $deepMark; & $nearHalf 'model'
+            }
+            # the controls of the choice that a person can use and sees completely now, in the order in which the way back gives them the focus
+            $deepSeen = { foreach ($deepOne in $ui.ModelFind, (& $sightMarked), $ui.ModelList, $ui.ModelUseHold.Child, $ui.ModelCancelHold.Child, $ui.ViewMemoryHold.Child) { if ($deepOne -and $deepOne.IsEnabled -and (Test-WShown $deepOne) -and -not (Get-WPlace $deepOne $root)) { $deepOne } } }
+            # The first place of the whole view from which on down to its end none of them is completely in view, or nothing when one is in view at the end. The steps go up from the end.
+            $deepGap = {
+                & $sightTo 1; if (@(& $deepSeen).Count) { return }; $deepDown = $ui.ModelScroll.VerticalOffset
+                while ($deepDown -gt 0) { $ui.ModelScroll.ScrollToVerticalOffset($deepDown - 8); $root.UpdateLayout(); if (@(& $deepSeen).Count) { break }; $deepDown -= 8 }
+                $deepDown
+            }
+            $deepName = { param($deepItem) if ($deepItem -is [Windows.Controls.ListBoxItem]) { 'a row of the list' } elseif ($deepItem) { Get-WLabel $deepItem } else { 'nothing' } }
+            # What a person finds: the place of the whole view before and now, and the part with the focus and where it is, for the record. Then what is wrong with them.
+            $deepLook = { param([string]$deepWhen, [double]$deepDown)
+                $root.UpdateLayout(); $deepOn = Get-WFocus; if (-not $deepOn -or -not $ui.ModelView.IsAncestorOf($deepOn)) { return "$($deepWhen): the focus is not in Choose a model" }
+                $deepNow = $ui.ModelScroll.VerticalOffset; $deepEnd = $ui.ModelScroll.ScrollableHeight; $deepHigh = [Math]::Round($ui.ModelScroll.ViewportHeight); $deepCut = Get-WPlace $deepOn $root
+                $deepBox = $deepOn.TransformToAncestor($ui.ModelView).TransformBounds([Windows.Rect]::new(0, 0, $deepOn.ActualWidth, $deepOn.ActualHeight))
+                $deepIs = "[$(& $deepName $deepOn)] at $([Math]::Round($deepBox.Top)) to $([Math]::Round($deepBox.Bottom))"
+                $deepNote.Add("$($deepWhen): the person read at $([Math]::Round($deepDown, 1)), and the view of $deepHigh is now at $([Math]::Round($deepNow, 1)) of $([Math]::Round($deepEnd, 1)). The focus is on $deepIs, $(if ($deepCut) { 'not ' })completely in view")
+                if ($deepDown -le $deepEnd -and [Math]::Abs($deepNow - $deepDown) -gt 0.01) { "$($deepWhen): the view is now at $([Math]::Round($deepNow, 1)), and the person read at $([Math]::Round($deepDown, 1))" }
+                if ($deepCut) { "$($deepWhen): the focus is on $deepIs, and the view of $deepHigh does not show all of it" }
+            }
+            # One way through the view of the layouts from a place where none of the controls is completely in view. Then Home draws two times, as the timer does it. The choice, its scroll places
+            # and the focus stay. Only when all of this is right, the last line looks which part has the focus: the scroll view of the whole choice, because no other part can be used there.
+            $deepTrip = { param([string]$deepWhen, [string]$deepChoice, [string]$deepBy)
+                $root.UpdateLayout(); if (@(& $deepSeen).Count) { return "$($deepWhen): a control of the choice is completely in view before, so this tells nothing" }
+                $deepDown = $ui.ModelScroll.VerticalOffset; $deepWas = & $pendLook; $deepFrom = @(& $pendPlaces); $no = @(& $pendTrip $deepChoice $deepBy); if ($no) { return $no | ForEach-Object { "$($deepWhen): $_" } }
+                $deepBad = @(& $pendSame $deepWas $deepFrom $deepWhen; & $deepLook $deepWhen $deepDown); $deepOn = Get-WFocus; Update-Home; Update-Home
+                $deepBad += @(& $pendSame $deepWas $deepFrom "$deepWhen, after two drawings"; if (-not [object]::ReferenceEquals((Get-WFocus), $deepOn)) { "$($deepWhen): a later drawing moves the focus" }); $deepBad
+                if (-not $deepBad.Count -and -not @(& $deepSeen).Count -and -not [object]::ReferenceEquals($deepOn, $ui.ModelScroll)) { "$($deepWhen): the focus is on [$(& $deepName $deepOn)], want the scroll view of the whole choice" }
+            }
+            foreach ($layout in 'Normal', 'Developer') {
+                Test-WCase "W-R1-deep-$layout" "in a small window of $layout a person reads the words of a model in a deep folder, where no control of the choice is completely in view. After the view of the layouts, by Done, by Escape and by the button of the header, the choice is at exactly this place, also with the keyboard in the window. The focus is on a part of it that is completely in view and can be used, later drawings change nothing, and the model of the next start stays" { & $sightCase {
+                    $no = @(& $deepOpen $layout $deepWide[$layout]); if ($no) { return $no }; $model = $ui.ModelBox.SelectedItem; $gap = & $deepGap; if ($null -eq $gap) { return "$($layout): at the end a control of the choice is completely in view, so this tells nothing" }; & $sightTo 1; $end = $ui.ModelScroll.VerticalOffset
+                    $deepNote.Add("$($layout), $($deepWide[$layout])x601: the folder has $($deepFolder.Length) letters in $($deepFolder.Split('\').Count) parts and the name has $($deepStem.Length). The words with the folder are $([Math]::Round($ui.ModelViewFacts.ActualHeight)) high, and from $([Math]::Round($gap)) down to the end at $([Math]::Round($end)) no control of the choice is completely in view")
+                    foreach ($place in @('in the middle', [Math]::Floor(($gap + $end) / 2)), @('at the end', $end)) { foreach ($by in 'Done', 'Escape', 'the button of the header') {
+                        $ui.ModelScroll.ScrollToVerticalOffset($place[1]); & $deepTrip "$layout, $($place[0]), $by" "Use $layout" $by
+                    } }
+                    if (-not [object]::ReferenceEquals($ui.ModelBox.SelectedItem, $model)) { 'the model of the next start changed' }
+                } }
+            }
+            Test-WCase 'W-R1-deep-focus' 'also while the window does not have the keyboard, the place stays and the focus inside the window is on a part of the choice that is completely in view: at the end of such words in Normal and in Developer, and where another layout gives the choice other places, from Normal to Developer and to Simple, and from Developer to Normal' { & $nearCase {
+                foreach ($way in @('Normal', 'Normal'), @('Developer', 'Developer'), @('Normal', 'Developer'), @('Normal', 'Simple'), @('Developer', 'Normal')) {
+                    $at = "$($way[0]) to $($way[1]), no keyboard"; $no = @(& $deepOpen $way[0] $deepWide[$way[0]]); if ($no) { return $no }; & $sightTo 1; & $deepTrip $at "Use $($way[1])" 'Done'; if ((Get-WLayout) -cne $way[1]) { "$($at): the layout is [$(Get-WLayout)]" }
+                }
+            } }
+            Test-WCase 'W-R1-deep-keys' 'at the end of such words the keys go on right after the view of the layouts, in Normal and in Developer: Page Up on what has the focus goes up in the words, and Page Down goes back to the end. The search with its caret, the mark and the model of the next start stay, and Escape goes back to Change model. A screen reader hears a name and these keys there, and the focus draws a clear line inside the window' { & $sightCase {
+                foreach ($layout in 'Normal', 'Developer') {
+                    $no = @(& $deepOpen $layout $deepWide[$layout]); if ($no) { return $no }; $model = $ui.ModelBox.SelectedItem; & $sightTo 1; $end = $ui.ModelScroll.VerticalOffset; $was = & $pendLook; $no = @(& $pendTrip '' 'Done'); if ($no) { return $no }
+                    $on = Get-WFocus; $say = "on [$(& $deepName $on)]"; $from = [Math]::Round($ui.ModelScroll.VerticalOffset, 1); $press = { param([string]$key) & $sheetKey $on $key (& $nearSoon); $root.UpdateLayout(); [Math]::Round($ui.ModelScroll.VerticalOffset, 1) }
+                    $up = & $press 'PageUp'; $down = & $press 'PageDown'; $bad = @(
+                        if ($up -gt $from - 100) { "$($layout): Page Up $say gives the view the place $up, and it was at $from after the way back" }
+                        if ([Math]::Abs($down - $end) -gt 1) { "$($layout): Page Down $say then gives the place $down, want the end at $end" }
+                        if ((& $pendLook) -cne $was) { "$($layout): these keys $say change the search, its caret or the mark" }; if (-not [object]::ReferenceEquals($ui.ModelBox.SelectedItem, $model)) { "$($layout): these keys change the model of the next start" }
+                    )
+                    if (-not $bad.Count) {
+                        $step = $end - (& $press 'Up'); $down = & $press 'Down'; if ($step -lt 1 -or $step -gt 100 -or [Math]::Abs($down - $end) -gt 1) { "$($layout): the arrow up moves the view by $step, and the arrow down then gives the place $down, want the end at $end" }
+                        $name = Get-WName $on; $help = Get-WHelp $on; if ($name -notmatch 'model' -or $help -notmatch 'Page Up' -or $help -notmatch 'Page Down') { "$($layout): a screen reader hears the name [$name] and the help [$help]" }
+                        foreach ($ground in 'Bg', 'Panel') { $line = & $scanFrame $on $win.FindResource($ground).Color; if (-not $line -or $line.Ratio -lt 3 -or -not [Windows.Rect]::new(0, 0, $root.ActualWidth, $root.ActualHeight).Contains($line.Box)) { "$($layout): the focus draws no clear line inside the window on [$ground]" } }
+                    }
+                    $bad; & $sheetKey $on 'Escape' (& $nearSoon); $root.UpdateLayout(); $open = & $nearOver; if ($open) { return "$($layout): Escape $say leaves [$open] open" }
+                    $door = Find-WButton $sheetNames['model'].Door; if (-not [object]::ReferenceEquals((Get-WFocus), $door)) { "$($layout): after Escape the focus is not on [$($sheetNames['model'].Door)]" }
+                }
+            } }
+            Test-WCase 'W-R1-deep-tab' 'Tab and Shift+Tab go on from what has the focus after the view of the layouts at such a place: Tab to a control of the choice, and Shift+Tab to one that is not behind it. A round with Tab has the same stops as before, so the scroll view of the whole choice is none of them' { & $nearCase { & $hopWindow {
+                $no = @(Open-WPage 'Server'); if ($no) { return $no }; foreach ($deepOne in @(& $deepScan)) { Set-WFile $deepOne.Path 'made-up'; [void]$ui.ModelBox.Items.Add($deepOne) }; $ui.ModelBox.SelectedIndex = 1; Set-WSize 984 601 $root
+                Open-HomeView 'model' $ui.ActionsBtn; $root.UpdateLayout(); $open = & $nearOver; if ($open -cne 'model') { return "the open view is [$open], want Choose a model" }; if (-not $ui.ModelViewFacts.Text.Contains($deepFolder)) { return 'the words of the marked model do not tell its folder, so this tells nothing' }
+                $deepRound = { param($deepItem) $deepFirst = $null
+                    foreach ($deepTurn in 1..200) { $deepItem = & $hopGo $deepItem 'Next'; if (-not $deepItem -or ($deepFirst -and [object]::ReferenceEquals($deepItem, $deepFirst))) { return }; if (-not $deepFirst) { $deepFirst = $deepItem }; & $deepName $deepItem }
+                }
+                $before = @(& $hopLay 'Tab' { & $deepRound $ui.ModelFind }); foreach ($need in 'Search models', 'Cancel') { if ($need -cnotin $before) { return "a round with Tab does not come to [$need], so this tells nothing" } }
+                & $sightTo 1; if (@(& $deepSeen).Count) { return 'a control of the choice is completely in view at the end, so this tells nothing' }; $no = @(& $pendTrip '' 'Done'); if ($no) { return $no }; $on = Get-WFocus; $say = "from [$(& $deepName $on)]"
+                $next = & $hopLay 'Tab' { & $hopGo $on 'Next' }; if (-not $next -or -not $ui.ModelView.IsAncestorOf($next) -or -not $next.IsEnabled) { "Tab $say goes to [$(& $deepName $next)], want a control of the choice" }
+                $last = & $hopLay 'Tab' { & $hopGo $on 'Previous' }; if (-not $last -or -not $last.IsEnabled -or (Test-WShown $last $ui.PageServer)) { "Shift+Tab $say goes to [$(& $deepName $last)], want a control that is not behind the choice" }
+                $after = @(& $hopLay 'Tab' { & $deepRound $on }); $deepNote.Add("Tab $say goes to [$(& $deepName $next)], Shift+Tab goes to [$(& $deepName $last)], and a round has $($after.Count) stops, before the view of the layouts $($before.Count)")
+                if ((@($after | Sort-Object) -join '|') -cne (@($before | Sort-Object) -join '|')) { "a round with Tab $say has the stops [$($after -join '], [')], and before it had [$($before -join '], [')]" }
+            } } }
+            Test-WCase 'W-R1-deep-ordinary' 'the scroll view of the whole choice is an ordinary one while the focus is somewhere else: it is no stop for Tab, and a press of the mouse on the words does not give it the focus. After such a place that is so again when the search gets the focus, and after Cancel, Escape, Quick actions and a page of the menu. The next way in starts at the top with its usual control' { & $nearCase {
+                $press = { param($deepText) $deepHit = [Windows.Input.MouseButtonEventArgs]::new([Windows.Input.Mouse]::PrimaryDevice, [Environment]::TickCount, [Windows.Input.MouseButton]::Left); $deepHit.RoutedEvent = [Windows.Input.Mouse]::MouseDownEvent; $deepText.RaiseEvent($deepHit) }
+                $made = [Windows.Controls.ScrollViewer]::new(); $made.Content = [Windows.Controls.TextBlock]::new(); & $press $made.Content; if (-not [object]::ReferenceEquals([Windows.Input.FocusManager]::GetFocusedElement($made), $made)) { return 'a press gives no focus to a made-up scroll view that can hold it, so this tells nothing' }
+                $words = { Set-WFocus $null; & $press $ui.ModelViewFacts; if ([object]::ReferenceEquals((Get-WFocus), $ui.ModelScroll)) { 'a press of the mouse on the words gives the focus to the scroll view of the whole choice' } }
+                $rest = { "it can hold the focus: $($ui.ModelScroll.Focusable), its name is [$(Get-WName $ui.ModelScroll)], its help is [$(Get-WHelp $ui.ModelScroll)], and Tab has $(@(& $scanPath $ui.ModelView).Count) stops in the choice" }
+                $no = @(& $deepOpen 'Normal' 984); if ($no) { return $no }; $first = Get-WFocus; $stops = @(& $scanPath $ui.ModelView).Count; $was = & $rest; & $words
+                foreach ($way in 'the search', 'Cancel', 'Escape', 'Quick actions', 'a page of the menu') {
+                    & $sightTo 1; if (@(& $deepSeen).Count) { return "$($way): a control of the choice is completely in view at the end, so this tells nothing" }; $no = @(& $pendTrip '' 'Done'); if ($no) { return $no | ForEach-Object { "$($way): $_" } }
+                    $now = @(& $scanPath $ui.ModelView).Count; if ($now -ne $stops) { "$($way): right after the view of the layouts Tab has $now stops in the choice, want $stops" }
+                    switch ($way) {
+                        'the search' { Set-WFocus $ui.ModelFind }
+                        'Cancel' { & $nearOut 'model' }
+                        'Escape' { & $sheetKey (Get-WFocus) 'Escape' (& $nearSoon) }
+                        'Quick actions' { Invoke-WPress $ui.ActionsBtn; $root.UpdateLayout(); $open = & $nearOver; if ($open -cne 'actions') { return "after Quick actions the open view is [$open]" }; & $nearOut 'actions' }
+                        'a page of the menu' { $no = @(foreach ($name in 'Server', 'Home') { Set-WFocus $ui["Nav$name"]; Open-WPage $name }); if ($no) { return $no } }
+                    }
+                    $root.UpdateLayout(); if ($way -cne 'the search') {
+                        $open = & $nearOver; if ($open) { return "$($way): [$open] is still open" }; if ($ui.ModelScroll.Focusable) { "$($way): the scroll view of the closed choice can still hold the focus" }
+                        $no = @(& $nearOpen 'model' $false 'Normal'); if ($no) { return $no | ForEach-Object { "$($way): $_" } }
+                        if ($ui.ModelScroll.VerticalOffset -ne 0 -or -not [object]::ReferenceEquals((Get-WFocus), $first)) { "$($way): the next way in starts at $([Math]::Round($ui.ModelScroll.VerticalOffset)) with the focus on [$(& $deepName (Get-WFocus))], want the top and [$(& $deepName $first)]" }
+                        $ui.ModelFind.Text = 'kept'; $ui.ModelFind.Select(1, 2); $no = @(& $deepMark); if ($no) { return $no }
+                    }
+                    $is = & $rest; if ($is -cne $was) { "$($way): after it the scroll view of the whole choice is not as before: $is. Before: $was" }
+                }
+                & $words
+            } }
+            Test-WCase 'W-R1-deep-near' 'beside such long words the focus goes back as before to the first control of the choice that is completely in view, where there is one: to the search at the top, and further down to the list, to Use this model and to Cancel. In a narrow window of Developer, where the words have a scroll view of their own, that holds at the top and at the end. The places stay' { & $sightCase {
+                foreach ($way in @('Normal', 'ModelFind', 'ModelList', 'ModelUseHold', 'ModelCancelHold'), @('Developer', 'ModelFind', '')) {
+                    $no = @(& $deepOpen $way[0] 984); if ($no) { return $no }; $met = [Collections.Generic.List[string]]::new()
+                    foreach ($part in $way[1..($way.Count - 1)]) {
+                        # a place that shows this part from its top on, or the end of the whole view
+                        if ($part) { & $sightTo 0; $item = $ui[$part]; if ($item -is [Windows.Controls.Border]) { $item = $item.Child }; $ui.ModelScroll.ScrollToVerticalOffset([Math]::Max(0, [Math]::Floor($item.TranslatePoint([Windows.Point]::new(0, 0), $ui.ModelScroll).Y) - 6)); $root.UpdateLayout() } else { & $sightTo 1 }
+                        $at = "$($way[0]), 984x601, $([Math]::Round($ui.ModelScroll.VerticalOffset)) down"; $seen = @(& $deepSeen); if (-not $seen.Count) { $deepNote.Add("$($at): no control of the choice is completely in view"); continue }
+                        $want = & $deepName $seen[0]; $met.Add($want); $was = & $pendLook; $places = @(& $pendPlaces); $no = @(& $pendTrip '' 'Done'); if ($no) { return $no | ForEach-Object { "$($at): $_" } }; & $pendSame $was $places $at
+                        $on = Get-WFocus; if (-not [object]::ReferenceEquals($on, @(& $deepSeen)[0]) -or (& $deepName $on) -cne $want) { "$($at): the focus is on [$(& $deepName $on)], want [$want]" }; $deepNote.Add("$($at): the first control that is completely in view is [$want], and the focus is on [$(& $deepName $on)]")
+                    }
+                    if (@($met | Select-Object -Unique).Count -lt $(if ($way[0] -ceq 'Normal') { 3 } else { 1 })) { "$($way[0]): these places show only [$($met -join '], [')], so this tells nothing" }
+                }
+            } }
+            } finally { $wSource.Dispose() }
+            foreach ($line in $deepNote) { "W-R1 deep measure: $line" }
+            "W-R1 deep measure: the seconds of the seven cases are $($nearTook.GetRange($nearTook.Count - 7, 7) -join ', ')"
+
+            # ---- 22. the review of the change: a blank box in the previews of Developer, and a query of the GPU that failed (W-R1-blank, W-R1-gpu) ----
+            # Blank boxes. A start always gives the context, the GPU layers and the threads, so the option of a blank box goes to the server with no value (Get-CoreArgs). A blank box of the
+            # slots gives no option. The cases type such texts and compare what the inspectors of Developer say with the real list of a start for the made-up model of the box. Nothing is started.
+            $reviewFrom = [Environment]::TickCount64; $wSource = [Windows.Interop.HwndSource]::new($pendPlace)
+            try {
+            $blankUsual = '4096', 'auto', '2', '', '8080'; $blankNames = @($asideSettings.Keys)[0..2]
+            # What an inspector says about each setting against that list: a value that it shows is the one of the start, a setting that is [not set] is no option of the start, and one that is
+            # [not valid] is an option of it
+            $blankAgrees = { param($blankFrom, [string]$what)
+                $list = [string[]]@(Get-ServerArgs -NoExtra); $said = " $(& $asideOptions $blankFrom) "; $left = @((& $asideLeft $blankFrom) -split ', ')
+                foreach ($name in $asideSettings.Keys) {
+                    $option = $asideSettings[$name].Option; $at = [array]::IndexOf($list, $option); $gives = if ($at -lt 0) { 'leaves it out' } elseif ($list[$at + 1]) { "gives $option with a value" } else { "gives $option with no value" }
+                    if ($said -cmatch " $option (\S+) ") { if ($at -lt 0 -or $Matches[1] -cne $list[$at + 1]) { "$($what): the preview shows [$option $($Matches[1])], and the start $gives" } }
+                    elseif ($left -ccontains "$name (not set)") { if ($at -ge 0) { "$($what): [$name] is told as not set, and the start $gives" } }
+                    elseif ($left -cnotcontains "$name (not valid)") { "$($what): nothing tells about [$name]" }
+                    elseif ($at -lt 0) { "$($what): [$name] is told as not valid, and the start $gives" }
+                }
+            }
+            # Types the five texts and looks at that, at the rows, the preview and what it leaves out. A wanted value is '' for a setting that is not set, and '!' for one that is not valid.
+            $blankLook = { param([string]$blankAt, $blankFrom, [string[]]$blankTyped, [string[]]$blankWant, [string]$what)
+                & $nearType $blankTyped; & $blankAgrees $blankFrom "$blankAt, $what"; & $nearFacts $blankFrom $blankWant "$blankAt, $what"
+            }
+            # both places of the preview: Home, and a view over it
+            $blankEach = { param([scriptblock]$blankDo) & $blankDo 'home' $ui.HomeDetails; & $nearEach @('model', 'actions') $blankDo }
+
+            Test-WCase 'W-R1-blank-one' 'a blank box of the context, of the GPU layers or of the threads is not valid for the inspector of Home and for the one of a view of Developer, because a start gives its option with no value. The option is not in the preview, its reason is told, and the other settings stay' { & $nearCase {
+                $no = @(& $hubWith 'Developer' @()); if ($no) { return $no }
+                & $blankEach { param($one, $panel) Clear-WCalls; $asked = $script:wLog.Hub.Asked
+                    foreach ($i in 0..2) { foreach ($form in @('empty', ''), @('with spaces', '   ')) {
+                        $typed = @($blankUsual); $typed[$i] = $form[1]; $want = @($blankUsual); $want[$i] = '!'; & $blankLook $one $panel $typed $want "$($blankNames[$i]) $($form[0])"
+                    } }
+                    & $blankLook $one $panel $blankUsual $blankUsual 'the usual values again'; Get-WCallProblems | ForEach-Object { "$($one): $_" }; & $hubAsks $asked "$one, the blank boxes" }
+            } }
+            Test-WCase 'W-R1-blank-all' 'with the three boxes blank at one time the preview has only what a start gives with a right value, and says so when there is none. The slots stay apart: with a blank box they are not set. The sentence about extra options is there, and no extra option and no key is shown' { & $nearCase {
+                $no = @(& $hubWith 'Developer' @()); if ($no) { return $no }
+                & $blankEach { param($one, $panel) Clear-WCalls
+                    & $blankLook $one $panel @('', '', '', '', '8080') @('!', '!', '!', '', '8080') 'all three empty'
+                    & $blankLook $one $panel @(' ', "`t", '  ', ' ', '8081') @('!', '!', '!', '', '8081') 'all three and the slots with a space or a tab'
+                    & $blankLook $one $panel @('', '', '', '4', '8080') @('!', '!', '!', '4', '8080') 'all three empty and four slots'
+                    & $blankLook $one $panel @('', '', '', '', '') @('!', '!', '!', '', '!') 'all five empty'; if (-not (Find-WControl $panel ([Windows.Controls.TextBlock]) 'No valid setting')) { "$($one): nothing says that there is no valid setting" }
+                    $ui.ExtraBox.Text = "--api-key $hubSecret -c 13579 -ngl 57 -t 43"; & $blankLook $one $panel @('', '', '', '', '8080') @('!', '!', '!', '', '8080') 'all three empty and extra options'
+                    $told = & $nearSaid $panel; & $hubLeaks $told "$one, the extra options"; foreach ($mark in '--api-key', '13579') { if ($told.Contains($mark)) { "$($one): [$mark] of the extra options is shown" } }
+                    if (-not $told.Contains('Extra options are left out and may change these settings.')) { "$($one): the sentence about extra options is not there" }
+                    $ui.ExtraBox.Text = ''; & $nearType $blankUsual; Get-WCallProblems | ForEach-Object { "$($one): $_" } }
+            } }
+            Test-WCase 'W-R1-blank-line' 'the line about the next start in Choose a model and in Quick actions of Developer tells the same about a blank box' { & $nearCase {
+                $no = @(& $hubWith 'Developer' @()); if ($no) { return $no }
+                foreach ($view in @('model', 'ModelViewTech'), @('actions', 'ActionsTech')) {
+                    $no = @(& $nearOpen $view[0] $false); if ($no) { return $no }; $line = $ui[$view[1]]
+                    foreach ($trial in @('', 'auto', '2'), @('4096', ' ', '2'), @('4096', 'auto', ''), @('', '', ''), @('0', 'ALL', '2'), @('4096', 'auto', '2')) {
+                        & $nearType ($trial + '' + '8080'); $say = @(foreach ($text in $trial) { if ($text.Trim()) { $text.ToLowerInvariant() } else { 'not valid' } })
+                        $want = "Next start: context $($say[0]), GPU layers $($say[1]), threads $($say[2]), port 8080."; if ($line.Visibility -ne 'Visible' -or $line.Text -cne $want) { "$($view[0]): the line says [$($line.Text)], want [$want]" }
+                    }
+                    & $nearOut $view[0]
+                }
+            } }
+            Test-WCase 'W-R1-blank-kept' 'the list of a start is as before, also with blank boxes, and a value that a start can use is shown as it is given: 0, the words in lower case, the least numbers and a number with spaces around. A wrong text is not valid, and the slots are not set when a start leaves them out' { & $nearCase {
+                $no = @(& $hubWith 'Developer' @()); if ($no) { return $no }
+                $ways = @('three times 0', @('0', '0', '0', '', '8080'), @('0', '0', '0', '', '8080')), @('the word all and spaces', @(' 4096 ', ' ALL', '2 ', '  ', '8080'), @('4096', 'all', '2', '', '8080')),
+                    @('the least numbers', @('0', '-1', '-1', '1', '8081'), @('0', '-1', '-1', '1', '8081')), @('wrong texts', @('8k', 'auto,all', '+8', '', '8080'), @('!', '!', '!', '', '8080')), @('all five', @('32768', '33', '12', '4', '8081'), @('32768', '33', '12', '4', '8081'))
+                & $blankEach { param($one, $panel) Clear-WCalls; foreach ($way in $ways) { & $blankLook $one $panel $way[1] $way[2] $way[0] }; Get-WCallProblems | ForEach-Object { "$($one): $_" } }
+                $ui.MoeBox.Text = '0'
+                foreach ($way in @(@('', ' ', ''), '-c||-ngl||--n-cpu-moe|0|-t|'), @(@('0', '0', '0'), '-c|0|-ngl|0|--n-cpu-moe|0|-t|0'), @(@(' 4096', 'AUTO', '8k'), '-c|4096|-ngl|auto|--n-cpu-moe|0|-t|8k')) {
+                    & $nearType ($way[0] + '' + '8080'); $core = @(Get-CoreArgs) -join '|'; if ($core -cne $way[1]) { "a start gives [$core], want [$($way[1])]" }
+                    if (-not "|$(@(Get-ServerArgs -NoExtra) -join '|')|".Contains("|$core|--host|127.0.0.1|--port|8080|")) { "the whole list of a start does not have [$core]" }
+                    if (($ui.CtxBox.Text, $ui.NglBox.Text, $ui.ThreadsBox.Text -join '|') -cne ($way[0] -join '|')) { 'a box has another text than the typed one' }
+                }
+            } }
+
+            # A query of the GPU that failed. PowerShell puts the exit code of a program in the global variable LASTEXITCODE, so the made-up tool, a function, puts its code there too, after its rows.
+            # The made-up query of Windows leaves another code there, as a later program would, so a look that comes too late finds the wrong one. The real reader of System resources runs with both.
+            # The code and the preferences of before are there again after each run, also after an error. No program, no device and no real query is part of this.
+            $exitRow = '0, Made-Up GPU A, 1843, 12288'
+            $exitState = { $exitNow = Get-Variable -Name LASTEXITCODE -Scope Global -ErrorAction Ignore; "$(if ($exitNow) { "the code [$($exitNow.Value)]" } else { 'no code' }), $ErrorActionPreference, $PSNativeCommandUseErrorActionPreference" }
+            $exitKeep = { param([scriptblock]$exitDo)
+                $exitWas = Get-Variable -Name LASTEXITCODE -Scope Global -ErrorAction Ignore; $exitOld = $exitWas.Value
+                try { & $exitDo } finally { if ($exitWas) { $global:LASTEXITCODE = $exitOld } else { Remove-Variable -Name LASTEXITCODE -Scope Global -ErrorAction Ignore } }
+            }
+            # One run of the reader. Rows: what the tool gives. Code: its exit code, or none. Before: the code of an earlier program. Throws: an error of the tool, before its rows or after them. Stops:
+            # the preferences with which PowerShell makes an error of a bad exit code. End: the run ends in an error of its own. Gone: there is no tool, so its path is empty, as Forge has it then.
+            $exitRun = { param([hashtable]$exitSays)
+                # the look of part 9i at the commands of the reader: only the query and the tool that it got, which is the made-up one or none
+                $no = @(& $gaugeRun); if ($no) { return $no }
+                $script:wLog.Hub.Cim.Clear(); $script:wLog.Hub.Answer = $null; $script:wLog.Hub.Tool = $exitSays; $exitSays.Asked = [Collections.Generic.List[string]]::new()
+                & $exitKeep {
+                    if ($exitSays.Stops) { $ErrorActionPreference = 'Stop'; $PSNativeCommandUseErrorActionPreference = $true }
+                    ${function:Get-CimInstance} = { param($ClassName, $Property, $OperationTimeoutSec, $ErrorAction)
+                        $script:wLog.Hub.Cim.Add([string]$ClassName); $global:LASTEXITCODE = if ($script:wLog.Hub.Tool.Code -eq 0) { 1 } else { 0 }
+                        if ($script:wLog.Hub.Made[$ClassName] -is [string]) { throw 'made-up-problem at C:\made-up\private' }; $script:wLog.Hub.Made[$ClassName]
+                    }
+                    ${function:made-up-tool} = {
+                        $exitIs = $script:wLog.Hub.Tool; $exitIs.Asked.Add($args -join ' '); if ($exitIs.Throws -ceq 'before') { throw 'made-up-problem at C:\made-up\private' }
+                        $exitIs.Rows; if ($exitIs.Throws) { throw 'made-up-problem at C:\made-up\private' }; if ($null -eq $exitIs.Code) { return }; $global:LASTEXITCODE = $exitIs.Code
+                        if ($exitIs.Code -and $PSNativeCommandUseErrorActionPreference -and $ErrorActionPreference -ceq 'Stop') { throw 'made-up-problem at C:\made-up\private' }
+                    }
+                    foreach ($name in 'Get-CimInstance', 'made-up-tool') {
+                        $bound = Get-Command $name; if ($bound.CommandType -ne 'Function' -or -not [object]::ReferenceEquals($bound.ScriptBlock, (Get-Item "function:$name").ScriptBlock)) { return "the made-up $name is not the one that is found, so the reader was not tried" }
+                    }
+                    $global:LASTEXITCODE = $exitSays.Before; if ($exitSays.End) { throw 'a made-up end' }
+                    $script:wLog.Hub.Answer = @(& $script:homeMemoryQuery $(if ($exitSays.Gone) { '' } else { 'made-up-tool' }))[-1]
+                }
+            }
+            # One run, and its answer as the next reading of System resources. The amount of the GPU is in the view and on Home only when it is wanted, the two others are there but for a source that is
+            # broken on purpose, and nothing asks for one more reading.
+            $exitTry = { param([hashtable]$exitSays, [bool]$exitCounts, [string]$what, [string]$exitBroken = '')
+                $script:wLog.Hub.Made = & $gaugeGood; $exitBut = if ($exitCounts) { @{} } else { @{ 'GPU memory' = $null } }
+                if ($exitBroken) { $script:wLog.Hub.Made[($gaugeSides | Where-Object { $_.Card -ceq $exitBroken }).Of] = 'error'; $exitBut[$exitBroken] = $null }
+                $no = @(& $exitRun $exitSays); if ($no) { return $no }; $got = $script:wLog.Hub.Answer
+                $asked = $exitSays.Asked -join ' ; '; $ask = if ($exitSays.Gone) { '' } else { '--query-gpu=index,name,memory.used,memory.total --format=csv,noheader,nounits' }; if ($asked -cne $ask) { "$($what): the tool was asked for [$asked], want [$ask]" }
+                $asked = @($script:wLog.Hub.Cim | Sort-Object) -join ' ; '; if ($asked -cne 'Win32_OperatingSystem ; Win32_PerfFormattedData_PerfOS_Memory') { "$($what): Windows was asked for [$asked]" }
+                $no = @(& $gaugeNext @{ Gpu = $got.Gpu; Commit = $got.Commit; Ram = $got.Ram }); if ($no) { return $no }
+                foreach ($of in 'view', 'Home') { & $gaugeAll $what $of $exitBut }; foreach ($card in $exitBut.Keys) { & $hubNone $card $what }
+                $count = $script:wLog.Hub.Requests.Count; foreach ($n in 1..3) { & $hubTick }; if ($script:wLog.Hub.Requests.Count -ne $count) { "$($what): one more reading was asked for" }
+            }
+
+            Test-WCase 'W-R1-gpu-failed' 'rows of a GPU query that ended with a bad exit code do not count, also when the first row is good: the memory of the GPU is unavailable in System resources, on Home and in the inspector of Developer, the amount of the reading before goes away, and Windows commit and Available RAM stay. The same row counts with the exit code 0' { & $hubCase {
+                $no = @(& $hubShow 'Normal'); if ($no) { return $no }
+                foreach ($code in 1, 15, -1) { & $exitTry @{ Rows = $exitRow; Code = $code; Before = 0 } $false "a good row and the exit code $code" }
+                & $exitTry @{ Rows = @($exitRow, '1, Made-Up GPU B, 20, 24576'); Code = 1; Before = 0 } $false 'two good rows and the exit code 1'
+                & $exitTry @{ Rows = $exitRow; Code = 1; Before = 0 } $false 'the exit code 1, and Windows has no answer about the RAM' 'Available RAM'
+                & $exitTry @{ Rows = $exitRow; Code = 0; Before = 1 } $true 'the same row and the exit code 0'; Invoke-WPress (& $hubButton 'resources' 'Workspace')
+                $script:wLog.Hub.Made = & $gaugeGood; $no = @(& $exitRun @{ Rows = $exitRow; Code = 1; Before = 0 }); if ($no) { return $no }; $got = $script:wLog.Hub.Answer
+                $no = @(& $asideRead @{ Gpu = $got.Gpu; Commit = $got.Commit; Ram = $got.Ram }); if ($no) { return $no }; & $asideIs 'the inspector of Developer, a good row and the exit code 1' @{ 'GPU memory' = 'Unavailable' }
+            } }
+            Test-WCase 'W-R1-gpu-silent' 'rows of a GPU query that left no exit code do not count, and the good code of an earlier program does not stand for it' { & $hubCase {
+                $no = @(& $hubShow 'Normal'); if ($no) { return $no }
+                foreach ($before in 0, 1, $null) { & $exitTry @{ Rows = $exitRow; Before = $before } $false "a good row, no exit code of the tool, and [$before] from before" }
+            } }
+            Test-WCase 'W-R1-gpu-good' 'rows of a GPU query that ended with the exit code 0 count as before, whatever an earlier or a later program left, also when Windows has no answer about one of its amounts and when a bad exit code would be an error' { & $hubCase {
+                $no = @(& $hubShow 'Normal'); if ($no) { return $no }
+                foreach ($before in 1, $null, 0) { & $exitTry @{ Rows = $exitRow; Code = 0; Before = $before } $true "a good row, the exit code 0, and [$before] from before" }
+                foreach ($card in 'Windows commit', 'Available RAM') { & $exitTry @{ Rows = $exitRow; Code = 0; Before = 1 } $true "the exit code 0, and no answer about [$card]" $card }
+                & $exitTry @{ Rows = $exitRow; Code = 0; Before = 1; Stops = $true } $true 'the exit code 0 where a bad one is an error'
+            } }
+            Test-WCase 'W-R1-gpu-gone' 'no tool, a tool that ends in an error before its rows or after them, and one whose bad exit code is an error give no memory of the GPU, and Windows commit and Available RAM stay' { & $hubCase {
+                $no = @(& $hubShow 'Normal'); if ($no) { return $no }; & $exitTry @{ Gone = $true; Before = 0 } $false 'no tool'
+                foreach ($when in 'before', 'after') { & $exitTry @{ Rows = $exitRow; Throws = $when; Before = 0 } $false "an error $when the good row" }
+                & $exitTry @{ Rows = $exitRow; Code = 1; Before = 0; Stops = $true } $false 'the exit code 1 where a bad one is an error'
+            } }
+            Test-WCase 'W-R1-gpu-rows' 'with the exit code 0 the rows are looked at as before: with no row, two rows of one device, a row with no amount, a wrong row beside a good one, or more in use than there is, the memory of the GPU is unavailable, and Windows commit and Available RAM stay' { & $hubCase {
+                $no = @(& $hubShow 'Normal'); if ($no) { return $no }
+                foreach ($trial in @('no row', @()), @('two rows of one device', @($exitRow, $exitRow)), @('a row with no amount', @('0, Made-Up GPU A, [N/A], 12288')), @('a wrong row beside a good one', @($exitRow, '1, Made-Up GPU B, 20')), @('more in use than there is', @('0, Made-Up GPU A, 12289, 12288'))) {
+                    & $exitTry @{ Rows = $trial[1]; Code = 0; Before = 1 } $false "the exit code 0 and $($trial[0])"
+                }
+            } }
+            Test-WCase 'W-R1-gpu-kept' 'the runs of these cases put back the exit code and the preferences of before, also after an error of their own, with a code of before and with none' { & $hubCase {
+                $script:wLog.Hub.Made = & $gaugeGood; $first = & $exitState
+                & $exitKeep { foreach ($start in $null, 7) {
+                    if ($null -eq $start) { Remove-Variable -Name LASTEXITCODE -Scope Global -ErrorAction Ignore } else { $global:LASTEXITCODE = $start }; $was = & $exitState
+                    foreach ($end in $false, $true) {
+                        try { & $exitRun @{ Rows = $exitRow; Code = 1; Before = 0; Stops = $true; End = $end }; if ($end) { 'the made-up error did not come' } } catch { if (-not $end -or $_.Exception.Message -cne 'a made-up end') { throw } }
+                        $is = & $exitState; if ($is -cne $was) { "after a run$(if ($end) { ' with an error' }) there is [$is], want [$was]" }
+                    }
+                } }
+                $is = & $exitState; if ($is -cne $first) { "after all runs there is [$is], want [$first]" }
+            } }
+            } finally { $wSource.Dispose() }
+            "W-R1 review measure: the ten cases of the blank boxes and the GPU query took $([Math]::Round(([Environment]::TickCount64 - $reviewFrom) / 1000, 1)) s"
+
             Assert-Check (-not $script:wLog.Errors.Count -and -not $script:wLog.Foreign.Count) "no case of Home ended in an error of its own, and none reached a file outside its made-up ones (W-fixture, errors [$($script:wLog.Errors -join ', ')], other files [$($script:wLog.Foreign -join ', ')])"
         } catch { $wErr.Add("$($_.Exception.GetType().Name) at $($_.InvocationInfo.ScriptLineNumber)") } finally {
             # Each step runs also when one before it failed. A setup that stopped before all was isolated changed no box, so
@@ -45109,11 +46218,14 @@ if ($SelfTest) {
         $fLast = $script:lastLaunch; $script:lastLaunch = $fRec1; $fSeen.SpeedLoad1 = & $fCopy; $script:lastLaunch = $fLast
         # in memory only (LC-5.3): settings.json holds no part of it
         $fSeen.Settings = [bool]((Get-SettingsJson) -match 'made-up-gate-key|last start|lastLaunch')
-        # Ready needs a server that answers, so the check reads where each starter writes it: after the record of the
-        # model (Start), and after the answer of /health (the two tests)
+        # Ready needs a server that answers, so the check reads where each starter writes it. Start writes it after the record of the
+        # model. The two tests write nothing after the answer of /health until they know who holds the port: a wrong or a missing owner
+        # ends the record as a failure of its own and the test goes no further, and only after that comes ready. W-R5-setup and
+        # W-R5-speed run both outcomes.
+        $fOwner = '\{[^\n]*\}(?:(?!Set-LaunchResult).)*Get-PortOwner(?:(?!Set-LaunchResult).)*\{\s+Set-LaunchResult ''TEST'' ''other''[^\n]*\n(?:(?!Set-LaunchResult).)*return\s+\}\s+Set-LaunchResult ''TEST'' ''ready'''
         $fSeen.Ready = '{0} {1} {2}' -f [bool](${function:Update-Status}.ToString() -match "Save-StartSnapshot \}\s+if \(-not \`$script:external\) \{ Set-LaunchResult 'Start' 'ready' \}"),
-            [bool](${function:Update-SetupTest}.ToString() -match "if \(\`$h -ne 'ready'\) \{[^\n]*\}\s+Set-LaunchResult 'SetupTest' 'ready'"),
-            [bool](${function:Update-SpeedTest}.ToString() -match "-ne 'ready'\) \{ Show-SpeedTable[^\n]*\}\s+Set-LaunchResult 'SpeedTest' 'ready'")
+            [bool](${function:Update-SetupTest}.ToString() -match ('(?s)if \(\$h -ne ''ready''\) ' + $fOwner.Replace('TEST', 'SetupTest'))),
+            [bool](${function:Update-SpeedTest}.ToString() -match ('(?s)-ne ''ready''\) ' + $fOwner.Replace('TEST', 'SpeedTest')))
     } catch { $gErr = "$_ at $($_.InvocationInfo.ScriptLineNumber)" } finally {
         foreach ($n in $keepG.Fn.Keys) { Set-Item "function:$n" $keepG.Fn[$n] }
         $env:LLAMA_ARG_LOAD_MODE = $keepG.LoadModeEnv
