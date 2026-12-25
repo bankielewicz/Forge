@@ -2005,21 +2005,14 @@ function Get-Models([string]$dir, [switch]$LocalList) {
 $win = [Windows.Markup.XamlReader]::Load([System.Xml.XmlNodeReader]::new($xaml))
 $ui = @{}
 foreach ($n in $xaml.SelectNodes('//*[@*[local-name()="Name"]]')) { $ui[$n.Name] = $win.FindName($n.Name) }
-# The top of the tree that holds an item: the window, or what a page took out of the window when it drew itself again. A button that is out can still sit in its old row.
-function Get-TreeTop($item) {
-    for ($top = $null; $item; ) {
-        $top = $item; $item = [Windows.LogicalTreeHelper]::GetParent($top)
-        if (-not $item -and $top -is [Windows.Media.Visual]) { $item = [Windows.Media.VisualTreeHelper]::GetParent($top) }
-    }
-    return $top
-}
 # An accessibility tool presses a button with a message that waits in a queue, and a view can open before the button gets it. So the first handler of each
-# button of a page asks once more if a view lies over that page. Then it stops the click, and no other handler of the button does its work. The page can also
-# draw itself again under the view before the click comes. Its old button is then out of the window and in no page, so the handler stops that click too.
+# button of a page asks once more if a view lies over that page. Then it stops the click, and no other handler of the button does its work. The button can also
+# be out of view by then: its page drew itself again and took it out of the window, or the user opened another page and the view lies over that one. So while a
+# view lies over a page, the click of a button that is not in view is stopped too (Test-ShellShown).
 $script:stopCoveredClick = [Windows.RoutedEventHandler]{
     param($sender, $e)
     $page = $script:layoutViewPage
-    if ($page -and ($page.IsAncestorOf($sender) -or -not [object]::ReferenceEquals((Get-TreeTop $sender), (Get-TreeTop $page)))) { $e.Handled = $true }
+    if ($page -and ($page.IsAncestorOf($sender) -or -not (Test-ShellShown $sender))) { $e.Handled = $true }
 }
 foreach ($n in @($ui.Values)) { if ($n -is [Windows.Controls.Button]) { $n.Add_Click($script:stopCoveredClick) } }
 
@@ -2638,8 +2631,11 @@ function Open-LayoutView {
     Set-ShellFocus $ui["Use$($script:workspaceLayout)"]
 }
 # -Leave: another page opens now, so the focus does not go back to the button of the view, and no choice of a model comes back.
+# A way out without it does nothing in the tray, as in the other views. No view opens there, so a choice that waits could not come back. No view opens while a question
+# waits either, so over such a choice it does nothing until the answer. With no choice below it the view closes then too.
 function Close-LayoutView([switch]$Leave) {
     if ($ui.LayoutView.Visibility -ne 'Visible') { return }
+    if (-not $Leave -and ((Test-WindowHidden) -or ($script:layoutViewBack -and (Test-QuestionWaits)))) { return }
     $back = $script:layoutViewBack; $script:layoutViewBack = $null
     $ui.LayoutView.Visibility = 'Collapsed'
     Reset-ViewRules
@@ -2648,7 +2644,7 @@ function Close-LayoutView([switch]$Leave) {
     if ($back) { Open-HomeView 'model' $back.From $back.Task; if ($script:homeView) { return } }
     Set-ShellFocus $ui.LayoutViewBtn
 }
-# After a choice of a layout in the header the focus is there and not in the view. Escape goes back from there as Done does, with the rules of
+# Escape goes back as Done does, in the view itself and on a layout in the header, where the focus is after a choice there. The rules are the ones of
 # Invoke-ViewEscape: not by a key that is still held down, not by one from before the view, and not in the tray.
 function Invoke-LayoutEscape($e) {
     if ([string]$e.Key -cne 'Escape' -or $ui.LayoutView.Visibility -ne 'Visible') { return }
@@ -2662,11 +2658,15 @@ function Get-HomeAction {
     if (-not $ui.ModelBox.Items.Count) { return 'models' }
     return 'start'
 }
-# The format and the size of a model, from its name and from the label that the scan of the models folder gave it.
+# The format and the size of a model, from its name and from the label that the scan of the models folder gave it. The name of a file or of a folder can hold the words of
+# a scan too, so the size and the image support file count only right behind the name, where the scan writes them (Get-Models), with nothing after them but the folder in its brackets.
 function Get-HomeModelFacts($model) {
+    $name = [string]$model.Name; $label = [string]$model.Label
     $facts = @(
-        if ([string]$model.Name -match '(?i)(?:^|[-_.])((?:I?Q\d(?:_[0-9A-Z]+)*)|BF16|F16|F32)$') { $Matches[1] }
-        if ([string]$model.Label -match '\(([\d.,]+ GB), \d+ parts?(, vision)?\)') { $Matches[1]; if ($Matches[2]) { 'image support file found' } }
+        if ($name -match '(?i)(?:^|[-_.])((?:I?Q\d(?:_[0-9A-Z]+)*)|BF16|F16|F32)$') { $Matches[1] }
+        if ($name -and $label.StartsWith($name, [StringComparison]::Ordinal) -and $label.Substring($name.Length) -match '^  \(([\d.,]+ GB), \d+ parts?(, vision)?\)(?:  \[.*\])?\z') {
+            $Matches[1]; if ($Matches[2]) { 'image support file found' }
+        }
     )
     return ($facts -join ', ')
 }
@@ -2857,6 +2857,7 @@ $script:homeViewFrom = $null      # the control that gets the focus back
 $script:homeViewAt = $null        # the last time that a button of the view came or changed: a press from before it does nothing
 $script:homeViewRows = $null      # what the open view was drawn from
 $script:homeViewDraws = $false    # the list is drawn now, so a change of its mark is not from the user
+$script:modelsFill = $false       # a scan empties and fills the box at the top now, so the focus of the list waits for the last drawing
 $script:homeViewMark = $null      # the marked model: the object of the box at the top
 $script:homeViewUse = $null       # the button [Use this model] of now, with its model
 $script:homeViewEntries = @()     # the buttons of Quick actions of now, each with its action and the model of that time
@@ -2967,12 +2968,14 @@ function Test-ViewSeen($item) {
     }
     return $true
 }
-# What gets the focus when a choice of a model comes back from the view of the layouts with its scroll places. A person must see where the focus is, so it is the first of these that is
-# completely in view: the search, the marked row, the list, the buttons, and Details of Developer. A row without a mark never gets it. A window with the keyboard brings the control with
-# the focus into view, so for one that is in view nothing moves. When none is, it is the scroll view of the whole choice: it moves nothing, and its keys go on from this place (ViewScroll).
-function Get-ModelFocus {
-    $ui.ModelView.UpdateLayout()
-    foreach ($item in $ui.ModelFind, $ui.ModelList.SelectedItem, $ui.ModelList, $ui.ModelUseHold.Child, $ui.ModelCancelHold.Child, $ui.ViewMemoryHold.Child) { if (Test-ViewSeen $item) { return $item } }
+# What gets the focus when a choice of a model comes back with its scroll places, from the view of the layouts or from System resources. A person must see where the focus is, so it is
+# the first of these that is completely in view: the search, the marked row, the list, the buttons, and Details of Developer. -Details: the way back from System resources, where Details
+# led, so it comes first. A row without a mark never gets it. A window with the keyboard brings the control with the focus into view, so for one that is in view nothing moves. When none
+# is, it is the scroll view of the whole choice: it moves nothing, and its keys go on from this place (ViewScroll). A drawing that leaves no row (Repair-ModelListFocus) asks
+# this too, and one that takes Use this model away while it has the focus.
+function Get-ModelFocus([switch]$Details) {
+    $ui.ModelView.UpdateLayout(); $way = $ui.ViewMemoryHold.Child
+    foreach ($item in $(if ($Details) { $way }), $ui.ModelFind, $ui.ModelList.SelectedItem, $ui.ModelList, $ui.ModelUseHold.Child, $ui.ModelCancelHold.Child, $way) { if (Test-ViewSeen $item) { return $item } }
     return $ui.ModelScroll
 }
 # The open task as Details or the view of the layouts leaves it: the search with its caret, the marked model, the saved records that it shows and the place of each scroll view
@@ -3046,7 +3049,7 @@ function Open-HomeView([string]$kind, $from = $null, $back = $null) {
         if ($find -is [Windows.Controls.TextBox]) { $find.Text = $back.Text; $find.Select($back.Start, $back.Length) }
         Update-HomeView
         $i = 0; foreach ($scroll in Get-ViewScrolls) { $scroll.ScrollToVerticalOffset($back.Places[$i++]) }
-        if ($back.Find) { Set-ShellFocus (Get-ModelFocus) } else { Set-ViewFocus }; return
+        if ($kind -ceq 'model') { Set-ShellFocus (Get-ModelFocus -Details:(-not $back.Find)) } else { Set-ViewFocus }; return
     }
     Update-HomeView
     Set-ShellFocus $(if ($hold) { $hold.Child } else { $first })
@@ -3132,15 +3135,30 @@ function New-ModelRow($about, [bool]$current) {
     [Windows.Controls.TextSearch]::SetText($row, $name)
     return $row
 }
+# True while the list of Choose a model or one of its rows has the focus.
+function Test-ModelListFocus {
+    $focus = [Windows.Input.FocusManager]::GetFocusedElement($win)
+    return [bool]($focus -and ([object]::ReferenceEquals($focus, $ui.ModelList) -or $ui.ModelList.Items.Contains($focus)))
+}
+# True while Use this model has the focus. A scan, a server that runs or another mark makes a new button, and the one with the focus goes away.
+function Test-ModelUseFocus {
+    $use = $script:homeViewUse
+    return [bool]($use -and [object]::ReferenceEquals([Windows.Input.FocusManager]::GetFocusedElement($win), $use.Button))
+}
+# A drawing makes new rows, and a list with no row goes out of view. So after it the list has the focus only when it is there, else what a person can see and use now.
+function Repair-ModelListFocus {
+    $item = if ($ui.ModelList.Visibility -eq 'Visible') { $ui.ModelList } else { Get-ModelFocus }
+    if (-not [object]::ReferenceEquals([Windows.Input.FocusManager]::GetFocusedElement($win), $item)) { Set-ShellFocus $item }
+}
 # The list of the installed models. The rows are made again only when the models, the search or the current model changed. A
 # mark belongs to one object: it goes away when a rescan or the search took that object away.
 function Update-ModelRows {
-    $all = @($ui.ModelBox.Items); $now = $ui.ModelBox.SelectedItem; $list = $ui.ModelList
+    $all = @($ui.ModelBox.Items); $now = $ui.ModelBox.SelectedItem; $list = $ui.ModelList; $lost = $gone = $false
     $shown = @($all | Where-Object { Test-FindWords $ui.ModelFind.Text "$($_.Name) $($_.Label)" })
     $old = $script:homeViewRows
     if (-not $old -or -not [object]::ReferenceEquals($old.Now, $now) -or -not (Test-SameItems $old.All $all) -or -not (Test-SameItems $old.Shown $shown)) {
         $script:homeViewRows = @{ All = $all; Shown = $shown; Now = $now; Words = @(Get-ModelWords $all) }
-        $focus = [Windows.Input.FocusManager]::GetFocusedElement($win); $held = $focus -is [Windows.Controls.ListBoxItem] -and $list.Items.Contains($focus)
+        $lost = Test-ModelListFocus
         $mark = $script:homeViewMark; $script:homeViewMark = $null
         $script:homeViewDraws = $true
         try {
@@ -3153,7 +3171,6 @@ function Update-ModelRows {
                 if ($mark -and [object]::ReferenceEquals($model, $mark)) { $list.SelectedIndex = $at; $script:homeViewMark = $mark }
             }
         } finally { $script:homeViewDraws = $false }
-        if ($held) { Set-ShellFocus $list }
         $none = if (-not $all.Count) { 'No model yet. Browse models finds one that fits this computer.' } elseif (-not $shown.Count) { 'No model fits this search.' } else { '' }
         $ui.ModelNone.Text = $none; $ui.ModelNone.Visibility = if ($none) { 'Visible' } else { 'Collapsed' }; $list.Visibility = if ($none) { 'Collapsed' } else { 'Visible' }
     }
@@ -3169,7 +3186,7 @@ function Update-ModelRows {
     # The words of another model begin at the top. The same one keeps its place in a new drawing, and the way back from Details puts that place back after this.
     if (-not $use -or -not [object]::ReferenceEquals($use.Model, $mark)) { $ui.ModelMarkScroll.ScrollToVerticalOffset(0) }
     if (-not $use -or $use.On -ne (-not $why) -or -not [object]::ReferenceEquals($use.Model, $mark) -or -not [object]::ReferenceEquals($use.Now, $now)) {
-        $held = $use -and [object]::ReferenceEquals([Windows.Input.FocusManager]::GetFocusedElement($win), $use.Button)
+        $gone = Test-ModelUseFocus
         $button = [Windows.Controls.Button]::new(); $button.Content = 'Use this model'; $button.Style = $win.FindResource('ShellPri'); $button.Margin = '0'; $button.IsEnabled = -not $why
         [Windows.Automation.AutomationProperties]::SetHelpText($button, $ui.ModelViewText.Text)
         Connect-ViewButton $button
@@ -3177,12 +3194,13 @@ function Update-ModelRows {
         $ui.ModelUseHold.Child = $button
         $script:homeViewUse = @{ Button = $button; Model = $mark; Now = $now; On = -not $why }
         $script:homeViewAt = [Environment]::TickCount
-        if ($held) { Set-ShellFocus $ui.ModelFind }
     }
     if (-not $free) {
         if ([object]::ReferenceEquals([Windows.Input.FocusManager]::GetFocusedElement($win), $ui.ModelBox)) { Set-ShellFocus $ui.ModelFind }
         if ($why -cne $told) { try { & $script:copyAnnounce $ui.ModelViewText } catch { } }
     }
+    # The focus comes last, when it is known what is in view and which button is on. While a scan fills the box at the top, Update-Models does it after the last drawing.
+    if (-not $script:modelsFill) { if ($lost) { Repair-ModelListFocus } elseif ($gone) { Set-ShellFocus (Get-ModelFocus) } }
 }
 # The keys that move the mark. A list of WPF takes them only from a row that has the keyboard, and with no row marked it starts
 # at none, so they are read here one time. All other keys stay as they are.
@@ -4320,6 +4338,7 @@ function Get-LargestPrograms([int]$count = 2) {
 # The record of the last start (plan claim 5): one, in memory only, never in a file (LC-5.3). Each starter writes
 # it: the facts before, the arguments after the masks, the question about the memory and its answer, the result and
 # the cause. The question is asked one time for a start; the speed test gives it to the record of each of its loads.
+# Each starter makes it right before it calls the program, with all that the call needs ready. So a program that does not start has a record too.
 # GpuTookMiB: the GPU memory that the server of Start took at Ready (Show-GpuTook).
 # Id: a mark of this one start with nothing in it, so another part can know the start again and not keep its record.
 # Model: only the record of a start of the server has it: the item of the model box that it loads, so Home can name it. A start whose extra options name another
@@ -4953,12 +4972,17 @@ function Update-Models($signature = $null) {
     try { $found = @(Get-Models $ModelsDir) }
     catch { if ($script:modelsBoxDir -cne [string]$ModelsDir) { $ui.ModelBox.Items.Clear(); $script:modelsBoxDir = [string]$ModelsDir }; throw }
     $keep = [string]$ui.ModelBox.SelectedItem.Path
-    $ui.ModelBox.Items.Clear()
-    foreach ($m in $found) { [void]$ui.ModelBox.Items.Add($m) }
-    $pick = -1
-    if ($keep) { for ($i = 0; $i -lt $ui.ModelBox.Items.Count; $i++) { if ($ui.ModelBox.Items[$i].Path -eq $keep) { $pick = $i; break } } }
-    if ($pick -lt 0 -and $ui.ModelBox.Items.Count -gt 0) { $pick = 0 }
-    if ($pick -ge 0) { $ui.ModelBox.SelectedIndex = $pick }
+    # The empty box draws an open Choose a model one time with no row, and the full one draws it again. The focus of its list or of Use this model moves only after that, and only when it has to.
+    $held = Test-ModelListFocus; $used = Test-ModelUseFocus; $script:modelsFill = $true
+    try {
+        $ui.ModelBox.Items.Clear()
+        foreach ($m in $found) { [void]$ui.ModelBox.Items.Add($m) }
+        $pick = -1
+        if ($keep) { for ($i = 0; $i -lt $ui.ModelBox.Items.Count; $i++) { if ($ui.ModelBox.Items[$i].Path -eq $keep) { $pick = $i; break } } }
+        if ($pick -lt 0 -and $ui.ModelBox.Items.Count -gt 0) { $pick = 0 }
+        if ($pick -ge 0) { $ui.ModelBox.SelectedIndex = $pick }
+    } finally { $script:modelsFill = $false }
+    if ($held) { Repair-ModelListFocus } elseif ($used -and -not (Test-ModelUseFocus)) { Set-ShellFocus (Get-ModelFocus) }
     $script:modelsSignature = $sig
     $script:modelsBoxDir = [string]$ModelsDir
 }
@@ -5198,11 +5222,13 @@ function Start-Server([switch]$FromHome, $FromView = $null) {
     $script:startFacts = Get-MemoryFacts
     $script:loadLog.Reset()
     # the path is read as it is, as the Setup test and the speed test read it: "[" and "]" in a -Path are a pattern
-    $exe = (Resolve-Path -LiteralPath $ServerExe).Path
-    $runner.Start($exe, [string[]]$a, (Split-Path $exe), $script:startKey)
+    $exe = (Resolve-Path -LiteralPath $ServerExe).Path; $folder = Split-Path $exe
+    $shown = Format-CommandLine -MaskSecrets -Arguments $a; $otherModel = Test-OtherModel $a
+    New-LaunchRecord 'Start' $shown $script:startFacts; $record = $script:lastLaunch
+    if (-not $otherModel) { $record | Add-Member NoteProperty Model $ui.ModelBox.SelectedItem }
+    # an error of this call ends only the record of this attempt, and then goes on to Invoke-ServerStart
+    try { $runner.Start($exe, [string[]]$a, $folder, $script:startKey) } catch { Set-LaunchResult 'Start' 'nostart' -Record $record; throw }
     if ($runner.JobError) { Add-Log "Note: this server does not end by itself if Forge is ended by force ($($runner.JobError))." }
-    New-LaunchRecord 'Start' (Format-CommandLine -MaskSecrets -Arguments $a) $script:startFacts
-    if (-not (Test-OtherModel $a)) { $script:lastLaunch | Add-Member NoteProperty Model $ui.ModelBox.SelectedItem }
     $script:startSnapshot = Get-StartSnapshot
     $script:loadStart = Get-Date
     $script:loadModel = if ($ui.ModelBox.SelectedItem) { [string]$ui.ModelBox.SelectedItem.Path } else { '' }
@@ -6855,11 +6881,17 @@ function Start-SetupTest([string]$modelPath = '', [int]$ngl = -1) {
     $exe = (Resolve-Path -LiteralPath $script:ServerExe).Path
     $noAgent = Test-ServerOption $exe '--no-agent'
     $facts = Get-MemoryFacts
-    try { $script:testRunner.Start($exe, (Get-TestArgs $modelPath $port $ngl $noAgent), (Split-Path $exe), '', (Get-TestEnv)) }
-    catch { Add-TestRow 'failed' 'llama-server did not start' "$_"; Stop-SetupTest 'The test failed: the server program did not start.' $false; return }
-    New-LaunchRecord 'SetupTest' ("`"$exe`" " + ((Get-TestArgs $modelPath $port $ngl $noAgent | ForEach-Object { if ($_ -match '\s') { '"' + $_ + '"' } else { $_ } }) -join ' ')) $facts
+    $record = $null     # an error before the call of the program makes no record and ends none
+    try {
+        $given = Get-TestArgs $modelPath $port $ngl $noAgent; $folder = Split-Path $exe; $clean = Get-TestEnv
+        New-LaunchRecord 'SetupTest' ("`"$exe`" " + (($given | ForEach-Object { if ($_ -match '\s') { '"' + $_ + '"' } else { $_ } }) -join ' ')) $facts; $record = $script:lastLaunch
+        $script:testRunner.Start($exe, $given, $folder, '', $clean)
+    } catch {
+        Set-LaunchResult 'SetupTest' 'nostart' -Record $record
+        Add-TestRow 'failed' 'llama-server did not start' "$_"; Stop-SetupTest 'The test failed: the server program did not start.' $false; return
+    }
     $script:test = [pscustomobject]@{ Port = $port; Model = $modelPath; Ngl = $ngl; Started = Get-Date; Hw = $hw; LoadLog = [LoadLog]::new(); Facts = $facts
-        Offloaded = -1; Layers = 0; Ask = $null; Asked = $null; Record = $script:lastLaunch }
+        Offloaded = -1; Layers = 0; Ask = $null; Asked = $null; Record = $record }
     $script:setupBusy = $true
     $ui.SetupLog.Visibility = 'Visible'
     Update-SetupNext
@@ -14602,7 +14634,7 @@ $ui.MoreBtn.Add_Checked({ Update-MoreEntries })
 $ui.MoreBtn.Add_Unchecked({ Update-MoreEntries })
 $ui.LayoutViewBtn.Add_Click({ Open-LayoutView })
 $ui.LayoutDoneBtn.Add_Click({ Close-LayoutView })
-$ui.LayoutView.Add_KeyDown({ param($sender, $e) if ($e.Key -eq 'Escape') { $e.Handled = $true; Close-LayoutView } })
+$ui.LayoutView.Add_KeyDown({ param($sender, $e) Invoke-LayoutEscape $e })
 # The inspector beside the three layouts has no control to go to, so these keys move it too when it is higher than the window
 $ui.LayoutView.Add_PreviewKeyDown({ param($sender, $e)
     if ($ui.LayoutAsideScroll.Visibility -ne 'Visible') { return }
@@ -37184,7 +37216,7 @@ if ($SelfTest) {
                         foreach ($name in 'Use Simple', 'Use Normal', 'Use Developer', 'Done') { if (-not @($path | Where-Object { $_.Name -ceq $name -and -not $_.Why }).Count) { "Tab does not reach [$name]" } }
                         switch ($by) {
                             'Done' { Invoke-WPress (Find-WButton 'Done' $root) }
-                            'Escape' { (Get-WFocus).RaiseEvent((& $keyEvent 'Escape' ([Environment]::TickCount) ([Windows.Input.Keyboard]::KeyDownEvent))) }
+                            'Escape' { (Get-WFocus).RaiseEvent((& $keyEvent 'Escape' ([long]$script:homeViewAt + 1) ([Windows.Input.Keyboard]::KeyDownEvent))) }
                             'page' { Show-Page 'Perf' }
                         }
                         if (Find-WButton 'Done' $root) { "$by leaves the view open" }
@@ -46037,6 +46069,661 @@ if ($SelfTest) {
                 foreach ($ghostKind in 'a row of the list', 'Use this model') { & $ghostRun $ghostKind '' $true }
             } }
             "W-R2 press measure: the 4 cases of part 25 took $([Math]::Round(([Environment]::TickCount64 - $ghostFrom) / 1000, 1)) s. $(@(foreach ($ghostWay in $ghostSum.Keys) { $ghostNums = $ghostSum[$ghostWay]; "$($ghostWay): $($ghostNums[0]) presses in the queue, $($ghostNums[1]) of their buttons out of the window, $($ghostNums[2]) clicks at the button, $($ghostNums[3]) actions" }) -join '; ')."
+
+            # 26. The review of the last change found more ways to the faults of the parts 23 to 25: a late press on a page that is not in view any more, a way out of the view of the layouts that comes in the tray, and an
+            # Escape in that view that was not meant for it. The presses and the keys are real events of WPF in memory, the queue runs only where a case says so, and the tray is the made-up window of part 6. The models are
+            # the made-up ones of the parts before. No case sends a request, starts a program, opens a folder or reads a file.
+            $stowFrom = [Environment]::TickCount64; $stowSum = [ordered]@{}; $dimSum = @{ Came = 0; Shut = 0 }; $cueSum = [ordered]@{}; $cueGaps = [Collections.Generic.List[long]]::new()
+            $wSource = [Windows.Interop.HwndSource]::new($pendPlace); $stowClick = [Windows.Controls.Primitives.ButtonBase]::ClickEvent
+            try {
+            # the model object of the one marked row
+            $stowMarked = { $stowAll = @(& $sheetRows | Where-Object IsSelected); if ($stowAll.Count -eq 1) { $stowAll[0].Tag } }
+
+            # 26a. A late press on a button of Models that stays in the window while its page goes out of view: a person opens another page by the menu and then a view over that page, all before the queue runs. Both
+            # buttons are the ones of part 25, and Models does not draw itself again. Counts for each way: the presses in the queue, the buttons that Models held out of view when the click came, the clicks that reached the
+            # button, and the actions that ran.
+            $stowAdd = { param([string]$stowWay, $stowItem, [int]$stowRan)
+                if (-not $stowSum.Contains($stowWay)) { $stowSum[$stowWay] = @(0, 0, 0, 0) }
+                $stowNums = $stowSum[$stowWay]; $stowNums[0]++; if ($ui.PageModels.IsAncestorOf($stowItem) -and -not (Test-WShown $stowItem)) { $stowNums[1]++ }; $stowNums[2] += $script:wLog.Due; $stowNums[3] += $stowRan
+            }
+            # One press on the button that Models shows now. $stowPlan names the views that open over the other page, the last one on top, '' for no view. Choose a model gets a search and a marked model there.
+            $stowRun = { param([string]$stowKind, [string]$stowPage, [string]$stowPlan)
+                $stowOne = $ghostKinds[$stowKind]; $stowOver = @($stowPlan.Split(',', [StringSplitOptions]::RemoveEmptyEntries)); $stowLast = if ($stowOver.Count) { $stowOver[-1] } else { '' }
+                $stowWhen = "$stowKind, then $stowPage $(if ($stowOver.Count) { "under [$stowPlan]" } else { 'with no view' })"
+                $no = @(& $hubWith 'Normal' @()); if ($no) { return $no }; & $nearMany; $no = @(Open-WPage 'Models'); if ($no) { return $no }
+                [void]@(& $stowOne.Draw); if (-not (Test-PictureIdle $root)) { return "$($stowWhen): the queue of the window did not run empty" }
+                $stowNew = $null; $stowItem = & $stowOne.Find; if (-not (Test-WShown $stowItem) -or -not $stowItem.IsEnabled) { return "$($stowWhen): the button is not in view, or it is off" }
+                $script:wLog.Due = 0; $stowPick = $ui.ModelBox.SelectedItem; $stowHook = [Windows.RoutedEventHandler]{ $script:wLog.Due++ }; $stowItem.AddHandler($stowClick, $stowHook, $true)
+                $stowSay = { param([string]$stowAt) if (-not [object]::ReferenceEquals($ui.ModelBox.SelectedItem, $stowPick)) { "$($stowWhen): the model of the next start is another one $stowAt" } }
+                try {
+                    $stowSaid = & $duePress $stowItem; if ($stowSaid -cne 'done') { return "$($stowWhen): the press said $stowSaid" }
+                    Select-WRadio $ui["Nav$stowPage"]; $root.UpdateLayout()
+                    foreach ($stowView in $stowOver) {
+                        $no = @(switch -CaseSensitive ($stowView) { 'model' { & $nearOpen 'model' $false 'Normal' } 'layouts' { & $tapOver } default { Invoke-WPress $ui.ActionsBtn; $root.UpdateLayout() } }); if ($no) { return $no | ForEach-Object { "$($stowWhen): $_" } }
+                        if ($stowView -cne 'model') { continue }
+                        # A person who types there has the focus on the search. Choose a model itself opens with the focus on the box at the top.
+                        Set-WFocus $ui.ModelFind; if (-not [object]::ReferenceEquals((Get-WFocus), $ui.ModelFind)) { return "$($stowWhen): the focus is not on the search of the choice" }
+                        $ui.ModelFind.Text = 'kept'; $ui.ModelFind.Select(1, 2); $stowRows = @(& $sheetRows); if ($stowRows.Count -ne 14) { return "$($stowWhen): the search shows $($stowRows.Count) models, want 14" }
+                        $stowRows[11].IsSelected = $true; & $nearHalf 'model'; $stowWas = & $pendLook; $stowPlaces = @(& $pendPlaces); $stowMark = & $stowMarked
+                    }
+                    $stowHeld = $root.IsAncestorOf($stowItem) -and $ui.PageModels.IsAncestorOf($stowItem); $stowSeen = Test-WShown $stowItem; $stowOpen = & $nearOver; $stowOff = -not $ui["Page$stowPage"].IsEnabled
+                    if (-not $stowHeld -or $stowSeen -or -not $stowItem.IsEnabled -or $ui.PageModels.Visibility -ne 'Collapsed' -or (Get-WPages) -cne "Page$stowPage" -or $stowOpen -cne $stowLast -or $stowOff -ne [bool]$stowOver.Count) {
+                        return "$($stowWhen): Models holds the button: $stowHeld, it is in view: $stowSeen, it is on: $($stowItem.IsEnabled), the page is [$(Get-WPages)], a view lies over it: $stowOff, the open view is [$stowOpen]"
+                    }
+                    if ($script:wLog.Due) { "$($stowWhen): the click came before the queue ran, so this shows no late click" }
+                    Clear-WCalls; $script:wLog.Picks.Clear(); if (-not (Test-PictureIdle $root)) { return "$($stowWhen): the queue of the window did not run empty after the press" }
+                    $stowRan = & $stowOne.Did; & $stowAdd "another page $(if ($stowOver.Count) { 'under a view' } else { 'with no view' })" $stowItem $stowRan
+                    $stowGot = "$($script:wLog.Due) times, and did its work $stowRan times"; $stowWant = "1 times, and did its work $(if ($stowOver.Count) { 0 } else { 1 }) times"; if ($stowGot -cne $stowWant) { "$($stowWhen): the button got the click $stowGot, want $stowWant" }
+                    if ($script:wLog.Starts.Count -or $script:wLog.Stops -or $script:wLog.Writes.Count) { "$($stowWhen): a start, a stop or a write" }
+                    if (-not $stowOver.Count) { return }
+                    & $stowSay 'after the click'; $stowOpen = & $nearOver; if ($stowOpen -cne $stowLast) { return "$($stowWhen): the open view is [$stowOpen] after the click" }; & $sheetSafe $stowWhen
+                    # the way back through the views, with the unfinished choice as it was left
+                    for ($i = $stowOver.Count - 1; $i -ge 0; $i--) {
+                        if ($stowOver[$i] -ceq 'model') { & $pendSame $stowWas $stowPlaces $stowWhen; if (-not [object]::ReferenceEquals((& $stowMarked), $stowMark)) { "$($stowWhen): the marked model is another object" } }
+                        $no = @(& $nearOut $stowOver[$i]); if ($no) { return $no | ForEach-Object { "$($stowWhen): $_" } }
+                    }
+                    [void](Test-PictureIdle $root); if ($script:wLog.Due -ne 1 -or (& $stowOne.Did) -ne $stowRan) { "$($stowWhen): the button got a click or did its work after the views" }; & $stowSay 'after the way out'
+                    # Back on Models the same button works one time. The tab is put away first, so the page draws nothing again.
+                    $script:mTab = ''; Select-WRadio $ui.NavModels; $root.UpdateLayout(); $ui.ModelBox.SelectedIndex = 0; [void](Test-PictureIdle $root); $stowNew = & $stowOne.Find
+                    if (-not [object]::ReferenceEquals($stowNew, $stowItem) -or -not (Test-WShown $stowNew)) { return "$($stowWhen): back on Models the button is another one, or it is not in view" }
+                    Clear-WCalls; $script:wLog.Picks.Clear(); $script:wLog.Due = 0; $stowSaid = & $duePress $stowNew; [void](Test-PictureIdle $root); $stowRan = & $stowOne.Did; & $stowAdd 'back on Models' $stowNew $stowRan
+                    $stowGot = "$($script:wLog.Due) times, and did its work $stowRan times"; if ($stowSaid -cne 'done' -or $stowGot -cne '1 times, and did its work 1 times') { "$($stowWhen): back on Models the press said $stowSaid, and the button got the click $stowGot" }
+                } finally { $stowItem.RemoveHandler($stowClick, $stowHook) }
+            }
+            Test-WCase 'W-R2-away-made' 'a press of an accessibility tool on a row of the list of Models does nothing when another page and a view over that page open before the click comes, so the row is on a page that is not in view. It does nothing after that view too, and back on Models the row works one time' { & $ghostCase {
+                foreach ($stowTry in @('Home', 'model'), @('Home', 'layouts'), @('Server', 'actions')) { & $stowRun 'a row of the list' $stowTry[0] $stowTry[1] }
+            } }
+            Test-WCase 'W-R2-away-own' 'the same holds for Use this model in the details of Models, under an unfinished choice of a model, under the view of the layouts over that choice and under that view alone: the model of the next start stays, also after Cancel, and the choice comes back as it was left' { & $ghostCase {
+                foreach ($stowTry in 'model', 'model,layouts', 'layouts') { & $stowRun 'Use this model' 'Home' $stowTry }
+            } }
+            Test-WCase 'W-R2-away-live' 'under a view over Home, while a late press on a row of Models still waits, the way out of the view and the buttons of the header work one time by such a press, and an entry of the navigation opens its page' { & $ghostCase {
+                # each trip: the view over Home, then the controls in their order, each with the view that is open after it
+                foreach ($stowTrip in @(
+                    @{ Over = 'layouts'; Press = [ordered]@{ LayoutDoneBtn = '' } }, @{ Over = 'layouts'; Press = [ordered]@{ LayoutViewBtn = '' } }, @{ Over = 'layouts'; Press = [ordered]@{ ActionsBtn = 'actions'; Out = '' } },
+                    @{ Over = 'model'; Press = [ordered]@{ LayoutViewBtn = 'layouts'; LayoutDoneBtn = 'model'; Out = '' } }, @{ Over = 'model'; Press = [ordered]@{ NavServer = '' } })) {
+                    $stowOver = $stowTrip.Over; $stowOne = $ghostKinds['a row of the list']; $no = @(& $hubWith 'Normal' @(); Open-WPage 'Models'); if ($no) { return $no }
+                    [void]@(& $stowOne.Draw); if (-not (Test-PictureIdle $root)) { return "[$stowOver]: the queue of the window did not run empty" }
+                    $stowSaid = & $duePress (& $stowOne.Find); if ($stowSaid -cne 'done') { return "[$stowOver]: the press on the row said $stowSaid" }
+                    Select-WRadio $ui.NavHome; $no = @(if ($stowOver -ceq 'layouts') { & $tapOver } else { & $nearOpen 'model' $false 'Normal' }); if ($no) { return $no }
+                    foreach ($stowName in $stowTrip.Press.Keys) {
+                        $stowOpen = & $nearOver; $stowWant = $stowTrip.Press[$stowName]; $stowSaid = 'done'
+                        if ($stowName -ceq 'NavServer') { Select-WRadio $ui.NavServer } else { $stowSaid = & $duePress $(if ($stowName -ceq 'Out') { Find-WButton $nearViews[$stowOpen].Out $ui[$nearViews[$stowOpen].View] } else { $ui[$stowName] }) }
+                        if (-not (Test-PictureIdle $root)) { return "[$stowOver], then [$stowName]: the queue of the window did not run empty" }
+                        $stowIs = & $nearOver; if ($stowSaid -cne 'done' -or $stowIs -cne $stowWant) { "[$stowOver], then [$stowName]: the press said $stowSaid and the open view is [$stowIs], want [$stowWant]" }
+                    }
+                    $stowPage = if ($stowTrip.Press.Contains('NavServer')) { 'PageServer' } else { 'PageHome' }; if ((Get-WPages) -cne $stowPage) { "[$stowOver]: the page in view is [$(Get-WPages)], want [$stowPage]" }
+                }
+            } }
+            Test-WCase 'W-R2-away-free' 'with no view over the other page such a press works one time as before, on a row of the list and on Use this model' { & $ghostCase {
+                foreach ($stowKind in 'a row of the list', 'Use this model') { & $stowRun $stowKind 'Home' '' }
+            } }
+
+            # 26b. A way out of the view of the layouts that waits in the queue while Forge goes to the tray. No view opens in the tray, so an unfinished choice cannot come back there, and the view has to keep it until the
+            # window is seen again. A listener counts the clicks at the button, and those that came while the window was in the tray.
+            $dimDoors = [ordered]@{ Done = 'LayoutDoneBtn'; 'the button of the header' = 'LayoutViewBtn' }
+            $dimLate = { param([string]$dimDoor, [string]$dimAt)
+                $dimItem = $ui[$dimDoors[$dimDoor]]; $dimPick = $ui.ModelBox.SelectedItem; $script:wLog.Due = 0; $script:wLog.DueHid = 0; if (-not (Test-PictureIdle $root)) { return "$($dimAt): the queue of the window did not run empty" }
+                $dimHook = [Windows.RoutedEventHandler]{ $script:wLog.Due++; if (Test-WindowHidden) { $script:wLog.DueHid++ } }; $dimItem.AddHandler($stowClick, $dimHook, $true)
+                try {
+                    $dimSaid = & $duePress $dimItem; if ($dimSaid -cne 'done') { return "$($dimAt): the press said $dimSaid" }
+                    & $entryHide; if ($script:wLog.Due) { "$($dimAt): the click came before Forge was in the tray, so this shows no late click" }
+                    if (-not (Test-PictureIdle $root)) { return "$($dimAt): the queue of the window did not run empty in the tray" }
+                    $dimOpen = & $nearOver; $dimSum.Came += $script:wLog.DueHid; if ($dimOpen -cne 'layouts') { $dimSum.Shut++; "$($dimAt): in the tray the open view is [$dimOpen], want the view of the layouts" }
+                    $dimGot = "$($script:wLog.Due) times, $($script:wLog.DueHid) of them in the tray"; if ($dimGot -cne '1 times, 1 of them in the tray') { "$($dimAt): the button got the click $dimGot, want 1 times, 1 of them in the tray" }
+                    if (-not [object]::ReferenceEquals($ui.ModelBox.SelectedItem, $dimPick)) { "$($dimAt): the model of the next start changed in the tray" }
+                } finally { $dimItem.RemoveHandler($stowClick, $dimHook) }
+            }
+            # One round over an unfinished choice: the late press in the tray, the window again, a new way out, and Cancel
+            $dimRun = { param([string]$dimLayout, [string]$dimDoor, [string]$dimOut)
+                $dimAt = "$dimDoor in the tray, then $dimOut"; $no = @(& $pendOpen $dimLayout); if ($no) { return $no }; $dimModel = $ui.ModelBox.SelectedItem; $dimWas = & $pendLook; $dimPlaces = @(& $pendPlaces); $dimMark = & $stowMarked
+                $no = @(& $tapOver); if ($no) { return $no | ForEach-Object { "$($dimAt): $_" } }; & $dimLate $dimDoor $dimAt; & $entryShow
+                $dimOpen = & $nearOver; if ($dimOpen -cne 'layouts') { return "$($dimAt): when the window is back the open view is [$dimOpen], want the view of the layouts over the unfinished choice" }
+                if ($dimOut -ceq 'a new Escape') { & $exitKey (Get-WFocus) (& $nearSoon) } else { $dimSaid = & $duePress $ui[$dimDoors[$dimOut]]; if ($dimSaid -cne 'done') { "$($dimAt): the new press said $dimSaid" }; [void](Test-PictureIdle $root) }
+                $root.UpdateLayout(); $dimOpen = & $nearOver; if ($dimOpen -cne 'model') { return "$($dimAt): the open view is [$dimOpen], want Choose a model with the choice as it was left" }
+                & $pendSame $dimWas $dimPlaces $dimAt; if (-not [object]::ReferenceEquals((& $stowMarked), $dimMark)) { "$($dimAt): the marked model is another object" }
+                # one time: after Cancel a later look at the layouts does not bring the choice back
+                & $nearOut 'model'; $no = @(& $tapOver); if ($no) { return $no | ForEach-Object { "$($dimAt), after Cancel: $_" } }; Invoke-WPress $ui.LayoutDoneBtn; $root.UpdateLayout(); $dimOpen = & $nearOver
+                if ($dimOpen -or -not [object]::ReferenceEquals((Get-WFocus), $ui.LayoutViewBtn)) { "$($dimAt): a later look at the layouts ends with [$dimOpen] open, or the focus is not on its button" }
+                if (-not [object]::ReferenceEquals($ui.ModelBox.SelectedItem, $dimModel)) { "$($dimAt): the model of the next start changed" }
+            }
+            foreach ($layout in $layouts) {
+                Test-WCase "W-R1-tray-$layout" "in $layout a press on Done or on the button of the header that comes in the tray leaves the view of the layouts over an unfinished choice of a model as it is. When the window is back a new Done, a new Escape and the button of the header each go back to the choice one time: the search with its caret, the same marked model and each scroll place come back, the focus is in the view, and the model of the next start stays" { & $nearCase {
+                    foreach ($dimPair in @('Done', 'Done'), @('Done', 'a new Escape'), @('the button of the header', 'the button of the header')) { & $dimRun $layout $dimPair[0] $dimPair[1] }
+                } }
+            }
+            Test-WCase 'W-R1-tray-none' 'with no choice below it the view of the layouts stays open too when such a press comes in the tray, as after an Escape on a layout of the header, and when the window is back a new Done closes it, with the focus on its button in the header' { & $nearCase {
+                foreach ($dimDoor in $dimDoors.Keys) {
+                    $no = @(& $hubWith 'Normal' @(); & $tapOver); if ($no) { return $no }; & $dimLate $dimDoor "$dimDoor, no choice"; & $entryShow; if ((& $nearOver) -cne 'layouts') { continue }
+                    Invoke-WPress $ui.LayoutDoneBtn; $root.UpdateLayout(); $dimOpen = & $nearOver; if ($dimOpen -or -not [object]::ReferenceEquals((Get-WFocus), $ui.LayoutViewBtn)) { "$dimDoor, no choice: a new Done leaves [$dimOpen] open, or the focus is not on the button of the view" }
+                }
+            } }
+            Test-WCase 'W-R1-tray-leave' 'an entry of the menu leaves the view of the layouts and the unfinished choice for good in the tray too: its page opens, no view is open there or when the window is back, and a later look at the layouts goes back to its button in the header' { & $nearCase {
+                foreach ($layout in $layouts) {
+                    $no = @(& $pendOpen $layout; & $tapOver; & $entryHide); if ($no) { return $no }; $dimModel = $ui.ModelBox.SelectedItem; Select-WRadio $ui.NavPerf; $root.UpdateLayout()
+                    foreach ($when in 'in the tray', 'when the window is back') {
+                        if ($when -cne 'in the tray') { & $entryShow }; $dimOpen = & $nearOver; if ($dimOpen -or (Get-WPages) -cne 'PagePerf') { "$layout, $($when): the open view is [$dimOpen] and the page is [$(Get-WPages)], want no view over Performance" }
+                    }
+                    $no = @(Open-WPage 'Home'; & $tapOver); if ($no) { return $no }; Invoke-WPress $ui.LayoutDoneBtn; $root.UpdateLayout(); $dimOpen = & $nearOver
+                    if ($dimOpen -or -not [object]::ReferenceEquals((Get-WFocus), $ui.LayoutViewBtn)) { "$($layout): a later look at the layouts ends with [$dimOpen] open, or the focus is not on its button" }
+                    if (-not [object]::ReferenceEquals($ui.ModelBox.SelectedItem, $dimModel)) { "$($layout): the model of the next start changed" }
+                }
+            } }
+
+            # 26c. Escape on a layout in the view itself and on Done, by the rules that a layout of the header has (part 23c). A wrong key may not close the view, move the focus or touch the choice below it. One that closed
+            # the view is told, and then the round begins again, so each key is judged by itself.
+            $cueSpots = [ordered]@{ 'Use Simple' = 'UseSimple'; 'Use Normal' = 'UseNormal'; 'Use Developer' = 'UseDeveloper'; Done = 'LayoutDoneBtn'; 'a layout of the header' = 'LayoutNormal' }
+            $cueWays = [ordered]@{
+                'that is held down' = { & $exitKey $cueItem (& $nearSoon) $true }
+                'from before the view' = { & $exitKey $cueItem ([long][Environment]::TickCount - 60000) }
+                'at the opening tick' = { & $exitKey $cueItem ([long]$script:homeViewAt) }
+                'from before the tray' = { $cueTime = [long][Environment]::TickCount; & $entryHide; & $entryShow; & $exitKey $cueItem $cueTime }
+                'in the tray' = { & $entryHide; & $exitKey $cueItem (& $nearSoon); & $entryShow }
+            }
+            foreach ($cueWay in $cueWays.Keys) { $cueSum[$cueWay] = @(0, 0) }
+            $cueReady = { param([bool]$cueChoice)
+                $no = @(if ($cueChoice) { & $pendOpen 'Normal' } else { & $hubWith 'Normal' @() }); if ($no) { return $no }; $script:wLog.Cue = @{ Model = $ui.ModelBox.SelectedItem }
+                if ($cueChoice) { $script:wLog.Cue.Was = & $pendLook; $script:wLog.Cue.Places = @(& $pendPlaces); $script:wLog.Cue.Mark = & $stowMarked }
+                & $tapOver
+            }
+            $cueRun = { param([bool]$cueChoice)
+                foreach ($cueSpot in $cueSpots.Keys) {
+                    $cueItem = $ui[$cueSpots[$cueSpot]]; $no = @(& $cueReady $cueChoice); if ($no) { return $no }
+                    foreach ($cueWay in $cueWays.Keys) {
+                        $cueAt = "an Escape $cueWay on [$cueSpot]"; Set-WFocus $cueItem; Clear-WCalls; $no = @(& $cueWays[$cueWay]); if ($no) { return $no | ForEach-Object { "$($cueAt): $_" } }
+                        $root.UpdateLayout(); $cueOpen = & $nearOver; $cueNums = $cueSum[$cueWay]; $cueNums[0]++
+                        if ($cueOpen -cne 'layouts') { $cueNums[1]++; "$($cueAt): the open view is [$cueOpen] after it, want the view of the layouts"; $no = @(& $cueReady $cueChoice); if ($no) { return $no }; continue }
+                        if (-not [object]::ReferenceEquals((Get-WFocus), $cueItem)) { "$($cueAt): the focus moved" }; Get-WCallProblems | ForEach-Object { "$($cueAt): $_" }
+                    }
+                    $cueHad = $script:wLog.Cue; $cueAt = "a new Escape on [$cueSpot]"; $cueWant = if ($cueChoice) { 'model' } else { '' }; Set-WFocus $cueItem; & $exitKey $cueItem (& $nearSoon); $root.UpdateLayout()
+                    $cueOpen = & $nearOver; if ($cueOpen -cne $cueWant) { "$($cueAt): the open view is [$cueOpen] after it, want [$cueWant]"; continue }
+                    if ($cueChoice) {
+                        & $pendSame $cueHad.Was $cueHad.Places $cueAt; if (-not [object]::ReferenceEquals((& $stowMarked), $cueHad.Mark)) { "$($cueAt): the marked model is another object" }
+                        & $exitKey (Get-WFocus) (& $nearSoon) $true; $root.UpdateLayout(); if ((& $nearOver) -cne 'model') { "$($cueAt): the same key, still held down, closed the choice too"; continue }; & $nearOut 'model'
+                    } elseif (-not [object]::ReferenceEquals((Get-WFocus), $ui.LayoutViewBtn)) { "$($cueAt): the focus is not on the button of the view" }
+                    if (-not [object]::ReferenceEquals($ui.ModelBox.SelectedItem, $cueHad.Model)) { "$($cueAt): the model of the next start changed" }
+                }
+            }
+            Test-WCase 'W-R1-card-choice' 'over an unfinished choice of a model an Escape on a layout of the view, on Done or on a layout of the header does nothing when it is held down, from before the view, from before the tray or in the tray. A new one then goes back to the choice one time, as it was left, and the same key does not close the choice too' { & $nearCase { & $cueRun $true } }
+            Test-WCase 'W-R1-card-none' 'with no choice below it the view of the layouts stays open after the same wrong keys too, and a new Escape on each of these controls closes it, with the focus on its button in the header' { & $nearCase { & $cueRun $false } }
+            # The older cases of the view over Chat (W-chooser-Chat-Escape, W-chooser-own-Escape) send an Escape one tick after the opening. Their own block runs here again, and a listener reads how long after the opening it comes.
+            Test-WCase 'W-R1-card-now' 'an Escape one tick after the opening closes the view of the layouts over Chat as before, also when the page of the server was hidden before it' {
+                $script:wLog.Gaps = $cueGaps; $cueHook = [Windows.Input.KeyEventHandler]{ param($sender, $e) $script:wLog.Gaps.Add(([long]$e.Timestamp - [long]$script:homeViewAt) -band 4294967295) }
+                foreach ($cueName in $layouts) { $ui["Use$cueName"].AddHandler([Windows.Input.Keyboard]::KeyDownEvent, $cueHook, $true) }
+                try { foreach ($cueOwn in $false, $true) { & $overChat 'Escape' $cueOwn } } finally { foreach ($cueName in $layouts) { $ui["Use$cueName"].RemoveHandler([Windows.Input.Keyboard]::KeyDownEvent, $cueHook) } }
+                if ($cueGaps.Count -ne 2) { "the key came to a layout of the view $($cueGaps.Count) times, want 2" }
+                if (@($cueGaps | Where-Object { $_ -ne 1 }).Count) { "the key came $($cueGaps -join ' and ') ms after the opening, want 1 and 1" }
+            }
+            } finally { $wSource.Dispose(); foreach ($cueName in 'DueHid', 'Cue', 'Gaps') { $script:wLog.Remove($cueName) } }
+            "W-R1 and W-R2 press measure: the 12 cases of part 26 took $([Math]::Round(([Environment]::TickCount64 - $stowFrom) / 1000, 1)) s. $(@(foreach ($stowWay in $stowSum.Keys) { $stowNums = $stowSum[$stowWay]; "$($stowWay): $($stowNums[0]) presses in the queue, $($stowNums[1]) of their buttons held out of view, $($stowNums[2]) clicks at the button, $($stowNums[3]) actions" }) -join '; '). In the tray: $($dimSum.Came) clicks came at a way out of the view of the layouts, $($dimSum.Shut) closed it. Escape: $(@(foreach ($cueWay in $cueSum.Keys) { "$cueWay $($cueSum[$cueWay][0]) times, $($cueSum[$cueWay][1]) closed the view" }) -join '; '). The Escape one tick later came $($cueGaps -join ' and ') ms after the opening of the view over Chat."
+
+            # 27. The next findings of the review: the focus after a scan that leaves no row in Choose a model, the focus after System resources when Details is gone or out of view, a way out of the view of the layouts that comes while a
+            # question waits, and the size and the image support file that Forge takes from the text of the scan. All models, scans, readings and questions are made-up ones in memory. No question is shown, the window is never shown,
+            # and as in part 20 a stand-in for the keyboard brings the control with the focus into view.
+            $wipeFrom = [Environment]::TickCount64; $wipeNote = [Collections.Generic.List[string]]::new(); $hushSum = [ordered]@{}; $wSource = [Windows.Interop.HwndSource]::new($pendPlace)
+            try {
+            # 27a. A scan can take the last row away while the list or the marked row has the focus. The list goes out of view then, so it cannot keep the focus. The real Update-Models runs with a made-up answer of the folder (part 7b):
+            # it empties the box at the top first, and then it fills it again.
+            # Opens Choose a model with a search that only the marked model fits, and gives the list or this row the focus. A small window is at the end of the whole view, where the search is out of view. In a small window of Developer the
+            # height of the list follows its rows, so the search keeps the fourteen models there.
+            $wipeOpen = { param([string]$wipeLayout, [string]$wipeOn, [bool]$wipeSmall = $false)
+                $wipeLong = $wipeSmall -and $wipeLayout -ceq 'Normal'; $no = @(if ($wipeLong) { & $sightOpen 'Normal' 360 } elseif ($wipeSmall) { & $sightOpen $wipeLayout } else { & $pendOpen $wipeLayout }); if ($no) { return $no }
+                $wipeFind, $wipeMany = if ($wipeLong) { 'kept-long', 1 } elseif ($wipeSmall) { 'kept', 14 } else { 'kept-12', 1 }; $ui.ModelFind.Text = $wipeFind; $ui.ModelFind.Select(1, 2); $wipeRows = @(& $sheetRows); $wipeRow = & $sightMarked; $wipeUse = & $sheetButton 'model' 'Use this model'
+                if ($wipeRows.Count -ne $wipeMany -or -not $wipeRow -or -not $wipeUse -or -not $wipeUse.IsEnabled) { return "$($wipeLayout): the search shows $($wipeRows.Count) models, want $wipeMany with a marked one and Use this model on" }
+                if ($wipeSmall) { & $sightTo 1; if (-not (Get-WPlace $ui.ModelFind $root)) { return "$($wipeLayout): the search is in view at the end, so this tells nothing" } }
+                $wipeItem = if ($wipeOn -ceq 'the list') { $ui.ModelList } else { $wipeRow }; Set-WFocus $wipeItem; if (-not [object]::ReferenceEquals((Get-WFocus), $wipeItem)) { "$($wipeLayout): $wipeOn does not have the focus" }
+            }
+            # One scan that finds these models. The box at the top then holds exactly them, and the scan starts, stops and saves nothing.
+            $wipeScan = { param([object[]]$wipeLeft, [string]$wipeAt)
+                $script:wLog.Next = $wipeLeft; Clear-WCalls; [void]@(& $script:wLog.Scan ''); $root.UpdateLayout()
+                if ($script:wLog.Starts.Count -or $script:wLog.Stops -or $script:wLog.Writes.Count) { "$($wipeAt): the scan made a start, a stop or a write" }
+                $wipeBox = @($ui.ModelBox.Items); $wipeSame = $wipeBox.Count -eq $wipeLeft.Count; for ($i = 0; $wipeSame -and $i -lt $wipeBox.Count; $i++) { $wipeSame = [object]::ReferenceEquals($wipeBox[$i], $wipeLeft[$i]) }
+                if (-not $wipeSame) { "$($wipeAt): the box at the top does not hold exactly the $($wipeLeft.Count) models that are left" }
+            }
+            # What a person finds after a scan that left no row: the words in place of the list, the search with its caret, no mark, Use this model off, and the model of the next start. After the layout moved everything the focus is on a
+            # control of the choice that is completely in view and on. Two more drawings leave it there, and a new Escape from it goes back.
+            $wipeLook = { param([string]$wipeAt, [string]$wipeSays, [string]$wipeWas, $wipeModel)
+                if (-not (Test-WShown $ui.ModelNone) -or $ui.ModelNone.Text -cne $wipeSays -or (Test-WShown $ui.ModelList) -or $ui.ModelList.Items.Count) { "$($wipeAt): the view does not say [$wipeSays] in place of the list" }
+                $wipeIs = & $pendLook; if ($wipeIs -cne $wipeWas) { "$($wipeAt): the choice is $wipeIs, want $wipeWas" }; if (-not [object]::ReferenceEquals($ui.ModelBox.SelectedItem, $wipeModel)) { "$($wipeAt): the model of the next start changed" }
+                $wipeUse = $ui.ModelUseHold.Child; if ($ui.ModelViewName.Text -cne 'Mark a model' -or (Test-WShown $ui.ModelViewFacts) -or -not $wipeUse -or $wipeUse.IsEnabled) { "$($wipeAt): a model is still marked, or Use this model is on" }
+                $wipeHas = Get-WFocus; $wipeName = & $deepName $wipeHas; $wipeSeen = @(& $deepSeen); $wipeGood = $wipeHas -and (Test-WShown $wipeHas) -and $wipeHas.IsEnabled -and $wipeHas.Focusable -and -not (Get-WPlace $wipeHas $root)
+                $wipeNote.Add("$($wipeAt): after the scan the focus is on [$wipeName], $(if (-not $wipeGood) { 'not ' })completely in view and on. These can be used: [$(@($wipeSeen | ForEach-Object { & $deepName $_ }) -join '], [')]")
+                if (-not $wipeGood) { "$($wipeAt): the focus is on [$wipeName], which a person cannot see or use" } elseif (-not $ui.ModelView.IsAncestorOf($wipeHas)) { "$($wipeAt): the focus is on [$wipeName], which is not in Choose a model" }
+                elseif ($wipeSeen.Count -and -not @($wipeSeen | Where-Object { [object]::ReferenceEquals($_, $wipeHas) }).Count) { "$($wipeAt): the focus is on [$wipeName], and other controls of the choice are completely in view" }
+                Update-Home; Update-Home; $root.UpdateLayout(); if (-not [object]::ReferenceEquals((Get-WFocus), $wipeHas)) { "$($wipeAt): a later drawing moves the focus" }
+                if ($wipeHas) { & $exitKey $wipeHas (& $nearSoon) }; $root.UpdateLayout(); $wipeOver = & $nearOver; if ($wipeOver) { "$($wipeAt): a new Escape leaves [$wipeOver] open" }; & $sheetSafe "$wipeAt, after Escape"
+                if ($wipeModel -and -not [object]::ReferenceEquals((Get-WFocus), (Find-WButton $sheetNames['model'].Door))) { "$($wipeAt): after Escape the focus is not on [$($sheetNames['model'].Door)]" }
+                if (-not [object]::ReferenceEquals($ui.ModelBox.SelectedItem, $wipeModel)) { "$($wipeAt): Escape changed the model of the next start" }
+            }
+            Test-WCase 'W-R1-rows-gone' 'when a scan takes away the only model that fits the search, while the list of Choose a model or the marked row has the focus, the view says so in place of the list, the search with its caret and all other models stay, nothing is marked and Use this model is off. In each layout the focus is then on a control of the choice that is completely in view and on, later drawings leave it there, and Escape from it goes back. The model of the next start stays' { & $nearCase {
+                foreach ($layout in $layouts) { foreach ($on in 'the marked row', 'the list') {
+                    $at = "$layout, $on"; $no = @(& $wipeOpen $layout $on); if ($no) { return $no }; $mark = & $stowMarked; $model = $ui.ModelBox.SelectedItem
+                    & $wipeScan @($ui.ModelBox.Items | Where-Object { -not [object]::ReferenceEquals($_, $mark) }) $at; & $wipeLook $at 'No model fits this search.' '[kept-12], caret 1 and 2, marked [] of 0' $model
+                } }
+            } }
+            Test-WCase 'W-R1-rows-empty' 'the same holds when a scan finds no model at all: the view says that there is no model yet, the search with its caret stays, nothing can be used, and the focus is on a control of the choice that is completely in view and on' { & $nearCase {
+                foreach ($layout in $layouts) { foreach ($on in 'the marked row', 'the list') {
+                    $at = "$layout, $on, no model left"; $no = @(& $wipeOpen $layout $on); if ($no) { return $no }
+                    & $wipeScan @() $at; & $wipeLook $at 'No model yet. Browse models finds one that fits this computer.' '[kept-12], caret 1 and 2, marked [] of 0' $null
+                } }
+            } }
+            foreach ($wipeMode in 'keys', 'plain') {
+                $wipeWay = @{ keys = $sightCase; plain = $nearCase }[$wipeMode]; $wipeSaid = @{ keys = 'with the keyboard in the window'; plain = 'while the window does not have the keyboard' }[$wipeMode]
+                Test-WCase "W-R1-rows-small-$wipeMode" "in a small window of Normal and of Developer a person is at the end of the choice, where the search is out of view, and a scan takes away every model that fits the search, $wipeSaid. After the layout moved everything the focus is on a control of the choice that is completely in view and on" { & $wipeWay {
+                    foreach ($layout in 'Normal', 'Developer') { foreach ($on in 'the marked row', 'the list') {
+                        $at = "a small window of $layout, $on, $wipeMode"; $no = @(& $wipeOpen $layout $on $true); if ($no) { return $no }; $model = $ui.ModelBox.SelectedItem; $find = $ui.ModelFind.Text
+                        $left = @($ui.ModelBox.Items | Where-Object { -not $_.Name.Contains($find, [StringComparison]::OrdinalIgnoreCase) }); if (-not $left.Count) { return "$($at): no other model is left, so this tells nothing" }; & $wipeScan $left $at; & $wipeLook $at 'No model fits this search.' "[$find], caret 1 and 2, marked [] of 0" $model
+                    } }
+                } }
+            }
+            Test-WCase 'W-R1-rows-fresh' 'a scan that finds the same files again gives new objects, and the list keeps its rows. It has the focus then, from itself and from the marked row, nothing is marked, and the arrow down marks the first row. In a small window that a person moved down, the whole view stays at its place while the list has the focus' { & $sightCase {
+                foreach ($layout in $layouts) { foreach ($on in 'the marked row', 'the list') {
+                    $at = "$layout, $on"; $no = @(& $pendOpen $layout); if ($no) { return $no }; $path = $ui.ModelBox.SelectedItem.Path; Set-WFocus $(if ($on -ceq 'the list') { $ui.ModelList } else { & $sightMarked })
+                    $no = @(& $twinScan); if ($no) { return $no | ForEach-Object { "$($at): $_" } }; $is = & $pendLook; $want = '[kept], caret 1 and 2, marked [] of 14'; if ($is -cne $want) { "$($at): the choice is $is, want $want" }
+                    if (-not [object]::ReferenceEquals((Get-WFocus), $ui.ModelList)) { "$($at): the focus is on [$(& $deepName (Get-WFocus))], want the list" }; & $sheetSafe $at
+                    & $sheetKey $ui.ModelList 'Down' (& $nearSoon); if ($ui.ModelList.SelectedIndex -ne 0) { "$($at): the arrow down marks the row $($ui.ModelList.SelectedIndex + 1), want the first one" }; if ($ui.ModelBox.SelectedItem.Path -cne $path) { "$($at): the model of the next start has another file" }
+                } }
+                $no = @(& $sightOpen 'Developer'); if ($no) { return $no }; & $sightTo 1; $down = $ui.ModelScroll.VerticalOffset; if (-not (Get-WPlace $ui.ModelList $root)) { return 'the list is completely in view at the end, so this tells nothing' }
+                Set-WFocus $ui.ModelList; $no = @(& $twinScan); if ($no) { return $no }; $root.UpdateLayout(); $want = [Math]::Min($down, $ui.ModelScroll.ScrollableHeight); $is = $ui.ModelScroll.VerticalOffset
+                if (-not [object]::ReferenceEquals((Get-WFocus), $ui.ModelList) -or [Math]::Abs($is - $want) -gt 1) { "a small window of Developer: the focus is on [$(& $deepName (Get-WFocus))] and the view is at $([Math]::Round($is, 1)), want the list and $([Math]::Round($want, 1))" }
+            } }
+            Test-WCase 'W-R1-rows-other' 'a scan that takes the last row away and one that brings it back leave the focus on each other control that has it: the search, Cancel, Browse models, Details and the box at the top' { & $nearCase {
+                foreach ($layout in 'Normal', 'Developer') {
+                    $no = @(& $wipeOpen $layout 'the list'); if ($no) { return $no }; $mark = & $stowMarked; $all = @($ui.ModelBox.Items); $left = @($all | Where-Object { -not [object]::ReferenceEquals($_, $mark) })
+                    foreach ($name in 'ModelFind', 'ModelCancelHold', 'ModelBrowseHold', 'ViewMemoryHold', 'ModelBox') {
+                        $item = if ($name -clike '*Hold') { $ui[$name].Child } else { $ui[$name] }; if (-not $item) { if ($name -cne 'ViewMemoryHold' -or $layout -ceq 'Developer') { "$($layout): there is no control in $name" }; continue }
+                        foreach ($step in @('gone', $left), @('back', $all)) {
+                            $at = "$layout, $name, the row is $($step[0])"; Set-WFocus $item; & $wipeScan $step[1] $at; if ([bool](Test-WShown $ui.ModelList) -ne ($step[0] -ceq 'back')) { "$($at): the list is in view: $(Test-WShown $ui.ModelList)" }
+                            if (-not [object]::ReferenceEquals((Get-WFocus), $item)) { "$($at): the focus moved to [$(& $deepName (Get-WFocus))]" }
+                        }
+                    }
+                }
+            } }
+
+            # 27b. Details of Choose a model opens System resources, and the way back opens the choice again at its old places. The focus is on Details when all of it is in view, else on the control that the parts 20 and 21 want after the view
+            # of the layouts. Normal and Simple have no Details, and in a small window of Developer it can be below the view.
+            # One way from the places of now, with these layouts in turn while System resources is open. Then Home draws two times, as the timer does it.
+            $citeTrip = { param([string]$citeAt, [string[]]$citeTo, [string]$citeBy)
+                $citeWas = & $pendLook; $citeFrom = @(& $pendPlaces); $citeMark = & $stowMarked; $citeModel = $ui.ModelBox.SelectedItem; $citeTo = @($citeTo | Where-Object { $_ }); $citeLast = @(@(Get-WLayout) + $citeTo)[-1]
+                $no = @(& $nearGo 'model'; foreach ($citeOne in $citeTo) { Select-WLayout $citeOne }; & $nearReturn 'model' $citeBy); if ($no) { return $no | ForEach-Object { "$($citeAt): $_" } }
+                & $pendSame $citeWas $citeFrom $citeAt; $citeOn = Get-WFocus; $citeName = & $deepName $citeOn; $citeSeen = @(& $deepSeen); $citeDoor = @($citeSeen | Where-Object { [object]::ReferenceEquals($_, $ui.ViewMemoryHold.Child) })[0]
+                $wipeNote.Add("$($citeAt): the view was at $([Math]::Round($citeFrom[0][0])) of $([Math]::Round($citeFrom[0][1])) and is at $([Math]::Round($ui.ModelScroll.VerticalOffset)) of $([Math]::Round($ui.ModelScroll.ScrollableHeight)). The focus is on [$citeName], $(if (Get-WPlace $citeOn $root) { 'not ' })completely in view. These can be used: [$(@($citeSeen | ForEach-Object { & $deepName $_ }) -join '], [')]")
+                if ($citeDoor) { if (-not [object]::ReferenceEquals($citeOn, $citeDoor)) { "$($citeAt): the focus is on [$citeName], want Details, which is completely in view" } }
+                elseif ($citeSeen.Count) { & $sightLook $citeAt; if (-not @($citeSeen | Where-Object { [object]::ReferenceEquals($_, $citeOn) }).Count) { "$($citeAt): the focus is on [$citeName], and other controls of the choice are completely in view" } }
+                else { & $deepLook $citeAt $citeFrom[0][0]; if (-not [object]::ReferenceEquals($citeOn, $ui.ModelScroll)) { "$($citeAt): the focus is on [$citeName], want the scroll view of the whole choice, because no control is completely in view" } }
+                Update-Home; Update-Home; & $pendSame $citeWas $citeFrom "$citeAt, after two drawings"; if (-not [object]::ReferenceEquals((Get-WFocus), $citeOn)) { "$($citeAt): a later drawing moves the focus" }
+                if (-not [object]::ReferenceEquals((& $stowMarked), $citeMark)) { "$($citeAt): the marked model is another object" }; if (-not [object]::ReferenceEquals($ui.ModelBox.SelectedItem, $citeModel)) { "$($citeAt): the model of the next start changed" }
+                if ((Get-WLayout) -cne $citeLast) { "$($citeAt): the layout is [$(Get-WLayout)], want [$citeLast]" }
+            }
+            foreach ($citeMode in 'keys', 'plain') {
+                $citeWay = @{ keys = $sightCase; plain = $nearCase }[$citeMode]; $citeSaid = @{ keys = 'with the keyboard in the window'; plain = 'while the window does not have the keyboard' }[$citeMode]
+                Test-WCase "W-R1-return-$citeMode" "a person goes down in a small window of Developer until the search is out of view, opens System resources by Details, takes Normal or Simple there and comes back by its button and by Escape, $citeSaid. The search with its caret, the marked model and each scroll place come back in the new layout, the focus is on a control of the choice that is completely in view, and Use this model then works one time" { & $citeWay {
+                    foreach ($way in @('Normal', 1, 'reader'), @('Normal', 1, 'Escape'), @('Normal', 0.5, 'Escape'), @('Simple', 1, 'reader')) {
+                        $at = "Developer to $($way[0]), $(if ($way[1] -eq 1) { 'at the end' } else { 'halfway' }), $($way[2]), $citeMode"; $no = @(& $sightOpen 'Developer' 360); if ($no) { return $no }; $next = (& $sightMarked).Tag; & $sightTo $way[1]
+                        if (-not (Get-WPlace $ui.ModelFind $root)) { return "$($at): the search is in view before, so this tells nothing" }
+                        & $citeTrip $at $way[0] $way[2]; & $sheetTake 'reader' (& $nearSoon) 14 $next $null "$at, Use this model"; $open = & $nearOver; if ($open) { "$($at): [$open] is open after Use this model" }
+                    }
+                } }
+                Test-WCase "W-R1-return-deep-$citeMode" "the same way back from Details, $citeSaid, from the end of the words of a model in a deep folder, where no control of the choice is completely in view: in Normal and in Developer again each scroll view is at its old place, as far as it goes there, and the focus is on a part of the choice that is completely in view, not on a Details that is out of view" { & $citeWay {
+                    foreach ($way in @('Normal', 'reader'), @('Normal', 'Escape'), @('', 'reader'), @('', 'Escape')) {
+                        $at = "$(if ($way[0]) { "Developer to $($way[0])" } else { 'Developer again' }), the words of a deep folder, $($way[1]), $citeMode"; $no = @(& $deepOpen 'Developer' $deepWide.Developer); if ($no) { return $no }; & $sightTo 1
+                        if (@(& $deepSeen).Count) { return "$($at): a control of the choice is completely in view before, so this tells nothing" }; & $citeTrip $at $way[0] $way[1]
+                    }
+                } }
+                Test-WCase "W-R1-return-cut-$citeMode" "in a small window of Developer, $citeSaid, an accessibility tool can press Details while it is below the view or cut off. After the way back such a Details does not get the focus: the search has it, which is completely in view, and the choice is at the place of before" { & $citeWay {
+                    foreach ($way in @('below the view', 'reader'), @('cut off', 'Escape')) {
+                        $at = "Details $($way[0]), $($way[1]), $citeMode"; $no = @(& $sightOpen 'Developer'); if ($no) { return $no }; & $sightTo 0; $door = $ui.ViewMemoryHold.Child
+                        if ($way[0] -ceq 'cut off') { $ui.ModelScroll.ScrollToVerticalOffset([Math]::Round($door.TranslatePoint([Windows.Point]::new(0, 0), $ui.ModelScroll).Y + $door.ActualHeight / 2 - $ui.ModelScroll.ViewportHeight)); $root.UpdateLayout() }
+                        if (-not (Get-WPlace $door $root) -or (Get-WPlace $ui.ModelFind $root)) { return "$($at): Details is completely in view or the search is not, so this tells nothing" }
+                        & $citeTrip $at '' $way[1]; if (-not [object]::ReferenceEquals((Get-WFocus), $ui.ModelFind)) { "$($at): the focus is on [$(& $deepName (Get-WFocus))], want the search" }
+                    }
+                } }
+            }
+            Test-WCase 'W-R1-return-door' 'a Details that is completely in view still gets the focus after the way back in a small window of Developer: also when the search is in view too, when the search is out of view, and after Normal and Developer again in System resources. The choice is at the place of before' { & $sightCase {
+                foreach ($way in @('with the search in view', @(), 'reader'), @('with the search in view', @('Normal', 'Developer'), 'Escape'), @('at the end', @(), 'Escape'), @('at the end', @('Normal', 'Developer'), 'reader')) {
+                    $at = "Details in view $($way[0]), $(if ($way[1].Count) { 'two other layouts' } else { 'the same layout' }), $($way[2])"; $no = @(& $sightOpen 'Developer'); if ($no) { return $no }; $end = $way[0] -ceq 'at the end'; & $sightTo $(if ($end) { 1 } else { 0 }); $door = $ui.ViewMemoryHold.Child
+                    if (-not $end) { $ui.ModelScroll.ScrollToVerticalOffset([Math]::Ceiling($door.TranslatePoint([Windows.Point]::new(0, 0), $ui.ModelScroll).Y + $door.ActualHeight - $ui.ModelScroll.ViewportHeight) + 8); $root.UpdateLayout() }
+                    if ((Get-WPlace $door $root) -or [bool](Get-WPlace $ui.ModelFind $root) -ne $end) { return "$($at): Details is not completely in view, or the search is not as this way needs it, so this tells nothing" }
+                    & $citeTrip $at $way[1] $way[2]; if (-not [object]::ReferenceEquals((Get-WFocus), $ui.ViewMemoryHold.Child)) { "$($at): the focus is on [$(& $deepName (Get-WFocus))], want Details" }
+                }
+            } }
+
+            # 27c. A way out of the view of the layouts that comes while a question waits. No view opens then, so an unfinished choice cannot come back, and the view has to keep it until the question is answered, as in the tray (part 26b). Forge has
+            # three flags for its questions. Here only the flag is set: nothing is asked, shown or sent. A press of an accessibility tool is in the queue of the window before the flag, and the queue runs while the flag is set. The key is a real
+            # event that comes while it is set. A listener counts what came, and how much of it came while a question waited.
+            $hushFlags = 'startQuestion', 'workQuestion', 'dQuestion'; $hushWays = @($dimDoors.Keys) + 'Escape'
+            $hushCase = { param([scriptblock]$hushBody)
+                $hushKept = @{}; foreach ($hushName in $hushFlags) { $hushKept[$hushName] = (Get-Variable -Name $hushName -Scope Script).Value }
+                & $nearCase { try { & $hushBody } finally { foreach ($hushName in $hushFlags) { Set-Variable -Name $hushName -Value $hushKept[$hushName] -Scope Script } } }
+            }
+            $hushLate = { param([string]$hushFlag, [string]$hushBy, [string]$hushAt, [string]$hushWant)
+                $hushKey = $hushBy -ceq 'Escape'; $hushItem = if ($hushKey) { $ui.LayoutView } else { $ui[$dimDoors[$hushBy]] }; $hushKind = if ($hushKey) { [Windows.Input.Keyboard]::KeyDownEvent } else { $stowClick }
+                $hushHook = if ($hushKey) { [Windows.Input.KeyEventHandler]{ $script:wLog.Due++; if (Test-QuestionWaits) { $script:wLog.DueAsk++ } } } else { [Windows.RoutedEventHandler]{ $script:wLog.Due++; if (Test-QuestionWaits) { $script:wLog.DueAsk++ } } }
+                $script:wLog.Due = 0; $script:wLog.DueAsk = 0; if (-not (Test-PictureIdle $root)) { return "$($hushAt): the queue of the window did not run empty" }; Clear-WCalls; $hushFocus = Get-WFocus; $hushModel = $ui.ModelBox.SelectedItem
+                $hushItem.AddHandler($hushKind, $hushHook, $true)
+                try {
+                    if (-not $hushKey) { $hushSaid = & $duePress $hushItem; if ($hushSaid -cne 'done') { return "$($hushAt): the press said $hushSaid" } }
+                    if ($script:wLog.Due) { "$($hushAt): the click came before the queue ran, so this shows no late click" }
+                    if ($hushFlag) { Set-Variable -Name $hushFlag -Value $true -Scope Script }; if ((Test-QuestionWaits) -ne [bool]$hushFlag) { return "$($hushAt): a question waits: $(Test-QuestionWaits), so this tells nothing" }
+                    if ($hushKey) { & $exitKey $hushFocus (& $nearSoon) }; if (-not (Test-PictureIdle $root)) { return "$($hushAt): the queue of the window did not run empty after it" }
+                    $hushOpen = & $nearOver; $hushSort = "$(if ($hushWant) { 'over a choice' } else { 'with no choice' }), $(if ($hushFlag) { "$hushFlag set" } else { 'no question' })"; if (-not $hushSum.Contains($hushSort)) { $hushSum[$hushSort] = @(0, 0, 0) }
+                    $hushNums = $hushSum[$hushSort]; $hushNums[0] += $script:wLog.Due; $hushNums[1] += $script:wLog.DueAsk; if ($hushOpen -cne 'layouts') { $hushNums[2]++ }
+                    $hushGot = "$($script:wLog.Due) times, $($script:wLog.DueAsk) of them while a question waited"; $hushNeed = "1 times, $([int][bool]$hushFlag) of them while a question waited"; if ($hushGot -cne $hushNeed) { "$($hushAt): it came $hushGot, want $hushNeed" }
+                    if ($hushOpen -cne $hushWant) { "$($hushAt): the open view is [$hushOpen] after it, want [$hushWant]" }
+                    elseif ($hushWant -ceq 'layouts') { if (-not (Test-ModelChoice) -or -not [object]::ReferenceEquals($script:layoutViewBack.Task.Mark, $hushMark)) { "$($hushAt): the unfinished choice does not wait any more with its marked model" }; if (-not [object]::ReferenceEquals((Get-WFocus), $hushFocus)) { "$($hushAt): the focus moved" } }
+                    if ($script:wLog.Starts.Count -or $script:wLog.Stops -or $script:wLog.Writes.Count) { "$($hushAt): a start, a stop or a write" }; if (-not [object]::ReferenceEquals($ui.ModelBox.SelectedItem, $hushModel)) { "$($hushAt): the model of the next start changed" }
+                } finally { if ($hushFlag) { Set-Variable -Name $hushFlag -Value $false -Scope Script }; $hushItem.RemoveHandler($hushKind, $hushHook) }
+            }
+            # One round over an unfinished choice: this way out while a question waits, or with no question. After the answer the same way out comes again. The choice comes back one time: after Cancel a later look at the layouts does not bring it back.
+            $hushRun = { param([string]$hushFlag, [string]$hushBy)
+                $hushAt = "$hushBy $(if ($hushFlag) { "while $hushFlag is set" } else { 'with no question' })"; $no = @(& $pendOpen 'Normal'); if ($no) { return $no }; $hushWas = & $pendLook; $hushPlaces = @(& $pendPlaces); $hushMark = & $stowMarked; $hushPick = $ui.ModelBox.SelectedItem
+                $no = @(& $tapOver); if ($no) { return $no | ForEach-Object { "$($hushAt): $_" } }; & $hushLate $hushFlag $hushBy $hushAt $(if ($hushFlag) { 'layouts' } else { 'model' })
+                if ($hushFlag) {
+                    $hushOver = & $nearOver; if ($hushOver -cne 'layouts') { return "$($hushAt): after the answer the open view is [$hushOver], want the view of the layouts over the unfinished choice" }
+                    $hushAt = "$hushAt, then $hushBy again after the answer"; & $hushLate '' $hushBy $hushAt 'model'
+                }
+                $root.UpdateLayout(); if ((& $nearOver) -cne 'model') { return }; & $pendSame $hushWas $hushPlaces $hushAt; if (-not [object]::ReferenceEquals((& $stowMarked), $hushMark)) { "$($hushAt): the marked model is another object" }
+                & $nearOut 'model'; $no = @(& $tapOver); if ($no) { return $no | ForEach-Object { "$($hushAt), after Cancel: $_" } }; Invoke-WPress $ui.LayoutDoneBtn; $root.UpdateLayout(); $hushOver = & $nearOver
+                if ($hushOver -or -not [object]::ReferenceEquals((Get-WFocus), $ui.LayoutViewBtn)) { "$($hushAt): a later look at the layouts ends with [$hushOver] open, or the focus is not on its button" }; if (-not [object]::ReferenceEquals($ui.ModelBox.SelectedItem, $hushPick)) { "$($hushAt): the model of the next start changed" }
+            }
+            Test-WCase 'W-R1-question-choice' 'Done, the button of the header and Escape leave the view of the layouts over an unfinished choice of a model as it is while a question of Forge waits, with each of its three flags. After the answer the same way out goes back to the choice one time: the search with its caret, the same marked model and each scroll place come back, the focus is in the view, and the model of the next start stays. With no question each of them goes back at once' { & $hushCase {
+                foreach ($hushFlagNow in @('') + $hushFlags) { foreach ($hushWayNow in $hushWays) { & $hushRun $hushFlagNow $hushWayNow } }
+            } }
+            Test-WCase 'W-R1-question-none' 'with no choice below it the view of the layouts still closes by each of these ways while a question waits, as before, with the focus on its button in the header' { & $hushCase {
+                foreach ($hushFlagNow in $hushFlags) { foreach ($hushWayNow in $hushWays) {
+                    $at = "$hushWayNow while $hushFlagNow is set, no choice"; $no = @(& $hubWith 'Normal' @(); & $tapOver); if ($no) { return $no }; & $hushLate $hushFlagNow $hushWayNow $at ''; if (-not [object]::ReferenceEquals((Get-WFocus), $ui.LayoutViewBtn)) { "$($at): the focus is not on the button of the view" }
+                } }
+            } }
+            Test-WCase 'W-R1-question-leave' 'an entry of the menu leaves the view of the layouts and the unfinished choice for good also while a question waits, the entry of another page and the one of the open page: no view is open then or after the answer, and a later look at the layouts goes back to its button in the header' { & $hushCase {
+                foreach ($hushFlagNow in $hushFlags) { foreach ($page in 'Perf', 'Home') {
+                    $at = "$page while $hushFlagNow is set"; $no = @(& $pendOpen 'Normal'; & $tapOver); if ($no) { return $no }; $model = $ui.ModelBox.SelectedItem
+                    Set-Variable -Name $hushFlagNow -Value $true -Scope Script; if (-not (Test-QuestionWaits)) { return "$($at): no question waits, so this tells nothing" }
+                    if ($page -ceq 'Home') { Invoke-WPress $ui.NavHome } else { Select-WRadio $ui["Nav$page"] }; $root.UpdateLayout(); $open = & $nearOver; Set-Variable -Name $hushFlagNow -Value $false -Scope Script
+                    if ($open -or (& $nearOver) -or (Get-WPages) -cne "Page$page") { "$($at): the open view is [$open], and after the answer [$(& $nearOver)] over the page [$(Get-WPages)], want no view over $page" }
+                    $no = @(Open-WPage 'Home'; & $tapOver); if ($no) { return $no }; Invoke-WPress $ui.LayoutDoneBtn; $root.UpdateLayout(); $open = & $nearOver
+                    if ($open -or -not [object]::ReferenceEquals((Get-WFocus), $ui.LayoutViewBtn)) { "$($at): a later look at the layouts ends with [$open] open, or the focus is not on its button" }; if (-not [object]::ReferenceEquals($ui.ModelBox.SelectedItem, $model)) { "$($at): the model of the next start changed" }
+                } }
+            } }
+
+            # 27d. The scan writes a text for each model: the name, two spaces, then the size, the number of parts and the word vision for an image support file. Behind it comes the folder when two models have one name. The name of a file or of a
+            # folder can hold such words too, so Forge may take the facts only from what the scan wrote right behind the name. The real scan makes these models from made-up answers about the folder (part 21).
+            # Each row: the name, the size in GB, the parts, whether the scan finds an image support file, the folder, the language of Windows, what the scan writes behind the name, and what Home says of the model.
+            $taleAll = @(foreach ($taleRow in @(
+                @('Atlas (3.0 GB, 1 part, vision)', 7.5, 1, $false, 'a', '', '  (7.5 GB, 1 part)', '7.5 GB'),
+                @('Borealis (3.0 GB, 1 part)', 7.5, 1, $true, 'b', '', '  (7.5 GB, 1 part, vision)', '7.5 GB, image support file found'),
+                @('Cirrus (3.0 GB, 1 part, vision)', 40.5, 3, $false, 'c', '', '  (40.5 GB, 3 parts)', '40.5 GB'),
+                @('Drift (3.0 GB, 9 parts, vision)', 4.2, 1, $false, 'one (8.8 GB, 2 parts, vision)', '', '  (4.2 GB, 1 part)  [one (8.8 GB, 2 parts, vision)]', '4.2 GB'),
+                @('Drift (3.0 GB, 9 parts, vision)', 5.5, 1, $true, 'two', '', '  (5.5 GB, 1 part, vision)  [two]', '5.5 GB, image support file found'),
+                @('Ember [a-z]+ (3.0 GB, 1 part) ^$.{2}', 7.5, 1, $false, 'e', '', '  (7.5 GB, 1 part)', '7.5 GB'),
+                @('Fjord (3.0 GB, 1 part, vision)-Q4_K_M', 7.5, 1, $false, 'f', '', '  (7.5 GB, 1 part)', 'Q4_K_M, 7.5 GB'),
+                @('Glacier (3.0 GB, 1 part, vision)', 1234.5, 1, $false, 'g', '', '  (1,234.5 GB, 1 part)', '1,234.5 GB'),
+                @('Harbor-Q8_0', 7.5, 2, $true, 'h', '', '  (7.5 GB, 2 parts, vision)', 'Q8_0, 7.5 GB, image support file found'),
+                @('Inlet  (3.0 GB, 1 part, vision)', 7.5, 1, $false, 'i', '', '  (7.5 GB, 1 part)', '7.5 GB'),
+                @('Jade (3,0 GB, 1 part, vision)', 7.5, 1, $false, 'j', 'de-DE', '  (7,5 GB, 1 part)', '7,5 GB')
+            )) { [pscustomobject]@{ Name = $taleRow[0]; Gb = $taleRow[1]; Parts = $taleRow[2]; Image = $taleRow[3]; Folder = $taleRow[4]; Speech = $taleRow[5]; Text = $taleRow[6]; Facts = $taleRow[7]; Twin = $taleRow[0].StartsWith('Drift') } })
+            $taleScan = { param($taleFiles, [string]$taleSpeech)
+                $taleRoot = $wBox + 'models'; $taleWas = [Globalization.CultureInfo]::CurrentCulture
+                $taleDisk = @(foreach ($taleOne in $taleFiles) { foreach ($n in 1..$taleOne.Parts) {
+                    $taleStem = if ($taleOne.Parts -gt 1) { '{0}-{1:00000}-of-{2:00000}' -f $taleOne.Name, $n, $taleOne.Parts } else { $taleOne.Name }; $talePlace = "$taleRoot\$($taleOne.Folder)"
+                    [pscustomobject]@{ Name = "$taleStem.gguf"; BaseName = $taleStem; DirectoryName = $talePlace; FullName = "$talePlace\$taleStem.gguf"; Length = [long]($taleOne.Gb * 1GB / $taleOne.Parts); Image = $taleOne.Image }
+                } })
+                function Test-Path { param($LiteralPath) $true }
+                function Get-ChildItem { [CmdletBinding()] param($LiteralPath, [switch]$Recurse, $Filter, [switch]$File) $taleDisk }
+                function Get-ModelsData { @{ files = @{} } }
+                function Get-ModelMmproj { param($talePath) if (@($taleDisk | Where-Object { $_.Image -and $_.FullName -ceq $talePath }).Count) { "$taleRoot\mmproj-made-up.gguf" } }
+                try { [Globalization.CultureInfo]::CurrentCulture = [Globalization.CultureInfo]::GetCultureInfo($taleSpeech); & $deepReal $taleRoot } finally { [Globalization.CultureInfo]::CurrentCulture = $taleWas }
+            }
+            # Home with these models behind the ones of the sample. The names and the texts of the scan are looked at first.
+            $taleOpen = { param([string]$taleLayout)
+                $no = @(& $hubWith $taleLayout @()); if ($no) { return $no }
+                $taleMade = @(foreach ($taleSpeech in '', 'de-DE') { & $taleScan @($taleAll | Where-Object { $_.Speech -ceq $taleSpeech }) $taleSpeech }); if ($taleMade.Count -ne $taleAll.Count) { return "the scan gives $($taleMade.Count) models, want $($taleAll.Count)" }
+                for ($i = 0; $i -lt $taleAll.Count; $i++) {
+                    if ($taleMade[$i].Name -cne $taleAll[$i].Name -or $taleMade[$i].Label -cne ($taleAll[$i].Name + $taleAll[$i].Text)) { return "the scan writes [$($taleMade[$i].Label)], want [$($taleAll[$i].Name)$($taleAll[$i].Text)]" }
+                    Set-WFile $taleMade[$i].Path 'made-up'; [void]$ui.ModelBox.Items.Add($taleMade[$i])
+                }
+            }
+            Test-WCase 'W-R3-scan-home' 'Home of each layout tells the size that the scan found, and says that an image support file was found only when the scan found one, also when the name of the model or of its folder holds the words of a scan: another size, one part or more, or vision. That holds for a name with brackets and signs, with a quantization, for a second model with the same name, and for a size with a comma. The name stays as it is' { & $nearCase {
+                foreach ($layout in $layouts) {
+                    $no = @(& $taleOpen $layout); if ($no) { return $no }; $first = $ui.ModelBox.Items.Count - $taleAll.Count
+                    for ($i = 0; $i -lt $taleAll.Count; $i++) {
+                        $at = "$layout, model $($i + 1)"; $ui.ModelBox.SelectedIndex = $first + $i; & $revIs $taleAll[$i].Name $taleAll[$i].Facts $primary[$layout] $at; $says = Get-WHomeText
+                        $claim = $says -match '(?i)image support'; if ($claim -ne $taleAll[$i].Image) { "$($at): Home speaks of an image support file: $claim, and the scan found one: $($taleAll[$i].Image)" }; if ($says -match $captNever) { "$($at): Home says [$($Matches[0])]" }
+                    }
+                }
+            } }
+            Test-WCase 'W-R3-scan-rows' 'Choose a model tells the same facts of the same models, in its row, to a screen reader and beside the list when the row is marked. Models with one name have their folder too, and the rows and a search keep the order of the scan' { & $nearCase {
+                $no = @(& $taleOpen 'Normal'; & $nearOpen 'model' $false 'Normal'); if ($no) { return $no }; $rows = @(& $sheetRows); $first = $ui.ModelBox.Items.Count - $taleAll.Count; if ($rows.Count -ne $ui.ModelBox.Items.Count) { return "the list has $($rows.Count) rows, want $($ui.ModelBox.Items.Count)" }
+                for ($i = 0; $i -lt $taleAll.Count; $i++) {
+                    $one = $taleAll[$i]; $row = $rows[$first + $i]; $want = $one.Facts + $(if ($one.Twin) { ", folder $($one.Folder)" }); $at = "row $($i + 1)"; if (-not [object]::ReferenceEquals($row.Tag, $ui.ModelBox.Items[$first + $i])) { "$at is another model" }
+                    $told = @(Get-WControls $row ([Windows.Controls.TextBlock]) | ForEach-Object { $_.Control.Text }) -join ' | '; if ($told -cne "$($one.Name) | $want") { "$at shows [$told], want [$($one.Name) | $want]" }
+                    $told = "$(Get-WName $row) | $(Get-WHelp $row)"; $hear = if ($one.Twin) { "$($one.Name), $want | " } else { "$($one.Name) | $want" }; if ($told -cne $hear) { "$at says to a screen reader [$told], want [$hear]" }
+                    $row.IsSelected = $true; $root.UpdateLayout(); $told = "$($ui.ModelViewName.Text) | $($ui.ModelViewFacts.Text)"; if ($told -cne "$($one.Name) | $want" -or -not (Test-WShown $ui.ModelViewFacts)) { "$at marked shows [$told], want [$($one.Name) | $want]" }
+                }
+                $ui.ModelFind.Text = '7.5 gb'; $told = @(& $sheetRows | ForEach-Object { $_.Tag.Name }) -join ' | '; $want = @($taleAll | Where-Object { $_.Text.Contains('7.5 GB') } | ForEach-Object Name) -join ' | '; if ($told -cne $want) { "a search for 7.5 gb shows [$told], want [$want]" }
+            } }
+            Test-WCase 'W-R3-scan-other' 'Home takes no size and no image support file from a text that the scan did not write behind this very name: no text, the name alone, the text of another model or of a longer name, a name with other letters, also with one that no person sees, and a folder alone. A text of the scan counts as it is, with or without a file in the entry of the model' { & $nearCase {
+                $no = @(& $hubWith 'Normal' @()); if ($no) { return $no }; $first = $ui.ModelBox.Items.Count; $file = $wBox + 'models\Made-Up-Kelp.gguf'; Set-WFile $file 'made-up'
+                foreach ($way in @('no text', 'Kelp (3.0 GB, 1 part, vision)', $null, '', $null), @('the name alone', 'Kelp (3.0 GB, 1 part, vision)', 'Kelp (3.0 GB, 1 part, vision)', '', $null), @('another model', 'Kelp-Q8_0', 'Other  (3.0 GB, 1 part, vision)', 'Q8_0', $null),
+                    @('a longer name', 'Kelp', 'Kelp (3.0 GB, 1 part, vision)  (7.5 GB, 1 part)', '', $null), @('a longer name with two spaces', 'Kelp', 'Kelp  (3.0 GB, 1 part, vision)  (7.5 GB, 1 part)', '', $null), @('large letters', 'Kelp', 'KELP  (3.0 GB, 1 part, vision)', '', $null),
+                    @('a letter that no person sees', 'Kelp', "Ke$([char]173)lp  (3.0 GB, 1 part, vision)", '', $null), @('a folder alone', 'Kelp', 'Kelp  [(3.0 GB, 1 part, vision)]', '', $null),
+                    @('a text of the scan, with a file in the entry', 'Kelp', 'Kelp  (7.5 GB, 1 part)', '7.5 GB', ($wBox + 'models\mmproj-made-up.gguf')), @('a text of the scan, with no file in the entry', 'Kelp', 'Kelp  (7.5 GB, 1 part, vision)', '7.5 GB, image support file found', $null)) {
+                    $ui.ModelBox.SelectedIndex = 0; while ($ui.ModelBox.Items.Count -gt $first) { $ui.ModelBox.Items.RemoveAt($first) }
+                    [void]$ui.ModelBox.Items.Add([pscustomobject]@{ Label = $way[2]; Path = $file; Mmproj = $way[4]; Name = $way[1] }); $ui.ModelBox.SelectedIndex = $first; & $revIs $way[1] $way[3] $primary['Normal'] $way[0]
+                }
+            } }
+            } finally { $wSource.Dispose(); $script:wLog.Remove('DueAsk') }
+            foreach ($line in $wipeNote) { "W-R1 scan measure: $line" }
+            "W-R1 and W-R3 scan measure: the 19 cases of part 27 took $([Math]::Round(([Environment]::TickCount64 - $wipeFrom) / 1000, 1)) s. Ways out of the view of the layouts: $(@(foreach ($hushSort in $hushSum.Keys) { $hushNums = $hushSum[$hushSort]; "$($hushSort): $($hushNums[0]) came, $($hushNums[1]) of them while a question waited, $($hushNums[2]) closed the view" }) -join '; ')."
+
+            # 28. Two buttons of Choose a model can go away while they have the focus: Use this model, when a scan takes its model away or a server runs, and Details, when another layout is chosen in the header. What a person presses next goes to
+            # the control with the focus, so a person has to see it and use it, and the view must not jump. The last case has texts that no scan writes. All models, scans and states are made-up ones in memory, the window is never shown, and as in
+            # part 20 a stand-in for the keyboard brings the control with the focus into view.
+            $shedFrom = [Environment]::TickCount64; $shedNote = [Collections.Generic.List[string]]::new(); $shedSum = [ordered]@{}; $wSource = [Windows.Interop.HwndSource]::new($pendPlace)
+            try {
+            # Two looks at the choice: at once, and after two drawings, as the timer makes them. The words are the ones that are wanted, the view is where it was, as far as it goes there, and the focus is on a control of the choice that is
+            # completely in view and on, the same one both times. $shedSort is the group for the counts at the end.
+            $shedLook = { param([string]$shedSort, [string]$shedAt, [string]$shedWas, [double]$shedDown)
+                if (-not $shedSum.Contains($shedSort)) { $shedSum[$shedSort] = @(0, 0, 0) }; $shedNums = $shedSum[$shedSort]; $shedFirst = $null
+                foreach ($shedLater in '', ', after two drawings') {
+                    if ($shedLater) { Update-Home; Update-Home }; $root.UpdateLayout(); $shedOn = Get-WFocus; $shedName = & $deepName $shedOn; $shedSeen = @(& $deepSeen); $shedGood = @($shedSeen | Where-Object { [object]::ReferenceEquals($_, $shedOn) }).Count -eq 1
+                    $shedNow = $ui.ModelScroll.VerticalOffset; $shedEnd = $ui.ModelScroll.ScrollableHeight; $shedWant = [Math]::Min($shedDown, $shedEnd); $shedKept = [Math]::Abs($shedNow - $shedWant) -le 1
+                    $shedNums[0]++; $shedNums[1] += [int]$shedGood; $shedNums[2] += [int]$shedKept
+                    $shedNote.Add("$shedAt$($shedLater): the view is at $([Math]::Round($shedNow)) of $([Math]::Round($shedEnd)), want $([Math]::Round($shedWant)). The focus is on [$shedName], $(if (-not $shedGood) { 'not ' })completely in view and on. These can be used: [$(@($shedSeen | ForEach-Object { & $deepName $_ }) -join '], [')]")
+                    if (-not $shedGood) { "$shedAt$($shedLater): the focus is on [$shedName], which a person cannot see or use" }; if (-not $shedKept) { "$shedAt$($shedLater): the view is at $([Math]::Round($shedNow)), want $([Math]::Round($shedWant))" }
+                    $shedIs = & $pendLook; if ($shedIs -cne $shedWas) { "$shedAt$($shedLater): the choice is $shedIs, want $shedWas" }
+                    if ($shedLater -and -not [object]::ReferenceEquals($shedOn, $shedFirst)) { "$($shedAt): a later drawing moves the focus" }; $shedFirst = $shedOn
+                }
+            }
+            # The button of before is out of the window, and no late press on it does anything. Then a new Escape from the control with the focus goes back, and the model of the next start stays.
+            $shedOff = { param([string]$shedAt, $shedOld)
+                $shedModel = $ui.ModelBox.SelectedItem; if (Test-WShown $shedOld) { "$($shedAt): the button of before is still in the window" }
+                & $entryNothing { foreach ($shedBy in 'reader', 'mouse', 'Return', 'Space') { & $goneBy $shedOld $shedBy (& $nearSoon) }; $root.UpdateLayout() } "$shedAt, the button of before"
+                $shedOpen = & $nearOver; if ($shedOpen -cne 'model') { return "$($shedAt): after the button of before the open view is [$shedOpen], want Choose a model" }
+                & $exitKey (Get-WFocus) (& $nearSoon); $root.UpdateLayout(); $shedOpen = & $nearOver; if ($shedOpen) { "$($shedAt): a new Escape leaves [$shedOpen] open" }
+                if (-not [object]::ReferenceEquals($ui.ModelBox.SelectedItem, $shedModel)) { "$($shedAt): the model of the next start changed after it" }; & $sheetSafe "$shedAt, after Escape"
+            }
+            foreach ($shedMode in 'keys', 'plain') {
+                $shedWay = @{ keys = $sightCase; plain = $nearCase }[$shedMode]; $shedSaid = @{ keys = 'with the keyboard in the window'; plain = 'while the window does not have the keyboard' }[$shedMode]
+                Test-WCase "W-R1-use-$shedMode" "a person is at the end of the choice in a small window of Developer, where the search is out of view, and Use this model has the focus, $shedSaid. Then a scan gives new objects for the same files, a scan does not find the marked model any more, or a server runs, and this button goes off. The search with its caret and the model of the next start stay, nothing new is marked, the view stays at its place as far as it goes there, and the focus is on a control of the choice that is completely in view and on. A late press on the button of before does nothing, and a new Escape goes back" { & $shedWay { try {
+                    foreach ($way in @('a scan with new objects', 14), @('a scan without the marked model', 13), @('a server that runs', 14)) {
+                        $at = "$($way[0]), $shedMode"; $no = @(& $sightOpen 'Developer'); if ($no) { return $no }; & $sightTo 1; $use = & $sheetButton 'model' 'Use this model'; $mark = & $stowMarked; $model = $ui.ModelBox.SelectedItem; $down = $ui.ModelScroll.VerticalOffset
+                        if (-not $use -or -not $use.IsEnabled -or (Get-WPlace $use $root) -or -not (Get-WPlace $ui.ModelFind $root)) { return "$($at): Use this model is not completely in view and on, or the search is in view, so this tells nothing" }
+                        $want = if ($way[0] -ceq 'a server that runs') { & $pendLook } else { "[kept], caret 1 and 2, marked [] of $($way[1])" }; $shedNote.Add("$($at): the view was at $([Math]::Round($down)) of $([Math]::Round($ui.ModelScroll.ScrollableHeight))"); Set-WFocus $use
+                        switch ($way[0]) {
+                            'a scan with new objects' { & $twinScan }
+                            'a scan without the marked model' { & $wipeScan @($ui.ModelBox.Items | Where-Object { -not [object]::ReferenceEquals($_, $mark) }) $at }
+                            'a server that runs' { & $serverIs $true }
+                        }
+                        $root.UpdateLayout(); $top = $ui.ModelFind.TranslatePoint([Windows.Point]::new(0, 0), $ui.ModelScroll).Y + $ui.ModelScroll.VerticalOffset
+                        if ([Math]::Min($down, $ui.ModelScroll.ScrollableHeight) -le $top + 1) { return "$($at): the view does not go far enough down now to have the search out of view, so this tells nothing" }
+                        $new = $ui.ModelUseHold.Child; if (-not $new -or $new.IsEnabled -or [object]::ReferenceEquals($new, $use)) { "$($at): Use this model is still on, or it is the button of before" }
+                        if ($ui.ModelBox.SelectedItem.Path -cne $model.Path -or ($way[0] -cne 'a scan with new objects' -and -not [object]::ReferenceEquals($ui.ModelBox.SelectedItem, $model))) { "$($at): the model of the next start changed" }
+                        & $shedLook 'Use this model in the small window' $at $want $down; & $shedOff $at $use
+                    }
+                } finally { & $serverIs $false } } }
+                # With the mouse or the keys the header has the focus when its layout changes. An accessibility tool chooses a layout and leaves the focus where it is, so only then Details can go away with it.
+                Test-WCase "W-R1-switch-$shedMode" "a person is further down in a small window of Developer, where the search is out of view, and Details has the focus, $shedSaid. Then an accessibility tool chooses Normal or Simple in the header, and Details goes away. The search with its caret, the marked model and the model of the next start stay, the view is where the same change leaves it with the focus in the header, and the focus is on a control of the choice that is completely in view and on. A late press on the Details of before does nothing, and a new Escape goes back. The same holds in the usual window, and the header keeps the focus when it has it" { & $shedWay {
+                    foreach ($way in @('Normal', 'at the end', 1), @('Normal', 'halfway', 0.5), @('Simple', 'at the end', 1), @('Normal', 'in the usual window', -1)) {
+                        $at = "Developer to $($way[0]), $($way[1]), $shedMode"; $small = $way[2] -ge 0; $head = 0
+                        foreach ($on in 'the header', 'Details') {
+                            $no = @(if ($small) { & $sightOpen 'Developer' 360 } else { & $pendOpen 'Developer' }); if ($no) { return $no }; if ($small) { & $sightTo $way[2] }
+                            $door = $ui.ViewMemoryHold.Child; $was = & $pendLook; $mark = & $stowMarked; $model = $ui.ModelBox.SelectedItem; $down = $ui.ModelScroll.VerticalOffset
+                            if (-not $door -or (Get-WPlace $door $root) -or [bool](Get-WPlace $ui.ModelFind $root) -ne $small) { return "$($at): Details is not completely in view, or the search is not as this way needs it, so this tells nothing" }
+                            $item = if ($on -ceq 'Details') { $door } else { $ui["Layout$($way[0])"] }; Set-WFocus $item; $no = @(Select-WLayout $way[0]); if ($no) { return $no }; $root.UpdateLayout()
+                            if ($on -ceq 'the header') { $head = $ui.ModelScroll.VerticalOffset; if (-not [object]::ReferenceEquals((Get-WFocus), $item)) { "$($at): the focus of the header moved to [$(& $deepName (Get-WFocus))]" }; continue }
+                            $shedNote.Add("$($at): the view was at $([Math]::Round($down)). With the focus in the header the same change leaves it at $([Math]::Round($head))"); & $shedLook 'Details' $at $was $head
+                            if (-not [object]::ReferenceEquals((& $stowMarked), $mark) -or -not [object]::ReferenceEquals($ui.ModelBox.SelectedItem, $model)) { "$($at): the marked model or the model of the next start is another object" }; & $shedOff $at $door
+                        }
+                    }
+                } }
+            }
+            Test-WCase 'W-R1-use-other' 'a scan with new objects leaves the focus and the view alone when Cancel or Details has the focus at the end of that small window. In the usual window of each layout it gives the focus of Use this model to the search, as before' { & $sightCase {
+                foreach ($name in 'ModelCancelHold', 'ViewMemoryHold') {
+                    $at = "the focus on the button in $name"; $no = @(& $sightOpen 'Developer'); if ($no) { return $no }; & $sightTo 1; $item = $ui[$name].Child; $down = $ui.ModelScroll.VerticalOffset
+                    if (-not $item -or (Get-WPlace $item $root)) { return "$($at): this button is not completely in view, so this tells nothing" }
+                    Set-WFocus $item; & $twinScan; & $shedLook 'another control' $at '[kept], caret 1 and 2, marked [] of 14' $down; if (-not [object]::ReferenceEquals((Get-WFocus), $item)) { "$($at): it moved to [$(& $deepName (Get-WFocus))]" }
+                }
+                foreach ($layout in $layouts) {
+                    $at = "the usual window of $layout"; $no = @(& $pendOpen $layout); if ($no) { return $no }; Set-WFocus (& $sheetButton 'model' 'Use this model'); $down = $ui.ModelScroll.VerticalOffset
+                    & $twinScan; & $shedLook 'Use this model in the usual window' $at '[kept], caret 1 and 2, marked [] of 14' $down; if (-not [object]::ReferenceEquals((Get-WFocus), $ui.ModelFind)) { "$($at): the focus is on [$(& $deepName (Get-WFocus))], want the search" }
+                }
+            } }
+            # A scan writes its text only behind the whole name of its own file, so no scan gives this name the first two texts. They are made up for one question: the folder ends with its bracket, and nothing comes behind it.
+            Test-WCase 'W-R3-scan-folder' 'Home takes no size and no image support file from a text that goes on behind the folder, or whose folder has no closing bracket. A folder with brackets in its own name still counts, and so does the empty place that the models folder itself has there' { & $nearCase {
+                $no = @(& $hubWith 'Normal' @()); if ($no) { return $no }; $first = $ui.ModelBox.Items.Count; $file = $wBox + 'models\Made-Up-Kelp.gguf'; Set-WFile $file 'made-up'
+                foreach ($way in @('a text behind the folder', 'Kelp  (3.0 GB, 1 part, vision)  [x]  (7.5 GB, 1 part)', ''), @('a folder with no closing bracket', 'Kelp  (3.0 GB, 1 part, vision)  [x', ''),
+                    @('a folder with brackets in its name', 'Kelp  (7.5 GB, 1 part)  [x [y] (3.0 GB, 2 parts, vision)]', '7.5 GB'), @('the models folder itself', 'Kelp  (7.5 GB, 1 part, vision)  []', '7.5 GB, image support file found')) {
+                    $ui.ModelBox.SelectedIndex = 0; while ($ui.ModelBox.Items.Count -gt $first) { $ui.ModelBox.Items.RemoveAt($first) }
+                    [void]$ui.ModelBox.Items.Add([pscustomobject]@{ Label = $way[1]; Path = $file; Mmproj = $null; Name = 'Kelp' }); $ui.ModelBox.SelectedIndex = $first; & $revIs 'Kelp' $way[2] $primary['Normal'] $way[0]
+                }
+            } }
+            } finally { $wSource.Dispose() }
+            foreach ($line in $shedNote) { "W-R1 focus measure: $line" }
+            "W-R1 and W-R3 focus measure: the 6 cases of part 28 took $([Math]::Round(([Environment]::TickCount64 - $shedFrom) / 1000, 1)) s. $(@(foreach ($shedSort in $shedSum.Keys) { $shedNums = $shedSum[$shedSort]; "$($shedSort): $($shedNums[0]) looks, $($shedNums[1]) with the focus completely in view and on, $($shedNums[2]) with the view at its place" }) -join '; ')."
+
+            # 29. A start and a test of Setup whose program does not start, and the record of that attempt. The cases go the way of part 14 with its doubles. Here the made-up program also writes down each call: the record of the last start at that moment with what
+            # it says then, and what the program gets. With Throw it does not start, as a program that Windows refuses. Its error has a path, an option and the made-up key, and the record, its copy and Activity may have none of them. No program, server, request,
+            # model or key is a real one.
+            $dudFrom = [Environment]::TickCount64; $dudNote = [Collections.Generic.List[string]]::new(); $dudSum = @{ Calls = 0; Own = 0; Over = 0; Ended = 0 }; $dudKey = 'made-up-key-0001'; $dudArgs = (Get-Item function:Get-TestArgs).ScriptBlock
+            $dudTitle = @{ Start = 'Last start of the server'; SetupTest = 'Last load for the test of Setup' }
+            $dudCase = { param([scriptblock]$dudBody) & $revCase { $dudSecrets = $script:secretValues; try {
+                $script:wLog.Rev.Calls = [Collections.Generic.List[object]]::new()
+                foreach ($dudOne in $script:runner, $script:testRunner) {
+                    $dudOne | Add-Member -Force ScriptMethod Start {
+                        $rev = $script:wLog.Rev; $last = $script:lastLaunch
+                        $rev.Calls.Add([pscustomobject]@{ Record = $last; Says = $(if ($last) { "$($last.For), $($last.Result)" }); Words = [string]$last.Arguments; Facts = $last.Before; Asked = @($last.Problems | Where-Object { $_ }).Count; Model = $last.Model
+                            Program = [string]$args[0]; List = [string[]]@($args[1]); Folder = [string]$args[2]; Key = [string]$args[3]; Env = $args[4] })
+                        if ($script:wLog.Throw) { & $rev.Make 'start'; throw 'a made-up failure at C:\made-up\private --made-up-option made-up-key-0001' }
+                        $this.Running = $true; $this.ExitCode = 0
+                    }
+                }
+                & $dudBody
+            } finally { $script:secretValues = $dudSecrets } } }
+            # Home of a layout from a new start, after a record of before: none, one that ended, or one that still loads
+            $dudHome = { param([string]$layout, [string]$kind = '', [string]$end = '')
+                $no = @(& $hubWith $layout @()); if ($no) { return $no }; & $revClear; $rev = $script:wLog.Rev; $rev.Calls.Clear(); $rev.Swap = ''; $rev.Lists = 0; $script:runner.Running = $false; $script:testRunner.Running = $false; $script:testRows = @(); $script:wLog.Ask = $false
+                if ($kind) { New-LaunchRecord $kind 'made-up' $null; if ($end) { Set-LaunchResult $kind $end }; Update-Home }; Clear-WCalls
+            }
+            # all that a record says, only to compare it, and the arguments of a call as a record writes them
+            $dudSays = { param($record) return "$($record.For)|$($record.Result)|$($record.ExitCode)|$($record.Seconds)|$([bool]$record.Failure)|$($record.Arguments)" }
+            $dudWords = { param($call) $list = @($call.List | ForEach-Object { if ($_ -match '\s') { '"' + $_ + '"' } else { $_ } }); return (Protect-LogText ('"' + $call.Program + '" ' + ($list -join ' '))) }
+            # The one call of the program. At that moment the last record is a new one of this attempt that still loads, with its facts, its question and its model, and with the arguments that the program gets, after the masks.
+            $dudSaw = { param([string]$kind, $old, [string]$at, [int]$asked = 0, $model = $null)
+                $calls = @($script:wLog.Rev.Calls); if ($calls.Count -ne 1) { return "$($at): Forge calls the program $($calls.Count) times, want 1" }
+                $call = $calls[0]; $there = if (-not $call.Record) { 'no record' } elseif ([object]::ReferenceEquals($call.Record, $old)) { 'only the record of before' } else { 'a new record' }
+                $dudSum.Calls++; $dudSum.Own += [int]($there -ceq 'a new record'); $dudNote.Add("$($at): when Forge calls the program there is $there, and it says [$($call.Says)]")
+                if ($there -cne 'a new record') { return "$($at): when Forge calls the program there is $there, and it says [$($call.Says)]" }
+                if ($call.Says -cne "$kind, loading") { "$($at): at the call the record says [$($call.Says)], want [$kind, loading]" }
+                if ($call.Facts -isnot [MemoryFacts] -or ($kind -ceq 'Start' -and -not [object]::ReferenceEquals($call.Facts, $script:startFacts))) { "$($at): at the call the record does not have the facts of this attempt" }
+                if ($call.Asked -ne $asked -or -not [object]::ReferenceEquals($call.Model, $model)) { "$($at): at the call the record has $($call.Asked) questions, want $asked, or it has another model" }
+                if ($call.Words -cne (& $dudWords $call) -or $call.Words.Contains($dudKey)) { "$($at): at the call the record does not have the arguments of the program after the masks" }
+            }
+            # The record of an attempt that is over tells that the program did not start, with no code and no cause
+            $dudOver = { param($record, [string]$at)
+                $dudSum.Over++; $dudSum.Ended += [int]($record.Result -ceq 'nostart'); $dudNote.Add("$($at): after the call that record says [$($record.Result)]")
+                if ($record.Result -cne 'nostart' -or $null -ne $record.ExitCode -or $record.Failure) { "$($at): the record of the attempt says [$($record.Result)], want [nostart] with no code and no cause" }
+            }
+            # The same in its copy, in the row of Home and in Activity, also after more turns of the timers. No text has the error or the key.
+            $dudEnds = { param($record, [string]$kind, [string]$layout, [string]$at)
+                & $dudOver $record $at; & $revEnded $record $layout $dudTitle[$kind] 'start' $at; $text = "$(Format-LastLaunch) $($record.Arguments) $($record.Which)"
+                if ($text -match 'made-up failure|made-up-option|made-up\\private' -or $text.Contains($dudKey)) { "$($at): the record or its copy has the error or the key" }
+            }
+            Test-WCase 'W-R4-launch-start' 'a start whose program does not start has a record of its own when Forge calls the program, with its arguments after the masks, its facts, its question and its model. That record then tells that the program did not start, with no code and no cause, in its copy, in the row of Home and in Activity, also after more turns of the timers. The record of before stays as it was, the failure shows as before, Chat stays closed, and the next start has a record of its own' { & $dudCase {
+                foreach ($trial in @('Simple', 'with no record of before', '', 0), @('Normal', 'after a start that was ready, with a question', 'Start', 1), @('Developer', 'after a load of the speed test', 'SpeedTest', 0)) {
+                    $layout = $trial[0]; $at = "a start from $layout $($trial[1])"; $no = @(& $dudHome $layout $trial[2] 'ready'); if ($no) { return $no }; $old = $script:lastLaunch; $was = & $dudSays $old; $begun = $script:startAttempt; $from = $script:logLines.Count
+                    $script:wLog.Throw = $true; $script:wLog.Ask = [bool]$trial[3]; $ui.ExtraBox.Text = "--alias $dudKey"; Invoke-WPress (Find-WButton $primary[$layout])
+                    & $dudSaw 'Start' $old $at $trial[3] $ui.ModelBox.SelectedItem; $call = @($script:wLog.Rev.Calls)[0]; $record = $call.Record
+                    if (-not $call -or $call.List -cnotcontains $dudKey) { "$($at): the program does not get the word to mask, so this tells nothing of the masks" }
+                    if ($script:state -cne 'Failed' -or $ui.StateText.Text -cne 'Start failed' -or $ui.FailPanel.Visibility -ne 'Collapsed' -or $ui.HomeReason.Text -cne 'The start failed. The log on the Server page says why.' -or -not $ui.StartBtn.IsEnabled) { "$($at): the failure does not show as before" }
+                    if ((Get-WPages) -cne 'PageHome' -or $script:wLog.Calls -ccontains 'Open-Chat' -or -not [object]::ReferenceEquals($script:startAttempt, $begun) -or $script:runner.Running) { "$($at): Chat opens, or the start counts as one that loads" }
+                    $said = @($script:logLines | Select-Object -Skip $from); if (@($said -clike 'Start failed: *').Count -ne 1 -or ($said -join ' ').Contains($dudKey)) { "$($at): the log does not have one line for the failure, with the key masked" }
+                    if ((& $dudSays $old) -cne $was) { "$($at): the record of before changed" }
+                    if ($layout -ceq 'Simple') { $no = @(Select-WLayout 'Normal'); if ($no) { return $no }; $layout = 'Normal' }      # Home of Simple has no row for it
+                    & $dudEnds $record 'Start' $layout $at; $ended = & $dudSays $record
+                    $script:wLog.Throw = $false; $script:wLog.Ask = $false; Invoke-WPress (Find-WButton $primary[$layout]); $next = $script:lastLaunch
+                    if ($script:state -cne 'Loading' -or $next.For -cne 'Start' -or $next.Result -cne 'loading' -or [object]::ReferenceEquals($next, $record) -or (& $dudSays $record) -cne $ended) { "$($at): the next start has no record of its own, or it changed the one of this attempt" }
+                }
+            } }
+            Test-WCase 'W-R4-launch-setup' 'a test of Setup whose program does not start has a record of its own when Forge calls the program, with its arguments after the masks and its facts. Before the clean-up that record tells that the program did not start, with no code and no cause, in its copy, in the row of Home and in Activity, also after more turns of the timers. The record of before stays as it was, the page has its failed row, and no test is left' { & $dudCase {
+                foreach ($trial in @('with no record of before', '', ''), @('after a start that was ready', 'Start', 'ready'), @('after another test of Setup', 'SetupTest', 'ready')) {
+                    $at = "a test of Setup $($trial[0])"; $no = @(& $dudHome 'Normal' $trial[1] $trial[2]); if ($no) { return $no }; $old = $script:lastLaunch; $was = & $dudSays $old
+                    $file = "$($wBox)models\$dudKey.gguf"; Set-WFile $file 'made-up'; $script:secretValues = @($dudKey); $script:wLog.Throw = $true; Start-SetupTest $file
+                    & $dudSaw 'SetupTest' $old $at; $call = @($script:wLog.Rev.Calls)[0]; $record = $call.Record
+                    if (-not $call -or $call.List -cnotcontains $file) { "$($at): the program does not get the word to mask, so this tells nothing of the masks" }
+                    $rows = @($script:testRows); if ($rows.Count -ne 1 -or $rows[0].State -cne 'failed' -or $rows[0].Name -cne 'llama-server did not start' -or $ui.SetupTestRows.Children.Count -ne 1 -or $ui.SetupText.Text -cne 'The test failed: the server program did not start.') { "$($at): the page does not show the failure as before" }
+                    if ($script:test -or $script:setupBusy -or $script:testRunner.Running -or $ui.SetupUseBtn.Visibility -ne 'Collapsed') { "$($at): a test is left" }
+                    $stops = $script:wLog.Rev.Stops -join ', '; if ($stops -cne 'nostart') { "$($at): at the stop of the program the last record says [$stops], want one stop with [nostart]" }
+                    if ((& $dudSays $old) -cne $was) { "$($at): the record of before changed" }; & $dudEnds $record 'SetupTest' 'Normal' $at
+                }
+            } }
+            Test-WCase 'W-R4-launch-newer' 'when a newer record of the same kind takes the place while the program refuses to start, only the record of that attempt tells it. The newer one stays the last one and still loads, after a start and after a test of Setup with its clean-up, also after more turns of the timers' { & $dudCase {
+                foreach ($kind in 'Start', 'SetupTest') {
+                    $at = "$kind, with a newer record"; $no = @(& $dudHome 'Normal' $kind 'ready'); if ($no) { return $no }; $old = $script:lastLaunch; $was = & $dudSays $old; $rev = $script:wLog.Rev; $rev.Swap = 'start'; $rev.SwapFor = $kind; $script:wLog.Throw = $true
+                    if ($kind -ceq 'Start') { Invoke-WPress (Find-WButton $primary.Normal); $model = $ui.ModelBox.SelectedItem } else { Start-SetupTest; $model = $null }
+                    & $dudSaw $kind $old $at 0 $model; $record = @($rev.Calls)[0].Record; & $dudOver $record $at; & $revLate $record $at
+                    & $revTurn 'none'; & $revTurn 'none'; & $revLate $record "$at, after more turns"; & $revWords 'still loading' 'Loading the model' $dudTitle[$kind]; if ((& $dudSays $old) -cne $was) { "$($at): the record of before changed" }
+                }
+            } }
+            # Starts and a test of Setup that work, each after a record of before. The look is at the call of the program, or at all that comes after it.
+            $dudWorks = { param([string]$look)
+                foreach ($trial in @('a start', '', 0), @('a start with a question', '', 1), @('a start with another model in its options', '-m C:\made-up\other.gguf', 0)) {
+                    $at = $trial[0]; $no = @(& $dudHome 'Normal' 'Start' 'ready'); if ($no) { return $no }; $old = $script:lastLaunch; $was = & $dudSays $old; $model = if (-not $trial[1]) { $ui.ModelBox.SelectedItem }
+                    $script:wLog.Ask = [bool]$trial[2]; $ui.ExtraBox.Text = $trial[1]; Invoke-WPress (Find-WButton $primary.Normal); $record = $script:lastLaunch; $call = @($script:wLog.Rev.Calls)[0]
+                    if ($look -ceq 'the call') { & $dudSaw 'Start' $old $at $trial[2] $model; if (-not [object]::ReferenceEquals($call.Record, $record)) { "$($at): the record of the load is another one than at the call" }; continue }
+                    if ($script:state -cne 'Loading' -or -not $call -or [object]::ReferenceEquals($record, $old) -or $record.For -cne 'Start' -or $record.Result -cne 'loading') { "$($at): it does not come to its load with a record of its own"; continue }
+                    if (@($record.Problems).Count -ne $trial[2] -or -not [object]::ReferenceEquals($record.Model, $model) -or $record.Arguments -cne (& $dudWords $call)) { "$($at): the record does not have the question, the model or the arguments of this start" }
+                    & $revTurn 'ready'; if ($script:state -cne 'Ready' -or -not [object]::ReferenceEquals($script:lastLaunch, $record)) { "$($at): it does not become ready with the same record" }; & $revWords 'ready after [\d.]+ s' 'Ready'
+                    if ((& $dudSays $old) -cne $was) { "$($at): the record of before changed" }
+                }
+                # each list of arguments of this test has its own number, so the record shows which one it has
+                $at = 'a test of Setup'; $no = @(& $dudHome 'Normal' 'SetupTest' 'ready'); if ($no) { return $no }; $old = $script:lastLaunch; $was = & $dudSays $old
+                Use-WStandIn @{ 'Get-TestArgs' = { param([string]$model, [int]$port, [int]$ngl = -1, [bool]$noAgent = $false) $rev = $script:wLog.Rev; $rev.Lists++; return [string[]](@(& $dudArgs $model $port $ngl $noAgent) + "--made-up-list-$($rev.Lists)") } } { Start-SetupTest }
+                $record = $script:lastLaunch; $call = @($script:wLog.Rev.Calls)[0]
+                if ($look -ceq 'the call') {
+                    & $dudSaw 'SetupTest' $old $at; if (-not [object]::ReferenceEquals($call.Record, $record)) { "$($at): the record of the load is another one than at the call" }
+                    if ($record.Arguments -cne (& $dudWords $call)) { "$($at): the record has another list of arguments than the program" }; return
+                }
+                if (-not $script:test -or -not $call -or -not [object]::ReferenceEquals($script:test.Record, $record) -or [object]::ReferenceEquals($record, $old) -or $record.For -cne 'SetupTest' -or $record.Result -cne 'loading') { return "$($at): it does not come to its load with a record of its own" }
+                if ($call.Program -cne $wProgram -or $call.Folder -cne $wBox.TrimEnd('\') -or $call.Key -or -not $call.Env.ContainsKey('LLAMA_API_KEY') -or $null -ne $call.Env['LLAMA_API_KEY'] -or $call.List -cnotcontains '--no-agent') { "$($at): the program does not get the same things as before" }
+                $script:wLog.Health = 'ready'; Update-SetupTest; Update-SetupTest; Update-Home; if ($script:test -or $ui.SetupText.Text -cne 'The test passed. This computer runs the model.' -or -not [object]::ReferenceEquals($script:lastLaunch, $record)) { "$($at): it does not pass with the same record" }
+                & $revWords 'ready after [\d.]+ s' 'The model was loaded' $dudTitle.SetupTest; if ((& $dudSays $old) -cne $was) { "$($at): the record of before changed" }
+            }
+            Test-WCase 'W-R4-launch-before' 'a start and a test of Setup that work have their record when Forge calls the program: a new one that still loads, with the facts, the question and the model of a start, no model when the extra options name another one, and the arguments that the program gets. It stays the record of that load' { & $dudCase { & $dudWorks 'the call' } }
+            Test-WCase 'W-R4-launch-kept' 'a start and a test of Setup that end before Forge calls the program make no record, and the one of before stays as it is: a refusal of the first checks, another server on the port, the answer No, other work that begins during the question, and an error in the path, in the arguments or in the environment of the program. A test of Setup with such an error has its failed row, and no test is left' { & $dudCase {
+                foreach ($trial in @('Start', 'ready', 'a port that is not valid', { $ui.PortBox.Text = 'x' }), @('Start', 'ready', 'another server on the port', { $script:wLog.Health = 'ready' }), @('Start', 'ready', 'the answer No', { $script:wLog.Ask = $true; $script:wLog.Answer = $false }),
+                    @('Start', 'ready', 'other work that begins during the question', { $script:wLog.Ask = $true; $script:wLog.During = { $script:step = @{ Name = 'made-up' } } }), @('Start', '', 'an error in the path', 'Resolve-Path'),
+                    @('SetupTest', 'ready', 'other work that runs', { $script:step = @{ Name = 'made-up' } }), @('SetupTest', '', 'an error in the arguments', 'Get-TestArgs'), @('SetupTest', '', 'an error in the environment', 'Get-TestEnv')) {
+                    $kind = $trial[0]; $why = $trial[3]; $broken = $why -is [string]; $at = "$kind, $($trial[2])"; $no = @(& $dudHome 'Normal' $kind $trial[1]); if ($no) { return $no }; $old = $script:lastLaunch; $was = & $dudSays $old; $begun = $script:startAttempt
+                    $go = { if ($kind -ceq 'Start') { Invoke-WPress $ui.StartBtn } else { Start-SetupTest } }; if ($broken) { Use-WStandIn @{ $why = { throw 'a made-up failure at C:\made-up\private' } } $go } else { & $why; & $go }
+                    if (-not $script:wLog.Gate.Count) { "$($at): the first checks did not run, so this tells nothing" }; if ($script:wLog.Rev.Calls.Count) { "$($at): Forge calls the program $($script:wLog.Rev.Calls.Count) times" }
+                    if (-not [object]::ReferenceEquals($script:lastLaunch, $old) -or (& $dudSays $old) -cne $was) { "$($at): the record of before is not kept as it was" }
+                    if ($script:state -cin 'Loading', 'Ready' -or -not [object]::ReferenceEquals($script:startAttempt, $begun) -or $script:test -or $script:setupBusy) { "$($at): a start or a test counts as one that runs" }
+                    $rows = @($script:testRows | ForEach-Object { "$($_.State), $($_.Name)" }) -join ' | '; $want = if ($broken -and $kind -ceq 'SetupTest') { 'failed, llama-server did not start' } else { '' }; $stops = $script:wLog.Rev.Stops.Count
+                    if ($rows -cne $want -or $stops -ne [int][bool]$want) { "$($at): the page has the rows [$rows], want [$want], with $stops stops of the program" }
+                }
+            } }
+            Test-WCase 'W-R4-launch-works' 'a start and a test of Setup that work come to their load as before, each with a new record that becomes ready: a start with its question and its model, a start with no known model when the extra options name another one, and a test of Setup whose record is the one of that test' { & $dudCase { & $dudWorks 'after it' } }
+            foreach ($line in $dudNote) { "W-R4 launch measure: $line" }
+            "W-R4 launch measure: the 6 cases of part 29 took $([Math]::Round(([Environment]::TickCount64 - $dudFrom) / 1000, 1)) s. In $($dudSum.Own) of the $($dudSum.Calls) calls that were looked at the program saw a new record of its own attempt. Of the $($dudSum.Over) attempts that did not start, $($dudSum.Ended) ended with a record that tells it."
 
             Assert-Check (-not $script:wLog.Errors.Count -and -not $script:wLog.Foreign.Count) "no case of Home ended in an error of its own, and none reached a file outside its made-up ones (W-fixture, errors [$($script:wLog.Errors -join ', ')], other files [$($script:wLog.Foreign -join ', ')])"
         } catch { $wErr.Add("$($_.Exception.GetType().Name) at $($_.InvocationInfo.ScriptLineNumber)") } finally {
