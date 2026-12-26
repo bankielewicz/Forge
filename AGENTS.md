@@ -1,5 +1,9 @@
 # Repository Guidelines
 
+@ADD.md
+
+For design and usability work, read the local `ADD.md` if it exists. Continue without it when it is absent. Keep the file and its contents out of version control and pull requests.
+
 ## Work in the assigned checkout
 
 Start each part and each push from the assigned worktree. Confirm its root, branch, HEAD, changes and current GitHub `main`. Use `git merge-base --is-ancestor <live-main-sha> HEAD`. If it fails, stop for integration. Preserve other worktrees, uncommitted files and previous captures. A helper with a fixed checkout path can test the wrong revision.

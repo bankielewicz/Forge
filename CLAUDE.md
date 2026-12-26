@@ -1,6 +1,9 @@
 # CLAUDE.md
 
 @AGENTS.md
+@ADD.md
+
+For design and usability work, read the local `ADD.md` if it exists. Continue without it when it is absent. Keep the file and its contents out of version control and pull requests.
 
 Read the shared rules in `AGENTS.md` in this worktree before you act. This file adds notes for Claude Code. If another session used a different checkout, read both files again here. Confirm the root, branch, HEAD, local changes and live `main` ancestry at each handoff and before a push. Preserve all other worktrees and pending screenshots. Use only helpers that target this checkout.
 

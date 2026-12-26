@@ -37,12 +37,56 @@ html{scroll-behavior:smooth}
     <div style="display: flex; flex-direction: column; gap: 16px; max-width: 780px">
       <div style="font-size: 13px; font-weight: 600; letter-spacing: 0.6px; text-transform: uppercase; color: #ffa868">December 2026</div>
       <h1 style="margin: 0; font-size: clamp(34px, 5.2vw, 54px); line-height: 1.08; font-weight: 700; letter-spacing: -1px">New in Forge</h1>
-      <p style="margin: 0; font-size: 19px; line-height: 1.5; color: #a9b1c0">Preview a dataset, find the fastest settings for your model or connect a coding tool.</p>
+      <p style="margin: 0; font-size: 19px; line-height: 1.5; color: #a9b1c0">Choose how much Home shows, preview a dataset, find the fastest settings for your model or connect a coding tool.</p>
       <p style="margin: 0; font-size: 15.5px; line-height: 1.55; color: #a9b1c0">The screenshots use sample data. Select a picture to open it at full size.</p>
     </div>
   </div>
 
   <div style="display: flex; flex-direction: column; gap: 56px">
+    <section id="home" aria-labelledby="home-title" style="display: flex; flex-direction: column; gap: 24px; overflow-wrap: anywhere">
+      <div style="max-width: 780px; display: flex; flex-direction: column; gap: 10px">
+        <div style="font-size: 13px; font-weight: 600; letter-spacing: 0.6px; text-transform: uppercase; color: #ffa868">Home layouts</div>
+        <h2 id="home-title" style="margin: 0; font-size: 26px; font-weight: 600; letter-spacing: -0.3px">Choose how much Home shows</h2>
+        <p style="margin: 0; font-size: 17px; line-height: 1.55; color: #a9b1c0">Forge opens <strong>Setup</strong> on a new computer. If you have finished Setup or Forge finds your llama.cpp folder, it opens <strong>Home</strong>.</p>
+        <p style="margin: 0; font-size: 17px; line-height: 1.55; color: #a9b1c0">On Home, choose <strong>Find a model</strong> if you have none. With the server stopped, use <strong>Change model</strong> to pick an installed model. Choose <strong>Start server</strong> to run it, or <strong>Start a chat</strong> in Simple.</p>
+        <p style="margin: 0; font-size: 17px; line-height: 1.55; color: #a9b1c0">Choose <strong>Simple</strong>, <strong>Normal</strong> or <strong>Developer</strong> at the top right. Forge starts in Normal and remembers your choice. Switching layouts keeps your page, model, settings and running tasks.</p>
+      </div>
+      <div style="display: flex; flex-wrap: wrap; gap: 24px">
+        <figure style="flex: 1 1 380px; min-width: 0; margin: 0; display: flex; flex-direction: column; gap: 8px"><a href="screenshots/Workspace-Simple.png" title="Open the picture at full size" style="display: block; cursor: zoom-in"><img src="screenshots/Workspace-Simple.png" alt="Simple Home shows a model ready to start, Start a chat and three tasks under More ways to use Forge." style="width: 100%; border: 1px solid #262b36; border-radius: 10px"></a><figcaption style="font-size: 13px; color: #a9b1c0">Simple makes Start a chat the main action.</figcaption></figure>
+        <figure style="flex: 1 1 380px; min-width: 0; margin: 0; display: flex; flex-direction: column; gap: 8px"><a href="screenshots/Workspace-Developer.png" title="Open the picture at full size" style="display: block; cursor: zoom-in"><img src="screenshots/Workspace-Developer.png" alt="Developer Home shows Start server, four tasks, a preview of the next start and three memory readings marked Not read yet." style="width: 100%; border: 1px solid #262b36; border-radius: 10px"></a><figcaption style="font-size: 13px; color: #a9b1c0">Developer puts the inspector beside the task cards.</figcaption></figure>
+      </div>
+      <p style="margin: 0; font-size: 15.5px; line-height: 1.55; color: #a9b1c0">Both examples show a stopped server before the first memory reading or speed test. The other screenshots use Normal. The <strong>Train</strong> page cannot start a run yet.</p>
+      <div style="display: flex; flex-wrap: wrap; gap: 16px">
+        <div style="flex: 1 1 260px; min-width: 0; background: #171a21; border: 1px solid #262b36; border-radius: 10px; padding: 22px; display: flex; flex-direction: column; gap: 8px">
+          <h3 style="margin: 0; font-size: 18px; font-weight: 600">Simple</h3>
+          <p style="margin: 0; font-size: 15.5px; line-height: 1.55; color: #a9b1c0">Puts the next step first. Choose <strong>Start a chat</strong> to start the local server and open <strong>Chat and Code</strong>. You can write when the model is ready.</p>
+        </div>
+        <div style="flex: 1 1 260px; min-width: 0; background: #171a21; border: 1px solid #262b36; border-radius: 10px; padding: 22px; display: flex; flex-direction: column; gap: 8px">
+          <h3 style="margin: 0; font-size: 18px; font-weight: 600">Normal</h3>
+          <p style="margin: 0; font-size: 15.5px; line-height: 1.55; color: #a9b1c0">Keeps your model, tasks, recent activity and memory summary together beside the page menu.</p>
+        </div>
+        <div style="flex: 1 1 260px; min-width: 0; background: #171a21; border: 1px solid #262b36; border-radius: 10px; padding: 22px; display: flex; flex-direction: column; gap: 8px">
+          <h3 style="margin: 0; font-size: 18px; font-weight: 600">Developer</h3>
+          <p style="margin: 0; font-size: 15.5px; line-height: 1.55; color: #a9b1c0">Adds an inspector for tuning. It previews selected settings for the next start and leaves out the API key. The speed chart compares the two measured replies for the fastest setting when results are available.</p>
+        </div>
+      </div>
+      <dl style="margin: 0; display: flex; flex-wrap: wrap; gap: 18px 24px; line-height: 1.5">
+        <div style="flex: 1 1 260px; min-width: 0">
+          <dt style="font-size: 17px; font-weight: 600">Quick actions</dt>
+          <dd style="margin: 4px 0 0; font-size: 15.5px; color: #a9b1c0">Open it with <strong>Ctrl+K</strong>, the magnifier or <strong>All actions</strong> on Home. Type a few letters to find a task.</dd>
+        </div>
+        <div style="flex: 1 1 260px; min-width: 0">
+          <dt style="font-size: 17px; font-weight: 600">Activity</dt>
+          <dd style="margin: 4px 0 0; font-size: 15.5px; color: #a9b1c0">In Normal or Developer, choose <strong>View all</strong> under Recent activity. It lists work from this session and saved records.</dd>
+        </div>
+        <div style="flex: 1 1 260px; min-width: 0">
+          <dt style="font-size: 17px; font-weight: 600">System resources</dt>
+          <dd style="margin: 4px 0 0; font-size: 15.5px; color: #a9b1c0">Choose <strong>Inspect</strong> in Normal or <strong>Details</strong> in Developer. Forge can read GPU memory, available RAM and Windows commit even with the server stopped. <strong>Not read yet</strong> and <strong>Unavailable</strong> both mean a reading is missing. A reading of zero is a measured value.</dd>
+        </div>
+      </dl>
+      <p style="margin: 0; font-size: 15.5px; line-height: 1.55; color: #a9b1c0">In Simple, open <strong>Quick actions</strong> and choose <strong>View recent activity</strong> or <strong>Review memory</strong>. Choose <strong>Workspace layout</strong> beside the layout buttons to compare the three.</p>
+    </section>
+
     <section id="datasets" aria-labelledby="datasets-title" style="display: flex; flex-wrap: wrap; align-items: center; gap: 40px; overflow-wrap: anywhere">
       <div style="flex: 1 1 380px; min-width: 0; display: flex; flex-direction: column; gap: 10px">
         <div style="font-size: 13px; font-weight: 600; letter-spacing: 0.6px; text-transform: uppercase; color: #ffa868">Datasets preview</div>
