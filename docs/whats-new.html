@@ -120,12 +120,12 @@ html{scroll-behavior:smooth}
         </div>
         <div style="flex: 1 1 260px; min-width: 0">
           <dt id="system-resources" style="font-size: 17px; font-weight: 600">System resources</dt>
-          <dd style="margin: 4px 0 0; font-size: 15.5px; color: #a9b1c0">Open System resources with <strong>Inspect</strong> in Normal or <strong>Details</strong> in Developer. Forge checks GPU memory, available RAM and Windows commit even with the server stopped. It checks again each minute while the view is visible. Home reuses a reading for up to three minutes. Open System resources again to refresh it.</dd>
+          <dd style="margin: 4px 0 0; font-size: 15.5px; color: #a9b1c0">Open System resources with <strong>Inspect</strong> in Normal or <strong>Details</strong> in Developer. Forge checks available RAM and Windows commit even with the server stopped. GPU memory readings require an NVIDIA GPU and the <code style="font-family: 'JetBrains Mono', Consolas, monospace; color: #ffa868">nvidia-smi</code> tool. Forge checks again each minute while the view is visible. Home reuses a reading for up to three minutes. Open System resources again to refresh it.</dd>
           <dd style="margin: 8px 0 0; font-size: 15.5px; color: #a9b1c0"><strong>Not read yet</strong> and <strong>Unavailable</strong> both mean a reading is missing. A reading of zero is a measured value. If the GPU reading fails, Forge can still show valid RAM and Windows commit readings.</dd>
         </div>
         <div style="flex: 1 1 260px; min-width: 0">
           <dt style="font-size: 17px; font-weight: 600">If a start fails</dt>
-          <dd style="margin: 4px 0 0; font-size: 15.5px; color: #a9b1c0">Open <strong>Server</strong>. After a failed load, the State card names the cause and a remedy. If the server program could not start, the log says why. If the API key check failed, Forge stops the server and says so.</dd>
+          <dd style="margin: 4px 0 0; font-size: 15.5px; color: #a9b1c0">Open <strong>Server</strong>. If it is hidden in Simple, choose <strong>More</strong>, then <strong>Server</strong>. When Forge recognizes a load failure, the State card suggests a fix. If you see only an error message or an exit code, check the Server log. If the server program could not start, the log says why. If the API key check failed, Forge stops the server and says so.</dd>
           <dd style="margin: 8px 0 0; font-size: 15.5px; color: #a9b1c0">If Forge refuses a start before it calls the server program, read the latest message in the Server log. No new record exists. <strong>Copy the last start</strong> may refer to an earlier start or test.</dd>
           <dd style="margin: 8px 0 0; font-size: 15.5px; color: #a9b1c0">For a recorded attempt, choose <strong>Copy the last start</strong> on the Log card. Check the UTC time and whether it was a start, Setup test or speed test. Keys are masked. Review personal paths before sharing.</dd>
         </div>
@@ -194,7 +194,7 @@ html{scroll-behavior:smooth}
       <div style="flex: 2 1 480px; min-width: 0"><a href="screenshots/Ready-Server.png" title="Open the picture at full size" style="display: block; cursor: zoom-in"><img src="screenshots/Ready-Server.png" alt="Server page while the server runs: speed, GPU memory, RAM and slots on the State card (sample numbers)" style="width: 100%; border: 1px solid #262b36; border-radius: 10px"></a><div style="margin-top: 8px; font-size: 13px; color: #a9b1c0">Sample numbers.</div></div>
       <div style="flex: 1 1 280px; min-width: 0; display: flex; flex-direction: column; gap: 10px">
         <h2 style="margin: 0; font-size: 26px; font-weight: 600; letter-spacing: -0.3px">See it work</h2>
-        <p style="margin: 0; font-size: 17px; line-height: 1.55; color: #a9b1c0">While the server runs, the State card shows the speed, the GPU memory, the RAM and the slots. A filter shows only the log lines that you want.</p>
+        <p style="margin: 0; font-size: 17px; line-height: 1.55; color: #a9b1c0">For a server that Forge started, the State card can show speed, RAM and slot use. GPU memory readings require an NVIDIA GPU and <code style="font-family: 'JetBrains Mono', Consolas, monospace; color: #ffa868">nvidia-smi</code>. A filter shows only the log lines that you want.</p>
       </div>
     </div>
 
@@ -209,8 +209,8 @@ html{scroll-behavior:smooth}
     <div style="display: flex; flex-wrap: wrap; flex-direction: row-reverse; align-items: center; gap: 40px">
       <div style="flex: 2 1 480px; min-width: 0"><a href="screenshots/Failed-Server.png" title="Open the picture at full size" style="display: block; cursor: zoom-in"><img src="screenshots/Failed-Server.png" alt="Server page after a failed load: the State card names the cause and a remedy (sample)" style="width: 100%; border: 1px solid #262b36; border-radius: 10px"></a><div style="margin-top: 8px; font-size: 13px; color: #a9b1c0">A sample failure.</div></div>
       <div style="flex: 1 1 280px; min-width: 0; display: flex; flex-direction: column; gap: 10px">
-        <h2 style="margin: 0; font-size: 26px; font-weight: 600; letter-spacing: -0.3px">Know why a load failed</h2>
-        <p style="margin: 0; font-size: 17px; line-height: 1.55; color: #a9b1c0">A failed load names its cause and the remedy, not only the last log line. Choose <strong>Copy the last start</strong> to share the launch details. Check the UTC time and whether it was a start, Setup test or speed test. Keys are masked. Review personal paths before sharing.</p>
+        <h2 style="margin: 0; font-size: 26px; font-weight: 600; letter-spacing: -0.3px">Check a failed load</h2>
+        <p style="margin: 0; font-size: 17px; line-height: 1.55; color: #a9b1c0">In this example, the GPU had too little free memory. The State card suggests a smaller context. Choose <strong>Copy the last start</strong> to share the launch details. Check the UTC time and whether it was a start, Setup test or speed test. Keys are masked. Review personal paths before sharing.</p>
       </div>
     </div>
 

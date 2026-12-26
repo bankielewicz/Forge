@@ -67,7 +67,7 @@ The screenshots use sample data. Open a group, then select a picture to see it a
 - **[Preview a dataset.](https://bankielewicz.github.io/Forge/whats-new.html#datasets)** Read sample rows, pick question and answer columns and download a ready split. **Ready only** starts unchecked.
 - **Find the fastest settings.** One button measures your model and marks a recommended set. The mark can favor lower GPU memory over the highest speed. No more guessing GPU layers.
 - **Connect a coding tool.** A ready block for Claude Code, opencode or Continue.
-- **See it work.** Live speed, GPU memory, RAM and slots.
+- **See it work.** For a server that Forge started, the State card can show speed, RAM and slot use. GPU memory readings require an NVIDIA GPU and `nvidia-smi`.
 - **Go back.** One button puts the previous build back.
 
 [See it with pictures](https://bankielewicz.github.io/Forge/whats-new.html) &middot; [All changes](CHANGELOG.md)
@@ -120,13 +120,13 @@ Choose **Workspace layout** beside the layout buttons to compare the three.
 
 - Open **Quick actions** with **Ctrl+K**, the magnifier or **All actions** on Home. Type a few letters to find a task.
 - In Normal or Developer, choose **View all** under Recent activity. **Activity** shows current work, the latest start and speed result from this session, and saved records. It is not a full history. Where a record has an **Open** button, it takes you to the related page without restarting work.
-- Open **System resources** with **Inspect** in Normal or **Details** in Developer. Forge checks GPU memory, available RAM and Windows commit even with the server stopped. It checks again each minute while the view is visible. Home reuses a reading for up to three minutes. Open System resources again to refresh it.
+- Open **System resources** with **Inspect** in Normal or **Details** in Developer. Forge checks available RAM and Windows commit even with the server stopped. GPU memory readings require an NVIDIA GPU and the `nvidia-smi` tool. Forge checks again each minute while the view is visible. Home reuses a reading for up to three minutes. Open System resources again to refresh it.
 - **Not read yet** and **Unavailable** both mean a reading is missing. A reading of zero is a measured value.
 - In Simple, open **Quick actions** and choose **View recent activity** or **Review memory**.
 
 ## If a start fails
 
-1. Open **Server**. After a failed load, the State card names the cause and a remedy.
+1. Open **Server**. If it is hidden in Simple, choose **More**, then **Server**. When Forge recognizes a load failure, the State card suggests a fix. If you see only an error message or an exit code, check the Server log.
 2. If the server program could not start, the log on that page says why. If the API key check failed, Forge stops the server and says so.
 3. If Forge refuses a start before it calls the server program, read the latest message in the Server log. No new record exists. **Copy the last start** may refer to an earlier start or test.
 4. For a recorded attempt, choose **Copy the last start** on the Log card. Check the UTC time and whether it was a start, Setup test or speed test. Keys are masked. Review personal paths before sharing.
