@@ -4,7 +4,11 @@
 
 <p align="center"><a href="https://bankielewicz.github.io/Forge/">Website</a> &middot; <a href="https://bankielewicz.github.io/Forge/whats-new.html">New in Forge</a> &middot; <a href="CHANGELOG.md">Changelog</a></p>
 
-<p align="center"><a href="docs/screenshots/Loading-Server.png"><img src="docs/screenshots/Loading-Server.png" alt="Server page while a sample model loads, with the progress bar and the message both at 84 percent"></a></p>
+<p align="center">On <strong>Home</strong>, choose a model or press <strong>Ctrl+K</strong> to find a task. <strong>Normal</strong> shows recent activity. Switch to <strong>Simple</strong> to start a chat or <strong>Developer</strong> to inspect the next server start.</p>
+
+<p align="center"><a href="https://bankielewicz.github.io/Forge/whats-new.html#home">Take the Home walkthrough</a></p>
+
+<p align="center"><a href="docs/screenshots/Workspace-Simple.png"><img src="docs/screenshots/Workspace-Simple.png" alt="Simple Home shows a sample model ready to start, Start a chat and three tasks under More ways to use Forge."></a><br>Home in Simple, with sample data. Normal is the default. The <strong>Train</strong> page cannot start a run yet.</p>
 
 ## Why
 
@@ -21,15 +25,15 @@
 The screenshots use sample data. Open a group, then select a picture to see it at full size.
 
 <details>
-<summary>Home in Simple and Developer</summary>
-<p>Simple makes Start a chat the main action.<br><a href="docs/screenshots/Workspace-Simple.png"><img src="docs/screenshots/Workspace-Simple.png" alt="Simple Home shows a model ready to start, Start a chat and three tasks under More ways to use Forge."></a></p>
+<summary>Home in Developer</summary>
 <p>Developer puts the inspector beside the task cards.<br><a href="docs/screenshots/Workspace-Developer.png"><img src="docs/screenshots/Workspace-Developer.png" alt="Developer Home shows Start server, four tasks, a preview of the next start and three memory readings marked Not read yet."></a></p>
-<p>Both examples show a stopped server before the first memory reading or speed test. The other screenshots use Normal. The Train page cannot start a run yet.</p>
+<p>Both Home pictures show a stopped server before the first memory reading or speed test. The other screenshots use Normal.</p>
 </details>
 
 <details>
 <summary>Run the server and chat</summary>
 <p>Stopped, with the start command.<br><a href="docs/screenshots/Server.png"><img src="docs/screenshots/Server.png" alt="Server page when stopped, with the sample model, the local address 127.0.0.1:8080 and the full start command"></a></p>
+<p>Loading, with the progress in percent.<br><a href="docs/screenshots/Loading-Server.png"><img src="docs/screenshots/Loading-Server.png" alt="Server page while a sample model loads, with the progress bar and the message both at 84 percent"></a></p>
 <p>Chat and Code while a model loads.<br><a href="docs/screenshots/Loading-Chat.png"><img src="docs/screenshots/Loading-Chat.png" alt="Chat and Code page during the same load, with a matching progress bar and no conversation"></a></p>
 <p>Running, with live speed and memory.<br><a href="docs/screenshots/Ready-Server.png"><img src="docs/screenshots/Ready-Server.png" alt="Server page while the server runs, with speed, GPU memory, RAM and slots on the State card (sample numbers)"></a></p>
 <p>A failed load, with its cause and remedy.<br><a href="docs/screenshots/Failed-Server.png"><img src="docs/screenshots/Failed-Server.png" alt="Server page after a failed load. The State card names the cause and a remedy (sample)"></a></p>
@@ -59,7 +63,7 @@ The screenshots use sample data. Open a group, then select a picture to see it a
 
 ## New in Forge
 
-- **[Choose how much Home shows.](https://bankielewicz.github.io/Forge/whats-new.html#home)** Simple shows one next step, Normal keeps daily work on one page and Developer puts server settings beside it.
+- **[Start from Home.](https://bankielewicz.github.io/Forge/whats-new.html#home)** Choose a model, find a task with **Ctrl+K** and see recent work in **Activity**.
 - **[Preview a dataset.](https://bankielewicz.github.io/Forge/whats-new.html#datasets)** Read sample rows, pick question and answer columns and download a ready split. **Ready only** starts unchecked.
 - **Find the fastest settings.** One button measures your model and marks a recommended set. The mark can favor lower GPU memory over the highest speed. No more guessing GPU layers.
 - **Connect a coding tool.** A ready block for Claude Code, opencode or Continue.
@@ -78,24 +82,54 @@ cd Forge
 
 Forge opens **Setup** on a new computer. If you have finished Setup or Forge finds your llama.cpp folder, it opens **Home**.
 
-On Home, choose **Find a model** if you have none. With the server stopped, use **Change model** to pick an installed model. Choose **Start server** to run it, or **Start a chat** in Simple.
+In **Setup**, follow the steps to **Model** and choose **Open the Models page** to get your first model.
+
+On **Home**, choose **Find a model** if you have none. With a model selected and the server stopped, choose **Start server** in Normal or Developer to stay on Home. In Simple, **Start a chat** starts the server and opens **Chat and Code**. Both use your **Performance** settings.
+
+## Choose a model
+
+1. With the server stopped, choose **Change model** on Home. **Choose a model** lists your installed models. The keyboard focus starts on the model box at the top.
+2. Click **Search installed models** or press **Tab** to search by name. From the model box at the top, press **F4** to focus the list and use **Up** or **Down** to mark a model.
+3. If the model is already selected, **Use this model** is disabled. Choose **Cancel** to keep it. To switch, mark a different model and choose **Use this model**. This selects it for the next start. Nothing starts yet.
+
+### Compare layouts before choosing
+
+- **Cancel** or **Escape** leaves the previous model selected. Choosing a page from the menu also cancels the pending choice, even if you pick the current page.
+- **Browse models** opens the **Models** page to find a model to download. It changes no model.
+- **Workspace layout** compares the layouts. Choose **Done** to return. Your search, the marked model and your place in the list are still there. A new layout does not confirm the choice.
+- In Developer, open **Details** from **Choose a model** to check **System resources**. Press **Escape** to return to your choice, even if the keyboard focus is on a layout button. The focused control stays in view. A light frame marks it.
+- A rescan can clear the mark, for example when the file is gone or was replaced. Then mark a model again.
+
+### Know which model runs
+
+While the server runs, Home shows the model Forge started. When the server stops, Home shows the model selected for the next start.
+
+If Forge cannot identify the running model, it shows **Unknown model**. This can happen if another program started the server or extra options selected a different model.
 
 ## Choose a layout
 
 Choose **Simple**, **Normal** or **Developer** at the top right. Forge starts in Normal and remembers your choice. Switching layouts keeps your page, model, settings and running tasks.
 
-- **Simple** puts the next step first. Choose **Start a chat** to start the local server and open **Chat and Code**. You can write when the model is ready.
+- **Simple** puts the next step first. After **Start a chat**, you can write when the model is ready.
 - **Normal** keeps your model, tasks, recent activity and memory summary together beside the page menu.
-- **Developer** adds an inspector for tuning. It previews selected settings for the next start and leaves out the API key. The speed chart compares the two measured replies for the fastest setting when results are available.
+- **Developer** adds an inspector for tuning. It previews selected settings for the next start and leaves out the API key. The speed chart compares the two measured replies for the fastest setting when results are available. At similar speeds, Forge may recommend a slower setting that uses less GPU memory.
 
 Choose **Workspace layout** beside the layout buttons to compare the three.
 
 ### Find a task
 
 - Open **Quick actions** with **Ctrl+K**, the magnifier or **All actions** on Home. Type a few letters to find a task.
-- In Normal or Developer, choose **View all** under Recent activity to open **Activity**. It lists work from this session and saved records.
-- For **System resources**, choose **Inspect** in Normal or **Details** in Developer. Forge can read GPU memory, available RAM and Windows commit even with the server stopped. **Not read yet** and **Unavailable** both mean a reading is missing. A reading of zero is a measured value.
+- In Normal or Developer, choose **View all** under Recent activity. **Activity** shows current work, the latest start and speed result from this session, and saved records. It is not a full history. Where a record has an **Open** button, it takes you to the related page without restarting work.
+- Open **System resources** with **Inspect** in Normal or **Details** in Developer. Forge checks GPU memory, available RAM and Windows commit even with the server stopped. It checks again each minute while the view is visible. Home reuses a reading for up to three minutes. Open System resources again to refresh it.
+- **Not read yet** and **Unavailable** both mean a reading is missing. A reading of zero is a measured value.
 - In Simple, open **Quick actions** and choose **View recent activity** or **Review memory**.
+
+## If a start fails
+
+1. Open **Server**. After a failed load, the State card names the cause and a remedy.
+2. If the server program could not start, the log on that page says why. If the API key check failed, Forge stops the server and says so.
+3. If Forge refuses a start before it calls the server program, read the latest message in the Server log. No new record exists. **Copy the last start** may refer to an earlier start or test.
+4. For a recorded attempt, choose **Copy the last start** on the Log card. Check the UTC time and whether it was a start, Setup test or speed test. Keys are masked. Review personal paths before sharing.
 
 ## Requirements
 

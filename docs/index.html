@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Forge: local AI models on Windows, one window</title>
-<meta name="description" content="Forge runs, tunes and updates llama.cpp on Windows in one window.">
+<meta name="description" content="Forge runs, tunes and updates llama.cpp on Windows in one window. Home shows your model, the next step and your tasks.">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap">
 <style>
@@ -36,9 +36,10 @@ html{scroll-behavior:smooth}
 
     <div style="display: flex; flex-wrap: wrap; align-items: center; gap: 36px 48px">
       <div style="flex: 1 1 420px; min-width: 0; display: flex; flex-direction: column; gap: 18px">
-        <a href="whats-new.html#datasets" style="align-self: flex-start; display: flex; align-items: center; gap: 10px; color: #ffa868; text-decoration: none; font-size: 14.5px; font-weight: 500; padding: 9px 16px; border: 1px solid #3a4150; border-radius: 999px"><span aria-hidden="true" style="width: 8px; height: 8px; border-radius: 50%; background: #ff8a3d"></span>Preview a dataset in Forge</a>
+        <a href="whats-new.html#home" style="align-self: flex-start; display: flex; align-items: center; gap: 10px; color: #ffa868; text-decoration: none; font-size: 14.5px; font-weight: 500; padding: 9px 16px; border: 1px solid #3a4150; border-radius: 999px"><span aria-hidden="true" style="width: 8px; height: 8px; border-radius: 50%; background: #ff8a3d"></span>Take the Home walkthrough</a>
         <h1 style="margin: 0; font-size: clamp(34px, 5.2vw, 54px); line-height: 1.08; font-weight: 700; letter-spacing: -1px">Local AI models on Windows. One window.</h1>
         <p style="margin: 0; font-size: 19px; line-height: 1.5; color: #a9b1c0">Forge runs, tunes and updates llama.cpp for you. No command line.</p>
+        <p style="margin: 0; font-size: 17px; line-height: 1.55; color: #a9b1c0">On <strong>Home</strong>, choose a model or press <strong>Ctrl+K</strong> to find a task. <strong>Normal</strong> shows recent activity. Switch to <strong>Simple</strong> to start a chat or <strong>Developer</strong> to inspect the next server start.</p>
         <div style="display: flex; flex-wrap: wrap; gap: 12px">
           <a href="#start" style="background: #ff8a3d; color: #1a1205; text-decoration: none; font-size: 16px; font-weight: 600; padding: 14px 22px; border-radius: 8px">Get Forge</a>
           <a href="#features" style="color: #e8eaf0; text-decoration: none; font-size: 16px; font-weight: 500; padding: 13px 22px; border-radius: 8px; border: 1px solid #3a4150">See what it does</a>
@@ -52,18 +53,25 @@ html{scroll-behavior:smooth}
         <pre style="margin: 0; padding: 18px; font-family: 'JetBrains Mono', Consolas, monospace; font-size: 14.5px; line-height: 1.75; color: #e8eaf0; overflow-x: auto">git clone https://github.com/bankielewicz/Forge.git
 cd Forge
 .\Start-Forge.cmd</pre>
-        <div style="padding: 0 18px 16px; font-size: 14.5px; color: #a9b1c0">Then pick a model and press Start.</div>
+        <div style="padding: 0 18px 16px; display: flex; flex-direction: column; gap: 8px; font-size: 14.5px; line-height: 1.55; color: #a9b1c0">
+          <p style="margin: 0">Forge opens <strong>Setup</strong> on a new computer. If you have finished Setup or Forge finds your llama.cpp folder, it opens <strong>Home</strong>.</p>
+          <p style="margin: 0">In <strong>Setup</strong>, follow the steps to <strong>Model</strong> and choose <strong>Open the Models page</strong> to get your first model.</p>
+          <p style="margin: 0">On <strong>Home</strong>, choose <strong>Find a model</strong> if you have none. With a model selected and the server stopped, choose <strong>Start server</strong>. In Simple, choose <strong>Start a chat</strong> to start the server and open the chat.</p>
+        </div>
       </div>
     </div>
 
-    <a href="screenshots/Loading-Server.png" title="Open the picture at full size" style="display: block; cursor: zoom-in"><img src="screenshots/Loading-Server.png" alt="Server page loading part 1 of 1, with the progress bar and message both at 84 percent" style="width: 100%; border: 1px solid #262b36; border-radius: 12px"></a>
+    <figure style="margin: 0; display: flex; flex-direction: column; gap: 10px">
+      <a href="screenshots/Workspace-Simple.png" title="Open the picture at full size" style="display: block; cursor: zoom-in"><img src="screenshots/Workspace-Simple.png" alt="Simple Home shows a sample model ready to start, Start a chat and three tasks under More ways to use Forge." style="width: 100%; border: 1px solid #262b36; border-radius: 12px"></a>
+      <figcaption style="font-size: 14.5px; line-height: 1.55; color: #a9b1c0">Home in Simple. Normal is the default. The pictures on this page use sample data. The <strong>Train</strong> page cannot start a run yet.</figcaption>
+    </figure>
   </div>
 
   <div id="features" style="display: flex; flex-direction: column; gap: 56px">
     <div style="display: flex; flex-wrap: wrap; gap: 16px">
       <div style="flex: 1 1 260px; min-width: 0; background: #171a21; border: 1px solid #262b36; border-radius: 10px; padding: 22px; display: flex; flex-direction: column; gap: 8px">
-        <h3 style="margin: 0; font-size: 18px; font-weight: 600">Start, stop, pick a model</h3>
-        <p style="margin: 0; font-size: 15.5px; line-height: 1.55; color: #a9b1c0">Forge finds your models. A real progress bar shows the load, part by part.</p>
+        <h3 style="margin: 0; font-size: 18px; font-weight: 600">Choose a model on Home</h3>
+        <p style="margin: 0; font-size: 15.5px; line-height: 1.55; color: #a9b1c0">With the server stopped, choose <strong>Change model</strong>. If the model is already selected, <strong>Use this model</strong> is disabled. Choose <strong>Cancel</strong> to keep it. To switch, mark a different model and choose <strong>Use this model</strong>. Nothing starts yet.</p>
       </div>
       <div style="flex: 1 1 260px; min-width: 0; background: #171a21; border: 1px solid #262b36; border-radius: 10px; padding: 22px; display: flex; flex-direction: column; gap: 8px">
         <h3 style="margin: 0; font-size: 18px; font-weight: 600">Chat and code inside</h3>
@@ -87,11 +95,19 @@ cd Forge
       <div style="flex: 2 1 480px; min-width: 0"><a href="screenshots/Models.png" title="Open the picture at full size" style="display: block; cursor: zoom-in"><img src="screenshots/Models.png" alt="Models page: models from Hugging Face, each file marked fits or partly" style="width: 100%; border: 1px solid #262b36; border-radius: 10px"></a></div>
       <div style="flex: 1 1 280px; min-width: 0; display: flex; flex-direction: column; gap: 10px">
         <h3 style="margin: 0; font-size: 26px; font-weight: 600; letter-spacing: -0.3px">Find a model that fits</h3>
-        <p style="margin: 0; font-size: 17px; line-height: 1.55; color: #a9b1c0">Browse coding and chat models from Hugging Face. See which files fit your memory, and download with a checksum.</p>
+        <p style="margin: 0; font-size: 17px; line-height: 1.55; color: #a9b1c0">Browse coding and chat models from Hugging Face. See which files fit your memory, and download with a checksum. You can also <a href="whats-new.html#datasets">preview a dataset</a>.</p>
       </div>
     </div>
 
     <div style="display: flex; flex-wrap: wrap; flex-direction: row; align-items: center; gap: 40px">
+      <div style="flex: 2 1 480px; min-width: 0"><a href="screenshots/Loading-Server.png" title="Open the picture at full size" style="display: block; cursor: zoom-in"><img src="screenshots/Loading-Server.png" alt="Server page loading part 1 of 1, with the progress bar and message both at 84 percent" style="width: 100%; border: 1px solid #262b36; border-radius: 10px"></a></div>
+      <div style="flex: 1 1 280px; min-width: 0; display: flex; flex-direction: column; gap: 10px">
+        <h3 style="margin: 0; font-size: 26px; font-weight: 600; letter-spacing: -0.3px">Start it and see the progress</h3>
+        <p style="margin: 0; font-size: 17px; line-height: 1.55; color: #a9b1c0">A real progress bar shows the load, part by part. If a load fails, <strong>Server</strong> names the cause and a remedy.</p>
+      </div>
+    </div>
+
+    <div style="display: flex; flex-wrap: wrap; flex-direction: row-reverse; align-items: center; gap: 40px">
       <div style="flex: 2 1 480px; min-width: 0"><a href="screenshots/Perf.png" title="Open the picture at full size" style="display: block; cursor: zoom-in"><img src="screenshots/Perf.png" alt="Performance settings page with sliders" style="width: 100%; border: 1px solid #262b36; border-radius: 10px"></a></div>
       <div style="flex: 1 1 280px; min-width: 0; display: flex; flex-direction: column; gap: 10px">
         <h3 style="margin: 0; font-size: 26px; font-weight: 600; letter-spacing: -0.3px">Tune without flags</h3>
@@ -99,7 +115,7 @@ cd Forge
       </div>
     </div>
 
-    <div style="display: flex; flex-wrap: wrap; flex-direction: row-reverse; align-items: center; gap: 40px">
+    <div style="display: flex; flex-wrap: wrap; flex-direction: row; align-items: center; gap: 40px">
       <div style="flex: 2 1 480px; min-width: 0"><a href="screenshots/Perf-Generation.png" title="Open the picture at full size" style="display: block; cursor: zoom-in"><img src="screenshots/Perf-Generation.png" alt="Generation defaults and advanced settings" style="width: 100%; border: 1px solid #262b36; border-radius: 10px"></a></div>
       <div style="flex: 1 1 280px; min-width: 0; display: flex; flex-direction: column; gap: 10px">
         <h3 style="margin: 0; font-size: 26px; font-weight: 600; letter-spacing: -0.3px">Save what works</h3>
@@ -107,7 +123,7 @@ cd Forge
       </div>
     </div>
 
-    <div style="display: flex; flex-wrap: wrap; flex-direction: row; align-items: center; gap: 40px">
+    <div style="display: flex; flex-wrap: wrap; flex-direction: row-reverse; align-items: center; gap: 40px">
       <div style="flex: 2 1 480px; min-width: 0"><a href="screenshots/Update.png" title="Open the picture at full size" style="display: block; cursor: zoom-in"><img src="screenshots/Update.png" alt="Update page with versions and the tools checklist" style="width: 100%; border: 1px solid #262b36; border-radius: 10px"></a></div>
       <div style="flex: 1 1 280px; min-width: 0; display: flex; flex-direction: column; gap: 10px">
         <h3 style="margin: 0; font-size: 26px; font-weight: 600; letter-spacing: -0.3px">Stay current</h3>
@@ -125,7 +141,7 @@ cd Forge
       </div>
       <div style="flex: 1 1 260px; min-width: 0; background: #171a21; border: 1px solid #262b36; border-radius: 10px; padding: 22px; display: flex; flex-direction: column; gap: 8px">
         <h3 style="margin: 0; font-size: 18px; font-weight: 600">Models</h3>
-        <p style="margin: 0; font-size: 15.5px; line-height: 1.55; color: #a9b1c0">GGUF files in C:\Models, or any folder you name with -ModelsDir.</p>
+        <p style="margin: 0; font-size: 15.5px; line-height: 1.55; color: #a9b1c0">GGUF files in C:\Models, or any folder you name with -ModelsDir. To download a model or dataset split, or continue a download, use NTFS or ReFS with reliable file IDs. Downloads do not work on exFAT. On the <strong>Models</strong> page, choose <strong>Change folder</strong>.</p>
       </div>
       <div style="flex: 1 1 260px; min-width: 0; background: #171a21; border: 1px solid #262b36; border-radius: 10px; padding: 22px; display: flex; flex-direction: column; gap: 8px">
         <h3 style="margin: 0; font-size: 18px; font-weight: 600">To build llama.cpp</h3>
