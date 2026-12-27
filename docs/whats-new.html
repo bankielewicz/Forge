@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>New in Forge</title>
-<meta name="description" content="Preview a dataset in Forge, choose the question and answer columns and save a favorite.">
+<meta name="description" content="See how to choose a model on Home, find a task with Ctrl+K and preview a dataset before you download it.">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap">
 <style>
@@ -37,7 +37,15 @@ html{scroll-behavior:smooth}
     <div style="display: flex; flex-direction: column; gap: 16px; max-width: 780px">
       <div style="font-size: 13px; font-weight: 600; letter-spacing: 0.6px; text-transform: uppercase; color: #ffa868">December 2026</div>
       <h1 style="margin: 0; font-size: clamp(34px, 5.2vw, 54px); line-height: 1.08; font-weight: 700; letter-spacing: -1px">New in Forge</h1>
-      <p style="margin: 0; font-size: 19px; line-height: 1.5; color: #a9b1c0">Choose how much Home shows, preview a dataset, find the fastest settings for your model or connect a coding tool.</p>
+      <p style="margin: 0; font-size: 19px; line-height: 1.5; color: #a9b1c0">Switch layouts without losing your model choice, and press <strong>Ctrl+K</strong> to find a task.</p>
+      <nav aria-label="On this page" style="display: flex; flex-wrap: wrap; gap: 0 20px">
+        <a href="#home" style="font-size: 15px; padding: 8px 0">Home</a>
+        <a href="#choose-model" style="font-size: 15px; padding: 8px 0">Choose a model</a>
+        <a href="#activity" style="font-size: 15px; padding: 8px 0">Activity</a>
+        <a href="#system-resources" style="font-size: 15px; padding: 8px 0">System resources</a>
+        <a href="#datasets" style="font-size: 15px; padding: 8px 0">Datasets</a>
+        <a href="#screens-title" style="font-size: 15px; padding: 8px 0">More screens</a>
+      </nav>
       <p style="margin: 0; font-size: 15.5px; line-height: 1.55; color: #a9b1c0">The screenshots use sample data. Select a picture to open it at full size.</p>
     </div>
   </div>
@@ -45,21 +53,22 @@ html{scroll-behavior:smooth}
   <div style="display: flex; flex-direction: column; gap: 56px">
     <section id="home" aria-labelledby="home-title" style="display: flex; flex-direction: column; gap: 24px; overflow-wrap: anywhere">
       <div style="max-width: 780px; display: flex; flex-direction: column; gap: 10px">
-        <div style="font-size: 13px; font-weight: 600; letter-spacing: 0.6px; text-transform: uppercase; color: #ffa868">Home layouts</div>
-        <h2 id="home-title" style="margin: 0; font-size: 26px; font-weight: 600; letter-spacing: -0.3px">Choose how much Home shows</h2>
+        <div style="font-size: 13px; font-weight: 600; letter-spacing: 0.6px; text-transform: uppercase; color: #ffa868">Home</div>
+        <h2 id="home-title" style="margin: 0; font-size: 26px; font-weight: 600; letter-spacing: -0.3px">Start from Home</h2>
         <p style="margin: 0; font-size: 17px; line-height: 1.55; color: #a9b1c0">Forge opens <strong>Setup</strong> on a new computer. If you have finished Setup or Forge finds your llama.cpp folder, it opens <strong>Home</strong>.</p>
-        <p style="margin: 0; font-size: 17px; line-height: 1.55; color: #a9b1c0">On Home, choose <strong>Find a model</strong> if you have none. With the server stopped, use <strong>Change model</strong> to pick an installed model. Choose <strong>Start server</strong> to run it, or <strong>Start a chat</strong> in Simple.</p>
+        <p style="margin: 0; font-size: 17px; line-height: 1.55; color: #a9b1c0">In <strong>Setup</strong>, follow the steps to <strong>Model</strong> and choose <strong>Open the Models page</strong> to get your first model.</p>
+        <p style="margin: 0; font-size: 17px; line-height: 1.55; color: #a9b1c0">On <strong>Home</strong>, choose <strong>Find a model</strong> if you have none. With a model selected and the server stopped, choose <strong>Start server</strong> in Normal or Developer to stay on Home. In Simple, <strong>Start a chat</strong> starts the server and opens <strong>Chat and Code</strong>. Both use your <strong>Performance</strong> settings.</p>
         <p style="margin: 0; font-size: 17px; line-height: 1.55; color: #a9b1c0">Choose <strong>Simple</strong>, <strong>Normal</strong> or <strong>Developer</strong> at the top right. Forge starts in Normal and remembers your choice. Switching layouts keeps your page, model, settings and running tasks.</p>
       </div>
       <div style="display: flex; flex-wrap: wrap; gap: 24px">
         <figure style="flex: 1 1 380px; min-width: 0; margin: 0; display: flex; flex-direction: column; gap: 8px"><a href="screenshots/Workspace-Simple.png" title="Open the picture at full size" style="display: block; cursor: zoom-in"><img src="screenshots/Workspace-Simple.png" alt="Simple Home shows a model ready to start, Start a chat and three tasks under More ways to use Forge." style="width: 100%; border: 1px solid #262b36; border-radius: 10px"></a><figcaption style="font-size: 13px; color: #a9b1c0">Simple makes Start a chat the main action.</figcaption></figure>
         <figure style="flex: 1 1 380px; min-width: 0; margin: 0; display: flex; flex-direction: column; gap: 8px"><a href="screenshots/Workspace-Developer.png" title="Open the picture at full size" style="display: block; cursor: zoom-in"><img src="screenshots/Workspace-Developer.png" alt="Developer Home shows Start server, four tasks, a preview of the next start and three memory readings marked Not read yet." style="width: 100%; border: 1px solid #262b36; border-radius: 10px"></a><figcaption style="font-size: 13px; color: #a9b1c0">Developer puts the inspector beside the task cards.</figcaption></figure>
       </div>
-      <p style="margin: 0; font-size: 15.5px; line-height: 1.55; color: #a9b1c0">Both examples show a stopped server before the first memory reading or speed test. The other screenshots use Normal. The <strong>Train</strong> page cannot start a run yet.</p>
+      <p style="margin: 0; font-size: 15.5px; line-height: 1.55; color: #a9b1c0">Both examples use sample data and a stopped server, before the first memory reading or speed test. The other screenshots use Normal. The <strong>Train</strong> page cannot start a run yet.</p>
       <div style="display: flex; flex-wrap: wrap; gap: 16px">
         <div style="flex: 1 1 260px; min-width: 0; background: #171a21; border: 1px solid #262b36; border-radius: 10px; padding: 22px; display: flex; flex-direction: column; gap: 8px">
           <h3 style="margin: 0; font-size: 18px; font-weight: 600">Simple</h3>
-          <p style="margin: 0; font-size: 15.5px; line-height: 1.55; color: #a9b1c0">Puts the next step first. Choose <strong>Start a chat</strong> to start the local server and open <strong>Chat and Code</strong>. You can write when the model is ready.</p>
+          <p style="margin: 0; font-size: 15.5px; line-height: 1.55; color: #a9b1c0">Puts the next step first. After <strong>Start a chat</strong>, you can write when the model is ready.</p>
         </div>
         <div style="flex: 1 1 260px; min-width: 0; background: #171a21; border: 1px solid #262b36; border-radius: 10px; padding: 22px; display: flex; flex-direction: column; gap: 8px">
           <h3 style="margin: 0; font-size: 18px; font-weight: 600">Normal</h3>
@@ -67,24 +76,70 @@ html{scroll-behavior:smooth}
         </div>
         <div style="flex: 1 1 260px; min-width: 0; background: #171a21; border: 1px solid #262b36; border-radius: 10px; padding: 22px; display: flex; flex-direction: column; gap: 8px">
           <h3 style="margin: 0; font-size: 18px; font-weight: 600">Developer</h3>
-          <p style="margin: 0; font-size: 15.5px; line-height: 1.55; color: #a9b1c0">Adds an inspector for tuning. It previews selected settings for the next start and leaves out the API key. The speed chart compares the two measured replies for the fastest setting when results are available.</p>
+          <p style="margin: 0; font-size: 15.5px; line-height: 1.55; color: #a9b1c0">Adds a speed card and an inspector with settings for the next start and memory readings.</p>
+        </div>
+      </div>
+      <div style="display: flex; flex-wrap: wrap; gap: 16px">
+        <div style="flex: 1 1 260px; min-width: 0; background: #171a21; border: 1px solid #262b36; border-radius: 10px; padding: 22px; display: flex; flex-direction: column; gap: 8px">
+          <h3 id="choose-model" style="margin: 0; font-size: 18px; font-weight: 600">Choose a model</h3>
+          <ol style="margin: 0; padding-left: 22px; display: flex; flex-direction: column; gap: 6px; font-size: 15.5px; line-height: 1.55; color: #a9b1c0">
+            <li>With the server stopped, choose <strong>Change model</strong>. The keyboard focus starts on the model box at the top.</li>
+            <li>Click <strong>Search installed models</strong> or press <strong>Tab</strong> to search by name. From the model box at the top, press <strong>F4</strong> to focus the list and use <strong>Up</strong> or <strong>Down</strong> to mark a model.</li>
+            <li>If the model is already selected, <strong>Use this model</strong> is disabled. Choose <strong>Cancel</strong> to keep it. To switch, mark a different model and choose <strong>Use this model</strong>. This selects it for the next start. Nothing starts yet.</li>
+          </ol>
+          <p style="margin: 0; font-size: 15.5px; line-height: 1.55; color: #a9b1c0"><strong>Cancel</strong> or <strong>Escape</strong> leaves the previous model selected. Choosing a page from the menu also cancels the pending choice, even if you pick the current page. <strong>Browse models</strong> opens <strong>Models</strong> to find a model to download.</p>
+        </div>
+        <div style="flex: 1 1 260px; min-width: 0; background: #171a21; border: 1px solid #262b36; border-radius: 10px; padding: 22px; display: flex; flex-direction: column; gap: 8px">
+          <h3 style="margin: 0; font-size: 18px; font-weight: 600">Compare layouts before choosing</h3>
+          <ul style="margin: 0; padding-left: 22px; display: flex; flex-direction: column; gap: 6px; font-size: 15.5px; line-height: 1.55; color: #a9b1c0">
+            <li>Choose <strong>Workspace layout</strong> beside the layout buttons to compare the three, then <strong>Done</strong>. Your search, the marked model and your place in the list are still there. A new layout does not confirm the choice.</li>
+            <li>In Developer, open <strong>Details</strong> from <strong>Choose a model</strong> to check <strong>System resources</strong>. Press <strong>Escape</strong> to return to your choice, even if the keyboard focus is on a layout button. The focused control stays in view. A light frame marks it.</li>
+            <li><strong>Escape</strong> returns to <strong>Activity</strong> and <strong>Quick actions</strong> in the same way after you open <strong>Details</strong> there.</li>
+            <li>A rescan can clear the mark, for example when the file is gone or was replaced. Then mark a model again.</li>
+          </ul>
+        </div>
+        <div style="flex: 1 1 260px; min-width: 0; background: #171a21; border: 1px solid #262b36; border-radius: 10px; padding: 22px; display: flex; flex-direction: column; gap: 8px">
+          <h3 style="margin: 0; font-size: 18px; font-weight: 600">Know which model runs</h3>
+          <ul style="margin: 0; padding-left: 22px; display: flex; flex-direction: column; gap: 6px; font-size: 15.5px; line-height: 1.55; color: #a9b1c0">
+            <li>While the server runs, Home shows the model Forge started.</li>
+            <li>When the server stops, Home shows the model selected for the next start.</li>
+            <li>If Forge cannot identify the running model, it shows <strong>Unknown model</strong>. This can happen if another program started the server or extra options selected a different model.</li>
+          </ul>
         </div>
       </div>
       <dl style="margin: 0; display: flex; flex-wrap: wrap; gap: 18px 24px; line-height: 1.5">
         <div style="flex: 1 1 260px; min-width: 0">
           <dt style="font-size: 17px; font-weight: 600">Quick actions</dt>
-          <dd style="margin: 4px 0 0; font-size: 15.5px; color: #a9b1c0">Open it with <strong>Ctrl+K</strong>, the magnifier or <strong>All actions</strong> on Home. Type a few letters to find a task.</dd>
+          <dd style="margin: 4px 0 0; font-size: 15.5px; color: #a9b1c0">Open it with <strong>Ctrl+K</strong>, the magnifier or <strong>All actions</strong> on Home. Type a few letters to find a task. Unavailable actions explain why.</dd>
+          <dd style="margin: 8px 0 0; font-size: 15.5px; color: #a9b1c0">In Simple, use it for <strong>View recent activity</strong> and <strong>Review memory</strong>. In the chat, <strong>Ctrl+K</strong> belongs to the chat page.</dd>
         </div>
         <div style="flex: 1 1 260px; min-width: 0">
-          <dt style="font-size: 17px; font-weight: 600">Activity</dt>
-          <dd style="margin: 4px 0 0; font-size: 15.5px; color: #a9b1c0">In Normal or Developer, choose <strong>View all</strong> under Recent activity. It lists work from this session and saved records.</dd>
+          <dt id="activity" style="font-size: 17px; font-weight: 600">Activity</dt>
+          <dd style="margin: 4px 0 0; font-size: 15.5px; color: #a9b1c0">In Normal or Developer, choose <strong>View all</strong> under Recent activity. Activity shows current work, the latest start and speed result from this session, and saved records. It is not a full history.</dd>
+          <dd style="margin: 8px 0 0; font-size: 15.5px; color: #a9b1c0">Where a record has an <strong>Open</strong> button, it takes you to the related page without restarting work. A downloaded split model has one record with the size of all its parts. A single file with a similar name has its own record and size.</dd>
         </div>
         <div style="flex: 1 1 260px; min-width: 0">
-          <dt style="font-size: 17px; font-weight: 600">System resources</dt>
-          <dd style="margin: 4px 0 0; font-size: 15.5px; color: #a9b1c0">Choose <strong>Inspect</strong> in Normal or <strong>Details</strong> in Developer. Forge can read GPU memory, available RAM and Windows commit even with the server stopped. <strong>Not read yet</strong> and <strong>Unavailable</strong> both mean a reading is missing. A reading of zero is a measured value.</dd>
+          <dt id="system-resources" style="font-size: 17px; font-weight: 600">System resources</dt>
+          <dd style="margin: 4px 0 0; font-size: 15.5px; color: #a9b1c0">Open System resources with <strong>Inspect</strong> in Normal or <strong>Details</strong> in Developer. Forge checks available RAM and Windows commit even with the server stopped. GPU memory readings require an NVIDIA GPU and the <code style="font-family: 'JetBrains Mono', Consolas, monospace; color: #ffa868">nvidia-smi</code> tool. Forge checks again each minute while the view is visible. Home reuses a reading for up to three minutes. Open System resources again to refresh it.</dd>
+          <dd style="margin: 8px 0 0; font-size: 15.5px; color: #a9b1c0"><strong>Not read yet</strong> and <strong>Unavailable</strong> both mean a reading is missing. A reading of zero is a measured value. If the GPU reading fails, Forge can still show valid RAM and Windows commit readings.</dd>
+        </div>
+        <div style="flex: 1 1 260px; min-width: 0">
+          <dt style="font-size: 17px; font-weight: 600">If a start fails</dt>
+          <dd style="margin: 4px 0 0; font-size: 15.5px; color: #a9b1c0">Open <strong>Server</strong>. If it is hidden in Simple, choose <strong>More</strong>, then <strong>Server</strong>. When Forge recognizes a load failure, the State card suggests a fix. If you see only an error message or an exit code, check the Server log. If the server program could not start, the log says why. If the API key check failed, Forge stops the server and says so.</dd>
+          <dd style="margin: 8px 0 0; font-size: 15.5px; color: #a9b1c0">If Forge refuses a start before it calls the server program, read the latest message in the Server log. No new record exists. <strong>Copy the last start</strong> may refer to an earlier start or test.</dd>
+          <dd style="margin: 8px 0 0; font-size: 15.5px; color: #a9b1c0">For a recorded attempt, choose <strong>Copy the last start</strong> on the Log card. Check the UTC time and whether it was a start, Setup test or speed test. Keys are masked. Review personal paths before sharing.</dd>
+        </div>
+        <div style="flex: 1 1 260px; min-width: 0">
+          <dt style="font-size: 17px; font-weight: 600">Speed test</dt>
+          <dd style="margin: 4px 0 0; font-size: 15.5px; color: #a9b1c0">The Developer speed card shows whether the speed test is running or ended with no usable result. Open <strong>Performance</strong> to follow the steps, choose <strong>Cancel</strong> or see why a test failed. A new start has to wait until the test ends.</dd>
+          <dd style="margin: 8px 0 0; font-size: 15.5px; color: #a9b1c0">The speed chart compares the two measured replies for the fastest setting. At similar speeds, Forge may recommend a slower setting that uses less GPU memory.</dd>
+        </div>
+        <div style="flex: 1 1 260px; min-width: 0">
+          <dt style="font-size: 17px; font-weight: 600">Developer preview</dt>
+          <dd style="margin: 4px 0 0; font-size: 15.5px; color: #a9b1c0">The preview shows selected settings for the next start. Extra options can change them. <strong>Slots</strong> follows <strong>Parallel requests</strong>. Leave <strong>Parallel requests</strong> blank to use the default.</dd>
+          <dd style="margin: 8px 0 0; font-size: 15.5px; color: #a9b1c0">An invalid entry reads <strong>not valid</strong>, and so does a blank box for context, GPU layers or threads. <strong>Edit settings</strong> opens <strong>Performance</strong>. The API key stays out of the preview.</dd>
         </div>
       </dl>
-      <p style="margin: 0; font-size: 15.5px; line-height: 1.55; color: #a9b1c0">In Simple, open <strong>Quick actions</strong> and choose <strong>View recent activity</strong> or <strong>Review memory</strong>. Choose <strong>Workspace layout</strong> beside the layout buttons to compare the three.</p>
     </section>
 
     <section id="datasets" aria-labelledby="datasets-title" style="display: flex; flex-wrap: wrap; align-items: center; gap: 40px; overflow-wrap: anywhere">
@@ -95,7 +150,7 @@ html{scroll-behavior:smooth}
         <p style="margin: 0; font-size: 17px; line-height: 1.55; color: #a9b1c0">Select a dataset marked <strong>ready</strong> to see up to three rows when a preview is available.</p>
         <p style="margin: 0; font-size: 17px; line-height: 1.55; color: #a9b1c0"><strong>Ready only</strong> starts unchecked. If it is checked, clear it. Select a dataset marked <strong>needs mapping</strong>. Choose the question and answer columns. Forge remembers them. The preview shows the first pair.</p>
         <p style="margin: 0; font-size: 17px; line-height: 1.55; color: #a9b1c0">Press <strong>Favorite</strong> to save the name, then open your local <strong>Favorites</strong> list without downloading the dataset.</p>
-        <p style="margin: 0; font-size: 17px; line-height: 1.55; color: #a9b1c0">Use a models folder on NTFS or ReFS. Choose <strong>Download</strong> for a <strong>ready</strong> split. Use <strong>Continue</strong> if offered.</p>
+        <p style="margin: 0; font-size: 17px; line-height: 1.55; color: #a9b1c0">Use a models folder on NTFS or ReFS with reliable file IDs. Choose <strong>Download</strong> for a <strong>ready</strong> split. Use <strong>Continue</strong> if offered.</p>
         <p style="margin: 0; font-size: 17px; line-height: 1.55; color: #a9b1c0">If a download has not stopped 30 seconds after you confirm <strong>Quit</strong>, choose <strong>Keep waiting</strong> or <strong>Quit anyway</strong>. You may have to restart that file.</p>
         <p style="margin: 0; font-size: 17px; line-height: 1.55; color: #a9b1c0">The <strong>Train</strong> page cannot start a run yet.</p>
       </div>
@@ -139,7 +194,7 @@ html{scroll-behavior:smooth}
       <div style="flex: 2 1 480px; min-width: 0"><a href="screenshots/Ready-Server.png" title="Open the picture at full size" style="display: block; cursor: zoom-in"><img src="screenshots/Ready-Server.png" alt="Server page while the server runs: speed, GPU memory, RAM and slots on the State card (sample numbers)" style="width: 100%; border: 1px solid #262b36; border-radius: 10px"></a><div style="margin-top: 8px; font-size: 13px; color: #a9b1c0">Sample numbers.</div></div>
       <div style="flex: 1 1 280px; min-width: 0; display: flex; flex-direction: column; gap: 10px">
         <h2 style="margin: 0; font-size: 26px; font-weight: 600; letter-spacing: -0.3px">See it work</h2>
-        <p style="margin: 0; font-size: 17px; line-height: 1.55; color: #a9b1c0">While the server runs, the State card shows the speed, the GPU memory, the RAM and the slots. A filter shows only the log lines that you want.</p>
+        <p style="margin: 0; font-size: 17px; line-height: 1.55; color: #a9b1c0">For a server that Forge started, the State card can show speed, RAM and slot use. GPU memory readings require an NVIDIA GPU and <code style="font-family: 'JetBrains Mono', Consolas, monospace; color: #ffa868">nvidia-smi</code>. A filter shows only the log lines that you want.</p>
       </div>
     </div>
 
@@ -154,8 +209,8 @@ html{scroll-behavior:smooth}
     <div style="display: flex; flex-wrap: wrap; flex-direction: row-reverse; align-items: center; gap: 40px">
       <div style="flex: 2 1 480px; min-width: 0"><a href="screenshots/Failed-Server.png" title="Open the picture at full size" style="display: block; cursor: zoom-in"><img src="screenshots/Failed-Server.png" alt="Server page after a failed load: the State card names the cause and a remedy (sample)" style="width: 100%; border: 1px solid #262b36; border-radius: 10px"></a><div style="margin-top: 8px; font-size: 13px; color: #a9b1c0">A sample failure.</div></div>
       <div style="flex: 1 1 280px; min-width: 0; display: flex; flex-direction: column; gap: 10px">
-        <h2 style="margin: 0; font-size: 26px; font-weight: 600; letter-spacing: -0.3px">Know why a load failed</h2>
-        <p style="margin: 0; font-size: 17px; line-height: 1.55; color: #a9b1c0">A failed load names its cause and the remedy, not only the last log line. Copy the last start copies the facts, with no key.</p>
+        <h2 style="margin: 0; font-size: 26px; font-weight: 600; letter-spacing: -0.3px">Check a failed load</h2>
+        <p style="margin: 0; font-size: 17px; line-height: 1.55; color: #a9b1c0">In this example, the GPU had too little free memory. The State card suggests a smaller context. Choose <strong>Copy the last start</strong> to share the launch details. Check the UTC time and whether it was a start, Setup test or speed test. Keys are masked. Review personal paths before sharing.</p>
       </div>
     </div>
 

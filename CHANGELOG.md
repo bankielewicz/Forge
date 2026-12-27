@@ -2,13 +2,39 @@
 
 What changed in Forge, newest first. The short version, with pictures: [New in Forge](https://bankielewicz.github.io/Forge/whats-new.html).
 
+## Home ([#10](https://github.com/bankielewicz/Forge/pull/10))
+
+- **Start from Home.** On Home, pick a model, start it or find your next task. Choose **Simple**, **Normal** or **Developer** at the top right. Forge starts in Normal and remembers your choice.
+- **Choose a model.** With the server stopped, **Change model** lists your installed models. **Use this model** selects a different model for the next start. **Cancel** or **Escape** leaves the previous model selected. Your search and the marked model stay while you compare the layouts.
+- **Know which model runs.** While the server runs, Home shows the model Forge started. If Forge cannot identify the running model, it shows **Unknown model**. This can happen if another program started the server or extra options selected a different model.
+- **Quick actions.** Press **Ctrl+K** to find a task. Unavailable actions explain why.
+- **Activity.** It shows current work, the latest start and speed result from this session, and saved records. A start is recorded even if the server program could not start or the API key check failed. A start that Forge refuses before it calls the server program leaves the last record unchanged. A split model and a single file with a similar name have separate records and sizes.
+- **System resources.** Forge checks available RAM and Windows commit even with the server stopped. GPU memory readings require an NVIDIA GPU and the `nvidia-smi` tool. If the GPU reading fails, Forge can still show valid RAM and Windows commit readings.
+- **Developer details.** The preview marks invalid entries and shows **default** when **Parallel requests** is blank. The speed card distinguishes a test in progress from a test with no usable result.
+- **Tests check their own server.** The Setup test and the speed test count a load only when the answer comes from the server that they started.
+- **Keyboard return.** In Developer, open **Details** from **Choose a model**, **Activity** or **Quick actions** to check **System resources**. Press **Escape** to return, even if the keyboard focus is on a layout button. The focused control stays in view.
+- **More pictures.** Simple and Developer bring the README and **New in Forge** to 17 pictures each.
+
+[Take the Home walkthrough](https://bankielewicz.github.io/Forge/whats-new.html#home). The **Train** page cannot start a run yet.
+
+## Setup and screenshots ([#8](https://github.com/bankielewicz/Forge/pull/8))
+
+- **Read the whole tool list.** The **Setup** page wraps long tool details and shows the full Visual Studio command. All nine statuses fit on the Model step at the size shown in the guide. Smaller windows can scroll.
+- **See more screens.** The guides gained a **Datasets** example and full-size links for all 15 pictures in that update.
+
 ## Trainer packages
 
 - **Separate lists for NVIDIA and CPU.** The NVIDIA list of the trainer uses PyTorch with CUDA 13.0 and needs a compatible driver. The CPU list is for checks. Both are for CPython 3.12 on Windows x64. The converter keeps its own packages. The **Train** page cannot start a run yet.
 
+## Performance and Copy ([#6](https://github.com/bankielewicz/Forge/pull/6))
+
+- **Read every speed result.** The results use the full width of the card. Long reasons wrap, and the page scrolls to every row with the mouse wheel or the keyboard.
+- **Copy the results.** **Copy** gives all rows as plain text. **Plain text** shows them as one text that you can select.
+- **Try Copy again.** If a copy fails on **Server**, **Performance**, **Setup** or **Update**, a note says so and you can press **Copy** again.
+
 ## Datasets preview ([#5](https://github.com/bankielewicz/Forge/pull/5))
 
-- **Browse public datasets.** Open **Datasets** under **Models and data**. Search Hugging Face or try **Chat**, **Questions**, **Code** or **Most downloaded**. This draft cannot open gated datasets.
+- **Browse public datasets.** Open **Datasets** under **Models and data**. Search Hugging Face or try **Chat**, **Questions**, **Code** or **Most downloaded**. Forge cannot open gated datasets yet.
 - **Read a sample.** **Ready only** starts unchecked. When checked, it shows only datasets marked **ready**. Select one to see up to three rows when a preview is available.
 - **Pick two columns.** If **Ready only** is checked, clear it. Select a dataset marked **needs mapping**. Choose the question and answer columns. Forge remembers them. The preview shows the first pair.
 - **Keep a favorite.** Press **Favorite** to save the dataset name in **Favorites** without downloading the data.
