@@ -2,7 +2,7 @@
 
 @ADD.md
 
-For design and usability work, read the local `ADD.md` if it exists. Continue without it when it is absent. Keep the file and its contents out of version control and pull requests.
+Before designing or reviewing a Forge screen or workflow, read `ADD.md` in this worktree root if present. If it is missing, continue with the tracked guides. Keep the file and its contents private. Never include them in commits, pull requests or prompts sent to external services.
 
 ## Work in the assigned checkout
 
