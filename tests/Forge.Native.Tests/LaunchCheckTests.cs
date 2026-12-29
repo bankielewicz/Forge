@@ -171,6 +171,72 @@ namespace Forge.Native.Tests {
             Assert.Equal(new[] { path }, LaunchCheck.ModelParts(path));
         }
 
+        // Discovery gets the paths seen in one scan. ModelParts still describes what Start checks.
+        [Theory]
+        [InlineData(@"C:\M\Solo.gguf")]
+        [InlineData(@"C:\M\Solo-of-00002.gguf")]
+        [InlineData("C:\\M\\Solo-0000\uFF11-of-00002.gguf")]
+        [InlineData("C:\\M\\Solo-00001-of-0000\uFF12.gguf")]
+        [InlineData(@"C:\M\Solo-00001-of-00001.gguf")]
+        public void HasCompleteModelParts_SingleFile_MustBePresentOnce(string path) {
+            Assert.True(LaunchCheck.HasCompleteModelParts(path, new[] { path }));
+            Assert.False(LaunchCheck.HasCompleteModelParts(path, Array.Empty<string>()));
+            Assert.False(LaunchCheck.HasCompleteModelParts(path, new[] { path, path }));
+        }
+
+        [Fact]
+        public void HasCompleteModelParts_UnorderedScan_UsesOnlyTheLiteralFamily() {
+            const string first = @"C:\M [1]\a\Big [x]-00001-of-00002.gguf";
+            const string second = @"C:\M [1]\a\Big [x]-00002-of-00002.gguf";
+            var paths = new[] { second, @"C:\M [1]\b\Big [x]-00001-of-00002.gguf", first, @"C:\M [1]\a\Big [x]-of-00002.gguf" };
+            Assert.True(LaunchCheck.HasCompleteModelParts(first, paths));
+            Assert.False(LaunchCheck.HasCompleteModelParts(paths[1], paths));
+        }
+
+        [Theory]
+        [InlineData(@"a\Big [x]-00001-of-00003.gguf")]
+        [InlineData(@"a\Big [x]-00000-of-00003.gguf")]
+        [InlineData(@"a\Big [x]-00004-of-00003.gguf")]
+        [InlineData(@"a\Big [x]-00002-of-00004.gguf")]
+        [InlineData(@"b\Big [x]-00002-of-00003.gguf")]
+        [InlineData(@"a\Big x-00002-of-00003.gguf")]
+        [InlineData(@"a\Big [x]-2-of-00003.gguf")]
+        [InlineData(@"a\Big [x]-extra-00002-of-00003.gguf")]
+        [InlineData("a\\Big [x]-0000\uFF12-of-00003.gguf")]
+        public void HasCompleteModelParts_ThreePathsCannotReplaceTheMissingMiddle(string substitute) {
+            const string first = @"C:\M\a\Big [x]-00001-of-00003.gguf";
+            const string last = @"C:\M\a\Big [x]-00003-of-00003.gguf";
+            Assert.False(LaunchCheck.HasCompleteModelParts(first, new[] { first, @"C:\M\" + substitute, last }));
+        }
+
+        [Theory]
+        [InlineData(@"C:\M\Big-00002-of-00002.gguf")]
+        [InlineData(@"C:\M\BIG-00002-OF-00002.GGUF")]
+        [InlineData(@"C:\M\Big-00003-of-00002.gguf")]
+        public void HasCompleteModelParts_ExtraIndexOrDuplicate_InvalidatesTheSet(string extra) {
+            const string first = @"C:\M\Big-00001-of-00002.gguf";
+            const string second = @"C:\M\Big-00002-of-00002.gguf";
+            Assert.False(LaunchCheck.HasCompleteModelParts(first, new[] { first, second, extra }));
+        }
+
+        [Theory]
+        [InlineData(@"C:\M\Big-00000-of-00001.gguf")]
+        [InlineData(@"C:\M\Big-00001-of-00000.gguf")]
+        [InlineData(@"C:\M\Big-00002-of-00001.gguf")]
+        [InlineData(@"C:\M\Big-00002-of-00002.gguf")]
+        [InlineData(@"C:\M\Big-00001-of-00003.gguf")]
+        public void HasCompleteModelParts_InvalidOrLoneShard_IsNotASingleModel(string path) {
+            Assert.False(LaunchCheck.HasCompleteModelParts(path, new[] { path }));
+        }
+
+        [Theory]
+        [InlineData(128, true)]
+        [InlineData(129, false)]
+        public void HasCompleteModelParts_AllIndicesPresent_RespectsTheLimit(int total, bool complete) {
+            var paths = Enumerable.Range(1, total).Select(i => $@"C:\M\Big-{i:D5}-of-{total:D5}.gguf").ToArray();
+            Assert.Equal(complete, LaunchCheck.HasCompleteModelParts(paths[0], paths));
+        }
+
         // the record of the model: the commit memory of the last load in each load mode ("none=26624;mmap=11878")
         static LaunchFacts Commit(long free, string commits, string mode = "default") {
             var f = new LaunchFacts(); f.Memory = new MemoryFacts(); f.Memory.CommitFreeMiB = free; f.Memory.CommitLimitMiB = 127386;

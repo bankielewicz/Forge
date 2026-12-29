@@ -34511,6 +34511,228 @@ if ($SelfTest) {
         $fitInHelp = $fitHelp -match '--fit-target(?![\w-])'; $fitKnown = Test-ServerOption $script:ServerExe '--fit-target' '1024'
         Assert-Check ($fitInHelp -eq $fitKnown) "the answer for --fit-target agrees with --help of this llama-server (in the help text: $fitInHelp | Test-ServerOption: $fitKnown)"
     }
+    # Local inventory. Keep the real discovery, list, details and Use handler. Give them a private box and catalog.
+    & {
+        $savedLocal = @{}
+        $localKeys = 'ui','ModelsDir','modelsFile','modelsBoxDir','modelsEpoch','hfCache','layoutViewPage','mTab','mSelected',
+            'mListSig','mShown','mExcerpt','mExcerptRepo','mActionBtns','readDatasetAttributes',
+            'setupBusy','forgeEnded','downloadQuit','dQuestion','activeTransfer','step','upd','speedTest'
+        foreach ($key in $localKeys) {
+            $old = Get-Variable -Scope Script -Name $key -ErrorAction Ignore
+            if ($old) { $savedLocal[$key] = $old.Value }
+        }
+        $callsLocal = @{ Reads = 0; Retained = 0; Effects = 0; Blocked = $false; Links = 0 }
+        function Get-ModelsHw { @{ VramMiB = 4096; RamGB = 16; Shared = $false; Offload = $true } }
+        function Start-HfJob { $callsLocal.Effects++ }
+        function Start-Process { $callsLocal.Effects++ }
+        function Save-ModelsData { $callsLocal.Effects++ }
+        function Get-ChildItem {
+            [CmdletBinding()] param([string]$LiteralPath, [switch]$Recurse, [string]$Filter, [switch]$File)
+            $callsLocal.Reads++
+            if ($callsLocal.Blocked) { return }
+            if ($LiteralPath -cnotin $localPaths) { throw 'Unexpected inventory folder.' }
+            Microsoft.PowerShell.Management\Get-ChildItem @PSBoundParameters
+        }
+
+        # Reuse the self-test file IDs, open folder handles and guarded cleanup with a local list of names.
+        $checkPictureReads = @{ Count = 0 }
+        $localDisk = $checkPictureDisk.Clone()
+        $localDisk.Gone = { param($path) (& $localDisk.Kind $path) -eq 'absent' }
+        $checkPictureFolders = 'Models [1]', 'Models 1', 'lab', 'Lens', 'Pair'
+        $workLeaf = ('a' * 32) + '.forge-work'
+        $gaps = [ordered]@{
+            first = 'Tin-00001-of-00003.gguf'
+            index = 'Wrong-00001-of-00002.gguf'
+            literal = 'Big [x]-00001-of-00003.gguf'
+            zero = 'Zero-00001-of-00000.gguf'
+            limit = 'Large-00001-of-00129.gguf'
+        }
+        $loose = @($gaps.Values) + @('Wrong-00003-of-00002.gguf', 'Tail-00002-of-00002.gguf', 'Big [x]-00003-of-00003.gguf',
+            'Big [x]-extra-of-00003.gguf', 'Big [x]-00002-of-00004.gguf', 'Big x-00002-of-00003.gguf',
+            'Free.gguf', $workLeaf)
+        $pairFiles = 'Pair-00001-of-00002.gguf', 'Pair-00002-of-00002.gguf', 'Gone.gguf'
+        $lensFiles = 'Lens.gguf', 'mmproj-Lens-f16.gguf'
+        $checkPictureFiles = $loose + $pairFiles + $lensFiles + @('models.json','Big [x]-00002-of-00003.gguf','Other.gguf','Later.gguf','mmproj-other.gguf')
+        function Add-InventoryFile($folder, $leaf, [byte[]]$bytes = @(1,2,3), [long]$written = 0) {
+            $path = Get-CheckPictureTarget $folder $leaf
+            $file = [IO.File]::Open($path, 'CreateNew', 'ReadWrite', 'None')
+            try {
+                Add-CheckPictureFile $folder $leaf $file
+                $file.Write($bytes, 0, $bytes.Length)
+                if ($written) {
+                    $file.Flush($true)
+                    if (-not [ForgeCheckFolder]::SetTimes($file.SafeFileHandle, $written, $written)) { throw 'Cannot set the test file times.' }
+                }
+            } finally { $file.Dispose() }
+            Update-CheckPictureFile $folder $leaf $bytes
+        }
+        function Remove-InventoryFile($folder, $leaf) {
+            Remove-CheckPictureEntry $folder.Disk (Get-CheckPictureTarget $folder $leaf) $folder.Made[$leaf]
+            $folder.Made.Remove($leaf)
+        }
+        function Get-InventoryWords($items, [string[]]$paths) {
+            $found = @($items | Where-Object { $_.Path -cin $paths })
+            if ($found.Count -eq 1) { "$($found[0].State) $($found[0].Title) $($found[0].Sub)" }
+        }
+        function Get-InventoryUse { Get-CheckLocalButtons | Where-Object Content -ceq 'Use this model' | Select-Object -First 1 }
+
+        $owned = $null
+        try {
+            $owned = New-CheckPictureFolder (Get-CheckTransferPath ('forge-local-' + [guid]::NewGuid().ToString('N'))) $localDisk
+            $local = New-CheckPictureFolder "$($owned.Root)\Models [1]" $localDisk $owned
+            $other = New-CheckPictureFolder "$($owned.Root)\Models 1" $localDisk $owned
+            $lab = New-CheckPictureFolder "$($local.Root)\lab" $localDisk $local
+            $lens = New-CheckPictureFolder "$($lab.Root)\Lens" $localDisk $lab
+            $pairDir = New-CheckPictureFolder "$($lab.Root)\Pair" $localDisk $lab
+            $localPaths = $local.Root, $lab.Root, $lens.Root, $pairDir.Root
+            $script:ModelsDir = $script:modelsBoxDir = $local.Root
+            $script:modelsEpoch = 1L; $script:modelsFile = "$($owned.Root)\models.json"
+            $script:ui = @{
+                ModelBox = [Windows.Controls.ComboBox]::new(); ModelsList = [Windows.Controls.StackPanel]::new()
+                ModelsDetail = [Windows.Controls.StackPanel]::new(); ModelsText = [Windows.Controls.TextBlock]::new()
+                ModelsCatalogText = [Windows.Controls.TextBlock]::new(); ModelsRecoverBtn = [Windows.Controls.Button]::new()
+            }
+            $script:mTab = 'Local'; $script:mSelected = ''; $script:layoutViewPage = $null
+            $script:setupBusy = $script:forgeEnded = $script:dQuestion = $false; $script:upd = 'unknown'
+            $script:downloadQuit = $script:activeTransfer = $script:step = $script:speedTest = $null
+            $script:mActionBtns = [Collections.Generic.List[object]]::new(); $script:hfCache = @{}
+            foreach ($leaf in $loose) { Add-InventoryFile $local $leaf }
+            Add-InventoryFile $lab 'Big [x]-00002-of-00003.gguf'
+            Add-InventoryFile $other 'Other.gguf'
+            foreach ($leaf in $pairFiles) { Add-InventoryFile $pairDir $leaf }
+            foreach ($leaf in $lensFiles) { Add-InventoryFile $lens $leaf }
+
+            # Record only files that actually existed. The saved image requirement has a matching, offline detail.
+            $records = @{}
+            foreach ($folder in $pairDir, $other, $lens) {
+                foreach ($leaf in $folder.Made.Keys) {
+                    $path = Get-CheckPictureTarget $folder $leaf
+                    $source = if ($leaf -in $lensFiles) { 'lab/Lens' } else { 'lab/Pair' }
+                    $records[$path] = @{ repo = $source; size = 3L; written = [IO.File]::GetLastWriteTimeUtc($path).Ticks; sha256 = $folder.Made[$leaf].Want.Sha }
+                }
+            }
+            $detailFiles = foreach ($leaf in $lensFiles) { @{ rfilename = $leaf; size = 3L; lfs = @{ sha256 = $lens.Made[$leaf].Want.Sha } } }
+            $script:hfCache['lab/Lens'] = Convert-HfDetail @{ id = 'lab/Lens'; pipeline_tag = 'image-text-to-text'; siblings = $detailFiles }
+            $json = @{ modelsDir = $ModelsDir; files = $records } | ConvertTo-Json -Depth 5 -Compress
+            Add-InventoryFile $owned 'models.json' ([Text.Encoding]::UTF8.GetBytes($json))
+            Add-InventoryFile $lens 'mmproj-other.gguf' @(4,5,6)
+            Remove-InventoryFile $other 'Other.gguf'
+            Confirm-CheckPictureTree $owned
+
+            $free = "$ModelsDir\Free.gguf"; $pair = "$($pairDir.Root)\Pair-00001-of-00002.gguf"; $second = "$($pairDir.Root)\Pair-00002-of-00002.gguf"
+            $pic = "$($lens.Root)\Lens.gguf"; $image = "$($lens.Root)\mmproj-Lens-f16.gguf"
+            $box = @(Get-Models $ModelsDir)
+            foreach ($model in $box) { [void]$ui.ModelBox.Items.Add($model) }
+            $keep = $box | Where-Object Path -ceq $free
+            $ui.ModelBox.SelectedItem = $keep
+            $items = @(Get-LocalModels)
+            $seen = Get-ModelOwnerSnapshot
+            Assert-Check ($keep -and -not (Test-WorkRuns) -and $seen.files.Count -eq 6 -and $seen.files[$second].written -eq [IO.File]::GetLastWriteTimeUtc($second).Ticks -and
+                ($box | Where-Object Path -ceq $pair).Label -match '2 parts' -and ($box | Where-Object Path -ceq $pic).Mmproj -ceq $image -and
+                $script:hfCache['lab/Lens'].Flags.Vision -and $script:hfCache['lab/Lens'].Mmproj.name -ceq 'mmproj-Lens-f16.gguf' -and
+                -not ($items | Where-Object Path -ceq "$($other.Root)\Other.gguf")) 'Local uses the chosen root, both parts and the matching image file (L4-control)'
+            $reason = '\b(missing|incomplete|invalid|inconsistent|unsupported|out of range|too many parts|[12] of 3 parts)\b'
+            foreach ($case in $gaps.Keys) {
+                $path = "$ModelsDir\$($gaps[$case])"
+                $entry = @($box | Where-Object Path -ceq $path)
+                $words = Get-InventoryWords $items $path
+                Assert-Check ($entry.Count -eq 1 -and $entry[0].Label -match $reason) "Server keeps the file and labels the gap (L4-box-$case, $($entry.Label))"
+                Assert-Check ($words -match $reason -and $words -notmatch '^ready\b') "Local explains the unusable set (L4-local-$case, $words)"
+            }
+            $tail = Get-InventoryWords $items @("$ModelsDir\Tail-00001-of-00002.gguf","$ModelsDir\Tail-00002-of-00002.gguf")
+            Assert-Check ($tail -match $reason -and $tail -notmatch '^ready\b') "Local explains a missing first part (L4-tail, $tail)"
+            $plain = Get-InventoryWords $items $free; $checked = Get-InventoryWords $items $pair
+            Assert-Check ($plain -match '\b(unverified|unchecked|not (yet )?(checked|verified))\b' -and $checked -match '^(verified|checked)\b') "Local distinguishes a plain file from a checked set (L4-proof, $plain | $checked)"
+
+            # The retained reader walks DirectoryInfo directly. Count its attribute read separately.
+            $script:readDatasetAttributes = {
+                param($path)
+                if ($path -ceq "$($localPaths[0])\$workLeaf") { $callsLocal.Retained++ }
+                if ($callsLocal.Blocked -and $path -ceq $lab.Root) {
+                    $callsLocal.Links++
+                    return [IO.FileAttributes]'Directory, ReparsePoint'
+                }
+                & $savedLocal.readDatasetAttributes $path
+            }
+            Update-ModelsView -ReadRetained
+            $keys = @($ui.ModelsList.Children | ForEach-Object Tag)
+            $retained = $ui.ModelsList.Children | Where-Object Tag -ceq "$ModelsDir\$workLeaf"
+            Assert-Check ($callsLocal.Reads -gt 0 -and $callsLocal.Retained -gt 0 -and $keys -ccontains $pair -and $keys -ccontains $free -and
+                $retained.DataContext.Sub -match '\b3 bytes\b') 'Local draws the model and the work file size after reading the folder (L4-draw)'
+            Add-InventoryFile $local 'Later.gguf'
+            $callsLocal.Reads = $callsLocal.Retained = 0
+            Update-ModelsView
+            $again = @($ui.ModelsList.Children | ForEach-Object Tag)
+            Assert-Check ($callsLocal.Reads -eq 0 -and $callsLocal.Retained -eq 0 -and $again -ccontains $pair -and $again -ccontains "$ModelsDir\$workLeaf" -and
+                $again -cnotcontains "$ModelsDir\Later.gguf") "a redraw keeps the snapshot without reading the folder (L4-redraw, reads $($callsLocal.Reads), retained $($callsLocal.Retained))"
+            $callsLocal.Reads = $callsLocal.Retained = 0
+            Select-Model $pair
+            $use = Get-InventoryUse
+            Assert-Check ($callsLocal.Reads -eq 0 -and $callsLocal.Retained -eq 0 -and $script:mSelected -ceq $pair -and
+                (Get-CheckDetail).Contains($pair)) "selection and details reuse the snapshot (L4-detail, reads $($callsLocal.Reads), retained $($callsLocal.Retained))"
+            Invoke-CheckClick $use
+            Assert-Check ($use.IsEnabled -and $ui.ModelBox.SelectedItem.Path -ceq $pair) 'Use selects the complete pair (L4-use)'
+            $ui.ModelBox.SelectedItem = $keep
+            $script:setupBusy = $true
+            try { Invoke-CheckClick $use } finally { $script:setupBusy = $false }
+            Assert-Check ($use -and $ui.ModelBox.SelectedItem.Path -ceq $free) 'Use checks for work again at the click (L4-busy)'
+            $ui.ModelBox.SelectedItem = $keep
+            Remove-InventoryFile $pairDir 'Pair-00002-of-00002.gguf'
+            Invoke-CheckClick $use
+            Assert-Check ($use -and $ui.ModelBox.SelectedItem.Path -ceq $free) 'Use refuses a pair that lost a member after the draw (L4-stale)'
+            $ui.ModelBox.SelectedItem = $keep
+            Select-Model "$ModelsDir\$($gaps.first)"
+            $badUse = Get-InventoryUse
+            Invoke-CheckClick $badUse
+            Assert-Check ((Get-CheckDetail).Contains($gaps.first) -and -not $badUse.IsEnabled -and $ui.ModelBox.SelectedItem.Path -ceq $free) 'the first of three alone cannot be used (L4-incomplete)'
+
+            # A replacement has the same length and an explicitly different time. No sleep or digest action.
+            Add-InventoryFile $pairDir 'Pair-00002-of-00002.gguf' @(7,8,9) ([datetime]::new(2001,1,1).ToFileTimeUtc())
+            Remove-InventoryFile $pairDir 'Gone.gguf'
+            Select-Model $pic
+            $imageUse = Get-InventoryUse
+            Invoke-CheckClick $imageUse
+            Assert-Check ($imageUse.IsEnabled -and $ui.ModelBox.SelectedItem.Path -ceq $pic) 'Use accepts the checked model with its image file (L4-image-control)'
+            $ui.ModelBox.SelectedItem = $keep
+            Remove-InventoryFile $lens 'mmproj-Lens-f16.gguf'
+            Invoke-CheckClick $imageUse
+            Assert-Check ($imageUse -and $ui.ModelBox.SelectedItem.Path -ceq $free) 'Use checks the required image file again (L4-image-use)'
+            $ui.ModelBox.SelectedIndex = -1
+            Select-Model $free
+            $plainUse = Get-InventoryUse
+            Invoke-CheckClick $plainUse
+            Assert-Check ($plainUse.IsEnabled -and $ui.ModelBox.SelectedItem.Path -ceq $free) 'a single file needs no invented record or image file (L4-plain-use)'
+            Confirm-CheckPictureTree $owned
+            $fresh = @(Get-LocalModels)
+            $changed = Get-InventoryWords $fresh $pair; $missing = Get-InventoryWords $fresh "$($pairDir.Root)\Gone.gguf"
+            $vision = Get-InventoryWords $fresh $pic
+            Assert-Check ((Get-TransferFacts $second).Size -eq $seen.files[$second].size -and (Get-TransferFacts $second).Written -ne $seen.files[$second].written -and
+                (Get-InventoryWords $fresh "$ModelsDir\Later.gguf")) 'the next inventory sees the new file and the same-size replacement (L4-change-control)'
+            Assert-Check ($changed -match '\bchanged\b' -and $changed -notmatch '^(ready|verified)\b') "Local reports a changed second member (L4-changed, $changed)"
+            Assert-Check ($missing -match '\bmissing\b' -and $missing -notmatch '^(ready|verified)\b') "Local reports a missing recorded file (L4-missing, $missing)"
+            Assert-Check ($vision -match $reason -and $vision -match 'mmproj|image|projector|picture' -and $vision -notmatch '^(ready|verified)\b') "an unrelated image file cannot fill the recorded gap (L4-image, $vision)"
+
+            # Report a redirected parent without making a link. Count and stop any attempt to enumerate beyond it.
+            $script:ModelsDir = $lens.Root; $script:modelsEpoch++
+            $wasPlain = Test-DatasetRootFolder $ModelsDir $null
+            $callsLocal.Blocked = $true
+            Assert-Check ($wasPlain -and -not (Test-DatasetRootFolder $ModelsDir $null) -and $callsLocal.Links -gt 0) 'the folder guard sees the simulated link above the root (L4-link-control)'
+            $callsLocal.Reads = $callsLocal.Links = 0
+            $denied = @(Get-LocalModels)
+            Assert-Check ($callsLocal.Links -gt 0 -and $callsLocal.Reads -eq 0 -and -not ($denied | Where-Object Path -ceq $pic)) "a redirected parent stops discovery before enumeration (L4-ancestor, reads $($callsLocal.Reads))"
+            Assert-Check ($callsLocal.Effects -eq 0 -and -not ($fresh | Where-Object Path -ceq "$($other.Root)\Other.gguf")) 'Local stays offline and ignores saved files of another root (L4-offline)'
+        } finally {
+            foreach ($key in $localKeys) {
+                if ($savedLocal.ContainsKey($key)) { Set-Variable -Scope Script -Name $key -Value $savedLocal[$key] }
+                else { Remove-Variable -Scope Script -Name $key -ErrorAction Ignore }
+            }
+            if ($owned) {
+                $left = Remove-CheckPictureFolder $owned
+                Assert-Check ($left -ceq '') "the inventory left only the expected files and cleanup removed them (L4-clean, $left)"
+            }
+        }
+    }
+
     # Review of pull request #3, item 4: brackets in the name of the models folder or of a model. PowerShell reads "[" and
     # "]" in a -Path or a -like pattern as a pattern: "Models [fast]" matches "Models f", and not itself. Get-Models lists
     # the models of the folder itself, the part count of a split model with "[" in its name is right, the signature of the
