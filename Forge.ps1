@@ -34306,6 +34306,732 @@ if ($SelfTest) {
         }
     }
 
+    # Models browsing. Hold the HTTP requests below Start-HfJob. Nothing pumps the dispatcher.
+    function Invoke-WithModelBrowser([string]$browseCase, [scriptblock]$browseBody) {
+        $browseNames = @(
+            'ui ServerExe setupHw hwKey setupShown setupBusy setupFollow test upd speedTest step steps dl taskCancel activeTransfer'
+            'forgeEnded downloadQuit quitting workQuestion dQuestion layoutViewPage modelsFile ModelsDir modelsEpoch modelsFill modelsSignature modelsBoxDir'
+            'mTab mSelected mShown mItems mCursor mQuery mExcerpt mExcerptRepo mListSig mDetailSig mActionBtns shownModels keptMoves unsavedChecks otherSource'
+            'hfSite hfDataSite hfClient hfJobs hfCache hfFail hfReadme hfReadmeFail fitQueue hfSlowUntil dQueue dSelected dPending dTab dStatus'
+            'readTransferVolume readModelCatalogBytes'
+            'timer taskTimer loadProg runner testRunner homeMemoryAsk homeMemoryWork homeMemoryNext'
+        )
+        $browseSaved = @{}; $browseAbsent = @(); $browsePanels = @{}
+        foreach ($browseName in ($browseNames -split ' ')) {
+            $browseVar = Get-Variable $browseName -Scope Script -ErrorAction Ignore
+            if ($browseVar) { $browseSaved[$browseName] = $browseVar.Value } else { $browseAbsent += $browseName }
+        }
+        $browseFocus = [Windows.Input.FocusManager]::GetFocusedElement($win)
+        $browsePage = $ui.PageModels.Visibility; $browseEnabled = $ui.ModelsDirBtn.ReadLocalValue([Windows.UIElement]::IsEnabledProperty)
+        $browseStatusText = $ui.ModelsText.Text; $browseDirText = $ui.ModelsDirText.Text
+        $browseBoxText = $ui.ModelsSearchBox.Text; $browseStart = $ui.ModelsSearchBox.SelectionStart
+        $browseLength = $ui.ModelsSearchBox.SelectionLength
+        $browseFits = $ui.ModelsFitsChk.ReadLocalValue([Windows.Controls.Primitives.ToggleButton]::IsCheckedProperty)
+        $browseBox = Get-CheckTransferPath ('forge-browse-' + [guid]::NewGuid().ToString('N'))
+        $browseRoot = Join-Path $browseBox 'first'; $browseNext = Join-Path $browseBox 'next'
+        $browseIndex = Join-Path $browseBox 'models.json'
+        $browseDirs = [Collections.Generic.Stack[string]]::new()
+        $browseFiles = [Collections.Generic.List[string]]::new()
+        $browseCalls = [Collections.Generic.List[object]]::new()
+        $browseClient = [pscustomobject]@{ Calls = $browseCalls }
+        $browseClient | Add-Member ScriptMethod GetAsync {
+            param([string]$address)
+            $token = [Threading.CancellationToken]::None
+            foreach ($option in $args) { if ($option -is [Threading.CancellationToken]) { $token = $option } }
+            $source = [Threading.Tasks.TaskCompletionSource[Net.Http.HttpResponseMessage]]::new()
+            $request = @{ Address = $address; Token = $token; Source = $source; Reads = 0; Releases = 0 }
+            $this.Calls.Add($request)
+            $source.Task | Add-Member NoteProperty BrowseRequest $request
+            $source.Task | Add-Member ScriptMethod Dispose { $this.BrowseRequest.Releases++; $this.PSBase.Dispose() } -Force
+            return $source.Task
+        }
+        function Send-BrowseReply($request, [int]$code, [string]$body = '', [string]$cursor = '') {
+            if ($request -is [string]) { $request = $script:hfJobs[$request].Task.BrowseRequest }
+            if (-not $request -or $request.Source.Task.IsCompleted) {
+                Assert-Check $false "the expected request is pending (Browse-pending-$browseCase)"
+                return
+            }
+            $response = [Net.Http.HttpResponseMessage]::new([Net.HttpStatusCode]$code)
+            $request.Response = $response
+            $request.Stream = [IO.MemoryStream]::new([Text.Encoding]::UTF8.GetBytes($body))
+            $response.Content = [Net.Http.StreamContent]::new($request.Stream)
+            $response.Content | Add-Member NoteProperty BrowseRequest $request
+            $response.Content | Add-Member ScriptMethod ReadAsStringAsync {
+                $this.BrowseRequest.Reads++
+                return $this.PSBase.ReadAsStringAsync()
+            } -Force
+            if ($cursor) { [void]$response.Headers.TryAddWithoutValidation('Link', ('<offline://models?cursor=' + $cursor + '>; rel="next"')) }
+            $request.Source.SetResult($response)
+            Update-HfJobs
+        }
+        function New-BrowseFile([string]$path, [string]$text) {
+            $parent = [IO.Path]::GetDirectoryName($path)
+            if (-not $browseDirs.Contains($parent) -or (Test-UserFileBlocked $path) -or -not (Test-DatasetFolders $parent)) { throw 'Unsafe test file.' }
+            $bytes = [Text.Encoding]::UTF8.GetBytes($text)
+            $file = [IO.File]::Open($path, 'CreateNew', 'Write', 'None')
+            try { $browseFiles.Add($path); $file.Write($bytes, 0, $bytes.Length) } finally { $file.Dispose() }
+        }
+        function Get-BrowseRow([string]$repo) {
+            return $ui.ModelsList.Children | Where-Object { $_.Tag -ceq $repo } | Select-Object -First 1
+        }
+        function Test-BrowseFocus([string]$repo) {
+            $row = [Windows.Input.FocusManager]::GetFocusedElement($win)
+            return ($row -and $row.Tag -ceq $repo -and $ui.ModelsList.Children.Contains($row) -and (Test-ShellShown $row))
+        }
+        function Open-BrowseSearch([string]$words) {
+            $ui.ModelsSearchBox.Text = $words
+            Invoke-CheckClick $ui.ModelsSearchBtn
+        }
+        function Get-BrowseDetail([string]$repo, [long]$size = 40) {
+            return ConvertTo-Json -Compress -Depth 5 -InputObject @{
+                id = $repo; siblings = @(@{ rfilename = 'tiny.gguf'; size = $size; lfs = @{ sha256 = 'a' * 64 } })
+            }
+        }
+        try {
+            foreach ($browseDir in $browseBox, $browseRoot, $browseNext) {
+                if ((Test-UserFileBlocked $browseDir) -or (Test-Path -LiteralPath $browseDir) -or
+                    -not (Test-DatasetFolders $browseDir)) { throw 'Unsafe test folder.' }
+                [void](New-Item -ItemType Directory -Path $browseDir -ErrorAction Stop)
+                $browseDirs.Push($browseDir)
+            }
+            New-BrowseFile $browseIndex '{}'
+            $script:modelsFile = $browseIndex; $script:ModelsDir = $browseRoot; $script:modelsEpoch = 17L
+            $script:readTransferVolume = $checkFixtureVolume
+            $script:hfClient = $browseClient; $script:hfSite = 'offline://models'; $script:hfDataSite = 'offline://datasets'
+            $script:hfJobs = @{}; $script:hfCache = @{}; $script:hfFail = @{}; $script:hfReadme = @{}; $script:hfReadmeFail = @{}
+            $script:fitQueue = [Collections.Generic.Queue[string]]::new(); $script:hfSlowUntil = [datetime]::MinValue
+            $script:dQueue = [Collections.Generic.Queue[object]]::new(); $script:dTab = ''; $script:dPending = $script:dSelected = $null
+            $script:ServerExe = ''; $script:hwKey = ''; $script:setupHw = @{ VramMiB = 4096; RamGB = 8; Shared = $false; Offload = $true }
+            $script:setupBusy = $script:setupFollow = $script:setupShown = $script:forgeEnded = $script:quitting = $false
+            $script:workQuestion = $script:dQuestion = $script:taskCancel = $false
+            $script:test = $script:step = $script:dl = $script:speedTest = $script:activeTransfer = $script:downloadQuit = $null
+            $script:steps = [Collections.Generic.List[object]]::new(); $script:upd = 'current'; $script:layoutViewPage = $null
+            $script:keptMoves = @{}; $script:unsavedChecks = @{}; $script:otherSource = @{}
+            $script:shownModels = [Runtime.CompilerServices.ConditionalWeakTable[object,object]]::new()
+            $script:mActionBtns = [Collections.Generic.List[object]]::new(); $script:mItems = @(); $script:mExcerpt = $null
+            $script:mTab = 'Search'; $script:mQuery = $script:mCursor = $script:mSelected = $script:mExcerptRepo = $script:mShown = ''
+            $script:mListSig = $script:mDetailSig = ''
+            # Keep the attached search, folder button and rows. A private model box has no Server handlers.
+            $script:ui = $ui.Clone()
+            $ui.ModelBox = [Windows.Controls.ComboBox]::new()
+            foreach ($browseName in 'ModelsCatalogText','DatasetsText') { $ui[$browseName] = [Windows.Controls.TextBlock]::new() }
+            foreach ($browseName in 'ModelsRecoverBtn','DatasetsCancelBtn','StartBtn') { $ui[$browseName] = [Windows.Controls.Button]::new() }
+            foreach ($browseName in 'ModelsTabs','ModelsList','ModelsDetail') {
+                $browsePanels[$browseName] = @($ui[$browseName].Children)
+                $ui[$browseName].Children.Clear()
+            }
+            $ui.PageModels.Visibility = 'Visible'; $ui.ModelsFitsChk.IsChecked = $false
+            $ui.ModelsDirText.Text = "Models folder: $browseRoot"
+            & $browseBody
+        } catch {
+            Assert-Check $false "the browser case reaches its end (Browse-fixture-$browseCase, line $($_.InvocationInfo.ScriptLineNumber), $($_.Exception.GetType().Name))"
+        } finally {
+            # Retire the private transport before handing the dispatcher its original queues.
+            foreach ($browseRead in $browseCalls) {
+                try {
+                    [void]$browseRead.Source.TrySetCanceled()
+                    if ($browseRead.Response) { $browseRead.Response.Dispose() }
+                    if ($browseRead.Stream) { $browseRead.Stream.Dispose() }
+                    if (-not $browseRead.Releases) { $browseRead.Source.Task.PSBase.Dispose() }
+                } catch { Assert-Check $false "the private read closes (Browse-clean-read-$browseCase)" }
+            }
+            foreach ($browseName in $browseSaved.Keys) { Set-Variable -Scope Script -Name $browseName -Value $browseSaved[$browseName] }
+            foreach ($browseName in $browseAbsent) { Remove-Variable -Scope Script -Name $browseName -ErrorAction Ignore }
+            foreach ($browseName in $browsePanels.Keys) {
+                $ui[$browseName].Children.Clear()
+                foreach ($browseChild in $browsePanels[$browseName]) { [void]$ui[$browseName].Children.Add($browseChild) }
+            }
+            $ui.PageModels.Visibility = $browsePage; $ui.ModelsText.Text = $browseStatusText; $ui.ModelsDirText.Text = $browseDirText
+            if ([object]::ReferenceEquals($browseEnabled, [Windows.DependencyProperty]::UnsetValue)) { $ui.ModelsDirBtn.ClearValue([Windows.UIElement]::IsEnabledProperty) }
+            else { $ui.ModelsDirBtn.IsEnabled = $browseEnabled }
+            if ([object]::ReferenceEquals($browseFits, [Windows.DependencyProperty]::UnsetValue)) { $ui.ModelsFitsChk.ClearValue([Windows.Controls.Primitives.ToggleButton]::IsCheckedProperty) }
+            else { $ui.ModelsFitsChk.IsChecked = $browseFits }
+            $ui.ModelsSearchBox.Text = $browseBoxText
+            $ui.ModelsSearchBox.Select($browseStart, $browseLength)
+            [Windows.Input.FocusManager]::SetFocusedElement($win, $browseFocus)
+            try {
+                foreach ($browsePath in $browseFiles) {
+                    if ((Test-UserFileBlocked $browsePath) -or -not (Test-DatasetFolders ([IO.Path]::GetDirectoryName($browsePath)))) { throw 'Unsafe test file.' }
+                    if (Get-TransferFacts $browsePath) { [IO.File]::Delete($browsePath) }
+                }
+                foreach ($browseDir in $browseDirs) {
+                    if ((Test-UserFileBlocked $browseDir) -or -not (Test-DatasetFolders $browseDir)) { throw 'Unsafe test folder.' }
+                    [IO.Directory]::Delete($browseDir)
+                }
+            } catch { Assert-Check $false "only the expected private files need cleanup (Browse-clean-files-$browseCase)" }
+        }
+    }
+
+    # The picker owns a native dialog. Enter at its real setter with a choice inside the private folder.
+    & {
+        foreach ($folderCase in 'save','empty','blocked','locked','covered','setupBusy','upd','step','speedTest','activeTransfer','dQuestion',
+            'jobDuringRead','epochDuringRead','pageDuringRead','sourceDuringRead','rootDuringRead','jobDuringSave',
+            'timeout','busy','missing','unknown','exFAT','noId','decline') {
+            Invoke-WithModelBrowser "folder-$folderCase" {
+                $folderOld = Join-Path $browseRoot 'old.gguf'; $folderNew = Join-Path $browseNext 'new.gguf'
+                New-BrowseFile $folderOld 'old bytes'; New-BrowseFile $folderNew 'new bytes'
+                $folderOther = Join-Path $browseBox 'other.json'
+                if ($folderCase -eq 'sourceDuringRead') { New-BrowseFile $folderOther '{"favorites":[]}' }
+                $folderRepo = 'example/Tiny'; $folderPart = "$folderOld.part"
+                Save-ModelsData (Read-ModelOwners) -Folder $browseRoot -Favorite $folderRepo -On $true -Parts @{ $folderPart = $folderRepo }
+                $script:hfCache[$folderRepo] = Convert-HfDetail ((Get-BrowseDetail $folderRepo) | ConvertFrom-Json)
+                $script:hfReadme[$folderRepo] = 'Tiny model'
+                Update-Models
+                Open-ModelsTab 'Favorites'
+                Invoke-CheckClick (Get-BrowseRow $folderRepo)
+                $folderSelection = $ui.ModelBox.SelectedItem; $folderAction = Get-CheckAction
+                $folderKeptPath = Join-Path $browseRoot (('a' * 32) + '.forge-kept')
+                New-BrowseFile $folderKeptPath 'kept'
+                $folderReceipt = @{ Path = $folderKeptPath; Key = (Get-TransferFacts $folderKeptPath).Key; Epoch = $script:modelsEpoch }
+                $script:keptMoves[$folderKeptPath] = $folderReceipt
+                $folderPending = @{ Epoch = $script:modelsEpoch; Tree = 'held' }
+                $script:dPending = $folderPending
+                Start-HfJob 'dtree' 'offline://datasets/tree' { throw 'Unexpected tree reply.' } @{ Pending = $folderPending }
+                $folderTree = $script:hfJobs.dtree
+                $folderBytes = Get-ModelCatalogBytes $browseIndex; $folderDisk = Get-CheckCatalogPrint $browseBox
+                $folderPick = [IO.Path]::Combine($browseRoot, '..', 'next', '.')
+                $folderTrace = @{ Checks = [Collections.Generic.List[string]]::new(); Questions = 0; Reads = 0; Setup = 0
+                    Root = $browseRoot; Epoch = $script:modelsEpoch; Volume = @{ Name = 'NTFS'; HasId = $true } }
+                $script:setupShown = $true
+                function Update-Setup { $folderTrace.Setup++; $folderTrace.Shown = $script:ModelsDir }
+                function Confirm-User($text, $title) {
+                    $folderTrace.Questions++; $folderTrace.Text = $text; $folderTrace.BeforeQuestion = $folderTrace.Checks.Count
+                    return ($folderCase -notin 'decline','exFAT','noId')
+                }
+                $script:readTransferVolume = {
+                    param($folder)
+                    $folderTrace.Checks.Add($folder)
+                    return $folderTrace.Volume
+                }
+                Update-DetailButtons
+                $folderReady = $folderSelection.Path -ceq $folderOld -and $folderAction.IsEnabled -and (Test-ModelButtonCurrent $folderAction.Tag) -and
+                    $ui.ModelsDirBtn.IsEnabled -and -not $script:mActionBtns.Contains($ui.ModelsDirBtn) -and $folderTree -and -not (Test-WorkRuns)
+                Assert-Check $folderReady "the original folder has a selection, a file action and a separate folder button (Folder-ready-$folderCase)"
+
+                $folderWork = $folderCase -in 'setupBusy','upd','step','speedTest','activeTransfer','dQuestion'
+                switch ($folderCase) {
+                    empty { $folderPick = '' }
+                    covered { $script:layoutViewPage = $ui.PageModels }
+                    setupBusy { $script:setupBusy = $true }
+                    upd { $script:upd = 'building' }
+                    step { $script:step = @{ Name = 'pending step' } }
+                    speedTest { $script:speedTest = @{ Name = 'speed test' } }
+                    activeTransfer { $script:activeTransfer = New-TransferOperation @() }
+                    dQuestion { $script:dQuestion = $true }
+                    timeout { $folderTrace.Volume = @{ Retry = 'timeout' } }
+                    busy { $folderTrace.Volume = @{ Retry = 'busy' } }
+                    missing { $folderTrace.Volume = @{ Unavailable = $true } }
+                    unknown { $folderTrace.Volume = @{} }
+                    exFAT { $folderTrace.Volume = @{ Name = 'exFAT'; HasId = $false } }
+                    noId { $folderTrace.Volume = @{ Name = 'NTFS'; HasId = $false } }
+                }
+                if ($folderWork) {
+                    Update-DetailButtons
+                    Assert-Check ((Test-WorkRuns) -and -not $folderAction.IsEnabled -and -not $ui.ModelsDirBtn.IsEnabled) "work disables Change folder with the detail actions (Folder-button-$folderCase)"
+                }
+                if ($folderCase -like '*DuringRead') {
+                    $script:readModelCatalogBytes = {
+                        param($path)
+                        $bytes = & $browseSaved.readModelCatalogBytes $path
+                        $folderTrace.Reads++
+                        if ($folderTrace.Reads -eq 1) {
+                            switch ($folderCase) {
+                                jobDuringRead { $script:upd = 'building' }
+                                epochDuringRead { $script:modelsEpoch++; $folderTrace.Epoch++ }
+                                pageDuringRead { $ui.PageModels.Visibility = 'Collapsed' }
+                                sourceDuringRead { $script:modelsFile = $folderOther }
+                                rootDuringRead { $script:ModelsDir = $browseBox; $folderTrace.Root = $browseBox }
+                            }
+                        }
+                        return ,$bytes
+                    }
+                }
+                if ($folderCase -eq 'jobDuringSave') {
+                    # A job arrives after the owner read, at the first write check inside Save-ModelsData.
+                    $folderWriteCheck = ${function:Test-CatalogWriteBlocked}
+                    function Test-CatalogWriteBlocked($path, $temp) {
+                        $blocked = & $folderWriteCheck $path $temp
+                        if (-not $blocked -and $path -ceq $browseIndex -and -not [IO.File]::Exists($temp)) {
+                            $folderTrace.DuringSave = $true; $script:upd = 'building'
+                        }
+                        return $blocked
+                    }
+                }
+                if ($folderCase -eq 'blocked') { Invoke-WithCatalogGuard $browseIndex { Set-ModelsDir $folderPick } }
+                elseif ($folderCase -eq 'locked') {
+                    # Allow the normal owner read. Refuse replacement of the index on disk.
+                    $folderLock = [IO.File]::Open($browseIndex, 'Open', 'Read', 'Read')
+                    try { Set-ModelsDir $folderPick } finally { $folderLock.Dispose() }
+                } else { Set-ModelsDir $folderPick }
+                $folderChecks = $folderTrace.Checks
+                if ($folderCase -eq 'save') {
+                    $folderAfter = Get-ModelsData; $folderCurrent = Get-CheckAction
+                    Assert-Check ($folderBytes -cne (Get-ModelCatalogBytes $browseIndex) -and $folderAfter.modelsDir -ceq $browseNext -and
+                        $folderAfter.parts[$folderPart] -ceq $folderRepo -and (@(Get-Favorites) -join ',') -ceq $folderRepo -and
+                        $script:ModelsDir -ceq $browseNext -and $ui.ModelsDirText.Text -ceq "Models folder: $browseNext" -and
+                        $script:modelsBoxDir -ceq $browseNext -and $ui.ModelBox.SelectedItem.Path -ceq $folderNew -and
+                        $script:modelsEpoch -eq $folderTrace.Epoch + 1 -and $folderTrace.Setup -eq 1 -and $folderTrace.Shown -ceq $browseNext -and
+                        [IO.File]::ReadAllText($folderOld) -ceq 'old bytes' -and [IO.File]::ReadAllText($folderNew) -ceq 'new bytes') 'one folder change keeps files and owners and refreshes the box and Setup (Folder-save)'
+                    Assert-Check (-not $script:dPending -and -not $script:hfJobs.dtree -and -not $script:keptMoves.Count -and
+                        -not (Test-ModelButtonCurrent $folderAction.Tag) -and $folderCurrent.Tag.Root -ceq $browseNext -and
+                        (Test-ModelButtonCurrent $folderCurrent.Tag)) 'the new details replace the old actions, receipt and split request (Folder-retire)'
+                    Assert-Check ($folderTrace.Questions -eq 1 -and $folderTrace.Text.Contains($browseNext) -and $folderTrace.BeforeQuestion -ge 1 -and
+                        $folderChecks.Count -gt $folderTrace.BeforeQuestion -and -not @($folderChecks | Where-Object { $_ -cne $browseNext }).Count) "the full location is checked before and after consent (Folder-probes, checks $($folderChecks.Count), questions $($folderTrace.Questions))"
+                    return
+                }
+                $folderKept = $script:ModelsDir -ceq $folderTrace.Root -and $script:modelsEpoch -eq $folderTrace.Epoch -and
+                    $script:modelsBoxDir -ceq $browseRoot -and $ui.ModelsDirText.Text -ceq "Models folder: $browseRoot" -and
+                    [object]::ReferenceEquals($folderSelection, $ui.ModelBox.SelectedItem) -and [object]::ReferenceEquals($folderAction, (Get-CheckAction)) -and
+                    [object]::ReferenceEquals($script:keptMoves[$folderKeptPath], $folderReceipt) -and [object]::ReferenceEquals($script:dPending, $folderPending) -and
+                    [object]::ReferenceEquals($script:hfJobs.dtree, $folderTree) -and -not $folderTrace.Setup -and
+                    $folderBytes -ceq (Get-ModelCatalogBytes $browseIndex) -and $folderDisk -ceq (Get-CheckCatalogPrint $browseBox)
+                $folderOwn = switch ($folderCase) {
+                    jobDuringRead { $folderTrace.Reads -and $script:upd -eq 'building' }
+                    jobDuringSave { $folderTrace.DuringSave -and $script:upd -eq 'building' }
+                    epochDuringRead { $folderTrace.Reads -and $script:modelsEpoch -eq 18 }
+                    pageDuringRead { $folderTrace.Reads -and $ui.PageModels.Visibility -eq 'Collapsed' }
+                    sourceDuringRead { $folderTrace.Reads -and $script:modelsFile -ceq $folderOther }
+                    rootDuringRead { $folderTrace.Reads -and $script:ModelsDir -ceq $browseBox }
+                    decline { $folderTrace.Questions -eq 1 }
+                    locked { $ui.ModelsText.Text -match 'could not save' }
+                    default { $true }
+                }
+                Assert-Check ($folderKept -and $folderOwn) "a refused change keeps the exact selection, index and owners (Folder-keep-$folderCase, checks $($folderChecks.Count), questions $($folderTrace.Questions))"
+                if ($folderCase -in 'busy','timeout','missing','unknown') {
+                    $folderAdvice = switch ($folderCase) {
+                        missing { 'reconnect' }
+                        unknown { 'verify|access|permission' }
+                        default { 'retry|try again' }
+                    }
+                    Assert-Check ($folderChecks.Count -and $folderChecks[0] -ceq $browseNext -and -not $folderTrace.Questions -and
+                        $ui.ModelsText.Text -match $folderAdvice) "the folder explains the failed drive check before consent (Folder-advice-$folderCase)"
+                }
+                if ($folderWork) {
+                    Set-Variable -Scope Script -Name $folderCase -Value $null
+                    Update-DetailButtons
+                    Assert-Check (-not (Test-WorkRuns) -and $ui.ModelsDirBtn.IsEnabled) "the folder button returns when work ends (Folder-idle-$folderCase)"
+                }
+            }
+        }
+    }
+
+    & {
+        Invoke-WithModelBrowser 'retained' {
+            $browseKept = Join-Path $browseRoot (('a' * 32) + '.forge-kept')
+            $browseWork = Join-Path $browseNext (('b' * 32) + '.forge-work')
+            New-BrowseFile $browseKept 'kept'; New-BrowseFile $browseWork 'work'
+            Open-ModelsTab 'Local'
+            $browsePriorRow = Get-BrowseRow $browseKept
+            function Confirm-User { return $true }
+            Set-ModelsDir $browseNext
+            $browseNewRow = Get-BrowseRow $browseWork
+            Assert-Check ($browsePriorRow.DataContext.Retained -ceq 'kept' -and -not (Get-BrowseRow $browseKept) -and
+                $browseNewRow.DataContext.Root -ceq $browseNext -and $browseNewRow.DataContext.Epoch -eq 18 -and
+                [IO.File]::ReadAllText($browseKept) -ceq 'kept' -and [IO.File]::ReadAllText($browseWork) -ceq 'work') 'the new folder shows its own retained rows without moving files (Folder-retained)'
+            Invoke-CheckClick $browseNewRow
+            Invoke-CheckClick $browsePriorRow
+            Assert-Check ($script:mSelected -ceq $browseWork -and (Get-CheckDetail).Contains($browseWork) -and
+                -not $browseCalls.Count) 'a row left in the old folder cannot replace the current selection (Folder-row-old)'
+        }
+
+        # Compare only user state. A retired 429 may still advance the background retry time.
+        function Get-BrowseView {
+            $rows = @(foreach ($row in $ui.ModelsList.Children) {
+                if ($row.Tag) { "$($row.Tag)|$($row.Content.Children[0].Text)|$($row.Content.Children[1].Children[0].Text)" }
+                else { [string]$row.Content }
+            })
+            return ConvertTo-Json -Compress -Depth 10 -InputObject ([ordered]@{
+                Tab = $script:mTab; Query = $script:mQuery; Cursor = $script:mCursor; Items = $script:mItems; Rows = $rows
+                Selected = $script:mSelected; Shown = $script:mShown; Excerpt = $script:mExcerpt.Text; Status = $ui.ModelsText.Text
+                Cache = $script:hfCache; Errors = $script:hfFail; Text = $script:hfReadme; Missing = $script:hfReadmeFail
+                Queue = $script:fitQueue.ToArray()
+                Actions = @($script:mActionBtns | ForEach-Object IsEnabled); Favorites = @($ui.ModelsTabs.Children | Where-Object Tag -eq 'Favorites' | ForEach-Object Content)
+                Index = Get-ModelCatalogBytes $browseIndex
+            })
+        }
+        function Get-BrowseMore { return $ui.ModelsList.Children | Where-Object Content -CEQ 'More' | Select-Object -First 1 }
+        function New-BrowseAnswer([int]$code, [string]$text, [string]$cursor = '') {
+            $link = if ($cursor) { '<offline://models?cursor=' + $cursor + '>; rel="next"' } else { '' }
+            return [pscustomobject]@{ Ok = $code -eq 200; Code = $code; Text = $text; Link = $link; Error = "HTTP $code" }
+        }
+
+        # A delayed transport and a callback already handed to the dispatcher are different races.
+        foreach ($browseLate in 'success','failure','empty','afterEmpty') {
+            Invoke-WithModelBrowser "list-$browseLate" {
+                $browseStage = Join-Path $browseRoot 'tiny.gguf.part'
+                New-BrowseFile $browseStage 'private prefix'
+                $browseOwner = New-TransferOperation @()
+                $browseStep = @{ Transfer = $browseOwner; Run = @{ StopSent = $false } }
+                $browseDownload = @{ Backend = 'model'; Transfer = $browseOwner; Release = 'new/aa'; Dir = $browseRoot }
+                $script:activeTransfer = $browseOwner; $script:step = $browseStep; $script:dl = $browseDownload; $script:setupBusy = $true
+                $browseDisk = Get-CheckCatalogPrint $browseBox
+                Open-BrowseSearch 'aa'
+                $browseFirst = $script:hfJobs.list; $browseHeld = $browseCalls[0]
+                Open-BrowseSearch 'bb'
+                $browseStopped = $browseHeld.Token.IsCancellationRequested
+                Open-BrowseSearch 'aa'
+                $browseOne = $browseCalls.Count -eq 1 -and -not $browseHeld.Source.Task.IsCompleted -and $script:hfJobs.Count -le 1
+                Assert-Check ($browseStopped -and $browseOne -and $script:mQuery -ceq 'aa') "only the latest search waits behind a canceled read (Browse-cancel-$browseLate, starts $($browseCalls.Count), canceled $browseStopped)"
+                Send-BrowseReply $browseHeld 200 '[{"id":"old/held"}]' 'held'
+                $browseLast = $script:hfJobs.list
+                Assert-Check ($browseCalls.Count -eq 2 -and $browseCalls[1].Address -ceq (Get-HfListUri 'downloads' 'aa' '') -and
+                    $browseLast -and -not [object]::ReferenceEquals($browseFirst, $browseLast) -and $script:hfJobs.Count -eq 1 -and
+                    -not $browseHeld.Reads -and -not $browseHeld.Stream.CanRead -and $browseHeld.Releases -eq 1 -and
+                    -not $script:mItems.Count -and -not $script:fitQueue.Count) "the old body goes unread and the final search starts once (Browse-drain-$browseLate, starts $($browseCalls.Count), releases $($browseHeld.Releases))"
+
+                $browseBlank = $browseLate -eq 'afterEmpty'
+                $browseResult = if ($browseBlank) { '[]' } else { '[{"id":"new/aa"}]' }
+                $browseCursor = if ($browseBlank) { '' } else { 'next' }
+                Send-BrowseReply 'list' 200 $browseResult $browseCursor
+                if ($browseBlank) {
+                    $browseTarget = $ui.ModelsSearchBtn
+                    $browseFresh = -not $script:mItems.Count -and -not $ui.ModelsList.Children.Count -and -not $script:hfJobs.Count
+                } else {
+                    Send-BrowseReply 'fit' 200 (Get-BrowseDetail 'new/aa')
+                    Invoke-CheckClick (Get-BrowseRow 'new/aa')
+                    Send-BrowseReply 'readme' 200 'Current text'
+                    $browseTarget = Get-BrowseRow 'new/aa'
+                    $browseFresh = $browseTarget -and $script:mSelected -ceq 'new/aa' -and $script:mShown -ceq 'new/aa' -and
+                        $script:mExcerpt.Text -ceq 'Current text' -and $script:mItems.Count -eq 1 -and (Get-BrowseMore) -and
+                        (Get-CheckAction) -and -not (Get-CheckAction).IsEnabled
+                }
+                [Windows.Input.FocusManager]::SetFocusedElement($win, $browseTarget)
+                $browseCurrent = $browseLast.Task.BrowseRequest
+                Assert-Check ($browseFresh -and $script:mCursor -ceq $browseCursor -and $script:mQuery -ceq 'aa' -and $browseCurrent.Reads -eq 1 -and
+                    -not $browseCurrent.Stream.CanRead -and [object]::ReferenceEquals($browseTarget, [Windows.Input.FocusManager]::GetFocusedElement($win))) "the last search owns the visible result (Browse-current-$browseLate)"
+                $browseBefore = Get-BrowseView
+                $browseAnswer = switch ($browseLate) {
+                    failure { New-BrowseAnswer 503 '' }
+                    empty { New-BrowseAnswer 200 '[]' }
+                    default { New-BrowseAnswer 200 '[{"id":"old/aa"}]' 'obsolete' }
+                }
+                & $browseFirst.Done $browseAnswer $browseFirst.State
+                $browseStill = [object]::ReferenceEquals($browseTarget, [Windows.Input.FocusManager]::GetFocusedElement($win)) -and
+                    ($browseBlank -or (Test-BrowseFocus 'new/aa'))
+                Assert-Check ($browseStill -and $browseBefore -ceq (Get-BrowseView)) "the first search cannot change the final result (Browse-old-$browseLate, rows $($script:mItems.Count), cursor [$script:mCursor])"
+                Assert-Check ((Test-TransferStep $browseStep) -and [object]::ReferenceEquals($script:dl, $browseDownload) -and
+                    [object]::ReferenceEquals($script:dl.Transfer, $browseOwner) -and -not $browseStep.Run.StopSent -and -not $script:taskCancel -and
+                    $browseDisk -ceq (Get-CheckCatalogPrint $browseBox)) "search and late replies leave the active download and its part alone (Browse-transfer-$browseLate)"
+            }
+        }
+
+        foreach ($browseOutcome in 'cancel','fault') {
+            Invoke-WithModelBrowser "task-$browseOutcome" {
+                Open-BrowseSearch 'aa'
+                $browsePriorJob = $script:hfJobs.list; $browsePriorRead = $browseCalls[0]
+                Open-BrowseSearch 'bb'
+                if ($browseOutcome -eq 'cancel') { $browsePriorRead.Source.SetCanceled() }
+                else { $browsePriorRead.Source.SetException([InvalidOperationException]::new('The old read failed.')) }
+                Update-HfJobs
+                [void]$browsePriorRead.Source.Task.Exception
+                $browseNextJob = $script:hfJobs.list
+                Assert-Check ($browsePriorRead.Token.IsCancellationRequested -and $browsePriorRead.Releases -eq 1 -and $browseCalls.Count -eq 2 -and
+                    $browseNextJob.Task.BrowseRequest.Address -ceq (Get-HfListUri 'downloads' 'bb' '')) "a retired task releases its place to the new query (Browse-task-$browseOutcome)"
+                $browseDraw = Get-BrowseView
+                & $browsePriorJob.Done (New-BrowseAnswer 503 '') $browsePriorJob.State
+                Assert-Check ($script:mQuery -ceq 'bb' -and $browseDraw -ceq (Get-BrowseView) -and
+                    [object]::ReferenceEquals($browseNextJob, $script:hfJobs.list)) "the earlier query cannot report an error during the next one (Browse-query-$browseOutcome)"
+            }
+        }
+
+        Invoke-WithModelBrowser 'folder-return' {
+            function Confirm-User { return $true }
+            Open-BrowseSearch 'aa'
+            $browsePriorJob = $script:hfJobs.list
+            Set-ModelsDir $browseNext
+            Set-ModelsDir $browseRoot
+            $browseDraw = Get-BrowseView
+            Assert-Check ($script:modelsEpoch -eq 19 -and $script:ModelsDir -ceq $browseRoot -and
+                (Get-ModelsData).modelsDir -ceq $browseRoot) 'the same folder is active again after two saved changes (Browse-root-return)'
+            & $browsePriorJob.Done (New-BrowseAnswer 200 '[{"id":"old/Tiny"}]' 'old') $browsePriorJob.State
+            Assert-Check ($browseDraw -ceq (Get-BrowseView)) 'returning to the same folder cannot revive an earlier callback (Browse-epoch-old)'
+        }
+
+        # Make a real list callback fail during its hardware read, with and without a newer choice.
+        foreach ($browseChange in 'current','replaced') {
+            Invoke-WithModelBrowser "catch-$browseChange" {
+                Open-BrowseSearch 'aa'
+                $browseFault = @{ Armed = $true; Before = $ui.ModelsText.Text }
+                function Get-ProgramKey {
+                    if ($browseFault.Armed) {
+                        $browseFault.Armed = $false
+                        if ($browseChange -eq 'replaced') {
+                            Open-ModelsTab 'Search' 'bb'
+                            $browseFault.View = Get-BrowseView; $browseFault.Job = $script:hfJobs.list
+                        }
+                        throw 'The sample read failed.'
+                    }
+                    return ''
+                }
+                Send-BrowseReply 'list' 200 '[]'
+                if ($browseChange -eq 'current') {
+                    Assert-Check (-not $browseFault.Armed -and $ui.ModelsText.Text -ne $browseFault.Before -and -not $script:hfJobs.list) 'a current callback failure ends the wait (Browse-catch-current)'
+                } else {
+                    Assert-Check ($browseFault.Job -and [object]::ReferenceEquals($browseFault.Job, $script:hfJobs.list) -and
+                        $script:mQuery -ceq 'bb' -and $browseFault.View -ceq (Get-BrowseView)) 'a replaced callback cannot write an error over the newer search (Browse-catch-replaced)'
+                }
+            }
+        }
+
+        Invoke-WithModelBrowser 'pages' {
+            Open-BrowseSearch 'aa'
+            Send-BrowseReply 'list' 200 '[{"id":"one/Same"}]' 'two'
+            $browseMore = Get-BrowseMore; $browseFit = $script:hfJobs.fit
+            Invoke-CheckClick $browseMore
+            $browsePageJob = $script:hfJobs.list; $browseCount = $browseCalls.Count
+            Assert-Check ($browseMore -and $browseCount -eq 3 -and $browsePageJob.Task.BrowseRequest.Address -ceq (Get-HfListUri 'downloads' 'aa' 'two')) 'More requests the visible cursor once (Browse-more)'
+            Invoke-CheckClick $browseMore
+            Assert-Check ($browseCalls.Count -eq $browseCount -and [object]::ReferenceEquals($browsePageJob, $script:hfJobs.list)) 'a second click cannot replace the pending page (Browse-more-held)'
+            Send-BrowseReply 'list' 200 '[{"id":"one/Same"},{"id":"two/Same"}]' 'three'
+            $browseDraw = Get-BrowseView; $browseCount = $browseCalls.Count
+            Assert-Check (($script:mItems.Repo -join ',') -ceq 'one/Same,two/Same' -and $script:mCursor -ceq 'three' -and
+                [object]::ReferenceEquals($script:hfJobs.fit, $browseFit) -and ($script:fitQueue.ToArray() -join ',') -ceq 'two/Same') 'overlapping pages keep one fit per full repository name (Browse-overlap)'
+            Invoke-CheckClick $browseMore
+            Assert-Check ($browseCalls.Count -eq $browseCount -and -not $script:hfJobs.list -and $browseDraw -ceq (Get-BrowseView)) 'the old More button cannot ask for the new cursor (Browse-more-old)'
+            & $browsePageJob.Done (New-BrowseAnswer 200 '[{"id":"old/page"}]' 'two') $browsePageJob.State
+            Assert-Check ($script:mCursor -ceq 'three' -and ($script:mItems.Repo -join ',') -ceq 'one/Same,two/Same' -and
+                ($script:fitQueue.ToArray() -join ',') -ceq 'two/Same') 'a prior page cannot move the cursor back or append rows (Browse-cursor-old)'
+        }
+        Invoke-WithModelBrowser 'duplicates' {
+            Open-BrowseSearch 'aa'
+            Send-BrowseReply 'list' 200 '[{"id":"one/Same"},{"id":"one/Same"},{"id":"two/Same"}]'
+            Update-HfJobs
+            Assert-Check (($script:mItems.Repo -join ',') -ceq 'one/Same,two/Same' -and $ui.ModelsList.Children.Count -eq 2 -and
+                $browseCalls.Count -eq 2 -and $script:hfJobs.fit.Task.BrowseRequest.Address -ceq 'offline://models/api/models/one/Same?blobs=true' -and
+                ($script:fitQueue.ToArray() -join ',') -ceq 'two/Same') 'one page cannot repeat a row or its fit work (Browse-duplicates)'
+        }
+        Invoke-WithModelBrowser 'empty' {
+            Open-BrowseSearch 'aa'
+            Send-BrowseReply 'list' 200 '[]'
+            $browseNone = $ui.ModelsText.Text
+            Open-BrowseSearch 'aa'
+            Send-BrowseReply 'list' 503
+            Assert-Check ($browseCalls.Count -eq 2 -and $browseNone -and $ui.ModelsText.Text -and $browseNone -cne $ui.ModelsText.Text -and
+                -not $script:mItems.Count -and -not (Get-BrowseMore)) 'a deliberate repeat can fail after a successful empty search (Browse-empty)'
+            Open-ModelsTab 'Coding'
+            $browseChat = '[{"id":"sample/chat","gguf":{"chat_template":"chat"}}]'
+            Send-BrowseReply 'list' 200 $browseChat 'two'
+            $browseAnother = $ui.ModelsText.Text; $browseMore = Get-BrowseMore
+            Invoke-CheckClick $browseMore
+            Send-BrowseReply 'list' 200 $browseChat
+            Assert-Check ($browseMore -and -not (Get-BrowseMore) -and -not $script:mItems.Count -and $ui.ModelsText.Text -cne $browseAnother -and
+                $ui.ModelsText.Text -notmatch 'press more') 'the last empty coding page offers no further page (Browse-coding-end)'
+            Open-ModelsTab 'Coding'
+            Send-BrowseReply 'list' 200 '[{"id":"a/chat","gguf":{"chat_template":"chat"}},{"id":"a/Tiny","gguf":{"chat_template":"tools"}},{"id":"a/Coder","gguf":{"chat_template":"tools"}}]'
+            Assert-Check (($script:mItems.Repo -join ',') -ceq 'a/Coder,a/Tiny') 'Coding keeps tool support and puts code models first (Browse-coding)'
+        }
+
+        foreach ($browseCode in 200,503,429) {
+            Invoke-WithModelBrowser "fit-$browseCode" {
+                Open-BrowseSearch 'aa'
+                Send-BrowseReply 'list' 200 '[{"id":"old/Tiny"},{"id":"old/Queued"}]'
+                $browseFit = $script:hfJobs.fit; $browseRead = $browseFit.Task.BrowseRequest
+                Open-BrowseSearch 'bb'
+                Send-BrowseReply 'list' 200 '[{"id":"new/Tiny"}]'
+                $browseWaiting = $browseRead.Token.IsCancellationRequested -and $browseCalls.Count -eq 3 -and
+                    'old/Queued' -cnotin $script:fitQueue.ToArray()
+                $browseFrom = Get-Date; $browseBodyText = Get-BrowseDetail 'old/Tiny'
+                Send-BrowseReply $browseRead $browseCode $browseBodyText
+                $browsePaused = $script:hfSlowUntil -ge $browseFrom.AddMinutes(1) -and $script:hfSlowUntil -le (Get-Date).AddMinutes(1)
+                Assert-Check ($browseWaiting -and -not $browseRead.Stream.CanRead -and -not $browseRead.Reads -and
+                    $browsePaused -eq ($browseCode -eq 429)) "a retired fit releases its body and keeps only a rate limit (Browse-fit-drain-$browseCode)"
+                $browseNextFit = $script:hfJobs.fit
+                [Windows.Input.FocusManager]::SetFocusedElement($win, (Get-BrowseRow 'new/Tiny'))
+                $browseDraw = Get-BrowseView
+                & $browseFit.Done (New-BrowseAnswer $browseCode $browseBodyText) $browseFit.State
+                $browsePause = $script:hfSlowUntil -ge $browseFrom.AddMinutes(1) -and $script:hfSlowUntil -le (Get-Date).AddMinutes(1)
+                Assert-Check ($browseDraw -ceq (Get-BrowseView) -and (Test-BrowseFocus 'new/Tiny') -and
+                    [object]::ReferenceEquals($browseNextFit, $script:hfJobs.fit) -and $browsePause -eq ($browseCode -eq 429)) "an old uncached fit cannot change the new list, cache or queue (Browse-fit-old-$browseCode)"
+                if ($browseCode -eq 429) { $script:hfSlowUntil = [datetime]::MinValue }
+                Update-HfJobs
+                Assert-Check ($script:hfJobs.fit.Task.BrowseRequest.Address -ceq 'offline://models/api/models/new/Tiny?blobs=true' -and
+                    $browseCalls.Count -eq 4 -and -not $script:fitQueue.Count) "only the current fit can run next (Browse-fit-next-$browseCode)"
+            }
+        }
+
+        foreach ($browseCode in 200,503) {
+            Invoke-WithModelBrowser "details-$browseCode" {
+                Open-BrowseSearch 'aa'
+                Send-BrowseReply 'list' 200 '[{"id":"one/Tiny"},{"id":"two/Tiny"}]'
+                Invoke-CheckClick (Get-BrowseRow 'one/Tiny')
+                $browseDetail = $script:hfJobs.detail; $browseReadme = $script:hfJobs.readme
+                Invoke-CheckClick (Get-BrowseRow 'two/Tiny')
+                Invoke-CheckClick (Get-BrowseRow 'one/Tiny')
+                $browseOldDetail = $browseDetail.Task.BrowseRequest; $browseOldText = $browseReadme.Task.BrowseRequest
+                $browseWait = $browseCalls.Count -eq 4 -and $browseOldDetail.Token.IsCancellationRequested -and $browseOldText.Token.IsCancellationRequested
+                Send-BrowseReply $browseOldDetail $browseCode (Get-BrowseDetail 'one/Tiny' 99)
+                Send-BrowseReply $browseOldText $browseCode 'Old text'
+                Assert-Check ($browseWait -and $browseCalls.Count -eq 6 -and -not $browseOldDetail.Stream.CanRead -and -not $browseOldText.Stream.CanRead -and
+                    -not $browseOldDetail.Reads -and -not $browseOldText.Reads) "the last selection waits for one release of each kind (Browse-detail-drain-$browseCode)"
+                Send-BrowseReply 'detail' 200 (Get-BrowseDetail 'one/Tiny')
+                Send-BrowseReply 'readme' 200 'Current description'
+                $browseAction = Get-CheckAction; $browseEntry = $script:hfCache['one/Tiny']
+                Assert-Check ($browseEntry.Models[0].Bytes -eq 40 -and $browseAction.IsEnabled -and (Test-ModelButtonCurrent $browseAction.Tag) -and
+                    $script:mExcerpt.Text -ceq 'Current description') "the foreground result owns the file and description (Browse-detail-current-$browseCode)"
+                $browseDraw = Get-BrowseView
+                & $browseDetail.Done (New-BrowseAnswer $browseCode (Get-BrowseDetail 'one/Tiny' 99)) $browseDetail.State
+                Assert-Check ($browseDraw -ceq (Get-BrowseView) -and [object]::ReferenceEquals($browseEntry, $script:hfCache['one/Tiny']) -and
+                    [object]::ReferenceEquals($browseAction, (Get-CheckAction)) -and (Test-ModelButtonCurrent $browseAction.Tag)) "old details cannot replace current file actions (Browse-detail-old-$browseCode)"
+                $browseDraw = Get-BrowseView
+                & $browseReadme.Done (New-BrowseAnswer $browseCode 'Old text') $browseReadme.State
+                Assert-Check ($browseDraw -ceq (Get-BrowseView) -and $script:mExcerpt.Text -ceq 'Current description') "an old description cannot replace the current text or record a failure (Browse-readme-old-$browseCode)"
+            }
+        }
+
+        Invoke-WithModelBrowser 'favorites' {
+            Open-BrowseSearch 'aa'
+            Send-BrowseReply 'list' 200 '[{"id":"large/Same"},{"id":"tiny/Same"}]'
+            Invoke-CheckClick (Get-BrowseRow 'tiny/Same')
+            Send-BrowseReply 'detail' 200 (Get-BrowseDetail 'tiny/Same')
+            Send-BrowseReply 'readme' 200 'Small model'
+            $browseMarked = Get-BrowseRow 'tiny/Same'
+            [Windows.Input.FocusManager]::SetFocusedElement($win, $browseMarked)
+            $browseHadFocus = (Test-BrowseFocus 'tiny/Same') -and $ui.ModelsList.Children.IndexOf($browseMarked) -eq 1
+            Send-BrowseReply 'fit' 200 (Get-BrowseDetail 'large/Same' 100GB)
+            Assert-Check ($browseHadFocus -and (Test-BrowseFocus 'tiny/Same') -and $script:mSelected -ceq 'tiny/Same') 'a background fit keeps focus on the same visible repository (Browse-focus-fit)'
+            $ui.ModelsFitsChk.IsChecked = $true
+            Invoke-CheckClick $ui.ModelsFitsChk
+            Assert-Check ($ui.ModelsList.Children.Count -eq 1 -and $ui.ModelsList.Children[0].Tag -ceq 'tiny/Same' -and
+                $script:mShown -ceq 'tiny/Same') 'Fits only keeps the selected publisher as its row moves (Browse-fits)'
+            [Windows.Input.FocusManager]::SetFocusedElement($win, (Get-BrowseRow 'tiny/Same'))
+            $browseStar = $ui.ModelsDetail.Children[0].Children[0]
+            Invoke-CheckClick $browseStar
+            $browseSavedBytes = Get-ModelCatalogBytes $browseIndex
+            $browseFavorites = $ui.ModelsTabs.Children | Where-Object Tag -eq 'Favorites'
+            Assert-Check ($browseFavorites.Content -ceq 'Favorites 1' -and (@(Get-Favorites) -join ',') -ceq 'tiny/Same' -and
+                $ui.ModelsList.Children[0].Content.Children[0].Text -ceq '* tiny/Same') 'the saved favorite belongs to the selected publisher (Browse-favorite-save)'
+            Assert-Check (Test-BrowseFocus 'tiny/Same') 'saving a favorite keeps focus on its visible row (Browse-focus-favorite)'
+            Invoke-CheckClick $browseStar
+            Assert-Check ($browseSavedBytes -ceq (Get-ModelCatalogBytes $browseIndex)) 'the detached favorite cannot toggle the saved entry (Browse-favorite-old)'
+
+            $script:hfCache.Clear(); $script:hfReadme.Clear()
+            Invoke-CheckClick $browseFavorites
+            $browseReturned = Get-BrowseRow 'tiny/Same'
+            Assert-Check ($browseReturned -and $script:mTab -ceq 'Favorites' -and $script:mItems.Count -eq 1 -and
+                $ui.ModelsFitsChk.IsChecked) 'reopening favorites reads the saved choice with an empty cache (Browse-favorite-return)'
+            Invoke-CheckClick $browseReturned
+            Send-BrowseReply 'detail' 200 (Get-BrowseDetail 'tiny/Same')
+            Send-BrowseReply 'readme' 200 'Small model'
+            $browseStar = $ui.ModelsDetail.Children[0].Children[0]
+            $browseNote = $ui.ModelsText.Text
+            $browseLock = [IO.File]::Open($browseIndex, 'Open', 'Read', 'Read')
+            try { Invoke-CheckClick $browseStar } finally { $browseLock.Dispose() }
+            $browseFavorites = $ui.ModelsTabs.Children | Where-Object Tag -eq 'Favorites'
+            Assert-Check ($ui.ModelsText.Text -cne $browseNote -and $browseFavorites.Content -ceq 'Favorites 1' -and
+                $browseSavedBytes -ceq (Get-ModelCatalogBytes $browseIndex) -and (@(Get-Favorites) -join ',') -ceq 'tiny/Same' -and
+                $script:mSelected -ceq 'tiny/Same' -and (Get-BrowseRow 'tiny/Same')) 'a failed favorite save reports the error without changing the row or count (Browse-favorite-failure)'
+
+            # A new search takes over between reading the favorite and the failed replacement.
+            $browseSwitch = @{ Armed = $true }
+            $script:readModelCatalogBytes = {
+                param($path)
+                $bytes = & $browseSaved.readModelCatalogBytes $path
+                if ($browseSwitch.Armed) {
+                    $browseSwitch.Armed = $false
+                    Open-ModelsTab 'Search' 'bb'
+                    $browseSwitch.Job = $script:hfJobs.list; $browseSwitch.Note = $ui.ModelsText.Text
+                }
+                return ,$bytes
+            }
+            $browseLock = [IO.File]::Open($browseIndex, 'Open', 'Read', 'Read')
+            try { Invoke-CheckClick $browseStar } finally { $browseLock.Dispose() }
+            Assert-Check ($browseSwitch.Job -and [object]::ReferenceEquals($browseSwitch.Job, $script:hfJobs.list) -and
+                $ui.ModelsText.Text -ceq $browseSwitch.Note -and $browseSavedBytes -ceq (Get-ModelCatalogBytes $browseIndex) -and
+                ($ui.ModelsTabs.Children | Where-Object Tag -eq 'Favorites').Content -ceq 'Favorites 1') 'an old save error cannot replace the next search status (Browse-favorite-late)'
+        }
+
+        foreach ($browsePlace in 'detached','hidden','covered') {
+            Invoke-WithModelBrowser "actions-$browsePlace" {
+                Open-BrowseSearch 'aa'
+                Send-BrowseReply 'list' 200 '[{"id":"one/Tiny"}]' 'two'
+                $browseButton = Get-BrowseRow 'one/Tiny'; $browseTab = $ui.ModelsTabs.Children | Where-Object Tag -eq 'Coding'
+                if ($browsePlace -eq 'detached') { Open-ModelsTab 'Favorites' }
+                if ($browsePlace -eq 'hidden') { $ui.PageModels.Visibility = 'Collapsed' }
+                if ($browsePlace -eq 'covered') { $script:layoutViewPage = $ui.PageModels }
+                [Windows.Input.FocusManager]::SetFocusedElement($win, $ui.NavModels)
+                $browseDraw = Get-BrowseView; $browseCount = $browseCalls.Count
+                Invoke-CheckClick $browseButton
+                Invoke-CheckClick $browseTab
+                if ($browsePlace -ne 'detached') { Invoke-CheckClick $ui.ModelsSearchBtn }
+                Assert-Check ($browseButton -and $browseTab -and $browseCalls.Count -eq $browseCount -and $browseDraw -ceq (Get-BrowseView) -and
+                    [object]::ReferenceEquals($ui.NavModels, [Windows.Input.FocusManager]::GetFocusedElement($win))) "an unavailable control cannot browse or take focus (Browse-actions-$browsePlace)"
+            }
+        }
+
+        # Each dataset operation keeps its own callback and state while Models changes lists.
+        Invoke-WithModelBrowser 'datasets' {
+            $browseKinds = 'dlist','dinfo','dfiles','drows','dtree'
+            $browseExpected = @{}; $browseSeen = @{}
+            foreach ($browseKind in $browseKinds) {
+                $browseExpected[$browseKind] = [pscustomobject]@{ Kind = $browseKind }
+                Start-HfJob $browseKind "offline://datasets/$browseKind" {
+                    param($answer, $owner)
+                    $browseSeen[$owner.Kind] = @{ State = $owner; Text = $answer.Text; Code = $answer.Code }
+                } $browseExpected[$browseKind]
+            }
+            Open-BrowseSearch 'aa'
+            Open-ModelsTab 'Favorites'
+            $browseDraw = Get-BrowseView
+            foreach ($browseKind in 'dtree','drows','dfiles','dinfo','dlist') {
+                $browseWire = $script:hfJobs[$browseKind].Task.BrowseRequest
+                Send-BrowseReply $browseKind 200 "answer $browseKind"
+                $browseReceived = $browseSeen[$browseKind]
+                Assert-Check ([object]::ReferenceEquals($browseExpected[$browseKind], $browseReceived.State) -and
+                    $browseReceived.Text -ceq "answer $browseKind" -and $browseReceived.Code -eq 200 -and $browseWire.Reads -eq 1 -and
+                    -not $browseWire.Token.IsCancellationRequested -and -not $browseWire.Stream.CanRead -and
+                    -not $script:hfJobs.ContainsKey($browseKind) -and $browseDraw -ceq (Get-BrowseView)) "the dataset callback receives its own object and reply (Browse-independent-$browseKind)"
+            }
+        }
+
+        # Leave the list, one background lookup and both foreground reads in flight.
+        foreach ($browseExit in 'folder','tab','quit') {
+            Invoke-WithModelBrowser "leave-$browseExit" {
+                Open-BrowseSearch 'aa'
+                Send-BrowseReply 'list' 200 '[{"id":"one/Tiny"},{"id":"two/Tiny"}]' 'two'
+                Invoke-CheckClick (Get-BrowseRow 'one/Tiny')
+                Invoke-CheckClick (Get-BrowseMore)
+                $browseOutstanding = @{}
+                foreach ($browseKind in 'list','fit','detail','readme') {
+                    $browseOutstanding[$browseKind] = $script:hfJobs[$browseKind].Task.BrowseRequest
+                }
+                $browseStarted = $browseCalls.Count -eq 5 -and $script:hfJobs.Count -eq 4 -and $script:fitQueue.Count -eq 1
+                switch ($browseExit) {
+                    folder {
+                        function Confirm-User { return $true }
+                        Set-ModelsDir $browseNext
+                        $browseLeft = $script:ModelsDir -ceq $browseNext -and $script:modelsEpoch -eq 18
+                    }
+                    tab { Open-ModelsTab 'Favorites'; $browseLeft = $script:mTab -ceq 'Favorites' }
+                    quit {
+                        $browseStops = [pscustomobject]@{ Count = 0 }
+                        $browseStops | Add-Member ScriptMethod Stop { $this.Count++ }
+                        $script:timer = $script:taskTimer = $script:loadProg = $script:runner = $script:testRunner = $browseStops
+                        $script:homeMemoryAsk = $script:homeMemoryWork = $script:homeMemoryNext = $null
+                        $browseFrame = [pscustomobject]@{ Closed = $false }
+                        $browseFrame | Add-Member ScriptMethod Close {
+                            $closing = [ComponentModel.CancelEventArgs]::new()
+                            Invoke-Closing $closing $this
+                            $this.Closed = -not $closing.Cancel
+                        }
+                        Invoke-Quit $browseFrame
+                        $browseLeft = $browseFrame.Closed -and $script:forgeEnded -and $browseStops.Count -eq 5
+                    }
+                }
+                $browseCanceled = @($browseOutstanding.Values | Where-Object { $_.Token.IsCancellationRequested }).Count
+                Assert-Check ($browseStarted -and $browseLeft) "four pending requests precede a real change (Browse-leave-$browseExit)"
+                Assert-Check ($browseCanceled -eq 4 -and -not $script:fitQueue.Count) "leaving retires all four requests and the old queue (Browse-stop-$browseExit, canceled $browseCanceled)"
+                $browseDraw = Get-BrowseView
+                Send-BrowseReply $browseOutstanding.list 503
+                Send-BrowseReply $browseOutstanding.detail 200 (Get-BrowseDetail 'one/Tiny')
+                Send-BrowseReply $browseOutstanding.readme 200 'Retired'
+                Send-BrowseReply $browseOutstanding.fit 503
+                $browseFreed = @($browseOutstanding.Values | Where-Object { -not $_.Reads -and -not $_.Stream.CanRead -and $_.Releases -eq 1 }).Count
+                Assert-Check ($browseFreed -eq 4 -and $browseCalls.Count -eq 5 -and -not $script:hfJobs.Count -and
+                    $browseDraw -ceq (Get-BrowseView)) "late bodies are released without new work or changes to the view (Browse-release-$browseExit, released $browseFreed)"
+            }
+        }
+    }
+
     $pumpHf = { param($max) for ($i = 0; $i -lt $max -and ($script:hfJobs.Count -or $script:fitQueue.Count); $i++) { Start-Sleep -Milliseconds 100; Update-HfJobs } }
     if ($script:setupSim['mrepo']) {
         try {
@@ -49763,6 +50489,31 @@ if ($SelfTest) {
                 & $keyOf $ui.PagePerf ([Windows.Input.Key]::Down)
                 $steps++
             } while ($ui.PagePerf.VerticalOffset -gt $before + 0.5 -and $steps -lt 600)
+
+            # The existing key source also carries Return to the real Models search box.
+            try {
+                Invoke-WithModelBrowser "return-$trioWant" {
+                    $ui.ModelsSearchBox.Text = 'aa'
+                    $browseReturn = {
+                        $key = [Windows.Input.KeyEventArgs]::new([Windows.Input.Keyboard]::PrimaryDevice, $keySrc, 0, [Windows.Input.Key]::Return)
+                        $key.RoutedEvent = [Windows.Input.Keyboard]::KeyDownEvent
+                        $ui.ModelsSearchBox.RaiseEvent($key)
+                        return $key.Handled
+                    }
+                    $browseHandled = & $browseReturn
+                    Assert-Check ($browseHandled -and $browseCalls.Count -eq 1 -and $browseCalls[0].Address -ceq (Get-HfListUri 'downloads' 'aa' '')) "Return starts one search in the open page (Browse-return-$trioWant)"
+                    Send-BrowseReply 'list' 200 '[]'
+                    $browseStatus = $ui.ModelsText.Text
+                    [Windows.Input.FocusManager]::SetFocusedElement($win, $ui.NavModels)
+                    $ui.ModelsSearchBox.Text = 'bb'
+                    $script:layoutViewPage = $ui.PageModels
+                    [void](& $browseReturn)
+                    $script:layoutViewPage = $null; $ui.PageModels.Visibility = 'Collapsed'
+                    [void](& $browseReturn)
+                    Assert-Check ($browseCalls.Count -eq 1 -and $script:mQuery -ceq 'aa' -and $ui.ModelsText.Text -ceq $browseStatus -and
+                        [object]::ReferenceEquals($ui.NavModels, [Windows.Input.FocusManager]::GetFocusedElement($win))) "covered and hidden searches ignore Return (Browse-return-inactive-$trioWant)"
+                }
+            } catch { Assert-Check $false "the Models key check completes (Browse-key-fixture-$trioWant, line $($_.InvocationInfo.ScriptLineNumber))" }
         } catch { $keyLog.Add("keys: $_") } finally { if ($keySrc) { $keySrc.Dispose() } }
         $missed = @($want | Where-Object { -not $seen[$_] })
         $keysOk = $tall -gt 400 -and $ui.PagePerf.Focusable -and $copyMove -gt 0.5 -and $targets.Count -eq $want.Count -and -not $missed.Count -and -not $keyLog.Count
