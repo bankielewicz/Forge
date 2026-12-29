@@ -283,6 +283,15 @@ namespace LlamaGui {
             return name == null ? null : new MoveProof(file, facts, name);
         }
 
+        // The volume and the file ID as fixed text, to compare with a later capture. Windows can use an ID again
+        // when its file is gone, so the same text does not prove the bytes. It gives no right to the file.
+        public string FileId {
+            get {
+                return string.Format(System.Globalization.CultureInfo.InvariantCulture, "{0:x16}{1:x16}{2:x16}",
+                    original.Id.Volume, original.Id.High, original.Id.Low);
+            }
+        }
+
         // Compare the held file with a fresh open of the destination. Only creation may differ.
         bool Pair(SafeFileHandle file, SafeFileHandle destination, out Facts live) {
             Facts other;
