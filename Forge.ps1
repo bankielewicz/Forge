@@ -35218,6 +35218,845 @@ if ($SelfTest) {
     $wantOff = "test False, all False, start False, rows on 0 of $nW"
     Assert-Check ($nW -gt 0 -and $drawnW -eq 0 -and $offW -ceq $wantOff -and $onW -ceq "test True, all True, start True, rows on $nW of $nW" -and $offW2 -ceq $wantOff) "the buttons of the Setup page that start work are off during a build of llama.cpp (rows drawn during it, on: $drawnW of $nW | build: $offW | none: $onW | build again: $offW2)"
     $script:setupNext = $keepNext
+
+    # Setup, from Check again to the first reply. Use the window's handlers. Only the files in this
+    # private folder are real. The tools, answers, clock, jobs and close request belong to these cases.
+    & {
+        $names = ('setupProbe ProgramsDir ModelsDir ServerExe RepoDir setupFile setupSim setupRows setupRowBtns setupNext setupShown setupHw setupHasRepo hwKey ' +
+            'setupFollow setupBusy staleTicks step steps task taskCancel dl upd pre cloneTarget cloneDone buildCuda buildVulkan backupMade ' +
+            'test testRunner testCts testSettings testRows testCtx speedTest speedBest lastLaunch launchProblems built state external releaseApi releaseFiles ' +
+            'gitExe wingetExe nvidiaSmi repoUrl vcEnv copyNotes dSelected dPending mTab mShown modelsFill modelsSignature modelsBoxDir startPageShown ' +
+            'workQuestion startQuestion dQuestion forgeEnded quitting trayOn downloadQuit activeTransfer runner loadProg timer taskTimer ' +
+            'homeMemoryOwner homeMemoryValue homeViewAt layoutViewPage layoutViewBack layoutViewKeep workspaceLayout') -split ' '
+        $savedVars = @{}; $original = @{}; $values = @{}
+        foreach ($n in $names) {
+            $v = Get-Variable -Name $n -Scope Script -ErrorAction Ignore
+            if ($v) { $savedVars[$n] = $v.Value }
+        }
+        $items = @($ui.ModelBox.Items); $selection = $ui.ModelBox.SelectedIndex
+        $oldRows = @($ui.SetupRows.Children); $oldTests = @($ui.SetupTestRows.Children)
+        $focus = [Windows.Input.FocusManager]::GetFocusedElement($win)
+        $scroll = $ui.PageSetup.VerticalOffset, $ui.SetupRowsScroll.VerticalOffset, $ui.SetupLog.VerticalOffset
+        $heights = @($ui.SetupGrid, $ui.SetupRowsScroll, $ui.ServerGrid | ForEach-Object { , @($_, $_.ReadLocalValue([Windows.FrameworkElement]::HeightProperty)) })
+        $fields = 'SetupText.Text SetupHwText.Text SetupDiskText.Text SetupModelHint.Text SetupSrcBuildText.Text SetupSrcDownloadText.Text ' +
+            'SetupSrcBuild.IsChecked SetupSrcDownload.IsChecked SetupSrcBuild.IsEnabled SetupSrcDownload.IsEnabled SetupFolderBox.Text SetupFolderBox.IsEnabled ' +
+            'SetupLog.Text SetupLog.Visibility SetupSourcePanel.Visibility SetupModelPanel.Visibility SetupTestPanel.Visibility ' +
+            'SetupNextBtn.Content SetupTestBtn.Content SetupAllBtn.Content SetupNextBtn.Visibility SetupTestBtn.Visibility SetupAllBtn.Visibility SetupUseBtn.Visibility ' +
+            'SetupNextBtn.IsEnabled SetupTestBtn.IsEnabled SetupAllBtn.IsEnabled SetupUseBtn.IsEnabled SetupCheckBtn.IsEnabled ' +
+            'RepoBox.Text PreBox.Text ModelsDirText.Text CmdBox.Text ExtraBox.Text NglBox.Text MoeBox.Text ThreadsBox.Text CtxBox.Text VisionChk.IsChecked KeyChk.IsChecked ' +
+            'SpeedTestText.Text SpeedTestBtn.IsEnabled StartBtn.IsEnabled OpenChatBtn.IsEnabled MoreBtn.IsChecked QuitNotice.Visibility QuitNotice.Tag'
+        foreach ($i in 1..4) { $fields += " SetupStep$i.Background SetupStepText$i.Foreground" }
+        foreach ($i in 1..3) { $fields += " HomeDone$i.Text HomeDone$i.Visibility HomeDoneText$i.Text HomeDoneText$i.Visibility" }
+        $fields += ' HomeMemory.Visibility'
+        foreach ($page in @($script:pages.Keys) + 'Home') { $fields += " Nav$page.IsChecked Page$page.Visibility" }
+        foreach ($field in $fields.Split(' ')) { $n, $prop = $field.Split('.'); $values[$field] = $ui[$n].$prop }
+
+        function Invoke-SetupClick($button) {
+            $button.RaiseEvent([Windows.RoutedEventArgs]::new([Windows.Controls.Primitives.ButtonBase]::ClickEvent))
+        }
+        function Get-Date([string]$Format) {
+            if ($Format) { return $script:setupProbe.Now.ToString($Format) }
+            return $script:setupProbe.Now
+        }
+        function Invoke-SetupTick {
+            # Same order as the 300 ms timer. No sleep and no swallowed errors.
+            $script:setupProbe.Now = $script:setupProbe.Now.AddMilliseconds(300)
+            Update-Tasks; Update-LoadBar; Update-SetupProgress; Update-SetupTest; Update-HfJobs; Clear-StaleBusy
+            Update-SetupNext; Update-DetailButtons; Update-Home; Update-HomeMemory; Update-GoBackBtn -Timer
+            Update-SpeedTest; Update-SpeedTestBtn; [void](Receive-ShowSignal)
+        }
+        function Get-SetupWords($part = $ui.PageSetup) {
+            if ($part.Visibility -ne 'Visible') { return }
+            if ($part -is [Windows.Controls.TextBlock]) { return $part.Text }
+            if ($part -is [Windows.Controls.Primitives.ButtonBase]) { return [string]$part.Content }
+            foreach ($child in [Windows.LogicalTreeHelper]::GetChildren($part)) {
+                if ($child -is [Windows.UIElement]) { Get-SetupWords $child }
+            }
+        }
+        function Reset-SetupCase {
+            if ($script:setupProbe.Case.Reply) { [void]$script:setupProbe.Case.Reply.TrySetCanceled() }
+            $script:step = $script:test = $script:dl = $script:speedTest = $script:testSettings = $script:testCts = $null
+            $script:setupBusy = $script:setupFollow = $script:forgeEnded = $script:quitting = $script:trayOn = $script:workQuestion = $false
+            $script:staleTicks = 0; $script:upd = 'current'; $script:state = 'Stopped'; $script:RepoDir = ''
+            $script:setupSim = @{ 'NVIDIA driver' = 'found' }; $script:gitExe = 'git.exe'
+            $script:testRows = @(); Show-TestRows; $ui.SetupUseBtn.Visibility = 'Collapsed'; $ui.SetupLog.Clear()
+            $script:setupProbe.Hw.Maker = 'nvidia'
+            $ui.StartBtn.IsEnabled = $true
+            $script:setupProbe.Case = @{ Free = 100; Users = 0; Lookups = 0; Prompts = 0; Writes = 0; Starts = 0; Backups = 0
+                Closes = 0; Ends = 0; Stops = 0; Saves = 0; Servers = 0; Chat = 0; Checks = 0; Speed = 0
+                Tools = 0; Asked = 0; Proofs = 0; Offers = 0; Shown = 0; Waits = 0; Held = 0; Cleanups = 0
+                Pointers = 0; Archives = 0; Ticks = 0; OtherStops = 0 }
+            $script:ProgramsDir = $script:setupProbe.Programs
+            Show-Page 'Setup'; Update-Setup
+        }
+
+        # The process can outlive Stop. Its last line arrives on exit. A positive wait records a
+        # blocking call without ever sleeping. The port owner can change independently of the child.
+        function Start-SetupCase([string]$mode) {
+            $script:testCtx = 4096
+            Reset-SetupCase
+            $c = $script:setupProbe.Case; $c.Mode = $mode; $c.Code = if ($mode -eq 'tools') { 200 } else { 403 }
+            $c.Child = [pscustomobject]@{ Id = 42; HasExited = $false; StartTime = $script:setupProbe.Now }
+            $c.Child | Add-Member ScriptMethod WaitForExit {
+                param($ms) if ($null -eq $ms -or $ms -ne 0) { $script:setupProbe.Case.Waits++ }; return $this.HasExited
+            }
+            $c.Other = [pscustomobject]@{ Id = 76; HasExited = $false; Stops = 0 }
+            $c.Other | Add-Member ScriptMethod Kill { $this.Stops++ }
+            $c.Owner = if ($mode -eq 'foreign') { $c.Other } else { $c.Child }
+            $script:testRunner = $r = [pscustomobject]@{ P = $null; Running = $false; ExitCode = 0; Starts = 0; Stops = 0; Drains = 0
+                Lines = [Collections.Concurrent.ConcurrentQueue[string]]::new() }
+            $r | Add-Member ScriptMethod Start {
+                param($exe, $given, $dir, $inputText, $clean)
+                $c = $script:setupProbe.Case; $this.Starts++
+                $c.Isolated = $exe -ceq $script:ServerExe -and $dir -ceq (Split-Path $exe) -and -not $inputText -and
+                    ($given -join '|') -ceq "-m|$($ui.ModelBox.SelectedItem.Path)|--host|127.0.0.1|--port|18432|-c|4096|-lv|4|--no-agent" -and
+                    $clean.ContainsKey('LLAMA_API_KEY') -and -not @($clean.Values | Where-Object { $null -ne $_ }).Count
+                if ($c.Mode -eq 'unbound') {
+                    $this.P = [pscustomobject]@{}
+                    $this.P | Add-Member ScriptProperty HasExited { throw 'No associated process.' }
+                }
+                if ($c.Mode -in 'no-child','unbound') { throw 'No child started.' }
+                $this.P = $c.Child; $this.Running = $true
+            }
+            $r | Add-Member ScriptMethod Exit {
+                if (-not $this.Running) { return }
+                $this.P.HasExited = $true; $this.Running = $false; $this.Lines.Enqueue('last test line')
+            }
+            $r | Add-Member ScriptMethod Stop {
+                $this.Stops++; $c = $script:setupProbe.Case
+                if (-not $this.Running) { return }
+                if ($c.Mode -eq 'stop-error' -and $this.Stops -eq 1) { throw 'Stop refused.' }
+                if (-not $c.HoldStop) { $this.Exit() }
+            }
+            $r | Add-Member ScriptMethod TryWaitOutput {
+                param($ms) if ($ms -ne 0) { $script:setupProbe.Case.Waits++ }
+                if ($this.Running) { return $false }
+                $this.Drains++; return $true
+            }
+            $r | Add-Member ScriptMethod WaitOutput { param($ms) [void]$this.TryWaitOutput($ms) }
+            $c.HoldStop = $mode -in 'wait','compete','timeout','retry','stop-error','cancel','failed','quit','quit-running','veto'
+            $script:setupProbe.Window.Closed = 0
+            Invoke-SetupClick $ui.SetupTestBtn
+            $c.Record = $script:lastLaunch; $c.Attempt = $script:test
+            Invoke-SetupTick
+        }
+        function Complete-SetupReply([string]$answer = 'hello', [int]$code = 200, [switch]$AfterExit) {
+            $c = $script:setupProbe.Case
+            if ($c.Reply) {
+                $response = [Net.Http.HttpResponseMessage]::new([Net.HttpStatusCode]$code)
+                $script:setupProbe.Owned.Add($response)
+                $response.Content = [Net.Http.StringContent]::new('{"choices":[{"message":{"content":"' + $answer + '"}}]}')
+                $c.Reply.SetResult($response)
+                if ($AfterExit) {
+                    # The process can die between the timer's Running check and the reply handler.
+                    $script:testRunner.Exit()
+                    Receive-TestAnswer $c.Attempt
+                }
+            }
+            Invoke-SetupTick
+        }
+        function Test-SetupOffer {
+            return [bool]($script:testSettings -or $ui.SetupUseBtn.Visibility -eq 'Visible' -or $ui.SetupText.Text -match 'test passed' -or
+                $script:testRows.Name -contains 'Starting settings for this computer')
+        }
+        function Test-SetupHeld {
+            return ($script:testRunner.Running -and [object]::ReferenceEquals($script:testRunner.P, $script:setupProbe.Case.Child) -and
+                $script:test -and [object]::ReferenceEquals($script:test.Record, $script:setupProbe.Case.Record) -and
+                $script:setupBusy -and (Test-WorkRuns) -and (Test-SetupRuns) -and -not $script:staleTicks -and
+                -not $ui.SetupTestBtn.IsEnabled -and -not $ui.SpeedTestBtn.IsEnabled -and -not (Test-SetupOffer) -and
+                $ui.SetupText.Text -notmatch 'ended without a result')
+        }
+
+        $edges = @{
+            'Get-Hardware' = { $script:setupProbe.Hw }
+            'Get-SetupTools' = { param($hw)
+                function Get-Process { [pscustomobject]@{ Path = 'pwsh.exe' } }
+                & $script:setupProbe.Real['Get-SetupTools'] $hw
+            }
+            'Get-WebView2Version' = { '120.0' }
+            'Get-VcEnvironment' = { @{ __VsPath = 'made-up'; VCToolsVersion = '14.0' } }
+            'Get-VsWithoutCpp' = { '' }
+            'Find-Tool' = { param($exe) if ($exe -ne 'glslc.exe') { $exe } }
+            'Get-ToolLine' = { 'version 12.0' }
+            'Get-ToolOutput' = { $script:setupProbe.Unexpected++ }
+            'Test-ProgramFile' = { param($path) $path.StartsWith($script:setupProbe.Root + '\', [StringComparison]::OrdinalIgnoreCase) }
+            'Test-ProgramsSeeGpu' = { param($exe, $backend) $script:setupProbe.Case.Gpu = $backend; return $false }
+            'Get-ProgramsUsers' = { if ($script:setupProbe.Case.Users) { [pscustomobject]@{ Id = 19; ProcessName = 'busy' } } }
+            'Get-FreeGB' = { $script:setupProbe.Case.Free }
+            'Get-BuildFolderUsers' = { }
+            'Get-BuiltVersion' = { }
+            'Backup-Programs' = { $script:setupProbe.Case.Backups++ }
+            'Invoke-GitText' = { 'v1.0.0' }
+            'Set-Upd' = { param($state) $script:upd = $state }
+            'Add-UpdLog' = { param($line) $script:setupProbe.Case.Log += "$line " }
+            'Update-ProcessPath' = { $script:setupProbe.Case.Checks++ }
+            'Start-Steps' = { param($list)
+                $c = $script:setupProbe.Case; $c.Starts++; $c.Steps = [object[]]$list
+            }
+            'Confirm-User' = { param($text, $title)
+                $c = $script:setupProbe.Case
+                if ($title -eq 'Close') { $c.Closes++; return -not $c.Veto }
+                $c.Prompts++; $c.Question = $text; $c.Modal = $script:workQuestion
+                $c.Card = (Get-SetupWords) -join ' '
+                if ($c.Change) { & $c.Change }
+                return [bool]$c.Yes
+            }
+            'Save-Settings' = { $script:setupProbe.Case.Saves++ }
+            'Get-ModelsData' = { $script:setupProbe.Catalog }
+            'Get-ModelOwnerSnapshot' = { $script:setupProbe.Catalog }
+            'Start-Server' = { $script:setupProbe.Case.Servers++; $script:state = 'Loading' }
+            'Stop-Server' = { $script:setupProbe.Case.Stops++; $script:state = 'Stopped' }
+            'Open-Chat' = { $script:setupProbe.Case.Chat++ }
+            'Show-Chat' = { $script:setupProbe.Case.Chat++ }
+            'Confirm-LaunchMemory' = { $script:setupProbe.Case.Speed++; return $false }
+            'Get-FreePort' = { 18432 }
+            'Get-LargestPrograms' = { }
+            'Test-ServerOption' = { param($exe, $option) $option -ceq '--no-agent' -and -not $script:setupProbe.Case.OldProgram }
+            'Get-MemoryFacts' = { [MemoryFacts]::new() }
+            'Get-LlamaHealth' = { param($port) if ($port -eq '18432') { 'ready' } }
+            'Get-PortOwner' = { param($port)
+                $c = $script:setupProbe.Case; $c.Proofs++
+                return @{ Found = $port -eq '18432'; Proc = $c.Owner }
+            }
+            'Get-Text' = { param($url)
+                $c = $script:setupProbe.Case; $c.Tools++
+                if ($url -ceq 'http://127.0.0.1:18432/tools') { return @{ Code = $c.Code } }
+                $script:setupProbe.Unexpected++
+            }
+            'Start-TestQuestion' = { param($port)
+                $c = $script:setupProbe.Case; $c.Asked++; $c.Port = $port
+                $script:testCts = $c.Cancel = [Threading.CancellationTokenSource]::new()
+                $script:setupProbe.Owned.Add($c.Cancel)
+                $c.Reply = [Threading.Tasks.TaskCompletionSource[object]]::new()
+                return $c.Reply.Task
+            }
+            'Get-StartSettings' = { $script:setupProbe.Case.Offers++; @{ Ngl = 'auto'; Moe = '0'; Threads = 3 } }
+            # Keep the real resolver, archive selection, question and queue construction. Hold the first
+            # reply inside the transport so even a synchronous lookup has to survive dispatcher reentry.
+            'Start-ProgramsDownload' = { param($backend, [switch]$Confirmed)
+                function Test-Path {
+                    [CmdletBinding()] param([Parameter(Position = 0)]$Path, $LiteralPath, $PathType)
+                    if ($LiteralPath -in (Join-Path $env:SystemRoot 'System32\curl.exe'), (Join-Path $env:SystemRoot 'System32\tar.exe')) { return $true }
+                    Microsoft.PowerShell.Management\Test-Path @PSBoundParameters
+                }
+                function Test-UserFileBlocked($path) {
+                    return (& $script:setupProbe.Guard $path) -or $script:setupProbe.Case.Block
+                }
+                function Remove-SetupTemp { $script:setupProbe.Case.Cleanups++ }
+                function New-Item($ItemType, [switch]$Force, $Path) {
+                    $script:setupProbe.Case.Writes += @($Path).Count
+                }
+                function Invoke-RestMethod($Uri, $Headers, $TimeoutSec) {
+                    $c = $script:setupProbe.Case
+                    if ($Uri -ceq "$($script:releaseApi)/latest") {
+                        $c.Lookups++; $id = $c.Lookups
+                        if ($id -gt 2) { throw 'Repeated lookup.' }
+                        $reply = [Threading.Tasks.TaskCompletionSource[object]]::new()
+                        $tag = "v$id.0.0"
+                        $pointer = [pscustomobject]@{ name = 'nightly-tag.txt'; browser_download_url = "$($script:releaseFiles)$tag/nightly-tag.txt" }
+                        try {
+                            if ($id -eq 1 -and $c.Hold) { $c.Pending = $reply.Task; [void](& $c.Hold) }
+                            if ($id -eq 1 -and $c.Fault -eq 'late-error') { throw 'Obsolete answer.' }
+                            $reply.SetResult([pscustomobject]@{ tag_name = $tag; assets = @($pointer) })
+                            return $reply.Task.Result
+                        } finally { [void]$reply.TrySetCanceled(); $reply.Task.Dispose() }
+                    }
+                    if ($Uri -ceq "$($script:releaseFiles)v1.0.0/nightly-tag.txt" -or $Uri -ceq "$($script:releaseFiles)v2.0.0/nightly-tag.txt") {
+                        $c.Pointers++
+                        if ($c.Fault -eq 'pointer') { return 'unknown' }
+                        return 'b123'
+                    }
+                    if ($Uri -cne "$($script:releaseApi)/tags/b123") { throw 'Unknown request.' }
+                    $c.Archives++
+                    $assets = @(foreach ($name in 'llama-b123-bin-win-cuda-12.4-x64.zip','cudart-llama-bin-win-cuda-12.4-x64.zip') {
+                        [pscustomobject]@{ name = $name; size = 512MB; digest = 'sha256:' + ('ab' * 32); browser_download_url = "$($script:releaseFiles)b123/$name" }
+                    })
+                    if ($c.Fault -eq 'archive') { $assets[1].browser_download_url += '.other' }
+                    if ($c.Fault -eq 'digest') { $assets[0].digest = '' }
+                    return @{ assets = $assets }
+                }
+                & $script:setupProbe.Real['Start-ProgramsDownload'] $backend -Confirmed:$Confirmed
+            }
+        }
+        foreach ($n in 'Start-ToolInstall','Start-AllInstalls','Start-QueuedInstall','Update-TrainPage') {
+            $edges[$n] = { $script:setupProbe.Installs++ }
+        }
+        foreach ($n in 'Start-HfJob','Start-ModelDownload','Show-Note') { $edges[$n] = { $script:setupProbe.Unexpected++ } }
+        foreach ($n in 'Save-WorkspaceLayout','Save-SetupState','Update-Versions','Update-ConnectCard','Update-ModelSettingsOffer','Update-SpeedUseBtn',
+                'Set-HomeRow','Open-ModelsTab','Show-ForgeWindow','Stop-HomeMemoryWork','Update-LoadBar','Update-HfJobs','Update-DetailButtons','Update-HomeMemory','Receive-ShowSignal') {
+            $edges[$n] = { }
+        }
+
+        $box = $probe = $null
+        try {
+            if (Test-UserFileBlocked ([IO.Path]::GetTempPath())) { throw 'No test folder.' }
+            $box = [IO.Directory]::CreateTempSubdirectory('forge-setup-')
+            $root = $box.FullName
+            if (Test-UserFileBlocked $root) { throw 'Blocked test folder.' }
+            $script:setupProbe = $probe = @{
+                Guard = (Get-Item function:Test-UserFileBlocked).ScriptBlock
+                Key = [Windows.Controls.Primitives.ButtonBase].GetMethod('OnClick', [Reflection.BindingFlags]'Instance,NonPublic')
+                Root = $root; Programs = (Join-Path $root 'programs'); Case = @{}; Real = $original
+                Now = [datetime]'2026-01-01T10:00:00Z'; Installs = 0; Unexpected = 0
+                Hw = @{ Maker = 'nvidia'; GpuName = 'Test GPU'; RamGB = 32; FreeGB = 100; Offload = $true }
+                Catalog = @{ files = @{}; parts = @{} }; Owned = [Collections.Generic.List[object]]::new()
+            }
+            foreach ($n in $edges.Keys) {
+                $original[$n] = (Get-Item "function:$n" -ErrorAction Stop).ScriptBlock
+                Set-Item "function:script:$n" $edges[$n] -ErrorAction Stop
+            }
+            $script:setupFile = Join-Path $root 'preference.json'
+            $script:RepoDir = $script:ServerExe = ''; $script:ProgramsDir = $probe.Programs
+            $script:repoUrl = 'offline:source'; $script:vcEnv = @{}
+            $script:releaseApi = 'offline:releases'; $script:releaseFiles = 'offline:archives/'
+            $script:ModelsDir = [IO.Directory]::CreateDirectory((Join-Path $root 'models')).FullName
+            $script:steps = [Collections.Generic.List[object]]::new()
+            $script:task = [pscustomobject]@{ Lines = [Collections.Concurrent.ConcurrentQueue[string]]::new() }
+            $script:copyNotes = [Collections.Generic.List[object]]::new(); $script:setupRowBtns = [Collections.Generic.List[object]]::new()
+            $script:setupShown = $true; $script:mTab = ''; $script:wingetExe = ''; $script:built = $null
+            $script:dPending = $script:dSelected = $script:mShown = $script:nvidiaSmi = $script:activeTransfer = $script:downloadQuit = $null
+            $script:homeMemoryOwner = $script:homeMemoryValue = $script:speedBest = $script:lastLaunch = $null
+            $script:dQuestion = $script:startQuestion = $script:taskCancel = $script:external = $false
+            Show-Page 'Setup'
+            $ui.ModelBox.Items.Clear(); $ui.VisionChk.IsChecked = $ui.KeyChk.IsChecked = $false
+            $ui.ExtraBox.Text = ''; $ui.NglBox.Text = '7'; $ui.MoeBox.Text = '2'; $ui.ThreadsBox.Text = '5'; $ui.CtxBox.Text = '8192'
+            $probe.Window = [pscustomobject]@{ Closed = 0 }
+            $probe.Window | Add-Member ScriptMethod Close {
+                $ev = [ComponentModel.CancelEventArgs]::new(); Invoke-Closing $ev $this
+                if (-not $ev.Cancel) { $this.Closed++ }
+            }
+            $script:taskTimer = [pscustomobject]@{}
+            $script:taskTimer | Add-Member ScriptMethod Stop { $script:setupProbe.Case.Ends++ }
+            $script:timer = $script:loadProg = $script:runner = $script:testRunner = [pscustomobject]@{}
+            $script:timer | Add-Member ScriptMethod Stop { $script:setupProbe.Case.OtherStops++ }
+            Reset-SetupCase
+            $script:setupSim['WebView2 Runtime'] = 'missing'; Update-Setup
+            $sum = Get-SetupSummary $script:setupRows $false $false 0
+            Assert-Check ($sum.Step -eq 1 -and $ui.SetupText.Text.Contains('WebView2') -and $ui.SetupSourcePanel.Visibility -eq 'Collapsed' -and
+                $ui.SetupNextBtn.Visibility -eq 'Collapsed') 'M012-runtime  Setup asks for the runtime before offering programs'
+            $script:setupSim.Remove('WebView2 Runtime'); $script:setupSim['Visual Studio C++ tools'] = 'missing'
+            Update-Setup
+            $sum = Get-SetupSummary $script:setupRows $false $false 0
+            Assert-Check ($sum.Step -eq 2 -and $ui.SetupSourcePanel.Visibility -eq 'Visible' -and $ui.SetupSrcDownload.IsChecked -and
+                -not $ui.SetupSrcBuild.IsEnabled -and $ui.SetupNextBtn.IsEnabled) 'M012-programs  a missing compiler still allows ready programs'
+            $command = 'winget install --id Microsoft.VisualStudio.BuildTools -e --source winget --override "--passive --wait --add Microsoft.VisualStudio.Workload.VCTools --includeRecommended"'
+            $target = Join-Path $root 'source [one]'
+            $ui.SetupFolderBox.Text = $target
+            foreach ($layout in 'Simple','Developer','Normal') {
+                $ui["Layout$layout"].IsChecked = $true
+                $row = $script:setupRows | Where-Object Name -eq 'Visual Studio C++ tools'
+                Assert-Check ($script:workspaceLayout -eq $layout -and $row.Command -ceq $command -and ((Get-SetupWords) -join ' ').Contains($command) -and
+                    $ui.SetupFolderBox.Text -ceq $target -and $ui.SetupFolderBox.IsEnabled -and $ui.SetupSrcDownload.IsChecked -and
+                    $ui.SetupSrcDownloadText.Text -match 'CUDA') "M014-tools-$layout  Setup keeps the whole command, folder and backend"
+            }
+
+            $keptFile = Join-Path ([IO.Directory]::CreateDirectory((Join-Path $probe.Programs 'bin')).FullName) 'keep.dat'
+            [IO.File]::WriteAllText($keptFile, 'previous programs')
+            $beforeDownload = (Get-FileHash -LiteralPath $keptFile).Hash
+            # A release may answer while the user is elsewhere, even if Setup is back in front by
+            # the time the answer is read. OnClick is the radio button action for a keyboard press.
+            foreach ($fault in 'current','page','return','cover','hidden','question','backend','folder','card','source','back','late-work','late-error','duplicate','cancel','replace','quit') {
+                Reset-SetupCase
+                $ui.SetupSrcDownload.IsChecked = $true
+                $c = $probe.Case; $c.Fault = $fault
+                $c.Hold = {
+                    $p = $script:setupProbe; $c = $p.Case
+                    if ($c.Fault -in 'page','return') {
+                        Set-ShellFocus $ui.NavModels; [void]$p.Key.Invoke($ui.NavModels, $null)
+                        $c.Away = $ui.PageModels.Visibility -eq 'Visible'
+                        if ($c.Fault -eq 'return') { Set-ShellFocus $ui.NavSetup; [void]$p.Key.Invoke($ui.NavSetup, $null) }
+                    }
+                    if ($c.Fault -eq 'cover') { Open-LayoutView }
+                    if ($c.Fault -eq 'hidden') { $script:trayOn = $true }
+                    if ($c.Fault -eq 'question') { $script:workQuestion = $true }
+                    $c.Focus = [Windows.Input.FocusManager]::GetFocusedElement($win)
+                    foreach ($layout in 'Simple','Developer','Normal','Normal') {
+                        if ($c.Fault -eq 'current') { $ui["Layout$layout"].IsChecked = $true }
+                        Invoke-SetupTick
+                        $c.Ticks++
+                        if ((Test-WorkRuns) -and (Test-SetupRuns) -and -not $c.Pending.IsCompleted -and $c.Lookups -eq 1 -and
+                            -not ($c.Prompts -or $c.Writes -or $c.Starts -or $c.Cleanups -or $script:staleTicks) -and
+                            $ui.SetupNextBtn.Content -eq 'Cancel' -and $ui.SetupNextBtn.Visibility -eq 'Visible') { $c.Held++ }
+                    }
+                    switch ($c.Fault) {
+                        'backend' { $p.Hw.Maker = 'amd' }
+                        'folder' { $script:ProgramsDir = Join-Path $p.Root 'other' }
+                        'card' { $ui.SetupSourcePanel.Visibility = 'Collapsed' }
+                        'late-work' { $script:speedTest = @{ Other = $true } }
+                        'source' { $ui.SetupSrcBuild.IsChecked = $true }
+                        'back' { $ui.SetupSrcBuild.IsChecked = $true; $ui.SetupSrcDownload.IsChecked = $true }
+                        'late-error' { $ui.SetupSrcBuild.IsChecked = $true; $ui.SetupText.Text = 'New choice' }
+                        'duplicate' { Start-ProgramsDownload 'cuda' }
+                        'cancel' { Invoke-SetupClick $ui.SetupNextBtn }
+                        'replace' { Invoke-SetupClick $ui.SetupNextBtn; Invoke-SetupClick $ui.SetupNextBtn }
+                        'quit' { Invoke-Quit $p.Window }
+                    }
+                }
+                Invoke-SetupClick $ui.SetupNextBtn
+                Invoke-SetupTick; Invoke-SetupTick
+                $counts = "lookups $($c.Lookups), questions $($c.Prompts), writes $($c.Writes), queues $($c.Starts)"
+                if ($fault -in 'current','page') {
+                    Assert-Check ($c.Held -eq 4 -and $ui.SetupText.Text -notmatch 'ended without a result') "M013-wait-$fault  both gates hold for four ticks ($counts)"
+                }
+                $quiet = $c.Ticks -eq 4 -and -not ($c.Writes -or $c.Starts -or $c.Cleanups -or $script:dl)
+                if ($fault -eq 'current') {
+                    Assert-Check ($c.Lookups -eq 1 -and $c.Pointers -eq 1 -and $c.Archives -eq 1 -and $c.Prompts -eq 1 -and $c.Modal -and
+                        $quiet -and -not (Test-WorkRuns) -and $ui.SetupSrcDownload.IsChecked) "M013-decline  one explicit request and no change ($counts)"
+                    Assert-Check ($c.Card -and $c.Card.Contains('llama-b123-bin-win-cuda-12.4-x64.zip') -and
+                        $c.Card.Contains('cudart-llama-bin-win-cuda-12.4-x64.zip') -and $c.Card.Contains($probe.Programs) -and
+                        $c.Card -match '1[., ]?024 MB|1([.,]0)? GB' -and $c.Card -match '3([.,]0)? GB|3[., ]?072 MB') 'M013-card  Setup shows both archives, size, destination and space before asking'
+                } elseif ($fault -in 'page','return','cover','hidden','question') {
+                    $same = [object]::ReferenceEquals($c.Focus, [Windows.Input.FocusManager]::GetFocusedElement($win))
+                    Assert-Check ($c.Lookups -eq 1 -and -not $c.Prompts -and $quiet -and $same -and
+                        ($fault -notin 'page','return' -or $c.Away)) "M013-interrupt-$fault  no prompt or focus move ($counts)"
+                    $script:workQuestion = $script:trayOn = $false
+                    Close-LayoutView; Show-Page 'Setup'; Invoke-SetupTick
+                    $review = $ui.SetupNextBtn.IsEnabled -and $ui.SetupNextBtn.Visibility -eq 'Visible' -and $ui.SetupNextBtn.Content -eq 'Review download' -and -not $c.Prompts
+                    Invoke-SetupClick $ui.SetupNextBtn; Invoke-SetupTick
+                    Assert-Check ($review -and $c.Lookups -eq 1 -and $c.Prompts -eq 1 -and -not ($c.Starts -or $c.Writes)) "M013-review-$fault  one fresh click reviews the held answer"
+                } elseif ($fault -eq 'replace') {
+                    Assert-Check ($c.Lookups -eq 2 -and $c.Prompts -eq 1 -and $c.Question.Contains('v2.0.0') -and $quiet) "M013-replace  only the current request asks ($counts)"
+                } else {
+                    $want = [int]($fault -eq 'duplicate')
+                    Assert-Check ($c.Lookups -eq 1 -and $c.Prompts -eq $want -and $quiet -and
+                        ($fault -ne 'late-work' -or $script:speedTest.Other) -and ($fault -ne 'late-error' -or $ui.SetupText.Text -ceq 'New choice') -and
+                        ($fault -ne 'quit' -or ($probe.Window.Closed -eq 1 -and $c.Ends -eq 1 -and -not $script:downloadQuit))) "M013-old-$fault  settle only the intended request ($counts)"
+                }
+            }
+
+            # Change exactly one fact after the real question opens. A counted directory request is
+            # already a write, even if no step runs. Nothing here can create a download or launch a tool.
+            foreach ($fault in 'pointer','archive','digest','space','folder','backend','choice','back','away','users','blocked','less-space','busy','accept') {
+                Reset-SetupCase
+                $ui.SetupSrcDownload.IsChecked = $true
+                $c = $probe.Case; $c.Fault = $fault; $c.Yes = $true
+                if ($fault -eq 'space') { $c.Free = 2 }
+                $c.Change = {
+                    $p = $script:setupProbe
+                    switch ($p.Case.Fault) {
+                        'folder' { $script:ProgramsDir = Join-Path $p.Root 'another' }
+                        'backend' { $p.Hw.Maker = 'amd' }
+                        'choice' { $ui.SetupSrcBuild.IsChecked = $true }
+                        'back' { $ui.SetupSrcBuild.IsChecked = $true; $ui.SetupSrcDownload.IsChecked = $true }
+                        'away' { Show-Page 'Models' }
+                        'users' { $p.Case.Users = 1 }
+                        'blocked' { $p.Case.Block = $true }
+                        'less-space' { $p.Case.Free = 2 }
+                        'busy' { $script:speedTest = @{ Other = $true } }
+                    }
+                }
+                Invoke-SetupClick $ui.SetupNextBtn
+                $counts = "lookups $($c.Lookups), questions $($c.Prompts), writes $($c.Writes), queues $($c.Starts)"
+                if ($fault -eq 'accept') {
+                    Assert-Check ($c.Lookups -eq 1 -and $c.Prompts -eq 1 -and $c.Modal -and $c.Writes -eq 2 -and $c.Starts -eq 1 -and
+                        $c.Question.Contains('llama-b123-bin-win-cuda-12.4-x64.zip') -and $c.Question.Contains('cudart-llama-bin-win-cuda-12.4-x64.zip') -and
+                        $script:dl.Backend -eq 'cuda' -and $c.Steps.Count -eq 4 -and $c.Steps[0].Show -ceq 'download llama-b123-bin-win-cuda-12.4-x64.zip' -and
+                        $c.Steps[1].Show -ceq 'download cudart-llama-bin-win-cuda-12.4-x64.zip') "M013-accept  one confirmed CUDA queue ($counts)"
+                } else {
+                    $asks = [int]($fault -notin 'pointer','archive','digest','space')
+                    Assert-Check ($c.Lookups -eq 1 -and $c.Pointers -eq 1 -and $c.Archives -eq [int]($fault -ne 'pointer') -and
+                        $c.Prompts -eq $asks -and -not ($c.Cleanups -or $c.Writes -or $c.Starts -or $script:dl) -and
+                        ($fault -ne 'busy' -or $script:speedTest.Other)) "M013-consent-$fault  refuse before the first write ($counts)"
+                }
+            }
+
+            # Run the queue's file check only. Neither archive exists. A mismatch must not advance the index.
+            & {
+                function Get-Item($LiteralPath) { [pscustomobject]@{ Length = $observedSize } }
+                function Get-FileHash($LiteralPath, $Algorithm) {
+                    if ($Algorithm -eq 'SHA256' -and $LiteralPath -ceq (Join-Path $script:dl.Dir $script:dl.Assets[0].name)) {
+                        [pscustomobject]@{ Hash = $observedHash }
+                    }
+                }
+                foreach ($fact in 'size','checksum','match') {
+                    $observedSize = if ($fact -eq 'size') { 512MB - 1 } else { 512MB }
+                    $observedHash = if ($fact -eq 'checksum') { '00' * 32 } else { 'AB' * 32 }
+                    $ok = $false
+                    if ($c.Steps.Count -eq 4 -and $c.Steps[0].Ok) {
+                        try { & $c.Steps[0].Ok; $ok = $fact -eq 'match' }
+                        catch { $ok = ($fact -eq 'size' -and $_ -match 'wrong size') -or ($fact -eq 'checksum' -and $_ -match 'does not match its checksum') }
+                    }
+                    Assert-Check ($ok -and $script:dl.Index -eq [int]($fact -eq 'match')) "M013-file-$fact  advance only for the exact size and digest"
+                }
+            }
+            Assert-Check ((Test-Path -LiteralPath $keptFile) -and (Get-FileHash -LiteralPath $keptFile).Hash -ceq $beforeDownload) 'M013-kept  consent and archive checks preserve existing bytes'
+
+            # Only a rename of bin.new fails. The first move and any rollback move the actual
+            # folders. An unexpected occupant is also ours, but the installer must leave it alone.
+            foreach ($fault in 'restore','occupied','in-use','gpu') {
+                Reset-SetupCase
+                $script:ProgramsDir = Join-Path $root $fault
+                $bin = Join-Path $script:ProgramsDir 'bin'; $new = Join-Path $script:ProgramsDir 'bin.new'
+                $old = Join-Path $script:ProgramsDir 'bin.before'
+                foreach ($dir in $bin, $new) { [void][IO.Directory]::CreateDirectory($dir) }
+                $file = Join-Path $bin 'llama-server.exe'; $backup = Join-Path $old 'llama-server.exe'
+                [IO.File]::WriteAllText($file, 'old'); [IO.File]::WriteAllText((Join-Path $new 'llama-server.exe'), 'new')
+                $digest = (Get-FileHash -LiteralPath $file).Hash
+                $script:dl = @{ Backend = 'cuda'; Release = 'v1.0.0'; Tag = 'b123' }; $script:setupBusy = $true
+                $c = $probe.Case; $c.Users = [int]($fault -eq 'in-use'); $c.Moves = 0
+                & {
+                    function Move-Item($LiteralPath, $Destination) {
+                        $c.Moves++
+                        if ($LiteralPath -eq $new -and $fault -in 'restore','occupied') {
+                            if ($fault -eq 'occupied') { [void][IO.Directory]::CreateDirectory($bin); [IO.File]::WriteAllText($file, 'other') }
+                            throw 'Second move refused.'
+                        }
+                        Microsoft.PowerShell.Management\Move-Item -LiteralPath $LiteralPath -Destination $Destination -ErrorAction Stop
+                    }
+                    Complete-ProgramsDownload
+                }
+                $free = -not ((Test-WorkRuns) -or (Test-SetupRuns) -or $script:dl -or $c.Starts -or $c.Prompts)
+                $kept = if ($fault -in 'occupied','gpu') { $backup } else { $file }
+                $intact = (Test-Path -LiteralPath $kept) -and (Get-FileHash -LiteralPath $kept).Hash -ceq $digest
+                Assert-Check ($free -and $intact -and $c.Moves -eq @{ restore = 3; occupied = 2; 'in-use' = 0; gpu = 2 }[$fault]) "M013-$fault  original bytes and ownership after $($c.Moves) moves"
+                if ($fault -eq 'occupied') {
+                    Assert-Check ((Test-Path -LiteralPath $file) -and [IO.File]::ReadAllText($file) -ceq 'other' -and
+                        $ui.SetupText.Text.Contains($old) -and $ui.SetupText.Text -notmatch 'restored|nothing changed') 'M013-recovery  keep the unexpected bin and name the last working folder'
+                }
+                if ($fault -eq 'gpu') {
+                    Assert-Check ($c.Gpu -eq 'cuda' -and $ui.SetupText.Text -match 'do not see the GPU' -and
+                        $ui.SetupSrcDownload.IsChecked -and $probe.Hw.Maker -eq 'nvidia') 'M013-gpu  warn separately without changing the backend'
+                }
+            }
+
+            # Synthetic change during consent, including the question before stopping a server for
+            # a build. The two real routes end at Start-Steps. No step or callback is executed.
+            $tree = Join-Path $root 'local [source]'
+            [void][IO.Directory]::CreateDirectory((Join-Path $tree 'tools\server'))
+            foreach ($leaf in '.git','CMakeLists.txt') { [IO.File]::WriteAllText((Join-Path $tree $leaf), 'fixture') }
+            foreach ($route in 'build','clone') {
+                foreach ($fault in 'cancel','no-tool','lost-tool','wrong-backend','work-started','accept') {
+                    Reset-SetupCase
+                    $folder = if ($route -eq 'build') { $tree } else { $target }
+                    if (Test-IsRepo $folder) { $script:RepoDir = $folder }
+                    $ui.SetupFolderBox.Text = $folder; Update-Setup
+                    $ui.SetupSrcBuild.IsChecked = $true
+                    $c = $probe.Case; $c.Fault = $fault; $c.Yes = $fault -ne 'cancel'
+                    if ($route -eq 'build') { $script:state = 'Ready' }
+                    if ($fault -eq 'no-tool') { $script:gitExe = '' }
+                    $c.Change = {
+                        switch ($script:setupProbe.Case.Fault) {
+                            'work-started' { $script:speedTest = @{ Other = $true } }
+                            'wrong-backend' { $script:setupProbe.Hw.Maker = 'amd' }
+                            'lost-tool' { $script:gitExe = '' }
+                        }
+                    }
+                    Invoke-SetupClick $ui.SetupNextBtn
+                    $builds = @($c.Steps | Where-Object { $_.Show -like 'cmake --build *' }).Count
+                    $clones = @($c.Steps | Where-Object { $_.Args -contains 'clone' }).Count
+                    $counts = "questions $($c.Prompts), clones $clones, builds $builds, backups $($c.Backups), stops $($c.Stops)"
+                    $ok = $ui.SetupFolderBox.Text -ceq $folder -and $ui.SetupFolderBox.IsEnabled -eq ($route -eq 'clone') -and
+                        $ui.SetupSrcBuild.IsChecked -and -not $c.Lookups -and $c.Prompts -eq [int]($fault -ne 'no-tool') -and
+                        ($fault -eq 'no-tool' -or $c.Modal)
+                    if ($fault -eq 'accept') {
+                        $ok = $ok -and $c.Starts -eq 1 -and $script:setupFollow -and $(if ($route -eq 'build') {
+                            $builds -eq 1 -and -not $clones -and $c.Backups -eq 1 -and $c.Stops -eq 1 -and
+                            $c.Steps[0].Args -contains $tree -and $c.Steps[0].Args -contains '-DGGML_CUDA=ON'
+                        } else { $clones -eq 1 -and -not $builds -and $c.Steps[0].Args[-1] -ceq $target -and -not (Test-Path -LiteralPath $target) })
+                    } else {
+                        $ok = $ok -and -not ($builds -or $clones -or $c.Starts -or $c.Backups -or $c.Stops -or $script:setupFollow) -and
+                            ($fault -ne 'no-tool' -or $c.Log -match 'Missing: Git') -and ($fault -ne 'work-started' -or $script:speedTest.Other)
+                    }
+                    Assert-Check $ok "M014-$route-$fault  Setup honors the source choice and consent ($counts)"
+                }
+            }
+
+            # Feed the Server list and Setup from the same files. The preference can decide where
+            # to open the app, but neither that preference nor a successful load is a test result.
+            Reset-SetupCase
+            $installed = [IO.Directory]::CreateDirectory((Join-Path $probe.Programs 'bin')).FullName
+            $program = Join-Path $installed 'llama-server.exe'
+            [IO.File]::WriteAllText($program, 'program marker')
+            Update-Models; Update-Setup
+            $sum = Get-SetupSummary $script:setupRows $false $true 0
+            Assert-Check ($sum.Step -eq 3 -and $ui.SetupModelPanel.Visibility -eq 'Visible' -and $ui.SetupModelsBtn.IsEnabled -and
+                $ui.SetupTestBtn.Visibility -eq 'Collapsed' -and $ui.SetupSourcePanel.Visibility -eq 'Collapsed') 'M012-zero  working programs need a first model'
+            $dirA = [IO.Directory]::CreateDirectory((Join-Path $script:ModelsDir 'first')).FullName
+            $first = Join-Path $dirA 'Orion-00001-of-00003.gguf'
+            $parts = [LaunchCheck]::ModelParts($first); $picture = Join-Path $dirA 'mmproj-Orion.gguf'
+            [IO.File]::WriteAllText($first, 'first')
+            Update-Models; Invoke-SetupClick $ui.SetupCheckBtn
+            $missing = [LaunchCheck]::Evaluate((Get-LaunchFacts 'Start'), 'model')
+            Assert-Check ($ui.ModelBox.Items.Count -eq 1 -and $ui.ModelBox.SelectedItem.Path -ceq $first -and
+                $missing.Id -contains 'model part') 'M012-server  Server retains the first part and refuses launch'
+            Assert-Check ($ui.ModelBox.SelectedItem.Label -match 'missing|incomplete|1 of 3' -and $ui.SetupTestBtn.Visibility -eq 'Collapsed' -and
+                ($ui.SetupNextBtn.Visibility -ne 'Visible' -or $ui.SetupNextBtn.Content -ne 'Open the Server page') -and
+                ((Get-SetupWords) -join ' ') -match 'missing|incomplete|1 of 3') 'M012-split  Setup explains the missing parts and offers no Test'
+            foreach ($path in $parts[1],$parts[2],$picture) { [IO.File]::WriteAllText($path, 'part') }
+            $ui.VisionChk.IsChecked = $true; Update-Models
+            [IO.File]::Move($picture, "$picture.away")
+            Invoke-SetupClick $ui.SetupCheckBtn
+            $missing = [LaunchCheck]::Evaluate((Get-LaunchFacts 'Start'), 'model')
+            Assert-Check ($ui.ModelBox.SelectedItem.Mmproj -ceq $picture -and $missing.Id -contains 'picture file') 'M012-images  Server keeps its required picture check'
+            Assert-Check ($ui.SetupTestBtn.Visibility -eq 'Collapsed' -and ((Get-SetupWords) -join ' ') -match 'picture file|projector|mmproj|image support') 'M012-projector  Setup explains a missing required picture file'
+            [IO.File]::Move("$picture.away", $picture)
+            & $original['Save-SetupState'] '4' $true
+            $preference = Get-SetupState
+            New-LaunchRecord 'SetupTest' 'prior load' $null; Set-LaunchResult 'SetupTest' 'ready'
+            Update-Models; Update-Setup
+            $sum = Get-SetupSummary $script:setupRows $false $true 1
+            Assert-Check ($preference.done -and -not (Test-SetupWanted '' $preference) -and (Test-SetupWanted '' $null) -and
+                $sum.Step -eq 4 -and -not (Test-SetupOffer) -and -not [LaunchCheck]::Evaluate((Get-LaunchFacts 'Start'), 'model').Count) 'M012-home  done keeps Home startup and Server needs no Setup pass'
+            Assert-Check ($sum.Next -ne 'Server' -and $ui.SetupTestBtn.IsEnabled -and $ui.SetupTestBtn.Visibility -eq 'Visible' -and
+                ((Get-SetupWords) -join ' ') -match 'Test this model' -and ((Get-SetupWords) -join ' ') -match 'Orion') 'M012-one  name the actual model and offer Test until it passes'
+
+            foreach ($mode in 'no-child','unbound','foreign','tools','empty','refused','unanswered','port-changed','gone','immediate') {
+                Start-SetupCase $mode
+                $c = $probe.Case; $r = $script:testRunner
+                switch ($mode) {
+                    'empty' { Complete-SetupReply '   ' }
+                    'refused' { Complete-SetupReply 'hello' 503 }
+                    'unanswered' { $probe.Now = $probe.Now.AddSeconds(181); Invoke-SetupTick }
+                    'port-changed' { $c.Owner = $c.Other; Complete-SetupReply }
+                    'gone' { Complete-SetupReply -AfterExit }
+                    'immediate' { Complete-SetupReply }
+                }
+                $free = -not ((Test-WorkRuns) -or (Test-SetupRuns) -or $r.Running -or $c.Other.Stops)
+                if ($mode -eq 'immediate') {
+                    Assert-Check ($r.Starts -eq 1 -and $c.Isolated -and $c.Tools -eq 1 -and $c.Asked -eq 1 -and $c.Port -eq 18432 -and
+                        $c.Record.Result -eq 'ready' -and $r.Stops -eq 1 -and $free -and $c.Cancel.IsCancellationRequested -and
+                        $ui.SetupText.Text -match 'test passed' -and $ui.SetupUseBtn.Visibility -eq 'Visible') 'M016-fast  one isolated server, tools off, reply and exit during Stop'
+                    Assert-Check ($c.Proofs -ge 2 -and $r.Drains -eq 1 -and -not $c.Waits -and $ui.SetupLog.Text.Contains('last test line')) 'M016-drain  verify the port again and drain the final output without waiting'
+                    continue
+                }
+                $expected = if ($mode -in 'no-child','unbound') { 'nostart' } elseif ($mode -eq 'foreign') { 'other' } else { 'ready' }
+                $questions = [int]($mode -in 'empty','refused','unanswered','port-changed','gone')
+                Assert-Check ($r.Starts -eq 1 -and $c.Record.Result -eq $expected -and $free -and -not (Test-SetupOffer) -and
+                    ($mode -in 'no-child','unbound','gone' -or ($r.Stops -eq 1 -and $c.Child.HasExited)) -and
+                    $script:testRows.State -contains 'failed' -and $c.Asked -eq $questions -and ($mode -ne 'port-changed' -or $c.Proofs -ge 2) -and
+                    ($mode -ne 'tools' -or $c.Tools -eq 1)) "M016-$mode  no success or settings, only the owned process stops"
+                if ($mode -eq 'empty') {
+                    Invoke-SetupClick $ui.SetupCheckBtn
+                    Assert-Check ($c.Checks -eq 1 -and $ui.SetupText.Text -match 'failed|did not answer|empty' -and
+                        ((Get-SetupWords) -join ' ') -match 'Retry' -and -not (Test-SetupOffer)) 'M012-retry  Check again retains the failed answer and offers Retry'
+                }
+            }
+
+            # Observe publication, including an offer that appears and disappears between ticks.
+            $visible = [ComponentModel.DependencyPropertyDescriptor]::FromProperty([Windows.UIElement]::VisibilityProperty, $ui.SetupUseBtn.GetType())
+            $observe = [EventHandler]{
+                if ($ui.SetupUseBtn.Visibility -eq 'Visible') {
+                    $script:setupProbe.Case.Shown++
+                    if ($script:testRunner.Running) { $script:setupProbe.Case.Early = $true }
+                }
+            }
+            $visible.AddValueChanged($ui.SetupUseBtn, $observe)
+            try {
+                foreach ($mode in 'wait','compete','cancel','failed','timeout','retry','stop-error','quit','quit-running','veto') {
+                    Start-SetupCase $mode
+                    $c = $probe.Case; $r = $script:testRunner
+                    if ($mode -eq 'cancel') { Invoke-SetupClick $ui.SetupNextBtn }
+                    elseif ($mode -eq 'failed') { Complete-SetupReply ' ' }
+                    elseif ($mode -eq 'quit-running') { Invoke-Quit $probe.Window }
+                    else { Complete-SetupReply }
+                    $stopping = $probe.Now
+                    if ($mode -in 'quit','veto') { Invoke-Quit $probe.Window }
+                    if ($mode -in 'wait','cancel') { Invoke-SetupClick $ui.SetupNextBtn; Invoke-SetupClick $ui.SetupNextBtn }
+                    if ($mode -in 'cancel','quit-running') { Complete-SetupReply }
+                    foreach ($i in 1..4) {
+                        Invoke-SetupTick
+                        if ((Test-SetupHeld) -and $r.Stops -eq 1 -and -not ($c.Ends -or $c.Shown -or $c.Waits -or $r.Drains) -and
+                            $ui.SetupText.Text -match 'stopping|could not stop|failed to stop') { $c.Held++ }
+                    }
+                    $counts = "held $($c.Held), starts $($r.Starts), stops $($r.Stops), offers shown $($c.Shown), ends $($c.Ends)"
+                    Assert-Check ($c.Held -eq 4 -and $c.Cancel.IsCancellationRequested -and $c.Asked -eq 1 -and $r.Starts -eq 1 -and
+                        (Get-SetupReport) -notmatch 'test passed|Starting settings for' -and -not ($script:downloadQuit -or $ui.QuitNotice.Tag) -and
+                        $ui.QuitNotice.Visibility -ne 'Visible') "M016-wait-$mode  hold the process and both gates ($counts)"
+                    if ($mode -eq 'compete') {
+                        Invoke-SetupClick $ui.SpeedTestBtn; Invoke-SetupClick $ui.SetupTestBtn
+                        Assert-Check ($r.Starts -eq 1 -and $r.Stops -eq 1 -and -not $c.Speed -and (Test-SetupHeld) -and
+                            [object]::ReferenceEquals($script:lastLaunch, $c.Record)) "M016-compete  refuse Test and Speed while stopping (starts $($r.Starts), speed $($c.Speed))"
+                    }
+                    if ($mode -in 'timeout','retry','stop-error') {
+                        $probe.Now = $stopping.AddSeconds(14); Invoke-SetupTick
+                        if ($mode -eq 'timeout') {
+                            Assert-Check ((Test-SetupHeld) -and $script:testRows.State -notcontains 'failed') 'M016-grace  keep waiting before the stop deadline'
+                        }
+                        $probe.Now = $stopping.AddSeconds(15); Invoke-SetupTick
+                        $retry = @($ui.SetupNextBtn, $ui.SetupTestBtn | Where-Object { $_.Visibility -eq 'Visible' -and $_.IsEnabled -and $_.Content -match 'Retry' })
+                        Assert-Check ($r.Running -and $r.Stops -eq 1 -and (Test-WorkRuns) -and (Test-SetupRuns) -and -not (Test-SetupOffer) -and
+                            $retry.Count -eq 1 -and $script:testRows.State -contains 'failed') "M016-$mode  after 15 seconds show failed stop and Retry while retaining ownership"
+                        if ($mode -eq 'retry') {
+                            Invoke-SetupClick $(if ($retry.Count) { $retry[0] } else { $ui.SetupTestBtn })
+                            Assert-Check ($r.Stops -eq 2 -and $r.Starts -eq 1 -and [object]::ReferenceEquals($r.P, $c.Child) -and
+                                (Test-WorkRuns) -and -not (Test-SetupOffer)) 'M016-same  Retry asks only the original live process to stop'
+                        }
+                    }
+                    if ($mode -eq 'veto') { $script:upd = 'checking'; $c.Veto = $true }
+                    $r.Exit(); Invoke-SetupTick; Invoke-SetupTick; Invoke-SetupTick
+                    $done = -not ($script:test -or $script:setupBusy -or $c.Waits -or $c.Other.Stops) -and $r.Starts -eq 1 -and $r.Drains -eq 1
+                    switch ($mode) {
+                        'wait' {
+                            Assert-Check ($done -and -not (Test-WorkRuns) -and $r.Stops -eq 1 -and $c.Record.Result -eq 'ready' -and
+                                $ui.SetupText.Text -match 'test passed' -and $ui.SetupUseBtn.Visibility -eq 'Visible') 'M016-done  finish a good answer on observed exit'
+                            Assert-Check (-not $c.Early -and $c.Offers -eq 1 -and $c.Shown -eq 1 -and
+                                [regex]::Matches($ui.SetupLog.Text, 'last test line').Count -eq 1) 'M016-once  publish and drain once despite repeated Cancel and polls'
+                        }
+                        { $_ -in 'cancel','failed','timeout','stop-error','retry' } {
+                            Assert-Check ($done -and -not (Test-WorkRuns) -and -not (Test-SetupOffer) -and -not $c.Shown -and
+                                $c.Record.Result -eq 'ready' -and $(if ($mode -eq 'cancel') { $ui.SetupText.Text -match 'cancel' } else { $script:testRows.State -contains 'failed' })) "M016-late-$mode  late exit releases work without promoting the result"
+                        }
+                        { $_ -in 'quit','quit-running' } {
+                            Assert-Check ($done -and $c.Closes -eq 1 -and $probe.Window.Closed -eq 1 -and $c.Ends -eq 1 -and
+                                $r.Stops -eq 1 -and $script:forgeEnded -and -not $c.Early -and ($mode -ne 'quit-running' -or -not $c.Shown)) "M016-$mode  confirmed Quit closes exactly once after exit"
+                        }
+                        'veto' {
+                            Assert-Check ($done -and $c.Closes -eq 2 -and -not ($probe.Window.Closed -or $c.Ends -or $script:forgeEnded) -and
+                                $script:upd -eq 'checking') 'M016-veto  Quit checks other work again after exit and honors No'
+                        }
+                    }
+                }
+            } finally { $visible.RemoveValueChanged($ui.SetupUseBtn, $observe) }
+
+            # Success belongs to one attempt. Make the same name available from a second folder
+            # as well as a different model. Choose through the real SelectionChanged handler.
+            $dirB = [IO.Directory]::CreateDirectory((Join-Path $script:ModelsDir 'second')).FullName
+            $other = Join-Path $script:ModelsDir 'Lyra.gguf'; [IO.File]::WriteAllText($other, 'second')
+            $twin = Join-Path $dirB ([IO.Path]::GetFileName($first))
+            foreach ($path in [LaunchCheck]::ModelParts($twin)) { [IO.File]::WriteAllText($path, 'part') }
+            Update-Models
+            $a = $ui.ModelBox.Items | Where-Object Path -eq $first
+            $b = $ui.ModelBox.Items | Where-Object Path -eq $other
+            $sameName = $ui.ModelBox.Items | Where-Object Path -eq $twin
+            $ui.ModelBox.SelectedItem = $a
+            Start-SetupCase 'old'; $prior = $script:test
+            Invoke-SetupClick $ui.SetupNextBtn; Complete-SetupReply
+            $ui.ModelBox.SelectedItem = $b
+            Start-SetupCase 'new'; $c = $probe.Case
+            if ($prior -and $prior.Ask.IsCompleted) { Receive-TestAnswer $prior }
+            Assert-Check ($prior -and $prior.Ask.IsCompleted -and [object]::ReferenceEquals($script:test, $c.Attempt) -and $script:test.Model -ceq $other -and
+                $script:testRunner.Running -and -not ($script:testRunner.Stops -or $c.Cancel.IsCancellationRequested -or (Test-SetupOffer))) 'M016-old  a late reply cannot stop or pass a newer attempt'
+            if ($script:test) { Invoke-SetupClick $ui.SetupNextBtn }
+            $ui.ModelBox.SelectedItem = $a
+            Start-SetupCase 'wait'; Complete-SetupReply
+            $ui.ModelBox.SelectedItem = $b; $script:testRunner.Exit(); Invoke-SetupTick
+            Assert-Check (-not (Test-SetupOffer) -and -not (Test-WorkRuns) -and $script:lastLaunch.Result -eq 'ready') 'M016-pending-change  switching models while stopping voids the pending offer'
+
+            $ui.ModelBox.SelectedItem = $a
+            Start-SetupCase 'guide'; Complete-SetupReply
+            $c = $probe.Case; $words = (Get-SetupWords) -join ' '
+            Assert-Check ($words -match 'Orion' -and $words -match 'check.*model' -and $words -match 'Start.*Ready.*Open chat.*(ask|question)' -and
+                $ui.SetupNextBtn.Content -eq 'Open the Server page' -and $ui.SetupNextBtn.Visibility -eq 'Visible') 'M016-guide  name the tested model and guide the user from Server to a question'
+            Assert-Check ($ui.PageSetup.Visibility -eq 'Visible' -and $c.Asked -eq 1 -and $script:testRunner.Starts -eq 1 -and
+                -not ($c.Servers -or $c.Chat -or $c.Saves) -and $ui.NglBox.Text -eq '7' -and
+                ($words + (Get-SetupReport)) -notmatch '(model file|files?) (were |was )?(verified|checked)') 'M016-explicit  no automatic action or file claim without a digest record'
+            foreach ($layout in 'Simple','Developer','Normal') {
+                $ui["Layout$layout"].IsChecked = $true
+                Assert-Check ($script:workspaceLayout -eq $layout -and $ui.PageSetup.Visibility -eq 'Visible' -and
+                    $ui.ModelBox.SelectedItem.Path -ceq $first -and $ui.SetupUseBtn.Visibility -eq 'Visible' -and $ui.SetupUseBtn.IsEnabled -and
+                    $ui.NglBox.Text -eq '7' -and $ui.MoeBox.Text -eq '2' -and $ui.ThreadsBox.Text -eq '5' -and $ui.CtxBox.Text -eq '8192' -and
+                    -not ($c.Saves -or $c.Servers -or $c.Chat) -and $c.Asked -eq 1) "M016-layout-$layout  keep the model and offer until Use"
+            }
+            Invoke-SetupClick $ui.SetupUseBtn
+            Assert-Check ($c.Saves -eq 1 -and $ui.NglBox.Text -ceq 'auto' -and $ui.MoeBox.Text -eq '0' -and $ui.ThreadsBox.Text -eq '3' -and
+                $ui.CtxBox.Text -eq '8192' -and -not ($c.Servers -or $c.Chat)) 'M016-use  explicit settings preserve context and start nothing'
+            Invoke-SetupClick $ui.SetupNextBtn
+            $opened = $ui.PageServer.Visibility -eq 'Visible' -and $ui.ModelBox.SelectedItem.Path -ceq $first -and -not ($c.Servers -or $c.Chat)
+            Invoke-SetupClick $ui.StartBtn
+            $loading = $script:state -eq 'Loading' -and $c.Servers -eq 1 -and $ui.PageChat.Visibility -ne 'Visible'
+            $script:state = 'Ready'; $ready = $ui.PageServer.Visibility -eq 'Visible'
+            Invoke-SetupClick $ui.OpenChatBtn
+            Assert-Check ($opened -and $loading -and $ready -and $ui.PageChat.Visibility -eq 'Visible' -and $c.Servers -eq 1 -and
+                $c.Asked -eq 1 -and $script:testRunner.Starts -eq 1) 'M016-actions  open Server, then Start, then Open chat without a second question'
+
+            $alternate = Join-Path $root 'alternate'
+            [void][IO.Directory]::CreateDirectory((Join-Path $alternate 'bin'))
+            [IO.File]::WriteAllText((Join-Path $alternate 'bin\llama-server.exe'), 'program marker')
+            foreach ($path in @($parts) + $picture) {
+                $fi = Get-Item -LiteralPath $path
+                $probe.Catalog.files[$path] = @{ repo = 'local/Orion'; size = $fi.Length; written = $fi.LastWriteTimeUtc.Ticks
+                    sha256 = (Get-FileHash -LiteralPath $path).Hash.ToLowerInvariant() }
+            }
+            $rec = $probe.Catalog.files[$first]; $expected = @{ size = $rec.size; sha = $rec.sha256 }
+            $wrong = $rec.Clone(); $wrong.sha256 = '0' * 64
+            Assert-Check ((Test-FileRecord $rec $rec.repo $expected $first) -and -not (Test-FileRecord $wrong $rec.repo $expected $first)) 'M016-digest  matching size and time cannot substitute for the digest'
+            $ui.HomeMemory.Visibility = 'Collapsed'; $passes = 0
+            foreach ($change in 'model','same-name','context','option','program-path','program-bytes','part','projector','queued-use') {
+                $ui.ModelBox.SelectedItem = $a
+                $ui.NglBox.Text = '7'; $ui.MoeBox.Text = '2'; $ui.ThreadsBox.Text = '5'
+                Start-SetupCase 'pass'; Complete-SetupReply
+                $c = $probe.Case
+                $passed = $ui.SetupUseBtn.Visibility -eq 'Visible' -and $script:testSettings -and $ui.SetupText.Text -match 'test passed' -and
+                    (Get-SetupReport) -match 'The model answered' -and $c.Record.Result -eq 'ready'
+                if ($passed -and $c.Attempt.Model -ceq $first -and $c.Asked -eq 1 -and $c.Record -eq $script:lastLaunch) { $passes++ }
+                $changedFile = $bytes = $null
+                try {
+                    switch ($change) {
+                        'model' { $ui.ModelBox.SelectedItem = $b }
+                        'same-name' { $ui.ModelBox.SelectedItem = $sameName }
+                        'context' { $script:testCtx = 2048 }
+                        'option' { $c.OldProgram = $true }
+                        'program-path' { $script:ProgramsDir = $alternate }
+                        'program-bytes' { $changedFile = $program }
+                        'part' { $changedFile = $parts[1] }
+                        'projector' { $changedFile = $picture }
+                        'queued-use' { $changedFile = $parts[2] }
+                    }
+                    if ($changedFile) {
+                        $bytes = [IO.File]::ReadAllBytes($changedFile); $stamp = [IO.File]::GetLastWriteTimeUtc($changedFile)
+                        [IO.File]::AppendAllText($changedFile, 'changed')
+                    }
+                    if ($change -notin 'model','same-name','queued-use') { Invoke-SetupClick $ui.SetupCheckBtn }
+                    if ($change -ne 'queued-use') {
+                        $cleared = -not (Test-SetupOffer) -and $script:testRows.Name -notcontains 'The model answered'
+                        $report = Get-SetupReport
+                        Update-HomeParts
+                        $homeLoad = $ui.HomeDone1.Text -eq 'Last load for the test of Setup' -and $ui.HomeDoneText1.Text -match 'The model was loaded'
+                        Assert-Check ($passed -and $cleared -and $homeLoad -and $report -notmatch 'test passed|The model answered|Starting settings for' -and
+                            ((Get-SetupWords) -join ' ') -notmatch 'test passed|The model answered|Starting settings for' -and
+                            ($change -ne 'model' -or $ui.ModelBox.SelectedItem.Path -ceq $other) -and
+                            ($change -ne 'same-name' -or ($a.Name -ceq $sameName.Name -and $ui.ModelBox.SelectedItem.Path -ceq $twin))) "M016-clear-$change  invalidate Setup, report and offer before the next tick, keeping only the load on Home"
+                    }
+                    Invoke-SetupClick $ui.SetupUseBtn
+                    Assert-Check ($passed -and -not $c.Saves -and $ui.NglBox.Text -eq '7' -and $ui.MoeBox.Text -eq '2' -and $ui.ThreadsBox.Text -eq '5' -and
+                        -not (Test-SetupOffer)) "M016-use-$change  a queued Use cannot apply stale settings"
+                } finally {
+                    if ($changedFile -and $bytes) { [IO.File]::WriteAllBytes($changedFile, $bytes); [IO.File]::SetLastWriteTimeUtc($changedFile, $stamp) }
+                }
+            }
+
+            Assert-Check ($passes -eq 9) "M016-baseline  each invalidation begins with a passed test of the selected model ($passes of 9)"
+            Assert-Check ($probe.Installs -eq 0 -and $probe.Unexpected -eq 0) "Setup starts no training, install, model download or probe ($($probe.Installs), $($probe.Unexpected))"
+        } catch {
+            Assert-Check $false "Setup fixture error at line $($_.InvocationInfo.ScriptLineNumber) ($($_.Exception.GetType().Name))"
+        } finally {
+            try {
+                if ($box -and $original.Count -eq $edges.Count) {
+                    Close-LayoutView -Leave
+                    if ($probe.Case.Reply) { [void]$probe.Case.Reply.TrySetCanceled() }
+                    $script:setupProbe.Case = @{}
+                    foreach ($n in 'Show-Page','Update-CommandLine','Update-Home') {
+                        $original[$n] = (Get-Item "function:$n").ScriptBlock
+                        Set-Item "function:script:$n" { }
+                    }
+                    Set-WorkspaceLayout $savedVars.workspaceLayout
+                    $ui.ModelBox.Items.Clear(); foreach ($m in $items) { [void]$ui.ModelBox.Items.Add($m) }
+                    $ui.ModelBox.SelectedIndex = $selection
+                    foreach ($field in $values.Keys) { $n, $prop = $field.Split('.'); $ui[$n].$prop = $values[$field] }
+                    Update-MoreEntries
+                    $ui.SetupRows.Children.Clear(); foreach ($row in $oldRows) { [void]$ui.SetupRows.Children.Add($row) }
+                    $ui.SetupTestRows.Children.Clear(); foreach ($row in $oldTests) { [void]$ui.SetupTestRows.Children.Add($row) }
+                    $ui.PageSetup.ScrollToVerticalOffset($scroll[0]); $ui.SetupRowsScroll.ScrollToVerticalOffset($scroll[1]); $ui.SetupLog.ScrollToVerticalOffset($scroll[2])
+                    foreach ($h in $heights) {
+                        if ([object]::ReferenceEquals($h[1], [Windows.DependencyProperty]::UnsetValue)) { $h[0].ClearValue([Windows.FrameworkElement]::HeightProperty) }
+                        else { $h[0].SetValue([Windows.FrameworkElement]::HeightProperty, $h[1]) }
+                    }
+                    [Windows.Input.FocusManager]::SetFocusedElement($win, $focus)
+                }
+            } finally {
+                foreach ($n in $original.Keys) { Set-Item "function:script:$n" $original[$n] }
+                foreach ($n in $names) {
+                    if ($savedVars.ContainsKey($n)) { Set-Variable -Scope Script -Name $n -Value $savedVars[$n] }
+                    else { Remove-Variable -Scope Script -Name $n -ErrorAction Ignore }
+                }
+                foreach ($owned in $probe.Owned) { $owned.Dispose() }
+                if ($box -and -not (Test-UserFileBlocked $box.FullName) -and -not ($box.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+                    Remove-Item -LiteralPath $box.FullName -Recurse -Force
+                }
+            }
+        }
+    }
+
     $lb = $ui.LogBox.Text.Length
     $script:test = [pscustomobject]@{ Port = 1 }; Start-Server; $script:test = $null
     $script:dl = [pscustomobject]@{ Backend = 'cpu' }; Start-Server; $script:dl = $null
