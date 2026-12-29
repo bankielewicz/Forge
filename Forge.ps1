@@ -9049,6 +9049,12 @@ function Test-DatasetPair($config, $ask, $answer) {
         (Test-DatasetName $answer) -and -not $ask.Equals($answer))
 }
 
+function Get-DatasetPairShape($source, $ask, $answer) {
+    if (-not (Test-DatasetPair $source.Config $ask $answer)) { return }
+    $shape = [DatasetShape]::Read($source.Columns, $true, $true, $false, $false, $ask, $answer)
+    if ($shape.Kind -ceq 'pairs' -and $ask.Equals($shape.Ask) -and $answer.Equals($shape.Answer)) { return $shape }
+}
+
 # Names from the converted tree must also be safe as URI segments.
 function Test-DatasetSegment($name) {
     return ((Test-DatasetPathComponent $name) -and -not $name.Contains('%'))
@@ -9123,6 +9129,34 @@ function Get-DatasetExpected($split) {
     if ($expected.Count -and $split.Bytes -is [long] -and $bytes -eq $split.Bytes) { return $expected }
 }
 
+function Test-DatasetRevision($revision) {
+    return ($revision -is [string] -and $revision -cmatch '^[0-9a-f]{40}\z' -and $revision -cne ('0' * 40))
+}
+
+function Get-DatasetRevisionAddress($repo) {
+    return "$script:hfSite/api/datasets/$repo/revision/refs%2Fconvert%2Fparquet"
+}
+
+# Rebuild addresses from the selected components. Neither a viewer URL nor a continuation can choose a revision.
+function Get-DatasetSuffix($source) {
+    if (-not (Test-DatasetRevision $source.Revision) -or
+        -not (Test-DatasetTarget $source.Repo $source.Config $source.Split)) { throw 'Select the split again.' }
+    return $source.Revision + '/' + [uri]::EscapeDataString($source.Config) + '/' + [uri]::EscapeDataString($source.Split)
+}
+
+function Get-DatasetMemberAddress($source, $name) {
+    if (-not (Test-DatasetLeaf $name)) { throw 'Check the file list and select the split again.' }
+    return "$script:hfSite/datasets/$($source.Repo)/resolve/$(Get-DatasetSuffix $source)/$([uri]::EscapeDataString($name))"
+}
+
+function Test-DatasetAddresses($manifest) {
+    if (-not (Test-DatasetRevision $manifest.Revision)) { return $false }
+    foreach ($file in $manifest.Files) {
+        if (-not (Get-DatasetMemberAddress $manifest $file.Name).Equals($file.Address)) { return $false }
+    }
+    return $true
+}
+
 # Prepare a request only. The caller keeps the request object with the reply for this attempt.
 function New-DatasetTree($view, $split) {
     $refusal = @{ State = 'Unavailable'; Reason = 'Select an available split with a current file list.' }
@@ -9135,15 +9169,39 @@ function New-DatasetTree($view, $split) {
     if (-not $expected) {
         return @{ State = 'Unavailable'; Reason = 'The file names or sizes of this split are incomplete or unsafe.' }
     }
-    $suffix = 'refs%2Fconvert%2Fparquet/' + [uri]::EscapeDataString($list.Config) + '/' + [uri]::EscapeDataString($split.Name)
-    $address = "$script:hfSite/api/datasets/$($list.Repo)/tree/$suffix"
     return @{
-        State = 'Pending'; Reason = ''; Request = @{ Address = $address }; Base = $address; Cursor = ''
+        State = 'Revision'; Reason = ''; Request = @{ Address = Get-DatasetRevisionAddress $list.Repo }; Cursor = ''
         View = $view; List = $list; Part = $split; Root = $root; Repo = $list.Repo; Config = $list.Config; Split = $split.Name
         Bytes = $split.Bytes; Expected = $expected; Seen = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
         Files = [Collections.Generic.SortedDictionary[string,object]]::new([StringComparer]::Ordinal)
-        Resolve = "$script:hfSite/datasets/$($list.Repo)/resolve/$suffix/"
     }
+}
+
+# Only the conversion ref can supply the commit. Reject error documents and ambiguous fields even on HTTP 200.
+function Set-DatasetRevision($tree, $request, $answer) {
+    $doc = $null
+    try {
+        if ($tree.State -cne 'Revision' -or -not [object]::ReferenceEquals($tree.Request, $request) -or
+            -not (Get-DatasetRevisionAddress $tree.Repo).Equals($request.Address) -or
+            $answer.Ok -isnot [bool] -or -not $answer.Ok -or $answer.Code -isnot [int] -or $answer.Code -ne 200 -or
+            $answer.Text -isnot [string] -or $answer.Link) { throw }
+        $doc = [Text.Json.JsonDocument]::Parse($answer.Text)
+        $fields = Get-DatasetJsonFields $doc.RootElement
+        foreach ($key in $fields.psbase.Keys) {
+            if ($key -in 'error','errors' -or ($key -in 'id','sha','datasetId' -and $key -cnotin 'id','sha','datasetId') -or
+                ($key -ceq 'datasetId' -and -not $tree.Repo.Equals($fields[$key].GetString())) -or
+                ($key -in 'private','gated','disabled' -and $fields[$key].ValueKind -ne 'False')) { throw }
+        }
+        $revision = $fields['sha'].GetString()
+        if (-not $tree.Repo.Equals($fields['id'].GetString()) -or -not (Test-DatasetRevision $revision)) { throw }
+        $tree.Revision = $revision
+        $tree.Base = "$script:hfSite/api/datasets/$($tree.Repo)/tree/$(Get-DatasetSuffix $tree)"
+        $tree.Request = @{ Address = $tree.Base }
+        $tree.State = 'Pending'
+    } catch {
+        $tree.State = 'Unavailable'; $tree.Request = $null
+        $tree.Reason = 'Forge could not verify the Parquet revision. Select the split to try again.'
+    } finally { if ($doc) { $doc.Dispose() } }
 }
 
 # Match the complete link before taking the cursor. A link never becomes a command target.
@@ -9164,7 +9222,8 @@ function Add-DatasetTreePage($tree, $request, $answer) {
     $doc = $null
     $reason = 'This reply no longer belongs to the selected split.'
     try {
-        $address = $tree.Base
+        $address = "$script:hfSite/api/datasets/$($tree.Repo)/tree/$(Get-DatasetSuffix $tree)"
+        if (-not $address.Equals($tree.Base)) { return }
         if ($tree.Cursor) { $address += '?cursor=' + $tree.Cursor }
         if (-not [object]::ReferenceEquals($tree.Request, $request) -or -not $address.Equals($request.Address) -or
             -not (Test-DatasetSource $tree.View $tree.Part) -or -not [object]::ReferenceEquals($tree.List, $tree.View.dfiles.Result) -or
@@ -9193,7 +9252,7 @@ function Add-DatasetTreePage($tree, $request, $answer) {
             if ($fields['size'].GetInt64() -ne $size -or $lfs['size'].GetInt64() -ne $size -or
                 $sha -cnotmatch '^[0-9a-fA-F]{64}\z') { return }
             $tree.Files.Add((Get-DatasetSortKey $name), [pscustomobject]@{
-                Name = $name; Size = $size; Sha = $sha.ToLowerInvariant(); Address = $tree.Resolve + [uri]::EscapeDataString($name)
+                Name = $name; Size = $size; Sha = $sha.ToLowerInvariant(); Address = Get-DatasetMemberAddress $tree $name
             })
             [void]$tree.Expected.Remove($name)
         }
@@ -9207,7 +9266,7 @@ function Add-DatasetTreePage($tree, $request, $answer) {
         $reason = 'The converted file list is missing a file of this split.'
         if ($tree.Expected.Count) { return }
         $tree.Manifest = [pscustomobject]@{
-            Root = $tree.Root; Repo = $tree.Repo; Config = $tree.Config; Split = $tree.Split
+            Root = $tree.Root; Repo = $tree.Repo; Config = $tree.Config; Split = $tree.Split; Revision = $tree.Revision
             Columns = $tree.List.Columns; License = $tree.View.Item.License; Rows = $tree.Part.Rows
             Files = @($tree.Files.Values); Bytes = $tree.Bytes
         }
@@ -9233,6 +9292,11 @@ function Get-DatasetIdentity($manifest) {
     $buffer = [IO.MemoryStream]::new()
     $writer = [IO.BinaryWriter]::new($buffer, [Text.UTF8Encoding]::new($false, $true))
     try {
+        # A legacy identity starts with a full drive path. Never reinterpret a present but invalid revision as legacy.
+        if ($manifest.PSObject.Properties['Revision'] -or ($manifest -is [Collections.IDictionary] -and $manifest.Contains('revision'))) {
+            if (-not (Test-DatasetRevision $manifest.Revision)) { return '' }
+            $writer.Write('Forge Parquet'); $writer.Write($manifest.Revision)
+        }
         $writer.Write($root); $writer.Write($manifest.Repo); $writer.Write($manifest.Config); $writer.Write($manifest.Split)
         $last = ''; $bytes = 0L
         foreach ($f in $manifest.Files) {
@@ -9351,7 +9415,8 @@ function Assert-DatasetOwner($plan) {
     $m = $plan.Manifest
     $refusal = @{ Reason = 'The folder of this split changed. Check the files again.' }
     if (-not $plan.Store.Equals($script:datasetsFile) -or -not $m.Root.Equals((Get-DatasetRoot $script:ModelsDir)) -or
-        -not $plan.Id.Equals((Get-DatasetIdentity $m)) -or
+        -not $plan.Id.Equals((Get-DatasetIdentity $m)) -or -not (Test-DatasetAddresses $m) -or
+        -not $plan.Details.Equals((Get-DatasetDetailsKey $m)) -or
         -not $plan.Dir.Equals([IO.Path]::Combine($m.Root, '_train', 'datasets', $plan.Id)) -or
         -not $plan.Dir.Equals($plan.State.Dir) -or -not $plan.State.Parts.Equals([IO.Path]::Combine($plan.Dir, 'parts')) -or
         -not $plan.State.Marker.Equals([IO.Path]::Combine($plan.State.Parts, '.forge-owner')) -or
@@ -9370,6 +9435,18 @@ function Get-DatasetMappingKey($data, $manifest) {
     return ''
 }
 
+function Get-DatasetProposal($data, $repo, $source) {
+    foreach ($choice in $data.mappings) {
+        if ($choice.repo.Equals($repo) -and $choice.config.Equals($source.Config)) {
+            return (Get-DatasetPairShape $source $choice.ask $choice.answer)
+        }
+    }
+}
+
+function Get-DatasetDetailsKey($manifest) {
+    return (ConvertTo-Json -Compress -Depth 8 -InputObject @($manifest.Rows, $manifest.License, $manifest.Columns))
+}
+
 # A new column choice blocks publication. It does not change which files belong to the prior installation.
 function Assert-DatasetEntry($plan, $data = (Get-DatasetsData -Fresh)) {
     $exists = [IO.File]::Exists($plan.Store)
@@ -9381,6 +9458,17 @@ function Assert-DatasetEntry($plan, $data = (Get-DatasetsData -Fresh)) {
 function Assert-DatasetCatalog($plan, $data = (Get-DatasetsData -Fresh)) {
     Assert-DatasetEntry $plan $data
     if (-not $plan.Mapping.Equals((Get-DatasetMappingKey $data $plan.Manifest))) { throw 'The saved split changed. Select it again.' }
+    if (($plan.Proposal -or $plan.AcceptedMapping) -and (-not $plan.Id.Equals($plan.AcceptedId) -or -not $plan.Mapping.Equals($plan.AcceptedMapping) -or
+        -not $plan.Mapping.Equals((ConvertTo-Json -Compress -InputObject @($plan.Proposal.Ask, $plan.Proposal.Answer))))) {
+        throw 'The column choice changed. Select the split again.'
+    }
+}
+
+function Test-DatasetBinding($plan, $record) {
+    if (-not $plan.Id.Equals($record.id) -or -not $plan.Manifest.Revision.Equals($record.revision)) { return $false }
+    if (-not $plan.Proposal) { return (-not $record.mapping -and -not $plan.AcceptedMapping) }
+    return ($plan.Id.Equals($record.mapping.id) -and $plan.Proposal.Ask.Equals($record.mapping.ask) -and
+        $plan.Proposal.Answer.Equals($record.mapping.answer))
 }
 
 # A file ID alone does not prove the spelling used by the trainer.
@@ -9443,6 +9531,9 @@ function Assert-DatasetBatch($op, $stepNow = $null) {
     }
     Assert-DatasetOwner $plan
     Assert-DatasetCatalog $plan
+    if ($stepNow.Writer -and -not $plan.Manifest.Files[$stepNow.Member.Index].Address.Equals($stepNow.Args[-1])) {
+        throw 'The download address changed. Select the split again.'
+    }
     $state = Measure-DatasetFiles $plan.Manifest $plan.Record $plan.Handle
     if ($state.Reason -cin $script:datasetLinkProblem, $script:unavailableDrive) { throw $state.Reason }
     if (-not $state.Owned -or $state.State -eq 'Unavailable' -or $state.Rows.Count -ne $plan.Members.Count) {
@@ -9487,6 +9578,7 @@ function Start-DatasetTransfer($plan) {
         if ($script:dPending.Download -and [object]::ReferenceEquals($script:dPending.Approved, $plan)) {
             $admission = @{ Request = $script:dPending; Plan = $plan; Folder = $plan.State.Parts }
         }
+        if ($plan.Proposal -and -not $admission) { throw 'Confirm the columns for this split first.' }
         Assert-DatasetConsent $plan $admission
         $m = $plan.Manifest
         $curl = Join-Path $env:SystemRoot 'System32\curl.exe'
@@ -9524,7 +9616,7 @@ function Start-DatasetTransfer($plan) {
             $inputPath = if ($member.Final) { $member.Target.Final } else { $member.Target.Part }
             if (-not $member.Final -and $member.Plan.Action -ne 'check') {
                 $arguments = @('--location', '--fail', '--silent', '--show-error', '--proto', '=https',
-                    '--proto-redir', '=https', '--continue-at', '-', '--output', '', $file.Address)
+                    '--proto-redir', '=https', '--continue-at', '-', '--output', '', (Get-DatasetMemberAddress $m $file.Name))
                 $list.Add((New-Step "download $($file.Name)" $curl $arguments $plan.State.Parts $null {
                     param($s)
                     if ($s.Member.Plan.Action -ne 'check') { throw 'The downloaded file has the wrong size.' }
@@ -9734,6 +9826,7 @@ function Complete-DatasetPublication($op) {
         Assert-DatasetQueue $op
         $saved = Get-DatasetInstallation $manifest.Repo $manifest.Config $manifest.Split $manifest $plan.Handle
         if (-not $saved.Installed -or -not $saved.Ready -or -not $plan.Id.Equals($saved.Id) -or
+            -not (Test-DatasetBinding $plan $saved.Record) -or
             (Get-ModelCatalogBytes $plan.Store) -cne $plan.SavedBytes) { return }
         foreach ($member in $plan.Members) {
             if (-not $member.Checked.Proof.Matches($member.Target.Final)) { return }
@@ -9859,10 +9952,8 @@ function Get-DatasetInstallation($repo, $config, $split, $manifest = $null, $han
         }
         return $state
     }
-    $pair = $null
-    foreach ($choice in $data.mappings) {
-        if ($choice.repo.Equals($repo) -and $choice.config.Equals($config)) { $pair = $choice; break }
-    }
+    # A preference can outlive many installations. Only the choice in this checked record belongs to it.
+    $pair = $record.mapping
     $state.Record = $record
     $state.Shape = [DatasetShape]::Read($record.columns, $true, $true, $false, $false, $pair.ask, $pair.answer)
     $state.Installed = $true; $state.State = 'Installed'; $state.Reason = ''
@@ -9898,6 +9989,11 @@ function Save-DatasetInstallation($manifest, $checked, $publication = $null) {
             rows = $manifest.Rows; license = $manifest.License; columns = $manifest.Columns; bytes = $manifest.Bytes; files = $files.ToArray()
         }
         $plan = $publication.Dataset
+        if ($manifest.Revision) { $record.revision = $manifest.Revision }
+        if ($plan.Proposal) {
+            if (-not $id.Equals($plan.AcceptedId) -or -not $plan.Mapping.Equals($plan.AcceptedMapping)) { return $false }
+            $record.mapping = [ordered]@{ id = $id; ask = $plan.Proposal.Ask; answer = $plan.Proposal.Answer }
+        }
         $state = Measure-DatasetFiles $manifest $record $plan.Handle
         if (-not $state.Complete) { return $false }
         foreach ($row in $state.Rows) {
@@ -9905,6 +10001,7 @@ function Save-DatasetInstallation($manifest, $checked, $publication = $null) {
         }
         if ($publication) {
             if (-not [object]::ReferenceEquals($plan.Manifest, $manifest)) { return $false }
+            $plan.StoreProof = Get-ModelFileProof $plan.Store (Get-TransferFacts $plan.Store)
             $plan.BeforeSave = Get-ModelCatalogBytes $plan.Store
             $plan.NextRecord = $record
         }
@@ -9993,7 +10090,7 @@ function ConvertFrom-DatasetInstallations($array) {
     $seen = [Collections.Generic.HashSet[object]]::new()
     foreach ($entry in $array.EnumerateArray()) {
         $fields = Get-DatasetJsonFields $entry
-        if ($fields.psbase.Count -ne 10) { throw 'Invalid saved split.' }
+        if ($fields.psbase.Count -notin 10, 11, 12) { throw 'Invalid saved split.' }
         $rows = $null
         if ($fields['rows'].ValueKind -ne 'Null') {
             $rows = $fields['rows'].GetInt64()
@@ -10010,6 +10107,17 @@ function ConvertFrom-DatasetInstallations($array) {
             id = $fields['id'].GetString(); root = $fields['root'].GetString(); repo = $fields['repo'].GetString()
             config = $fields['config'].GetString(); split = $fields['split'].GetString(); rows = $rows
             license = $fields['license'].GetString(); columns = $columns; bytes = $fields['bytes'].GetInt64(); files = $files
+        }
+        if ($fields.psbase.Count -ge 11) {
+            $record.revision = $fields['revision'].GetString()
+            if (-not (Test-DatasetRevision $record.revision)) { throw 'Invalid saved revision.' }
+        }
+        if ($fields.psbase.Count -eq 12) {
+            $pair = Get-DatasetJsonFields $fields['mapping']
+            $ask = $pair['ask'].GetString(); $answer = $pair['answer'].GetString()
+            if ($pair.psbase.Count -ne 3 -or -not $record.id.Equals($pair['id'].GetString()) -or
+                -not (Get-DatasetPairShape $record $ask $answer)) { throw 'Invalid split columns.' }
+            $record.mapping = [ordered]@{ id = $record.id; ask = $ask; answer = $answer }
         }
         if (-not $columns.Count -or $record.license -isnot [string] -or $record.license -cnotmatch '^[A-Za-z0-9._+-]{0,40}\z' -or
             -not $record.id -or -not $record.id.Equals((Get-DatasetIdentity $record)) -or
@@ -10072,12 +10180,26 @@ function Get-DatasetsData([switch]$Fresh) {
     return $record
 }
 
-function Save-DatasetsData($data, $publication = $null) {
+# Check both the object and its bytes. A first write still needs a no-overwrite move.
+function Test-DatasetStore($proof, $path, $before) {
+    if (-not (Test-ModelFileProof $proof $path)) { return $false }
+    if (-not $proof) { return (-not $before) }
+    return ((Get-ModelCatalogBytes $path) -ceq $before -and $proof.Matches($path))
+}
+
+function Save-DatasetsData($data, $publication = $null, $edit = $null) {
     $path = $script:datasetsFile
     $temp = $path + '.' + [guid]::NewGuid().ToString('N') + '.tmp'
     if (Test-CatalogWriteBlocked $path $temp) { return $false }
-    $created = $false
+    $created = $false; $writer = $null
     try {
+        # Exclude a second writer, including a reentrant action, through validation and replacement.
+        $writer = Get-OneForgeLock ('Local\Forge-Datasets-' + (Get-TransferHash $path.ToLowerInvariant()))
+        if (-not $writer) { return $false }
+        if ($edit -and $edit.View.Item.Offline -and $data.favorites -cnotcontains $edit.View.Repo) {
+            $edit.Removed = $true
+            return $false
+        }
         $json = ConvertTo-Json -InputObject $data -Depth 12 -Compress -WarningAction Stop
         $record = ConvertFrom-DatasetsData $json
         if (-not $record) { return $false }
@@ -10093,15 +10215,16 @@ function Save-DatasetsData($data, $publication = $null) {
             $plan = $publication.Dataset
             $plan.SavedBytes = [Convert]::ToBase64String($bytes)
             Assert-DatasetPublication $publication
-            if (-not $plan.Store.Equals($path) -or (Get-ModelCatalogBytes $temp) -cne $plan.SavedBytes -or
-                (Get-ModelCatalogBytes $path) -cne $plan.BeforeSave) { return $false }
+            if (-not (Test-DatasetBinding $plan $record.installed[-1])) { return $false }
         }
         if ($script:datasetsFile -cne $path -or (Test-CatalogWriteBlocked $path $temp)) { return $false }
         if ($publication) {
+            if (-not $plan.Store.Equals($path) -or (Get-ModelCatalogBytes $temp) -cne $plan.SavedBytes -or
+                -not (Test-DatasetStore $plan.StoreProof $path $plan.BeforeSave)) { return $false }
             # A failed read after a successful replacement cannot authorize a rollback.
             $plan.Uncertain = $true
             try {
-                [IO.File]::Move($temp, $path, $plan.Catalog)
+                [IO.File]::Move($temp, $path, [bool]$plan.StoreProof)
                 $plan.Committed = $true
                 $plan.Uncertain = $false
             } catch {
@@ -10110,6 +10233,12 @@ function Save-DatasetsData($data, $publication = $null) {
                 elseif ($actual -ceq $plan.SavedBytes) { $plan.Committed = $true; $plan.Uncertain = $false }
                 return $false
             }
+        } elseif ($edit) {
+            # Do not overwrite a file created after a first save began, even between the last check and Move.
+            if (-not (Test-DatasetEdit $edit) -or -not $edit.Store.Equals($path) -or
+                (Get-ModelCatalogBytes $temp) -cne [Convert]::ToBase64String($bytes) -or
+                -not (Test-DatasetStore $edit.Proof $path $edit.Before)) { return $false }
+            [IO.File]::Move($temp, $path, [bool]$edit.Proof)
         } else { [IO.File]::Move($temp, $path, $true) }
         $created = $false
         $script:dRecords = $record
@@ -10119,9 +10248,11 @@ function Save-DatasetsData($data, $publication = $null) {
         if ($created) {
             try {
                 if ((-not $publication -or (Get-ModelCatalogBytes $temp) -ceq $plan.SavedBytes) -and
+                    (-not $edit -or (Get-ModelCatalogBytes $temp) -ceq [Convert]::ToBase64String($bytes)) -and
                     -not (Test-UserFileBlocked $temp)) { [IO.File]::Delete($temp) }
             } catch { }
         }
+        if ($writer) { $writer.Dispose() }
     }
 }
 
@@ -10140,17 +10271,26 @@ function Test-DatasetMappingBusy($repo, $config) {
         $plan.Manifest.Repo.Equals($repo) -and $plan.Manifest.Config.Equals($config))
 }
 
-function Set-DatasetMapping($item, $config, $ask, $answer) {
+function Set-DatasetMapping($item, $config, $ask, $answer, $edit = $null) {
     if (-not (Test-DatasetRepo $item.Repo) -or -not (Test-DatasetPair $config $ask $answer)) { return $false }
     if (Test-DatasetMappingBusy $item.Repo $config) { return $false }
     $info = Get-DatasetInfo $item
     if (-not $info -or $info.NoParquet -or -not $config.Equals($info.Config)) { return $false }
-    $shape = [DatasetShape]::Read($info.Columns, $true, $true, $false, $false, $ask, $answer)
-    if ($shape.Kind -cne 'pairs' -or -not $ask.Equals($shape.Ask) -or -not $answer.Equals($shape.Answer)) { return $false }
+    if (-not (Get-DatasetPairShape $info $ask $answer)) { return $false }
+    if ($edit) {
+        if (-not (Test-DatasetEdit $edit)) { return $false }
+        $edit.Proof = Get-ModelFileProof $edit.Store (Get-TransferFacts $edit.Store)
+        $edit.Before = Get-ModelCatalogBytes $edit.Store
+    }
     $data = Get-DatasetsData -Fresh
     if (-not $data) { return $false }
+    if ($edit -and -not $edit.Key.Equals((Get-DatasetMappingKey $data $info))) {
+        $edit.Conflict = $true
+        return $false
+    }
     $data.mappings = @($data.mappings | Where-Object { -not ($_.repo.Equals($item.Repo) -and $_.config.Equals($config)) })
     $data.mappings += @{ repo = $item.Repo; config = $config; ask = $ask; answer = $answer }
+    if ($edit) { return (Save-DatasetsData $data -Edit $edit) }
     if (-not (Save-DatasetsData $data)) { return $false }
     if ($script:dByName[$item.Repo]) { Update-DatasetsView }
     return $true
@@ -10204,16 +10344,12 @@ function Get-DatasetInfo($item, $info = $null) {
         return @{ Shape = [DatasetShape]::Read($null, $false, $true, $false, $false) }
     }
     if (-not $info -or -not (Test-DatasetName $info.Config)) { return $info }
-    $pair = $null
-    if (-not $info.NoParquet) {
-        foreach ($choice in (Get-DatasetsData).mappings) {
-            if ($choice.repo.Equals($item.Repo) -and $choice.config.Equals($info.Config)) { $pair = $choice; break }
-        }
-    }
-    $shape = [DatasetShape]::Read($info.Columns, $true, (-not $info.NoParquet), $false, $false, $pair.ask, $pair.answer)
+    # Browsing has no conversion commit. Offer a saved pair separately from what the schema proves.
+    $proposal = if (-not $info.NoParquet) { Get-DatasetProposal (Get-DatasetsData) $item.Repo $info }
+    $shape = [DatasetShape]::Read($info.Columns, $true, (-not $info.NoParquet), $false, $false)
     return [pscustomobject]@{
         Repo = $item.Repo; Config = $info.Config; Columns = $info.Columns; Shape = $shape
-        Mapped = ($pair -and $shape.Kind -eq 'pairs' -and $pair.ask.Equals($shape.Ask) -and $pair.answer.Equals($shape.Answer))
+        Proposal = $proposal
         Splits = $info.Splits; PreviewSplit = $info.PreviewSplit; NoParquet = [bool]$info.NoParquet
     }
 }
@@ -10619,6 +10755,7 @@ function Select-Dataset($item) {
         $ui.DatasetsCard.Visibility = 'Visible'
         $ui.DatasetsCard.Child.ScrollToTop()
     } else {
+        if ($view.drows.Problem) { $view.DraftReply = $null }
         foreach ($part in $view.dfiles, $view.drows) {
             if ($part.Problem) { $part.Pending = $true; $part.Problem = '' }
         }
@@ -10690,10 +10827,16 @@ function Receive-DatasetDetail($a, $request) {
         }
     } else {
         $what = 'preview'
-        $part.Result = Convert-DatasetPreview $a $view.Item $info
+        $shape = if ($info.Proposal) { $info.Proposal } else { $info.Shape }
+        $part.Result = Convert-DatasetPreview $a $view.Item $info $shape
         # A later read can restore a pair even on a chat or text card. Keep the reply in memory only.
-        if ($part.Result -and @(Get-DatasetTextNames $info.Columns).Count -ge 2) {
-            $part.Reply = @{ Ok = $a.Ok; Code = $a.Code; Text = $a.Text }
+        if (@(Get-DatasetTextNames $info.Columns).Count -ge 2) {
+            $reply = @{ Ok = $a.Ok; Code = $a.Code; Text = $a.Text }
+            if ($part.Result) { $part.Reply = $reply }
+            elseif ($view.Draft -and (Convert-DatasetPreview $reply $view.Item $info $view.Draft)) {
+                # The reply fits the draft alone. Keep the saved pair's retry state for Cancel.
+                $view.DraftReply = $reply
+            }
         }
     }
     if (-not $part.Result) {
@@ -10718,6 +10861,7 @@ function Test-DatasetResume($view, $split, $choice) {
     try {
         $m = $prior.Manifest
         if (-not (Test-DatasetKey $m $view.Repo $view.Schema.Config $split.Name (Get-DatasetRoot $script:ModelsDir)) -or
+            -not (Test-DatasetAddresses $m) -or -not $prior.Id.Equals((Get-DatasetIdentity $m)) -or
             -not $prior.Entry.Equals((Get-DatasetEntryKey $script:dRecords $m))) { return $false }
         $current = Measure-DatasetFiles $m $prior.Record
         if (-not $current.Owned -or $current.State -ne 'Incomplete' -or $current.Complete) { return $false }
@@ -10731,6 +10875,15 @@ function Test-DatasetResume($view, $split, $choice) {
     } catch { return $false }
 }
 
+function Test-DatasetEditorWork($view) {
+    if ((Test-WorkBlocked) -or $script:dQuestion -or $script:workQuestion -or
+        (Test-DatasetMappingBusy $view.Repo $view.Schema.Config)) { return $false }
+    if (-not (Test-WorkRuns)) { return $true }
+    # A different dataset can still be edited while the current transfer owns its own pair.
+    return ($script:activeTransfer.Dataset -and [object]::ReferenceEquals($script:activeTransfer, $script:dl.Transfer) -and
+        -not $script:speedTest -and $script:upd -notin $script:updBusy)
+}
+
 function Update-DatasetButtons {
     $on = -not $script:dPending -and -not $script:workQuestion -and -not (Test-WorkRuns)
     foreach ($action in $script:dSelected.Actions) {
@@ -10738,10 +10891,14 @@ function Update-DatasetButtons {
     }
     $view = $script:dSelected
     if ($view.AskBox) {
-        $editable = -not (Test-DatasetMappingBusy $view.Repo $view.Schema.Config)
+        $editable = Test-DatasetEditorWork $view
         foreach ($selector in $view.AskBox, $view.AnswerBox) {
             $selector.IsEnabled = $editable
         }
+        $view.MapSave.IsEnabled = $editable -and $view.Editing -and $null -ne $view.Draft -and
+            $view.MapSource.Epoch -eq $script:modelsEpoch -and $view.MapSource.Store -ceq $script:datasetsFile -and
+            $view.MapSource.Root -ceq $script:ModelsDir -and $ui.PageDatasets.Visibility -eq 'Visible'
+        $view.MapCancel.IsEnabled = $editable -and $view.Editing
     }
     $stop = $ui.DatasetsCancelBtn
     $owner = $script:activeTransfer
@@ -10786,7 +10943,7 @@ function Add-DatasetSplit($panel, $row, $config, $split, $info) {
     $mark.Width = 110; $mark.TextWrapping = 'Wrap'; $mark.TextTrimming = 'None'; $mark.VerticalAlignment = 'Center'
     [void]$line.Children.Add($mark)
     $view = $script:dSelected
-    if ($info.Shape.Mark -eq 'Ready' -and (Test-DatasetSource $view $split) -and (Get-DatasetExpected $split)) {
+    if (($info.Proposal -or $info.Shape.Mark -eq 'Ready') -and (Test-DatasetSource $view $split) -and (Get-DatasetExpected $split)) {
         $choice = Get-DatasetSignature $info $split
         $button = [Windows.Controls.Button]::new()
         if ($split.Name.Equals('train')) { $button.Style = $win.FindResource('Pri') }
@@ -10815,6 +10972,15 @@ function Add-DatasetSplit($panel, $row, $config, $split, $info) {
     [void]$line.Children.Add($right)
     [void]$panel.Children.Add((New-DetailRule))
     [void]$panel.Children.Add($line)
+    foreach ($record in $script:dRecords.installed) {
+        if (-not (Test-DatasetKey $record $view.Repo $config $split.Name (Get-DatasetRoot $script:ModelsDir))) { continue }
+        $version = if ($record.revision) { $record.revision } else { 'unknown' }
+        [void]$panel.Children.Add((New-DatasetLine "Saved Parquet revision $version" '#A9B1C0'))
+        if ($record.mapping) {
+            [void]$panel.Children.Add((New-DatasetLine "Confirmed for this revision. Question: $($record.mapping.ask). Answer: $($record.mapping.answer)."))
+        }
+        break
+    }
 }
 
 # The reader has already bounded the values. Assign them only to TextBlock.Text.
@@ -10836,14 +11002,15 @@ function New-DatasetCell([string]$text, [bool]$heading) {
 function Update-DatasetPreview($view, $info) {
     $part = $view.drows
     if ($part.Problem -or (-not $part.Reply -and -not $part.Result)) { return }
-    $fields = $part.Result.Fields; $shape = $info.Shape
+    $fields = $part.Result.Fields
+    $shape = if ($info.Proposal) { $info.Proposal } else { $info.Shape }
     if ($shape.Kind -eq 'pairs') {
         if ($fields.Count -eq 2 -and $shape.Ask.Equals($fields[0]) -and $shape.Answer.Equals($fields[1])) { return }
     } elseif ($shape.Column) {
         if ($fields.Count -eq 1 -and $shape.Column.Equals($fields[0])) { return }
     } elseif (-not $fields.Count) { return }
 
-    $part.Result = if ($part.Reply) { Convert-DatasetPreview $part.Reply $view.Item $info }
+    $part.Result = if ($part.Reply) { Convert-DatasetPreview $part.Reply $view.Item $info $shape }
     if (-not $part.Result -and -not $view.Item.Offline) {
         # A retry must wait for its own answer, even if the choice changes again.
         $part.Reply = $null
@@ -10851,7 +11018,7 @@ function Update-DatasetPreview($view, $info) {
     }
 }
 
-function Add-DatasetPreview($panel, $info, $part) {
+function Add-DatasetPreview($panel, $proposal, $part) {
     if ($part.Problem) { return }
     $preview = $part.Result
     if (-not $preview.Rows.Count) {
@@ -10860,11 +11027,11 @@ function Add-DatasetPreview($panel, $info, $part) {
         [void]$panel.Children.Add((New-DetailText $note '#A9B1C0'))
         return
     }
-    $title = if ($info.Mapped) { 'One example, as the model gets it' } else { 'The first rows, as plain text' }
+    $title = if ($proposal) { 'One example, as the model gets it' } else { 'The first rows, as plain text' }
     $heading = New-DetailText $title '#C9CFDB'
     $heading.FontWeight = 'SemiBold'; $heading.FontSize = 13.5
     [void]$panel.Children.Add($heading)
-    if ($info.Mapped) {
+    if ($proposal) {
         $sides = 'User', 'Assistant'
         for ($i = 0; $i -lt 2; $i++) {
             $box = [Windows.Controls.Border]::new(); $box.BorderBrush = $win.FindResource('Line')
@@ -10901,40 +11068,105 @@ function Add-DatasetPreview($panel, $info, $part) {
 function Set-DatasetBoxValues($view, $info) {
     $view.Updating = $true
     try {
-        if ($info.Mapped) {
-            $view.AskBox.SelectedItem = $info.Shape.Ask
-            $view.AnswerBox.SelectedItem = $info.Shape.Answer
+        if ($info.Proposal) {
+            $view.AskBox.SelectedItem = $info.Proposal.Ask
+            $view.AnswerBox.SelectedItem = $info.Proposal.Answer
         } else {
             $view.AskBox.SelectedIndex = -1; $view.AnswerBox.SelectedIndex = -1
         }
         $view.SavedAsk = $view.AskBox.SelectedItem
         $view.SavedAnswer = $view.AnswerBox.SelectedItem
+        $view.SavedKey = Get-DatasetMappingKey (Get-DatasetsData) $info
+        $view.Draft = $null; $view.DraftReply = $null; $view.Editing = $false
     } finally { $view.Updating = $false }
 }
 
-function Save-DatasetSelection($sender) {
+function Get-DatasetEditorKey($schema) {
+    return (ConvertTo-Json -Compress -Depth 8 -InputObject @($schema.Config, $schema.PreviewSplit, $schema.Columns, $schema.Splits))
+}
+
+function Test-DatasetEditorSource($view) {
+    $source = $view.MapSource
+    return ($source -and [object]::ReferenceEquals($source.Item, $view.Item) -and
+        [object]::ReferenceEquals($source.Schema, $view.Schema) -and [object]::ReferenceEquals($source.Columns, $view.Schema.Columns) -and
+        [object]::ReferenceEquals($source.Schema, $script:dCache[$source.Repo]) -and $source.Repo.Equals($view.Item.Repo) -and
+        $source.Repo.Equals($view.Repo) -and $source.Epoch -eq $script:modelsEpoch -and
+        [object]::Equals($source.Root, $script:ModelsDir) -and $source.Store.Equals($script:datasetsFile) -and
+        $source.Key.Equals((Get-DatasetEditorKey $view.Schema)))
+}
+
+function Test-DatasetEditor($view, $button) {
+    if (-not $view -or $view.Updating -or -not [object]::ReferenceEquals($view, $script:dSelected) -or
+        -not $button.IsEnabled -or -not [object]::ReferenceEquals($button.Tag, $view) -or
+        -not $ui.DatasetsDetail.Children.Contains($view.Choices) -or -not (Test-DatasetEditorSource $view) -or
+        -not (Test-DatasetEditorWork $view) -or -not (Test-DatasetRowVisible $view.Item) -or
+        -not (Test-DatasetViewer $view.Item $view.Schema) -or
+        ($view.dfiles.Result -and (-not (Test-DatasetSchema $view.Schema $view.dfiles.Result) -or
+            -not (Test-DatasetViewer $view.Item $view.dfiles.Result)))) { return $false }
+    foreach ($control in $button, $view.AskBox, $view.AnswerBox) {
+        if (-not $control.IsEnabled -or -not [object]::ReferenceEquals($control.Tag, $view) -or
+            -not (Test-ShellShown $control) -or -not $view.Choices.IsAncestorOf($control)) { return $false }
+    }
+    return $true
+}
+
+# Take the same checks at the click and at the final write, including the exact selected names.
+function Test-DatasetEdit($edit) {
+    $view = $edit.View
+    return ((Test-DatasetEditor $view $edit.Button) -and [object]::ReferenceEquals($edit.Button, $view.MapSave) -and
+        [object]::ReferenceEquals($edit.Source, $view.MapSource) -and $edit.Number -eq $view.EditNumber -and
+        $edit.Key.Equals($view.SavedKey) -and $edit.Ask.Equals($view.AskBox.SelectedItem) -and
+        $edit.Answer.Equals($view.AnswerBox.SelectedItem) -and (Get-DatasetPairShape $view.Schema $edit.Ask $edit.Answer) -and
+        (Test-DatasetRootFolder ([IO.Path]::GetDirectoryName($edit.Store)) @{}))
+}
+
+function Update-DatasetDraft($sender) {
     $view = $script:dSelected
     if (-not $view -or $view.Updating -or -not [object]::ReferenceEquals($view, $sender.Tag) -or
         (-not [object]::ReferenceEquals($sender, $view.AskBox) -and -not [object]::ReferenceEquals($sender, $view.AnswerBox)) -or
         -not (Test-DatasetRowVisible $view.Item)) { return }
+    $view.EditNumber++
     $info = Get-DatasetInfo $view.Item
     if (-not (Test-DatasetSchema $info $view.Schema)) { return }
-    if (Test-DatasetMappingBusy $view.Repo $info.Config) {
+    if (-not (Test-DatasetEditorWork $view) -or -not (Test-DatasetEditorSource $view)) {
         Set-DatasetBoxValues $view $info
+        Update-DatasetButtons
         return
     }
     $ask = $view.AskBox.SelectedItem; $answer = $view.AnswerBox.SelectedItem
-    # While the two names are being swapped, the last committed pair still applies.
-    if (-not (Test-DatasetPair $info.Config $ask $answer)) { return }
-    $options = @(Get-DatasetTextNames $info.Columns)
-    if ([array]::IndexOf($options, $ask) -lt 0 -or [array]::IndexOf($options, $answer) -lt 0) { return }
+    $view.Editing = -not [object]::Equals($view.SavedAsk, $ask) -or -not [object]::Equals($view.SavedAnswer, $answer)
+    $view.Draft = if ($view.Editing) { Get-DatasetPairShape $info $ask $answer }
     $view.MapProblem = ''
-    if (-not (Set-DatasetMapping $view.Item $info.Config $ask $answer)) {
-        $view.MapProblem = if (Test-UserFileBlocked $script:datasetsFile) { $script:datasetTestLimit }
+    Show-DatasetDetail
+}
+
+function Invoke-DatasetMapping($button) {
+    $view = $script:dSelected
+    if (-not $view.Editing -or -not $button.IsEnabled -or -not [object]::ReferenceEquals($view, $button.Tag) -or
+        -not (Test-ShellShown $button) -or -not $view.Choices.IsAncestorOf($button)) { return }
+    $view.MapProblem = ''
+    if ([object]::ReferenceEquals($button, $view.MapCancel)) {
+        if (-not (Test-DatasetEditor $view $button)) { return }
+        $view.EditNumber++
+    } elseif ([object]::ReferenceEquals($button, $view.MapSave) -and $view.Draft) {
+        $edit = @{ View = $view; Button = $button; Number = $view.EditNumber; Source = $view.MapSource
+            Store = $view.MapSource.Store; Key = $view.SavedKey; Ask = $view.Draft.Ask; Answer = $view.Draft.Answer }
+        $saved = $false
+        try { $saved = Set-DatasetMapping $view.Item $view.Schema.Config $edit.Ask $edit.Answer $edit }
+        catch { $saved = $false }
+        if (-not [object]::ReferenceEquals($view, $script:dSelected) -or -not [object]::ReferenceEquals($view.MapSave, $button)) { return }
+        if ($saved -and $view.DraftReply) {
+            $view.drows.Reply = $view.DraftReply; $view.drows.Problem = ''
+        } elseif (-not $saved) {
+            if ($edit.Store.Equals($script:datasetsFile)) { [void](Get-DatasetsData -Fresh) }
+            $view.MapProblem = if (Test-UserFileBlocked $edit.Store) { $script:datasetTestLimit }
+            elseif ($edit.Removed) { 'This favorite was removed. Select the dataset again to save the columns.' }
+            elseif ($edit.Conflict) { 'The saved columns changed. Check the current choice and try again.' }
             else { 'Forge could not save the column choice.' }
-        Set-DatasetBoxValues $view (Get-DatasetInfo $view.Item $view.dfiles.Result)
-        Update-DatasetChoices $view $view.MapProblem
-    }
+        }
+    } else { return }
+    Set-DatasetBoxValues $view (Get-DatasetInfo $view.Item $view.dfiles.Result)
+    Update-DatasetChoices $view $view.MapProblem
 }
 
 # A later pair on the same card must never receive an event from these selectors.
@@ -10944,6 +11176,9 @@ function Clear-DatasetMapping($view) {
         $selector.Remove_SelectionChanged($view.SelectionHandler)
         $selector.Tag = $null
     }
+    $view.MapSave.Tag = $null; $view.MapCancel.Tag = $null
+    $view.MapSource = $null; $view.MapSave = $null; $view.MapCancel = $null; $view.MapState = $null
+    $view.Draft = $null; $view.DraftReply = $null; $view.Editing = $false; $view.SavedKey = $null
     $view.Choices.Children.Clear()
     $view.AskBox = $null; $view.AnswerBox = $null; $view.MapNote = $null
     $view.SavedAsk = $null; $view.SavedAnswer = $null; $view.SelectionHandler = $null
@@ -10951,11 +11186,14 @@ function Clear-DatasetMapping($view) {
 
 # Keep the same selectors through unrelated redraws so a partial choice survives.
 function Show-DatasetMapping($view, $info) {
-    if (-not $info.Mapped -and $info.Shape.Mark -ne 'NeedsMapping') {
+    if (-not $info.Proposal -and $info.Shape.Mark -ne 'NeedsMapping') {
         Clear-DatasetMapping $view
         return
     }
+    if ($view.AskBox -and -not (Test-DatasetEditorSource $view)) { Clear-DatasetMapping $view }
     if (-not $view.AskBox) {
+        $view.MapSource = @{ Item = $view.Item; Repo = $view.Repo; Schema = $view.Schema; Key = Get-DatasetEditorKey $view.Schema
+            Columns = $view.Schema.Columns; Root = $script:ModelsDir; Epoch = $script:modelsEpoch; Store = $script:datasetsFile }
         $brush = [Windows.Media.BrushConverter]::new()
         $box = [Windows.Controls.Border]::new()
         $box.BorderThickness = [Windows.Thickness]::new(1); $box.CornerRadius = [Windows.CornerRadius]::new(10)
@@ -10992,27 +11230,54 @@ function Show-DatasetMapping($view, $info) {
         $view.MapNote.TextWrapping = 'Wrap'; $view.MapNote.TextTrimming = 'None'
         $view.MapNote.Margin = [Windows.Thickness]::new(0, 10, 0, 0)
         [void]$inside.Children.Add($view.MapNote)
+        $view.MapState = New-ModelsLine '' '#F2C14E' 13.5 ''
+        $view.MapState.TextWrapping = 'Wrap'; $view.MapState.TextTrimming = 'None'
+        $view.MapState.Margin = [Windows.Thickness]::new(0, 8, 0, 0)
+        [void]$inside.Children.Add($view.MapState)
+        $actions = [Windows.Controls.WrapPanel]::new()
+        foreach ($label in 'Save mapping', 'Cancel') {
+            $button = [Windows.Controls.Button]::new()
+            $button.Content = $label; $button.Tag = $view; $button.MinHeight = 44
+            $button.Margin = [Windows.Thickness]::new(0, 10, 8, 0)
+            if ($label -eq 'Save mapping') { $view.MapSave = $button; $button.Style = $win.FindResource('Pri') }
+            else { $view.MapCancel = $button }
+            Add-PageAction $button {
+                param($sender, $e)
+                try { Invoke-DatasetMapping $sender } catch { Set-DatasetsStatus 'Check the columns and try again.' }
+            }
+            [void]$actions.Children.Add($button)
+        }
+        [void]$inside.Children.Add($actions)
         $box.Child = $inside
         [void]$view.Choices.Children.Add($box)
         Set-DatasetBoxValues $view $info
         $view.SelectionHandler = [Windows.Controls.SelectionChangedEventHandler]{
             param($sender, $e)
             $e.Handled = $true
-            try { Save-DatasetSelection $sender } catch { Set-DatasetsStatus 'Forge could not save the column choice.' }
+            try { Update-DatasetDraft $sender } catch { Set-DatasetsStatus 'Check the columns and try again.' }
         }
         foreach ($selector in $view.AskBox, $view.AnswerBox) {
             $selector.Add_SelectionChanged($view.SelectionHandler)
         }
-    } elseif (($info.Mapped -and (-not $info.Shape.Ask.Equals($view.SavedAsk) -or -not $info.Shape.Answer.Equals($view.SavedAnswer))) -or
-        (-not $info.Mapped -and $view.SavedAsk)) {
+    } elseif (-not $view.SavedKey.Equals((Get-DatasetMappingKey (Get-DatasetsData) $info))) {
         # A fresh read found a different saved pair. Leave a partial edit alone on other redraws.
+        if ($view.Editing) { $view.MapProblem = 'The saved columns changed. Check the current choice and try again.' }
         Set-DatasetBoxValues $view $info
     }
+    $pair = if ($view.Draft) { $view.Draft } else { $info.Proposal }
+    $view.MapState.Text = if ($view.MapProblem) { 'Check the saved datasets file and select the columns again.' }
+        elseif ($view.Draft -and $info.Proposal) { 'Unsaved preview. Download still uses the saved preference. Choose Save mapping to change it.' }
+        elseif ($view.Draft) { 'Unsaved preview. Choose Save mapping to save this preference.' }
+        elseif ($view.Editing -and $pair) { 'Unsaved choice. Select two different columns. The preview shows the saved preference.' }
+        elseif ($view.Editing) { 'Unsaved choice. Select two different columns.' }
+        elseif ($pair) { 'Preference saved. Choose a split to confirm these columns for its Parquet revision.' }
+        else { 'Select two different columns to preview a pair.' }
+    if ($pair) { $view.MapState.Text += " Question: $($pair.Ask). Answer: $($pair.Answer)." }
     $view.MapNote.Text = ''
-    if (-not $info.Mapped) {
-        if (-not $script:dStatus) { $ui.DatasetsText.Text = 'Select the two columns. Then a training run can use this dataset.' }
+    if (-not $pair) {
+        if (-not $script:dStatus) { $ui.DatasetsText.Text = 'Select the two columns. Check the preview before saving.' }
     } else {
-        $unused = @($info.Columns | Where-Object { -not $info.Shape.Ask.Equals($_.Name) -and -not $info.Shape.Answer.Equals($_.Name) })
+        $unused = @($info.Columns | Where-Object { -not $pair.Ask.Equals($_.Name) -and -not $pair.Answer.Equals($_.Name) })
         if ($unused.Count -eq 1 -and [TrainPlan]::CanPassName($unused[0].Name)) {
             $view.MapNote.Text = 'Forge does not use the column ' + (Get-DatasetClip $unused[0].Name 100).Text + '.'
         }
@@ -11036,7 +11301,7 @@ function Show-DatasetDetail {
     # A partial swap still uses the saved pair. Retire the request on the first real change.
     $pending = $script:dPending
     if ($pending -and [object]::ReferenceEquals($view, $pending.Tree.View) -and
-        ($info.Shape.Mark -ne 'Ready' -or -not [object]::ReferenceEquals($pending.Tree.List, $view.dfiles.Result) -or
+        ((-not $info.Proposal -and $info.Shape.Mark -ne 'Ready') -or -not [object]::ReferenceEquals($pending.Tree.List, $view.dfiles.Result) -or
         -not (Test-DatasetSource $view $pending.Tree.Part) -or
         -not $pending.Choice.Equals((Get-DatasetSignature $info $pending.Tree.Part)))) { Clear-DatasetRequest }
     $view.Actions = [Collections.Generic.List[object]]::new()
@@ -11071,11 +11336,21 @@ function Show-DatasetDetail {
         [void]$p.Children.Add((New-DetailText $note '#A9B1C0'))
         return
     }
+    # Keep the cached result tied to the saved choice. A draft reads the reply in memory only.
     Update-DatasetPreview $view $info
-    foreach ($part in $view.drows, $view.dfiles) {
+    $proposal = $info.Proposal
+    $preview = $view.drows
+    if ($view.Draft) {
+        $proposal = $view.Draft
+        $preview = $view.drows.Clone()
+        if ($view.DraftReply) { $preview.Reply = $view.DraftReply }
+        $preview.Result = if ($preview.Reply) { Convert-DatasetPreview $preview.Reply $item $info $proposal }
+        if ($preview.Result) { $preview.Problem = '' }
+    }
+    foreach ($part in $preview, $view.dfiles) {
         if ($part.Problem) { [void]$p.Children.Add((New-DetailText $part.Problem '#F2C14E')) }
     }
-    if ($info.Shape.Mark -eq 'Ready') { Add-DatasetPreview $p $info $view.drows }
+    if ($proposal -or $info.Shape.Mark -eq 'Ready') { Add-DatasetPreview $p $proposal $preview }
     foreach ($split in $info.Splits) {
         if (Test-DatasetName $split.Name) { Add-DatasetSplit $p $row $info.Config $split $info }
     }
@@ -11095,15 +11370,17 @@ function Clear-DatasetRequest {
 }
 
 function Get-DatasetSignature($info, $split) {
-    return (ConvertTo-Json -Compress -Depth 8 -InputObject @($info.Mapped, $info.Shape.Kind, $info.Shape.Column,
+    return (ConvertTo-Json -Compress -Depth 8 -InputObject @($info.Repo, $info.Config, $info.PreviewSplit,
+        $info.Proposal.Ask, $info.Proposal.Answer, $info.Shape.Kind, $info.Shape.Column,
         $info.Shape.Ask, $info.Shape.Answer, $info.Columns, $split.Name, $split.Rows, $split.Bytes, $split.Files))
 }
 
 function Get-DatasetChoice($view, $split) {
     if ($ui.PageDatasets.Visibility -ne 'Visible' -or $ui.DatasetsCard.Visibility -ne 'Visible' -or
+        -not $ui.DatasetsDetail.Children.Contains($view.Parts) -or -not (Test-ShellShown $view.Parts) -or
         -not (Test-DatasetSource $view $split) -or -not (Get-DatasetsData -Fresh)) { return }
     $info = Get-DatasetInfo $view.Item $view.dfiles.Result
-    if ($info.Shape.Mark -ne 'Ready' -or -not (Test-DatasetSchema $view.Schema $info)) { return }
+    if ((-not $info.Proposal -and $info.Shape.Mark -ne 'Ready') -or -not (Test-DatasetSchema $view.Schema $info)) { return }
     return (Get-DatasetSignature $info $split)
 }
 
@@ -11111,9 +11388,16 @@ function Test-DatasetRequest($pending) {
     if (-not $pending -or -not [object]::ReferenceEquals($script:dPending, $pending)) { return $false }
     $tree = $pending.Tree
     if ((Test-WorkBlocked) -or $script:dQuestion -or $pending.Epoch -ne $script:modelsEpoch -or
-        -not [object]::ReferenceEquals($tree.List, $tree.View.dfiles.Result) -or
+        -not $pending.Store.Equals($script:datasetsFile) -or -not [object]::ReferenceEquals($tree.List, $tree.View.dfiles.Result) -or
+        -not $tree.Repo.Equals($tree.View.Repo) -or -not $tree.Config.Equals($tree.List.Config) -or
+        -not $tree.Split.Equals($tree.Part.Name) -or -not [object]::Equals($pending.Revision, $tree.Revision) -or
         -not $tree.Root.Equals((Get-DatasetRoot $script:ModelsDir)) -or
-        -not $pending.Choice.Equals((Get-DatasetChoice $tree.View $tree.Part))) { return $false }
+        -not $pending.Choice.Equals((Get-DatasetChoice $tree.View $tree.Part)) -or
+        -not $pending.Entry.Equals((Get-DatasetEntryKey $script:dRecords $tree)) -or
+        -not $pending.Mapping.Equals((Get-DatasetMappingKey $script:dRecords $tree))) { return $false }
+    if ($tree.Manifest -and (-not $pending.Revision.Equals($tree.Manifest.Revision) -or
+        -not (Test-DatasetKey $tree.Manifest $tree.Repo $tree.Config $tree.Split $tree.Root) -or
+        -not [object]::ReferenceEquals($tree.Manifest.Columns, $tree.List.Columns))) { return $false }
     if ($script:workQuestion -or (Test-WorkRuns)) { throw 'Another task runs now. Try again when it is complete.' }
     if (Test-UserFileBlocked $script:datasetsFile) { throw $script:datasetTestLimit }
     return $true
@@ -11139,15 +11423,25 @@ function Get-DatasetEntryKey($data, $manifest) {
 }
 
 function Get-DatasetPlan($manifest, $admission = $null) {
+    if (-not (Test-DatasetAddresses $manifest)) { throw 'The download address changed. Select the split again.' }
     $data = Get-DatasetsData -Fresh
     if (-not $data) { throw 'Forge could not read the saved datasets. Check the file and try again.' }
     $key = Get-DatasetEntryKey $data $manifest
     $record = if ($key) { $key | ConvertFrom-Json -AsHashtable }
     $state = Get-DatasetFileState $manifest
-    if ($state.Installed) { throw 'This split is already installed.' }
+    $proposal = Get-DatasetProposal $data $manifest.Repo $manifest
+    if ($state.Installed) {
+        $bound = $state.Record.mapping
+        if (-not $proposal -or ($proposal.Ask.Equals($bound.ask) -and $proposal.Answer.Equals($bound.answer))) {
+            throw 'This split is already installed.'
+        }
+        if ((ConvertTo-Json -Depth 8 -Compress -InputObject $state.Record.columns) -cne
+            (ConvertTo-Json -Depth 8 -Compress -InputObject $manifest.Columns)) { throw 'The columns changed. Check this split again.' }
+    }
     if ($state.Reason -cin $script:datasetLinkProblem, $script:unavailableDrive) { throw $state.Reason }
     if (-not $state.Id) { throw 'Forge could not check this folder. Close other downloads and try again.' }
-    $readOnly = $false
+    # An already installed version can acquire a new binding only after checking every final again.
+    $readOnly = $state.Installed
     if ($state.State -eq 'Unavailable') {
         # Recheck only a complete earlier version displaced by a different saved version.
         if (-not $key -or -not $state.Owned -or ($key | ConvertFrom-Json -AsHashtable).id -ceq $state.Id) {
@@ -11170,6 +11464,7 @@ function Get-DatasetPlan($manifest, $admission = $null) {
         Id = $state.Id; Manifest = $manifest; State = $state; Dir = $state.Dir; ReadOnly = $readOnly; Record = $record
         Catalog = [IO.File]::Exists($script:datasetsFile); Entry = $key; Store = $script:datasetsFile
         Mapping = Get-DatasetMappingKey $data $manifest
+        Proposal = $proposal; Details = Get-DatasetDetailsKey $manifest
         Owner = Get-ModelFileProof $state.Marker (Get-TransferFacts $state.Marker)
         Members = [Collections.Generic.List[object]]::new(); Notice = ''; Action = 'Download'
     }
@@ -11216,6 +11511,8 @@ function Assert-DatasetConsent($plan, $admission = $null) {
     if (Test-UserFileBlocked $script:datasetsFile) { throw $script:datasetTestLimit }
     $fresh = Get-DatasetPlan $plan.Manifest $admission
     if (-not $plan.Id.Equals($fresh.Id) -or -not $plan.Store.Equals($fresh.Store) -or
+        -not $plan.Details.Equals($fresh.Details) -or -not [object]::Equals($plan.Proposal.Ask, $fresh.Proposal.Ask) -or
+        -not [object]::Equals($plan.Proposal.Answer, $fresh.Proposal.Answer) -or
         -not $fresh.Dir.Equals($plan.Dir) -or -not $fresh.State.Parts.Equals($plan.State.Parts) -or
         -not $fresh.State.Marker.Equals($plan.State.Marker) -or
         ($plan.Catalog -and -not $fresh.Catalog) -or -not $plan.Entry.Equals($fresh.Entry) -or -not $plan.Mapping.Equals($fresh.Mapping) -or
@@ -11245,17 +11542,34 @@ function Confirm-DatasetRequest($pending) {
     }
     $plan = Get-DatasetPlan $manifest
     Assert-DatasetSpace $plan
+    if (-not $pending.Entry.Equals($plan.Entry) -or -not $pending.Mapping.Equals($plan.Mapping)) {
+        throw 'The saved split changed. Select it again.'
+    }
+    $id = $plan.Id
+    $mapping = if ($plan.Proposal) { $plan.Mapping } else { '' }
     $question = "$($plan.Action)?`n`n$($manifest.Config) / $($manifest.Split)`nFrom huggingface.co/datasets/$($manifest.Repo)`nTo $($plan.Dir)"
+    $question += "`nParquet revision $($manifest.Revision)"
     if ($changed) { $question += "`nThis is a different version. Only files of this version count." }
     $question += "`n$($manifest.Bytes) bytes total. $($plan.Have) bytes here. $($plan.Need) bytes to download.$($plan.Notice)"
-    if ($plan.ReadOnly) { $question += "`nCheck all files and make this version current instead of the saved split? No data files will change." }
+    if ($plan.State.Installed) { $question += "`nCheck the installed files again? No data files will change." }
+    elseif ($plan.ReadOnly) { $question += "`nCheck all files and make this version current instead of the saved split? No data files will change." }
+    if ($plan.Proposal) {
+        $ask = ConvertTo-Json -InputObject $plan.Proposal.Ask -Compress
+        $answer = ConvertTo-Json -InputObject $plan.Proposal.Answer -Compress
+        $question += "`n`nUse these columns for this split and revision in $($manifest.Root) after verification?`nQuestion: $ask`nAnswer: $answer"
+    }
     if (-not (Test-DatasetRequest $pending)) { return }
+    $edit = $pending.Tree.View.EditNumber
     $script:dQuestion = $true
+    Update-DatasetButtons
     try { $yes = Confirm-User $question 'Datasets' }
     finally { $script:dQuestion = $false; Update-DatasetButtons }
     if (-not (Test-DatasetRequest $pending) -or -not $yes) { return }
+    if (-not [object]::ReferenceEquals($manifest, $pending.Tree.Manifest) -or
+        -not [object]::Equals($edit, $pending.Tree.View.EditNumber)) { throw 'The selection changed. Select the split again.' }
     Assert-DatasetConsent $plan
     if (-not (Test-DatasetRequest $pending)) { return }
+    $plan.AcceptedId = $id; $plan.AcceptedMapping = $mapping
     $pending.Approved = $plan
     Set-DatasetsStatus ''
     if ($pending.Download) {
@@ -11274,20 +11588,30 @@ function Get-DatasetProblem($problem) {
 
 function Request-DatasetTree($pending) {
     $request = $pending.Tree.Request
+    $receipt = @{ Pending = $pending; Request = $request; Phase = $pending.Tree.State; Address = $request.Address }
+    $pending.Receipt = $receipt
     Start-HfJob 'dtree' $request.Address {
         param($answer, $receipt)
         Receive-DatasetTree $answer $receipt
-    } @{ Pending = $pending; Request = $request }
+    } $receipt
 }
 
 function Receive-DatasetTree($answer, $receipt) {
     $pending = $receipt.Pending
-    if (-not [object]::ReferenceEquals($pending, $script:dPending) -or
+    if (-not $pending -or -not [object]::ReferenceEquals($pending, $script:dPending) -or
+        -not [object]::ReferenceEquals($pending.Receipt, $receipt) -or
         -not [object]::ReferenceEquals($pending.Tree.Request, $receipt.Request)) { return }
     $more = $false
     try {
         if (-not (Test-DatasetRequest $pending)) { return }
-        Add-DatasetTreePage $pending.Tree $receipt.Request $answer
+        if (-not $receipt.Address.Equals($receipt.Request.Address) -or $receipt.Phase -cne $pending.Tree.State -or
+            ($answer.Code -eq 200 -and -not $receipt.Address.Equals($answer.Address))) {
+            throw 'The request changed. Select the split again.'
+        }
+        if ($receipt.Phase -ceq 'Revision') {
+            Set-DatasetRevision $pending.Tree $receipt.Request $answer
+            $pending.Revision = $pending.Tree.Revision
+        } else { Add-DatasetTreePage $pending.Tree $receipt.Request $answer }
         if ($pending.Tree.State -eq 'Pending') {
             if (Test-DatasetRequest $pending) { Request-DatasetTree $pending; $more = $true }
         } elseif ($pending.Tree.State -eq 'Ready') { Confirm-DatasetRequest $pending }
@@ -11316,26 +11640,39 @@ function Start-DatasetRequest($view, $split, $action = $null) {
     if (-not $choice) { return }
     $tree = New-DatasetTree $view $split
     if (-not $tree.Request) { Set-DatasetsStatus $tree.Reason; return }
+    $pending = @{ Tree = $tree; Choice = $choice; Epoch = $script:modelsEpoch; Download = [bool]$action
+        Store = $script:datasetsFile; Entry = Get-DatasetEntryKey $script:dRecords $tree
+        Mapping = Get-DatasetMappingKey $script:dRecords $tree }
     # A new split has no version folder until the reply. Continue already knows one.
     $folder = [IO.Path]::Combine($tree.Root, '_train', 'datasets')
     $prior = $script:dResume
     if ($action.Button.Content -ceq 'Continue' -and $prior -and $prior.Store -ceq $script:datasetsFile -and
         $prior.Choice -ceq $choice -and (Test-DatasetKey $prior.Manifest $tree.Repo $tree.Config $tree.Split $tree.Root)) {
         $id = Get-DatasetIdentity $prior.Manifest
-        if ($id) { $folder = [IO.Path]::Combine($folder, $id, 'parts') }
+        if ($id -and $id.Equals($prior.Id) -and (Test-DatasetAddresses $prior.Manifest)) {
+            $folder = [IO.Path]::Combine($folder, $id, 'parts')
+        }
     }
     $refusal = @{ Reason = 'Forge could not check this folder. Close other downloads and try again.' }
     if (-not (Test-DatasetFolders $folder $refusal)) { Set-DatasetsStatus $refusal.Reason; return }
     $problem = Get-TransferVolumeProblem $folder
     if ($problem) { Set-DatasetsStatus $problem; return }
-    $script:dPending = @{ Tree = $tree; Choice = $choice; Epoch = $script:modelsEpoch; Download = [bool]$action }
+    if ($script:dPending -or $script:dQuestion -or (Test-WorkRuns) -or $script:workQuestion) { return }
+    $script:dPending = $pending
     if ($action) {
         $script:dPending.Wait = 'Checking the file list for ' + (Get-DatasetClip $split.Name 60).Text + '...'
         Set-DatasetsStatus $script:dPending.Wait
         Update-DatasetButtons
     }
-    try { Request-DatasetTree $script:dPending }
-    catch { Clear-DatasetRequest; Set-DatasetsStatus 'Forge could not start the request. Try again.' }
+    try {
+        if (-not (Test-DatasetRequest $pending)) { Clear-DatasetRequest; return }
+        Request-DatasetTree $pending
+    }
+    catch {
+        if ([object]::ReferenceEquals($pending, $script:dPending)) {
+            Clear-DatasetRequest; Set-DatasetsStatus 'Forge could not start the request. Try again.'
+        }
+    }
 }
 
 function Start-HfJob([string]$kind, [string]$uri, [scriptblock]$done, $state) {
@@ -11361,8 +11698,11 @@ function Read-HfAnswer($task) {
     $link = ''; $vals = $null
     if ($r.Headers.TryGetValues('Link', [ref]$vals)) { $link = ($vals -join ', ') }
     $code = [int]$r.StatusCode
+    # A redirect to dataset main can have a valid repository name and an unrelated commit.
+    $address = $r.RequestMessage.RequestUri.OriginalString
     $r.Dispose()
-    return [pscustomobject]@{ Ok = ($code -ge 200 -and $code -lt 300); Code = $code; Text = $text; Link = $link; Error = "Hugging Face answered with code $code" }
+    return [pscustomobject]@{ Ok = ($code -ge 200 -and $code -lt 300); Code = $code; Text = $text; Link = $link
+        Address = $address; Error = "Hugging Face answered with code $code" }
 }
 
 # one message for an answer that failed, in plain words
@@ -11382,7 +11722,8 @@ function Update-HfJobs {
         $script:hfJobs.Remove($kind)
         try { & $j.Done (Read-HfAnswer $j.Task) $j.State } catch {
             if ($kind -eq 'dtree') {
-                if ($script:dPending -and [object]::ReferenceEquals($j.State.Pending, $script:dPending)) {
+                if ($script:dPending -and [object]::ReferenceEquals($j.State.Pending, $script:dPending) -and
+                    [object]::ReferenceEquals($j.State, $script:dPending.Receipt)) {
                     Clear-DatasetRequest
                     Set-DatasetsStatus 'Forge could not read the split. Try again.'
                 }
@@ -20621,7 +20962,7 @@ if ($SelfTest) {
                 $saved = Set-DatasetMapping $item 'main' 'count' 'Count'
                 $script:dRecords = $null
                 $data = Get-DatasetsData
-                $chosen = (Get-DatasetInfo $item).Shape
+                $chosen = (Get-DatasetInfo $item).Proposal
                 $checks.reload = $saved -and $data.mappings.Count -eq 1 -and -not $data.favorites.Count -and $chosen.Kind -ceq 'pairs' -and $chosen.Ask -ceq 'count' -and $chosen.Answer -ceq 'Count'
                 $raw = [IO.File]::ReadAllText($file)
                 $disk = $raw | ConvertFrom-Json -AsHashtable -NoEnumerate
@@ -20633,11 +20974,12 @@ if ($SelfTest) {
             $after = $ui.DatasetsText.Text; $shown = @(& $dsReadRows)
             $ui.DatasetsReadyChk.IsChecked = $true; & $dsClick $ui.DatasetsReadyChk
             $filtered = @(& $dsReadRows); $status = $ui.DatasetsText.Text
-            $checks.ready = $after -ceq '2 datasets in this list. 1 is ready for a training run.' -and $shown[0].Mark.Text -ceq 'ready' -and $shown[0].Note.Text -like 'questions *'
-            Assert-Check ($checks.ready -and $filtered.Count -eq 1 -and $filtered[0].Title.Text -ceq $repo -and $filtered[0].Mark.Text -ceq 'ready' -and $status -ceq '1 dataset in this list. 1 is ready for a training run.') "saving the pair updates the real list and Ready only (C2a-ready, after [$after], filtered [$status])"
+            $checks.ready = $after -ceq '2 datasets in this list. 0 are ready for a training run.' -and $shown[0].Title.Text -ceq $repo -and
+                $shown[0].Mark.Text -ceq 'needs mapping' -and $shown[0].Note.Text -ceq 'two text columns'
+            Assert-Check ($checks.ready -and $filtered.Count -eq 0 -and $status -ceq '0 datasets in this list. 0 are ready for a training run.') "a preference alone stays out of Ready only (C2a-ready, after [$after], filtered [$status])"
             $ui.DatasetsReadyChk.IsChecked = $false; & $dsClick $ui.DatasetsReadyChk
             if (-not $missing) {
-                $checks.separate = $schema.Shape.Mark -eq 'NeedsMapping' -and (Get-DatasetInfo $item).Shape.Kind -ceq 'pairs'
+                $checks.separate = $schema.Shape.Mark -eq 'NeedsMapping' -and (Get-DatasetInfo $item).Proposal.Kind -ceq 'pairs'
                 $script:dCache[$repo] = $chat
                 $checks.auto = (Get-DatasetInfo $item).Shape.Kind -ceq 'chat'
                 $saveChat = Set-DatasetMapping $item 'Main' '-q' ' reply text '
@@ -20648,10 +20990,10 @@ if ($SelfTest) {
                 $replace = Set-DatasetMapping $item 'main' 'Count' 'count'
                 $script:dRecords = $null
                 $data = Get-DatasetsData
-                $now = (Get-DatasetInfo $item).Shape; $kept = (Get-DatasetInfo $second).Shape
+                $now = (Get-DatasetInfo $item).Proposal; $kept = (Get-DatasetInfo $second).Proposal
                 $checks.replace = $saveSecond -and $replace -and $data.mappings.Count -eq 3 -and $now.Ask -ceq 'Count' -and $now.Answer -ceq 'count' -and $kept.Ask -ceq 'count' -and $kept.Answer -ceq 'Count'
                 $script:dCache[$repo] = $chat
-                $mapped = (Get-DatasetInfo $item).Shape
+                $mapped = (Get-DatasetInfo $item).Proposal
                 $checks.config = $checks.auto -and $saveChat -and $mapped.Kind -ceq 'pairs' -and $mapped.Ask -ceq '-q' -and $mapped.Answer -ceq ' reply text ' -and $chat.Shape.Kind -ceq 'chat'
                 $on = Set-DatasetFavorite $repo $true
                 $script:dRecords = $null
@@ -20659,7 +21001,7 @@ if ($SelfTest) {
                 $off = Set-DatasetFavorite $repo $false
                 $script:dRecords = $null
                 $plain = Get-DatasetsData
-                $checks.favorite = $on -and $off -and ($fav.favorites -join ',') -ceq $repo -and $plain -and -not $plain.favorites.Count -and $plain.mappings.Count -eq 3 -and (Get-DatasetInfo $item).Shape.Answer -ceq ' reply text '
+                $checks.favorite = $on -and $off -and ($fav.favorites -join ',') -ceq $repo -and $plain -and -not $plain.favorites.Count -and $plain.mappings.Count -eq 3 -and (Get-DatasetInfo $item).Proposal.Answer -ceq ' reply text '
                 $changed = foreach ($json in $other.Replace(' reply text ','reply text'), $other.Replace('large_string','int64')) {
                     $script:dCache[$repo] = Convert-DatasetInfo ($json | ConvertFrom-Json -AsHashtable -NoEnumerate)
                     (Get-DatasetInfo $item).Shape.Kind
@@ -20673,7 +21015,7 @@ if ($SelfTest) {
                     (Set-DatasetMapping $item 'main' 'Count' $null), (Set-DatasetFavorite 'd/../x' $true),
                     (Set-DatasetFavorite @('d/one') $true), (Set-DatasetFavorite $repo 'true')
                 )
-                $checks.invalid = $invalid.Count -eq 10 -and -not ($invalid -ne $false) -and (Get-DatasetInfo $item).Shape.Ask -ceq 'Count'
+                $checks.invalid = $invalid.Count -eq 10 -and -not ($invalid -ne $false) -and (Get-DatasetInfo $item).Proposal.Ask -ceq 'Count'
                 $good = [IO.File]::ReadAllText($file)
                 $guard = ${function:Test-UserFileBlocked}
                 $blocked = [System.Collections.Generic.List[string]]::new()
@@ -20693,9 +21035,9 @@ if ($SelfTest) {
                 # Permit reads of this test file, but hold it against a replacement.
                 $lock = [IO.File]::Open($file, 'Open', 'Read', 'Read')
                 try { $failed = Set-DatasetMapping $item 'main' 'count' 'Count' } finally { $lock.Dispose() }
-                $checks.failure = $failed -eq $false -and (Get-DatasetInfo $item).Shape.Ask -ceq 'Count' -and [IO.File]::ReadAllText($file) -ceq $good -and @(Get-ChildItem -LiteralPath $dir -Force).Count -eq 1
+                $checks.failure = $failed -eq $false -and (Get-DatasetInfo $item).Proposal.Ask -ceq 'Count' -and [IO.File]::ReadAllText($file) -ceq $good -and @(Get-ChildItem -LiteralPath $dir -Force).Count -eq 1
                 $script:dRecords = $null
-                $checks.failure = $checks.failure -and (Get-DatasetInfo $item).Shape.Ask -ceq 'Count'
+                $checks.failure = $checks.failure -and (Get-DatasetInfo $item).Proposal.Ask -ceq 'Count'
             }
             Assert-Check ($checks.separate -eq $true) 'a choice never changes the cached columns or their automatic mark (C2a-cache)'
             Assert-Check ($checks.replace -eq $true) 'a new pair replaces only the choice for this dataset and config (C2a-replace)'
@@ -20975,8 +21317,10 @@ if ($SelfTest) {
         $models = $ui.ModelsText.Text
         $card = $ui["DatasetsCard"]; $pane = $ui["DatasetsDetail"]
         $visibility = $card.Visibility; $content = @($pane.Children)
+        $priorPage = $ui.PageDatasets.Visibility
         try {
             $script:dSelected = $null; $script:dKnown = @{}
+            $ui.PageDatasets.Visibility = 'Visible'
             $ui.ModelsText.Text = 'Keep the Models status'
             Invoke-WithDatasetReviewList {
                 $script:dCache.Clear()
@@ -20984,6 +21328,7 @@ if ($SelfTest) {
             }
         } finally {
             $script:dSelected = $selection; $script:dKnown = $history
+            $ui.PageDatasets.Visibility = $priorPage
             $ui.ModelsText.Text = $models
             if ($card) {
                 $pane.Children.Clear()
@@ -21405,7 +21750,25 @@ if ($SelfTest) {
 "rows":[{"row_idx":0,"row":{"ticket":"lower sample","-reply":"reply sample","Ticket":"upper sample"},"truncated_cells":[]},
 {"row_idx":1,"row":{"Ticket":"next row","-reply":"next reply","ticket":"next lower"},"truncated_cells":[]}],"truncated":false}
 '@
-    $dsCoreHint = 'Select the two columns. Then a training run can use this dataset.'
+    $dsCoreHint = 'Select the two columns. Check the preview before saving.'
+
+    function Get-CheckMappingSaveButtons {
+        Get-CheckDatasetControls | Where-Object {
+            $_ -is [Windows.Controls.Button] -and $_.Content -ceq 'Save mapping' -and $_.Visibility -eq 'Visible'
+        }
+    }
+    function Invoke-CheckMappingSave {
+        $buttons = @(Get-CheckMappingSaveButtons)
+        if ($buttons.Count -ne 1 -or -not $buttons[0].IsEnabled) {
+            $site = $MyInvocation.ScriptLineNumber
+            $enabled = @($buttons | Where-Object IsEnabled).Count
+            $view = $script:dSelected
+            # Some callers collect the result of a guarded action. Keep the failure out of that result.
+            Assert-Check $false "a draft needs one enabled Save mapping button (public-map-save-precondition-$site, line $site, visible $($buttons.Count), enabled $enabled, indices $($view.AskBox.SelectedIndex)/$($view.AnswerBox.SelectedIndex), editing $([bool]$view.Editing), draft $([bool]$view.Draft))" | Out-Host
+            return
+        }
+        & $dsClick $buttons[0]
+    }
 
     Invoke-WithDatasetDetail {
         Open-CheckDatasetList
@@ -21525,19 +21888,21 @@ if ($SelfTest) {
             @(& $dsReadRows)[0].Mark.Text -ceq 'needs mapping' -and @(@(Get-CheckDatasetText) -ceq 'needs mapping').Count -eq 2
         Assert-Check ($incomplete -and $boxes.Count -eq 2 -and $boxes[1].SelectedItem -ceq 'Ticket') "one column twice leaves both split marks and the list waiting (C2b-core-same, waiting $incomplete, selectors $($boxes.Count))"
         if ($boxes.Count -eq 2) { $boxes[1].SelectedItem = '-reply' }
+        Invoke-CheckMappingSave
         $lines = @(Get-CheckDatasetText)
         $actual = (Get-DatasetsData -Fresh).mappings
-        $ready = @(& $dsReadRows)[0].Mark.Text -ceq 'ready' -and @($lines -ceq 'ready').Count -eq 2 -and $lines -ccontains '7,473 rows   2.2 MB'
+        $ready = @(& $dsReadRows)[0].Mark.Text -ceq 'needs mapping' -and @($lines -ceq 'needs mapping').Count -eq 2 -and $lines -ccontains '7,473 rows   2.2 MB'
         $saved = $actual.Count -eq 1 -and $actual[0].ask -ceq 'Ticket' -and $actual[0].answer -ceq '-reply' -and $actual[0].config -ceq 'main'
-        $counts = $ui.DatasetsText.Text -ceq '2 datasets in this list. 2 are ready for a training run.'
+        $counts = $ui.DatasetsText.Text -ceq '2 datasets in this list. 1 is ready for a training run.'
         $cache = $script:dCache['d/x'].Shape.Mark -eq 'NeedsMapping' -and -not $script:dCache['d/x'].Shape.Ask
-        Assert-Check ($saved -and $ready -and $counts -and $cache -and $lines -ccontains 'Forge does not use the column ticket.') "a saved pair updates both split marks and the ready count without changing the schema (C2b-core-commit, saved $saved, ready $ready, counts $counts, original $cache)"
+        Assert-Check ($saved -and $ready -and $counts -and $cache -and $lines -ccontains 'Forge does not use the column ticket.') "a saved preference leaves both split marks and the ready count on the original schema (C2b-core-commit, saved $saved, ready $ready, counts $counts, original $cache)"
         $example = Test-CheckDatasetExample 'upper sample' 'reply sample'
         $alone = -not ($lines -match 'lower sample|next row|next reply')
         Assert-Check ($example -and $alone) "User and Assistant get the first question and answer in order (C2b-core-roles, exact $example, only first $alone)"
         $ui.DatasetsReadyChk.IsChecked = $true; & $dsClick $ui.DatasetsReadyChk
         $shown = @(& $dsReadRows)
-        Assert-Check ($shown.Count -eq 2 -and $shown[0].Title.Text -ceq 'd/x' -and $shown[1].Title.Text -ceq 'd/y' -and (Test-CheckDatasetExample 'upper sample' 'reply sample')) "Ready only includes the newly mapped row with its example (C2b-core-ready, visible $($shown.Count))"
+        Assert-Check ($shown.Count -eq 1 -and $shown[0].Title.Text -ceq 'd/y' -and -not $script:dSelected -and
+            -not (Test-CheckDatasetExample 'upper sample' 'reply sample')) "Ready only excludes an unconfirmed pair and its example (C2b-core-ready, visible $($shown.Count))"
         $ui.DatasetsReadyChk.IsChecked = $false; & $dsClick $ui.DatasetsReadyChk
 
         # Clear the reader and the card. Reopen against the automatic schema and check both actual controls.
@@ -21551,11 +21916,12 @@ if ($SelfTest) {
         $clean = (Test-Path -LiteralPath $script:datasetsFile) -and [IO.File]::ReadAllText($script:datasetsFile) -cnotmatch 'sample|rows|features|parquet'
         Assert-Check ($reloaded -and $clean -and (Test-CheckDatasetExample 'upper sample' 'reply sample')) "a fresh view reads the two names in order and keeps preview text off disk (C2b-core-reload, restored $reloaded, clean $clean)"
         if ($boxes.Count -eq 2) { $boxes[0].SelectedItem = '-reply' }
-        $previous = (Get-DatasetInfo $script:dItems[0]).Shape
+        $previous = (Get-DatasetInfo $script:dItems[0]).Proposal
         $stayed = $previous.Ask -ceq 'Ticket' -and $previous.Answer -ceq '-reply' -and (Test-CheckDatasetExample 'upper sample' 'reply sample')
         $pending = $boxes.Count -eq 2 -and $boxes[0].SelectedItem -ceq '-reply' -and $boxes[1].SelectedItem -ceq '-reply'
         Assert-Check ($pending -and $stayed -and (Get-DatasetsData -Fresh).mappings[0].ask -ceq 'Ticket') "a duplicate during revision leaves the last saved pair in force (C2b-core-revising, pending $pending, committed $stayed)"
         if ($boxes.Count -eq 2) { $boxes[1].SelectedItem = 'Ticket' }
+        Invoke-CheckMappingSave
         $reversed = Test-CheckDatasetExample 'reply sample' 'upper sample'
         $script:dRecords = $null
         Open-CheckDatasetList
@@ -21589,7 +21955,8 @@ if ($SelfTest) {
                     # A control may still carry a name from an older schema.
                     if (-not $boxes[$side].Items.Contains($bad)) { [void]$boxes[$side].Items.Add($bad) }
                     $boxes[$side].SelectedItem = $bad
-                    if (-not (Test-Path -LiteralPath $script:datasetsFile) -and -not (Get-DatasetsData).mappings.Count -and
+                    & $dsClick $script:dSelected.MapSave
+                    if (-not $script:dSelected.MapSave.IsEnabled -and -not (Test-Path -LiteralPath $script:datasetsFile) -and -not (Get-DatasetsData).mappings.Count -and
                         (Get-DatasetInfo $script:dItems[0]).Shape.Mark -eq 'NeedsMapping') { $refused++ }
                 }
                 $boxes[$side].SelectedIndex = -1
@@ -21607,12 +21974,14 @@ if ($SelfTest) {
         Complete-CheckDatasetJob 'dfiles' $dsCoreFiles
         $first = @(Get-CheckDatasetBoxes)
         if ($first.Count -eq 2) { $first[0].SelectedItem = 'Ticket'; $first[1].SelectedItem = '-reply' }
+        Invoke-CheckMappingSave
         Select-CheckDataset $script:dItems[1]
         Complete-CheckDatasetJob 'drows' $dsCoreExample.Replace('d/x','d/y').Replace('"main"','"Main"')
         Complete-CheckDatasetJob 'dfiles' $dsCoreFiles.Replace('d/x','d/y').Replace('"main"','"Main"')
         $second = @(Get-CheckDatasetBoxes)
         $empty = $second.Count -eq 2 -and $second[0].SelectedIndex -eq -1 -and $second[1].SelectedIndex -eq -1
         if ($second.Count -eq 2) { $second[0].SelectedItem = 'ticket'; $second[1].SelectedItem = 'Ticket' }
+        Invoke-CheckMappingSave
         $other = Test-CheckDatasetExample 'lower sample' 'upper sample'
         $file = $script:datasetsFile
         $before = if (Test-Path -LiteralPath $file) { [IO.File]::ReadAllText($file) }
@@ -21623,8 +21992,8 @@ if ($SelfTest) {
         }
         $untouched = $before -and $before.Equals([IO.File]::ReadAllText($file)) -and (Test-CheckDatasetExample 'lower sample' 'upper sample')
         $script:dRecords = $null
-        $a = (Get-DatasetInfo $script:dItems[0]).Shape
-        $b = (Get-DatasetInfo $script:dItems[1]).Shape
+        $a = (Get-DatasetInfo $script:dItems[0]).Proposal
+        $b = (Get-DatasetInfo $script:dItems[1]).Proposal
         $separate = $a.Ask -ceq 'Ticket' -and $a.Answer -ceq '-reply' -and $b.Ask -ceq 'ticket' -and $b.Answer -ceq 'Ticket' -and (Get-DatasetsData).mappings.Count -eq 2
         Assert-Check ($empty -and $other -and $untouched -and $separate) "identical names stay separate by dataset and config and stale controls cannot write (C2b-core-stale, empty $empty, roles $other, unchanged $untouched, separate $separate)"
         $script:dCache.Clear()
@@ -21634,6 +22003,7 @@ if ($SelfTest) {
         $boxes = @(Get-CheckDatasetBoxes)
         $clear = $boxes.Count -eq 2 -and $boxes[0].SelectedIndex -eq -1 -and $boxes[1].SelectedIndex -eq -1
         if ($boxes.Count -eq 2) { $boxes[0].SelectedItem = '-reply'; $boxes[1].SelectedItem = 'ticket' }
+        Invoke-CheckMappingSave
         $script:dRecords = $null
         $records = (Get-DatasetsData).mappings
         $keys = ($records | ForEach-Object { $_.repo + '/' + $_.config + '/' + $_.ask + '/' + $_.answer }) -join ','
@@ -21654,21 +22024,23 @@ if ($SelfTest) {
         $lock = [IO.File]::Open($file, 'Open', 'Read', 'Read')
         try {
             if ($boxes.Count -eq 2) { $boxes[0].SelectedItem = 'Ticket'; $boxes[1].SelectedItem = '-reply' }
+            Invoke-CheckMappingSave
         } finally { $lock.Dispose() }
         $lines = @(Get-CheckDatasetText)
         $warn = $lines -ccontains 'Forge could not save the column choice.'
         $kept = $old.Equals([IO.File]::ReadAllText($file)) -and -not (Get-DatasetsData).mappings.Count -and @(& $dsReadRows)[0].Mark.Text -ceq 'needs mapping'
         Assert-Check ($ok -and $warn -and $kept -and @($lines -ceq 'needs mapping').Count -eq 2 -and -not ($lines -ccontains 'User')) "a failed first save leaves the row and both splits waiting (C2b-core-write, warning $warn, kept $kept)"
         if ($boxes.Count -eq 2) { $boxes[0].SelectedItem = 'Ticket'; $boxes[1].SelectedItem = '-reply' }
+        Invoke-CheckMappingSave
         $old = [IO.File]::ReadAllText($file)
         $lock = [IO.File]::Open($file, 'Open', 'Read', 'Read')
-        try { if ($boxes.Count -eq 2) { $boxes[0].SelectedItem = 'ticket' } } finally { $lock.Dispose() }
+        try { if ($boxes.Count -eq 2) { $boxes[0].SelectedItem = 'ticket'; Invoke-CheckMappingSave } } finally { $lock.Dispose() }
         Update-DatasetsView
         $stable = $boxes.Count -eq 2 -and $boxes[0].SelectedItem -ceq 'Ticket' -and $boxes[1].SelectedItem -ceq '-reply' -and
             $old.Equals([IO.File]::ReadAllText($file)) -and (Get-DatasetsData -Fresh).mappings[0].ask -ceq 'Ticket'
         $warn = @(Get-CheckDatasetText) -ccontains 'Forge could not save the column choice.'
         $roles = Test-CheckDatasetExample 'upper sample' 'reply sample'
-        Assert-Check ($stable -and $warn -and $roles -and @(& $dsReadRows)[0].Mark.Text -ceq 'ready') "a failed revision shows the prior choice and example with the error (C2b-core-keep, stable $stable, warning $warn, roles $roles)"
+        Assert-Check ($stable -and $warn -and $roles -and @(& $dsReadRows)[0].Mark.Text -ceq 'needs mapping') "a failed revision shows the prior choice and example with the error (C2b-core-keep, stable $stable, warning $warn, roles $roles)"
         & $dsReviewMore $dsLocked
         if ($boxes.Count -eq 2) { $boxes[1].SelectedItem = 'ticket' }
         Update-DatasetsView; Update-HfJobs
@@ -21684,9 +22056,10 @@ if ($SelfTest) {
         Complete-CheckDatasetJob 'dfiles' $dsCoreFiles
         $boxes = @(Get-CheckDatasetBoxes)
         if ($boxes.Count -eq 2) { $boxes[0].SelectedItem = 'Ticket'; $boxes[1].SelectedItem = '-reply' }
+        Invoke-CheckMappingSave
         $lines = @(Get-CheckDatasetText)
         $missing = $lines -ccontains 'Forge could not read the preview. Select the dataset to try again.' -and -not ($lines -ccontains 'User')
-        $usable = $lines -ccontains '7,473 rows   2.2 MB' -and @(& $dsReadRows)[0].Mark.Text -ceq 'ready'
+        $usable = $lines -ccontains '7,473 rows   2.2 MB' -and @(& $dsReadRows)[0].Mark.Text -ceq 'needs mapping'
         Assert-Check ($missing -and $usable -and (Get-DatasetsData -Fresh).mappings.Count -eq 1) "a mapping can be saved with an honest preview error and the file sizes (C2b-core-no-preview, missing $missing, usable $usable)"
         Select-CheckDataset
         $missingKey = $dsCoreExample.Replace('"Ticket":"upper sample",', '').Replace(',"Ticket":"upper sample"', '')
@@ -21745,13 +22118,17 @@ if ($SelfTest) {
             $before = $script:dsCalls.Count
             Open-DatasetsTab 'Favorites'
             $list = @(& $dsReadRows)
-            $visible = ($list.Title.Text -join ',') -ceq 'd/y,d/x' -and ($list.Mark.Text -join ',') -ceq 'ready,ready' -and $ui.DatasetsTitle.Text -ceq 'Favorites'
+            $visible = ($list.Title.Text -join ',') -ceq 'd/y,d/x' -and ($list.Mark.Text -join ',') -ceq 'needs mapping,ready' -and $ui.DatasetsTitle.Text -ceq 'Favorites'
             $tabs = ($ui.DatasetsTabs.Children.Content -join ',') -ceq 'Chat,Questions,Code,Most downloaded,Favorites'
             Select-CheckDataset $script:dByName['d/y']
             $pair = (Test-CheckDatasetExample 'reply sample' 'upper sample') -and @(Get-CheckDatasetText) -ccontains '7,473 rows   2.2 MB'
             $ui.DatasetsReadyChk.IsChecked = $true; & $dsClick $ui.DatasetsReadyChk
             Update-HfJobs; Update-DatasetsView
-            $kept = @(& $dsReadRows).Count -eq 2 -and (Get-CheckFavoriteButton).Content -ceq '* Favorite: on'
+            $filtered = @(& $dsReadRows)
+            $kept = $filtered.Count -eq 1 -and $filtered[0].Title.Text -ceq 'd/x' -and -not $script:dSelected
+            $ui.DatasetsReadyChk.IsChecked = $false; & $dsClick $ui.DatasetsReadyChk
+            Select-CheckDataset $script:dByName['d/y']
+            $kept = $kept -and @(& $dsReadRows).Count -eq 2 -and (Get-CheckFavoriteButton).Content -ceq '* Favorite: on'
             Assert-Check ($visible -and $tabs -and $pair -and $kept -and $script:dsCalls.Count -eq $before) "the local list can use known splits and the mapped preview through the fifth tab without a call (C2b-core-favorite-view, visible $visible, five tabs $tabs, example $pair, kept $kept, extra $($script:dsCalls.Count - $before))"
             & $dsClick (Get-CheckFavoriteButton)
             $oneLeft = @(& $dsReadRows)
@@ -22081,13 +22458,13 @@ if ($SelfTest) {
         $pair = (Get-DatasetsData -Fresh).mappings
         $lines = @(Get-CheckDatasetText)
         $dot = [char]0xB7
-        $parts = ($lines -cmatch '^(ready$|main |[0-9,]+ rows )') -join '/'
+        $parts = ($lines -cmatch '^(needs mapping$|main |[0-9,]+ rows )') -join '/'
         return ($boxes.Count -eq 2 -and $ask.Equals($boxes[0].SelectedItem) -and $answer.Equals($boxes[1].SelectedItem) -and
             $pair.Count -eq 1 -and $pair[0].repo -ceq 'd/x' -and $pair[0].config -ceq 'main' -and
             $ask.Equals($pair[0].ask) -and $answer.Equals($pair[0].answer) -and
             $files.Splits.Count -eq 2 -and [object]::ReferenceEquals($files, $script:dSelected.dfiles.Result) -and
-            $parts -ceq "ready/main $dot train/7,473 rows   2.2 MB/ready/main $dot test/1,319 rows   0.4 MB" -and
-            @(& $dsReadRows)[0].Mark.Text -ceq 'ready' -and $ui.DatasetsText.Text -ceq '1 dataset in this list. 1 is ready for a training run.')
+            $parts -ceq "needs mapping/main $dot train/7,473 rows   2.2 MB/needs mapping/main $dot test/1,319 rows   0.4 MB" -and
+            @(& $dsReadRows)[0].Mark.Text -ceq 'needs mapping' -and $ui.DatasetsText.Text -ceq '1 dataset in this list. 0 are ready for a training run.')
     }
 
     foreach ($dsFixWhen in 'rows-first', 'choice-first', 'revision') {
@@ -22107,12 +22484,14 @@ if ($SelfTest) {
             }
             $boxes[0].SelectedItem = $ask
             $boxes[1].SelectedItem = '-reply'
+            Invoke-CheckMappingSave
             if ($dsFixWhen -eq 'choice-first') { Complete-CheckDatasetJob 'drows' $dsCoreRows }
             if ($dsFixWhen -eq 'revision') {
                 $shown = Test-CheckDatasetExample 'old question' 'old answer'
                 Assert-Check ($shown -and (Test-CheckDatasetPairCard $files $ask '-reply')) "the first choice has a real example before the change (C2b-fix-preview-before, shown $shown, calls $($script:dsCalls.Count))"
                 $ask = 'ticket'
                 $boxes[0].SelectedItem = $ask
+                Invoke-CheckMappingSave
             }
             $lines = @(Get-CheckDatasetText)
             $errorNow = @($lines -ceq $errorText).Count -eq 1
@@ -22134,9 +22513,11 @@ if ($SelfTest) {
             Assert-Check ($quiet -and $still -and $waiting -and $one -and $held -and (Test-CheckDatasetPairCard $files $ask '-reply')) "only a new selection retries the preview once (C2b-fix-preview-retry-$dsFixWhen, quiet $quiet, error $still, waiting $waiting, held $held, calls [$calls])"
             if ($dsFixWhen -eq 'revision') {
                 $boxes[0].SelectedItem = 'Ticket'
+                Invoke-CheckMappingSave
                 $lines = @(Get-CheckDatasetText)
                 $oldGone = $lines -ccontains 'Waiting for the preview.' -and -not ($lines -cmatch '^User$|old question|old answer|try again')
                 $boxes[0].SelectedItem = $ask
+                Invoke-CheckMappingSave
                 Assert-Check ($oldGone -and $held -and [object]::ReferenceEquals($retry, $script:hfJobs['drows'])) "revisiting the first choice cannot substitute an old reply during a retry (C2b-fix-preview-held, old gone $oldGone, held $held)"
             }
             Complete-CheckDatasetJob 'drows' $dsCoreExample
@@ -22145,6 +22526,7 @@ if ($SelfTest) {
             $saved = Test-CheckDatasetPairCard $files $ask '-reply'
             $next = if ($ask -ceq 'Ticket') { 'ticket' } else { 'Ticket' }
             $boxes[0].SelectedItem = $next
+            Invoke-CheckMappingSave
             Update-HfJobs; Update-DatasetsView; Select-CheckDataset
             $expected = if ($next -ceq 'Ticket') { 'upper sample' } else { 'lower sample' }
             $changed = (Test-CheckDatasetExample $expected 'reply sample') -and (Test-CheckDatasetPairCard $files $next '-reply')
@@ -22164,6 +22546,7 @@ if ($SelfTest) {
         Complete-CheckDatasetJob 'drows' $zero
         $boxes = @(Get-CheckDatasetBoxes)
         $boxes[0].SelectedItem = 'Ticket'; $boxes[1].SelectedItem = '-reply'
+        Invoke-CheckMappingSave
         Select-CheckDataset; Update-DatasetsView; Update-HfJobs
         $part = $script:dSelected.drows
         $valid = $part.Result.Fields.Count -eq 2 -and $part.Result.Rows.Count -eq 0 -and -not $part.Problem
@@ -22185,6 +22568,7 @@ if ($SelfTest) {
         Select-CheckDataset
         $boxes = @(Get-CheckDatasetBoxes)
         $boxes[0].SelectedItem = 'Ticket'; $boxes[1].SelectedItem = '-reply'
+        Invoke-CheckMappingSave
         $first = @(Get-CheckDatasetText)
         $offline = $first -ccontains 'No preview is available.' -and -not ($first -match 'try again|^Waiting|^User$|sample')
         Select-CheckDataset; Update-DatasetsView; Update-HfJobs
@@ -22207,6 +22591,7 @@ if ($SelfTest) {
             Complete-CheckDatasetJob 'dfiles' $dsCoreFiles
             $boxes = @(Get-CheckDatasetBoxes)
             $boxes[0].SelectedItem = 'Ticket'; $boxes[1].SelectedItem = '-reply'
+            Invoke-CheckMappingSave
             Complete-CheckDatasetJob 'drows' $dsCoreRows
             Select-CheckDataset
             $held = $script:hfJobs.ContainsKey('drows')
@@ -22258,6 +22643,7 @@ if ($SelfTest) {
         $files = $script:dSelected.dfiles.Result
         $boxes = @(Get-CheckDatasetBoxes)
         $boxes[0].SelectedItem = 'Ticket'; $boxes[1].SelectedItem = '-reply'
+        Invoke-CheckMappingSave
         Select-CheckDataset
         $missingKey = $dsCoreExample.Replace('"Ticket":"upper sample",', '').Replace(',"Ticket":"upper sample"', '')
         Complete-CheckDatasetJob 'drows' $missingKey
@@ -22267,10 +22653,12 @@ if ($SelfTest) {
         $note = Test-CheckDatasetSkipNote
         Assert-Check ($cells -and $note) "the card explains a missing chosen name after both cells (C2b-fix-note-missing, cells $cells, note $note)"
         $boxes[0].SelectedItem = 'ticket'
+        Invoke-CheckMappingSave
         $good = (Test-CheckDatasetCells 'lower sample' 'reply sample') -and (Test-CheckDatasetPairCard $files 'ticket' '-reply')
         $clean = @(Get-CheckDatasetText) -cnotcontains $dsFixNote
         Assert-Check ($good -and $clean) "a valid choice shows its own pair without the note (C2b-fix-note-choice, pair $good, clean $clean)"
         $boxes[0].SelectedItem = 'Ticket'
+        Invoke-CheckMappingSave
         Update-DatasetsView
         $back = (Test-CheckDatasetCells '' 'reply sample') -and (Test-CheckDatasetSkipNote)
         Assert-Check ($back -and $script:dsCalls.Count -eq 5) "switching back restores one note with no request (C2b-fix-note-return, back $back, calls $($script:dsCalls.Count))"
@@ -22302,6 +22690,7 @@ if ($SelfTest) {
                 Complete-CheckDatasetJob 'dfiles' $dsCoreFiles
                 $boxes = @(Get-CheckDatasetBoxes)
                 $boxes[0].SelectedItem = 'Ticket'; $boxes[1].SelectedItem = '-reply'
+                if ($name -eq 'missing') { Invoke-CheckMappingSave }
                 $left = $dsFixSide -eq 'question'
                 $field = if ($left) { ',"Ticket":"upper sample"' } else { ',"-reply":"reply sample"' }
                 $replacement = if ($name -eq 'missing') { '' } else { $field.Substring(0, $field.IndexOf(':') + 1) + $values[$name] }
@@ -22360,6 +22749,7 @@ if ($SelfTest) {
 
     # Only the main/train tree below was measured. All other trees, pages and tiny files are synthetic.
     $dsIndexTree = '[{"type":"file","oid":"61b47c916c27533feaa3763484ae0ea58f92b056","size":2306545,"lfs":{"oid":"ea82612ea9582142387730c793eb67d3b12849002bc0b7fa6f8efafa7351419d","size":2306545,"pointerSize":132},"xetHash":"2a53b35a9aa11e1e9da03cd3f0c0b78df3a6f15b4648b563755a0c644e246ae4","path":"main/train/0000.parquet"}]'
+    $dsIndexRevision = 'c3' * 20
     $dsIndexX = '7d1a54127b222502f5b79b5fb0803061152a44f92b37e23c6527baf665d4da9a'
     $dsIndexY = '8bb0cf6eb9b17d0f7d22b456f121257dc1254e1f01665370476383ea776df414'
     $dsIndexFeatures = '{"Count":{"_type":"Value","dtype":"string"},"count":{"_type":"Value","dtype":"string"}}'
@@ -22380,7 +22770,14 @@ if ($SelfTest) {
     }
     function New-CheckIndexTree($view = $script:dSelected, $split = $null) {
         if ($null -eq $split -and $view.dfiles.Result.Splits.Count) { $split = $view.dfiles.Result.Splits[0] }
-        if (-not (Get-MissingFunctions 'New-DatasetTree')) { return (New-DatasetTree $view $split) }
+        if (-not (Get-MissingFunctions 'New-DatasetTree')) {
+            $tree = New-DatasetTree $view $split
+            if ($tree.Request) {
+                $json = ConvertTo-Json -Compress -InputObject @{ id = $view.Repo; sha = $dsIndexRevision }
+                Set-DatasetRevision $tree $tree.Request (& $ans $true 200 $json)
+            }
+            return $tree
+        }
     }
     function Add-CheckIndexPage($tree, $text, $link = '', $request = $tree.Request, $code = 200) {
         if (-not (Get-MissingFunctions 'Add-DatasetTreePage')) {
@@ -22410,8 +22807,8 @@ if ($SelfTest) {
         Complete-CheckDatasetJob 'dfiles' $dsCoreFiles.Replace('d/x', 'openai/gsm8k')
         Complete-CheckDatasetJob 'drows' '' 503
         $v = $script:dSelected; $list = $v.dfiles.Result; $calls = $script:dsCalls.Count
-        $base = 'http://127.0.0.1:9/api/datasets/openai/gsm8k/tree/refs%2Fconvert%2Fparquet/main/train'
-        $resolve = 'http://127.0.0.1:9/datasets/openai/gsm8k/resolve/refs%2Fconvert%2Fparquet/main'
+        $base = "http://127.0.0.1:9/api/datasets/openai/gsm8k/tree/$dsIndexRevision/main/train"
+        $resolve = "http://127.0.0.1:9/datasets/openai/gsm8k/resolve/$dsIndexRevision/main"
         $digest = 'ea82612ea9582142387730c793eb67d3b12849002bc0b7fa6f8efafa7351419d'
         $pin = $v.drows.Problem -and -not $v.dfiles.Problem -and $list.Splits.Count -eq 2 -and
             $list.Splits[0].Bytes -eq 2306545 -and $list.Splits[1].Bytes -eq 419088
@@ -22454,7 +22851,8 @@ if ($SelfTest) {
         Assert-Check ($blocked -eq $badTrees.Count) "only exact file entries with both sizes and a full LFS digest count (C3a-index-proof, refused $blocked of $($badTrees.Count))"
         $badLinks = @(
             $base.Replace('127.0.0.1', 'example.invalid'), $base.Replace('openai/', 'other/'), $base.Replace('gsm8k', 'other'),
-            $base.Replace('refs%2Fconvert%2Fparquet', 'main'), $base.Replace('/main/', '/socratic/'), $base.Replace('/train', '/test')
+            $base.Replace($dsIndexRevision, 'main'), $base.Replace('/main/', '/socratic/'), $base.Replace('/train', '/test'),
+            $base.Replace($dsIndexRevision, 'refs%2Fconvert%2Fparquet'), $base.Replace($dsIndexRevision, ('d4' * 20))
         )
         $links = @($badLinks | ForEach-Object { '<' + $_ + '?cursor=abc>; rel="next"' })
         foreach ($tail in '', '%', '%ZZ', 'abc&ref=other', 'abc#other', ('a' * 2001)) { $links += '<' + $base + '?cursor=' + $tail + '>; rel="next"' }
@@ -22509,12 +22907,12 @@ if ($SelfTest) {
         $v = $script:dSelected; $s = $v.dfiles.Result.Splits[0]; $files = $s.Files
         $p1 = Get-CheckIndexPage @($files[1]) @($dsIndexY)
         $p2 = Get-CheckIndexPage @($files[0]) @($dsIndexX)
-        $link = '<http://127.0.0.1:9/api/datasets/d/x/tree/refs%2Fconvert%2Fparquet/main/train?cursor=B%3D>; rel="next"'
+        $link = '<http://127.0.0.1:9/api/datasets/d/x/tree/' + $dsIndexRevision + '/main/train?cursor=B%3D>; rel="next"'
         $t = New-CheckIndexTree
         $first = $t.Request
         Add-CheckIndexPage $t $p1 $link
         $pending = $t.State -ceq 'Pending' -and -not $t.Manifest -and -not [object]::ReferenceEquals($first, $t.Request) -and
-            $t.Request.Address -ceq 'http://127.0.0.1:9/api/datasets/d/x/tree/refs%2Fconvert%2Fparquet/main/train?cursor=B%3D'
+            $t.Request.Address -ceq "http://127.0.0.1:9/api/datasets/d/x/tree/$dsIndexRevision/main/train?cursor=B%3D"
         Add-CheckIndexPage $t $p2
         $m = $t.Manifest
         Assert-Check ($s.Bytes -eq 14 -and $files.Count -eq 2 -and $files[0].Bytes -eq 7 -and $files[1].Bytes -eq 7) "the viewer coalesces only the identical repeat (C3a-index-repeat, bytes $($s.Bytes))"
@@ -22589,8 +22987,8 @@ if ($SelfTest) {
         $t = New-CheckIndexTree
         $address = $t.Request.Address
         Add-CheckIndexPage $t (Get-CheckIndexPage $script:dSelected.dfiles.Result.Splits[0].Files)
-        Assert-Check ($t.State -ceq 'Ready' -and $address -ceq 'http://127.0.0.1:9/api/datasets/other/x/tree/refs%2Fconvert%2Fparquet/second%20set/test%20A' -and
-            $t.Manifest.Files[0].Address -ceq 'http://127.0.0.1:9/datasets/other/x/resolve/refs%2Fconvert%2Fparquet/second%20set/test%20A/a%20%231.parquet') "each segment is encoded and supplied locations are ignored (C3a-index-encode, state [$($t.State)])"
+        Assert-Check ($t.State -ceq 'Ready' -and $address -ceq "http://127.0.0.1:9/api/datasets/other/x/tree/$dsIndexRevision/second%20set/test%20A" -and
+            $t.Manifest.Files[0].Address -ceq "http://127.0.0.1:9/datasets/other/x/resolve/$dsIndexRevision/second%20set/test%20A/a%20%231.parquet") "each segment is encoded and supplied locations are ignored (C3a-index-encode, state [$($t.State)])"
         $early = [string][char]0xe000 + '.parquet'; $late = [char]::ConvertFromUtf32(0x10000) + '.parquet'
         Open-CheckIndexSplit -names @($late, 'a.parquet', 'Z.parquet', $early, '2.parquet', '10.parquet') -sizes @(7L, 7L, 7L, 7L, 7L, 7L)
         $t = New-CheckIndexTree
@@ -22599,14 +22997,15 @@ if ($SelfTest) {
         Assert-Check ($t.State -ceq 'Ready' -and $expected.Equals(($t.Manifest.Files.Name -join '|'))) "trainer order uses code points even past the first Unicode plane (C3a-index-order, files $($t.Manifest.Files.Count))"
     }
 
-    function Get-CheckIndexManifest($hashes = @($dsIndexX, $dsIndexY), [switch]$Reverse) {
-        $tree = New-DatasetTree $script:dSelected $script:dSelected.dfiles.Result.Splits[0]
+    function Get-CheckIndexManifest($hashes = @($dsIndexX, $dsIndexY), [switch]$Reverse, [switch]$Legacy) {
+        $tree = New-CheckIndexTree
         $files = $script:dSelected.dfiles.Result.Splits[0].Files.ToArray()
         if ($Reverse) {
             $hashes = $hashes.Clone()
             [array]::Reverse($files); [array]::Reverse($hashes)
         }
         Add-CheckIndexPage $tree (Get-CheckIndexPage $files $hashes)
+        if ($Legacy) { $tree.Manifest.PSObject.Properties.Remove('Revision') }
         return $tree.Manifest
     }
     function Get-CheckIndexState($manifest) {
@@ -22814,7 +23213,9 @@ if ($SelfTest) {
         Assert-Check $preserved "a fresh record keeps the split, count, licence and both checked files (C3a-index-roundtrip, entries $($read.installed.Count))"
         $typed = $record.Columns -is [Column[]] -and ($record.Columns.Name -join ',') -ceq 'Count,count,messages,cost' -and
             ($record.Columns.Type -join ',') -ceq 'string,string,list,other' -and ($record.Columns[2].ItemFields -join ',') -ceq 'role,content'
-        Assert-Check ($typed -and $set.Shape.Kind -ceq 'pairs' -and $set.Shape.Ask -ceq 'count' -and $set.Shape.Answer -ceq 'Count') "typed chat and text columns survive beside a live pair (C3a-index-typed, columns $($record.Columns.Count))"
+        $proposal = (Get-DatasetInfo $script:dSelected.Item).Proposal
+        Assert-Check ($typed -and $set.Shape.Kind -ceq 'chat' -and $set.Shape.Column -ceq 'messages' -and
+            $proposal.Kind -ceq 'pairs' -and $proposal.Ask -ceq 'count' -and $proposal.Answer -ceq 'Count') "typed chat survives beside the proposed pair (C3a-index-typed, columns $($record.Columns.Count))"
         $fs = Get-DatasetFileState $m
         $installed = $set.Installed -and $set.Ready -and $set.State -ceq 'Installed' -and $fs.Installed -and $fs.Dir -ceq $set.Dir -and
             $fs.Need -eq 0 -and $fs.Have -eq 14 -and ($fs.Rows.State -join ',') -ceq 'verified,verified' -and ($fs.Rows.Action -join ',') -ceq 'skip,skip'
@@ -22830,9 +23231,10 @@ if ($SelfTest) {
         } finally { [IO.Directory]::Move($shelf, $testRoot) }
         $back = Get-CheckIndexSet $m
         $kept = $fav -and $mapped -and (Test-CheckIndexUnavailable $absent) -and $back.Installed -and
-            $back.Shape.Ask -ceq 'Count' -and $back.Shape.Answer -ceq 'count' -and ($unavailable.favorites -join ',') -ceq 'e/added,d/keep' -and
+            $back.Shape.Kind -ceq 'chat' -and $back.Shape.Column -ceq 'messages' -and $unavailable.mappings[0].ask -ceq 'Count' -and
+            $unavailable.mappings[0].answer -ceq 'count' -and ($unavailable.favorites -join ',') -ceq 'e/added,d/keep' -and
             $savedFiles.Equals((ConvertTo-Json -InputObject $unavailable.installed -Depth 12 -Compress))
-        Assert-Check $kept "both choice writers keep the offline set and the new case of the pair takes effect (C3a-index-offline-save, kept $kept)"
+        Assert-Check $kept "both choice writers keep the offline set and the new case of the preference (C3a-index-offline-save, kept $kept)"
         $unavailable.mappings[0].ask = 'gone'
         $saved = Save-DatasetsData $unavailable
         $auto = Get-CheckIndexSet $m
@@ -22851,7 +23253,8 @@ if ($SelfTest) {
         $chosen = Set-DatasetMapping $script:dSelected.Item 'main' 'Count' 'count'
         $mapped = Get-CheckIndexSet $train
         Assert-Check ($one -and $unmapped.Installed -and -not $unmapped.Ready -and $unmapped.Shape.Mark -eq 'NeedsMapping' -and
-            $chosen -and $mapped.Ready -and $mapped.Shape.Ask -ceq 'Count' -and $mapped.Id -ceq $unmapped.Id) "a verified split can still need a choice (C3a-index-eligibility, mark [$($unmapped.Shape.Mark)])"
+            $chosen -and -not $mapped.Ready -and $mapped.Shape.Mark -eq 'NeedsMapping' -and
+            (Get-DatasetInfo $script:dSelected.Item).Proposal.Ask -ceq 'Count' -and $mapped.Id -ceq $unmapped.Id) "a verified split still needs confirmation of the saved preference (C3a-index-eligibility, mark [$($unmapped.Shape.Mark)])"
         Open-CheckIndexSplit -split 'Test' -rows 0L
         $testSet = Get-CheckIndexManifest
         $testSet.License = ''
@@ -22869,7 +23272,9 @@ if ($SelfTest) {
         $c = Get-CheckIndexSet $configSet; $d = Get-CheckIndexSet $other
         $names = @($a.Id, $b.Id, $c.Id, $d.Id | Sort-Object -Unique)
         $distinct = $two -and $three -and $four -and $all.installed.Count -eq 4 -and $names.Count -eq 4 -and
-            $a.Ready -and $b.Ready -and $c.Installed -and $d.Installed -and -not $c.Ready -and -not $d.Ready
+            $a.Installed -and $b.Installed -and $c.Installed -and $d.Installed -and
+            -not $a.Ready -and -not $b.Ready -and -not $c.Ready -and -not $d.Ready -and
+            $all.mappings.Count -eq 1 -and $all.mappings[0].ask -ceq 'Count' -and $all.mappings[0].answer -ceq 'count'
         Assert-Check $distinct "two splits, a second config and another owner keep four sets and separate choices (C3a-index-four, sets $($all.installed.Count))"
         $wrong = $testSet.PSObject.Copy(); $wrong.Split = 'test'
         Assert-Check ($a.Installed -and $null -eq $a.Record.Rows -and $b.Record.Split -ceq 'Test' -and $b.Record.Rows -is [long] -and $b.Record.Rows -eq 0 -and
@@ -23031,7 +23436,7 @@ if ($SelfTest) {
     Invoke-WithDatasetIndex {
         $file = $script:datasetsFile
         Write-CheckIndexBytes $file $dsIndexOld
-        Open-CheckIndexSplit
+        Open-CheckIndexSplit -features $dsIndexChat
         $m = Get-CheckIndexManifest
         $state = Get-DatasetFileState $m
         $proof = @(New-CheckIndexFiles $m)
@@ -23196,7 +23601,7 @@ if ($SelfTest) {
             }
             $kept = $changed -and $read.installed.Count -eq 1 -and $literal.Equals($read.installed[0].root) -and
                 $read.favorites[0] -ceq 'd/x' -and $read.mappings[0].ask -ceq 'Count' -and $read.mappings[0].answer -ceq 'count' -and
-                $installed.Installed -and $installed.Ready -and $literal.Equals($installed.Record.root) -and $installed.Id.Equals($part.Id) -and
+                $installed.Installed -and -not $installed.Ready -and $installed.Shape.Mark -eq 'NeedsMapping' -and $literal.Equals($installed.Record.root) -and $installed.Id.Equals($part.Id) -and
                 $installed.Rows[0].Path.Equals($again.Rows[0].Path) -and $installed.Rows[0].State -ceq 'verified' -and (Get-DatasetFileState $fresh).Installed
             Assert-Check $kept "saving both choices keeps the checked file at its literal path (C3a-fix-local-save, saved $saved, choices $changed, installed $($installed.Installed), exact $kept)"
             $requests = ($script:dsCalls -creplace ' .*', '') -join ','
@@ -23222,7 +23627,7 @@ if ($SelfTest) {
         $boxes = @(Get-CheckDatasetBoxes)
         return @{
             Favorites = $data.favorites -join ','; Pair = $pair.ask + ',' + $pair.answer
-            Effective = $info.Shape.Ask + ',' + $info.Shape.Answer; Boxes = $boxes.SelectedItem -join ','
+            Effective = $info.Proposal.Ask + ',' + $info.Proposal.Answer; Boxes = $boxes.SelectedItem -join ','
             Button = $view.Favorite.Content; On = $view.IsFavorite; Id = $data.installed[0].id
         }
     }
@@ -23290,8 +23695,9 @@ if ($SelfTest) {
         Assert-Check $kept "a blocked mapping save keeps the latest pair and list (C3a-fix-choices-guard, blocks $($blocks.Count), saved $mapped, same bytes $same, favorites [$($last.Favorites)], pair [$($last.Pair)], effective [$($last.Effective)])"
         Assert-Check (-not $last.On -and $last.Button -ceq 'Favorite' -and $last.Boxes -ceq 'Count,count') "the same card reflects both later choices (C3a-fix-choices-later, on $($last.On), boxes [$($last.Boxes)])"
         $set = Get-DatasetFileState $m
-        $intact = $set.Installed -and $set.Ready -and $id.Equals($set.Id) -and $set.Shape.Ask -ceq 'Count' -and
-            $set.Shape.Answer -ceq 'count' -and $script:dsCalls.Count -eq 4 -and [IO.Directory]::GetFiles($homeDir, '*.tmp').Count -eq 0
+        $proposal = (Get-DatasetInfo $script:dSelected.Item).Proposal
+        $intact = $set.Installed -and -not $set.Ready -and $set.Shape.Mark -eq 'NeedsMapping' -and $id.Equals($set.Id) -and $proposal.Ask -ceq 'Count' -and
+            $proposal.Answer -ceq 'count' -and $script:dsCalls.Count -eq 4 -and [IO.Directory]::GetFiles($homeDir, '*.tmp').Count -eq 0
         Assert-Check $intact "both failures leave the checked installation and no temporary file (C3a-fix-choices-set, intact $intact, installed $($set.Installed), calls $($script:dsCalls.Count))"
     }
 
@@ -23313,14 +23719,15 @@ if ($SelfTest) {
         $file = $script:datasetsFile
         Write-CheckIndexBytes $file $dsIndexOld
         try {
-            Open-CheckIndexSplit -names @('x.parquet') -sizes @(7L)
+            # Keep the positive Ready checks independent of the unconfirmed Count/count preference.
+            Open-CheckIndexSplit -names @('x.parquet') -sizes @(7L) -features $dsIndexChat
             $a = Get-CheckIndexManifest @($dsIndexX)
             $idA = Get-DatasetIdentity $a
             $proofA = @(New-CheckIndexFiles $a)
             $one = Save-DatasetInstallation $a $proofA
             $original = Get-CheckIndexSet $a
             $script:ModelsDir = $second
-            Open-CheckIndexSplit -names @('y.parquet') -sizes @(7L)
+            Open-CheckIndexSplit -names @('y.parquet') -sizes @(7L) -features $dsIndexChat
             $other = Get-CheckIndexManifest @($dsIndexY)
             $idOther = Get-DatasetIdentity $other
             $empty = Get-DatasetFileState $other
@@ -23362,12 +23769,14 @@ if ($SelfTest) {
             $script:ModelsDir = $second
             $right = Get-CheckIndexSet $other
             $returned = (Test-CheckDatasetAtRoot $right $other $idOther) -and (Test-CheckDatasetAtRoot (Get-DatasetFileState $other) $other $idOther)
-            $shared = $choices -and $here.Shape.Ask -ceq 'count' -and $here.Shape.Answer -ceq 'Count' -and
-                $right.Shape.Ask -ceq 'count' -and $right.Shape.Answer -ceq 'Count' -and ((Get-DatasetsData).favorites -join ',') -ceq 'd/x,d/keep'
-            Assert-Check ($returned -and $shared) "both folders use the same favorite and reversed pair after return (C3a-fix-roots-choices, second $returned, shared $shared)"
+            $choice = (Get-DatasetsData).mappings[0]
+            $shared = $choices -and $choice.ask -ceq 'count' -and $choice.answer -ceq 'Count' -and
+                $here.Shape.Kind -ceq 'chat' -and $here.Shape.Column -ceq 'messages' -and -not $here.Record.mapping -and
+                $right.Shape.Kind -ceq 'chat' -and $right.Shape.Column -ceq 'messages' -and -not $right.Record.mapping -and ((Get-DatasetsData).favorites -join ',') -ceq 'd/x,d/keep'
+            Assert-Check ($returned -and $shared) "both folders keep automatic chat and the reversed pair stays a preference (C3a-fix-roots-choices, second $returned, shared $shared)"
 
             $script:ModelsDir = $testRoot
-            Open-CheckIndexSplit
+            Open-CheckIndexSplit -features $dsIndexChat
             $b = Get-CheckIndexManifest
             $idB = Get-DatasetIdentity $b
             $proofB = @(New-CheckIndexFiles $b)
@@ -23571,7 +23980,7 @@ if ($SelfTest) {
         Update-DatasetsView; Update-HfJobs
         $again = Get-CheckView
         $kept = Test-CheckViewPair $again
-        Assert-Check ($kept -and $again.Warning -ceq $dsViewWarn -and $again.Notes -clike 'questions *' -and
+        Assert-Check ($kept -and $again.Warning -ceq $dsViewWarn -and $again.Notes -clike 'chat *' -and
             [object]::ReferenceEquals($now.Boxes[0], $again.Boxes[0]) -and $script:dsCalls.Count -eq 4) "a redraw preserves the recovered pair and its selectors (C3a-view-reverse-redraw, pair $kept, row [$($again.Notes)], calls $($script:dsCalls.Count))"
         Open-CheckViewCard $dsViewChat $dsViewReply
         $fresh = Get-CheckView
@@ -23606,15 +24015,17 @@ if ($SelfTest) {
 
     $dsViewChoice = '{"favorites":["d/keep"],"mappings":[{"repo":"d/x","config":"main","ask":"Ticket","answer":"-reply"}]}'
     $dsViewOpposite = $dsViewChoice.Replace('"ask":"Ticket","answer":"-reply"', '"ask":"-reply","answer":"Ticket"')
-    $dsViewQuestions = "questions $([char]0xB7) $('{0:N1}' -f 1.8)M downloads"
+    $dsViewChatNote = "chat $([char]0xB7) $('{0:N1}' -f 1.8)M downloads"
+    $dsViewPendingCount = '1 dataset in this list. 0 are ready for a training run.'
     function Test-CheckViewTicket($seen, [switch]$Reverse) {
         $ordered = @($seen.Boxes | Where-Object { ($_.Items -join ',') -ceq 'Ticket,-reply,ticket' }).Count
-        if (-not $seen.Ready -or $ordered -ne 2 -or $seen.Lines -cnotcontains 'Forge does not use the column ticket.') { return $false }
+        if (-not $seen.Waiting -or $ordered -ne 2 -or $seen.Lines -cnotcontains 'Forge does not use the column ticket.') { return $false }
         if ($Reverse) { return ($seen.Pair -ceq '-reply,Ticket' -and (Test-CheckDatasetExample 'reply sample' 'upper sample')) }
         return ($seen.Pair -ceq 'Ticket,-reply' -and (Test-CheckDatasetExample 'upper sample' 'reply sample'))
     }
     function Test-CheckViewPublic($seen) {
-        return ($seen.Names -ceq 'd/x' -and $seen.Marks -ceq 'ready' -and $seen.Notes -ceq $dsViewQuestions -and $seen.Status -ceq $dsViewCount)
+        return ($seen.Names -ceq 'd/x' -and $seen.Marks -ceq 'needs mapping' -and
+            $seen.Notes -ceq 'three text columns' -and $seen.Status -ceq $dsViewPendingCount)
     }
     function Test-CheckViewKept($before, $after) {
         return ([object]::ReferenceEquals($before.View, $after.View) -and $after.Boxes.Count -eq 2 -and
@@ -23645,7 +24056,7 @@ if ($SelfTest) {
                 }
                 $exact = (Test-CheckViewPublic $now) -and (Test-CheckViewTicket $now)
                 $kept = (Test-CheckViewKept $before $now) -and [object]::ReferenceEquals($focus, [Windows.Input.Keyboard]::FocusedElement)
-                Assert-Check ($waiting -and $saved -and $kept -and $exact -and $script:dsCalls.Count -eq 4) "Favorite updates the row, count and two splits with the saved pair (C3a-view-$listCase, waiting $waiting, saved $saved, kept $kept, pair [$($now.Pair)], row [$($now.Marks)], status [$($now.Status)], warning [$($now.Warning)])"
+                Assert-Check ($waiting -and $saved -and $kept -and $exact -and $script:dsCalls.Count -eq 4) "Favorite restores a proposal without marking either split ready (C3a-view-$listCase, waiting $waiting, saved $saved, kept $kept, pair [$($now.Pair)], row [$($now.Marks)], status [$($now.Status)], warning [$($now.Warning)])"
                 Update-DatasetsView; Update-HfJobs
                 $again = Get-CheckView
                 $stable = (Test-CheckViewPublic $again) -and (Test-CheckViewTicket $again) -and (Test-CheckViewKept $now $again) -and
@@ -23668,8 +24079,22 @@ if ($SelfTest) {
         $chat = Test-CheckViewChat $now
         Update-DatasetsView
         $again = Get-CheckView
-        Assert-Check ($initial.Notes -ceq $dsViewQuestions -and $chat -and $now.Notes -clike 'chat *' -and $now.Notes -ceq $again.Notes -and
-            $now.Warning -ceq $dsViewWarn -and $bytes.Equals((Get-CheckIndexDisk))) "the row stops saying questions when the example returns to chat (C3a-view-list-kind, chat $chat, first [$($initial.Notes)], now [$($now.Notes)], redraw [$($again.Notes)])"
+        Assert-Check ($initial.Notes -ceq $dsViewChatNote -and $chat -and $now.Notes -clike 'chat *' -and $now.Notes -ceq $again.Notes -and
+            $now.Warning -ceq $dsViewWarn -and $bytes.Equals((Get-CheckIndexDisk))) "the inferred row stays chat when the proposed pair disappears (C3a-view-list-kind, chat $chat, first [$($initial.Notes)], now [$($now.Notes)], redraw [$($again.Notes)])"
+    }
+
+    # A preference no longer admits this card to Ready only. Change the filter during the real failed
+    # write so the resulting redraw still has to carry the warning out of the retired card.
+    function Invoke-CheckFilteredWrite([scriptblock]$body) {
+        $saveBeforeFilter = ${function:Save-DatasetsData}
+        try {
+            ${function:Save-DatasetsData} = {
+                param($data, $publication, $edit)
+                $ui.DatasetsReadyChk.IsChecked = $true
+                & $saveBeforeFilter @PSBoundParameters
+            }
+            & $body
+        } finally { ${function:Save-DatasetsData} = $saveBeforeFilter }
     }
 
     & {
@@ -23696,7 +24121,12 @@ if ($SelfTest) {
                     Write-CheckIndexBytes $file $dsViewOpposite
                 }
                 $bytes = Get-CheckIndexDisk
-                $now = Invoke-CheckViewGuard { $boxes[$side].SelectedItem = 'ticket' }
+                if ($changed) {
+                    $conflict = Invoke-CheckViewGuard { $boxes[$side].SelectedItem = 'ticket'; Invoke-CheckMappingSave }
+                    $partial = $partial -and $conflict.Blocks -eq 0 -and $conflict.View.MapProblem -match 'changed' -and
+                        (Test-CheckViewTicket $conflict -Reverse) -and $bytes.Equals((Get-CheckIndexDisk))
+                }
+                $now = Invoke-CheckViewGuard { $boxes[$side].SelectedItem = 'ticket'; Invoke-CheckMappingSave }
                 $card = (Test-CheckViewTicket $now -Reverse:$changed) -and (Test-CheckViewKept $before $now)
                 $saved = $now.Blocks -eq 1 -and $now.Warning -ceq $dsViewMapWarn -and $bytes.Equals((Get-CheckIndexDisk))
                 Assert-Check ($partial -and $card -and $saved -and (Test-CheckViewPublic $now)) "a refused column change shows the committed order, roles and count (C3a-view-list-$lastSide, partial $partial, card $card, attempts $($now.Blocks), pair [$($now.Pair)], row [$($now.Marks)], status [$($now.Status)], warning [$($now.Warning)])"
@@ -23716,22 +24146,28 @@ if ($SelfTest) {
                 $file = $script:datasetsFile
                 Write-CheckIndexBytes $file $dsViewChoice
                 Open-CheckViewCard
-                $ui.DatasetsReadyChk.IsChecked = $true
-                & $dsClick $ui.DatasetsReadyChk
                 $before = Get-CheckView
                 $initial = (Test-CheckViewPublic $before) -and (Test-CheckViewTicket $before)
                 $boxes = $before.Boxes; $button = Get-CheckFavoriteButton
                 Write-CheckIndexBytes $file $dsViewEmpty
                 $bytes = Get-CheckIndexDisk
                 if ($lost -eq 'favorite') {
-                    $now = Invoke-CheckViewClick
+                    $now = Invoke-CheckFilteredWrite { Invoke-CheckViewClick }
                     $warn = $now.Status.Contains($dsViewWarn)
                 } else {
                     Set-DatasetsStatus 'Keep this list message.'
-                    $now = Invoke-CheckViewGuard { $boxes[1].SelectedItem = 'ticket' }
+                    $conflict = Invoke-CheckViewGuard { $boxes[1].SelectedItem = 'ticket'; Invoke-CheckMappingSave }
+                    $initial = $initial -and $conflict.Blocks -eq 0 -and $conflict.View.MapProblem -match 'changed' -and
+                        $conflict.Pair -ceq ',' -and $bytes.Equals((Get-CheckIndexDisk))
+                    $now = Invoke-CheckFilteredWrite {
+                        Invoke-CheckViewGuard {
+                            $boxes[0].SelectedItem = 'Ticket'; $boxes[1].SelectedItem = 'ticket'
+                            Invoke-CheckMappingSave
+                        }
+                    }
                     $warn = $now.Blocks -eq 1 -and $now.Status.Contains($dsViewMapWarn) -and $now.Status.Contains('Keep this list message.')
                 }
-                $empty = -not $now.Names -and -not $now.Marks -and $now.Closed -and -not $now.Boxes.Count -and -not $now.Lines.Count
+                $empty = $ui.DatasetsReadyChk.IsChecked -and -not $now.Names -and -not $now.Marks -and $now.Closed -and -not $now.Boxes.Count -and -not $now.Lines.Count
                 Assert-Check ($initial -and $empty -and $warn -and $bytes.Equals((Get-CheckIndexDisk)) -and
                     $ui.ModelsText.Text -ceq 'Keep the Models status') "Ready only drops both row and card but keeps the failure (C3a-view-list-filter-$lost, initial $initial, row [$($now.Names)], closed $($now.Closed), status [$($now.Status)])"
                 Update-DatasetsView; Update-HfJobs
@@ -23814,23 +24250,23 @@ if ($SelfTest) {
         Write-CheckIndexBytes $script:datasetsFile $changed
         $bytes = Get-CheckIndexDisk
         $now = Invoke-CheckViewClick
-        $ordered = $now.Names -ceq 'd/z,d/Gate,d/x,d/y' -and $now.Marks -ceq 'unknown,unavailable,ready,unknown' -and
-            $now.Status -ceq '4 datasets in this list. 1 is ready for a training run.'
+        $ordered = $now.Names -ceq 'd/z,d/Gate,d/x,d/y' -and $now.Marks -ceq 'unknown,unavailable,needs mapping,unknown' -and
+            $now.Status -ceq '4 datasets in this list. 0 are ready for a training run.'
         $kept = (Test-CheckViewKept $before $now) -and [object]::ReferenceEquals($focus, [Windows.Input.Keyboard]::FocusedElement) -and
             (Test-CheckViewTicket $now -Reverse) -and $now.Warning -ceq $dsViewWarn -and $now.Button -ceq '* Favorite: on'
         Assert-Check ($ordered -and $kept -and $bytes.Equals((Get-CheckIndexDisk)) -and (Test-CheckViewLocal)) "the selected favorite keeps its new roles in the saved order with access limits (C3a-view-favorites-keep, kept $kept, rows [$($now.Names)], marks [$($now.Marks)], pair [$($now.Pair)])"
         $ui.DatasetsReadyChk.IsChecked = $true; & $dsClick $ui.DatasetsReadyChk
         Update-HfJobs; Update-DatasetsView
         $ready = Get-CheckView
-        $only = (Test-CheckViewPublic $ready) -and (Test-CheckViewTicket $ready -Reverse) -and (Test-CheckViewKept $now $ready) -and
-            $ready.Warning -ceq $dsViewWarn
+        $only = $ready.Closed -and -not $ready.Names -and -not $ready.Marks -and -not $ready.Boxes.Count -and
+            $ready.Status -ceq '0 datasets in this list. 0 are ready for a training run.'
         $ui.DatasetsReadyChk.IsChecked = $false; & $dsClick $ui.DatasetsReadyChk
         Select-CheckDataset $script:dByName['d/Gate']
         Update-HfJobs
         $gate = Get-CheckView
         $blocked = $gate.View.Repo -ceq 'd/Gate' -and $gate.Lines -ccontains 'unavailable' -and -not $gate.Boxes.Count -and
             -not ($gate.Lines -cmatch 'sample|^ready$|^main ') -and -not $script:dByName['d/Private']
-        Assert-Check ($only -and $blocked -and (Test-CheckViewLocal)) "Ready only keeps the selected row and a gate never shows its example (C3a-view-favorites-access, only $only, blocked $blocked, calls $($script:dsCalls.Count))"
+        Assert-Check ($only -and $blocked -and (Test-CheckViewLocal)) "Ready only hides the unconfirmed row and a gate never shows its example (C3a-view-favorites-access, only $only, blocked $blocked, calls $($script:dsCalls.Count))"
         Open-DatasetsTab 'Favorites'
         Select-CheckDataset $script:dByName['d/x']
         Update-HfJobs; Update-HfJobs
@@ -23863,7 +24299,7 @@ if ($SelfTest) {
         $before = Get-CheckView
         Write-CheckIndexBytes $script:datasetsFile $dsViewOther
         $bytes = Get-CheckIndexDisk
-        $now = Invoke-CheckViewGuard { $before.Boxes[1].SelectedItem = 'ticket' }
+        $now = Invoke-CheckViewGuard { $before.Boxes[1].SelectedItem = 'ticket'; Invoke-CheckMappingSave }
         $new = $now.Names -ceq 'd/y' -and $now.Closed -and $now.Status.Contains($dsViewMapWarn) -and $now.Blocks -eq 1
         Update-DatasetsView; Update-HfJobs
         $again = Get-CheckView
@@ -23876,17 +24312,17 @@ if ($SelfTest) {
         $before = Get-CheckView
         Write-CheckIndexBytes $script:datasetsFile $dsViewLocal.Replace('["d/x"]', '["d/y","d/x","d/z"]')
         $before.Boxes[0].SelectedItem = 'ticket'
+        Invoke-CheckMappingSave
         $now = Get-CheckView
-        $pair = $now.Ready -and $now.Pair -ceq 'ticket,-reply' -and (Test-CheckDatasetExample 'lower sample' 'reply sample')
+        $pair = $now.Waiting -and $now.Pair -ceq 'ticket,-reply' -and (Test-CheckDatasetExample 'lower sample' 'reply sample')
         $data = [IO.File]::ReadAllText($script:datasetsFile) | ConvertFrom-Json -AsHashtable
         $saved = ($data.favorites -join ',') -ceq 'd/y,d/x,d/z' -and $data.mappings.Count -eq 1 -and $data.mappings[0].ask -ceq 'ticket'
-        Assert-Check ($pair -and $saved -and $now.Names -ceq 'd/y,d/x,d/z' -and $now.Marks -ceq 'unknown,ready,unknown' -and
+        Assert-Check ($pair -and $saved -and $now.Names -ceq 'd/y,d/x,d/z' -and $now.Marks -ceq 'unknown,needs mapping,unknown' -and
             (Test-CheckViewKept $before $now) -and -not $now.Warning -and (Test-CheckViewLocal)) "a successful mapping keeps the current favorite order and selected card (C3a-view-favorites-save, names [$($now.Names)], pair $pair, saved $saved)"
-        $ui.DatasetsReadyChk.IsChecked = $true; & $dsClick $ui.DatasetsReadyChk
         Write-CheckIndexBytes $script:datasetsFile $dsViewEmpty.Replace('d/keep','d/x')
         $bytes = Get-CheckIndexDisk
-        $lost = Invoke-CheckViewClick
-        $empty = -not $lost.Names -and $lost.Closed -and $lost.Status.Contains($dsViewWarn)
+        $lost = Invoke-CheckFilteredWrite { Invoke-CheckViewClick }
+        $empty = $ui.DatasetsReadyChk.IsChecked -and -not $lost.Names -and $lost.Closed -and $lost.Status.Contains($dsViewWarn)
         $ui.DatasetsReadyChk.IsChecked = $false; & $dsClick $ui.DatasetsReadyChk
         Update-HfJobs
         $again = Get-CheckView
@@ -23954,7 +24390,7 @@ if ($SelfTest) {
                 $started = -not $ui.DatasetsReadyChk.IsChecked -and (Test-CheckViewPublic $before) -and $before.Pair -ceq 'Ticket,-reply' -and
                     $script:dsCalls.Count -eq 4 -and (Get-CheckDatasetCalls) -ceq 'dfiles,drows' -and -not $script:dQueue.Count
                 $first = if ($filesLast) { $reply -and (Test-CheckDatasetExample 'upper sample' 'reply sample') }
-                    else { $files -and $before.Ready -and $before.Lines -ccontains 'Waiting for the preview.' }
+                    else { $files -and $before.Waiting -and $before.Lines -ccontains 'Waiting for the preview.' }
 
                 $locked = Invoke-CheckViewClick 'None'
                 $held = $pending -and -not $pending.Task.IsCompleted -and $script:hfJobs.Count -eq 1 -and
@@ -23974,7 +24410,7 @@ if ($SelfTest) {
                     else { Complete-CheckDatasetJob 'drows' $dsCoreExample }
                 }
                 $card = if ($unavailable) {
-                    $now.Ready -and $now.Pair -ceq 'Ticket,-reply' -and -not $now.View.drows.Result -and
+                    $now.Waiting -and $now.Pair -ceq 'Ticket,-reply' -and -not $now.View.drows.Result -and
                         $now.Lines -ccontains 'Forge could not read the preview. Select the dataset to try again.' -and
                         -not ($now.Lines -cmatch '^One example|^User$|^Assistant$|^The first rows|^Waiting|sample')
                 } else { Test-CheckViewTicket $now }
@@ -24015,8 +24451,12 @@ if ($SelfTest) {
                 $lock = [IO.File]::Open($script:datasetsFile, 'Open', 'Read', 'Read')
                 try {
                     $boxes[$side].SelectedItem = 'ticket'
+                    Invoke-CheckMappingSave
+                    $conflict = $script:dSelected.MapProblem -match 'changed'
+                    $boxes[$side].SelectedItem = 'ticket'
+                    Invoke-CheckMappingSave
                     $now = Get-CheckView
-                    $shown = (Test-CheckViewPublic $now) -and (Test-CheckViewTicket $now -Reverse) -and (Test-CheckViewKept $before $now)
+                    $shown = $conflict -and (Test-CheckViewPublic $now) -and (Test-CheckViewTicket $now -Reverse) -and (Test-CheckViewKept $before $now)
                 } finally { $lock.Dispose() }
                 $same = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($dsViewOpposite)).Equals((Get-CheckIndexDisk))
                 $first = $partial.Waiting -and $partial.Pair -ceq @(',-reply', 'Ticket,')[$side] -and $partial.Status -ceq $dsCoreHint
@@ -24030,7 +24470,9 @@ if ($SelfTest) {
         Write-CheckIndexBytes $script:datasetsFile $dsViewChoice
         $bytes = Get-CheckIndexDisk
         Open-CheckDatasetList
-        Complete-CheckDatasetJob 'dinfo' $dsCoreChoose
+        # Use a genuinely automatic text column to exercise a partial swap under Ready only.
+        $autoText = '"text":{"_type":"Value","dtype":"string"},'
+        Complete-CheckDatasetJob 'dinfo' $dsCoreChoose.Replace('"Ticket":', ($autoText + '"Ticket":'))
         Select-CheckDataset
         Complete-CheckDatasetJob 'dfiles' $dsCoreFiles
         $ui.DatasetsReadyChk.IsChecked = $true; & $dsClick $ui.DatasetsReadyChk
@@ -24038,7 +24480,8 @@ if ($SelfTest) {
         $edit = Invoke-CheckViewGuard { $before.Boxes[1].SelectedItem = 'Ticket' }
         $focus = [Windows.Input.Keyboard]::FocusedElement
         Set-DatasetsStatus 'Keep this list message.'
-        $now = Invoke-CheckViewGuard { Complete-CheckDatasetJob 'drows' $dsCoreExample }
+        $autoReply = $dsCoreExample.Replace('"features":[', '"features":[{"name":"text","type":{"dtype":"string","_type":"Value"}},')
+        $now = Invoke-CheckViewGuard { Complete-CheckDatasetJob 'drows' $autoReply }
         $kept = $edit.Pair -ceq 'Ticket,Ticket' -and $now.Pair -ceq $edit.Pair -and (Test-CheckViewKept $before $now) -and
             [object]::ReferenceEquals($focus, [Windows.Input.Keyboard]::FocusedElement) -and $bytes.Equals((Get-CheckIndexDisk))
         $shown = $now.Ready -and $now.Names -ceq 'd/x' -and $now.Marks -ceq 'ready' -and (Test-CheckDatasetExample 'upper sample' 'reply sample') -and
@@ -24064,8 +24507,8 @@ if ($SelfTest) {
         $held = $other -and [object]::ReferenceEquals($old, $script:hfJobs['drows']) -and
             -not [object]::ReferenceEquals($old.State.View, $before.View) -and $script:dsCalls.Count -eq 5
         $late = Invoke-CheckViewGuard { Complete-CheckDatasetJob 'drows' $dsCoreExample.Replace('upper sample', 'old sample') }
-        $ignored = (Test-CheckViewKept $before $late) -and $late.Ready -and $late.Status -ceq $before.Status -and
-            $late.Marks -ceq 'ready,unavailable' -and $late.Lines -ccontains 'Waiting for the preview.' -and
+        $ignored = (Test-CheckViewKept $before $late) -and $late.Waiting -and $late.Status -ceq $before.Status -and
+            $late.Marks -ceq 'needs mapping,unavailable' -and $late.Lines -ccontains 'Waiting for the preview.' -and
             -not ($late.Lines -cmatch 'sample|^One example') -and -not $late.View.drows.Result -and -not $late.View.drows.Reply
         $next = $script:hfJobs['drows']
         $own = $script:hfJobs.Count -eq 1 -and -not [object]::ReferenceEquals($old, $next) -and
@@ -24173,6 +24616,8 @@ if ($SelfTest) {
 
     Invoke-WithDatasetIndex {
         Write-CheckIndexBytes $script:datasetsFile $dsViewChoice
+        $proof = Get-ModelFileProof $script:datasetsFile (Get-TransferFacts $script:datasetsFile)
+        $bytes = Get-CheckIndexDisk
         Open-CheckDatasetList
         Complete-CheckDatasetJob 'dinfo' $dsCoreChoose
         $button = Get-CheckDatasetRowButton 'd/x'
@@ -24187,8 +24632,34 @@ if ($SelfTest) {
         Assert-Check $invoked "the WPF automation peer invokes the real row once through its native action (C2b-connect-row-invoke, provider $([bool]$provider), selected [$($script:dSelected.Repo)], calls $($script:dsCalls.Count))"
         Complete-CheckDatasetJob 'dfiles' $dsCoreFiles
         Complete-CheckDatasetJob 'drows' $dsCoreExample
+        $before = Get-CheckView
         $boxes = @(Get-CheckDatasetBoxes)
-        if ($boxes.Count -eq 2) { $boxes[0].SelectedItem = 'Ticket'; $boxes[1].SelectedItem = '-reply' }
+        $same = Invoke-CheckViewGuard {
+            if ($boxes.Count -eq 2) { $boxes[0].SelectedItem = 'Ticket'; $boxes[1].SelectedItem = '-reply' }
+        }
+        $buttons = @(Get-CheckMappingSaveButtons)
+        $save = if ($buttons.Count -eq 1) { $buttons[0] }
+        $disabled = $save -and (Test-ShellShown $save) -and [object]::ReferenceEquals($save, $same.View.MapSave) -and
+            -not $save.IsEnabled -and -not $same.View.Editing -and -not $same.View.Draft -and -not $same.View.MapProblem
+        $unchanged = $before.Pair -ceq 'Ticket,-reply' -and $same.View.SavedAsk -ceq 'Ticket' -and $same.View.SavedAnswer -ceq '-reply' -and
+            (Test-CheckViewKept $before $same) -and (Test-CheckViewTicket $same) -and
+            $same.Blocks -eq 0 -and $proof.Matches($script:datasetsFile) -and $bytes -ceq (Get-CheckIndexDisk)
+        Assert-Check ($disabled -and $unchanged) "reselecting the saved pair keeps Save mapping disabled without a write (public-map-reselect, visible $($buttons.Count), disabled $disabled, pair [$($same.Pair)], attempts $($same.Blocks), unchanged $unchanged)"
+
+        $received = [Collections.Generic.List[object]]::new()
+        $countClick = [Windows.RoutedEventHandler]{ param($sender, $e) $received.Add($sender) }.GetNewClosure()
+        $number = $same.View.EditNumber
+        if ($save) { $save.Add_Click($countClick) }
+        try { $after = Invoke-CheckViewGuard { & $dsClick $save } }
+        finally { if ($save) { $save.Remove_Click($countClick) } }
+        $clicked = $disabled -and $received.Count -eq 1 -and [object]::ReferenceEquals($received[0], $save)
+        $kept = (Test-CheckViewKept $same $after) -and (Test-CheckViewTicket $after) -and $after.Status -ceq $same.Status -and
+            $after.View.SavedAsk -ceq 'Ticket' -and $after.View.SavedAnswer -ceq '-reply' -and
+            [object]::ReferenceEquals($save, $after.View.MapSave) -and -not $save.IsEnabled -and $after.View.EditNumber -eq $number -and
+            -not $after.View.Editing -and -not $after.View.Draft -and -not $after.View.MapProblem -and -not $after.Warning
+        $quiet = $after.Blocks -eq 0 -and $proof.Matches($script:datasetsFile) -and $bytes -ceq (Get-CheckIndexDisk) -and
+            $script:dsCalls.Count -eq 4 -and -not $script:hfJobs.Count -and -not $script:dQueue.Count -and -not $script:dPending
+        Assert-Check ($clicked -and $kept -and $quiet) "a routed click on disabled Save mapping leaves the editor and file untouched (public-map-disabled-click, clicks $($received.Count), kept $kept, attempts $($after.Blocks), quiet $quiet)"
         $saved = Get-DatasetsData -Fresh
         Update-DatasetsView
         $mapped = $saved.mappings.Count -eq 1 -and $saved.mappings[0].ask -ceq 'Ticket' -and $saved.mappings[0].answer -ceq '-reply' -and
@@ -24411,6 +24882,7 @@ if ($SelfTest) {
         Complete-CheckDatasetJob 'drows' $dsCoreExample
         $boxes = @(Get-CheckDatasetBoxes)
         if ($boxes.Count -eq 2) { $boxes[0].SelectedItem = 'Ticket'; $boxes[1].SelectedItem = '-reply' }
+        Invoke-CheckMappingSave
         & $dsClick (Get-CheckFavoriteButton)
         $before = $script:dsCalls.Count
         $favoriteTab = Get-CheckDatasetTabButton 'Favorites'
@@ -24425,14 +24897,62 @@ if ($SelfTest) {
         Assert-Check $warm "the real Favorites tab opens and activates the saved mapped row with no request (C2b-connect-tabs-warm, tab $([bool]$favoriteTab), selected [$($script:dSelected.Repo)], calls $($script:dsCalls.Count - $before), mappings $($record.mappings.Count))"
 
         $ui.DatasetsReadyChk.IsChecked = $true; & $dsClick $ui.DatasetsReadyChk
+        $filtered = -not (Get-CheckDatasetRowButtons).Count -and -not $script:dSelected
+        $ui.DatasetsReadyChk.IsChecked = $false; & $dsClick $ui.DatasetsReadyChk
+        & $dsClick (Get-CheckDatasetRowButton 'd/x')
+        $again = Get-CheckView
+        Assert-Check ($filtered -and -not $ui.DatasetsReadyChk.IsChecked -and $again.Names -ceq 'd/x' -and
+            $again.Marks -ceq 'needs mapping' -and (Test-CheckDatasetRowSelected (Get-CheckDatasetRowButton 'd/x')) -and
+            $again.Button -ceq '* Favorite: on' -and (Test-CheckViewTicket $again) -and (Test-CheckViewLocal)) "clearing Ready only brings back the unconfirmed favorite for removal (public-favorite-unfiltered, filtered $filtered, row [$($again.Marks)], calls $($script:dsCalls.Count))"
         & $dsClick (Get-CheckFavoriteButton)
         Update-HfJobs; Update-DatasetsView
         $left = Get-DatasetsData -Fresh
-        $removed = -not (Get-CheckDatasetRowButtons).Count -and -not $script:dSelected -and
+        $removed = $filtered -and -not (Get-CheckDatasetRowButtons).Count -and -not $script:dSelected -and
             $ui.DatasetsCard.Visibility -eq 'Collapsed' -and $ui.DatasetsText.Text -ceq '0 datasets in this list. 0 are ready for a training run.' -and
             -not $left.favorites.Count -and $left.mappings.Count -eq 1 -and $script:dsCalls.Count -eq $before -and
             -not $script:hfJobs.Count -and -not $script:dQueue.Count -and -not $script:steps.Count -and -not $script:step
-        Assert-Check $removed "removing the activated favorite clears its filtered list and detail while the mapping stays (C2b-connect-tabs-remove, rows $(@(Get-CheckDatasetRowButtons).Count), selected $([bool]$script:dSelected), favorites $($left.favorites.Count), mappings $($left.mappings.Count), calls $($script:dsCalls.Count - $before))"
+        Assert-Check $removed "removing the favorite after clearing Ready only clears its list and detail while the mapping stays (C2b-connect-tabs-remove, rows $(@(Get-CheckDatasetRowButtons).Count), selected $([bool]$script:dSelected), favorites $($left.favorites.Count), mappings $($left.mappings.Count), calls $($script:dsCalls.Count - $before))"
+    }
+
+    Invoke-WithDatasetIndex {
+        # The text column alone makes this row ready. Its saved question and answer are a separate preference.
+        Write-CheckIndexBytes $script:datasetsFile $dsViewLocal
+        $proof = Get-ModelFileProof $script:datasetsFile (Get-TransferFacts $script:datasetsFile)
+        $bytes = Get-CheckIndexDisk
+        $schema = $dsCoreChoose.Replace('"Ticket":', '"text":{"_type":"Value","dtype":"string"},"Ticket":')
+        $reply = $dsCoreExample.Replace('"features":[', '"features":[{"name":"text","type":{"dtype":"string","_type":"Value"}},')
+        Open-CheckViewCard $schema $reply.Replace('"row":{', '"row":{"text":"automatic sample",')
+        $before = $script:dsCalls.Count
+        & $dsClick (Get-CheckDatasetTabButton 'Favorites')
+        & $dsClick (Get-CheckDatasetRowButton 'd/x')
+        $selected = Get-CheckView
+        $ui.DatasetsReadyChk.IsChecked = $true; & $dsClick $ui.DatasetsReadyChk
+        $shown = Get-CheckView
+        $info = Get-DatasetInfo $shown.View.Item
+        $button = Get-CheckFavoriteButton
+        $ready = $ui.DatasetsReadyChk.IsChecked -and $shown.Ready -and $shown.Marks -ceq 'ready' -and $shown.Status -ceq $dsViewCount -and
+            $info.Shape.Kind -ceq 'text' -and $info.Shape.Column -ceq 'text' -and $info.Proposal.Ask -ceq 'Ticket' -and $info.Proposal.Answer -ceq '-reply'
+        $visible = (Test-CheckViewKept $selected $shown) -and $shown.Names -ceq 'd/x' -and $shown.View.Item.Offline -and
+            (Test-CheckDatasetRowSelected (Get-CheckDatasetRowButton 'd/x')) -and $shown.Pair -ceq 'Ticket,-reply' -and
+            (Test-CheckDatasetExample 'upper sample' 'reply sample') -and $shown.Button -ceq '* Favorite: on' -and
+            [object]::ReferenceEquals($button, $shown.View.Favorite) -and $button.IsEnabled -and (Test-ShellShown $button)
+        $local = $before -eq 4 -and (Test-CheckViewLocal) -and $proof.Matches($script:datasetsFile) -and $bytes -ceq (Get-CheckIndexDisk)
+        Assert-Check ($ready -and $visible -and $local) "Ready only keeps the inferred text favorite selected with its separate preference (public-favorite-ready, ready $ready, visible $visible, local $local, calls $($script:dsCalls.Count))"
+
+        & $dsClick $button
+        Update-HfJobs; Update-DatasetsView
+        $end = Get-CheckView
+        $left = Get-DatasetsData -Fresh
+        $removed = $ui.DatasetsReadyChk.IsChecked -and $end.Closed -and -not (Get-CheckDatasetRowButtons).Count -and
+            -not $script:dItems.Count -and $end.Status -ceq '0 datasets in this list. 0 are ready for a training run.'
+        $stored = $left -and -not $left.favorites.Count -and $left.mappings.Count -eq 1 -and
+            $left.mappings[0].repo -ceq 'd/x' -and $left.mappings[0].config -ceq 'main' -and
+            $left.mappings[0].ask -ceq 'Ticket' -and $left.mappings[0].answer -ceq '-reply' -and
+            -not $proof.Matches($script:datasetsFile) -and $bytes -cne (Get-CheckIndexDisk)
+        $requests = ($script:dsCalls -creplace ' .*', '') -join ','
+        $idle = $requests -ceq 'dlist,dinfo,dfiles,drows' -and $script:dsCalls.Count -eq $before -and (Test-CheckViewLocal) -and
+            -not $script:dPending -and -not (Test-WorkRuns) -and -not [IO.Directory]::GetFiles($homeDir, '*.tmp').Length
+        Assert-Check ($ready -and $visible -and $local -and $removed -and $stored -and $idle) "removing the ready favorite leaves Ready only on and keeps the saved pair (public-favorite-ready-remove, removed $removed, stored $stored, idle $idle, calls [$requests])"
     }
 
     Invoke-WithDatasetIndex {
@@ -24523,28 +25043,43 @@ if ($SelfTest) {
     }
     function Start-CheckSplit($card = $v, $part = $split) {
         if (-not (Get-MissingFunctions 'Start-DatasetRequest')) { Start-DatasetRequest $card $part }
+        Complete-CheckSplitRevision
         return $script:dPending
     }
-    function Send-CheckSplit($json = $page, $next = '') {
+    function Send-CheckSplit($json = $page, $next = '', $address = '') {
         $job = $script:hfJobs['dtree']
         if (-not $job) { return }
         $response = [Net.Http.HttpResponseMessage]::new([Net.HttpStatusCode]::OK)
         try {
+            if (-not $address) { $address = $job.State.Address }
+            $response.RequestMessage = [Net.Http.HttpRequestMessage]::new([Net.Http.HttpMethod]::Get, $address)
             $response.Content = [Net.Http.StringContent]::new($json)
             if ($next) { [void]$response.Headers.TryAddWithoutValidation('Link', $next) }
             $job.Task = @{ IsCompleted = $true; Result = $response }
             Update-HfJobs
-        } finally { $response.Dispose() }
+        } finally {
+            if ($response.RequestMessage) { $response.RequestMessage.Dispose() }
+            $response.Dispose()
+        }
+    }
+
+    # Older transfer cases hold the first tree page. Take the preceding lookup through the real dispatcher.
+    function Complete-CheckSplitRevision($revision = $dsIndexRevision) {
+        $request = $script:hfJobs.dtree.State
+        if ($request.Phase -ceq 'Revision') {
+            Send-CheckSplit (ConvertTo-Json -Compress -InputObject @{ id = $request.Pending.Tree.Repo; sha = $revision })
+        }
     }
 
     Invoke-WithSplitRequest 'pages' {
-        $base = 'http://127.0.0.1:9/api/datasets/d/x/tree/refs%2Fconvert%2Fparquet/main/train'
+        $base = "http://127.0.0.1:9/api/datasets/d/x/tree/$dsIndexRevision/main/train"
         $start = $script:dsCalls.Count
         $request = Start-CheckSplit
         [void](Start-CheckSplit)
         Clear-StaleBusy; Clear-StaleBusy; Clear-StaleBusy
         $first = $request -and [object]::ReferenceEquals($script:dPending, $request) -and -not (Test-WorkRuns) -and
-            $script:dsCalls.Count -eq $start + 1 -and $script:dsCalls[-1] -ceq "dtree $base"
+            $script:dsCalls.Count -eq $start + 2 -and $script:dsCalls[-1] -ceq "dtree $base" -and
+            $script:dsCalls[-2] -ceq 'dtree http://127.0.0.1:9/api/datasets/d/x/revision/refs%2Fconvert%2Fparquet'
         Send-CheckSplit (Get-CheckIndexPage @($split.Files[1]) @($dsIndexY)) ('<' + $base + '?cursor=more>; rel="next"')
         $second = $script:dsCalls[-1] -ceq ('dtree ' + $base + '?cursor=more') -and -not $q.Count
         Send-CheckSplit (Get-CheckIndexPage @($split.Files[0]) @($dsIndexX))
@@ -24552,7 +25087,7 @@ if ($SelfTest) {
         Assert-Check ($first -and $second -and $q.Count -eq 1 -and -not $script:dPending -and $plan.Need -eq 14 -and
             $plan.Id -ceq $state.Id -and $q.Dir -ceq $state.Dir -and $q.Text.Contains($state.Dir) -and $q.Text.Contains('d/x') -and
             $q.Text.Contains('main') -and $q.Text.Contains('train') -and $q.Text.Contains('14') -and $q.Title -ceq 'Datasets' -and
-            $plan.Manifest.Files[0].Address -ceq 'http://127.0.0.1:9/datasets/d/x/resolve/refs%2Fconvert%2Fparquet/main/train/x.parquet' -and
+            $plan.Manifest.Files[0].Address -ceq "http://127.0.0.1:9/datasets/d/x/resolve/$dsIndexRevision/main/train/x.parquet" -and
             -not [IO.Directory]::Exists($state.Dir)) "only both checked pages allow one decision (C3a-transfer-pages, first $first, second $second, questions $($q.Count), bytes $($plan.Need), status [$script:dStatus])"
     }
 
@@ -25352,7 +25887,7 @@ if ($SelfTest) {
         function Test-ActiveExample {
             $seen = Get-CheckView
             return ((Test-ActiveCard 'd/x') -and (Test-CheckViewTicket $seen) -and
-                (Get-CheckDatasetRowButton 'd/x').Content.Children[1].Text -ceq 'ready' -and
+                (Get-CheckDatasetRowButton 'd/x').Content.Children[1].Text -ceq 'needs mapping' -and
                 @($seen.Lines -ceq 'User').Count -eq 1 -and @($seen.Lines -ceq 'Assistant').Count -eq 1 -and
                 -not ($seen.Lines -cmatch 'next row|next reply|next lower|^The first rows') -and -not @(Get-CheckDatasetTable).Count)
         }
@@ -25400,8 +25935,9 @@ if ($SelfTest) {
             if ($options) { $before.Boxes[0].SelectedItem = 'Ticket' }
             $partial = (Get-CheckView).Pair -ceq 'Ticket,' -and $original.Equals((Get-CheckIndexDisk))
             if ($options) { $before.Boxes[1].SelectedItem = '-reply' }
+            Invoke-CheckMappingSave
             $saved = (Test-ActiveMapping) -and -not $original.Equals((Get-CheckIndexDisk)) -and (Test-ActiveExample)
-            Assert-Check ($empty -and $partial -and $saved) "two live choices change the file and the mark (C2b-active-mapping, empty $empty, partial $partial, saved $saved)"
+            Assert-Check ($empty -and $partial -and $saved) "Save mapping writes both live choices and leaves eligibility unconfirmed (C2b-active-mapping, empty $empty, partial $partial, saved $saved)"
             $shown = Test-ActiveExamplePath $before.View
             Assert-Check ($empty -and $partial -and $saved -and $shown) "the two choices show both wrapped sides (C2b-proof-example-save, saved $saved, shown $shown)"
 
@@ -26614,7 +27150,7 @@ if ($SelfTest) {
             (Measure-DatasetFiles $manifest $null $log.Plan.Handle).Owned
         Complete-CheckSplitStep $dsIndexX
         $writer = $script:step.Run.Runner
-        $url = 'http://127.0.0.1:9/datasets/d/x/resolve/refs%2Fconvert%2Fparquet/main/train/y.parquet'
+        $url = "http://127.0.0.1:9/datasets/d/x/resolve/$dsIndexRevision/main/train/y.parquet"
         $argsWanted = "--location|--fail|--silent|--show-error|--proto|=https|--proto-redir|=https|--continue-at|-|--output|$($writer.Output)|$url"
         $ready = $writer.Registered -and $writer.SawHook -and ($writer.Argv -join '|') -ceq $argsWanted -and
             $writer.Output -cne $y.Part -and -not [IO.File]::Exists($y.Part) -and [IO.File]::ReadAllText($writer.Output) -ceq '123'
@@ -26951,7 +27487,7 @@ if ($SelfTest) {
                     return (& $ev.ReadSplit @PSBoundParameters)
                 }
                 ${function:Save-DatasetsData} = {
-                    param($data, $publication)
+                    param($data, $publication, $edit)
                     $ev = $script:transferTest
                     $owner = $script:activeTransfer
                     $batch = $owner.Dataset
@@ -27060,7 +27596,7 @@ if ($SelfTest) {
             $q.Space = 5; Start-CheckSplitRunner
             $r = $script:step.Run.Runner
             $suffix = ([uri]::EscapeDataString($config), [uri]::EscapeDataString($which), [uri]::EscapeDataString($name)) -join '/'
-            $address = "http://127.0.0.1:9/datasets/d/x/resolve/refs%2Fconvert%2Fparquet/$suffix"
+            $address = "http://127.0.0.1:9/datasets/d/x/resolve/$dsIndexRevision/$suffix"
             $first = $r.Registered -and $r.Argv[-1] -ceq $address -and [IO.File]::ReadAllText($r.Output) -ceq 'abc' -and
                 $log.Plan.Need -eq 4 -and $q.Text.Contains("$config / $which") -and $q.Text.Contains('4 bytes to download') -and
                 [IO.Path]::GetFileName($log.Plan.Members[0].Target.Marker).Length -lt 100
@@ -27407,7 +27943,7 @@ if ($SelfTest) {
                 $calls = $script:dsCalls.Count
                 Start-CheckSplitRunner
                 $active = Get-CheckIndexSet $manifest
-                $looked = $script:dsCalls.Count -eq $calls + 1 -and -not $script:dPending -and -not $log.Plan
+                $looked = $script:dsCalls.Count -eq $calls + 2 -and -not $script:dPending -and -not $log.Plan
                 $kept = if ($pubCase -eq 'restored') { $notUsable -and $active.Installed }
                     else { $script:dStatus -match 'leave|held' -and -not (Get-DatasetFileState $manifest).Installed }
                 Assert-Check ($looked -and $kept -and $active.Id -ceq $oldId -and -not $log.Moves.Count -and -not $log.Starts.Count -and
@@ -29873,9 +30409,12 @@ if ($SelfTest) {
     }
 
     # A direct call also exposes the old request faults before the button exists. It cannot pass a click check.
-    function Request-CheckButton([int]$at = 0, [switch]$Probe) {
+    function Request-CheckButton([int]$at = 0, [switch]$Probe, [switch]$HoldRevision, $revision = $dsIndexRevision) {
         $button = Get-CheckSplitButton $at
-        if ($button) { Invoke-CheckClick $button }
+        if ($button) {
+            Invoke-CheckClick $button
+            if (-not $HoldRevision) { Complete-CheckSplitRevision $revision }
+        }
         elseif ($Probe) {
             $log.Direct++
             [void](Start-CheckSplit $script:dSelected $script:dSelected.dfiles.Result.Splits[$at])
@@ -29886,7 +30425,9 @@ if ($SelfTest) {
     function Send-CheckOldTree($heldJob, $body = $page) {
         if (-not $heldJob) { throw 'Missing held reply.' }
         $script:transferTest.Replies++
-        & $heldJob.Done (& $ans $true 200 $body) $heldJob.State
+        $answer = & $ans $true 200 $body
+        $answer | Add-Member NoteProperty Address $heldJob.State.Address
+        & $heldJob.Done $answer $heldJob.State
     }
 
     function Open-CheckMappedCard {
@@ -29896,6 +30437,7 @@ if ($SelfTest) {
         if ((Get-CheckSplitButton) -or (Get-CheckSplitButton 1)) { throw 'An unmapped card already offers a download.' }
         $cardNow.AskBox.SelectedIndex = 0
         $cardNow.AnswerBox.SelectedIndex = 1
+        Invoke-CheckMappingSave
         if (-not (Test-CheckDatasetExample 'upper sample' 'reply sample')) { throw 'No saved example.' }
         return $cardNow
     }
@@ -29905,9 +30447,11 @@ if ($SelfTest) {
         $first = Request-CheckButton -Probe
         $held = $script:hfJobs.dtree
         $cardNow.AskBox.SelectedIndex = 2
+        Invoke-CheckMappingSave
         $retired = $first -and -not $script:dPending -and -not $script:hfJobs.dtree -and
             (Test-CheckDatasetExample 'lower sample' 'reply sample')
         $cardNow.AskBox.SelectedIndex = 0
+        Invoke-CheckMappingSave
         $fresh = Request-CheckButton -Probe
         Send-CheckOldTree $held $dsIndexTree
         $still = $fresh -and -not [object]::ReferenceEquals($first, $fresh) -and
@@ -29931,9 +30475,15 @@ if ($SelfTest) {
         $updated = -not $stale -and $start -eq $script:dsCalls.Count -and $cardNow.AskBox.SelectedIndex -eq 2 -and
             (Test-CheckDatasetExample 'lower sample' 'reply sample') -and (Get-CheckSplitButton).IsEnabled
         $fresh = Request-CheckButton -Probe
-        $q.During = { $script:dSelected.AskBox.SelectedIndex = 0 }
+        $q.During = {
+            $script:dSelected.AskBox.SelectedIndex = 0
+            Invoke-CheckClick $script:dSelected.MapSave
+            $q.Held = -not $script:dSelected.MapSave.IsEnabled -and $seen -ceq (Get-CheckIndexDisk)
+        }
         Send-CheckSplit $dsIndexTree
-        Assert-Check ($updated -and $seen -cne (Get-CheckIndexDisk) -and $fresh -and $q.Count -eq 1 -and
+        $cardNow.AskBox.SelectedIndex = 0
+        Invoke-CheckMappingSave
+        Assert-Check ($updated -and $q.Held -and $seen -cne (Get-CheckIndexDisk) -and $fresh -and $q.Count -eq 1 -and
             (Test-CheckDatasetExample 'upper sample' 'reply sample') -and -not $fresh.Approved -and
             -not $log.Direct -and -not $log.Admissions -and -not $script:dPending -and -not $log.Starts.Count) "a different saved choice needs a fresh click and the question cannot change it back (C3a-transfer-controls-disk, refreshed $updated, questions $($q.Count), approved $([bool]$fresh.Approved), direct $($log.Direct))"
     }
@@ -30027,7 +30577,7 @@ if ($SelfTest) {
     }
 
     # Allow 32 by 60 for the window frame. Measure the scroll area and the text inside each button.
-    function Test-CheckSplitBounds([int]$count, [switch]$LongName, [switch]$Stopping) {
+    function Test-CheckSplitBounds([int]$count, [switch]$LongName, [switch]$Stopping, $expectedMark = 'ready') {
         $surface = $win.Content; $w = $win.MinWidth - 32; $h = $win.MinHeight - 60
         $zero = [Windows.Point]::new(0, 0)
         $scroller.VerticalScrollBarVisibility = 'Visible'
@@ -30052,7 +30602,7 @@ if ($SelfTest) {
             if (-not $button) { return $false }
             $line = $button.Parent; $mark = $line.Children[0]; $stack = $line.Children[2]
             if ($line.Children.Count -ne 3 -or $line.Children[1] -ne $button -or $stack -isnot [Windows.Controls.StackPanel] -or
-                [Windows.Controls.DockPanel]::GetDock($button) -ne 'Right' -or $mark.Text -cne 'ready' -or
+                [Windows.Controls.DockPanel]::GetDock($button) -ne 'Right' -or $mark.Text -cne $expectedMark -or
                 $stack.Children.Count -ne 2 -or $stack.Children[0].TextWrapping -ne 'Wrap' -or
                 $stack.Children[1].TextWrapping -ne 'Wrap' -or $stack.ActualWidth -le 0 -or -not (Test-CheckCaption $button)) { return $false }
             $targetY = $button.TranslatePoint($zero, $ui.DatasetsDetail).Y
@@ -30088,8 +30638,10 @@ if ($SelfTest) {
                 $intact = @(Get-CheckDatasetBoxes).Count -eq 2 -and (Test-CheckDatasetExample 'upper sample' 'reply sample')
             }
             $trainBtn = Get-CheckSplitButton; $testBtn = Get-CheckSplitButton 1
-            $layout = $trainBtn -and $testBtn -and (Test-CheckSplitBounds 2)
-            $labels = (Get-CheckView).Ready -and $trainBtn.Content -ceq 'Download' -and $testBtn.Content -ceq 'Download' -and
+            $expectedMark = if ($cardType -eq 'mapped') { 'needs mapping' } else { 'ready' }
+            $layout = $trainBtn -and $testBtn -and (Test-CheckSplitBounds 2 -ExpectedMark $expectedMark)
+            $marked = if ($cardType -eq 'mapped') { (Get-CheckView).Waiting } else { (Get-CheckView).Ready }
+            $labels = $marked -and $trainBtn.Content -ceq 'Download' -and $testBtn.Content -ceq 'Download' -and
                 $trainBtn.Style -eq $win.FindResource('Pri') -and $testBtn.Style -ne $win.FindResource('Pri')
             Assert-Check ($layout -and $labels -and $intact) "each current split has one readable action beside its name and size (C3a-transfer-controls-bounds-$cardType, labels $labels, preview $intact, layout $layout, viewport [$($log.Measure)])"
             if (-not $trainBtn -or -not $testBtn) { return }
@@ -30107,7 +30659,7 @@ if ($SelfTest) {
             Send-CheckSplit ($dsIndexTree.Replace('main/train/', 'main/test/').Replace('2306545','419088'))
             $testOk = $q.Count -eq 2 -and $q.Text.Contains('main / test') -and $q.Text.Contains('419088 bytes to download') -and
                 $testRequest.Tree.Manifest.Files[0].Address.EndsWith('/main/test/0000.parquet') -and $q.Text.Contains($q.Dir) -and $q.Dir -cne $firstDir
-            Assert-Check ($bound -and $trainOk -and $testOk -and $script:dsCalls.Count -eq $beforeCalls + 2 -and
+            Assert-Check ($bound -and $trainOk -and $testOk -and $script:dsCalls.Count -eq $beforeCalls + 4 -and
                 -not [IO.Directory]::Exists($firstDir) -and -not [IO.Directory]::Exists($q.Dir) -and
                 -not $log.Admissions -and -not $log.Starts.Count) "the two actions with one leaf ask about different files and folders (C3a-transfer-controls-rows-$cardType, bound $bound, train $trainOk, test $testOk, questions $($q.Count))"
         }
@@ -30148,7 +30700,7 @@ if ($SelfTest) {
         Invoke-CheckClick (Get-CheckSplitButton 1)
         Clear-StaleBusy; Clear-StaleBusy; Clear-StaleBusy
         $same = $request -and [object]::ReferenceEquals($request, $script:dPending) -and -not (Test-WorkRuns) -and
-            -not (Get-CheckSplitButton).IsEnabled -and -not (Get-CheckSplitButton 1).IsEnabled -and $script:dsCalls.Count -eq $calls + 1
+            -not (Get-CheckSplitButton).IsEnabled -and -not (Get-CheckSplitButton 1).IsEnabled -and $script:dsCalls.Count -eq $calls + 2
         $q.Yes = $false
         Send-CheckSplit ($dsIndexTree.Replace('main/train/', 'main/test/').Replace('2306545','419088'))
         Assert-Check ($stale -and $same -and $q.Count -eq 1 -and $q.Text.Contains('main / test') -and
@@ -30198,7 +30750,10 @@ if ($SelfTest) {
                         'page' { Show-Page 'Server'; Show-Page 'Datasets' }
                         'tab' { Invoke-CheckClick (Get-CheckDatasetTabButton 'Favorites') }
                         'files' { $script:dSelected.dfiles.Result = $null }
-                        'pair' { $script:dSelected.AskBox.SelectedIndex = 2 }
+                        'pair' {
+                            $script:dSelected.AskBox.SelectedIndex = 2
+                            if ($moment -eq 'lookup') { Invoke-CheckMappingSave }
+                        }
                         'filter' {
                             Write-CheckIndexBytes $script:datasetsFile '{"favorites":[],"mappings":[]}'
                             $null = Get-DatasetsData -Fresh
@@ -30950,12 +31505,13 @@ if ($SelfTest) {
             Open-DatasetsTab 'Favorites'
             if ($script:dByName['d/x']) { Select-CheckDataset $script:dByName['d/x'] }
             $shown = Get-CheckView
-            Assert-Check ($initial.Ready -and $shown.Names -ceq 'd/x' -and $shown.Button -ceq '* Favorite: on' -and
+            Assert-Check ($initial.Waiting -and $shown.Names -ceq 'd/x' -and $shown.Button -ceq '* Favorite: on' -and
                 $shown.Pair -ceq $initial.Pair -and $shown.Status -ceq $initial.Status -and (Test-CheckViewTicket $shown) -and
                 (Test-CheckViewLocal)) 'Favorites shows the same dataset, columns and example while protected (P5Read-favorites)'
             Invoke-CheckClick (Get-CheckFavoriteButton)
             $after = Get-CheckView
             if ($after.Boxes.Count -eq 2) { $after.Boxes[0].SelectedItem = 'ticket' }
+            Invoke-CheckMappingSave
             $mapped = Get-CheckView
             Assert-Check ($after.Button -ceq '* Favorite: on' -and $after.Lines -ccontains $datasetReadOnly -and
                 $mapped.View.MapProblem -ceq $datasetReadOnly -and (Test-CheckViewTicket $mapped) -and
@@ -30979,7 +31535,7 @@ if ($SelfTest) {
                 if ($point -ne 'before') { Send-CheckSplit }
                 $delta = $script:dsCalls.Count - $calls
                 $expected = [int]($point -ne 'before')
-                Assert-Check ($enabled -and $guarded.Main -and [int][bool]$lookup -eq $expected -and $delta -eq $expected -and
+                Assert-Check ($enabled -and $guarded.Main -and [int][bool]$lookup -eq $expected -and $delta -eq 2 * $expected -and
                     $q.Count -eq [int]($point -eq 'question') -and -not $lookup.Approved -and -not $script:dPending -and
                     -not $log.Admissions -and -not $log.Saves -and -not $log.Moves.Count -and (Test-CheckCatalogIdle) -and
                     $ui.DatasetsText.Text -ceq $datasetReadOnly) "a split stops at the first protected action (P5Read-split-$point, calls $delta, questions $($q.Count), starts $($log.Starts.Count))"
@@ -31689,7 +32245,7 @@ if ($SelfTest) {
                 $late = $driveCase -eq 'answer'
                 $checked = $log.Folders.Count -and $log.Folders[0] -ceq $destination -and
                     (-not $lookup -or $log.Folders[-1] -ceq $state.Parts) -and [bool]$log.Proofs -eq $late
-                Assert-Check ($ready -and $checked -and $delta -eq [int]$lookup -and [bool]$pending -eq $lookup -and
+                Assert-Check ($ready -and $checked -and $delta -eq 2 * [int]$lookup -and [bool]$pending -eq $lookup -and
                     $q.Count -eq [int]$late -and $script:dStatus -ceq $expected -and
                     $ui.DatasetsText.Text -ceq $expected) "the split explains the drive at the first refusal (P5Volume-split-$driveCase, requests $delta, questions $($q.Count), probes $($log.Folders.Count), proofs $($log.Proofs))"
                 Assert-Check (-not $pending.Approved -and -not $script:dPending -and -not $script:dQuestion -and
@@ -31846,7 +32402,7 @@ if ($SelfTest) {
                 $seen = $script:dStatus -ceq $expected -and $ui.DatasetsText.Text -ceq $expected
                 Update-DatasetsView
                 $requests = $script:dsCalls.Count - $calls
-                $flow = $ready -and $requests -eq [int]$reply -and [bool]$pending -eq $reply -and $q.Count -eq [int]$ask -and
+                $flow = $ready -and $requests -eq 2 * [int]$reply -and [bool]$pending -eq $reply -and $q.Count -eq [int]$ask -and
                     ($pathCase -ne 'check' -or $q.Text.StartsWith('Check files?')) -and $log.Admissions -eq [int]$direct -and
                     $log.Folders.Count -eq $probes -and $log.Refused -eq [int]$blocked -and -not $log.Past
                 Assert-Check ($seen -and $script:dStatus -ceq $expected -and $ui.DatasetsText.Text -ceq $expected) "the split shows the exact folder advice through redraw (P5Drives-status-$pathCase, seen $seen)"
@@ -31996,7 +32552,7 @@ if ($SelfTest) {
                 $count = 1 + [int]$reply + [int]$ask - [int]$rootLost
                 $checked = $log.Folders.Count -eq $count -and (-not $count -or $log.Folders[0] -ceq $first) -and
                     ($count -lt 2 -or $log.Folders[1] -ceq $state.Parts) -and ($count -lt 3 -or $log.Folders[2] -ceq $state.Parts)
-                Assert-Check ($ready -and $checked -and [bool]$log.RootErrors -eq $rootLost -and $requests -eq [int]$reply -and
+                Assert-Check ($ready -and $checked -and [bool]$log.RootErrors -eq $rootLost -and $requests -eq 2 * [int]$reply -and
                     [bool]$pending -eq $reply -and $q.Count -eq [int]$ask -and [bool]$log.Proofs -eq $ask -and
                     ($probeCase -ne 'check' -or $q.Text.StartsWith('Check files?')) -and $seen -and
                     $script:dStatus -ceq $offlineAdvice -and $ui.DatasetsText.Text -ceq $offlineAdvice) "Datasets keeps the reconnect advice after redraw (P5Probe-split-$probeCase, probes $($log.Folders.Count), roots $($log.RootErrors), requests $requests, questions $($q.Count), proofs $($log.Proofs))"
@@ -32062,7 +32618,7 @@ if ($SelfTest) {
                     }
                     Complete-CheckSplitStep $dsIndexY
                 }
-                Assert-Check ($ready -and $requests -eq [int](-not $direct) -and $q.Count -eq $requests -and
+                Assert-Check ($ready -and $requests -eq 2 * [int](-not $direct) -and $q.Count -eq [int](-not $direct) -and
                     $atStart -eq $count -and $log.Folders.Count -eq $count -and $log.Folders[0] -ceq $first -and
                     $log.Folders[1] -ceq $state.Parts -and $log.Folders[-1] -ceq $state.Parts) "each decision checks its exact folder once (P5Probe-paths-$probeCase, probes $atStart, requests $requests, questions $($q.Count), at question $([int]$log.AtQuestion))"
                 Assert-Check ($log.Admissions -eq 1 -and $log.Plan.ReadOnly -eq $readOnly -and $log.Proofs -and
@@ -32197,7 +32753,7 @@ if ($SelfTest) {
                     $requests = $script:dsCalls.Count - $calls
                     $checked = $log.Folders.Count -eq (1 + [int]$reply + [int]$asked) -and $log.Folders[0] -ceq $first -and
                         (-not $reply -or $log.Folders[1] -ceq $state.Parts) -and (-not $asked -or $log.Folders[2] -ceq $state.Parts)
-                    Assert-Check ($ready -and $checked -and $requests -eq [int]$reply -and [bool]$pending -eq $reply -and
+                    Assert-Check ($ready -and $checked -and $requests -eq 2 * [int]$reply -and [bool]$pending -eq $reply -and
                         $q.Count -eq [int]$asked -and [bool]$log.Proofs -eq $asked -and $seen -and
                         $script:dStatus -ceq $retryAdvice -and $ui.DatasetsText.Text -ceq $retryAdvice) "Datasets keeps the retry advice after redraw (P5Reader-split-$readerCase-$readerPhase, probes $($log.Folders.Count), requests $requests, questions $($q.Count), reconnect $($script:dStatus -ceq $offlineAdvice))"
                     Assert-Check (-not $pending.Approved -and -not $script:dPending -and -not $script:dQuestion -and
@@ -32209,7 +32765,7 @@ if ($SelfTest) {
                         $again = Request-CheckButton
                         if ($again) { Send-CheckSplit }
                         Assert-Check ($again -and -not $again.Approved -and -not $script:dPending -and -not $script:dQuestion -and
-                            $script:dsCalls.Count -eq ($calls + 2) -and $log.Folders.Count -eq 5 -and $log.Folders[3] -ceq $parent -and
+                            $script:dsCalls.Count -eq ($calls + 4) -and $log.Folders.Count -eq 5 -and $log.Folders[3] -ceq $parent -and
                             $log.Folders[4] -ceq $state.Parts -and $q.Count -eq 2 -and -not $log.Admissions -and -not $log.Claims -and
                             (Test-CheckCatalogIdle) -and $original -ceq (Get-CheckCatalogPrint $homeDir)) "a new split request checks both folders before asking again (P5Reader-split-retry-$readerCase)"
                     }
@@ -33342,10 +33898,10 @@ if ($SelfTest) {
         try {
             # A normal choice or favorite save is independent of the installation.
             ${function:Save-DatasetsData} = {
-                param($data, $publication)
+                param($data, $publication, $edit)
                 $ev = $script:transferTest
                 if ($publication) { return (& $ev.CountSplitSave $data $publication) }
-                return (& $ev.SaveSplit $data)
+                return (& $ev.SaveSplit @PSBoundParameters)
             }
             $started = Start-CheckButtonTransfer
             $planNow = $log.Plan
@@ -33364,6 +33920,7 @@ if ($SelfTest) {
             $editable = $elsewhere.AskBox.IsEnabled -and $elsewhere.AnswerBox.IsEnabled
             $elsewhere.AskBox.SelectedIndex = 2
             $elsewhere.AnswerBox.SelectedIndex = 1
+            Invoke-CheckMappingSave
             $again = Open-CheckSaveCard
             Show-Page 'Server'; Show-Page 'Datasets'
             Update-DatasetsView
@@ -33402,6 +33959,7 @@ if ($SelfTest) {
             Invoke-CheckClick $stopButton
             Complete-CheckSplitStep
             $again.AskBox.SelectedIndex = 2
+            Invoke-CheckMappingSave
             $latest = Get-DatasetsData -Fresh
             $released = $again.AskBox.IsEnabled -and $again.AnswerBox.IsEnabled -and $again.AskBox.SelectedIndex -eq 2 -and
                 @($latest.mappings | Where-Object { $_.repo -ceq 'd/x' -and $_.ask -ceq 'ticket' }).Count -eq 1 -and
@@ -33979,6 +34537,1460 @@ if ($SelfTest) {
                 ($have -or -not [IO.Directory]::Exists($nextSet.Dir)) -and $log.Admissions -eq 1 -and $log.Starts.Count -eq 2 -and
                 -not $log.Saves -and -not $script:dPending -and (Test-CheckSplitLocks $log.Plan)
             Assert-Check ($stopped -and $low -and $price -and $intact -and $notice -eq ($change -in 'size','hash','first')) "the question explains a new version of this split and counts only its bytes (C3a-transfer-correct-controls-version-$change, stopped $stopped, space $low, price $price, due $due, notice $notice, kept $intact)"
+        }
+    }
+
+    # Public splits. Keep both revisions and all of the test helpers local to these cases.
+    & {
+        $publicA = 'a1' * 20
+        $publicB = 'b2' * 20
+        $publicApi = 'http://127.0.0.1:9/api/datasets/d/x'
+        $publicLookup = "dtree $publicApi/revision/refs%2Fconvert%2Fparquet"
+        $publicReply = '{"id":"d/x","sha":"' + $publicA + '"}'
+
+        Invoke-WithSplitControls 'public-lookup' {
+            $q.Yes = $false
+            $button = Get-CheckSplitButton
+            $calls = $script:dsCalls.Count
+            Show-Page 'Server'
+            Invoke-CheckClick $button
+            $quiet = $button -and $script:dsCalls.Count -eq $calls -and -not $script:dPending -and -not $script:hfJobs.Count
+            Show-Page 'Datasets'
+            $old = Request-CheckButton -HoldRevision
+            $held = $script:hfJobs.dtree
+            $first = $script:dsCalls[-1]
+            Invoke-CheckClick (Get-CheckSplitButton)
+            $single = $old.Download -and [object]::ReferenceEquals($held.State.Pending, $old) -and
+                [object]::ReferenceEquals($old, $script:dPending) -and $script:dsCalls.Count -eq $calls + 1 -and
+                $script:hfJobs.Count -eq 1 -and -not $q.Count -and -not $log.Starts.Count -and -not $log.Direct
+            Assert-Check ($quiet -and $single) "only the active split starts one lookup (public-route-click, hidden $quiet, single $single)"
+            Assert-Check ($single -and $first -ceq $publicLookup) "the first lookup resolves the whole escaped conversion ref (public-route-first, got [$first])"
+
+            Show-Page 'Server'; Show-Page 'Datasets'
+            $current = Request-CheckButton -HoldRevision
+            $live = $script:hfJobs.dtree
+            $body = if ($first -ceq $publicLookup) { $publicReply } else { $page }
+            Send-CheckOldTree $held $body
+            $kept = $current.Download -and -not [object]::ReferenceEquals($old, $current) -and
+                [object]::ReferenceEquals($current, $script:dPending) -and [object]::ReferenceEquals($live, $script:hfJobs.dtree) -and
+                [object]::ReferenceEquals($live.State.Pending, $current) -and $script:dsCalls.Count -eq $calls + 2 -and
+                $log.Replies -eq 1 -and -not $old.Approved -and -not $q.Count
+            Complete-CheckDatasetJob 'dtree' '' 503
+            $refused = -not $script:dPending -and -not $script:hfJobs.Count -and $script:dsCalls.Count -eq $calls + 2 -and
+                $script:dStatus -and $script:dStatus -cne $current.Wait -and -not $current.Approved -and -not $q.Count -and
+                -not $log.Admissions -and (Get-CheckSplitButton).IsEnabled -and $disk -ceq (Get-CheckIndexDisk)
+            Assert-Check ($kept -and $refused) "a late answer cannot retire the retry and a refusal has no fallback (public-route-late, kept $kept, refused $refused)"
+
+            # Even a complete, valid tree cannot stand in for the missing revision response.
+            $unresolved = Request-CheckButton -HoldRevision
+            Send-CheckSplit $page
+            Assert-Check ($unresolved.Download -and -not $unresolved.Approved -and -not $script:dPending -and
+                -not $script:hfJobs.Count -and $script:dsCalls.Count -eq $calls + 3 -and -not $q.Count -and
+                -not $log.Admissions -and -not $log.Starts.Count -and $disk -ceq (Get-CheckIndexDisk) -and
+                -not [IO.Directory]::GetFileSystemEntries($testRoot).Length) "a tree without a revision cannot reach consent (public-route-missing, questions $($q.Count))"
+        }
+
+        Invoke-WithSplitControls 'public-metadata' {
+            $q.Yes = $false
+            $badReplies = [ordered]@{
+                broken = '{'; missing = '{"id":"d/x"}'; nested = '{"id":"d/x","data":{"sha":"' + $publicA + '"}}'
+                anonymous = '{"sha":"' + $publicA + '"}'; other = $publicReply.Replace('d/x', 'd/X')
+                short = $publicReply.Replace($publicA, $publicA.Substring(0, 39))
+                zero = $publicReply.Replace($publicA, ('0' * 40))
+                branch = $publicReply.Replace($publicA, 'refs/convert/parquet')
+                number = '{"id":"d/x","sha":123}'; list = '[' + $publicReply + ']'
+                duplicate = $publicReply.Replace('}', ',"sha":"' + $publicB + '"}')
+                alias = $publicReply.Replace('}', ',"SHA":"' + $publicB + '"}')
+                repeated = $publicReply.Replace('}', ',"id":"d/x"}')
+                conflict = $publicReply.Replace('}', ',"datasetId":"d/y"}')
+                private = $publicReply.Replace('}', ',"private":true}')
+                gated = $publicReply.Replace('}', ',"gated":"auto"}')
+                error = $publicReply.Replace('}', ',"error":"hidden detail"}')
+                partial = $publicReply; link = $publicReply
+            }
+            foreach ($case in $badReplies.Keys) {
+                $calls = $script:dsCalls.Count
+                $request = Request-CheckButton -HoldRevision
+                if ($case -eq 'partial') { Complete-CheckDatasetJob 'dtree' $badReplies[$case] 206 }
+                elseif ($case -eq 'link') { Send-CheckSplit $badReplies[$case] ('<' + $publicApi + '>; rel="next"') }
+                else { Send-CheckSplit $badReplies[$case] }
+                Assert-Check ($request.Download -and $script:dsCalls.Count -eq $calls + 1 -and $script:dsCalls[-1] -ceq $publicLookup -and
+                    (Test-CheckIndexRefusal $request.Tree) -and -not $request.Approved -and -not $script:dPending -and -not $script:hfJobs.Count -and
+                    $script:dStatus -match 'revision.*try again' -and $script:dStatus -notmatch 'hidden detail' -and (Get-CheckSplitButton).IsEnabled -and
+                    -not $q.Count -and -not $log.Admissions -and -not $log.Starts.Count -and $disk -ceq (Get-CheckIndexDisk) -and
+                    -not [IO.Directory]::GetFileSystemEntries($testRoot).Length) "only an unambiguous public commit can start the tree (public-metadata-$case)"
+            }
+            foreach ($phase in 'revision','tree') {
+                $calls = $script:dsCalls.Count
+                $request = Request-CheckButton -HoldRevision
+                if ($phase -eq 'revision') { Send-CheckSplit $publicReply -Address "$publicApi/revision/main" }
+                else {
+                    Send-CheckSplit $publicReply
+                    Send-CheckSplit $page -Address "$publicApi/tree/$publicB/main/train"
+                }
+                Assert-Check ($request.Download -and -not $request.Approved -and -not $script:dPending -and -not $script:hfJobs.Count -and
+                    $script:dsCalls.Count -eq $calls + 1 + [int]($phase -eq 'tree') -and $script:dStatus -match 'request changed' -and
+                    -not $q.Count -and -not $log.Starts.Count -and $disk -ceq (Get-CheckIndexDisk) -and
+                    -not [IO.Directory]::GetFileSystemEntries($testRoot).Length) "a redirected answer cannot stand in for the requested URL (public-redirect-$phase)"
+            }
+            $calls = $script:dsCalls.Count
+            $request = Request-CheckButton -HoldRevision
+            $old = $script:hfJobs.dtree
+            Send-CheckSplit $publicReply.Replace('}', ',"private":false,"gated":false,"datasetId":"d/x"}')
+            $live = $script:hfJobs.dtree
+            Send-CheckOldTree $old $publicReply.Replace($publicA, $publicB)
+            $current = $request.Revision -ceq $publicA -and $script:dsCalls[-1] -ceq "dtree $publicApi/tree/$publicA/main/train" -and
+                [object]::ReferenceEquals($live, $script:hfJobs.dtree) -and [object]::ReferenceEquals($request, $script:dPending)
+            Send-CheckSplit (Get-CheckIndexPage @($split.Files[0]) @($dsIndexX)) ('<' + $publicApi + '/tree/' + $publicB + '/main/train?cursor=more>; rel="next"')
+            Assert-Check ($current -and (Test-CheckIndexRefusal $request.Tree) -and $script:dStatus -match 'next page' -and
+                -not $script:dPending -and -not $script:hfJobs.Count -and $script:dsCalls.Count -eq $calls + 2 -and
+                -not $q.Count -and -not $log.Starts.Count -and $disk -ceq (Get-CheckIndexDisk)) 'a replay cannot change the pinned page or authorize a cursor on another commit (public-metadata-replay)'
+        }
+
+        Invoke-WithSplitControls 'public-pages' {
+            $calls = $script:dsCalls.Count
+            $request = Request-CheckButton -HoldRevision
+            # Answer the actual outstanding request. Keep exercising consent and both writers on the old route.
+            if ($script:dsCalls[-1] -ceq $publicLookup) { Send-CheckSplit $publicReply }
+            $first = $script:hfJobs.dtree
+            $base = $first.State.Request.Address
+            $right = Get-CheckIndexPage @($split.Files[1]) @($dsIndexY)
+            Send-CheckSplit $right ('<' + $base + '?cursor=next>; rel="next"')
+            $second = $script:hfJobs.dtree
+            Send-CheckOldTree $first $page
+            $waiting = $request.Download -and $second -and -not [object]::ReferenceEquals($first.State.Request, $second.State.Request) -and
+                [object]::ReferenceEquals($request, $script:dPending) -and [object]::ReferenceEquals($second, $script:hfJobs.dtree) -and
+                -not $q.Count -and -not $log.Starts.Count
+            $tree = "dtree $publicApi/tree/$publicA/main/train"
+            $route = @($script:dsCalls | Select-Object -Skip $calls) -join '|'
+            Assert-Check ($waiting -and $route -ceq "$publicLookup|$tree|${tree}?cursor=next") "both pages use the resolved commit (public-route-pages, calls [$route])"
+            Send-CheckSplit (Get-CheckIndexPage @($split.Files[0]) @($dsIndexX))
+            $plan = $request.Approved
+            $accepted = $waiting -and $plan -and $q.Count -eq 1 -and $q.Title -ceq 'Datasets' -and
+                $q.Text.Contains('14 bytes total. 0 bytes here. 14 bytes to download.') -and $q.Text.Contains($plan.Dir) -and
+                $log.Admissions -eq 1 -and [object]::ReferenceEquals($plan, $log.Plan) -and $plan.Started -and
+                ($plan.Manifest.Files.Name -join ',') -ceq 'x.parquet,y.parquet' -and -not $script:dPending -and -not $script:hfJobs.Count
+            $leftWriter = $script:step.Run.Runner
+            $rightWriter = $null
+            try {
+                if ($leftWriter.Registered -and $script:step.Member.Index -eq 0) {
+                    Write-CheckIndexBytes $leftWriter.Output 'abcdefg'
+                    Complete-CheckSplitStep
+                    Complete-CheckSplitStep $dsIndexX
+                    $rightWriter = $script:step.Run.Runner
+                    if ($rightWriter.Registered -and $script:step.Member.Index -eq 1) {
+                        Write-CheckIndexBytes $rightWriter.Output '123'
+                    }
+                }
+            } finally {
+                if ($script:activeTransfer) { Invoke-CheckClick $stopButton; Complete-CheckSplitStep }
+            }
+            $stopped = $accepted -and $leftWriter.Registered -and $rightWriter.Registered -and $rightWriter.SeenCancel -and
+                $log.Starts.Count -eq 3 -and $log.Jobs.Count -eq 2 -and (Test-CheckSplitLocks $plan) -and
+                $disk -ceq (Get-CheckIndexDisk) -and -not $log.Saves -and -not $log.Plain
+            Assert-Check $stopped "current consent reaches both claimed writers and Stop releases them (public-route-consent, accepted $accepted, starts $($log.Starts.Count))"
+            $resolve = "http://127.0.0.1:9/datasets/d/x/resolve/$publicA/main/train"
+            Assert-Check ($stopped -and $leftWriter.Argv[-1] -ceq "$resolve/x.parquet" -and
+                $rightWriter.Argv[-1] -ceq "$resolve/y.parquet") "each captured writer uses the approved commit (public-route-writers)"
+
+            if ($stopped) {
+                $xTarget = $plan.Members[0].Target; $yTarget = $plan.Members[1].Target
+                $firstPart = Read-TransferMark $xTarget.Root $xTarget.Path
+                $secondPart = Read-TransferMark $yTarget.Root $yTarget.Path
+                $stored = $firstPart.Phase -ceq 'stable' -and $firstPart.Offset -eq 7 -and $secondPart.Phase -ceq 'stable' -and
+                    $secondPart.Offset -eq 3 -and $firstPart.Group -ceq $plan.Id -and $secondPart.Group -ceq $plan.Id -and
+                    (Get-CheckSplitDigest $xTarget.Part) -ceq $dsIndexX -and [IO.File]::ReadAllText($yTarget.Part) -ceq '123'
+                Assert-Check $stored "Stop leaves both prefixes and their checked marks (public-route-prefix)"
+                $before = Get-CheckSplitPrint $plan.Dir
+                $q.Yes = $false
+                $retryAt = $script:dsCalls.Count
+                $again = Request-CheckButton -HoldRevision
+                $lookup = $script:dsCalls[-1]
+                if ($lookup -ceq $publicLookup) { Send-CheckSplit ($publicReply.Replace($publicA, $publicB)) }
+                Send-CheckSplit $page
+                $retryCalls = @($script:dsCalls | Select-Object -Skip $retryAt)
+                $routeB = $retryCalls.Count -eq 2 -and $retryCalls[0] -ceq $publicLookup -and
+                    $retryCalls[1] -ceq "dtree $publicApi/tree/$publicB/main/train" -and -not $script:hfJobs.Count
+                $untouched = $again.Download -and -not $again.Approved -and $q.Count -eq 2 -and -not $script:dPending -and
+                    $log.Admissions -eq 1 -and $log.Starts.Count -eq 3 -and (Test-CheckSplitLocks $plan) -and
+                    $before -ceq (Get-CheckSplitPrint $plan.Dir) -and $disk -ceq (Get-CheckIndexDisk)
+                Assert-Check ($stored -and $untouched -and $routeB -and $q.Text.StartsWith('Download?') -and
+                    $q.Text.Contains('different version') -and $q.Text.Contains('14 bytes total. 0 bytes here. 14 bytes to download.')) "retry resolves again and prices only the new version (public-route-retry, kept $untouched, calls [$($retryCalls -join '|')])"
+            }
+        }
+
+        # Supply independent, sorted inputs to the planner without editing an outstanding request.
+        function New-CheckPublicManifest([string]$revision, [switch]$Reverse, $hashes = @($dsIndexX, $dsIndexY)) {
+            $m = Get-CheckIndexManifest $hashes -Reverse:$Reverse
+            $m.Revision = $revision
+            foreach ($f in $m.Files) {
+                $f.Address = "$script:hfSite/datasets/$($m.Repo)/resolve/$revision/$($m.Config)/$($m.Split)/$($f.Name)"
+            }
+            return $m
+        }
+
+        function Test-CheckPublicTwins($a, $b) {
+            return ($a.Revision -ceq $publicA -and $b.Revision -ceq $publicB -and $publicA -cne $publicB -and
+                $a.Root -ceq $b.Root -and $a.Repo -ceq $b.Repo -and $a.Config -ceq $b.Config -and $a.Split -ceq $b.Split -and
+                $a.Rows -eq $b.Rows -and $a.License -ceq $b.License -and ($a.Columns.Name -join ',') -ceq ($b.Columns.Name -join ',') -and
+                $a.Bytes -eq 14 -and $b.Bytes -eq 14 -and ($a.Files.Name -join ',') -ceq 'x.parquet,y.parquet' -and
+                ($a.Files.Name -join ',') -ceq ($b.Files.Name -join ',') -and ($a.Files.Size -join ',') -ceq '7,7' -and
+                ($b.Files.Size -join ',') -ceq '7,7' -and ($a.Files.Sha -join ',') -ceq "$dsIndexX,$dsIndexY" -and
+                ($b.Files.Sha -join ',') -ceq "$dsIndexX,$dsIndexY")
+        }
+
+        # Create the same stable marks as a stopped writer. Never replace an existing folder or claim.
+        function New-CheckPublicParts($m) {
+            if (-not (New-DatasetStage $m -Absent)) { throw 'The test split needs a new folder.' }
+            $owned = Get-DatasetFileState $m
+            if (-not $owned.Owned -or $owned.Rows.Count -ne 2) { throw 'No owned two-file split.' }
+            $targets = @(foreach ($row in $owned.Rows) { New-DatasetTarget $m $owned $row })
+            $claims = Open-TransferClaims $targets
+            try {
+                foreach ($target in $targets) {
+                    $value = if ($target.Sha -ceq $dsIndexX) { 'abcdefg' } else { '123' }
+                    Write-CheckIndexBytes $target.Part $value
+                    $null = Set-TransferMark $target $claims $null ([guid]::NewGuid().ToString('N')) 'stable' (Get-TransferFacts $target.Part)
+                }
+            } finally { Close-TransferClaims $claims }
+            return $owned
+        }
+
+        Invoke-WithSplitControls 'public-version' {
+            $a = New-CheckPublicManifest $publicA
+            $same = New-CheckPublicManifest $publicA -Reverse
+            $b = New-CheckPublicManifest $publicB
+            $empty = Get-DatasetPlan $a
+            $owned = New-CheckPublicParts $a
+            $before = Get-CheckSplitPrint $owned.Dir
+            $plan = Get-DatasetPlan $same
+            $other = Get-DatasetPlan $b
+            $left = $plan.Members[0].Target; $right = $plan.Members[1].Target
+            $choice = Get-DatasetChoice $v $split
+            $script:dResume = @{ Manifest = $a; Id = $empty.Id; Store = $empty.Store; Choice = $choice
+                Entry = $empty.Entry; Record = $empty.Record }
+            $resume = Test-DatasetResume $v $split $choice
+            Assert-DatasetConsent $plan
+            $ordered = ($same.Files.Name -join ',') -ceq 'x.parquet,y.parquet' -and
+                ($same.Files.Sha -join ',') -ceq "$dsIndexX,$dsIndexY" -and ($same.Files.Size -join ',') -ceq '7,7'
+            $cost = $empty.Need -eq 14 -and $empty.Have -eq 0 -and $empty.Id -ceq $plan.Id -and $plan.Id -ceq $owned.Id -and
+                $plan.State.Marker -ceq $owned.Marker -and $plan.Owner.Matches($owned.Marker) -and $plan.Action -ceq 'Continue' -and
+                $plan.Have -eq 10 -and $plan.Need -eq 4 -and ($plan.Members.Have -join ',') -ceq '7,3' -and
+                $plan.Members[0].Plan.Action -ceq 'check' -and $plan.Members[1].Plan.Action -ceq 'download' -and
+                (Read-TransferMark $left.Root $left.Path).Offset -eq 7 -and (Read-TransferMark $right.Root $right.Path).Offset -eq 3
+            Assert-Check ($ordered -and $cost -and $choice -and $resume) "the same commit in reverse reply order keeps ten bytes and needs four (public-version-same, ordered $ordered, cost $cost, resume $resume)"
+
+            $next = $other.Members[0].Target
+            $distinct = $plan.Id -cmatch '^[0-9a-f]{64}\z' -and $other.Id -cmatch '^[0-9a-f]{64}\z' -and
+                $plan.Id -cne $other.Id -and $plan.Dir -cne $other.Dir -and $plan.State.Marker -cne $other.State.Marker -and
+                $left.Group -ceq $plan.Id -and $next.Group -ceq $other.Id -and $left.Source -cne $next.Source -and
+                $left.Part -cne $next.Part -and $left.Final -cne $next.Final -and $left.Marker -cne $next.Marker -and $left.Lock -cne $next.Lock
+            Assert-Check $distinct "equal files on different conversion commits have independent owners and targets (public-version-id, distinct $distinct)"
+            $q.Space = 14
+            $short = $false
+            try { Assert-DatasetSpace $other } catch { $short = $_.Exception.Message -match '14 bytes plus 2 percent' }
+            $q.Space = 15
+            Assert-DatasetSpace $other
+            Assert-Check ($short -and -not $other.Owner -and $other.Action -ceq 'Download' -and $other.Have -eq 0 -and
+                $other.Need -eq 14 -and ($other.Members.Have -join ',') -ceq '0,0' -and -not [IO.Directory]::Exists($other.Dir)) "the other commit needs fourteen bytes plus the allowance (public-version-cost, have $($other.Have), need $($other.Need))"
+
+            $replay = $plan.Clone()
+            $replay.Manifest = $b
+            $denied = $false
+            try { Assert-DatasetConsent $replay } catch { $denied = $_.Exception.Message -match 'changed' }
+            $script:dResume.Manifest = $b
+            $borrowed = Test-DatasetResume $v $split $choice
+            Assert-Check ($denied -and -not $borrowed) "a changed commit invalidates the earlier answer and resume record (public-version-consent, denied $denied, resume $borrowed)"
+
+            Open-DatasetHandle $plan
+            try {
+                Assert-DatasetOwner $plan
+                $replay.Handle = $plan.Handle
+                $rejected = $false
+                try { Assert-DatasetOwner $replay } catch { $rejected = $_.Exception.Message -match 'changed' }
+                Assert-Check ($rejected -and (Test-DatasetHandle $plan.Handle $owned.Marker $plan.Id)) "an open owner proves only the original commit (public-version-owner)"
+            } finally { Close-DatasetHandle $plan }
+
+            $claims = Open-TransferClaims @($left, $right)
+            try {
+                $busy = Get-TransferPlan $left
+                $free = Get-TransferPlan $next
+                $foreign = Get-TransferPlan $next $claims
+                $held = $busy.Action -ceq 'busy' -and $claims.Count -eq 2 -and
+                    (Test-TransferClaim $left $claims) -and (Test-TransferClaim $right $claims)
+                Assert-Check $held "a competing read sees both existing claims intact (public-version-busy)"
+                Assert-Check ($free.Action -ceq 'download' -and $free.Have -eq 0 -and $foreign.Action -ceq 'blocked' -and
+                    -not (Test-TransferClaim $next $claims)) "a different commit neither collides with nor borrows an open claim (public-version-claims, own [$($free.Action)], borrowed [$($foreign.Action)])"
+            } finally { Close-TransferClaims $claims }
+            $intact = $before -ceq (Get-CheckSplitPrint $owned.Dir) -and $plan.Owner.Matches($owned.Marker) -and
+                $disk -ceq (Get-CheckIndexDisk) -and -not $log.Starts.Count -and -not $q.Count
+            foreach ($t in $left, $right) {
+                $intact = $intact -and -not [IO.File]::Exists($t.Lock) -and $t.Accepted.Part.Matches($t.Part) -and $t.Accepted.Record.Matches($t.Marker)
+            }
+            Assert-Check $intact "the original owner, marks, parts and catalog survive every check (public-version-intact)"
+        }
+
+        # A normal model check consumes Done but can leave its two unused callbacks in the outer fixture.
+        # Match the actual argument sites before setting either aside. Never invoke an inherited callback.
+        function Test-CheckPublicCallback($callback, $argument) {
+            if ($callback -isnot [scriptblock] -or $argument -isnot [Management.Automation.Language.ScriptBlockExpressionAst]) { return $false }
+            if ([object]::ReferenceEquals($callback.Ast, $argument.ScriptBlock)) { return $true }
+            $actual = $callback.Ast.Extent
+            $expected = $argument.ScriptBlock.Extent
+            return ($actual.File -and $actual.File -ceq $expected.File -and $actual.StartOffset -eq $expected.StartOffset -and
+                $actual.EndOffset -eq $expected.EndOffset -and $actual.Text -ceq $expected.Text)
+        }
+
+        $resumeOuter = @{ Fail = $script:onFail; Cancel = $script:onCancel; Done = $script:onDone
+            Idle = -not (Test-WorkRuns) -and -not $script:dl -and -not $script:steps.Count }
+        Invoke-WithSplitControls 'public-resume-id' {
+            $calls = $script:dsCalls.Count
+            $catalog = Get-CheckIdentity $script:datasetsFile
+            $b = New-CheckPublicManifest $publicB
+            $owned = New-CheckPublicParts $b
+            $files = Get-CheckSplitPrint $owned.Dir
+            $plan = Get-DatasetPlan $b
+            $entryGuard = Test-CheckSplitLocks $plan
+            $entrySame = [object]::ReferenceEquals($script:onFail, $resumeOuter.Fail) -and
+                [object]::ReferenceEquals($script:onCancel, $resumeOuter.Cancel) -and [object]::ReferenceEquals($script:onDone, $resumeOuter.Done)
+            $idle = $resumeOuter.Idle -and -not (Test-WorkRuns) -and -not $script:dl -and -not $script:steps.Count -and
+                -not $plan.Handle -and -not $log.Cleanup -and -not $log.Plain -and $null -eq $script:onDone
+            $empty = $null -eq $script:onFail -and $null -eq $script:onCancel
+            $sites = @(${function:Start-ModelCheck}.Ast.FindAll({ param($node)
+                $node -is [Management.Automation.Language.CommandAst] -and $node.GetCommandName() -ceq 'Start-Steps'
+            }, $true))
+            $known = $sites.Count -eq 1 -and $sites[0].CommandElements.Count -eq 5
+            $modelFail = $known -and (Test-CheckPublicCallback $script:onFail $sites[0].CommandElements[3])
+            $modelCancel = $known -and (Test-CheckPublicCallback $script:onCancel $sites[0].CommandElements[4])
+            $isolate = $idle -and $entrySame -and $modelFail -and $modelCancel -and -not $entryGuard
+            Assert-Check ($idle -and $entrySame -and (($empty -and $entryGuard) -or $isolate)) "the quiet fixture has only known callbacks on entry (public-resume-entry, idle $idle, same $entrySame, empty $empty, model fail $modelFail, model cancel $modelCancel, guard $entryGuard)"
+            try {
+                if ($isolate) { $script:onFail = $null; $script:onCancel = $null }
+                $guard = Test-CheckSplitLocks $plan
+                $quiet = $null -eq $script:onFail -and $null -eq $script:onCancel -and $null -eq $script:onDone
+                Assert-Check ($guard -and $quiet) "the unmodified lock guard accepts the idle resume fixture (public-resume-baseline, guard $guard, quiet $quiet)"
+                $choice = Get-DatasetChoice $v $split
+                $script:dResume = @{ Manifest = $b; Id = $plan.Id; Store = $plan.Store; Choice = $choice
+                    Entry = $plan.Entry; Record = $plan.Record }
+                Show-DatasetDetail
+                $own = $choice -and $plan.Id -ceq $owned.Id -and $plan.Id -cmatch '^[0-9a-f]{64}\z' -and
+                    $plan.Action -ceq 'Continue' -and $plan.Have -eq 10 -and $plan.Need -eq 4 -and
+                    ($plan.Members.Have -join ',') -ceq '7,3' -and (Test-DatasetResume $v $split $choice) -and
+                    (Get-CheckSplitButton).IsEnabled -and (Get-CheckSplitButton).Content -ceq 'Continue'
+                Assert-Check $own "the second commit resumes its own two parts before any other version exists (public-resume-own)"
+
+                # Only the ID changes. The manifest, active choice, entry and ten bytes still belong to B.
+                $a = New-CheckPublicManifest $publicA
+                $aId = Get-DatasetIdentity $a
+                $same = Test-CheckPublicTwins $a $b
+                # Collect every difference independently, even if a previous observation failed.
+                $differences = {
+                    $prior = $script:dResume
+                    if (-not (Test-CheckPublicTwins $a $prior.Manifest)) { 'pair' }
+                    if (-not [object]::ReferenceEquals($prior.Manifest, $b)) { 'manifest' }
+                    if ($prior.Id -cne $plan.Id -or $prior.Id -cne $owned.Id -or $prior.Id -cne (Get-DatasetIdentity $b)) { 'id' }
+                    if ($prior.Store -cne $plan.Store -or $prior.Entry -cne $plan.Entry -or -not [object]::ReferenceEquals($prior.Record, $plan.Record)) { 'entry' }
+                    if (-not [object]::ReferenceEquals($script:dSelected, $v) -or -not [object]::ReferenceEquals($v.dfiles.Result.Splits[0], $split)) { 'selection' }
+                    if (-not (Test-DatasetResume $v $split $choice)) { 'resume' }
+                    $current = Get-CheckSplitButton
+                    if (-not $current.IsEnabled -or $current.Content -cne 'Continue') { 'button' }
+                    $now = Get-DatasetChoice $v $split
+                    if (-not $choice -or $choice -cne $now -or $prior.Choice -cne $choice) { 'choice' }
+                    if (-not $plan.Owner -or -not $plan.Owner.Matches($owned.Marker)) { 'owner' }
+                    if ($files -cne (Get-CheckSplitPrint $owned.Dir)) { 'files' }
+                    if ($plan.Members.Count -ne 2) { 'members' }
+                    foreach ($i in 0, 1) {
+                        $target = $plan.Members[$i].Target
+                        if (-not $target) { "target$i"; continue }
+                        if (-not $target.Accepted.Part -or -not $target.Accepted.Part.Matches($target.Part)) { "part$i" }
+                        if (-not $target.Accepted.Record -or -not $target.Accepted.Record.Matches($target.Marker)) { "proof$i" }
+                        $mark = Read-TransferMark $target.Root $target.Path
+                        if ($mark.Group -cne $owned.Id -or $mark.Phase -cne 'stable' -or $mark.Offset -ne @(7,3)[$i]) { "mark$i" }
+                        if ([IO.File]::Exists($target.Lock)) { "lock$i" }
+                    }
+                    if (-not $catalog.Matches($script:datasetsFile)) { 'catalog-id' }
+                    if ($disk -cne (Get-CheckIndexDisk)) { 'catalog' }
+                    if ($calls -ne $script:dsCalls.Count) { 'requests' }
+                    if ($script:hfJobs.Count -or $script:dPending) { 'jobs' }
+                    if ($log.Starts.Count -or $log.Jobs.Count -or $log.Admissions -or (Test-WorkRuns)) { 'work' }
+                    if ($q.Count -or $log.Questions -or $script:workQuestion -or $script:dQuestion) { 'question' }
+                    if ($null -ne $script:onFail -or $null -ne $script:onCancel -or $null -ne $script:onDone) { 'callbacks' }
+                    if (-not (Test-CheckSplitLocks $plan)) { 'guard' }
+                }
+                $before = @(& $differences)
+                Assert-Check (-not $before.Count) "both members and the current resume are intact before replay (public-resume-before, differences [$($before -join ',')])"
+                try {
+                    $script:dResume.Id = $aId
+                    $borrowed = Test-DatasetResume $v $split $choice
+                    Show-DatasetDetail
+                    $button = Get-CheckSplitButton
+                    $refused = -not $borrowed -and $button.IsEnabled -and $button.Content -ceq 'Download'
+                } finally { $script:dResume.Id = $plan.Id }
+                Assert-Check ($own -and $same -and $aId -cmatch '^[0-9a-f]{64}\z' -and $aId -cne $plan.Id -and
+                    $refused) "the other ID cannot resume the same present parts (public-resume-id, equal $($aId -ceq $plan.Id), resume $borrowed, button [$($button.Content)])"
+                Show-DatasetDetail
+                $after = @(& $differences)
+                $intact = -not $after.Count
+                Assert-Check $intact "both members and the current resume are intact after replay (public-resume-after, differences [$($after -join ',')])"
+                Assert-Check ($own -and $same -and $intact) "restoring only the ID restores Continue with the same marks, files and owner (public-resume-restored)"
+            } finally {
+                if ($isolate) { $script:onFail = $resumeOuter.Fail; $script:onCancel = $resumeOuter.Cancel }
+                $back = [object]::ReferenceEquals($script:onFail, $resumeOuter.Fail) -and
+                    [object]::ReferenceEquals($script:onCancel, $resumeOuter.Cancel) -and [object]::ReferenceEquals($script:onDone, $resumeOuter.Done)
+                $exitGuard = Test-CheckSplitLocks $plan
+                Assert-Check ($back -and $exitGuard -eq $entryGuard) "the original callbacks and guard result are back (public-resume-callbacks, identity $back, guard $exitGuard)"
+            }
+        }
+
+        Invoke-WithSplitControls 'public-members' {
+            $owned = New-CheckPublicParts (New-CheckPublicManifest $publicA)
+            $before = Get-CheckSplitPrint $owned.Dir
+            foreach ($invalid in ('a' * 39), ('g' * 40)) {
+                $bad = New-CheckPublicManifest $invalid
+                $held = Get-DatasetFileState $bad
+                Assert-Check ((Test-CheckIndexUnavailable $held) -and -not $held.Have -and -not $held.Owned -and
+                    -not (Get-DatasetIdentity $bad)) "an invalid revision cannot claim an existing part (public-version-invalid-$($invalid.Length), have $($held.Have))"
+            }
+            foreach ($change in 'name','size','digest','order','duplicate','missing','bad-size','bad-digest') {
+                $m = New-CheckPublicManifest $publicA
+                $last = $m.Files[1]
+                switch ($change) {
+                    'name' { $last.Name = 'z.parquet'; $last.Address = $last.Address.Replace('y.parquet', 'z.parquet') }
+                    'size' { $last.Size = 8L; $m.Bytes = 15L }
+                    'digest' { $last.Sha = 'c' * 64 }
+                    'order' { [array]::Reverse($m.Files) }
+                    'duplicate' { $m.Files[1] = $m.Files[0] }
+                    'missing' { $m.Files = @($m.Files[0]) }
+                    'bad-size' { $last.Size = 6L }
+                    'bad-digest' { $last.Sha = 'c' * 63 }
+                }
+                $id = Get-DatasetIdentity $m
+                $seen = Get-DatasetFileState $m
+                $safe = if ($change -in 'name','size','digest') {
+                    $id -and $id -cne $owned.Id -and $seen.Id -ceq $id -and -not $seen.Owned -and
+                        $seen.Need -eq $m.Bytes -and $seen.Have -eq 0 -and -not [IO.Directory]::Exists($seen.Dir)
+                } else { -not $id -and (Test-CheckIndexUnavailable $seen) -and -not $seen.Dir }
+                Assert-Check ($safe -and $before -ceq (Get-CheckSplitPrint $owned.Dir)) "a pinned revision still needs exact ordered member proof (public-member-$change)"
+            }
+        }
+
+        Invoke-WithSplitControls 'public-legacy-parts' {
+            $manifest = Get-CheckIndexManifest -Legacy
+            $legacy = New-CheckPublicParts $manifest
+            $before = Get-CheckSplitPrint $legacy.Dir
+            $choice = Get-DatasetChoice $v $split
+            $script:dResume = @{ Manifest = $manifest; Id = $legacy.Id; Choice = $choice
+                Store = $script:datasetsFile; Entry = ''; Record = $null }
+            $resume = Test-DatasetResume $v $split $choice
+            $script:dRecords = $null
+            $fresh = Get-DatasetPlan (New-CheckPublicManifest $publicA)
+            $kept = $choice -and $legacy.Owned -and -not $manifest.PSObject.Properties['Revision'] -and
+                [IO.File]::ReadAllText($legacy.Marker) -ceq $legacy.Id -and [IO.File]::ReadAllText($legacy.Rows[0].Part) -ceq 'abcdefg' -and
+                [IO.File]::ReadAllText($legacy.Rows[1].Part) -ceq '123' -and $before -ceq (Get-CheckSplitPrint $legacy.Dir) -and
+                $disk -ceq (Get-CheckIndexDisk) -and -not $log.Starts.Count
+            Assert-Check $kept "unpinned parts and their original marks survive a new plan (public-legacy-intact)"
+            Assert-Check (-not $resume -and $fresh.Id -cne $legacy.Id -and -not $fresh.Owner -and $fresh.Action -ceq 'Download' -and
+                $fresh.Have -eq 0 -and $fresh.Need -eq 14) "a new commit cannot adopt an unpinned prefix (public-legacy-resume, resume $resume, need $($fresh.Need))"
+        }
+
+        Invoke-WithSplitControls 'public-legacy-install' {
+            $manifest = Get-CheckIndexManifest -Legacy
+            $state = Get-DatasetFileState $manifest
+            $calls = $script:dsCalls.Count
+            $proof = @(New-CheckIndexFiles $manifest)
+            $unrecorded = Get-DatasetFileState $manifest
+            $checked = $proof.Count -eq 2 -and (Get-CheckSplitDigest $proof[0].Path) -ceq $dsIndexX -and
+                (Get-CheckSplitDigest $proof[1].Path) -ceq $dsIndexY
+            Assert-Check ($checked -and $unrecorded.Owned -and (Test-CheckIndexUnavailable $unrecorded) -and
+                $disk -ceq (Get-CheckIndexDisk)) "two matching files alone are no installation (public-legacy-unrecorded)"
+            $saved = $checked -and (Save-DatasetInstallation $manifest $proof)
+            $bytes = Get-CheckIndexDisk
+            $files = Get-CheckSplitPrint $state.Dir
+            $script:dRecords = $null
+            $offline = Get-CheckIndexSet $manifest
+            $old = $saved -and (Test-CheckDatasetAtRoot $offline $manifest $state.Id) -and $offline.Record.psbase.Count -eq 10 -and
+                $offline.Shape.Kind -ceq 'text' -and ($offline.Record.files.sha -join ',') -ceq "$dsIndexX,$dsIndexY" -and
+                ($offline.Record.files.written -join ',') -ceq ($proof.Written -join ',') -and -not $offline.Record.revision
+            Assert-Check $old "a complete ten-field installation reopens offline with unknown revision (public-legacy-offline)"
+            Update-DatasetsView
+            Assert-Check ($old -and @(Get-CheckDatasetText) -ccontains 'Saved Parquet revision unknown' -and
+                $calls -eq $script:dsCalls.Count) 'the offline record never acquires an inferred commit (public-legacy-label)'
+            $candidate = Get-DatasetFileState (New-CheckPublicManifest $publicA)
+            $still = Get-CheckIndexSet $manifest
+            Assert-Check (-not $candidate.Installed -and -not $candidate.Ready -and -not $candidate.Owned -and
+                $candidate.Id -cne $state.Id -and $candidate.Need -eq 14 -and $candidate.Have -eq 0) "matching bytes cannot assign a commit to a legacy installation (public-legacy-pin, installed $($candidate.Installed))"
+            Assert-Check ((Test-CheckDatasetAtRoot $still $manifest $state.Id) -and $files -ceq (Get-CheckSplitPrint $state.Dir) -and
+                $bytes -ceq (Get-CheckIndexDisk) -and $script:dsCalls.Count -eq $calls -and -not $script:hfJobs.Count) "asking about a pinned version keeps the old offline proof (public-legacy-kept)"
+        }
+
+        Invoke-WithSplitControls 'public-record' {
+            $a = New-CheckPublicManifest $publicA
+            $b = New-CheckPublicManifest $publicB
+            $saved = New-CheckSplitVersion $a
+            $files = Get-CheckSplitPrint $saved.Dir
+            $bytes = Get-CheckIndexDisk
+            $json = [Text.UTF8Encoding]::new($false, $true).GetString([Convert]::FromBase64String($bytes))
+            $raw = ($json | ConvertFrom-Json -AsHashtable).installed[0]
+            $script:dRecords = $null
+            $read = Get-CheckIndexSet $a
+            $exact = Get-DatasetFileState (New-CheckPublicManifest $publicA -Reverse)
+            $other = Get-DatasetFileState $b
+            $same = (Test-CheckDatasetAtRoot $read $a $saved.Id) -and (Test-CheckDatasetAtRoot $exact $a $saved.Id) -and
+                $saved.Id -ceq (Get-DatasetIdentity $read.Record) -and ($read.Record.files.sha -join ',') -ceq "$dsIndexX,$dsIndexY"
+            Assert-Check $same "the exact ordered installation survives a cold read (public-record-same)"
+            $changed = $json.Replace($publicA, $publicB)
+            Assert-Check ($raw.psbase.Values -ccontains $publicA -and $read.Record.psbase.Values -ccontains $publicA -and
+                $changed -cne $json -and $null -eq (ConvertFrom-DatasetsData $changed)) "the saved commit must round trip and agree with the installation ID (public-record-revision)"
+            Assert-Check ($other.Id -and $other.Id -cne $saved.Id -and -not $other.Installed -and -not $other.Ready -and
+                $other.Need -eq 14 -and $other.Have -eq 0 -and $files -ceq (Get-CheckSplitPrint $saved.Dir) -and
+                $bytes -ceq (Get-CheckIndexDisk)) "an identical manifest on a new commit has no saved installation (public-record-other, installed $($other.Installed))"
+        }
+
+        # Read the current card, including its actual button labels. Never use the transfer Stop button.
+        function Get-CheckPublicButton([string]$label) {
+            if ($ui.PageDatasets.Visibility -ne 'Visible' -or $ui.DatasetsCard.Visibility -ne 'Visible') { return }
+            $found = @(Get-CheckDatasetControls | Where-Object {
+                $_ -is [Windows.Controls.Button] -and $_.Visibility -eq 'Visible' -and $_.Content -ceq $label
+            })
+            if ($found.Count -eq 1) { return $found[0] }
+        }
+        function Test-CheckPublicPair($data, $ask, $answer) {
+            return (($data.favorites -join ',') -ceq 'd/x,d/keep' -and $data.mappings.Count -eq 1 -and
+                $data.mappings[0].repo -ceq 'd/x' -and $data.mappings[0].config -ceq 'main' -and
+                $data.mappings[0].ask -ceq $ask -and $data.mappings[0].answer -ceq $answer)
+        }
+        function Test-CheckPublicCard($card, $calls) {
+            return ([object]::ReferenceEquals($script:dSelected, $card) -and $card.IsFavorite -and
+                $card.AskBox.IsEnabled -and $card.AnswerBox.IsEnabled -and $card.drows.Result -and $card.dfiles.Result -and
+                -not $card.drows.Problem -and -not $card.dfiles.Problem -and -not $card.MapProblem -and -not $card.FavoriteProblem -and
+                -not $script:dStatus -and $script:dsCalls.Count -eq $calls -and -not $script:hfJobs.Count -and
+                -not $script:dPending -and -not $q.Count -and -not $log.Starts.Count -and -not (Test-WorkRuns))
+        }
+
+        Invoke-WithSplitControls 'public-draft' {
+            $script:dCache.Clear()
+            Open-CheckViewCard
+            $card = $script:dSelected
+            $calls = $script:dsCalls.Count
+            $favorites = (Set-DatasetFavorite 'd/keep' $true) -and (Set-DatasetFavorite 'd/x' $true)
+            Update-DatasetsView
+            $before = Get-CheckIndexDisk
+            $identity = Get-CheckIdentity $script:datasetsFile
+            $card.AskBox.SelectedIndex = 0
+            $one = $card.AskBox.SelectedItem -ceq 'Ticket' -and $card.AnswerBox.SelectedIndex -eq -1 -and
+                -not (Get-CheckPublicButton 'Save mapping').IsEnabled -and $before -ceq (Get-CheckIndexDisk)
+            $card.AnswerBox.SelectedIndex = 1
+            $cached = Get-DatasetsData
+            $bytes = Get-CheckIndexDisk
+            $preview = $one -and $favorites -and (Test-CheckPublicCard $card $calls) -and
+                $card.AskBox.SelectedItem -ceq 'Ticket' -and $card.AnswerBox.SelectedItem -ceq '-reply' -and
+                (Test-CheckDatasetExample 'upper sample' 'reply sample')
+            Assert-Check $preview "two valid public selections show the chosen pair without a request or error (public-map-preview)"
+            $draft = $before -ceq $bytes -and $identity.Matches($script:datasetsFile) -and $cached -and
+                -not $cached.mappings.Count -and ($cached.favorites -join ',') -ceq 'd/x,d/keep' -and
+                -not $card.SavedAsk -and -not $card.SavedAnswer -and -not (Get-CheckSplitButton) -and
+                (Get-DatasetInfo $card.Item).Shape.Mark -eq 'NeedsMapping'
+            $fresh = Get-DatasetsData -Fresh
+            Assert-Check ($preview -and $draft -and $fresh -and -not $fresh.mappings.Count) "the second selection leaves the saved choice, eligibility and catalog unchanged (public-map-draft, cached $($cached.mappings.Count), disk $($fresh.mappings.Count), changed $($before -cne $bytes))"
+
+            $save = Get-CheckPublicButton 'Save mapping'
+            $clicked = $save -and $save.IsEnabled
+            if ($clicked) { Invoke-CheckClick $save }
+            $after = Get-CheckIndexDisk
+            $script:dRecords = $null
+            $saved = Get-DatasetsData
+            $json = [Text.UTF8Encoding]::new($false, $true).GetString([Convert]::FromBase64String($after))
+            Assert-Check ($draft -and $clicked -and $after -cne $bytes -and (Test-CheckPublicPair $saved 'Ticket' '-reply') -and
+                -not $saved.installed.Count -and $json -cnotmatch 'sample|next row|next reply' -and
+                (Test-CheckPublicCard $card $calls)) "only Save mapping writes the preview preference for a cold read (public-map-save, draft $draft, clicked $clicked)"
+
+            # The transfer counters omit ordinary saves. Observe the actual catalog call from the UI
+            # and let the existing fixture and file lock determine its result.
+            $priorFile = Get-CheckIdentity $script:datasetsFile
+            $trace = @{ Save = ${function:Save-DatasetsData}; Store = $script:datasetsFile; Attempts = 0; Edited = 0; Failed = 0 }
+            $observe = {
+                param($data, $publication = $null, $edit = $null)
+                $watch = $script:transferTest.PublicSave
+                $watch.Attempts++
+                $pair = if ($data.mappings.Count -eq 1) { $data.mappings[0] }
+                if ($null -eq $publication -and $script:datasetsFile -ceq $watch.Store -and $pair.repo -ceq 'd/x' -and
+                    $pair.config -ceq 'main' -and $pair.ask -ceq 'ticket' -and $pair.answer -ceq '-reply') { $watch.Edited++ }
+                $result = & $watch.Save @PSBoundParameters
+                if ($result -eq $false) { $watch.Failed++ }
+                return $result
+            }
+            $lock = [IO.File]::Open($script:datasetsFile, 'Open', 'Read', 'Read')
+            try {
+                $log.PublicSave = $trace
+                Set-Item function:script:Save-DatasetsData $observe
+                Set-Item function:Save-DatasetsData $observe
+                $card.AskBox.SelectedIndex = 2
+                $early = [bool]$card.MapProblem
+                $retry = Get-CheckPublicButton 'Save mapping'
+                $attempted = $retry -and $retry.IsEnabled
+                $valid = $card.AskBox.SelectedItem -ceq 'ticket' -and $card.AnswerBox.SelectedItem -ceq '-reply' -and
+                    (Test-CheckDatasetExample 'lower sample' 'reply sample') -and (Test-CheckPublicCard $card $calls)
+                $beforeClick = $trace.Attempts
+                if ($attempted) { Invoke-CheckClick $retry }
+                $onClick = $trace.Attempts - $beforeClick
+                $reported = $card.MapProblem -ceq $dsViewMapWarn -and @(Get-CheckDatasetText) -ccontains $card.MapProblem
+            } finally {
+                try {
+                    Set-Item function:script:Save-DatasetsData $log.SaveSplit
+                    Set-Item function:Save-DatasetsData $trace.Save
+                } finally {
+                    $log.Remove('PublicSave')
+                    $lock.Dispose()
+                }
+            }
+            $failedOnce = $trace.Attempts -eq 1 -and $trace.Edited -eq 1 -and $trace.Failed -eq 1
+            $unchanged = $priorFile.Matches($script:datasetsFile) -and $after -ceq (Get-CheckIndexDisk) -and
+                (Test-CheckPublicPair (Get-DatasetsData) 'Ticket' '-reply') -and (Test-CheckPublicPair (Get-DatasetsData -Fresh) 'Ticket' '-reply') -and
+                $card.SavedAsk -ceq 'Ticket' -and $card.SavedAnswer -ceq '-reply' -and $script:dsCalls.Count -eq $calls -and
+                -not $script:hfJobs.Count -and -not [IO.Directory]::GetFiles($homeDir, '*.tmp').Length
+            Assert-Check ($beforeClick -eq 0 -and $valid -and -not $early) "a valid edit never attempts persistence (public-map-before-save, attempts $beforeClick, error $early)"
+            Assert-Check ($failedOnce -and $reported -and $unchanged) "a failed replacement reports the error and keeps the saved choice (public-map-error, observed $failedOnce, reported $reported, unchanged $unchanged)"
+            Assert-Check ($valid -and -not $early -and $beforeClick -eq 0 -and $attempted -and $onClick -eq 1 -and
+                $failedOnce -and $reported -and $unchanged) "only Save mapping attempts the locked write (public-map-trigger, before $beforeClick, clicked $attempted, on click $onClick, failed $($trace.Failed))"
+        }
+
+        Invoke-WithSplitControls 'public-cancel' {
+            $script:dCache.Clear()
+            Open-CheckViewCard
+            $card = $script:dSelected
+            $calls = $script:dsCalls.Count
+            $favorites = (Set-DatasetFavorite 'd/keep' $true) -and (Set-DatasetFavorite 'd/x' $true)
+            $empty = Get-CheckIndexDisk
+            $chosen = Set-DatasetMapping $card.Item 'main' 'Ticket' '-reply'
+            $before = Get-CheckIndexDisk
+            $identity = Get-CheckIdentity $script:datasetsFile
+            $script:dRecords = $null
+            $control = $favorites -and $chosen -and $empty -cne $before -and (Test-CheckPublicPair (Get-DatasetsData) 'Ticket' '-reply') -and
+                $card.SavedAsk -ceq 'Ticket' -and $card.SavedAnswer -ceq '-reply' -and (Test-CheckPublicCard $card $calls) -and
+                (Test-CheckDatasetExample 'upper sample' 'reply sample')
+            Assert-Check $control "an explicit public preference saves, reloads and renders in order (public-map-preference)"
+            $lock = [IO.File]::Open($script:datasetsFile, 'Open', 'Read', 'Read')
+            try { $failed = Set-DatasetMapping $card.Item 'main' '-reply' 'ticket' } finally { $lock.Dispose() }
+            Assert-Check ($control -and $failed -eq $false -and $before -ceq (Get-CheckIndexDisk) -and
+                (Test-CheckPublicPair (Get-DatasetsData) 'Ticket' '-reply') -and -not [IO.Directory]::GetFiles($homeDir, '*.tmp').Length) "a blocked save keeps the committed pair and favorites (public-map-blocked)"
+
+            $card.AskBox.SelectedIndex = 1
+            $duplicate = $card.AskBox.SelectedItem -ceq '-reply' -and $card.AnswerBox.SelectedItem -ceq '-reply' -and
+                -not (Get-CheckPublicButton 'Save mapping').IsEnabled -and $before -ceq (Get-CheckIndexDisk)
+            Assert-Check ($duplicate -and (Test-CheckPublicPair (Get-DatasetsData) 'Ticket' '-reply')) "one column cannot be both sides (public-map-invalid)"
+            $card.AnswerBox.SelectedIndex = 2
+            $edited = $duplicate -and (Test-CheckPublicCard $card $calls) -and $card.AskBox.SelectedItem -ceq '-reply' -and
+                $card.AnswerBox.SelectedItem -ceq 'ticket' -and (Test-CheckDatasetExample 'reply sample' 'lower sample')
+            $kept = $before -ceq (Get-CheckIndexDisk) -and $identity.Matches($script:datasetsFile) -and
+                (Test-CheckPublicPair (Get-DatasetsData) 'Ticket' '-reply') -and $card.SavedAsk -ceq 'Ticket' -and $card.SavedAnswer -ceq '-reply'
+            Assert-Check ($edited -and $kept) "a valid replacement changes only the draft and preview (public-map-edit, preview $edited, kept $kept)"
+            $cancel = Get-CheckPublicButton 'Cancel'
+            $clicked = $cancel -and $cancel.IsEnabled
+            if ($clicked) { Invoke-CheckClick $cancel }
+            $returned = $card.AskBox.SelectedItem -ceq 'Ticket' -and $card.AnswerBox.SelectedItem -ceq '-reply' -and
+                (Test-CheckDatasetExample 'upper sample' 'reply sample') -and (Test-CheckPublicCard $card $calls)
+            $script:dRecords = $null
+            $cold = Get-DatasetsData
+            Assert-Check ($edited -and $kept -and $clicked -and $returned -and (Test-CheckPublicPair $cold 'Ticket' '-reply') -and
+                $identity.Matches($script:datasetsFile) -and $before -ceq (Get-CheckIndexDisk)) "Cancel restores the saved pair without replacing the catalog (public-map-cancel, clicked $clicked, restored $returned)"
+
+            $retired = $card.AskBox
+            $oldSave = Get-CheckPublicButton 'Save mapping'
+            $prior = Get-CheckIndexDisk
+            $priorFile = Get-CheckIdentity $script:datasetsFile
+            Open-DatasetsTab 'Favorites'
+            Select-CheckDataset $script:dByName['d/x']
+            $retired.SelectedIndex = if ($retired.SelectedIndex -eq 0) { 2 } else { 0 }
+            if ($oldSave) { Invoke-CheckClick $oldSave }
+            if ($cancel) { Invoke-CheckClick $cancel }
+            Assert-Check ($script:dSelected.Item.Offline -and -not [object]::ReferenceEquals($card, $script:dSelected) -and
+                -not $retired.Tag -and $priorFile.Matches($script:datasetsFile) -and $prior -ceq (Get-CheckIndexDisk) -and $script:dsCalls.Count -eq $calls -and
+                -not $script:hfJobs.Count -and -not $script:dSelected.MapProblem) "detached edits cannot write through an offline favorite (public-map-retired)"
+        }
+
+        Invoke-WithSplitControls 'public-pending-save' {
+            $script:dCache.Clear()
+            Open-CheckDatasetList $dsCoreTwo.Replace('d/y','d/keep')
+            Complete-CheckDatasetJob 'dinfo' $dsCoreChoose
+            Complete-CheckDatasetJob 'dinfo' $dsCoreChoose
+            Invoke-CheckClick (Get-CheckDatasetRowButton 'd/x')
+            Complete-CheckDatasetJob 'dfiles' $dsCoreFiles
+            Complete-CheckDatasetJob 'drows' $dsCoreExample
+            $card = $script:dSelected
+            $calls = $script:dsCalls.Count
+            $favorites = (Set-DatasetFavorite 'd/keep' $true) -and (Set-DatasetFavorite 'd/x' $true)
+            $chosen = Set-DatasetMapping $card.Item 'main' 'Ticket' '-reply'
+            $prior = Get-CheckIndexDisk
+            $priorFile = Get-CheckIdentity $script:datasetsFile
+            $saved = $favorites -and $chosen -and $card.Repo -ceq 'd/x' -and (Test-CheckPublicCard $card $calls) -and
+                (Test-CheckPublicPair (Get-DatasetsData) 'Ticket' '-reply') -and (Test-CheckDatasetExample 'upper sample' 'reply sample')
+            $card.AskBox.SelectedIndex = 2
+            $oldSave = Get-CheckPublicButton 'Save mapping'
+            $enabled = $oldSave -and $oldSave.IsEnabled
+            $edited = $saved -and (Test-CheckPublicCard $card $calls) -and $card.AskBox.SelectedItem -ceq 'ticket' -and
+                $card.AnswerBox.SelectedItem -ceq '-reply' -and (Test-CheckDatasetExample 'lower sample' 'reply sample')
+            $bytes = Get-CheckIndexDisk
+            $cached = Get-DatasetsData
+            $fresh = Get-DatasetsData -Fresh
+            $automatic = (Test-CheckPublicPair $cached 'ticket' '-reply') -and (Test-CheckPublicPair $fresh 'ticket' '-reply')
+            $kept = $prior -ceq $bytes -and $priorFile.Matches($script:datasetsFile) -and
+                $card.SavedAsk -ceq 'Ticket' -and $card.SavedAnswer -ceq '-reply' -and
+                (Test-CheckPublicPair $cached 'Ticket' '-reply') -and (Test-CheckPublicPair $fresh 'Ticket' '-reply')
+            Assert-Check ($edited -and $kept) "a pending replacement leaves the saved pair alone before leaving the card (public-map-pending, preview $edited, automatic $automatic, bytes changed $($prior -cne $bytes))"
+            Assert-Check ($edited -and $enabled) "the pending card offers an enabled Save before leaving (public-map-pending-control, present $([bool]$oldSave), enabled $enabled)"
+
+            # Retire the live action before Cancel. A missing button cannot exercise a late click.
+            if ($enabled -and $edited -and $kept) {
+                Invoke-CheckClick (Get-CheckDatasetRowButton 'd/keep')
+                Complete-CheckDatasetJob 'dfiles' $dsCoreFiles.Replace('d/x','d/keep')
+                Complete-CheckDatasetJob 'drows' $dsCoreExample.Replace('d/x','d/keep')
+                $next = $script:dSelected
+                $ask = $next.AskBox; $answer = $next.AnswerBox
+                $switched = $next.Repo -ceq 'd/keep' -and -not [object]::ReferenceEquals($card, $next) -and
+                    (Test-CheckPublicCard $next ($calls + 2)) -and $ask.SelectedIndex -eq -1 -and $answer.SelectedIndex -eq -1
+                $ask.SelectedIndex = 1
+                $answer.SelectedIndex = 0
+                $newSave = Get-CheckPublicButton 'Save mapping'
+                $pending = $switched -and $newSave.IsEnabled -and -not [object]::ReferenceEquals($oldSave, $newSave) -and
+                    (Test-CheckDatasetExample 'reply sample' 'upper sample') -and (Test-CheckPublicCard $next ($calls + 2)) -and
+                    -not $next.SavedAsk -and -not $next.SavedAnswer -and $priorFile.Matches($script:datasetsFile) -and
+                    $prior -ceq (Get-CheckIndexDisk) -and (Test-CheckPublicPair (Get-DatasetsData) 'Ticket' '-reply')
+                Invoke-CheckClick $oldSave
+                $current = (Test-CheckPublicCard $next ($calls + 2)) -and (Test-CheckDatasetRowSelected (Get-CheckDatasetRowButton 'd/keep')) -and
+                    [object]::ReferenceEquals($ask, $next.AskBox) -and [object]::ReferenceEquals($answer, $next.AnswerBox) -and
+                    $ask.SelectedItem -ceq '-reply' -and $answer.SelectedItem -ceq 'Ticket' -and -not $next.SavedAsk -and -not $next.SavedAnswer -and
+                    [object]::ReferenceEquals($newSave, (Get-CheckPublicButton 'Save mapping')) -and $newSave.IsEnabled -and
+                    (Test-CheckDatasetExample 'reply sample' 'upper sample')
+                $unchanged = $priorFile.Matches($script:datasetsFile) -and $prior -ceq (Get-CheckIndexDisk) -and
+                    (Test-CheckPublicPair (Get-DatasetsData) 'Ticket' '-reply') -and (Test-CheckPublicPair (Get-DatasetsData -Fresh) 'Ticket' '-reply')
+                Assert-Check ($kept -and $pending -and $current -and $unchanged) "a retired Save cannot apply either draft or disturb the new selection (public-map-late-save, pending $pending, current $current, kept $unchanged)"
+            }
+        }
+
+        # Observe the ordinary catalog path as well as transfer admission. Keep both real implementations.
+        function Invoke-WithPublicDraft([string]$kind, [scriptblock]$exerciseDraft) {
+            $draftSaveOwner = ${function:Save-DatasetsData}
+            $draftClaimOwner = ${function:Open-TransferClaims}
+            Invoke-WithSplitControls "public-map-$kind" {
+                $script:dCache.Clear()
+                $favorites = (Set-DatasetFavorite 'd/keep' $true) -and (Set-DatasetFavorite 'd/x' $true)
+                Open-CheckViewCard
+                $card = $script:dSelected
+                $calls = $script:dsCalls.Count
+                $first = $kind -ceq 'first'
+                if (-not $first) { $chosen = Set-DatasetMapping $card.Item 'main' 'Ticket' '-reply' }
+                $data = Get-DatasetsData -Fresh
+                $start = if ($first) {
+                    $card.AskBox.SelectedIndex -eq -1 -and $card.AnswerBox.SelectedIndex -eq -1 -and
+                        -not $data.mappings.Count -and ($data.favorites -join ',') -ceq 'd/x,d/keep'
+                } else {
+                    $chosen -and (Test-CheckPublicPair $data 'Ticket' '-reply') -and (Test-CheckDatasetExample 'upper sample' 'reply sample')
+                }
+                Assert-Check ($start -and $favorites -and (Test-CheckPublicCard $card $calls)) "the visible source starts with the intended saved choice (public-map-start-$kind)"
+                $draftState = @{
+                    Item = $card.Item; Split = $card.dfiles.Result.Splits[0]; Bytes = Get-CheckIndexDisk
+                    Mark = (Get-DatasetInfo $card.Item).Shape.Mark
+                    File = Get-CheckIdentity $script:datasetsFile; Settings = Get-CheckIdentity $script:settingsFile
+                    Save = ${function:Save-DatasetsData}; Open = ${function:Open-TransferClaims}; Writes = 0; Claims = 0
+                }
+                $watchSave = {
+                    param($data, $publication = $null, $edit = $null)
+                    $watch = $script:transferTest.PublicDraft
+                    $watch.Writes++
+                    return (& $watch.Save @PSBoundParameters)
+                }
+                $watchOpen = {
+                    param($targets)
+                    $watch = $script:transferTest.PublicDraft
+                    $watch.Claims++
+                    return (& $watch.Open @PSBoundParameters)
+                }
+                try {
+                    $log.PublicDraft = $draftState
+                    Set-Item function:script:Save-DatasetsData $watchSave
+                    Set-Item function:Save-DatasetsData $watchSave
+                    Set-Item function:script:Open-TransferClaims $watchOpen
+                    Set-Item function:Open-TransferClaims $watchOpen
+                    & $exerciseDraft
+                } finally {
+                    Set-Item function:script:Open-TransferClaims $draftClaimOwner
+                    Set-Item function:script:Save-DatasetsData $draftSaveOwner
+                    Set-Item function:Open-TransferClaims $draftState.Open
+                    Set-Item function:Save-DatasetsData $draftState.Save
+                    $log.Remove('PublicDraft')
+                }
+            }
+            Assert-Check ([object]::ReferenceEquals($draftSaveOwner.Ast, ${function:Save-DatasetsData}.Ast) -and
+                [object]::ReferenceEquals($draftClaimOwner.Ast, ${function:Open-TransferClaims}.Ast)) "the save and claim observers are gone (public-map-restored-$kind)"
+        }
+
+        function Test-CheckPublicIdle {
+            return ($script:dsCalls.Count -eq $calls -and -not $script:hfJobs.Count -and -not $script:dPending -and
+                -not $log.Requests -and -not $log.Starts.Count -and -not $log.Jobs.Count -and -not $log.Plain -and
+                -not $log.Admissions -and -not $draftState.Claims -and -not $log.Saves -and -not $log.Questions -and
+                -not $q.Count -and -not (Test-WorkRuns) -and -not $script:workQuestion -and -not $script:steps.Count -and
+                -not $script:dl -and -not [IO.Directory]::GetFileSystemEntries($testRoot).Length -and
+                $draftState.Settings.Matches($script:settingsFile) -and (Get-ModelCatalogBytes $script:settingsFile) -ceq $log.SettingBytes -and
+                (Get-ModelCatalogBytes $script:modelsFile) -ceq $log.ModelBytes -and -not [IO.Directory]::GetFiles($homeDir, '*.tmp').Length)
+        }
+
+        # Inspect the cached choice and the actual bytes separately without refreshing away a stale choice.
+        function Get-CheckPublicDraft {
+            $cached = Get-DatasetsData
+            $bytes = Get-CheckIndexDisk
+            $fresh = ConvertFrom-DatasetsData ([Text.UTF8Encoding]::new($false, $true).GetString([Convert]::FromBase64String($bytes)))
+            $matched = $draftState.File.Matches($script:datasetsFile)
+            $source = [object]::ReferenceEquals($card.Item, $draftState.Item) -and $card.Repo -ceq 'd/x' -and
+                (Test-DatasetSource $card $draftState.Split) -and (Test-CheckDatasetRowSelected (Get-CheckDatasetRowButton 'd/x'))
+            $live = Test-CheckPublicCard $card $calls
+            $idle = Test-CheckPublicIdle
+            $mark = (Get-DatasetInfo $card.Item).Shape.Mark
+            if ($first) {
+                $saved = -not $card.SavedAsk -and -not $card.SavedAnswer -and $mark -eq 'NeedsMapping' -and -not (Get-CheckSplitButton)
+                $memory = -not $cached.mappings.Count -and ($cached.favorites -join ',') -ceq 'd/x,d/keep'
+                $stored = -not $fresh.mappings.Count -and ($fresh.favorites -join ',') -ceq 'd/x,d/keep'
+            } else {
+                $saved = $card.SavedAsk -ceq 'Ticket' -and $card.SavedAnswer -ceq '-reply'
+                $memory = Test-CheckPublicPair $cached 'Ticket' '-reply'
+                $stored = Test-CheckPublicPair $fresh 'Ticket' '-reply'
+            }
+            $prior = $saved -and $memory -and $stored -and $null -ne $mark -and $mark -eq $draftState.Mark
+            $ask = if ($first) { 'Ticket' } else { 'ticket' }
+            $sample = if ($first) { 'upper sample' } else { 'lower sample' }
+            # Check the visible first pair in order, independently of the wording around the draft.
+            $cells = @(foreach ($cell in (Get-CheckDatasetControls)) {
+                if ($cell -is [Windows.Controls.TextBlock] -and $cell.Text -cin 'upper sample','lower sample','reply sample','next row','next lower','next reply' -and
+                    (Test-ShellShown $cell)) { $cell.Text }
+            })
+            $fields = $card.AskBox.SelectedItem -ceq $ask -and $card.AnswerBox.SelectedItem -ceq '-reply'
+            $inCache = Test-CheckPublicPair $cached $ask '-reply'
+            $onDisk = Test-CheckPublicPair $fresh $ask '-reply'
+            $changed = $bytes -cne $draftState.Bytes
+            return @{
+                Active = $live -and $source; Idle = $idle; Fields = $fields; Automatic = $inCache -and $onDisk
+                Preview = ($cells -join '|') -ceq "$sample|reply sample"; Cells = $cells
+                Bytes = $bytes; Changed = $changed; Identity = $matched; Prior = $prior; Writes = $draftState.Writes
+                Kept = $prior -and $matched -and -not $changed -and -not $draftState.Writes
+                Save = Get-CheckPublicButton 'Save mapping'; Cancel = Get-CheckPublicButton 'Cancel'
+            }
+        }
+
+        function Set-CheckPublicSize([double]$width, [double]$height) {
+            $win.Content.Measure([Windows.Size]::new($width, $height))
+            $win.Content.Arrange([Windows.Rect]::new(0, 0, $width, $height))
+            $win.Content.UpdateLayout()
+        }
+
+        function Test-CheckPublicLayout($name) {
+            $side = $ui.NavSide
+            $dock = [Windows.Controls.DockPanel]::GetDock($side)
+            $menu = switch ($name) {
+                'Simple' { $dock -eq 'Top' -and [math]::Abs($side.ActualWidth - $win.Content.ActualWidth) -lt 1 }
+                'Normal' { $dock -eq 'Left' -and [math]::Abs($side.ActualWidth - 212) -lt 1 }
+                'Developer' { $dock -eq 'Left' -and [math]::Abs($side.ActualWidth - 108) -lt 1 }
+            }
+            foreach ($n in 'Simple','Normal','Developer') {
+                $on = $n -ceq $name
+                if ($ui["Layout$n"].IsChecked -ne $on -or $ui["Use$n"].IsChecked -ne $on -or
+                    ($ui["LayoutNow$n"].Visibility -eq 'Visible') -ne $on) { return $false }
+            }
+            return ($menu -and $script:workspaceLayout -ceq $name -and $ui.LayoutView.Visibility -ne 'Visible' -and
+                $ui.NavDatasets.IsChecked -and $ui.PageDatasets.Visibility -eq 'Visible' -and $ui.DatasetsCard.Visibility -eq 'Visible')
+        }
+
+        function Assert-CheckPublicActions($name) {
+            $surface = $win.Content
+            $scroller = $ui.DatasetsCard.Child
+            $offset = $scroller.VerticalOffset
+            try {
+                # The caller has already arranged the large view. Allow the same frame as Test-CheckSplitBounds.
+                foreach ($size in 'large','minimum') {
+                    $w = 1440; $h = 920
+                    if ($size -ceq 'minimum') {
+                        $w = $win.MinWidth - 32; $h = $win.MinHeight - 60
+                        Set-CheckPublicSize $w $h
+                    }
+                    $laidOut = (Test-CheckPublicLayout $name) -and [math]::Abs($surface.ActualWidth - $w) -lt 1 -and
+                        [math]::Abs($surface.ActualHeight - $h) -lt 1 -and $scroller.ViewportWidth -gt 0 -and
+                        $scroller.ViewportHeight -gt 0 -and $scroller.ScrollableWidth -le 1
+                    foreach ($action in 'Save','Cancel') {
+                        $label = if ($action -ceq 'Save') { 'Save mapping' } else { 'Cancel' }
+                        $button = Get-CheckPublicButton $label
+                        $bound = $button -and [object]::ReferenceEquals($button, $card["Map$action"]) -and
+                            [object]::ReferenceEquals($button.Tag, $card)
+                        $problem = 'missing or hidden'
+                        if (Test-CheckShown $button $surface) {
+                            $button.BringIntoView()
+                            $surface.UpdateLayout()
+                            $problem = Get-PictureActionProblem $button $surface @($scroller)
+                        }
+                        $tab = Test-CheckSplitFocus $button
+                        $caption = $button -and $button.Content -ceq $label -and (Test-CheckCaption $button)
+                        Assert-Check ($laidOut -and $bound -and $tab -and $caption -and $problem -ceq '') "$label is a readable tab stop that scrolls fully into view (public-map-bounds-$kind-$name-$size-$action, client $($surface.ActualWidth) x $($surface.ActualHeight), layout $laidOut, bound $bound, tab $tab, caption $caption, button $($button.ActualWidth) x $($button.ActualHeight), viewport $($scroller.ViewportWidth) x $($scroller.ViewportHeight), view [$problem])"
+                    }
+                }
+            } finally {
+                Set-CheckPublicSize 1440 920
+                $scroller.ScrollToVerticalOffset($offset)
+                $surface.UpdateLayout()
+            }
+        }
+
+        foreach ($draftKind in 'first','replace') {
+            Invoke-WithPublicDraft $draftKind {
+                $was = $script:workspaceLayout
+                $width = $win.Content.ActualWidth; $height = $win.Content.ActualHeight
+                $focus = [Windows.Input.FocusManager]::GetFocusedElement($win)
+                $modelOffset = $ui.ModelScroll.VerticalOffset
+                $more = $ui.MoreBtn.IsChecked
+                $pages = @{}
+                foreach ($key in @($script:pages.Values) + 'PageHome') { $pages[$key] = $ui[$key].Visibility }
+                try {
+                    foreach ($leg in 'Simple','Normal','Developer','back') {
+                        $layout = if ($leg -ceq 'back') { 'Simple' } else { $leg }
+                        # Draw the actual layout without invoking the settings writer. Edit once on the first leg.
+                        Set-WorkspaceLayout $layout
+                        Set-CheckPublicSize 1440 920
+                        if ($leg -ceq 'Simple') {
+                            $initial = Get-CheckPublicDraft
+                            Assert-Check ($initial.Active -and $initial.Idle -and $initial.Kept) "opening Simple leaves the original choice untouched (public-map-initial-$kind)"
+                            if ($first) { $card.AskBox.SelectedIndex = 0; $card.AnswerBox.SelectedIndex = 1 }
+                            else { $card.AskBox.SelectedIndex = 2 }
+                            $win.Content.UpdateLayout()
+                        }
+                        $shown = Test-CheckPublicLayout $layout
+                        $now = Get-CheckPublicDraft
+                        $boxes = (Test-CheckSplitFocus $card.AskBox) -and (Test-CheckSplitFocus $card.AnswerBox) -and
+                            (Get-PictureSight $card.AskBox $win.Content) -ceq 'whole' -and (Get-PictureSight $card.AnswerBox $win.Content) -ceq 'whole'
+                        $canSave = $now.Save -and (Test-CheckSplitFocus $now.Save)
+                        $canCancel = $now.Cancel -and (Test-CheckSplitFocus $now.Cancel)
+                        if ($leg -ceq 'Simple') {
+                            $edited = $now
+                            $editedFile = Get-CheckIdentity $script:datasetsFile
+                            $stable = $initial.Kept
+                        } else {
+                            $stable = $editedFile.Matches($script:datasetsFile) -and $edited.Bytes -ceq $now.Bytes -and $edited.Writes -eq $now.Writes
+                        }
+                        Assert-Check ($shown -and $boxes -and $now.Active -and $now.Fields -and $now.Preview) "the same selected source shows the edited pair and example (public-map-view-$kind-$leg, layout $shown, boxes $boxes, active $($now.Active), fields $($now.Fields), preview $($now.Preview))"
+                        Assert-Check ($stable -and $now.Idle) "layout changes add no write, work, claim or request (public-map-quiet-$kind-$leg, stable $stable, calls $($script:dsCalls.Count - $calls), claims $($draftState.Claims))"
+                        Assert-Check $now.Kept "the draft preserves the previous preference and catalog (public-map-draft-$kind-$leg, writes $($now.Writes), automatic $($now.Automatic), changed $($now.Changed), identity $($now.Identity), prior $($now.Prior))"
+                        if ($now.Kept -and $now.Fields -and $now.Preview) {
+                            Assert-Check ($canSave -and $canCancel) "a valid pending choice offers both actions (public-map-actions-$kind-$leg, save $canSave, cancel $canCancel)"
+                        }
+                        if ($leg -cne 'back') { Assert-CheckPublicActions $layout }
+                    }
+                    if ($canCancel) {
+                        Invoke-CheckClick $now.Cancel
+                        $win.Content.UpdateLayout()
+                        $cancelled = Get-CheckPublicDraft
+                        $returned = if ($first) {
+                            $card.AskBox.SelectedIndex -eq -1 -and $card.AnswerBox.SelectedIndex -eq -1 -and
+                                -not $cancelled.Cells.Count -and -not $cancelled.Save.IsEnabled -and -not (Get-CheckSplitButton)
+                        } else {
+                            $card.AskBox.SelectedItem -ceq 'Ticket' -and $card.AnswerBox.SelectedItem -ceq '-reply' -and
+                                ($cancelled.Cells -join '|') -ceq 'upper sample|reply sample'
+                        }
+                        Assert-Check ($now.Kept -and $now.Fields -and $now.Preview -and $returned -and $cancelled.Active -and
+                            $cancelled.Idle -and $cancelled.Kept -and (Test-CheckPublicLayout 'Simple')) "Cancel restores the starting choice without a write (public-map-cancel-$kind, returned $returned, writes $($cancelled.Writes))"
+                    }
+                } finally {
+                    Set-WorkspaceLayout $was
+                    if (-not $ui.NavDatasets.IsChecked) { $ui.NavDatasets.IsChecked = $true }
+                    if ($ui.MoreBtn.IsChecked -ne $more) { $ui.MoreBtn.IsChecked = $more }
+                    foreach ($key in $pages.Keys) { $ui[$key].Visibility = $pages[$key] }
+                    $ui.ModelScroll.ScrollToVerticalOffset($modelOffset)
+                    [Windows.Input.FocusManager]::SetFocusedElement($win, $focus)
+                    Set-CheckPublicSize $width $height
+                }
+                $back = (Test-CheckPublicLayout $was) -and [object]::ReferenceEquals([Windows.Input.FocusManager]::GetFocusedElement($win), $focus) -and
+                    [math]::Abs($win.Content.ActualWidth - $width) -lt 1 -and [math]::Abs($win.Content.ActualHeight - $height) -lt 1
+                Assert-Check ($back -and (Test-CheckPublicIdle)) "the original layout, focus, size and settings return (public-map-back-$kind, restored $back)"
+            }
+        }
+
+        Invoke-WithPublicDraft 'conflict' {
+            $card.AskBox.SelectedIndex = 2
+            $pending = Get-CheckPublicDraft
+            $former = $pending.Save
+            $offered = $former -and (Test-CheckSplitFocus $former)
+            $visible = $pending.Active -and $pending.Fields -and $pending.Preview -and $pending.Idle
+            Assert-Check $visible "the edited pair is visible before a competing save (public-map-conflict-preview)"
+            Assert-Check $pending.Kept "the pending edit has not replaced its starting preference (public-map-conflict-draft, writes $($pending.Writes), automatic $($pending.Automatic), changed $($pending.Changed))"
+            if ($visible -and $pending.Kept) { Assert-Check $offered "the pending choice offers Save before a conflict (public-map-conflict-control)" }
+
+            # Use the real writer on a separate copy. A different editor cannot refresh this card or its cache.
+            $local = Get-DatasetsData
+            $external = ConvertFrom-DatasetsData ([Text.UTF8Encoding]::new($false, $true).GetString([Convert]::FromBase64String($pending.Bytes)))
+            $external.mappings[0].ask = '-reply'
+            $external.mappings[0].answer = 'Ticket'
+            $shape = [DatasetShape]::Read($card.dfiles.Result.Columns, $true, $true, $false, $false, '-reply', 'Ticket')
+            $formerFile = Get-CheckIdentity $script:datasetsFile
+            try { $written = & $log.SaveSplit $external } finally { $script:dRecords = $local }
+            $newBytes = Get-CheckIndexDisk
+            $newFile = Get-CheckIdentity $script:datasetsFile
+            $newData = ConvertFrom-DatasetsData ([Text.UTF8Encoding]::new($false, $true).GetString([Convert]::FromBase64String($newBytes)))
+            $changed = $written -and $shape.Kind -ceq 'pairs' -and $shape.Ask -ceq '-reply' -and $shape.Answer -ceq 'Ticket' -and
+                $newBytes -cne $pending.Bytes -and -not $formerFile.Matches($script:datasetsFile) -and (Test-CheckPublicPair $newData '-reply' 'Ticket')
+            $still = Get-CheckPublicDraft
+            $stale = $still.Active -and $still.Fields -and $still.Preview -and $still.Idle -and $still.Writes -eq $pending.Writes -and
+                [object]::ReferenceEquals($local, $script:dRecords) -and $still.Bytes -ceq $newBytes -and $newFile.Matches($script:datasetsFile)
+            Assert-Check ($changed -and $stale) "the independent choice and favorites are on disk while the edit remains visible (public-map-conflict-external, changed $changed, visible $stale, offered $offered)"
+            if ($offered -and $changed -and $stale) {
+                Invoke-CheckClick $former
+                $reported = ($card.MapProblem -and @(Get-CheckDatasetText) -ccontains $card.MapProblem) -or
+                    ($script:dStatus -and $ui.DatasetsText.Text.Contains($script:dStatus))
+                $preserved = $newFile.Matches($script:datasetsFile) -and $newBytes -ceq (Get-CheckIndexDisk)
+                $fresh = Get-DatasetsData -Fresh
+                $newer = Test-CheckPublicPair $fresh '-reply' 'Ticket'
+                $current = [object]::ReferenceEquals($script:dSelected, $card) -and (Test-DatasetSource $card $draftState.Split) -and
+                    $card.SavedAsk -cne 'ticket' -and $card.IsFavorite -and (Test-CheckPublicIdle)
+                Assert-Check ($visible -and $pending.Kept -and $current -and $preserved -and $newer -and $reported -and
+                    $draftState.Writes -eq 0) "the stale Save reports the conflict and leaves the newer preference intact (public-map-conflict-save, reported $reported, preserved $preserved, newer $newer, writes $($draftState.Writes))"
+            }
+        }
+
+        function Open-CheckPublicColumns($partName) {
+            $fields = ($dsCoreChoose | ConvertFrom-Json -AsHashtable).dataset_info.main.features
+            Open-CheckIndexSplit -split $partName -features (ConvertTo-Json -InputObject $fields -Depth 4 -Compress)
+            # Retry the preview omitted by the small file fixture. Both replies must be current.
+            Select-CheckDataset
+            Complete-CheckDatasetJob 'drows' $dsCoreExample.Replace('"train"', ('"' + $partName + '"'))
+        }
+
+        # Deliver the preview after both edits. Keep the saved result separate until an actual click.
+        Invoke-WithSplitControls 'public-preview-pending' {
+            $script:dCache.Clear()
+            Open-CheckDatasetList $dsCoreList
+            Complete-CheckDatasetJob 'dinfo' $dsCoreChoose
+            Select-CheckDataset
+            Complete-CheckDatasetJob 'dfiles' $dsCoreFiles
+            $card = $script:dSelected
+            $calls = $script:dsCalls.Count
+            $card.AskBox.SelectedIndex = 0; $card.AnswerBox.SelectedIndex = 1
+            $waiting = $script:hfJobs.drows -and $card.MapSave.IsEnabled -and $card.MapCancel.IsEnabled
+            $card.AskBox.SelectedIndex = 2
+            Complete-CheckDatasetJob 'drows' $dsCoreExample
+            $preview = $waiting -and (Test-CheckDatasetExample 'lower sample' 'reply sample') -and
+                $card.MapState.Text -match 'Unsaved' -and -not $card.drows.Result.Fields.Count -and -not $card.SavedAsk
+            $script:workQuestion = $true
+            try {
+                Update-DatasetButtons
+                $disabled = -not $card.MapSave.IsEnabled -and -not $card.AskBox.IsEnabled
+                Invoke-CheckClick $card.MapSave
+            } finally { $script:workQuestion = $false; Update-DatasetButtons }
+            Assert-Check ($preview -and $disabled -and $card.MapSave.IsEnabled -and $card.AskBox.SelectedItem -ceq 'ticket' -and
+                $disk -ceq (Get-CheckIndexDisk) -and -not (Get-DatasetsData).mappings.Count -and $calls -eq $script:dsCalls.Count -and
+                -not $script:hfJobs.Count -and -not $q.Count) 'the current draft owns a late preview and a busy Save does nothing (public-preview-pending)'
+            Invoke-CheckMappingSave
+            $bytes = Get-CheckIndexDisk
+            $card.AnswerBox.SelectedIndex = 2
+            $invalid = -not $card.MapSave.IsEnabled -and $card.MapCancel.IsEnabled
+            Invoke-CheckClick $card.MapCancel
+            Assert-Check ($invalid -and $bytes -cne $disk -and $bytes -ceq (Get-CheckIndexDisk) -and
+                $card.AskBox.SelectedItem -ceq 'ticket' -and $card.AnswerBox.SelectedItem -ceq '-reply' -and
+                (Test-CheckDatasetExample 'lower sample' 'reply sample') -and $card.MapState.Text -match 'Preference saved.*confirm' -and
+                -not $card.MapSave.IsEnabled -and -not $card.MapCancel.IsEnabled) 'Cancel restores the valid preference after a duplicate choice (public-preview-invalid)'
+        }
+
+        foreach ($action in 'Save','Cancel') {
+            Invoke-WithSplitControls "public-preview-$action" {
+                Write-CheckIndexBytes $script:datasetsFile $dsViewChoice
+                $script:dRecords = $null; $script:dCache.Clear()
+                Open-CheckDatasetList
+                Complete-CheckDatasetJob 'dinfo' $dsCoreChoose
+                Select-CheckDataset
+                Complete-CheckDatasetJob 'dfiles' $dsCoreFiles
+                $card = $script:dSelected
+                $calls = $script:dsCalls.Count
+                $before = Get-CheckIndexDisk
+                $card.AskBox.SelectedIndex = 2
+                $pending = $card.SavedAsk -ceq 'Ticket' -and $card.MapSave.IsEnabled -and $script:hfJobs.drows
+                Complete-CheckDatasetJob 'drows' $dsCoreExample.Replace('"Ticket"', '"old"')
+                $draft = $pending -and (Test-CheckDatasetExample 'lower sample' 'reply sample') -and
+                    -not $card.drows.Result -and $before -ceq (Get-CheckIndexDisk) -and
+                    -not (@(Get-CheckDatasetText) -match 'could not read the preview')
+                if ($action -eq 'Cancel') {
+                    Invoke-CheckClick $card.MapCancel
+                    $ok = $card.AskBox.SelectedItem -ceq 'Ticket' -and $before -ceq (Get-CheckIndexDisk) -and
+                        (@(Get-CheckDatasetText) -match 'could not read the preview') -and -not (@(Get-CheckDatasetText) -match 'lower sample')
+                } else {
+                    Invoke-CheckMappingSave
+                    $ok = $card.SavedAsk -ceq 'ticket' -and $before -cne (Get-CheckIndexDisk) -and
+                        (Test-CheckDatasetExample 'lower sample' 'reply sample') -and -not $card.drows.Problem
+                }
+                Assert-Check ($draft -and $ok -and -not $script:hfJobs.Count -and $calls -eq $script:dsCalls.Count -and
+                    -not $q.Count -and -not $log.Starts.Count) "a late reply matching only the draft follows the explicit choice (public-preview-late-$action)"
+            }
+        }
+
+        Invoke-WithSplitControls 'public-editor-context' {
+            Open-CheckPublicColumns 'train'
+            $card = $script:dSelected
+            $card.AskBox.SelectedIndex = 0; $card.AnswerBox.SelectedIndex = 1
+            $save = Get-CheckPublicButton 'Save mapping'
+            $cancel = Get-CheckPublicButton 'Cancel'
+            $calls = $script:dsCalls.Count
+            $active = $save.IsEnabled -and $cancel.IsEnabled -and (Test-CheckDatasetExample 'upper sample' 'reply sample')
+            $visibility = $ui.DatasetsCard.Visibility
+            try {
+                $ui.DatasetsCard.Visibility = 'Collapsed'
+                Invoke-CheckClick $save; Invoke-CheckClick $cancel
+            } finally { $ui.DatasetsCard.Visibility = $visibility }
+            Assert-Check ($active -and $card.Draft.Ask -ceq 'Ticket' -and $card.MapSave.IsEnabled -and -not $card.MapProblem -and
+                -not (Get-DatasetsData).mappings.Count -and $disk -ceq (Get-CheckIndexDisk)) 'a hidden editor accepts neither Save nor Cancel (public-editor-hidden)'
+            $epoch = $script:modelsEpoch
+            try {
+                $script:modelsEpoch++
+                Show-DatasetDetail
+                $card.AskBox.SelectedIndex = 2; $card.AnswerBox.SelectedIndex = 1
+                Invoke-CheckClick $save; Invoke-CheckClick $cancel
+                Assert-Check ($active -and -not [object]::ReferenceEquals($save, $card.MapSave) -and $card.MapSave.IsEnabled -and
+                    $card.Draft.Ask -ceq 'ticket' -and (Test-CheckDatasetExample 'lower sample' 'reply sample') -and
+                    $calls -eq $script:dsCalls.Count -and $disk -ceq (Get-CheckIndexDisk) -and -not $q.Count -and
+                    -not (Get-DatasetsData -Fresh).mappings.Count) 'the previous folder controls cannot act on the new draft (public-editor-folder)'
+            } finally { $script:modelsEpoch = $epoch }
+        }
+
+        Invoke-WithDatasetIndex {
+            Open-CheckViewFavorite
+            $card = $script:dSelected
+            $card.AnswerBox.SelectedItem = 'ticket'
+            $active = $card.Item.Offline -and $card.MapSave.IsEnabled -and (Test-CheckDatasetExample 'upper sample' 'lower sample')
+            Write-CheckIndexBytes $script:datasetsFile $dsViewOther
+            $before = Get-CheckIndexDisk
+            $identity = Get-CheckIdentity $script:datasetsFile
+            Invoke-CheckMappingSave
+            $now = Get-CheckView
+            Assert-Check ($active -and $now.Closed -and $now.Names -ceq 'd/y' -and $now.Status -match 'favorite' -and
+                $identity.Matches($script:datasetsFile) -and $before -ceq (Get-CheckIndexDisk) -and
+                (Get-DatasetsData -Fresh).mappings[0].answer -ceq '-reply' -and (Test-CheckViewLocal)) 'an externally removed favorite cannot save through its open card (public-editor-removed)'
+        }
+
+        # Race the last ownership check. A second Forge writer must stay out. Also let a direct file
+        # change arrive after the successful proof, before the exclusive first move or final byte check.
+        foreach ($race in 'first','replace') {
+            Invoke-WithSplitControls "public-write-$race" {
+                $oldPath = $script:datasetsFile; $oldCache = $script:dRecords
+                $log.Prove = ${function:Test-ModelFileProof}
+                $log.Rival = '{"favorites":["d/rival"],"mappings":[]}'
+                $log.First = $race -eq 'first'; $log.Races = 0
+                try {
+                    if ($log.First) { $script:datasetsFile = Join-Path $homeDir 'first-save.json' }
+                    $log.File = $script:datasetsFile
+                    if ([IO.Path]::GetDirectoryName($log.File) -cne $homeDir -or (Test-UserFileBlocked $log.File) -or
+                        [IO.File]::Exists($log.File) -eq $log.First) { throw 'Unexpected test catalog.' }
+                    $script:dRecords = $null
+                    Open-CheckPublicColumns 'train'
+                    $card = $script:dSelected
+                    $card.AskBox.SelectedIndex = 0; $card.AnswerBox.SelectedIndex = 1
+                    Set-Item function:script:Test-ModelFileProof {
+                        param($proof, $path)
+                        $ev = $script:transferTest
+                        $valid = & $ev.Prove $proof $path
+                        if ($valid -and $ev.File -ceq $path -and -not $ev.Races -and -not (Test-UserFileBlocked $path) -and
+                            [IO.Directory]::GetFiles([IO.Path]::GetDirectoryName($path), ([IO.Path]::GetFileName($path) + '.*.tmp')).Length -eq 1) {
+                            $ev.Races++
+                            $ev.OtherSaved = Set-DatasetFavorite 'd/second' $true
+                            [IO.File]::WriteAllText($path, $ev.Rival)
+                        }
+                        return $valid
+                    }
+                    Invoke-CheckMappingSave
+                    $saved = Get-DatasetsData -Fresh
+                    Assert-Check ($log.Races -eq 1 -and $log.OtherSaved -eq $false -and $card.MapProblem -ceq $dsViewMapWarn -and -not $card.SavedAsk -and
+                        ($saved.favorites -join ',') -ceq 'd/rival' -and -not $saved.mappings.Count -and
+                        [IO.File]::ReadAllText($log.File) -ceq $log.Rival -and -not [IO.Directory]::GetFiles($homeDir, '*.tmp').Length -and
+                        -not $q.Count -and -not $log.Starts.Count) "Save leaves a competing catalog intact at the final write (public-write-$race)"
+                } finally {
+                    Set-Item function:script:Test-ModelFileProof $log.Prove
+                    $script:datasetsFile = $oldPath; $script:dRecords = $oldCache
+                }
+            }
+        }
+
+        Invoke-WithSplitControls 'public-binding' {
+            $favorites = (Set-DatasetFavorite 'd/keep' $true) -and (Set-DatasetFavorite 'd/x' $true)
+            Open-CheckPublicColumns 'train'
+            $card = $script:dSelected
+            $card.AskBox.SelectedIndex = 0; $card.AnswerBox.SelectedIndex = 1
+            Invoke-CheckMappingSave
+            $a = New-CheckPublicManifest $publicA
+            $b = New-CheckPublicManifest $publicB
+            $manifest = $a; $state = Get-DatasetFileState $a
+            $x = $state.Rows[0]; $y = $state.Rows[1]
+            Set-CheckSplitParts 'abcdefg' '1234567'
+            $staged = Get-CheckSplitPrint $state.Dir
+            $preference = Get-CheckIndexDisk
+            $q.Yes = $false
+            $declined = Request-CheckButton -Revision $publicA
+            Send-CheckSplit
+            $asked = $favorites -and $declined.Download -and $q.Count -eq 1 -and $q.Title -ceq 'Datasets' -and
+                $q.Text.Contains('main / train') -and $q.Text.Contains('huggingface.co/datasets/d/x') -and $q.Text.Contains($state.Dir) -and
+                $q.Text.Contains("Parquet revision $publicA") -and $q.Text.Contains('Question: "Ticket"') -and
+                $q.Text.Contains('Answer: "-reply"') -and $q.Text.Contains('14 bytes here. 0 bytes to download.')
+            Assert-Check ($asked -and -not $declined.Approved -and -not $log.Admissions -and -not $log.Starts.Count -and
+                $preference -ceq (Get-CheckIndexDisk) -and $staged -ceq (Get-CheckSplitPrint $state.Dir) -and
+                -not (Get-DatasetsData -Fresh).installed.Count) 'No declines the exact proposed columns and staged files (public-binding-decline)'
+
+            $q.Yes = $true
+            $q.Wrong = $b.Files[0].Address
+            $q.During = { $script:dPending.Tree.Manifest.Files[0].Address = $script:dRequestTest.Wrong }
+            $stale = Request-CheckButton -Revision $publicA
+            Send-CheckSplit
+            $q.During = $null
+            Assert-Check ($q.Count -eq 2 -and $stale.Tree.Manifest.Revision -ceq $publicA -and
+                $stale.Tree.Manifest.Files[0].Address -ceq $q.Wrong -and -not $stale.Approved -and $script:dStatus -match 'address changed' -and
+                -not $log.Admissions -and -not $log.Starts.Count -and $preference -ceq (Get-CheckIndexDisk) -and
+                $staged -ceq (Get-CheckSplitPrint $state.Dir)) 'a changed member URL invalidates consent even for identical bytes (public-binding-address)'
+            $q.During = { $script:dSelected.AskBox.SelectedIndex = 2 }
+            $stale = Request-CheckButton -Revision $publicA
+            Send-CheckSplit
+            $q.During = $null
+            Assert-Check ($q.Count -eq 3 -and -not $stale.Approved -and $script:dStatus -match 'selection changed' -and
+                $card.AskBox.SelectedItem -ceq 'Ticket' -and -not $log.Admissions -and -not $log.Starts.Count -and
+                $preference -ceq (Get-CheckIndexDisk) -and $staged -ceq (Get-CheckSplitPrint $state.Dir)) 'a selection event during the question invalidates the answer (public-binding-stale)'
+
+            $request = Request-CheckButton -Revision $publicA
+            Send-CheckSplit
+            $plan = $request.Approved
+            $checking = $q.Count -eq 4 -and $log.Admissions -eq 1 -and $plan.AcceptedId -ceq $state.Id -and
+                $plan.AcceptedMapping -ceq '["Ticket","-reply"]' -and ($script:step.Run.Runner.Argv -join '|') -ceq "-hashfile|$($x.Part)|SHA256"
+            Complete-CheckSplitStep (Get-CheckSplitDigest $x.Part)
+            Assert-Check ($checking -and $plan.Checked.Count -eq 1 -and -not $log.Saves -and $preference -ceq (Get-CheckIndexDisk) -and
+                ($script:step.Run.Runner.Argv -join '|') -ceq "-hashfile|$($y.Part)|SHA256") 'approval and the first check still leave only a preference (public-binding-checks)'
+            Complete-CheckSplitStep (Get-CheckSplitDigest $y.Part)
+            $one = Get-DatasetFileState $a
+            $files = Get-CheckSplitPrint $state.Dir
+            $bytes = Get-CheckIndexDisk
+            $raw = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($bytes))
+            $bound = $plan.Confirmed -and $plan.Committed -and $plan.Checked.Count -eq 2 -and $log.Saves -eq 1 -and
+                $log.ReadBack -eq 1 -and $log.Commits -eq 1 -and $log.Starts.Count -eq 2 -and (Test-CheckSplitEnd) -and
+                $one.Installed -and $one.Ready -and $one.Record.revision -ceq $publicA -and $one.Record.mapping.id -ceq $state.Id -and
+                $one.Shape.Ask -ceq 'Ticket' -and $one.Shape.Answer -ceq '-reply' -and $one.Record.psbase.Count -eq 12 -and
+                $one.Record.mapping.psbase.Count -eq 3 -and $raw -cnotmatch 'sample|next row|next reply'
+            Assert-Check ($bound -and $bytes -cne $preference -and (Test-CheckPublicPair (Get-DatasetsData) 'Ticket' '-reply')) 'both checks publish the precise association once (public-binding-save)'
+            $invalid = $raw.Replace($publicA, $publicB)
+            $copied = $raw.Replace('"mapping":{"id":"' + $state.Id, '"mapping":{"id":"' + (Get-DatasetIdentity $b))
+            $extra = $raw.Replace('"mapping":{', '"mapping":{"extra":false,')
+            Assert-Check ($bound -and $invalid -cne $raw -and $copied -cne $raw -and $extra -cne $raw -and
+                -not (ConvertFrom-DatasetsData $invalid) -and -not (ConvertFrom-DatasetsData $copied) -and
+                -not (ConvertFrom-DatasetsData $extra)) 'a swapped commit, copied association or extra field breaks the record (public-binding-format)'
+
+            $card.AskBox.SelectedIndex = 2
+            Invoke-CheckMappingSave
+            $replacement = Get-CheckIndexDisk
+            $script:dRecords = $null
+            $cold = Get-CheckIndexSet $a
+            Assert-Check ($bound -and $cold.Ready -and $cold.Shape.Ask -ceq 'Ticket' -and $cold.Record.mapping.id -ceq $one.Id -and
+                $replacement -cne $bytes -and (Test-CheckPublicPair (Get-DatasetsData) 'ticket' '-reply') -and
+                $files -ceq (Get-CheckSplitPrint $state.Dir)) 'a different saved preference cannot change the verified pair on reload (public-binding-preference)'
+            $retry = Request-CheckButton -Revision $publicA
+            Send-CheckSplit
+            $again = $retry.Approved
+            $readOnly = $again.ReadOnly -and $q.Count -eq 5 -and $q.Text.Contains('Question: "ticket"') -and
+                -not $script:activeTransfer.Claims.Count -and ($script:step.Run.Runner.Argv -join '|') -ceq "-hashfile|$($x.Path)|SHA256"
+            Complete-CheckSplitStep (Get-CheckSplitDigest $x.Path)
+            $lock = [IO.File]::Open($script:datasetsFile, 'Open', 'Read', 'Read')
+            try { Complete-CheckSplitStep (Get-CheckSplitDigest $y.Path) } finally { $lock.Dispose() }
+            $cold = Get-CheckIndexSet $a
+            Assert-Check ($readOnly -and $again.Checked.Count -eq 2 -and -not $again.Committed -and $log.Saves -eq 2 -and $log.Commits -eq 1 -and
+                $cold.Ready -and $cold.Shape.Ask -ceq 'Ticket' -and $replacement -ceq (Get-CheckIndexDisk) -and
+                $files -ceq (Get-CheckSplitPrint $state.Dir) -and (Test-CheckSplitLocks $again)) 'a failed replacement keeps the prior binding and both finals (public-binding-locked)'
+
+            # Publish B through the normal checked index with the original preference, without its own confirmation.
+            $card.AskBox.SelectedIndex = 0
+            Invoke-CheckMappingSave
+            $other = New-CheckSplitVersion $b
+            $original = Get-CheckSplitPrint $other.Dir
+            $unbound = Get-CheckIndexDisk
+            $warm = Get-DatasetFileState $b
+            Clear-DatasetDetail
+            $script:dCache.Clear(); $script:dKnown.Clear(); $script:dRecords = $null
+            $cold = Get-CheckIndexSet $b
+            $separate = $bound -and (Test-CheckPublicTwins $a $b) -and $one.Id -cne $other.Id -and
+                $warm.Installed -and -not $warm.Ready -and $cold.Installed -and -not $cold.Ready -and
+                $cold.Id -ceq $other.Id -and $cold.Record.revision -ceq $publicB -and -not $cold.Record.mapping -and
+                $cold.Record.psbase.Count -eq 11 -and (Test-CheckPublicPair (Get-DatasetsData) 'Ticket' '-reply')
+            Assert-Check ($separate -and $unbound -ceq (Get-CheckIndexDisk) -and $files -ceq (Get-CheckSplitPrint $state.Dir) -and
+                $original -ceq (Get-CheckSplitPrint $other.Dir)) 'an equally complete second commit inherits no binding, warm or cold (public-binding-identical)'
+            Open-CheckPublicColumns 'train'
+            $request = Request-CheckButton -Revision $publicB
+            Send-CheckSplit
+            $approved = $request.Approved
+            $prompt = $approved.ReadOnly -and $q.Count -eq 6 -and $q.Text.Contains("Parquet revision $publicB") -and
+                $q.Text.Contains('Question: "Ticket"') -and $q.Text.Contains('Answer: "-reply"') -and $approved.Id -ceq $other.Id
+            Complete-CheckSplitStep (Get-CheckSplitDigest $other.Rows[0].Path)
+            Complete-CheckSplitStep (Get-CheckSplitDigest $other.Rows[1].Path)
+            $script:dRecords = $null
+            $current = Get-CheckIndexSet $b
+            Assert-Check ($separate -and $prompt -and $approved.Confirmed -and $current.Ready -and $current.Record.mapping.id -ceq $other.Id -and
+                $current.Shape.Ask -ceq 'Ticket' -and $current.Shape.Answer -ceq '-reply' -and $log.Saves -eq 3 -and $log.Commits -eq 2 -and
+                $log.Starts.Count -eq 6 -and $files -ceq (Get-CheckSplitPrint $state.Dir) -and $original -ceq (Get-CheckSplitPrint $other.Dir) -and
+                (Test-CheckSplitLocks $approved)) 'only new consent and both final checks bind the second commit (public-binding-recheck)'
+
+            foreach ($change in 'split','root') {
+                try {
+                    if ($change -eq 'root') { $script:ModelsDir = $homeDir; Open-CheckPublicColumns 'train' }
+                    else { Open-CheckPublicColumns 'test' }
+                    $different = New-CheckPublicManifest $publicB
+                    $installed = New-CheckSplitVersion $different
+                    $script:dRecords = $null
+                    $unmapped = Get-CheckIndexSet $different
+                } finally { $script:ModelsDir = $testRoot }
+                $kept = Get-CheckIndexSet $b
+                Assert-Check ($unmapped.Installed -and $unmapped.Id -ceq $installed.Id -and $installed.Id -cne $current.Id -and
+                    $unmapped.Record.revision -ceq $publicB -and -not $unmapped.Ready -and -not $unmapped.Record.mapping -and
+                    $kept.Ready -and $kept.Id -ceq $current.Id -and $kept.Record.mapping.id -ceq $current.Id -and
+                    $kept.Shape.Ask -ceq 'Ticket' -and $kept.Shape.Answer -ceq '-reply' -and $original -ceq (Get-CheckSplitPrint $other.Dir) -and
+                    (Test-CheckPublicPair (Get-DatasetsData) 'Ticket' '-reply')) "only the confirmed source stays bound on the same commit (public-binding-$change)"
+            }
+        }
+
+        Invoke-WithSplitControls 'public-source-identical' {
+            $favorites = (Set-DatasetFavorite 'd/keep' $true) -and (Set-DatasetFavorite 'd/x' $true)
+            Open-CheckPublicColumns 'train'
+            $card = $script:dSelected
+            $part = $card.dfiles.Result.Splits[0]
+            $calls = $script:dsCalls.Count
+            $card.AskBox.SelectedIndex = 0
+            $card.AnswerBox.SelectedIndex = 1
+            $save = Get-CheckPublicButton 'Save mapping'
+            if ($save -and $save.IsEnabled) { Invoke-CheckClick $save }
+            $preference = Get-DatasetsData -Fresh
+            $selected = $favorites -and (Test-CheckPublicCard $card $calls) -and (Test-DatasetSource $card $part) -and
+                (Test-CheckDatasetRowSelected (Get-CheckDatasetRowButton 'd/x')) -and $part.Name -ceq 'train' -and
+                $card.AskBox.SelectedItem -ceq 'Ticket' -and $card.AnswerBox.SelectedItem -ceq '-reply' -and
+                (Test-CheckDatasetExample 'upper sample' 'reply sample') -and (Test-CheckPublicPair $preference 'Ticket' '-reply') -and
+                -not $preference.installed.Count
+            $a = New-CheckPublicManifest $publicA
+            $b = New-CheckPublicManifest $publicB
+            $first = Get-DatasetPlan $a
+            $second = Get-DatasetPlan $b
+            $same = (Test-CheckPublicTwins $a $b) -and $first.Need -eq 14 -and $second.Need -eq 14 -and
+                -not $first.Owner -and -not $second.Owner -and $first.Id -ceq (Get-DatasetIdentity $a) -and
+                $second.Id -ceq (Get-DatasetIdentity $b)
+            Assert-Check ($selected -and $same) "the same selected pair and ordered members reach both conversion plans (public-identical-choice, selected $selected, same $same)"
+
+            # A preference has no confirmed version. Install only B, so even a shared ID cannot overwrite A.
+            if (-not $second.Dir -or $second.Owner -or [IO.Directory]::Exists($second.Dir)) { throw 'Expected a new split folder.' }
+            $saved = New-CheckSplitVersion $b
+            $files = Get-CheckSplitPrint $saved.Dir
+            $owner = Get-CheckIdentity $saved.Marker
+            $bytes = Get-CheckIndexDisk
+            $catalog = Get-CheckIdentity $script:datasetsFile
+            foreach ($read in 'warm','cold') {
+                if ($read -eq 'cold') {
+                    Clear-DatasetDetail
+                    $script:dCache.Clear(); $script:dKnown.Clear(); $script:dRecords = $null
+                }
+                # Read the preference before either installation lookup refreshes the catalog.
+                $data = Get-DatasetsData
+                $choice = (Test-CheckPublicPair $data 'Ticket' '-reply') -and $data.installed.Count -eq 1 -and $data.installed[0].id -ceq $saved.Id
+                $other = Get-DatasetFileState $a
+                $exact = Get-DatasetFileState $b
+                $current = Get-CheckIndexSet $b
+                $verified = $same -and $choice -and $saved.Id -ceq $second.Id -and $exact.Id -ceq $saved.Id -and
+                    $exact.Installed -and $exact.Record.id -ceq $saved.Id -and $exact.Dir -ceq $saved.Dir -and
+                    $exact.Owned -and $exact.Complete -and $exact.Have -eq 14 -and $exact.Need -eq 0 -and
+                    ($exact.Rows.State -join ',') -ceq 'verified,verified' -and ($exact.Record.files.sha -join ',') -ceq "$dsIndexX,$dsIndexY" -and
+                    ($exact.Record.columns.Name -join ',') -ceq 'Ticket,-reply,ticket' -and $current.Installed -and
+                    $current.Id -ceq $saved.Id -and $current.Record.id -ceq $saved.Id -and $current.Dir -ceq $saved.Dir
+                $intact = $owner.Matches($saved.Marker) -and $files -ceq (Get-CheckSplitPrint $saved.Dir) -and
+                    $catalog.Matches($script:datasetsFile) -and $bytes -ceq (Get-CheckIndexDisk) -and
+                    (Test-CheckPublicPair (Get-DatasetsData) 'Ticket' '-reply') -and $script:dsCalls.Count -eq $calls -and
+                    -not $script:hfJobs.Count -and -not $script:dPending -and -not $q.Count -and -not $log.Starts.Count
+                Assert-Check ($selected -and $verified -and $intact) "the second installation has both verified files and retains the preference (public-identical-control-$read, verified $verified, intact $intact)"
+                Assert-Check ($selected -and $verified -and $intact -and -not $exact.Ready -and -not $current.Ready -and
+                    $exact.Shape.Mark -eq 'NeedsMapping' -and $current.Shape.Mark -eq 'NeedsMapping') "the unconfirmed pair cannot qualify the installed commit (public-identical-choice-$read, exact $($exact.Ready), current $($current.Ready))"
+                Assert-Check ($selected -and $verified -and $intact -and $other.Id -ceq $first.Id -and $other.Id -cne $saved.Id -and
+                    $other.Dir -ceq $first.Dir -and $other.Dir -cne $saved.Dir -and -not $other.Owned -and -not $other.Installed -and -not $other.Ready -and
+                    $other.Have -eq 0 -and $other.Need -eq 14) "the first commit cannot borrow the second installation or choice (public-identical-version-$read, equal $($other.Id -ceq $saved.Id), installed $($other.Installed), ready $($other.Ready))"
+            }
+        }
+
+        foreach ($sourceCase in 'legacy','split','root','revision') {
+            Invoke-WithSplitControls "public-source-$sourceCase" {
+                if ($sourceCase -eq 'legacy') {
+                    Write-CheckIndexBytes $script:datasetsFile $dsViewChoice
+                    $script:dRecords = $null
+                } elseif (-not (Set-DatasetFavorite 'd/keep' $true)) { throw 'No independent favorite.' }
+                if (-not (Set-DatasetFavorite 'd/x' $true)) { throw 'No public favorite.' }
+                Open-CheckPublicColumns 'train'
+                $original = $null
+                if ($sourceCase -ne 'legacy') {
+                    $a = New-CheckPublicManifest $publicA
+                    $original = New-CheckSplitVersion $a
+                    $before = Get-CheckSplitPrint $original.Dir
+                    $initial = Get-DatasetFileState $a
+                    $calls = $script:dsCalls.Count
+                    $chosen = Set-DatasetMapping $script:dSelected.Item 'main' 'Ticket' '-reply'
+                    $data = Get-DatasetsData -Fresh
+                    $pair = $data.mappings[0]
+                    # Check the explicit pair against verified columns separately from any saved association.
+                    $shape = [DatasetShape]::Read($initial.Record.columns, $true, $true, $false, $false, $pair.ask, $pair.answer)
+                    $valid = $initial.Installed -and -not $initial.Ready -and $initial.Id -ceq $original.Id -and $chosen -and
+                        (Test-CheckPublicPair $data 'Ticket' '-reply') -and (Test-CheckPublicCard $script:dSelected $calls) -and
+                        $shape.Kind -ceq 'pairs' -and $shape.Ask -ceq 'Ticket' -and $shape.Answer -ceq '-reply' -and
+                        (Test-CheckDatasetExample 'upper sample' 'reply sample')
+                    Assert-Check $valid "the chosen nonautomatic pair fits the exact checked columns (public-source-pair-$sourceCase)"
+                    if ($sourceCase -eq 'revision') {
+                        $unbound = Get-DatasetFileState $a
+                        $twin = Get-DatasetFileState (New-CheckPublicManifest $publicB)
+                        Assert-Check ($valid -and $unbound.Installed -and -not $unbound.Ready -and -not $twin.Installed -and
+                            -not $twin.Ready) "a preview preference alone cannot bind either matching commit (public-source-preference, current $($unbound.Ready), other $($twin.Ready))"
+                    }
+                }
+
+                try {
+                    $candidate = switch ($sourceCase) {
+                        'legacy' { Get-CheckIndexManifest -Legacy }
+                        'split' { $null = Open-CheckPublicColumns 'test'; New-CheckPublicManifest $publicA }
+                        'root' {
+                            $script:ModelsDir = $homeDir
+                            $null = Open-CheckPublicColumns 'train'
+                            New-CheckPublicManifest $publicA
+                        }
+                        'revision' {
+                            # Swapping the contents also gives the earlier planner a distinct folder.
+                            New-CheckPublicManifest $publicB -hashes @($dsIndexY, $dsIndexX)
+                        }
+                    }
+                    $empty = Get-DatasetFileState $candidate
+                    $unverified = $empty.Id -and -not $empty.Owned -and -not $empty.Installed -and -not $empty.Ready -and
+                        $empty.Need -eq 14 -and -not [IO.Directory]::Exists($empty.Dir) -and
+                        (Test-CheckPublicPair (Get-DatasetsData) 'Ticket' '-reply')
+                    Assert-Check $unverified "the preference gives an unverified split no credit or eligibility (public-source-empty-$sourceCase)"
+                    if (-not $empty.Dir -or [IO.Directory]::Exists($empty.Dir)) { throw 'The test installation needs a separate folder.' }
+                    $saved = New-CheckSplitVersion $candidate
+                    $calls = $script:dsCalls.Count
+                    $bytes = Get-CheckIndexDisk
+                    $warm = Get-DatasetFileState $candidate
+                    $card = $script:dSelected
+                    $info = Get-DatasetInfo $card.Item $card.dfiles.Result
+                    $active = (Test-CheckPublicCard $card $calls) -and $info.PreviewSplit -ceq $candidate.Split -and
+                        ($info.Columns.Name -join ',') -ceq 'Ticket,-reply,ticket' -and $card.Schema.Shape.Mark -eq 'NeedsMapping'
+                    $ok = $warm.Installed -and $warm.Owned -and $warm.Id -ceq $saved.Id -and $warm.Have -eq 14 -and
+                        ($warm.Record.files.sha -join ',') -ceq ($candidate.Files.Sha -join ',') -and
+                        ($warm.Record.columns.Name -join ',') -ceq 'Ticket,-reply,ticket'
+                    if ($original) { $ok = $ok -and $original.Id -cne $saved.Id -and $before -ceq (Get-CheckSplitPrint $original.Dir) }
+                    else { $ok = $ok -and $warm.Record.psbase.Count -eq 10 -and (Get-DatasetsData).mappings[0].psbase.Count -eq 4 }
+                    Assert-Check ($ok -and $active) "the intended split, columns and checked files are present (public-source-control-$sourceCase, active $active, installed $ok)"
+                    Assert-Check ($ok -and -not $warm.Ready -and $warm.Shape.Mark -eq 'NeedsMapping') "a matching preference cannot bind this installation (public-source-warm-$sourceCase, ready $($warm.Ready))"
+                    if ($sourceCase -in 'root','split') {
+                        Assert-Check ($active -and (Get-DatasetRow $card.Item $info).State -ceq 'needs mapping' -and
+                            (Get-DatasetInfo $card.Item).Shape.Mark -eq 'NeedsMapping') "a changed source cannot silently become training ready through either schema (public-source-card-$sourceCase)"
+                    }
+
+                    Clear-DatasetDetail
+                    $script:dCache.Clear(); $script:dKnown.Clear(); $script:dRecords = $null
+                    $cold = Get-CheckIndexSet $candidate
+                    $kept = $cold.Installed -and $cold.Id -ceq $saved.Id -and $cold.Record.root -ceq $candidate.Root -and
+                        $cold.Record.split -ceq $candidate.Split -and (Test-CheckPublicPair (Get-DatasetsData) 'Ticket' '-reply') -and
+                        $bytes -ceq (Get-CheckIndexDisk) -and $calls -eq $script:dsCalls.Count -and -not $script:hfJobs.Count
+                    Assert-Check $kept "offline reload keeps the exact installation, preference and favorites (public-source-kept-$sourceCase)"
+                    Assert-Check ($kept -and -not $cold.Ready -and $cold.Shape.Mark -eq 'NeedsMapping') "a cold read still requires explicit association (public-source-cold-$sourceCase, ready $($cold.Ready))"
+                } finally { $script:ModelsDir = $testRoot }
+            }
         }
     }
 
@@ -45666,13 +47678,37 @@ if ($SelfTest) {
             $tallLook = { foreach ($tallPart in 'SetupGrid', 'SetupRowsScroll') { , @("the own height of $tallPart", $ui[$tallPart].ReadLocalValue($tallRule)) }; foreach ($tallPart in 'PageSetup', 'SetupRowsScroll') { , @("the scroll place of $tallPart", $ui[$tallPart].VerticalOffset) } }
             $tallWas = @(& $tallLook)
             Test-WCase 'W-R2-work' 'work that begins or ends while a view lies over the page of its buttons: right after the view, with no new tick of the timer, each button of Performance, Setup, Models, Datasets and Update is off while the work runs and on when it has ended' ($workCase = { & $nearCase {
-                $workMade = [Windows.Controls.Button]::new(); $workMade.Name = 'MadeUpRow'; $workHost = $ui.SetupTestBtn.Parent; $workParts = { param($workRow) foreach ($workName in $workRow.Parts) { if ($workName) { $ui[$workName] } else { $workMade } } }
+                $workMade = [Windows.Controls.Button]::new(); $workMade.Name = 'MadeUpRow'; $workHost = $ui.SetupTestBtn.Parent
+                $workParts = { param($workRow)
+                    foreach ($workName in $workRow.Parts) { if ($workName) { $ui[$workName] } else { $workMade } }
+                    if ($workRow.Page -ceq 'Datasets') { $workView.MapSave; $workView.MapCancel }
+                }
                 $workKept = @{ setupRowBtns = $script:setupRowBtns; mActionBtns = $script:mActionBtns; dSelected = $script:dSelected; speedBest = $script:speedBest }; $workTexts = @{ SpeedTestText = $ui.SpeedTestText.Text; ModelsCatalogText = $ui.ModelsCatalogText.Text }
                 $workOwn = @(foreach ($workRow in $workRows) { foreach ($workName in $workRow.Parts) { if ($workName) { foreach ($workRule in $lidOn, $hopSight) { , @($ui[$workName], $workRule, $ui[$workName].ReadLocalValue($workRule)) } } } }
                     foreach ($workRule in $lidOn, $hopSight, [Windows.Controls.ContentControl]::ContentProperty) { , @($ui.SetupNextBtn, $workRule, $ui.SetupNextBtn.ReadLocalValue($workRule)) }
                     # Forge measures Setup when the case shows it, and that gives the page and its rows a height of their own
                     foreach ($workName in 'SetupGrid', 'SetupRowsScroll') { , @($ui[$workName], $tallRule, $ui[$workName].ReadLocalValue($tallRule)) })
-                $workView = [pscustomobject]@{ Actions = @([pscustomobject]@{ Button = $ui.DatasetsSearchBtn }); AskBox = $ui.DatasetsSearchBox; AnswerBox = $ui.DatasetsSearchBox; Repo = 'made-up/set'; Schema = [pscustomobject]@{ Config = 'made-up' } }
+                $workSchema = [pscustomobject]@{
+                    Config = 'made-up'
+                    Columns = [Column[]]@([Column]@{ Name = 'Ticket'; Type = 'string' }, [Column]@{ Name = '-reply'; Type = 'string' })
+                }
+                $workView = [pscustomobject]@{
+                    Actions = @([pscustomobject]@{ Button = $ui.DatasetsSearchBtn })
+                    AskBox = $ui.DatasetsSearchBox; AnswerBox = $ui.DatasetsSearchBox
+                    Repo = 'made-up/set'; Schema = $workSchema
+                    Editing = $true; Draft = Get-DatasetPairShape $workSchema 'Ticket' '-reply'
+                    MapSource = @{ Root = $script:ModelsDir; Store = $script:datasetsFile; Epoch = $script:modelsEpoch }
+                    MapSave = [Windows.Controls.Button]::new(); MapCancel = [Windows.Controls.Button]::new()
+                }
+                $workView.MapSave.Name = 'MapSave'; $workView.MapSave.Content = 'Save mapping'
+                $workView.MapCancel.Name = 'MapCancel'; $workView.MapCancel.Content = 'Cancel'
+                # Let the overlay disable the parent while the real tick sets each button's own value.
+                $workEditor = [Windows.Controls.StackPanel]::new()
+                $workEnabled = [Windows.Data.Binding]::new('IsEnabled')
+                $workEnabled.Source = $ui.PageDatasets
+                [void]$workEditor.SetBinding($lidOn, $workEnabled)
+                [void]$workEditor.Children.Add($workView.MapSave)
+                [void]$workEditor.Children.Add($workView.MapCancel)
                 try { Use-WStandIn @{ 'Test-SpeedResultFits' = { return -not $script:setupBusy }; 'Test-ModelRecoveryReady' = { return -not $script:setupBusy }; 'Test-DatasetMappingBusy' = { return [bool]$script:setupBusy }; 'Test-PreviousBuild' = { return $true }; 'Test-WentBack' = { return $true } } {
                     [void]$workHost.Children.Add($workMade)
                     foreach ($row in $workRows) {
