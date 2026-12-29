@@ -50,7 +50,7 @@ The screenshots use sample data. Open a group, then select a picture to see it a
 <details>
 <summary>Models and datasets</summary>
 <p>Choose a model that fits.<br><a href="docs/screenshots/Models.png"><img src="docs/screenshots/Models.png" alt="Models page with the Coding list, sample/code-7b-GGUF and two download choices"></a></p>
-<p>Preview a dataset.<br><a href="docs/screenshots/Datasets.png"><img src="docs/screenshots/Datasets.png" alt="Datasets page with sample/support-desk, two question and answer pairs, the train split and Download"></a></p>
+<p>Preview a public dataset in Normal. Forge recognizes the question and answer columns.<br><a href="docs/screenshots/Datasets.png"><img src="docs/screenshots/Datasets.png" alt="Datasets shows two question and answer pairs from sample/support-desk and Download for the train split"></a></p>
 </details>
 
 <details>
@@ -64,7 +64,7 @@ The screenshots use sample data. Open a group, then select a picture to see it a
 ## New in Forge
 
 - **[Start from Home.](https://bankielewicz.github.io/Forge/whats-new.html#home)** Choose a model, find a task with **Ctrl+K** and see recent work in **Activity**.
-- **[Preview a dataset.](https://bankielewicz.github.io/Forge/whats-new.html#datasets)** Read sample rows, pick question and answer columns and download a ready split. **Ready only** starts unchecked.
+- **[Preview a dataset.](https://bankielewicz.github.io/Forge/whats-new.html#datasets)** Check a local `.jsonl` file in place or preview a public split. Reopen saved data offline in **Datasets** > **On this computer**.
 - **Find the fastest settings.** One button measures your model and marks a recommended set. The mark can favor lower GPU memory over the highest speed. No more guessing GPU layers.
 - **Connect a coding tool.** A ready block for Claude Code, opencode or Continue.
 - **See it work.** For a server that Forge started, the State card can show speed, RAM and slot use. GPU memory readings require an NVIDIA GPU and `nvidia-smi`.
@@ -105,6 +105,20 @@ On **Home**, choose **Find a model** if you have none. With a model selected and
 While the server runs, Home shows the model Forge started. When the server stops, Home shows the model selected for the next start.
 
 If Forge cannot identify the running model, it shows **Unknown model**. This can happen if another program started the server or extra options selected a different model.
+
+## Preview a dataset
+
+Open **Datasets**. **Ready only** starts unchecked. Leave it off to see entries marked **not checked** or **needs mapping**. **Ready** means the columns fit. Training is unavailable.
+
+1. Choose **Add JSON Lines file**. Select one UTF-8 file with the lowercase extension `.jsonl` and one JSON object per line. Forge previews up to three rows without moving or uploading the file.
+2. Under **Use as**, choose **Plain text** for one text field, **Chat messages** for a list of messages or **Question and answer** for two different text fields. Field names are case-sensitive. Check the example.
+3. Choose **Save mapping** to remember the file path, fields and check results. Forge saves no example text. **Cancel** discards the draft and restores any saved choice.
+
+Forge checks up to 20,000 objects, including those without a usable example. Changes beyond those rows may go undetected. Fix any reported line in the original file. To accept changed data, use **Add JSON Lines file** again, review the example and choose **Save mapping**.
+
+**Public datasets.** **Favorite** saves the name. **Save mapping** keeps a column preference. Choose **Download** for a split and review the folder, size and Parquet revision. If Forge asks to use those columns, check the pair before choosing **Yes**. The choice applies to that split and revision after verification. For older downloads with an unknown revision, confirming custom columns may require a separate download and extra space. The original files stay in place.
+
+**Offline review.** Open **Datasets** > **On this computer**. Select a saved file to check it at its original path. Use **Recheck** when offered to repeat the check or verify an installed split. If a split is missing, select the original folder under **Models** > **Change folder**, then reopen **On this computer**.
 
 ## Choose a layout
 

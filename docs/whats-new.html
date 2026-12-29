@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>New in Forge</title>
-<meta name="description" content="See how to choose a model on Home, find a task with Ctrl+K and preview a dataset before you download it.">
+<meta name="description" content="See how to choose a model on Home, find a task with Ctrl+K and preview a local JSON Lines file or a public dataset.">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap">
 <style>
@@ -143,19 +143,39 @@ html{scroll-behavior:smooth}
     </section>
 
     <section id="datasets" aria-labelledby="datasets-title" style="display: flex; flex-wrap: wrap; align-items: center; gap: 40px; overflow-wrap: anywhere">
+      <div style="flex: 1 1 100%; min-width: 0; display: flex; flex-direction: column; gap: 10px">
+        <div style="font-size: 13px; font-weight: 600; letter-spacing: 0.6px; text-transform: uppercase; color: #ffa868">Datasets</div>
+        <h2 id="datasets-title" style="margin: 0; font-size: 26px; font-weight: 600; letter-spacing: -0.3px">Preview a local file or a public dataset</h2>
+        <p style="margin: 0; font-size: 17px; line-height: 1.55; color: #a9b1c0">In Normal, open <strong>Datasets</strong> under <strong>Models and data</strong>. <strong>Ready only</strong> starts unchecked. Leave it off to see entries marked <strong>not checked</strong> or <strong>needs mapping</strong>. <strong>Ready</strong> means the columns fit. Training is unavailable.</p>
+      </div>
       <div style="flex: 1 1 380px; min-width: 0; display: flex; flex-direction: column; gap: 10px">
-        <div style="font-size: 13px; font-weight: 600; letter-spacing: 0.6px; text-transform: uppercase; color: #ffa868">Datasets preview</div>
-        <h2 id="datasets-title" style="margin: 0; font-size: 26px; font-weight: 600; letter-spacing: -0.3px">Read the examples first</h2>
-        <p style="margin: 0; font-size: 17px; line-height: 1.55; color: #a9b1c0">Open <strong>Datasets</strong> under <strong>Models and data</strong>. Search public datasets on Hugging Face or try <strong>Questions</strong>. Gated datasets cannot be opened yet.</p>
-        <p style="margin: 0; font-size: 17px; line-height: 1.55; color: #a9b1c0">Select a dataset marked <strong>ready</strong> to see up to three rows when a preview is available.</p>
-        <p style="margin: 0; font-size: 17px; line-height: 1.55; color: #a9b1c0"><strong>Ready only</strong> starts unchecked. If it is checked, clear it. Select a dataset marked <strong>needs mapping</strong>. Choose the question and answer columns. Forge remembers them. The preview shows the first pair.</p>
-        <p style="margin: 0; font-size: 17px; line-height: 1.55; color: #a9b1c0">Press <strong>Favorite</strong> to save the name, then open your local <strong>Favorites</strong> list without downloading the dataset.</p>
-        <p style="margin: 0; font-size: 17px; line-height: 1.55; color: #a9b1c0">Use a models folder on NTFS or ReFS with reliable file IDs. Choose <strong>Download</strong> for a <strong>ready</strong> split. Use <strong>Continue</strong> if offered.</p>
-        <p style="margin: 0; font-size: 17px; line-height: 1.55; color: #a9b1c0">If a download has not stopped 30 seconds after you confirm <strong>Quit</strong>, choose <strong>Keep waiting</strong> or <strong>Quit anyway</strong>. You may have to restart that file.</p>
-        <p style="margin: 0; font-size: 17px; line-height: 1.55; color: #a9b1c0">The <strong>Train</strong> page cannot start a run yet.</p>
+        <h3 style="margin: 0; font-size: 18px; font-weight: 600">Choose one JSON Lines file</h3>
+        <p style="margin: 0; font-size: 15.5px; line-height: 1.55; color: #a9b1c0">Choose <strong>Add JSON Lines file</strong>. Select one UTF-8 file with the lowercase extension <code>.jsonl</code> and one JSON object per line. Forge previews up to three rows without moving or uploading the file.</p>
+        <p style="margin: 0; font-size: 15.5px; line-height: 1.55; color: #a9b1c0">Choose a format under <strong>Use as</strong>. Field names are case-sensitive. <code>Ticket</code> and <code>ticket</code> are different.</p>
+        <ul style="margin: 0; padding-left: 22px; display: flex; flex-direction: column; gap: 6px; font-size: 15.5px; line-height: 1.55; color: #a9b1c0">
+          <li>For <strong>Plain text</strong>, select a field with nonblank text, such as <code>text</code>.</li>
+          <li>For <strong>Chat messages</strong>, select a list such as <code>messages</code>. Each message needs <code>role</code> and <code>content</code> or <code>from</code> and <code>value</code>. Include both <code>user</code> and <code>assistant</code> messages. Forge also recognizes <code>human</code> and <code>gpt</code>.</li>
+          <li>For <strong>Question and answer</strong>, choose two different fields with nonblank text in the same row.</li>
+        </ul>
+        <p style="margin: 0; font-size: 15.5px; line-height: 1.55; color: #a9b1c0">Check the first matching example. <strong>Save mapping</strong> keeps your choice. <strong>Cancel</strong> discards the draft.</p>
+      </div>
+      <div style="flex: 1 1 380px; min-width: 0; display: flex; flex-direction: column; gap: 10px">
+        <h3 style="margin: 0; font-size: 18px; font-weight: 600">What Forge checks and saves</h3>
+        <p style="margin: 0; font-size: 15.5px; line-height: 1.55; color: #a9b1c0">Forge skips blank lines and checks up to 20,000 objects, including those without a usable example. Changes beyond those rows may go undetected. If a line fails, correct the numbered line and select the file again.</p>
+        <p style="margin: 0; font-size: 15.5px; line-height: 1.55; color: #a9b1c0">Forge records the path, size, modification time, columns, format and selected fields. It saves the row count, byte count and SHA-256 checksum of the checked portion. It saves no example text.</p>
+        <h3 style="margin: 0; font-size: 18px; font-weight: 600">Reopen saved data offline</h3>
+        <p style="margin: 0; font-size: 15.5px; line-height: 1.55; color: #a9b1c0">In <strong>Datasets</strong> &gt; <strong>On this computer</strong>, select a saved file to check it at its original path. Use <strong>Recheck</strong> when offered to repeat the check or verify every file of an installed split. Results describe the files at that moment.</p>
+        <p style="margin: 0; font-size: 15.5px; line-height: 1.55; color: #a9b1c0"><strong>Recheck</strong> cannot accept changes to the checked portion. Choose <strong>Add JSON Lines file</strong> again, review the example and choose <strong>Save mapping</strong>.</p>
+      </div>
+      <div style="flex: 1 1 380px; min-width: 0; display: flex; flex-direction: column; gap: 10px">
+        <h3 style="margin: 0; font-size: 18px; font-weight: 600">Choose a public split</h3>
+        <p style="margin: 0; font-size: 15.5px; line-height: 1.55; color: #a9b1c0">Search Hugging Face or try <strong>Questions</strong>. Preview up to three rows when available. Forge cannot open gated datasets. <strong>Favorite</strong> adds the name to <strong>Favorites</strong> without downloading data.</p>
+        <p style="margin: 0; font-size: 15.5px; line-height: 1.55; color: #a9b1c0">For a dataset marked <strong>needs mapping</strong>, choose the question and answer columns. Review the pair. <strong>Cancel</strong> discards your edit. <strong>Save mapping</strong> stores a preference for this dataset and configuration. It cannot confirm a split.</p>
+        <p style="margin: 0; font-size: 15.5px; line-height: 1.55; color: #a9b1c0">Choose <strong>Download</strong> for a split. Review the folder, configuration, split, Parquet revision and byte counts. For installed files, Forge may ask <strong>Check files?</strong></p>
+        <p style="margin: 0; font-size: 15.5px; line-height: 1.55; color: #a9b1c0">If the prompt asks to use your columns for this split and revision, check both fields before choosing <strong>Yes</strong>. The choice applies after verification. A different split or revision needs fresh confirmation.</p>
       </div>
       <figure aria-labelledby="datasets-example" style="flex: 1 1 380px; min-width: 0; margin: 0; background: #171a21; border: 1px solid #262b36; border-radius: 10px; padding: 22px">
-        <figcaption id="datasets-example" style="font-size: 18px; font-weight: 600">Example from a support desk</figcaption>
+        <figcaption id="datasets-example" style="font-size: 18px; font-weight: 600">Custom columns for a support desk</figcaption>
         <dl style="margin: 18px 0 0; display: flex; flex-wrap: wrap; gap: 18px 24px; line-height: 1.5">
           <div style="flex: 1 1 9em; min-width: 0">
             <dt style="font-size: 14.5px; color: #a9b1c0">Question column</dt>
@@ -176,9 +196,20 @@ html{scroll-behavior:smooth}
         </dl>
       </figure>
       <figure style="flex: 1 1 100%; min-width: 0; margin: 0; display: flex; flex-direction: column; gap: 8px">
-        <a href="screenshots/Datasets.png" title="Open the picture at full size" style="display: block; cursor: zoom-in"><img src="screenshots/Datasets.png" alt="Datasets page with sample/support-desk, two question and answer pairs, the train split and Download" style="width: 100%; border: 1px solid #262b36; border-radius: 10px"></a>
-        <figcaption style="font-size: 13px; color: #a9b1c0">Forge recognizes the question and answer columns in sample/support-desk. The train split is ready to download. For the ticket and reply example above, choose the two columns first.</figcaption>
+        <a href="screenshots/Datasets.png" title="Open the picture at full size" style="display: block; cursor: zoom-in"><img src="screenshots/Datasets.png" alt="Datasets shows two question and answer pairs from sample/support-desk and Download for the train split" style="width: 100%; border: 1px solid #262b36; border-radius: 10px"></a>
+        <figcaption style="font-size: 13px; color: #a9b1c0">Normal shows two pairs from the <code>train</code> split of <code>sample/support-desk</code>. Forge recognizes <code>question</code> and <code>answer</code> automatically.</figcaption>
       </figure>
+      <div style="flex: 1 1 380px; min-width: 0; display: flex; flex-direction: column; gap: 10px">
+        <h3 style="margin: 0; font-size: 18px; font-weight: 600">Download or continue a split</h3>
+        <p style="margin: 0; font-size: 15.5px; line-height: 1.55; color: #a9b1c0">Choose a models folder on NTFS or ReFS with reliable file IDs. Downloads do not work on exFAT. Allow space for the remaining bytes plus 2 percent.</p>
+        <p style="margin: 0; font-size: 15.5px; line-height: 1.55; color: #a9b1c0">After <strong>Stop</strong>, choose <strong>Continue</strong> if offered. A partial file needs a matching record for the same split and revision. Otherwise leave it in place and review the bytes needed for a fresh download.</p>
+        <p style="margin: 0; font-size: 15.5px; line-height: 1.55; color: #a9b1c0">If a download has not stopped 30 seconds after you confirm <strong>Quit</strong>, choose <strong>Keep waiting</strong> or <strong>Quit anyway</strong>. You may have to restart that file.</p>
+      </div>
+      <div style="flex: 1 1 380px; min-width: 0; display: flex; flex-direction: column; gap: 10px">
+        <h3 style="margin: 0; font-size: 18px; font-weight: 600">Find an installed split</h3>
+        <p style="margin: 0; font-size: 15.5px; line-height: 1.55; color: #a9b1c0"><strong>On this computer</strong> lists splits from the current models folder. If that folder is unavailable, local files stay listed. Choose <strong>Models</strong> &gt; <strong>Change folder</strong>, select the original folder and reopen <strong>On this computer</strong>. Check that all split files are present. <strong>Recheck</strong> cannot adopt loose files.</p>
+        <p style="margin: 0; font-size: 15.5px; line-height: 1.55; color: #a9b1c0">An intact older split can show <strong>Upstream Parquet revision unknown</strong>. Matching checksums cannot identify the revision. Recognized pairs still work. If you see <strong>needs mapping</strong>, return to the public dataset to confirm custom columns. A separate download may need extra space. The original files stay in place.</p>
+      </div>
     </section>
 
     <div style="display: flex; flex-wrap: wrap; flex-direction: row; align-items: center; gap: 40px">
