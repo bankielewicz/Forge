@@ -1,5 +1,6 @@
 using System;
 using System.Diagnostics;
+using System.Globalization;
 using System.IO;
 using System.Threading;
 using Microsoft.Win32.SafeHandles;
@@ -940,6 +941,292 @@ namespace Forge.Native.Tests {
                 }
                 Check(target, Data, Previous, Written);
             });
+        }
+
+        // As a later session: a new handle, and the facts that the file has now.
+        static LlamaGui.MoveProof Reopen(string path) {
+            using (var file = Hold(path)) {
+                var key = Key(path);
+                var proof = LlamaGui.MoveProof.Capture(file.SafeFileHandle, key.Item1, key.Item2, key.Item3);
+                Assert.NotNull(proof);
+                return proof;
+            }
+        }
+
+        [Fact]
+        public void FileId_TellsAnEqualReplacementApart() {
+            InFolder((source, target, spare) => {
+                var live = Reopen(source);
+                string saved = live.FileId;
+                Assert.Equal(saved, Reopen(source).FileId);
+
+                // The first file lives on under another name, so Windows cannot give its ID to the new one.
+                File.Move(source, spare);
+                Put(source, Data, Created, Written);
+                Check(spare, Data, Created, Written);
+                Assert.Equal(Key(spare), Key(source));
+                Assert.True(live.Matches(spare));
+                Assert.False(live.Matches(source));
+                Assert.Equal(saved, Reopen(spare).FileId);
+                Assert.NotEqual(saved, Reopen(source).FileId);
+
+                File.Copy(spare, target);
+                File.SetCreationTimeUtc(target, Created);
+                Check(target, Data, Created, Written);
+                Assert.NotEqual(saved, Reopen(target).FileId);
+                Assert.NotEqual(Reopen(source).FileId, Reopen(target).FileId);
+
+                // The same text gives no right to the file.
+                Assert.False(Reopen(spare).RemoveMovedFile(spare));
+                Check(spare, Data, Created, Written);
+            });
+        }
+
+        [Fact]
+        public void FileId_StaysWithAFileThatGrows() {
+            InFolder((source, target, spare) => {
+                var live = Reopen(source);
+                File.AppendAllText(source, "x");
+                Assert.NotEqual(Data.LongLength, Key(source).Item1);
+                Assert.False(live.Matches(source));
+                Assert.Equal(live.FileId, Reopen(source).FileId);
+            });
+        }
+
+        [Theory]
+        [InlineData("link")]
+        [InlineData("stream")]
+        [InlineData("closed")]
+        public void FileId_NeedsAFullCapture(string problem) {
+            InFolder((source, target, spare) => {
+                Reopen(source);
+                string path = source;
+                if (problem == "link") Assert.True(CreateHardLinkW(spare, source, IntPtr.Zero));
+                if (problem == "stream") {
+                    path += ":other";
+                    File.WriteAllBytes(path, Data);
+                    File.SetCreationTimeUtc(source, Created);
+                    File.SetLastWriteTimeUtc(source, Written);
+                }
+                using (var file = Hold(path)) {
+                    var held = file.SafeFileHandle;
+                    if (problem == "closed") file.Dispose();
+                    Assert.Null(LlamaGui.MoveProof.Capture(held, Data.LongLength, Written.Ticks, Created.Ticks));
+                }
+                Check(source, Data, Created, Written);
+            });
+        }
+
+        [System.Runtime.InteropServices.DllImport("kernel32.dll")]
+        static extern bool GetFileInformationByHandleEx(SafeFileHandle file, int kind, byte[] value, int size);
+
+        [Theory]
+        [InlineData("")]
+        [InlineData("fa-IR")]
+        [InlineData("tr-TR")]
+        public void FileId_IsTheSameTextInEveryCulture(string culture) {
+            InFolder((source, target, spare) => {
+                var raw = new byte[24];
+                using (var file = Hold(source)) Assert.True(GetFileInformationByHandleEx(file.SafeFileHandle, 18, raw, raw.Length));
+                // Windows gives the volume and the 16 bytes of the file ID, each with the lowest byte first.
+                Array.Reverse(raw, 0, 8);
+                Array.Reverse(raw, 8, 16);
+                var before = CultureInfo.CurrentCulture;
+                try {
+                    CultureInfo.CurrentCulture = new CultureInfo(culture);
+                    Assert.Equal(Convert.ToHexString(raw).ToLowerInvariant(), Reopen(source).FileId);
+                } finally { CultureInfo.CurrentCulture = before; }
+            });
+        }
+    }
+
+    // The folder helper of the checks. The self test of Forge.ps1 compiles the same file, ForgeCheckFolder.cs. It is a part of
+    // the tests and not of Forge.Native.dll, so the coverage of src\ does not count it.
+    public class ForgeCheckFolderTests {
+        static readonly DateTime Created = new DateTime(2021, 2, 3, 4, 5, 6, DateTimeKind.Utc);
+        static readonly DateTime Written = Created.AddDays(2);
+        static readonly byte[] Data = { 1, 2, 3 };
+
+        static void InFolder(Action<string> check) {
+            var dir = Directory.CreateTempSubdirectory("forge-unit-").FullName;
+            try { check(dir); } finally { Directory.Delete(dir, true); }
+        }
+
+        static void Put(string path) {
+            File.WriteAllBytes(path, Data);
+            File.SetCreationTimeUtc(path, Created);
+            File.SetLastWriteTimeUtc(path, Written);
+        }
+
+        [System.Runtime.InteropServices.DllImport("kernel32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
+        static extern SafeFileHandle CreateFileW(string path, uint access, uint share, IntPtr security, uint mode, uint flags, IntPtr template);
+
+        // Opens a folder only to look at it, and a link as the link itself.
+        static SafeFileHandle Look(string path) {
+            var held = CreateFileW(path, 0x00100080, 7, IntPtr.Zero, 3, 0x02200000, IntPtr.Zero);
+            Assert.False(held.IsInvalid);
+            return held;
+        }
+
+        [Fact]
+        public void Make_HoldsTheNewFolderUntilItIsClosed() {
+            InFolder(dir => {
+                string path = Path.Combine(dir, "new"), other = Path.Combine(dir, "other");
+                using (var made = ForgeCheckFolder.Make(path)) {
+                    Assert.False(made.IsInvalid);
+                    Assert.Empty(Directory.GetFileSystemEntries(path));
+                    Assert.Throws<IOException>(() => Directory.Move(path, other));
+                    Assert.Throws<IOException>(() => Directory.Delete(path));
+                    Assert.True(Directory.Exists(path));
+                }
+                Directory.Move(path, other);
+                Directory.Delete(other);
+                Assert.Empty(Directory.GetFileSystemEntries(dir));
+            });
+        }
+
+        [Fact]
+        public void Make_GivesNothingForAFolderNameInUse() {
+            InFolder(dir => {
+                string path = Path.Combine(dir, "Same"), file = Path.Combine(path, "file");
+                using (var first = ForgeCheckFolder.Make(path)) {
+                    string id = ForgeCheckFolder.Id(first);
+                    Assert.NotNull(id);
+                    File.WriteAllBytes(file, Data);
+                    Assert.Null(ForgeCheckFolder.Make(path));
+                    Assert.Null(ForgeCheckFolder.Make(Path.Combine(dir, "SAME")));
+                    Assert.Equal(id, ForgeCheckFolder.Id(first));
+                }
+                Assert.Null(ForgeCheckFolder.Make(path));      // also when nobody has the folder open
+                Assert.Equal(Data, File.ReadAllBytes(file));
+            });
+        }
+
+        [Fact]
+        public void Make_LeavesAFileWithTheNameAsItIs() {
+            InFolder(dir => {
+                string path = Path.Combine(dir, "file");
+                Put(path);
+                Assert.Null(ForgeCheckFolder.Make(path));
+                Assert.Equal((Written, Created), (File.GetLastWriteTimeUtc(path), File.GetCreationTimeUtc(path)));
+                Assert.Equal(Data, File.ReadAllBytes(path));
+            });
+        }
+
+        // Each name is refused before anything is made. {dir} is the folder of the test.
+        [Theory]
+        [InlineData(null)]
+        [InlineData("")]
+        [InlineData("new")]
+        [InlineData(@"C:\")]
+        [InlineData("C:new")]
+        [InlineData(@"\\?\{dir}\new")]
+        [InlineData("{dir}/new")]
+        [InlineData(@"{dir}\.\new")]
+        [InlineData(@"{dir}\none\..\new")]
+        [InlineData(@"{dir}\new.")]
+        [InlineData(@"{dir}\new ")]
+        [InlineData(@"{dir}\new{nul}")]
+        [InlineData(@"{dir}\{long}")]
+        public void Make_RefusesANameThatIsNoPlainFullPath(string name) {
+            InFolder(dir => {
+                name = name?.Replace("{dir}", dir).Replace("{nul}", "\0").Replace("{long}", new string('n', 1000));
+                Assert.Equal("Unsafe picture test folder.", Assert.Throws<ArgumentException>(() => ForgeCheckFolder.Make(name)).Message);
+                Assert.Empty(Directory.GetFileSystemEntries(dir));
+            });
+        }
+
+        [Fact]
+        public void Make_NeedsTheFolderAbove() {
+            InFolder(dir => {
+                var error = Assert.Throws<IOException>(() => ForgeCheckFolder.Make(Path.Combine(dir, "none", "new")));
+                Assert.Equal("The picture test folder was not made (C000003A).", error.Message);
+                Assert.Empty(Directory.GetFileSystemEntries(dir));
+            });
+        }
+
+        [Fact]
+        public void Id_IsTheSameThroughEachHandleAndAfterARename() {
+            InFolder(dir => {
+                string path = Path.Combine(dir, "one"), other = Path.Combine(dir, "other"), id;
+                using (var one = ForgeCheckFolder.Make(path))
+                using (var look = Look(path))
+                using (var two = ForgeCheckFolder.Make(Path.Combine(dir, "two"))) {
+                    id = ForgeCheckFolder.Id(one);
+                    string second = ForgeCheckFolder.Id(two);
+                    foreach (var text in new[] { id, second }) Assert.Matches(@"^\d+\|\d+\|\d+$", text);
+                    Assert.Equal(id, ForgeCheckFolder.Id(one));
+                    Assert.Equal(id, ForgeCheckFolder.Id(look));
+                    Assert.NotEqual(id, second);
+                }
+                Directory.Move(path, other);
+                using (var moved = Look(other)) Assert.Equal(id, ForgeCheckFolder.Id(moved));
+            });
+        }
+
+        [Fact]
+        public void Id_IsNothingForAFileOrALink() {
+            InFolder(dir => {
+                string path = Path.Combine(dir, "file"), target = Path.Combine(dir, "target"), link = Path.Combine(dir, "link");
+                File.WriteAllBytes(path, Data);
+                using (var file = File.OpenHandle(path)) Assert.Null(ForgeCheckFolder.Id(file));
+                ForgeCheckFolder.Make(target).Dispose();
+                var psi = new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "cmd.exe")) { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true };
+                foreach (var a in new[] { "/d", "/c", "mklink", "/J", link, target }) psi.ArgumentList.Add(a);
+                using (var p = Process.Start(psi)) { p.StandardOutput.ReadToEnd(); Assert.True(p.WaitForExit(30000)); Assert.Equal(0, p.ExitCode); }
+                try {
+                    using (var held = Look(link)) Assert.Null(ForgeCheckFolder.Id(held));
+                    using (var held = Look(target)) Assert.NotNull(ForgeCheckFolder.Id(held));
+                } finally { Directory.Delete(link, false); }      // the link alone goes, and its target stays
+                Assert.True(Directory.Exists(target));
+            });
+        }
+
+        [Fact]
+        public void AMissingClosedOrInvalidHandle_GivesNothing() {
+            InFolder(dir => {
+                var closed = ForgeCheckFolder.Make(Path.Combine(dir, "new"));
+                closed.Dispose();
+                foreach (var bad in new[] { null, closed, new SafeFileHandle(new IntPtr(-1), false) }) {
+                    Assert.Null(ForgeCheckFolder.Id(bad));
+                    Assert.Null(ForgeCheckFolder.Times(bad));
+                    Assert.False(ForgeCheckFolder.SetTimes(bad, Written.ToFileTimeUtc(), Created.ToFileTimeUtc()));
+                }
+            });
+        }
+
+        [Fact]
+        public void Times_ComeBackAsTheyWereSetOnTheHeldFile() {
+            InFolder(dir => {
+                string path = Path.Combine(dir, "file");
+                using (var file = new FileStream(path, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None)) {
+                    file.Write(Data, 0, Data.Length);
+                    file.Flush(true);
+                    // one and two of the smallest steps more, so a time that is cut or swapped shows
+                    Assert.True(ForgeCheckFolder.SetTimes(file.SafeFileHandle, Written.ToFileTimeUtc() + 1, Created.ToFileTimeUtc() + 2));
+                    Assert.Equal(new[] { Written.Ticks + 1, Created.Ticks + 2 }, ForgeCheckFolder.Times(file.SafeFileHandle));
+                }
+                Assert.Equal((Written.AddTicks(1), Created.AddTicks(2)), (File.GetLastWriteTimeUtc(path), File.GetCreationTimeUtc(path)));
+                Assert.Equal(Data, File.ReadAllBytes(path));
+            });
+        }
+
+        [Fact]
+        public void SetTimes_ChangesNothingThroughAHandleThatOnlyReads() {
+            InFolder(dir => {
+                string path = Path.Combine(dir, "file");
+                Put(path);
+                using (var file = File.OpenHandle(path)) {
+                    Assert.False(ForgeCheckFolder.SetTimes(file, Created.ToFileTimeUtc(), Written.ToFileTimeUtc()));
+                    Assert.Equal(new[] { Written.Ticks, Created.Ticks }, ForgeCheckFolder.Times(file));
+                }
+            });
+        }
+
+        [Fact]
+        public void TheHelper_IsNoPartOfTheLibraryOfForge() {
+            Assert.Null(typeof(LlamaGui.FinalPath).Assembly.GetType("ForgeCheckFolder"));
+            Assert.Same(typeof(ForgeCheckFolderTests).Assembly, typeof(ForgeCheckFolder).Assembly);
         }
     }
 }

@@ -28,7 +28,7 @@ foreach ($t in 'LlamaProcRunner', 'LlamaLoadProgress', 'LlamaStats', 'LlamaProce
     'LoadLog', 'LoadCause', 'LoadFailure', 'MemoryFacts', 'LaunchLimits', 'LaunchCheck',
     'LaunchFacts', 'LaunchProblem', 'Severity', 'SpeedPlan', 'SpeedSet', 'SpeedRow',
     'Column', 'DataMark', 'DatasetShape', 'Recipe', 'TrainPlan', 'TrainFit', 'TrainFitResult',
-    'TrainEnd', 'TrainProgress') {
+    'TrainEnd', 'TrainProgress', 'ModelFile', 'ModelSet', 'ModelMark') {
     $type = $t -as [type]
     if (-not $type) { throw ('The DLL has no ' + $t + '.') }
     if (-not $type.IsPublic -or $type.FullName -cne $t -or $type.Assembly.Location -ne $env:FORGE_NATIVE_DLL) {
