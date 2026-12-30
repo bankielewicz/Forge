@@ -7,6 +7,8 @@ using System.IO;
 using System.Linq;
 using System.Security.Cryptography;
 using System.Text;
+using System.Threading;
+using System.Threading.Tasks;
 using Xunit;
 
 namespace Forge.Native.Tests {
@@ -18,6 +20,8 @@ namespace Forge.Native.Tests {
         const string PlainSet = "49467189f262edee7ced6016b573d826eba2e9c2a6425c0367bc87f65aced5a3";
         const string PictureSet = "a47db9cda45aa31b7d599ca6c20a33533f91a421853da54b556570d44b8c0a43";
         const string SplitSet = "03adba21aa49925dba8b115a8c7ec16573ff81e582e319c7020fe5cc474cbe76";
+        const string CaseSet = "d1c8ea68d716fd66eb5a13efbd0b527beb4780a080b169a489ad94a9006e4325";      // the same two parts in a folder, one -OF- and one -oF-
+        const string LowerSet = "a3b9a2230315d0c0f61e5a2bf51ebe3a55558493bd92c44a38b66693dc53bad2";     // and with -of- in both
         const string Identity = "00000000000000a1000000000000000b000000000000000c";
         const long Written = 638712345678901234, Created = 638712340000000000;
         static readonly string Commit = new string('c', 40), LongCommit = new string('d', 64);
@@ -35,6 +39,10 @@ namespace Forge.Native.Tests {
 
         static ModelFile[] Parts() {
             return new[] { Named("big-00001-of-00002.gguf"), Named("big-00002-of-00002.gguf", 35, Zeros35) };
+        }
+
+        static ModelFile[] PartsInAnotherCase() {
+            return new[] { Named("Q4/big-00001-OF-00002.gguf"), Named("Q4/big-00002-oF-00002.gguf", 35, Zeros35) };
         }
 
         static ModelMark Make(ModelSet set, string phase, long offset, string prefix) {
@@ -165,6 +173,32 @@ namespace Forge.Native.Tests {
             // The Turkish i is another letter only for people.
             InCulture("tr-TR", () => Refuses<ArgumentException>("a Turkish computer",
                 () => new ModelSet(Repo, Commit, "mini", new[] { Named("mini.gguf") }, Named("pictures/MINI.gguf"))));
+        }
+
+        // The list takes such parts as one model, so the set takes them too, with each name and path exactly as it came.
+        [Fact]
+        public void Set_KeepsTheNamesOfPartsInAnotherCase() {
+            var files = PartsInAnotherCase();
+            var set = new ModelSet(Repo, Commit, "big", files, null);
+            Assert.Equal(CaseSet, set.Digest);
+            Assert.Equal(Commit, set.Revision);
+            Assert.Same(files[0], set.Find("Q4/big-00001-OF-00002.gguf"));
+            Assert.Same(files[1], set.Find("Q4/big-00002-oF-00002.gguf"));
+            foreach (var rel in new[] { "Q4/big-00001-of-00002.gguf", "Q4/big-00002-OF-00002.gguf", "q4/big-00001-OF-00002.gguf" }) Assert.Null(set.Find(rel));
+
+            var lower = new[] { Named("Q4/big-00001-of-00002.gguf"), Named("Q4/big-00002-of-00002.gguf", 35, Zeros35) };
+            Assert.Equal(LowerSet, new ModelSet(Repo, Commit, "big", lower, null).Digest);
+        }
+
+        [Fact]
+        public void Set_RefusesAnIncompleteModelInAnotherCase() {
+            var files = PartsInAnotherCase();
+            ModelFile one = files[0], two = files[1];
+            var cases = new[] {
+                new[] { one }, new[] { two }, new[] { two, one }, new[] { one, one }, new[] { one, two, two },
+                new[] { one, Named("Q4/big-00003-OF-00002.gguf") }, new[] { Named("big-00001-OF-00003.gguf"), Named("big-00003-OF-00003.gguf") }
+            };
+            for (int i = 0; i < cases.Length; i++) Refuses<ArgumentException>("files " + i, () => new ModelSet(Repo, Commit, "big", cases[i], null));
         }
 
         [Fact]
@@ -404,6 +438,164 @@ namespace Forge.Native.Tests {
             }
         }
 
+        // HashPrefixAsync(Stream source, long offset, CancellationToken cancel) returns Task<string>.
+        // The caller has already verified the handle. The worker owns it even if the window closes.
+        [Theory]
+        [InlineData(0, Nothing)]
+        [InlineData(35, Zeros35)]
+        public async Task Prefix_HashesEveryStoppedByteAndClosesBeforeReturning(int size, string digest) {
+            using var source = new MemoryStream(new byte[size], false);
+            Assert.Equal(digest, await ModelMark.HashPrefixAsync(source, size, CancellationToken.None));
+            Assert.False(source.CanRead);
+        }
+
+        [Fact]
+        public async Task Prefix_AnEditAtTheLastByteChangesTheDigestAtTheSameOffset() {
+            var bytes = new byte[35];
+            bytes[34] = 1;
+            using var source = new MemoryStream(bytes, false);
+            string digest = await ModelMark.HashPrefixAsync(source, bytes.Length, CancellationToken.None);
+            Assert.NotEqual(Zeros35, digest);
+            Assert.Equal(Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant(), digest);
+            Assert.False(source.CanRead);
+        }
+
+        [Theory]
+        [InlineData(34)]
+        [InlineData(36)]
+        public async Task Prefix_RefusesAChangedLengthAndClosesTheStream(int actual) {
+            using var source = new MemoryStream(new byte[actual], false);
+            await Assert.ThrowsAsync<InvalidDataException>(() => ModelMark.HashPrefixAsync(source, 35, CancellationToken.None));
+            Assert.False(source.CanRead);
+        }
+
+        [Fact]
+        public async Task Prefix_CancelledBeforeStartStillReleasesTheStream() {
+            using var source = new MemoryStream(new byte[35], false);
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => ModelMark.HashPrefixAsync(source, 35, new CancellationToken(true)));
+            Assert.False(source.CanRead);
+        }
+
+        static readonly TimeSpan Soon = TimeSpan.FromSeconds(30);      // no test waits so long, except when it fails
+
+        // A part of only zeros. The test decides what each read gives, so it can hold the worker, break the stream or change its length.
+        sealed class PartStream : Stream {
+            readonly Func<int, int> answer;
+            readonly TaskCompletionSource closed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            public long Size;
+            public int Reads, Most;
+
+            public PartStream(long size, Func<int, int> answer) { Size = size; this.answer = answer; }
+
+            public Task Closed { get { return closed.Task; } }
+            public override bool CanRead { get { return !closed.Task.IsCompleted; } }
+            public override bool CanSeek { get { return true; } }
+            public override bool CanWrite { get { return false; } }
+            public override long Length { get { return Size; } }
+            public override long Position { get; set; }
+
+            public override int Read(byte[] buffer, int offset, int count) {
+                Reads++;
+                Most = Math.Max(Most, count);
+                int size = answer(count);
+                Array.Clear(buffer, offset, size);
+                Position += size;
+                return size;
+            }
+
+            protected override void Dispose(bool disposing) { closed.TrySetResult(); base.Dispose(disposing); }
+            public override void Flush() { }
+            public override long Seek(long offset, SeekOrigin origin) { throw new NotSupportedException(); }
+            public override void SetLength(long value) { throw new NotSupportedException(); }
+            public override void Write(byte[] buffer, int offset, int count) { throw new NotSupportedException(); }
+        }
+
+        // The first read says that it began, and it ends only when the test permits it.
+        static Func<int, int> Held(TaskCompletionSource began, ManualResetEventSlim release, params int[] sizes) {
+            int next = 0;
+            return most => {
+                began.TrySetResult();
+                if (!release.Wait(Soon)) throw new TimeoutException();
+                return next < sizes.Length ? sizes[next++] : 0;
+            };
+        }
+
+        [Fact]
+        public async Task Prefix_ReadsALongPartInBoundedPieces() {
+            const int size = 5 * 1024 * 1024 + 3;
+            int left = size;
+            using var source = new PartStream(size, most => { int now = Math.Min(left, Math.Min(most, 700001)); left -= now; return now; });
+            Assert.Equal(Convert.ToHexString(SHA256.HashData(new byte[size])).ToLowerInvariant(),
+                await ModelMark.HashPrefixAsync(source, size, CancellationToken.None));
+            Assert.InRange(source.Most, 1, 1024 * 1024);
+            Assert.False(source.CanRead);
+        }
+
+        [Fact]
+        public async Task Prefix_CancelledDuringTheWorkReadsNoMoreAndReleasesTheStream() {
+            var began = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            using var release = new ManualResetEventSlim();
+            using var cancel = new CancellationTokenSource();
+            using var source = new PartStream(35, Held(began, release, 20, 15));
+            var work = ModelMark.HashPrefixAsync(source, 35, cancel.Token);
+            await began.Task.WaitAsync(Soon);
+            // The call came back while the read still waits, so the caller has a free thread.
+            Assert.False(work.IsCompleted);
+            Assert.True(source.CanRead);
+            cancel.Cancel();
+            release.Set();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => work);
+            Assert.Equal(1, source.Reads);
+            Assert.False(source.CanRead);
+        }
+
+        [Fact]
+        public async Task Prefix_AFailedReadReachesTheCallerAndReleasesTheStream() {
+            int reads = 0;
+            using var source = new PartStream(35, most => reads++ == 0 ? 20 : throw new IOException("cut"));
+            var error = await Assert.ThrowsAsync<IOException>(() => ModelMark.HashPrefixAsync(source, 35, CancellationToken.None));
+            Assert.Equal("cut", error.Message);
+            Assert.False(source.CanRead);
+        }
+
+        // The right length at the start proves nothing about the end: a file can lose or get bytes while the worker reads it.
+        [Theory]
+        [InlineData(34, 35)]        // it ends early and still says the old length
+        [InlineData(36, 35)]        // it gives one byte more than it says
+        [InlineData(35, 36)]        // it gives every byte and then says another length
+        public async Task Prefix_RefusesALengthThatChangesDuringTheWork(int given, int end) {
+            int left = given;
+            PartStream source = null;
+            source = new PartStream(35, most => { int now = Math.Min(left, 20); left -= now; source.Size = end; return now; });
+            using (source) {
+                await Assert.ThrowsAsync<InvalidDataException>(() => ModelMark.HashPrefixAsync(source, 35, CancellationToken.None));
+                Assert.False(source.CanRead);
+            }
+        }
+
+        [Fact]
+        public async Task Prefix_RefusesAnOffsetBelowZeroAndClosesTheStream() {
+            using var source = new MemoryStream(new byte[0], false);
+            await Assert.ThrowsAsync<InvalidDataException>(() => ModelMark.HashPrefixAsync(source, -1, CancellationToken.None));
+            Assert.False(source.CanRead);
+        }
+
+        [Theory]
+        [InlineData(false)]
+        [InlineData(true)]
+        public async Task Prefix_ClosesTheStreamWhenNobodyWaitsForTheAnswer(bool cancelled) {
+            var began = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            using var release = new ManualResetEventSlim();
+            using var cancel = new CancellationTokenSource();
+            using var source = new PartStream(35, Held(began, release, 20, 15));
+            _ = ModelMark.HashPrefixAsync(source, 35, cancel.Token);
+            await began.Task.WaitAsync(Soon);
+            Assert.False(source.Closed.IsCompleted);
+            if (cancelled) cancel.Cancel();
+            release.Set();
+            await source.Closed.WaitAsync(Soon);
+        }
+
         // ---- the ID of a real file ----
 
         static string IdOf(string path) {
@@ -427,6 +619,19 @@ namespace Forge.Native.Tests {
                 File.Copy(work, part);
                 Assert.Equal(saved, IdOf(work));
                 Assert.NotEqual(saved, IdOf(part));
+            } finally { Directory.Delete(dir, true); }
+        }
+
+        [Fact]
+        public async Task Prefix_LeavesTheRealFileFreeForItsMove() {
+            string dir = Directory.CreateTempSubdirectory("forge-unit-").FullName;
+            try {
+                string work = Path.Combine(dir, "work"), part = Path.Combine(dir, "part");
+                File.WriteAllBytes(work, new byte[35]);
+                var source = new FileStream(work, FileMode.Open, FileAccess.Read, FileShare.Read);
+                Assert.Equal(Zeros35, await ModelMark.HashPrefixAsync(source, 35, CancellationToken.None));
+                File.Move(work, part);              // an open handle without FileShare.Delete would stop this move
+                using (File.Open(part, FileMode.Open, FileAccess.ReadWrite, FileShare.None)) { }
             } finally { Directory.Delete(dir, true); }
         }
     }

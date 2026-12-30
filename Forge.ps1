@@ -6721,7 +6721,10 @@ function Update-SetupNext {
 # runs on the task timer: the size of the file that curl writes, and the state of a clone or build that Setup started
 function Update-SetupProgress {
     if ($script:dl.Backend -eq 'dataset') { Update-DatasetProgress; return }
-    if ($script:dl -and $script:setupBusy -and $script:step -and $script:step.Show -like 'download*') {
+    if ($script:dl -and $script:step.Run.Prefix) {
+        # The program has ended, and a worker reads its file. This line asks the disk nothing.
+        $ui.ModelsText.Text = "Checking the part of $($script:step.Member.Name) before Forge saves it..."
+    } elseif ($script:dl -and $script:setupBusy -and $script:step -and $script:step.Show -like 'download*') {
         $a = $script:dl.Assets[[math]::Min($script:dl.Index, $script:dl.Assets.Count - 1)]
         $onDisk = if ($script:dl.Backend -eq 'model') { $a.name + '.part' } else { $a.name }
         $progressFile = if ($script:step.Writer) { $script:step.Run.Attempt.Work } else { Join-Path $script:dl.Dir $onDisk }
@@ -7979,8 +7982,12 @@ function New-TransferTarget($root, $path, $repo, $rel, $size, $sha, $group, $mod
     return Add-ModelSet $target $set
 }
 
-# A target that has a set is one of a model, also when the value of the set is empty or wrong.
-function Test-ModelBound($t) { return ($null -ne $t.Set -or $t.PSObject.Properties.Name -ccontains 'Set') }
+# A target that has a set is one of a model, also when the value of the set is empty or wrong. A table shows its names only as
+# keys. A list hides what its targets have, so it counts as one too, and no list is an exact target.
+function Test-ModelBound($t) {
+    return ($null -ne $t.Set -or $t.PSObject.Properties.Name -ccontains 'Set' -or $t -is [Collections.IList] -or
+        ($t -is [Collections.IDictionary] -and $t.psbase.Keys -contains 'Set'))
+}
 
 # Whether this is the exact target of one file of its set. Forge makes that target again and compares each value and its type,
 # because PowerShell takes a list with one text for that text.
@@ -8006,7 +8013,8 @@ function Open-TransferClaims($targets) {
     $claims = @{}
     try {
         foreach ($t in $targets) {
-            if ($claims.ContainsKey($t.Path) -or (Test-UserFileBlocked $t.Lock) -or
+            if (((Test-ModelBound $t) -and -not (Test-ModelTarget $t)) -or
+                $claims.ContainsKey($t.Path) -or (Test-UserFileBlocked $t.Lock) -or
                 $t.Place -cne (Get-TransferPlace $t.Root $t.Path)) { throw 'The destination changed.' }
             # CreateNew never replaces a file. Windows removes the claim even on a crash.
             $claims[$t.Path] = [IO.FileStream]::new($t.Lock, 'CreateNew', 'ReadWrite', 'None', 1, [IO.FileOptions]::DeleteOnClose)
@@ -8086,18 +8094,44 @@ function Read-TransferMark($root, $path, $marker = '', $target = $null) {
     return $m
 }
 
-function Write-TransferMark($t, $claims, $before, [string]$text) {
+# Before a record of a model is made, replaced or removed, nothing may have changed: the exact target with its folder, lock and
+# marker, the claim on it, and the record that the caller read before. Only $null stands for a record that is not there.
+function Assert-ModelMark($t, $claims, $before) {
+    if (-not (Test-ModelTarget $t) -or -not (Test-TransferClaim $t $claims) -or (Test-UserFileBlocked $t.Marker)) {
+        throw 'The destination or its claim changed. Check the folder.'
+    }
+    $changed = 'The download record changed. Check the folder.'
+    $now = Read-TransferMark $t.Root $t.Path '' $t
+    if ($null -eq $before) { if ($null -ne $now) { throw $changed } }
+    elseif ($before -isnot [ModelMark] -or $null -eq $now -or -not $now.Text.Equals($before.Text)) { throw $changed }
+    if ($t.Accepted -and -not (Test-ModelFileProof $t.Accepted.Record $t.Marker)) { throw $changed }
+}
+
+function Write-TransferMark($t, $claims, $before, $text) {
     $temp = [IO.Path]::Combine($t.Dir, [guid]::NewGuid().ToString('N') + '.forge-mark')
     $created = $false
     try {
+        $bound = Test-ModelBound $t
+        if ($bound) {
+            Assert-ModelMark $t $claims $before
+            if ($text -isnot [string]) { throw 'Unknown download record.' }
+        }
+        # Only the older record still takes a value that PowerShell makes a text of.
+        [string]$text = $text
         if ((Test-UserFileBlocked $t.Marker) -or (Test-UserFileBlocked $temp) -or -not (Test-TransferClaim $t $claims)) { throw 'No claim.' }
         $bytes = [Text.Encoding]::UTF8.GetBytes($text)
+        if ($bound) {
+            # The new record must be a right one of this target before any file is made.
+            $new = [ModelMark]::Read($bytes)
+            if (-not $new.Text.Equals($text) -or -not $new.Fits($t.Set, $t.Place, $t.Rel)) { throw 'Unknown download record.' }
+        }
         $stream = [IO.File]::Open($temp, 'CreateNew', 'Write', 'None')
         $created = $true
         try { $stream.Write($bytes, 0, $bytes.Length); $stream.Flush($true) } finally { $stream.Dispose() }
         $now = Read-TransferMark $t.Root $t.Path '' $t
         if ($now.Seal -cne $before.Seal) { throw 'The download record changed.' }
         if ($t.Accepted -and -not (Test-ModelFileProof $t.Accepted.Record $t.Marker)) { throw 'The download record changed.' }
+        if ($bound) { Assert-ModelMark $t $claims $before }
         [IO.File]::Move($temp, $t.Marker, [bool]$before)
         $created = $false
         $mark = Read-TransferMark $t.Root $t.Path '' $t
@@ -8133,6 +8167,7 @@ function Set-TransferMark($t, $claims, $before, $id, $phase, $facts) {
 }
 
 function Remove-TransferMark($t, $claims, $mark) {
+    if (Test-ModelBound $t) { Assert-ModelMark $t $claims $mark }
     if (-not (Test-TransferClaim $t $claims) -or (Test-UserFileBlocked $t.Marker) -or
         (Read-TransferMark $t.Root $t.Path '' $t).Seal -cne $mark.Seal) { throw 'Keep the download record. Check the folder.' }
     if ($t.Accepted -and -not (Test-ModelFileProof $t.Accepted.Record $t.Marker)) { throw 'The record changed.' }
@@ -8172,6 +8207,23 @@ function Get-LocalCheckAdvice([string]$path, [string]$repo) {
     return ''
 }
 
+# A part of a model counts only for the download that saved it itself, while that download runs. Nothing compares the file ID and
+# the bytes of another part with its record yet.
+function Test-SavedPart($t, $claims, $mark) {
+    $op = $script:activeTransfer
+    if ($null -eq $claims -or -not $mark -or -not $op.Saved -or -not [object]::ReferenceEquals($op.Claims, $claims)) { return $false }
+    $saved = $op.Saved[$t.Path]
+    return [bool]($saved -and $saved.Seal.Equals($mark.Seal) -and $saved.Proof.FileId.Equals($mark.File) -and $saved.Proof.Matches($t.Part))
+}
+
+# The facts of a file for its record. The record of a model also names the file ID, and the digest of all bytes of a stopped part.
+function Get-ModelMarkFacts($t, $facts, $proof, [string]$prefix = '') {
+    if (-not (Test-ModelBound $t)) { return $facts }
+    return [pscustomobject]@{
+        Size = $facts.Size; Written = $facts.Written; Created = $facts.Created; Key = $facts.Key; File = $proof.FileId; Prefix = $prefix
+    }
+}
+
 # This read never makes a claim, writes a mark or changes a part. The key pins the answer for consent.
 function Get-TransferPlan($t, $claims = $null) {
     $p = [pscustomobject]@{ Target = $t; Action = 'blocked'; Have = 0L; Key = ''; Facts = $null; Mark = $null
@@ -8191,8 +8243,8 @@ function Get-TransferPlan($t, $claims = $null) {
         $f = Get-TransferFacts $t.Part
         $p.Mark = $m; $p.Facts = $f
         $p.Key = "$($t.Source)|$($m.Seal)|$($f.Key)"
-        # Keep a part of a model target as it is: nothing compares its file ID and its bytes with the record yet.
-        if ($t.Set -and $f) { return $p }
+        # Keep a part of a model target as it is, except in the download that saved it.
+        if ($t.Set -and $f -and -not (Test-SavedPart $t $claims $m)) { return $p }
         if ($m -and ($m.Repo -cne $t.Repo -or $m.Rel -cne $t.Rel -or $m.Group -cne $t.Group)) { return $p }
         if ($m -and $m.Phase -ceq 'writing') {
             # The old child may not even have opened its file yet. Never use that name again.
@@ -8282,7 +8334,7 @@ function Register-TransferWork($a) {
     Assert-ModelFiles $t
     $a.Mark = Set-TransferMark $t $a.Claims $a.Before $a.Id 'writing' $null
     Assert-ModelFiles $t
-    if (-not (Test-TransferClaim $t $a.Claims) -or (Read-TransferMark $t.Root $t.Path).Seal -cne $a.Mark.Seal) {
+    if (-not (Test-TransferClaim $t $a.Claims) -or (Read-TransferMark $t.Root $t.Path '' $t).Seal -cne $a.Mark.Seal) {
         throw 'The claim changed.'
     }
 }
@@ -8294,7 +8346,7 @@ function Register-KeptMove($t, $claims, $path, $move, $facts, $mark) {
     try {
         if (-not $move.Moved -or -not $move.Confirmed -or -not $facts -or -not $mark -or
             -not $t.Root.Equals($script:ModelsDir) -or -not (Test-TransferClaim $t $claims) -or
-            (Read-TransferMark $t.Root $t.Path).Seal -cne $mark.Seal -or
+            (Read-TransferMark $t.Root $t.Path '' $t).Seal -cne $mark.Seal -or
             -not [IO.Path]::GetDirectoryName($path).Equals($t.Dir) -or
             [IO.Path]::GetFileName($path) -cnotmatch '^[0-9a-f]{32}\.forge-kept\z' -or
             (Get-TransferFacts $path).Key -cne $facts.Key -or -not $move.Proof.Matches($path)) { return }
@@ -8306,10 +8358,21 @@ function Register-KeptMove($t, $claims, $path, $move, $facts, $mark) {
     }
 }
 
-function Start-TransferPart($plan, $claims) {
+# A model file gets a writer only from the step that starts now, for one file of the download that the user allowed, with the plan
+# and the claims of that download. A plan and a claim alone are no permission.
+function Assert-ModelWriter($s, $plan, $claims) {
+    $op = $s.Transfer
+    if (-not (Test-TransferStep $s) -or -not $s.Writer -or -not $s.Run.Starting -or $s.Run.Attempt -or $script:taskCancel -or
+        -not $script:setupBusy -or $op.Dataset -or -not $op.Gate -or -not $op.Settle -or
+        -not [object]::ReferenceEquals($op.Claims, $claims) -or -not [object]::ReferenceEquals($s.Member.Plan, $plan) -or
+        -not [object]::ReferenceEquals($script:dl.Transfer, $op) -or
+        -not @($script:dl.View.Rows | Where-Object { [object]::ReferenceEquals($_, $s.Member) }).Count -or
+        -not (Test-ModelTarget $plan.Target)) { throw 'Forge cannot save the end of this download.' }
+}
+
+function Start-TransferPart($plan, $claims, $s = $null) {
     $t = $plan.Target
-    # The record of the stopped part needs its file ID and the digest of its bytes, and no step saves them yet.
-    if (Test-ModelBound $t) { throw 'Forge cannot save the end of this download.' }
+    if (Test-ModelBound $t) { Assert-ModelWriter $s $plan $claims }
     $now = Get-TransferPlan $t $claims
     if ($now.Action -notin 'download', 'restart' -or $now.Key -cne $plan.Key -or
         $now.Action -ne $plan.Action -or $now.Have -ne $plan.Have) { throw 'The part changed. Check the download again.' }
@@ -8318,7 +8381,7 @@ function Start-TransferPart($plan, $claims) {
     if ((Test-UserFileBlocked $work) -or (Get-TransferFacts $work) -or $id -ceq $now.Mark.Id) { throw 'Choose another folder.' }
     $a = [pscustomobject]@{
         Target = $t; Work = $work; Id = $id; Claims = $claims; Before = $now.Mark; Mark = $null
-        Offset = $now.Have; Prepared = $null; Facts = $null
+        Offset = $now.Have; Prepared = $null; Facts = $null; Saved = $null
     }
     $saved = $null
     Assert-ModelFiles $t
@@ -8333,7 +8396,7 @@ function Start-TransferPart($plan, $claims) {
                 $saved = [IO.Path]::Combine($t.Dir, "$id.forge-kept")
                 Move-TransferFile $t.Part $saved $now.Facts $move $t.Accepted.Part
             } else { Register-TransferWork $a }
-            if (-not (Test-TransferClaim $t $claims) -or (Read-TransferMark $t.Root $t.Path).Seal -cne $a.Mark.Seal -or
+            if (-not (Test-TransferClaim $t $claims) -or (Read-TransferMark $t.Root $t.Path '' $t).Seal -cne $a.Mark.Seal -or
                 (Get-TransferFacts $t.Part)) { throw 'The claim changed.' }
             $empty = [IO.File]::Open($work, 'CreateNew', 'ReadWrite', 'None')
             try {
@@ -8345,7 +8408,7 @@ function Start-TransferPart($plan, $claims) {
     } catch {
         $mark = $a.Mark
         try {
-            if (-not $mark -or -not (Test-TransferClaim $t $claims) -or (Read-TransferMark $t.Root $t.Path).Seal -cne $mark.Seal) { throw 'The claim changed.' }
+            if (-not $mark -or -not (Test-TransferClaim $t $claims) -or (Read-TransferMark $t.Root $t.Path '' $t).Seal -cne $mark.Seal) { throw 'The claim changed.' }
             $restored = -not $move.Moved
             if ($saved -and $move.Confirmed -and -not (Get-TransferFacts $t.Part)) {
                 Move-TransferFile $saved $t.Part $now.Facts @{} $move.Proof
@@ -8378,9 +8441,10 @@ function Assert-PreparedTransfer($s, $claims, $index) {
 }
 
 # Call only before a launch or after the exact writer has exited. An uncertain end leaves the mark alone.
-function Complete-TransferPart($attempt, [switch]$BeforeStart, $writerProof = $null) {
+function Complete-TransferPart($attempt, [switch]$BeforeStart, $writerProof = $null, [string]$prefix = '') {
     try {
         $t = $attempt.Target
+        $bound = Test-ModelBound $t
         if (-not (Test-TransferClaim $t $attempt.Claims) -or
             $attempt.Work -cne [IO.Path]::Combine($t.Dir, "$($attempt.Id).forge-work")) { return $false }
         $now = Get-TransferPlan $t $attempt.Claims
@@ -8393,16 +8457,20 @@ function Complete-TransferPart($attempt, [switch]$BeforeStart, $writerProof = $n
         if ($BeforeStart) {
             if (-not $attempt.Prepared -or $facts.Key -cne $attempt.Facts.Key) { return $false }
             $prior = $attempt.Prepared
-        } elseif ($t.Final) {
+        } elseif ($writerProof -or $t.Final -or $bound) {
             if (-not $writerProof -or -not $writerProof.Matches($attempt.Work)) { return $false }
             $prior = $writerProof
         }
+        $sealed = Get-ModelMarkFacts $t $facts $prior $prefix
+        # A record that cannot be made stops this before the file gets its name back.
+        if ($bound) { $null = ConvertTo-TransferJson $t $attempt.Id 'stable' $sealed.Size $sealed.Written $sealed.Created $sealed.File $sealed.Prefix }
         Move-TransferFile $attempt.Work $t.Part $facts $receipt $prior
         $after = Get-TransferFacts $t.Part
         if (-not $receipt.Confirmed -or $after.Key -cne $facts.Key -or -not $receipt.Proof.Matches($t.Part) -or
-            -not (Test-TransferClaim $t $attempt.Claims) -or (Read-TransferMark $t.Root $t.Path).Seal -cne $attempt.Mark.Seal) { return $false }
+            -not (Test-TransferClaim $t $attempt.Claims) -or (Read-TransferMark $t.Root $t.Path '' $t).Seal -cne $attempt.Mark.Seal) { return $false }
         if ($t.Accepted) { $t.Accepted.Part = $receipt.Proof }
-        $null = Set-TransferMark $t $attempt.Claims $now.Mark $attempt.Id 'stable' $facts
+        $mark = Set-TransferMark $t $attempt.Claims $now.Mark $attempt.Id 'stable' $sealed
+        if ($bound) { $attempt.Saved = @{ Seal = $mark.Seal; Proof = $receipt.Proof } }
         return $true
     } catch { return $false }
 }
@@ -11532,6 +11600,10 @@ function Get-DetailSource($detail, [switch]$Files) {
     return ConvertTo-Json -InputObject $source -Depth 8 -Compress -ErrorAction Stop
 }
 
+# This notice belongs to the model that a click could not download. It goes away when the full details of that model arrive.
+$script:missingRevision = 'Hugging Face did not give the full revision of this model, so the download did not start. Select the model again to ask for it.'
+$script:missingRevisionRepo = ''
+
 # Keeps the details of a model, or why they could not be read. A failure never goes into hfCache:
 # a new selection asks again, and after a 429 the background requests wait one minute.
 function Receive-Detail($a, [string]$repo, [switch]$Background) {
@@ -11556,6 +11628,11 @@ function Receive-Detail($a, [string]$repo, [switch]$Background) {
             $script:dl.Next = @{ Detail = $d }
         } else { $script:hfCache[$repo] = $d }
         [void]$script:hfFail.Remove($repo)
+        if ((Test-HfRevision $d.Revision) -and $repo -ceq $script:missingRevisionRepo -and $repo -ceq $script:mSelected -and
+            $ui.ModelsText.Text -ceq $script:missingRevision) {
+            $script:missingRevisionRepo = ''
+            Set-ModelsStatus ''
+        }
         return
     }
     if ($a.Code -eq 429) {
@@ -11604,6 +11681,13 @@ function Get-ListState([string]$repo, $hw) {
     if ($d) { $best = Get-BestFit $d.Models $hw; if ($best) { return $best.State } else { return 'too large' } }
     if ($script:hfFail.ContainsKey($repo)) { return 'not readable' }
     return '...'
+}
+
+# A 429 brings nothing new about a model. When its details are on the page already, a new drawing would only replace the same
+# controls, and a question that is open would lose its button.
+function Test-DetailKept($a, [string]$repo) {
+    $draw = $script:mExcerpt.Tag
+    return [bool]($a.Code -eq 429 -and $repo -ceq $script:mShown -and $draw -and (Test-ModelDrawCurrent $draw))
 }
 
 # the right side for the selected model: its details, why they could not be read, or a wait
@@ -12011,7 +12095,12 @@ function Select-Model([string]$key) {
     if (-not (Test-HfRevision $script:hfCache[$key].Revision)) {
         # a new selection asks again, also after a failure or an answer without the full commit
         [void]$script:hfFail.Remove($key)
-        Start-HfJob 'detail' "$($script:hfSite)/api/models/$key`?blobs=true" { param($a, $repo) Receive-Detail $a $repo; Show-SelectedDetail $repo; Update-ModelsView } $key
+        Start-HfJob 'detail' "$($script:hfSite)/api/models/$key`?blobs=true" {
+            param($a, $repo)
+            Receive-Detail $a $repo
+            if (-not (Test-DetailKept $a $repo)) { Show-SelectedDetail $repo }
+            Update-ModelsView
+        } $key
     }
     if (-not $script:hfReadme.ContainsKey($key)) {
         [void]$script:hfReadmeFail.Remove($key)
@@ -12618,7 +12707,7 @@ function Assert-ModelPublication($dl, $catalog, $moved) {
             (Get-TransferFacts $c.Final).Key -cne $c.Facts.Key -or (Get-TransferFacts $c.Part) -or
             (Get-TransferFacts $c.Old).Key -cne $c.Installed.Key -or (Get-TransferFacts $c.Target.Marker)) { throw $changed }
         if ($move.Retired -and (-not $move.Record.Confirmed -or -not $move.Record.Proof.Matches($move.Retired) -or
-            (Read-TransferMark $c.Target.Root $c.Final $move.Retired).Seal -cne $c.Mark.Seal)) { throw $changed }
+            (Read-TransferMark $c.Target.Root $c.Final $move.Retired $c.Target).Seal -cne $c.Mark.Seal)) { throw $changed }
     }
 }
 
@@ -12665,7 +12754,7 @@ function Complete-ModelSwap($dl) {
             if (-not (Test-TransferClaim $t $dl.Transfer.Claims)) { throw 'The file claim changed.' }
             if ($c.Mark) {
                 $m.Proof = Get-TransferFacts $t.Marker
-                if ($c.Mark.Phase -cne 'stable' -or (Read-TransferMark $t.Root $c.Final).Seal -cne $c.Mark.Seal) { throw 'The record changed.' }
+                if ($c.Mark.Phase -cne 'stable' -or (Read-TransferMark $t.Root $c.Final '' $t).Seal -cne $c.Mark.Seal) { throw 'The record changed.' }
                 $retired = [IO.Path]::Combine($t.Dir, [guid]::NewGuid().ToString('N') + '.forge-retired')
                 $m.Retired = $retired
                 Move-TransferFile $t.Marker $retired $m.Proof $m.Record $t.Accepted.Record
@@ -12687,9 +12776,9 @@ function Complete-ModelSwap($dl) {
             if (-not $m.Record.Moved) { continue }
             try {
                 if (-not (Test-TransferClaim $c.Target $dl.Transfer.Claims) -or
-                    (Read-TransferMark $c.Target.Root $c.Final $m.Retired).Seal -cne $c.Mark.Seal) { throw 'The record changed.' }
+                    (Read-TransferMark $c.Target.Root $c.Final $m.Retired $c.Target).Seal -cne $c.Mark.Seal) { throw 'The record changed.' }
                 Restore-ModelMove $m.Record $m.Retired $c.Target.Marker $m.Proof
-                if ((Read-TransferMark $c.Target.Root $c.Final).Seal -cne $c.Mark.Seal) { throw 'Check the restored record.' }
+                if ((Read-TransferMark $c.Target.Root $c.Final '' $c.Target).Seal -cne $c.Mark.Seal) { throw 'Check the restored record.' }
             } catch { $lost++ }
         }
         for ($i = $moved.Count - 1; $i -ge 0; $i--) {
@@ -12729,7 +12818,7 @@ function Complete-ModelSwap($dl) {
                 if ($path -ceq $m.Retired) {
                     $cleanup = $m.Record
                     if ((Get-TransferFacts $path).Key -cne $m.Proof.Key -or
-                        (Read-TransferMark $c.Target.Root $c.Final $path).Seal -cne $c.Mark.Seal) { throw 'The record changed.' }
+                        (Read-TransferMark $c.Target.Root $c.Final $path $c.Target).Seal -cne $c.Mark.Seal) { throw 'The record changed.' }
                 } else {
                     $cleanup = $m.Old
                     if ((Get-TransferFacts $path).Key -cne $c.Installed.Key) { throw 'The backup changed.' }
@@ -12774,7 +12863,8 @@ function Start-ModelDownload($model, [string]$repo, [switch]$Confirmed, $View = 
     if (-not $files.Count) { Set-ModelsStatus "$($model.Name) is on this computer already."; return }
     # Without the full commit nobody can tell which files the addresses give. Refuse before the question, the folder and the claims.
     if (-not (Test-HfRevision $fs.Revision)) {
-        Set-ModelsStatus 'Hugging Face did not give the full revision of this model, so the download did not start. Select the model again to ask for it.'
+        $script:missingRevisionRepo = $repo
+        Set-ModelsStatus $script:missingRevision
         return
     }
     $problem = Get-TransferVolumeProblem $dir
@@ -13132,7 +13222,7 @@ $script:newTransferJob = { [LlamaKillJob]::new() }
 $script:transferClock = { [Environment]::TickCount64 }
 
 function New-TransferOperation($claims, [scriptblock]$gate, [scriptblock]$settle) {
-    return [pscustomobject]@{ Claims = $claims; Gate = $gate; Settle = $settle; HintFailed = $false; UnsavedMismatch = $false; CleanupFailed = $false }
+    return [pscustomobject]@{ Claims = $claims; Gate = $gate; Settle = $settle; HintFailed = $false; UnsavedMismatch = $false; CleanupFailed = $false; Saved = @{} }
 }
 
 function Test-TransferStep($s) {
@@ -13161,8 +13251,56 @@ function Close-TransferRead($run) {
     }
 }
 
+# The worker in C# that computes the digest of a stopped model part. A check can put a stand-in here.
+$script:hashModelPrefix = { param($stream, [long]$offset, $cancel) [ModelMark]::HashPrefixAsync($stream, $offset, $cancel) }
+$script:partCheckProblem = 'Forge could not check the part. Close programs using it and check the folder.'
+
+# The record of a stopped model part needs the digest of all of its bytes. Reading a large part takes long, so a worker does it.
+# From here until just before the move, no program can write, rename or delete this file. Its proof comes before the first byte.
+function Start-ModelPrefix($run, $proof, [long]$offset) {
+    $hold = $null; $stream = $null
+    try {
+        $hold = [IO.File]::Open($run.Attempt.Work, 'Open', 'Read', 'Read')
+        $stream = [IO.File]::Open($run.Attempt.Work, 'Open', 'Read', 'Read')
+        if (-not $proof.MatchesHandle($hold.SafeFileHandle) -or -not $proof.MatchesHandle($stream.SafeFileHandle)) { throw 'The part changed.' }
+        Close-TransferRead $run
+        $run.ReadHold = $hold; $hold = $null
+        $cancel = [Threading.CancellationTokenSource]::new()
+        $task = & $script:hashModelPrefix $stream $offset $cancel.Token
+        if ($task -isnot [Threading.Tasks.Task]) { throw 'No worker.' }
+        # The worker closes its own file in every case.
+        $stream = $null
+        $run.Prefix = @{ Task = $task; Cancel = $cancel; Proof = $proof }
+    } catch { throw $script:partCheckProblem }
+    finally {
+        if ($stream) { $stream.Dispose() }
+        if ($hold) { $hold.Dispose() }
+    }
+}
+
+# The answer counts only for the file that the worker read. Nobody could change that file since then.
+function Receive-ModelPrefix($run) {
+    $state = $run.Prefix
+    $run.Prefix = $null
+    $digest = if ($state.Task.IsCompletedSuccessfully) { $state.Task.Result }
+    if ($digest -isnot [string] -or $digest -cnotmatch '^[0-9a-f]{64}\z' -or -not $run.ReadHold -or
+        -not $state.Proof.MatchesHandle($run.ReadHold.SafeFileHandle) -or -not $state.Proof.Matches($run.Attempt.Work)) {
+        throw $script:partCheckProblem
+    }
+    return $state.Proof, $digest
+}
+
+# Take the check away from its writer first. A late answer then belongs to nobody, and the worker still closes its own file.
+function Stop-ModelPrefix($run) {
+    $state = $run.Prefix
+    if (-not $state) { return }
+    $run.Prefix = $null
+    try { $state.Cancel.Cancel() } catch { }
+}
+
 function Complete-TransferQueue($s, [int]$code) {
     if (-not (Test-TransferStep $s)) { return }
+    Stop-ModelPrefix $s.Run
     Close-TransferRead $s.Run
     Close-TransferJob $s.Run
     Close-TransferClaims $s.Transfer.Claims
@@ -13201,23 +13339,36 @@ function Get-TransferCheck($s) {
     return $now
 }
 
-# Only an observed exit or a known failure before launch can put a writer's bytes back.
+# Only an observed exit or a known failure before launch can put a writer's bytes back. A stopped part of a model waits here for
+# the digest of its bytes: then Run.Prefix is set, and a later poll goes on.
 function Save-TransferPart($s, [switch]$BeforeStart) {
-    if (-not $s.Run.Attempt) { return }
-    $proof = $null
-    if ($s.Transfer.Dataset) {
-        Assert-DatasetResult $s -Writing
-        if (-not $BeforeStart) {
-            # Growth is allowed only on the actual file that was ready at launch.
-            $a = $s.Run.Attempt
-            $facts = Get-TransferFacts $a.Work
-            $proof = [LlamaGui.MoveProof]::Capture($s.Run.ReadHold.SafeFileHandle, $facts.Size, $facts.Written, $facts.Created)
-            if (-not $proof -or -not $proof.Matches($a.Work)) { throw 'The download file changed. Check the folder before trying again.' }
+    $run = $s.Run; $a = $run.Attempt
+    if (-not $a) { return }
+    # While the worker reads, a poll only looks if it is done. It asks the disk nothing.
+    if ($run.Prefix -and -not $run.Prefix.Task.IsCompleted) { return }
+    if ($s.Transfer.Dataset) { Assert-DatasetResult $s -Writing }
+    elseif ($s.Transfer.Settle) { Assert-ModelMember $s -Settling -Writing }
+    $bound = Test-ModelBound $a.Target
+    $proof = $null; $prefix = ''
+    if ($BeforeStart) {
+        # No program wrote to this file, so the record of a model gets the digest of no bytes.
+        if ($bound) { $prefix = Get-TransferHash '' }
+    } elseif ($run.Prefix) {
+        $proof, $prefix = Receive-ModelPrefix $run
+    } else {
+        # Growth is allowed only on the actual file that was ready at launch.
+        $facts = Get-TransferFacts $a.Work
+        if ($facts -and $run.ReadHold) {
+            $proof = [LlamaGui.MoveProof]::Capture($run.ReadHold.SafeFileHandle, $facts.Size, $facts.Written, $facts.Created)
         }
-        Close-TransferRead $s.Run
-    } elseif ($s.Transfer.Settle) { Assert-ModelMember $s -Settling -Writing }
-    if (-not (Complete-TransferPart $s.Run.Attempt -BeforeStart:$BeforeStart -writerProof $proof)) { throw 'Forge could not restore the part. Check the files or choose another folder.' }
-    $s.Member.Plan = Get-TransferPlan $s.Run.Attempt.Target $s.Transfer.Claims
+        if (-not $proof -or -not $proof.Matches($a.Work)) { throw 'The download file changed. Check the folder before trying again.' }
+        # The checksum of the whole file decides about a full part, so only a shorter one gets a digest here.
+        if ($bound -and $facts.Size -lt $a.Target.Size) { Start-ModelPrefix $run $proof $facts.Size; return }
+    }
+    Close-TransferRead $run
+    if (-not (Complete-TransferPart $a -BeforeStart:$BeforeStart -writerProof $proof -prefix $prefix)) { throw 'Forge could not restore the part. Check the files or choose another folder.' }
+    if ($a.Saved) { $s.Transfer.Saved[$a.Target.Path] = $a.Saved }
+    $s.Member.Plan = Get-TransferPlan $a.Target $s.Transfer.Claims
     if ($s.Transfer.Settle) { & $s.Transfer.Settle $s }
 }
 
@@ -13225,7 +13376,7 @@ function Start-TransferStep($s) {
     $op = $s.Transfer
     $script:step = $s
     $run = $s.Run = [pscustomobject]@{
-        Runner = $null; Child = $null; Attempt = $null; Job = $null; Queue = $null; ReadHold = $null; InputProof = $null
+        Runner = $null; Child = $null; Attempt = $null; Job = $null; Queue = $null; ReadHold = $null; Prefix = $null; InputProof = $null
         Starting = $true; Failed = $false; StopSent = $false; DrainAt = $null; Count = 0; Digest = ''
     }
     $called = $false
@@ -13237,7 +13388,7 @@ function Start-TransferStep($s) {
         if ($s.Writer) {
             $index = [array]::IndexOf($s.Args, '--output')
             if ($index -lt 0 -or $index + 1 -ge $s.Args.Length) { throw 'Missing output.' }
-            $run.Attempt = Start-TransferPart $s.Member.Plan $op.Claims
+            $run.Attempt = Start-TransferPart $s.Member.Plan $op.Claims $s
             $s.Args[$index + 1] = $run.Attempt.Work
             try {
                 $run.Job = & $script:newTransferJob
@@ -13263,12 +13414,10 @@ function Start-TransferStep($s) {
         if (-not (Test-TransferStep $s) -or $script:taskCancel) { throw 'The download stopped.' }
         if ($s.Writer) {
             Assert-PreparedTransfer $s $op.Claims $index
-            if ($op.Dataset) {
-                # Keep an identity across the write. This does not prevent a writer or a rename.
-                $a = $run.Attempt
-                $run.ReadHold = [IO.File]::Open($a.Work, 'Open', 'Read', 'ReadWrite, Delete')
-                if (-not $a.Prepared.MatchesHandle($run.ReadHold.SafeFileHandle)) { throw 'The prepared file changed.' }
-            }
+            # Keep an identity across the write. This does not prevent a writer or a rename.
+            $a = $run.Attempt
+            $run.ReadHold = [IO.File]::Open($a.Work, 'Open', 'Read', 'ReadWrite, Delete')
+            if (-not $a.Prepared.MatchesHandle($run.ReadHold.SafeFileHandle)) { throw 'The prepared file changed.' }
         }
         $called = $true
         try { $r.Start($s.Exe, [string[]]$s.Args, $s.Cwd, '', $s.Env) }
@@ -13363,11 +13512,20 @@ function Update-TransferStep($s) {
     if ($exited -isnot [bool] -or -not $exited) { return }
     Close-TransferJob $run
     $code = -1
-    if (-not $run.Failed -and [object]::ReferenceEquals($run.Child, $r.P) -and [object]::ReferenceEquals($run.Queue, $r.TaggedLines)) {
+    $same = [object]::ReferenceEquals($run.Child, $r.P) -and [object]::ReferenceEquals($run.Queue, $r.TaggedLines)
+    if (-not $run.Failed -and $same) {
         try { $exit = $run.Child.ExitCode; if ($exit -is [int]) { $code = $exit } } catch { }
     }
     try {
-        if ($s.Writer) { Save-TransferPart $s }
+        if ($s.Writer) {
+            # Another child or queue proves nothing about the writer of a model that started, so its bytes stay private.
+            if (-not $same -and $s.Transfer.Settle -and -not $s.Transfer.Dataset) {
+                throw 'Forge could not confirm the end of the download. This file may have to start again.'
+            }
+            Save-TransferPart $s
+            # The claim and this step stay until the worker has read the stopped part.
+            if ($run.Prefix) { return }
+        }
         if ($script:taskCancel -or $code -ne 0) { Complete-TransferQueue $s $code; return }
         if (-not $s.Writer) {
             # Each reader must reach its end. Poll on the task timer and read the tail after both ends.
@@ -13395,7 +13553,7 @@ function Update-TransferStep($s) {
                 $kept = [IO.Path]::Combine($p.Target.Dir, [guid]::NewGuid().ToString('N') + '.forge-kept')
                 $rejected = $null
                 try {
-                    $rejected = Set-TransferMark $p.Target $s.Transfer.Claims $p.Mark ([guid]::NewGuid().ToString('N')) 'rejected' $p.Facts
+                    $rejected = Set-TransferMark $p.Target $s.Transfer.Claims $p.Mark ([guid]::NewGuid().ToString('N')) 'rejected' (Get-ModelMarkFacts $p.Target $p.Facts $run.InputProof)
                 } catch {
                     # Without a previous record, moving the part alone loses the restart notice.
                     # Try creation once more only after proving the same unmarked input.
@@ -13404,7 +13562,7 @@ function Update-TransferStep($s) {
                             Assert-CheckedMember $s
                             $fresh = Get-TransferCheck $s
                             if (-not $fresh.Mark) {
-                                $rejected = Set-TransferMark $p.Target $s.Transfer.Claims $null ([guid]::NewGuid().ToString('N')) 'rejected' $p.Facts
+                                $rejected = Set-TransferMark $p.Target $s.Transfer.Claims $null ([guid]::NewGuid().ToString('N')) 'rejected' (Get-ModelMarkFacts $p.Target $p.Facts $run.InputProof)
                             }
                         } catch { $rejected = $null }
                     }
@@ -14247,13 +14405,22 @@ function Hide-QuitNotice {
     $ui.QuitNotice.Tag = $null
 }
 
+# The question names what still runs. The text of the page comes back when the notice goes away.
+function Set-QuitText($pending) {
+    $text = if ($pending.Owner.Dataset -and -not $pending.Step.Writer) {
+        'Forge could not stop the download. The dataset file check is still running.'
+    } elseif ($pending.Step.Run.Prefix) {
+        'The download has stopped. Forge still checks the part. If you quit now, this file must start again.'
+    }
+    if (-not $text -or $ui.QuitMessage.Text -ceq $text) { return }
+    if (-not $pending.OriginalText) { $pending.OriginalText = $ui.QuitMessage.Text }
+    $ui.QuitMessage.Text = $text
+}
+
 function Show-QuitNotice($pending) {
     if (-not (Test-QuitOwner $pending)) { return }
     $pending.Offered = $true
-    if ($pending.Owner.Dataset -and -not $pending.Step.Writer) {
-        if (-not $pending.OriginalText) { $pending.OriginalText = $ui.QuitMessage.Text }
-        $ui.QuitMessage.Text = 'Forge could not stop the download. The dataset file check is still running.'
-    }
+    Set-QuitText $pending
     $ui.QuitNotice.Tag = $pending
     $ui.QuitNotice.Visibility = 'Visible'
     [void]$ui.KeepWaitingBtn.Focus()
@@ -14272,6 +14439,7 @@ function Update-DownloadQuit($pending, [switch]$Force) {
             if ((& $script:transferClock) - $pending.Since -lt 30000) { return }
             if (-not $Force) {
                 if (-not $pending.Offered) { Show-QuitNotice $pending }
+                elseif (-not $pending.Owner.Dataset -and [object]::ReferenceEquals($ui.QuitNotice.Tag, $pending)) { Set-QuitText $pending }
                 return
             }
             if (-not [object]::ReferenceEquals($ui.QuitNotice.Tag, $pending)) { return }
@@ -26460,7 +26628,8 @@ if ($SelfTest) {
                 if ($this.Output -and -not $this.Output.StartsWith(($log.Root + '\'), [StringComparison]::OrdinalIgnoreCase)) { throw 'Unexpected writer folder.' }
                 $a = $script:step.Run.Attempt
                 $this.Registered = $a -and $a.Work -ceq $this.Output -and
-                    (Read-TransferMark $a.Target.Root $a.Target.Path).Id -ceq $a.Id -and (Test-TransferClaim $a.Target $a.Claims)
+                    (Read-TransferMark $a.Target.Root $a.Target.Path '' $a.Target).Id -ceq $a.Id -and (Test-TransferClaim $a.Target $a.Claims)
+                if ($log.AtWriterStart) { & $log.AtWriterStart $script:step }
             }
             if ($log.Fault -eq 'unstarted') {
                 $log.Passive = [Diagnostics.Process]::new()
@@ -26536,6 +26705,7 @@ if ($SelfTest) {
             } catch {
                 Assert-Check $false "the download case reaches its end (MQ-launch-error, phase $($log.Phase), line $($_.InvocationInfo.ScriptLineNumber), type $($_.Exception.GetType().Name))"
             } finally {
+                if ($script:step.Run.ReadHold) { $script:step.Run.ReadHold.Dispose() }
                 foreach ($owned in $script:activeTransfer, $log.Owned) {
                     if ($owned -and $owned.Claims) { Close-TransferClaims $owned.Claims }
                 }
@@ -28845,6 +29015,213 @@ if ($SelfTest) {
             Assert-Check (-not $did.Count -and $changed.Count -eq 104 -and $exact -eq 3) "a model target counts only as Forge makes it, each value with its type (ModelRecord-target, $($did.Count) of $($changed.Count) changed ones did something [$($did -join '; ')], exact ones $exact of 3)"
         }
 
+        # Count the names while the lock is open too. The root is the other possible folder for a temporary record.
+        function Test-CheckMarkNames([string[]]$names = @()) {
+            $files = [IO.Directory]::GetFiles($dir)
+            if ($files.Length -ne $names.Length -or [IO.Directory]::GetFiles($root).Length) { return $false }
+            foreach ($name in $names) { if (-not $files.Contains($name)) { return $false } }
+            return $true
+        }
+
+        function Get-CheckMarkId($file) {
+            $h = $file.SafeFileHandle; $times = [ForgeCheckFolder]::Times($h)
+            $proof = [LlamaGui.MoveProof]::Capture($h, $file.Length, $times[0], $times[1])
+            if (-not $proof) { throw 'Cannot identify the open record.' }
+            return $proof.FileId
+        }
+
+        function Test-CheckMarkBytes($path, $id, [byte[]]$want) {
+            if ((Test-UserFileBlocked $path) -or -not [IO.Path]::GetDirectoryName($path).Equals($dir) -or -not [IO.File]::Exists($path)) { return $false }
+            $file = [IO.File]::Open($path, 'Open', 'Read', 'None')
+            try {
+                if ($file.Length -ne $want.Length -or $id -cne (Get-CheckMarkId $file)) { return $false }
+                $bytes = [byte[]]::new($want.Length)
+                $file.ReadExactly($bytes, 0, $bytes.Length)
+                return [Convert]::ToHexString($bytes).Equals([Convert]::ToHexString($want))
+            } finally { $file.Dispose() }
+        }
+
+        Invoke-WithTransferRunner {
+            $log.Phase = 'changed lock'
+            $t = New-CheckModelTarget
+            $t.Lock = Join-Path $dir 'other.gguf.forge-lock'
+            $claims = $null; $refused = $false
+            try {
+                try { $claims = Open-TransferClaims @($t) } catch { $refused = $true }
+                $live = [IO.Directory]::GetFiles($dir)
+                $other = $live.Contains($t.Lock)
+                $opened = $null -ne $claims -and $claims[$final].CanWrite
+            } finally { Close-TransferClaims $claims }
+            Assert-Check ($refused -and -not $opened -and -not $live.Length -and (Test-CheckMarkNames)) "a changed lock opens no file (ModelRecord-lock, open $opened, other name $other, live files $($live.Length))"
+        }
+
+        Invoke-WithTransferRunner {
+            $log.Phase = 'direct save and removal'
+            $t = New-TransferTarget $root $final $repo $item.Rel 40 $sha 'small' $model
+            $v = New-CheckModelValues $t 'writing'; $text = Get-CheckModelText $v
+            $bytes = [Text.Encoding]::UTF8.GetBytes($text)
+            $claims = Open-TransferClaims @($t)
+            try {
+                $stale = $claims.Clone()
+                $empty = (Test-CheckMarkNames @($t.Lock)) -and $claims[$final].CanWrite -and $claims[$final].Name.Equals($t.Lock)
+                $mark = Write-TransferMark $t $claims $null (Get-CheckWrapped $text)
+                $id = (Get-CheckIdentity $t.Marker).FileId
+                $saved = (Test-CheckMarkNames @($t.Lock, $t.Marker)) -and (Test-CheckMarkBytes $t.Marker $id $bytes) -and
+                    $text.Equals($mark.Text) -and $text.Equals((Read-TransferMark $root $final '' $t).Text)
+            } finally { Close-TransferClaims $claims }
+            $t = New-CheckModelTarget
+            $v.Id = 'a' * 32; $next = Get-CheckModelText $v
+            $denied = 0
+            try { $null = Write-TransferMark $t $stale $mark $next } catch { $denied++ }
+            $kept = (Test-CheckMarkNames @($t.Marker)) -and (Test-CheckMarkBytes $t.Marker $id $bytes)
+            try { Remove-TransferMark $t $stale $mark } catch { $denied++ }
+            $still = (Test-CheckMarkNames @($t.Marker)) -and (Test-CheckMarkBytes $t.Marker $id $bytes)
+            Assert-Check (-not $stale[$final].CanWrite -and $denied -eq 2 -and $kept -and $still) "a closed claim cannot replace or remove the record (ModelRecord-stale, refused $denied of 2, kept $kept and $still)"
+            $claims = Open-TransferClaims @($t)
+            try {
+                $second = Write-TransferMark $t $claims $mark $next
+                $replaced = $next.Equals($second.Text) -and (Test-CheckMarkBytes $t.Marker (Get-CheckIdentity $t.Marker).FileId ([Text.Encoding]::UTF8.GetBytes($next)))
+                Remove-TransferMark $t $claims $second
+                $gone = Test-CheckMarkNames @($t.Lock)
+            } finally { Close-TransferClaims $claims }
+            Assert-Check ($empty -and $saved -and $replaced -and $gone -and (Test-CheckMarkNames)) "a direct save, replacement and removal use only the claimed names (ModelRecord-direct, absent $empty, saved $saved, replaced $replaced, removed $gone)"
+        }
+
+        function New-CheckEmptySetTable($bound) {
+            $table = @{}
+            foreach ($p in $bound.PSObject.Properties) { $table[$p.Name] = $p.Value }
+            $table['Set'] = $null
+            return $table
+        }
+
+        # Each attempt starts without the original record. A failed read after a move can still leave the bytes behind.
+        foreach ($attempt in 'marker', 'replace', 'remove', 'path', 'dir', 'prior', 'text', 'list', 'table') {
+            Invoke-WithTransferRunner {
+                $log.Phase = "direct record $attempt"
+                $t = New-CheckModelTarget; $changed = $t.PSObject.Copy()
+                $text = Get-CheckModelText (New-CheckModelValues $t 'writing')
+                $other = Join-Path $dir 'other.gguf.forge-part'
+                $before = $null; $names = @(); $keep = $attempt -in 'replace', 'remove'
+                if ($keep) {
+                    if (Test-UserFileBlocked $other) { throw 'Unsafe record name.' }
+                    $names = @($other); $bytes = [byte[]](0, 255, 3, 8)
+                    $file = [IO.File]::Open($other, 'CreateNew', 'ReadWrite', 'None')
+                    try { $file.Write($bytes, 0, $bytes.Length); $file.Flush(); $id = Get-CheckMarkId $file }
+                    finally { $file.Dispose() }
+                    if (-not (Test-CheckMarkBytes $other $id $bytes)) { throw 'The other file changed.' }
+                }
+                if ($keep -or $attempt -eq 'prior') { $before = [pscustomobject]@{ Id = 'b' * 32 } }
+                if ($keep) { $changed.Marker = $other }
+                $label = switch ($attempt) {
+                    'marker' { $changed.Marker = $other; 'a changed marker creates no file' }
+                    'replace' { 'a prior without a seal cannot replace the other file' }
+                    'remove' { 'a prior without a seal cannot remove the other file' }
+                    # The claim table and the place ignore case. The file name of the model does not.
+                    'path' { $changed.Path = Join-Path $dir 'Small.gguf'; 'a change of path case cannot save a record' }
+                    'dir' { $changed.Dir = $root; 'a changed folder cannot save a record' }
+                    'prior' { 'a prior without a seal cannot stand for an absent record' }
+                    'text' { $text += 'x'; 'a bad seal leaves no record' }
+                    'list' { $text = @($text); 'a list of one text leaves no record' }
+                    'table' {
+                        $changed = New-CheckEmptySetTable $t
+                        $old = New-TransferTarget $root $final $repo $item.Rel 40L $sha 'small'
+                        $json = ConvertTo-TransferJson $old ('b' * 32) 'writing' 0L 0L 0L
+                        $text = $json + "`n" + (Get-TransferHash $json)
+                        'a table with an empty Set cannot write an older record directly'
+                    }
+                }
+                $claims = Open-TransferClaims @($t)
+                try {
+                    $ready = (Test-TransferClaim $t $claims) -and (Test-CheckMarkNames ($names + $t.Lock))
+                    $refused = $false
+                    try {
+                        if ($attempt -eq 'remove') { Remove-TransferMark $changed $claims $before }
+                        else { $null = Write-TransferMark $changed $claims $before $text }
+                    } catch { $refused = $true }
+                    $live = Test-CheckMarkNames ($names + $t.Lock)
+                } finally { Close-TransferClaims $claims }
+                $files = [IO.Directory]::GetFiles($dir)
+                $preserved = [int]($keep -and (Test-CheckMarkBytes $other $id $bytes))
+                $safe = $ready -and $refused -and $live -and (Test-CheckMarkNames $names) -and $preserved -eq $names.Length
+                Assert-Check $safe "$label (ModelRecord-direct-$attempt, ready $ready, refused $refused, files $($files.Length), original $($files.Contains($t.Marker)), other $($files.Contains($other)), preserved $preserved of $($names.Length))"
+            }
+        }
+
+        # Only an absent record has no prior. Another empty value is a wrong prior, and so is a copy of the right record.
+        Invoke-WithTransferRunner {
+            $log.Phase = 'a prior that is no record'
+            $t = New-CheckModelTarget
+            $v = New-CheckModelValues $t 'writing'; $text = Get-CheckModelText $v
+            $v.Id = 'a' * 32; $next = Get-CheckModelText $v
+            $claims = Open-TransferClaims @($t)
+            $refused = 0
+            try {
+                foreach ($wrong in '', @(), $false, 0) { try { $null = Write-TransferMark $t $claims $wrong $text } catch { $refused++ } }
+                $none = Test-CheckMarkNames @($t.Lock)
+                $mark = Write-TransferMark $t $claims $null $text
+                $id = (Get-CheckIdentity $t.Marker).FileId
+                $copy = [pscustomobject]@{ Id = $mark.Id; Seal = $mark.Seal; Text = $mark.Text }
+                foreach ($wrong in '', @(), $false, 0, $copy) {
+                    try { $null = Write-TransferMark $t $claims $wrong $next } catch { $refused++ }
+                    try { Remove-TransferMark $t $claims $wrong } catch { $refused++ }
+                }
+                $kept = (Test-CheckMarkNames @($t.Lock, $t.Marker)) -and (Test-CheckMarkBytes $t.Marker $id ([Text.Encoding]::UTF8.GetBytes($text)))
+            } finally { Close-TransferClaims $claims }
+            Assert-Check ($refused -eq 14 -and $none -and $kept) "only an absent record needs no prior, and a copy of a record is none (ModelRecord-direct-absent, refused $refused of 14, empty $none, kept $kept)"
+        }
+
+        Invoke-WithTransferRunner {
+            $log.Phase = 'empty set in a table'
+            $table = New-CheckEmptySetTable (New-CheckModelTarget)
+            $old = New-TransferTarget $root $final $repo $item.Rel 40L $sha 'small'
+            $claims = Open-TransferClaims @($old)
+            try {
+                $empty = (Get-TransferPlan $table $claims).Action
+                $plain = (Get-TransferPlan $old $claims).Action
+                $mark = Set-TransferMark $old $claims $null ('a' * 32) 'writing' $null
+                $real = Read-TransferMark $root $final '' $old
+                $legacy = $plain -eq 'download' -and $real.Format -ceq 'Forge1' -and $real.Text.Equals($mark.Text) -and
+                    (Get-TransferPlan $old $claims).Action -eq 'restart' -and (Test-CheckMarkNames @($old.Lock, $old.Marker))
+                Remove-TransferMark $old $claims $real
+                Assert-Check ($legacy -and (Test-CheckMarkNames @($old.Lock))) 'a target without a model saves, reads and removes its older record (ModelRecord-direct-legacy)'
+
+                $mark = Set-TransferMark $old $claims $null ('a' * 32) 'writing' $null
+                $id = (Get-CheckIdentity $old.Marker).FileId; $bytes = [Text.Encoding]::UTF8.GetBytes($mark.Text)
+                $present = (Get-TransferPlan $table $claims).Action
+                $read = try { [bool](Read-TransferMark $root $final '' $table) } catch { $false }
+                $removed = $false
+                try { Remove-TransferMark $table $claims $mark; $removed = $true } catch { }
+                $kept = (Test-CheckMarkNames @($old.Lock, $old.Marker)) -and (Test-CheckMarkBytes $old.Marker $id $bytes)
+                if ($kept) { Remove-TransferMark $old $claims $mark }
+                $absent = Test-CheckMarkNames @($old.Lock)
+                $wrote = try { [bool](Set-TransferMark $table $claims $null ('b' * 32) 'writing' $null) } catch { $false }
+            } finally { Close-TransferClaims $claims }
+            $left = [IO.Directory]::GetFiles($dir).Length
+            $blocked = $empty -eq 'blocked' -and $present -eq 'blocked' -and -not $read -and -not $removed -and $kept -and $absent -and -not $wrote -and (Test-CheckMarkNames)
+            Assert-Check $blocked "a table with an empty Set gets no older plan or record (ModelRecord-empty-set, plans $empty and $present, read $read, removed $removed, kept $kept, wrote $wrote, files $left)"
+        }
+
+        # A list hides the empty Set of its one target. It is no target of an older record either.
+        Invoke-WithTransferRunner {
+            $log.Phase = 'empty set in a list'
+            $one = New-CheckModelTarget; $one.Set = $null; $list = @($one)
+            $old = New-TransferTarget $root $final $repo $item.Rel 40L $sha 'small'
+            $own = $null; $opened = $false
+            try { $own = Open-TransferClaims @(, $list); $opened = $true } catch { } finally { Close-TransferClaims $own }
+            $claims = Open-TransferClaims @($old)
+            try {
+                $empty = (Get-TransferPlan $list $claims).Action
+                $wrote = try { [bool](Set-TransferMark $list $claims $null ('b' * 32) 'writing' $null) } catch { $false }
+                $absent = Test-CheckMarkNames @($old.Lock)
+                $mark = Set-TransferMark $old $claims $null ('a' * 32) 'writing' $null
+                $read = try { [bool](Read-TransferMark $root $final '' $list) } catch { $false }
+                $removed = try { Remove-TransferMark $list $claims $mark; $true } catch { $false }
+                $kept = Test-CheckMarkNames @($old.Lock, $old.Marker)
+            } finally { Close-TransferClaims $claims }
+            $refused = -not $opened -and $empty -eq 'blocked' -and -not $wrote -and -not $read -and -not $removed
+            Assert-Check ($refused -and $absent -and $kept) "a target with an empty Set in a list gets no older plan or record (ModelRecord-empty-set-list, opened $opened, plan $empty, wrote $wrote, read $read, removed $removed, kept $kept)"
+        }
+
         Invoke-WithModelTransfer {
             $log.Phase = 'values of another type'
             $t = New-CheckModelTarget; $one = $script:hfCache[$repo].Models[0]
@@ -28994,6 +29371,94 @@ if ($SelfTest) {
                 if ($(try { [bool](New-TransferTarget $root (Join-Path $dir $f.name) $repo $f.rel $f.size $f.sha $big.Name $big) } catch { $false })) { $taken++ }
             }
             Assert-Check ($exact -eq 2 -and -not $taken) "each part names the whole split model, and a set with another order or a missing or double part is refused (ModelRecord-split, exact $exact of 2, taken $taken of 5)"
+        }
+
+        # Writes the record of each part and gives the names of the proven ones. A record counts only when this write made it: the write
+        # gives back the exact text, and the file with the identity of that write has the exact length and bytes. An error proves
+        # nothing, and after a failed write nothing is read, also when a file with that name is there.
+        function Get-CheckWrites($split, [string]$digest) {
+            foreach ($f in $split.Files) {
+                $claims = $null; $proven = $false
+                try {
+                    $t = New-TransferTarget $root (Join-Path $dir $f.name) $repo $f.rel $f.size $f.sha $split.Name $split
+                    $t | Add-Member NoteProperty Accepted @{ Installed = $null; Part = $null; Record = $null }
+                    $claims = Open-TransferClaims @($t)
+                    $mark = Set-TransferMark $t $claims $null ('b' * 32) 'writing' $null
+                    $text = Get-CheckModelText (New-CheckModelValues $t 'writing' $digest)
+                    $proven = $t.Accepted.Record -and $text.Equals($mark.Text) -and $mark.Rel.Equals($f.rel) -and $mark.Set.Equals($digest) -and
+                        (Test-CheckMarkBytes $t.Marker $t.Accepted.Record.FileId ([Text.Encoding]::UTF8.GetBytes($text)))
+                } catch { $proven = $false } finally { Close-TransferClaims $claims }
+                if ($proven) { $f.name }
+            }
+        }
+
+        # A publisher can write the word between the two numbers in another case. The list takes such parts as one model. The set
+        # has to take them too, with each name and path exactly as it came, but never with a part too few or in another order.
+        Invoke-WithModelTransfer {
+            $log.Phase = 'split model in another case'
+            $caseSet = 'd1c8ea68d716fd66eb5a13efbd0b527beb4780a080b169a489ad94a9006e4325'
+            $lowerSet = 'a3b9a2230315d0c0f61e5a2bf51ebe3a55558493bd92c44a38b66693dc53bad2'
+            $short = '0d5535e13cc9708d0ff0289af2fae27e564b6bcbcd9242f5140d96957744a517'
+            $caseRel = 'Q4/big-00001-OF-00002.gguf', 'Q4/big-00002-oF-00002.gguf'
+            $answer = Convert-HfDetail @{ id = $repo; sha = $commit; siblings = @(
+                    @{ rfilename = $caseRel[1]; size = 35; lfs = @{ sha256 = $short } }
+                    @{ rfilename = $caseRel[0]; size = 40; lfs = @{ sha256 = $sha } }) }
+            $script:hfCache[$repo] = $answer; $big = $answer.Models[0]
+            $all = @($big.Files)
+            $came = ($all | ForEach-Object { "$($_.name) $($_.rel) $($_.size) $($_.sha)" }) -join '|'
+            $listed = $answer.Models.Count -eq 1 -and $answer.Revision -ceq $commit -and $big.Name -ceq 'big' -and
+                $came -ceq "big-00001-OF-00002.gguf $($caseRel[0]) 40 $sha|big-00002-oF-00002.gguf $($caseRel[1]) 35 $short"
+            $alone = Convert-HfDetail @{ id = $repo; sha = $commit; siblings = @(@{ rfilename = $caseRel[1]; size = 35; lfs = @{ sha256 = $short } }) }
+            Assert-Check ($listed -and $alone.Repo -ceq $repo -and -not $alone.Models.Count) "the list keeps two parts in another case as they came and offers no single one of them (ModelRecord-split-list, listed $listed, alone $($alone.Models.Count))"
+
+            # The digest of the set, by both ways to it: with the model of the current answer, and with the constructor by itself.
+            function Get-CheckSets($files) {
+                $big.Files = $files; $f = $files[0]
+                try { (New-TransferTarget $root (Join-Path $dir $f.name) $repo $f.rel $f.size $f.sha $big.Name $big).Set.Digest } catch { }
+                try {
+                    $made = [ModelFile[]]@($files | ForEach-Object { [ModelFile]::new($_.name, $_.rel, $_.size, $_.sha) })
+                    [ModelSet]::new($repo, $commit, $big.Name, $made, $null).Digest
+                } catch { }
+            }
+            $lower = @($all | ForEach-Object {
+                    $n = $_.name.ToLowerInvariant()
+                    [pscustomobject]@{ name = $n; rel = "Q4/$n"; size = $_.size; sha = $_.sha }
+                })
+            $known = @(Get-CheckSets $lower)
+            Assert-Check (($known -join '|') -ceq "$lowerSet|$lowerSet") "the same two parts in lower case have their own set by both ways (ModelRecord-split-lower, sets $($known.Count) of 2)"
+
+            $sets = @(Get-CheckSets $all)
+            $big.Files = $all
+            $set = try { Get-ModelSet $repo $big } catch { $null }
+            $found = [bool]($set -and $set.Revision -ceq $commit -and $set.Find($caseRel[0]).Size -eq 40 -and $set.Find($caseRel[1]).Size -eq 35 -and
+                -not $set.Find($lower[0].rel) -and -not $set.Find($caseRel[0].Replace('Q4', 'q4')))
+            $exact = @(Get-CheckWrites $big $caseSet).Count
+            Assert-Check (($sets -join '|') -ceq "$caseSet|$caseSet" -and $found -and $exact -eq 2) "the set names two parts in another case exactly as they came (ModelRecord-split-case, sets $($sets.Count) of 2, found $found, records $exact of 2)"
+
+            $taken = 0
+            foreach ($f in $all) { $taken += @(Get-CheckSets @($f)).Count }
+            Assert-Check (-not $taken) "one of two parts in another case is not a whole model (ModelRecord-split-lone, taken $taken of 4)"
+
+            $odd = [pscustomobject]@{ name = 'big-00003-OF-00002.gguf'; rel = 'Q4/big-00003-OF-00002.gguf'; size = 35L; sha = $short }
+            $gap = @(1, 3 | ForEach-Object { [pscustomobject]@{ name = "big-0000$_-OF-00003.gguf"; rel = "Q4/big-0000$_-OF-00003.gguf"; size = 40L; sha = $sha } })
+            $taken = 0
+            foreach ($files in @($all[1], $all[0]), @($all[0], $all[0]), @($all[0], $all[1], $all[1]), @($all[0], $odd), $gap) {
+                $taken += @(Get-CheckSets $files).Count
+            }
+            Assert-Check (-not $taken) "parts in another case are refused in the wrong order, double, with another number or with one missing (ModelRecord-split-order, taken $taken of 10)"
+        }
+
+        # The same writes for two parts in lower case, which the set takes. A second write finds the records there, so none counts then.
+        Invoke-WithModelTransfer {
+            $log.Phase = 'records of a split model in a folder'
+            $lowerRel = 'Q4/big-00001-of-00002.gguf', 'Q4/big-00002-of-00002.gguf'
+            $answer = Convert-HfDetail @{ id = $repo; sha = $commit; siblings = @(
+                    @{ rfilename = $lowerRel[1]; size = 35; lfs = @{ sha256 = '0d5535e13cc9708d0ff0289af2fae27e564b6bcbcd9242f5140d96957744a517' } }
+                    @{ rfilename = $lowerRel[0]; size = 40; lfs = @{ sha256 = $sha } }) }
+            $script:hfCache[$repo] = $answer; $big = $answer.Models[0]
+            $first = @(Get-CheckWrites $big 'a3b9a2230315d0c0f61e5a2bf51ebe3a55558493bd92c44a38b66693dc53bad2')
+            $second = @(Get-CheckWrites $big 'a3b9a2230315d0c0f61e5a2bf51ebe3a55558493bd92c44a38b66693dc53bad2')
+            Assert-Check (($first -join '|') -ceq 'big-00001-of-00002.gguf|big-00002-of-00002.gguf' -and -not $second.Count) "each record comes from its own write, and one that was there does not count (ModelRecord-split-lower-record, records $($first.Count) of 2, again $($second.Count))"
         }
 
         Invoke-WithModelTransfer {
@@ -30768,6 +31233,7 @@ if ($SelfTest) {
                 $ui.StartBtn.IsEnabled = $startEnabled
                 if ($bar) { $bar.Visibility = $beforeBar; $bar.Tag = $null }
                 if ($script:step.Run.ReadHold) { $script:step.Run.ReadHold.Dispose() }
+                if ($log.AtWriterStart -and $log.Hold.CanRead) { $log.Hold.Dispose() }
                 Set-Item function:script:Hide-ForgeWindow $hideBefore
                 foreach ($n in $prior.Keys) { Set-Variable $n -Scope Script -Value $prior[$n] }
             }
@@ -32505,6 +32971,23 @@ if ($SelfTest) {
         }
     }
 
+    # The word between the two numbers can have another case. The addresses and the files keep the names as they came.
+    Invoke-WithModelReplies {
+        $log.Phase = 'parts in another case'
+        $files = 'Q4/big-00001-OF-00002.gguf', 'Q4/big-00002-oF-00002.gguf'
+        $body.siblings = @($files | ForEach-Object { @{ rfilename = $_; size = 40; lfs = @{ sha256 = $sha } } })
+        Select-Model $repo
+        Send-ModelReply 'detail' $body
+        Invoke-CheckClick (Get-CheckAction)
+        $named = $log.Questions -eq 1 -and ([string]$log.Text).Contains("`nRevision: $commit`n")
+        Complete-ModelRuns
+        $sent = @($log.Starts | Where-Object Output | ForEach-Object { $_.Argv[-1] }) -join '|'
+        $exact = $sent -ceq (@($files | ForEach-Object { "http://127.0.0.1:9/$repo/resolve/$commit/$_" }) -join '|')
+        $here = (@([IO.Directory]::GetFiles($dir, '*.gguf') | ForEach-Object { [IO.Path]::GetFileName($_) } | Sort-Object) -join '|') -ceq
+            'big-00001-OF-00002.gguf|big-00002-oF-00002.gguf'
+        Assert-Check ($named -and $exact -and $here -and $log.Starts.Count -eq 4 -and -not $log.Requests) "parts in another case come from the addresses of exactly their names (MQ-pin-set-case, named $named, addresses $exact, files $here, starts $($log.Starts.Count))"
+    }
+
     # Some of these values look right after a conversion or a trim. None of them is the full commit.
     $noCommit = 'Hugging Face did not give the full revision of this model, so the download did not start. Select the model again to ask for it.'
     $badCommits = [ordered]@{
@@ -32625,6 +33108,139 @@ if ($SelfTest) {
         Select-Model $repo
         $once = -not $script:hfJobs.Count
         Assert-Check ($told -and $open -and $named -and $once) "another selection asks for the missing commit and keeps the details on the page (MQ-pin-again, told $told, open $open, named $named, once $once)"
+    }
+
+    # The table of open requests keeps one of each kind, so it cannot show that a second one took the place of the first.
+    # The cases below count each request on its way to the stand-in, with its kind, its whole address and its model. It goes on as it came.
+    function Invoke-WithCountedRequests([scriptblock]$countedCases) {
+        Invoke-WithModelReplies {
+            $log.Traffic = [Collections.Generic.List[string]]::new(); $log.Counts = [Collections.Generic.List[int]]::new()
+            $log.PassOn = ${function:Start-HfJob}
+            function Start-HfJob($kind, $uri, $done, $state) {
+                $script:transferTest.Traffic.Add("$kind $uri $state")
+                & $script:transferTest.PassOn $kind $uri $done $state
+            }
+            function Add-CheckCount { $log.Counts.Add($log.Traffic.Count) }
+            # The number of requests after each step, and all of them in their order. No request may go around the count.
+            function Test-CheckTraffic([string]$counts, [string[]]$wanted) {
+                return (($log.Counts -join ' ') -ceq $counts -and ($log.Traffic -join '|') -ceq ($wanted -join '|') -and -not $log.Requests)
+            }
+            $ask = 'detail http://127.0.0.1:9/api/models/example/Small-GGUF?blobs=true example/Small-GGUF'
+            & $countedCases
+        }
+    }
+
+    Invoke-WithCountedRequests {
+        $log.Phase = 'two requests of one kind'
+        foreach ($n in 1, 2) { Start-HfJob 'detail' 'http://127.0.0.1:9/api/models/example/Small-GGUF?blobs=true' { } $repo; Add-CheckCount }
+        $open = $script:hfJobs.Count
+        Assert-Check ((Test-CheckTraffic '1 2' @($ask, $ask)) -and $open -eq 1) "the count shows two requests where the table of open ones shows one (MQ-pin-notice-requests-double, after each step $($log.Counts -join ' '), open $open)"
+    }
+
+    # The answer with the full commit ends the warning about the missing one at once, not only at the next click. It starts nothing.
+    Invoke-WithCountedRequests {
+        $log.Phase = 'the missing commit comes'; $log.Answer = $false
+        $body.Remove('sha')
+        [IO.Directory]::Delete($dir)
+        $before = Get-CheckCatalogPrint $box
+        Select-Model $repo; Add-CheckCount
+        Send-ModelReply 'detail' $body; Add-CheckCount
+        Set-ModelsStatus ''
+        Invoke-CheckClick (Get-CheckAction); Add-CheckCount
+        $told = $ui.ModelsText.Text -ceq $noCommit -and -not $log.Questions -and (Test-CheckCatalogIdle)
+        Select-Model $repo; Add-CheckCount
+        $told = $told -and $ui.ModelsText.Text -ceq $noCommit -and ($script:hfJobs.Keys -join '|') -ceq 'detail'
+        Assert-Check $told 'the warning about the missing commit stays while Forge asks again (MQ-pin-notice-told)'
+        $body.sha = $commit
+        Send-ModelReply 'detail' $body; Add-CheckCount
+        $full = $script:hfCache[$repo].Revision -ceq $commit
+        $clear = $ui.ModelsText.Text -ceq ''
+        $idle = (Test-CheckCatalogIdle) -and $before -ceq (Get-CheckCatalogPrint $box)
+        Assert-Check ($full -and $clear) "the answer with the full commit clears the warning before another click (MQ-pin-notice-clear, commit $full, clear $clear)"
+        Invoke-CheckClick (Get-CheckAction); Add-CheckCount
+        $named = $log.Questions -eq 1 -and ([string]$log.Text).Contains("`nRevision: $commit`n")
+        $idle = $idle -and (Test-CheckCatalogIdle) -and $before -ceq (Get-CheckCatalogPrint $box)
+        Assert-Check ($full -and $idle -and $named) "the answer with the full commit starts nothing, and the next click still asks (MQ-pin-notice-consent, idle $idle, named $named)"
+        Assert-Check ((Test-CheckTraffic '1 1 1 2 2 2' @($ask, $ask)) -and $log.Questions -eq 1) "each selection sends one request, and no answer and no click sends one (MQ-pin-notice-requests, after each step $($log.Counts -join ' '))"
+    }
+
+    # The same answer leaves a message about something else.
+    Invoke-WithCountedRequests {
+        $log.Phase = 'the missing commit comes after another message'
+        $body.Remove('sha')
+        Select-Model $repo; Add-CheckCount
+        Send-ModelReply 'detail' $body; Add-CheckCount
+        Set-ModelsStatus ''
+        Invoke-CheckClick (Get-CheckAction); Add-CheckCount
+        $told = $ui.ModelsText.Text -ceq $noCommit
+        Select-Model $repo; Add-CheckCount
+        $busy = 'Another task runs now. Try again when it is complete.'
+        Set-ModelsStatus $busy
+        $body.sha = $commit
+        Send-ModelReply 'detail' $body; Add-CheckCount
+        $full = $script:hfCache[$repo].Revision -ceq $commit
+        $kept = $ui.ModelsText.Text -ceq $busy -and -not $log.Questions -and (Test-CheckCatalogIdle)
+        Assert-Check ($told -and $full -and $kept) "the answer with the full commit leaves another message (MQ-pin-notice-other-text, told $told, commit $full, kept $kept)"
+        $log.Answer = $false
+        Invoke-CheckClick (Get-CheckAction); Add-CheckCount
+        Assert-Check ((Test-CheckTraffic '1 1 1 2 2 2' @($ask, $ask)) -and $log.Questions -eq 1) "the same requests with another message on the page (MQ-pin-notice-requests-other-text, after each step $($log.Counts -join ' '))"
+    }
+
+    # An answer that brings no full commit is no reason to clear the warning, and the next click still starts nothing.
+    foreach ($missCase in 'none', 'text', 'server', 'slow') {
+        Invoke-WithCountedRequests {
+            $log.Phase = "the commit is missing again, $missCase"
+            $body.Remove('sha')
+            [IO.Directory]::Delete($dir)
+            $before = Get-CheckCatalogPrint $box
+            Select-Model $repo; Add-CheckCount
+            Send-ModelReply 'detail' $body; Add-CheckCount
+            Set-ModelsStatus ''
+            Invoke-CheckClick (Get-CheckAction); Add-CheckCount
+            $told = $ui.ModelsText.Text -ceq $noCommit
+            Select-Model $repo; Add-CheckCount
+            switch ($missCase) {
+                'none' { Send-ModelReply 'detail' $body }
+                'text' { Send-ModelReply 'detail' '{"id":' }
+                'server' { Send-ModelReply 'detail' '' 500 }
+                'slow' { Send-ModelReply 'detail' '' 429 }
+            }
+            Add-CheckCount
+            # A 429 has its own message. It says nothing about the commit.
+            $kept = if ($missCase -eq 'slow') { $ui.ModelsText.Text.Contains('slow down') } else { $ui.ModelsText.Text -ceq $noCommit }
+            Invoke-CheckClick (Get-CheckAction); Add-CheckCount
+            $again = $ui.ModelsText.Text -ceq $noCommit -and -not $log.Questions
+            $idle = (Test-CheckCatalogIdle) -and $before -ceq (Get-CheckCatalogPrint $box)
+            Assert-Check ($told -and $kept -and $again -and $idle) "an answer without the full commit keeps the warning (MQ-pin-notice-retry-$missCase, told $told, kept $kept, again $again, idle $idle)"
+            Set-ModelsStatus ''
+            Invoke-CheckClick (Get-CheckAction); Add-CheckCount
+            $fresh = $ui.ModelsText.Text -ceq $noCommit -and -not $log.Questions
+            Assert-Check ((Test-CheckTraffic '1 1 1 2 2 2 2' @($ask, $ask)) -and $fresh) "the same requests when the answer brings no full commit (MQ-pin-notice-requests-$missCase, after each step $($log.Counts -join ' '), refused again $fresh)"
+        }
+    }
+
+    # A late answer for another model of the list says nothing about the selected one.
+    Invoke-WithCountedRequests {
+        $log.Phase = 'a commit of another model'
+        $body.Remove('sha')
+        Select-Model $repo; Add-CheckCount
+        Send-ModelReply 'detail' $body; Add-CheckCount
+        $other = 'other/Small-GGUF'
+        $script:fitQueue.Enqueue($other)
+        Update-HfJobs; Add-CheckCount
+        Set-ModelsStatus ''
+        Invoke-CheckClick (Get-CheckAction); Add-CheckCount
+        $told = $ui.ModelsText.Text -ceq $noCommit -and ($script:hfJobs.Keys -join '|') -ceq 'fit'
+        $body.id = $other; $body.sha = $commit
+        Send-ModelReply 'fit' $body; Add-CheckCount
+        $full = $script:hfCache[$other].Revision -ceq $commit -and -not $script:hfCache[$repo].Revision
+        $kept = $ui.ModelsText.Text -ceq $noCommit -and $script:mSelected -ceq $repo -and $script:mShown -ceq $repo
+        Assert-Check ($told -and $full -and $kept -and -not $log.Questions -and (Test-CheckCatalogIdle)) "an answer for another model keeps the warning of the selected one (MQ-pin-notice-other-model, told $told, commit $full, kept $kept)"
+        Set-ModelsStatus ''
+        Invoke-CheckClick (Get-CheckAction); Add-CheckCount
+        $fresh = $ui.ModelsText.Text -ceq $noCommit -and -not $log.Questions
+        $askOther = 'fit http://127.0.0.1:9/api/models/other/Small-GGUF?blobs=true other/Small-GGUF'
+        Assert-Check ((Test-CheckTraffic '1 1 2 2 2 2' @($ask, $askOther)) -and $fresh) "one request for the selected model and one for the list (MQ-pin-notice-requests-other-model, after each step $($log.Counts -join ' '), refused again $fresh)"
     }
 
     foreach ($replyCase in 'new', 'none', 'changed') {
@@ -32956,6 +33572,66 @@ if ($SelfTest) {
             $right = if ($askCase -eq 'slow') { $went } else { $idle }
             Assert-Check ($right -and $log.Questions -eq 1) "an answer during the question decides if Yes starts (MQ-pin-ask-$askCase, idle $idle, questions $($log.Questions), starts $($log.Starts.Count))"
         }
+    }
+
+    # A 429 brings nothing new about the model, but the page draws the details again when it comes. While the question of the button
+    # is open, Yes still means the model, the files and the commit of that question. After a real change Yes starts nothing.
+    foreach ($heldCase in 'same', 'selection', 'source', 'view') {
+        Invoke-WithModelReplies {
+            $log.Phase = "an answer during the question of the button, $heldCase"
+            Open-ModelRequests
+            [IO.Directory]::Delete($dir)
+            $before = Get-CheckCatalogPrint $box
+            $was = $script:hfCache[$repo]
+            $source = Get-DetailSource $was
+            $other = 'other/Small-GGUF'
+            $script:hfReadme[$other] = 'Other description'
+            $body.id = $other
+            $script:hfCache[$other] = Convert-HfDetail $body
+            $body.id = $repo; $body.sha = $next
+            $log.Change = $heldCase; $log.Other = $other; $log.Body = $body; $log.Reply = ${function:Send-ModelReply}
+            $log.During = {
+                $ev = $script:transferTest
+                $ev.From = Get-Date
+                if ($ev.Change -eq 'source') { & $ev.Reply 'detail' $ev.Body } else { & $ev.Reply 'detail' '' 429 }
+                $ev.To = Get-Date; $ev.Until = $script:hfSlowUntil; $ev.Slowed = $ui.ModelsText.Text
+                switch ($ev.Change) {
+                    'selection' { Select-Model $ev.Other }
+                    'view' { Open-ModelsTab 'Local' }
+                }
+                $ev.Ended = $true
+            }
+            Invoke-CheckClick (Get-CheckAction)
+            if ($heldCase -eq 'same') {
+                $same = [object]::ReferenceEquals($script:hfCache[$repo], $was) -and (Get-DetailSource $was) -ceq $source -and $was.Revision -ceq $commit -and
+                    $script:mSelected -ceq $repo -and $script:mShown -ceq $repo -and $script:mTab -ceq 'Search'
+                $slowed = $log.Ended -and $log.Until -ge $log.From.AddMinutes(1) -and $log.Until -le $log.To.AddMinutes(1) -and
+                    $script:hfSlowUntil -eq $log.Until -and $log.Slowed.Contains('slow down') -and -not $script:hfJobs.Count
+                Assert-Check ($same -and $slowed -and $log.Questions -eq 1) "a 429 during the question keeps the choice and waits one minute (MQ-pin-held-reply, same $same, slowed $slowed, questions $($log.Questions))"
+                $went = $log.Starts.Count -eq 1 -and $log.Starts[0].Registered -and $log.Starts[0].Output -and
+                    $log.Starts[0].Argv[-1] -ceq "http://127.0.0.1:9/$repo/resolve/$commit/$($item.Rel)"
+                Assert-Check ($went -and $log.Questions -eq 1) "Yes on the button starts the download of the question after a 429 (MQ-pin-held-start, questions $($log.Questions), starts $($log.Starts.Count))"
+            } else {
+                $moved = switch ($heldCase) {
+                    'selection' { $script:mSelected -ceq $other -and $script:mShown -ceq $other }
+                    'source' { $script:hfCache[$repo].Revision -ceq $next -and $script:mSelected -ceq $repo -and $script:mShown -ceq $repo }
+                    'view' { $script:mTab -ceq 'Local' }
+                }
+                $idle = (Test-CheckCatalogIdle) -and $before -ceq (Get-CheckCatalogPrint $box)
+                Assert-Check ($log.Ended -and $moved -and $idle -and $log.Questions -eq 1) "a real change during the question of the button cancels the answer (MQ-pin-held-$heldCase, changed $moved, idle $idle, questions $($log.Questions), starts $($log.Starts.Count))"
+            }
+        }
+    }
+
+    # Without details on the page there is nothing to keep. The same answer then shows the reason and a button to try again.
+    Invoke-WithModelReplies {
+        $log.Phase = 'a 429 without details'
+        Select-Model $repo
+        $waited = -not (Get-CheckAction) -and (Get-CheckDetail).Contains('Reading ')
+        Send-ModelReply 'detail' '' 429
+        $again = @($ui.ModelsDetail.Children | Where-Object { $_ -is [Windows.Controls.Button] -and $_.Content -ceq 'Try again' }).Count -eq 1
+        $told = $script:hfFail[$repo].Code -eq 429 -and $ui.ModelsText.Text.Contains('slow down') -and -not (Get-CheckDetail).Contains('Reading ')
+        Assert-Check ($waited -and $again -and $told -and (Test-CheckCatalogIdle)) "a 429 without details shows the reason and a new try (MQ-pin-held-none, waited $waited, again $again, told $told)"
     }
 
     # After the start, the download goes on with its own commit. At its end the last answer counts: after one that Forge
@@ -35633,6 +36309,609 @@ if ($SelfTest) {
                 ($have -or -not [IO.Directory]::Exists($nextSet.Dir)) -and $log.Admissions -eq 1 -and $log.Starts.Count -eq 2 -and
                 -not $log.Saves -and -not $script:dPending -and (Test-CheckSplitLocks $log.Plan)
             Assert-Check ($stopped -and $low -and $price -and $intact -and $notice -eq ($change -in 'size','hash','first')) "the question explains a new version of this split and counts only its bytes (C3a-transfer-correct-controls-version-$change, stopped $stopped, space $low, price $price, due $due, notice $notice, kept $intact)"
+        }
+    }
+
+    # Follow the file from the actual model start. A stopped writer can grow, but a new file,
+    # child or output queue cannot stand in for the one that started.
+    & {
+        function New-CheckWriterFile($path, [byte[]]$content, $dates) {
+            if ((Test-UserFileBlocked $path) -or [IO.Path]::GetDirectoryName($path) -cne $dir) { throw 'Unexpected writer folder.' }
+            $file = [IO.File]::Open($path, 'CreateNew', 'ReadWrite', 'None')
+            try {
+                $file.Write($content, 0, $content.Length); $file.Flush()
+                $epoch = [datetime]::FromFileTimeUtc(0).Ticks
+                if (-not [ForgeCheckFolder]::SetTimes($file.SafeFileHandle, ($dates.Written - $epoch), ($dates.Created - $epoch))) {
+                    throw 'Cannot set the writer dates.'
+                }
+                $proof = [LlamaGui.MoveProof]::Capture($file.SafeFileHandle, $content.Length, $dates.Written, $dates.Created)
+                if (-not $proof) { throw 'Cannot identify the new file.' }
+                return $proof
+            } finally { $file.Dispose() }
+        }
+
+        function Test-CheckWriterBytes($path, $proof, [byte[]]$expected) {
+            if (-not $proof -or (Test-UserFileBlocked $path) -or -not $proof.Matches($path)) { return $false }
+            try {
+                # Exclusive access also checks that the writer and the check have released this file.
+                $file = [IO.File]::Open($path, 'Open', 'Read', 'None')
+                try {
+                    if ($file.Length -ne $expected.Length -or -not $proof.MatchesHandle($file.SafeFileHandle)) { return $false }
+                    $actual = [byte[]]::new($expected.Length)
+                    $file.ReadExactly($actual, 0, $actual.Length)
+                    return [Convert]::ToHexString($actual).Equals([Convert]::ToHexString($expected))
+                } finally { $file.Dispose() }
+            } catch [IO.IOException] { return $false }
+        }
+
+        function Start-CheckModelWriter {
+            # The two program names go only to the injected runners. Check all file paths normally.
+            $writerTools = (Join-Path $env:SystemRoot 'System32\curl.exe'), (Join-Path $env:SystemRoot 'System32\certutil.exe')
+            function Test-Path($LiteralPath) {
+                if ($LiteralPath -in $writerTools) { return $true }
+                Microsoft.PowerShell.Management\Test-Path -LiteralPath $LiteralPath @args
+            }
+            Show-ModelDetail $detail
+            $button = Get-CheckAction
+            if (-not $button.IsEnabled -or -not (Test-ModelButtonCurrent $button.Tag)) { throw 'No current download.' }
+            Start-ModelDownload $button.Tag.Model $button.Tag.Repo -View $button.Tag
+        }
+
+        function Invoke-WithWriterCheck([string]$writerLabel, [scriptblock]$writerBody) {
+            Invoke-WithQuitCheck {
+                try { & $writerBody }
+                finally {
+                    # WaitOutput counts on each runner. Timed polls and child waits count on the shared log.
+                    $blocked = @($log.Starts | Where-Object { $_.Waits -ne 0 }).Count
+                    Assert-Check ($log.Starts.Count -eq 1 -and $blocked -eq 0 -and $log.Waits -eq 0) "the writer never blocks the dispatcher (MQ-writer-no-wait-$writerLabel, blocked runners $blocked, shared waits $($log.Waits))"
+                }
+            }
+        }
+
+        $outside = @{}
+        foreach ($key in 'ServerExe', 'dSelected', 'homeMemoryAsk', 'homeMemoryNext', 'homeMemoryWork', 'shownModels') {
+            $outside[$key] = Get-Variable $key -Scope Script -ValueOnly
+        }
+        $noticeTag = $ui.QuitNotice.Tag; $noticeText = $ui.QuitMessage.Text
+        $catalogText = $ui.ModelsCatalogText.Text; $catalogVisibility = $ui.ModelsCatalogText.Visibility
+        $recoverTag = $ui.ModelsRecoverBtn.Tag; $recoverVisibility = $ui.ModelsRecoverBtn.Visibility; $recoverEnabled = $ui.ModelsRecoverBtn.IsEnabled
+        try {
+            $script:ServerExe = ''; $script:dSelected = $null
+            $script:homeMemoryAsk = $null; $script:homeMemoryNext = $null; $script:homeMemoryWork = $null
+            $script:shownModels = [Runtime.CompilerServices.ConditionalWeakTable[object,object]]::new()
+            $bytes = [byte[]](1..35)
+            foreach ($case in 'exit22', 'stop', 'before', 'missing', 'after', 'file', 'child', 'queue', 'quit-queue', 'quit-unknown') {
+                Invoke-WithWriterCheck $case {
+                    $log.Phase = "model writer $case"
+                    if ($case -in 'before', 'missing', 'after') { $log.Fault = $case }
+                    if ($case -in 'before', 'missing') {
+                        $initial = New-CheckWriterFile $part $bytes @{ Written = 638712345678901234L; Created = 638712340000000000L }
+                        if (-not $initial.Matches($part)) { throw 'The initial prefix changed.' }
+                    }
+                    $log.AtWriterStart = {
+                        param($s)
+                        $ev = $script:transferTest
+                        $ev.StartStep = $s; $ev.Hold = $s.Run.ReadHold
+                        $ev.Record = $s.Run.Attempt.Target.Accepted.Record
+                        $ev.Proved = $ev.Hold -and $s.Run.Attempt.Prepared.MatchesHandle($ev.Hold.SafeFileHandle)
+                    }
+                    Start-CheckModelWriter
+                    if ($case -in 'before', 'missing') {
+                        # Only a known failure before launch may restore the exact input.
+                        $run = $log.StartStep.Run; $a = $run.Attempt; $t = $a.Target
+                        $ended = $log.Starts.Count -eq 1 -and $log.Starts[0].Registered -and -not $run.Child -and -not $run.Runner.Stops -and
+                            $log.Questions -eq 1 -and $log.Text.Contains('5 bytes to download') -and $a.Offset -eq 35 -and
+                            $log.Jobs.Count -eq 1 -and $log.Jobs[0].Closes -eq 1 -and -not $log.Hold.CanRead -and (Test-CheckEnds 0) -and
+                            -not $script:step -and -not $script:activeTransfer -and -not $script:setupBusy -and -not $script:dl -and
+                            -not $a.Claims.Count -and -not [IO.File]::Exists($t.Lock) -and -not [IO.File]::Exists($final) -and -not $log.Requests
+                        $now = if ($t.Accepted.Record -and $t.Accepted.Record.Matches($t.Marker)) { Get-TransferPlan $t }
+                        $safe = if ($case -eq 'before') {
+                            $run.Failed -and $now.Have -eq 35 -and $now.Mark.Phase -ceq 'stable' -and -not [IO.File]::Exists($a.Work) -and
+                                (Test-CheckWriterBytes $part $initial $bytes)
+                        } else {
+                            -not $run.Failed -and $now.Action -eq 'restart' -and $now.Have -eq 0 -and -not [IO.File]::Exists($part) -and
+                                (Test-CheckWriterBytes $a.Work $initial $bytes) -and (Test-CheckWriterBytes $t.Marker $log.Record ([Text.Encoding]::UTF8.GetBytes($a.Mark.Text)))
+                        }
+                        Assert-Check ($ended -and $safe) "a failed start and an unknown launch protect the original 35 bytes (MQ-writer-launch-$case, ended $ended, safe $safe)"
+                        return
+                    }
+                    $s = $script:step; $owner = $script:activeTransfer
+                    $run = $s.Run; $a = $run.Attempt; $t = $a.Target
+                    $r = $run.Runner; $child = $run.Child; $job = $run.Job
+                    $started = $s.Writer -and (Test-TransferStep $s) -and [object]::ReferenceEquals($s, $log.StartStep) -and
+                        [object]::ReferenceEquals($r, $log.Starts[0]) -and [object]::ReferenceEquals($child, $r.P) -and
+                        [object]::ReferenceEquals($job.Child, $child) -and [object]::ReferenceEquals($run.Queue, $r.TaggedLines) -and
+                        $r.Registered -and $r.Argv[-1] -ceq "$script:hfSite/$repo/resolve/$commit/$($item.Rel)" -and
+                        $log.Questions -eq 1 -and $log.Text.Contains('40 bytes to download') -and $log.Text.Contains($commit) -and
+                        $a.Work -ceq (Join-Path $dir "$($a.Id).forge-work") -and $a.Offset -eq 0 -and $a.Prepared.Matches($a.Work) -and
+                        $a.Mark.Phase -ceq 'writing' -and (Test-TransferClaim $t $owner.Claims) -and -not (Test-UserFileBlocked $a.Work)
+                    Assert-Check $started "the selected model has a claimed writer and its own child and queue (MQ-writer-start-$case)"
+                    if (-not $started) { return }
+                    $record = $log.Record; $raw = [Text.Encoding]::UTF8.GetBytes($a.Mark.Text)
+                    $file = [IO.File]::Open($a.Work, 'Open', 'ReadWrite', 'Read')
+                    try {
+                        if (-not $a.Prepared.MatchesHandle($file.SafeFileHandle)) { throw 'The prepared writer changed.' }
+                        $file.Write($bytes, 0, $bytes.Length)
+                    } finally { $file.Dispose() }
+                    $grown = Get-CheckIdentity $a.Work; $facts = Get-TransferFacts $a.Work
+                    Update-SetupProgress
+                    $progress = $facts.Size -eq 35 -and $a.Prepared.FileId -ceq $grown.FileId -and $grown.Matches($a.Work) -and
+                        $ui.ModelsProgress.Value -eq 87.5 -and $ui.ModelsText.Text.Contains($leaf)
+                    Assert-Check $progress "the prepared file grows from zero to 35 of 40 before exit (MQ-writer-growth-$case)"
+                    if (-not $progress) { return }
+                    $quit = $case -like 'quit-*'
+                    if ($case -eq 'child') { $r.P = [pscustomobject]@{ Id = $child.Id; HasExited = $true; ExitCode = 0 } }
+                    if ($case -eq 'quit-unknown') { $child.HasExited = $null }
+                    if ($quit) {
+                        Invoke-Quit $frame
+                        $pending = $script:downloadQuit
+                        $log.Now += 29999
+                        Update-Tasks
+                        Invoke-CheckClick $forceBtn
+                        $early = (Test-QuitOwner $pending) -and (Test-CheckEnds 0) -and $bar.Visibility -eq 'Collapsed'
+                        $log.Now++
+                        Update-Tasks
+                        $offered = $bar.Visibility -eq 'Visible' -and [object]::ReferenceEquals($bar.Tag, $pending) -and
+                            $waitBtn.IsEnabled -and $forceBtn.IsEnabled -and $message.Text.Contains('may have to start again')
+                        Assert-Check ($early -and $offered -and $log.Questions -eq 2) "only a full 30 seconds offers both choices (MQ-writer-choice-$case)"
+                    } elseif ($case -notin 'exit22', 'after') {
+                        Invoke-CheckClick $ui.ModelsCancelBtn
+                        Invoke-CheckClick $ui.ModelsCancelBtn
+                    }
+                    $expected = $grown
+                    if ($case -eq 'file') {
+                        $aside = Join-Path $dir 'original.data'
+                        if ((Test-UserFileBlocked $aside) -or -not $grown.Matches($a.Work)) { throw 'The original writer changed.' }
+                        [IO.File]::Move($a.Work, $aside)
+                        $expected = New-CheckWriterFile $a.Work $bytes $facts
+                        $distinct = $expected -and $expected.FileId -cne $grown.FileId -and $grown.Matches($aside) -and
+                            $expected.Matches($a.Work) -and $facts.Key -ceq (Get-TransferFacts $a.Work).Key
+                        Assert-Check $distinct 'the copy has the same size and dates but a different file ID (MQ-writer-copy)'
+                        if (-not $distinct) { return }
+                    }
+                    if ($case -in 'queue', 'quit-queue') { $r.TaggedLines = [Collections.Concurrent.ConcurrentQueue[LlamaProcessLine]]::new() }
+                    Update-Tasks
+                    $stops = [int]($case -notin 'exit22', 'child')
+                    $waiting = (Test-TransferStep $s) -and (Test-WorkRuns) -and (Test-CheckEnds 0) -and $script:setupBusy -and
+                        ([object]::ReferenceEquals($run.Queue, $r.TaggedLines) -eq ($case -notin 'queue', 'quit-queue')) -and
+                        ([object]::ReferenceEquals($child, $r.P) -eq ($case -ne 'child')) -and
+                        [object]::ReferenceEquals($run.Child, $child) -and $r.Stops -eq $stops -and -not $job.Closes -and
+                        $script:taskCancel -eq ($case -notin 'exit22', 'after') -and $r.SeenCancel -eq ($case -notin 'exit22', 'after', 'child') -and
+                        (Test-TransferClaim $t $owner.Claims) -and -not [IO.File]::Exists($part) -and (Test-CheckWriterBytes $t.Marker $record $raw)
+                    Assert-Check $waiting "the original child must exit before settlement (MQ-writer-wait-$case)"
+                    if ($case -eq 'file') {
+                        $held = $log.Proved -and [object]::ReferenceEquals($log.Hold, $run.ReadHold) -and $log.Hold.CanRead -and
+                            $grown.MatchesHandle($log.Hold.SafeFileHandle) -and -not $expected.MatchesHandle($log.Hold.SafeFileHandle)
+                        Assert-Check $held 'the launch handle still identifies the grown original after a rename (MQ-writer-hold)'
+                    }
+                    if ($case -eq 'exit22') { $child.ExitCode = 22 }
+                    if ($case -ne 'quit-unknown') { $child.HasExited = $true }
+                    if ($quit) {
+                        $claim = $owner.Claims[$t.Path]
+                        Invoke-CheckClick $forceBtn
+                        $closed = (Test-CheckEnds 1) -and [object]::ReferenceEquals($script:downloadQuit, $pending) -and
+                            $pending.Phase -ceq 'finished' -and -not $script:activeTransfer -and -not $script:step -and
+                            -not $script:steps.Count -and -not $script:setupBusy -and -not $script:dl -and -not $script:taskCancel -and
+                            $claim -and -not $claim.CanWrite -and -not $owner.Claims.Count -and -not [IO.File]::Exists($t.Lock) -and
+                            $job.Closes -eq 1 -and -not $log.Hold.CanRead
+                        Assert-Check $closed "the first Quit anyway click closes the window and releases the writer (MQ-writer-first-force-$case, closes $($frame.Closed), claims $($owner.Claims.Count))"
+                        Invoke-CheckClick $forceBtn
+                    } else { Update-Tasks }
+                    if ($case -eq 'quit-unknown') {
+                        $forced = (Test-CheckEnds 1) -and -not $owner.Claims.Count -and -not $log.Hold.CanRead -and
+                            -not [IO.File]::Exists($part) -and (Test-CheckWriterBytes $t.Marker $record $raw) -and (Test-CheckWriterBytes $a.Work $grown $bytes)
+                        Assert-Check $forced 'Quit releases the claim and leaves the writer private before a late exit (MQ-writer-force)'
+                        $child.HasExited = $true
+                    }
+                    Update-TransferStep $s
+                    if ($quit) { Update-DownloadQuit $pending -Force }
+                    Update-Tasks
+                    $free = (Test-CheckEnds ([int]$quit)) -and -not $script:activeTransfer -and -not $script:step -and
+                        -not $script:steps.Count -and -not $script:setupBusy -and -not $script:dl -and -not $script:taskCancel -and
+                        -not $owner.Claims.Count -and -not [IO.File]::Exists($t.Lock) -and -not $log.Hold.CanRead -and
+                        $job.Closes -eq 1 -and $log.Jobs.Count -eq 1 -and $r.Stops -eq $stops -and $log.Starts.Count -eq 1 -and
+                        -not $log.Requests -and -not $log.Plain -and -not [IO.File]::Exists($final)
+                    Assert-Check $free "one job closes once without a wait, a second launch or an install (MQ-writer-release-$case)"
+                    $now = if ($t.Accepted.Record -and $t.Accepted.Record.Matches($t.Marker)) { Get-TransferPlan $t }
+                    if ($case -in 'exit22', 'stop', 'after') {
+                        $saved = $now.Mark.Phase -ceq 'stable' -and $now.Mark.Id -ceq $a.Id -and $now.Mark.Offset -eq 35 -and
+                            $now.Mark.Written -eq $facts.Written -and $now.Mark.Created -eq $facts.Created -and
+                            $now.Have -eq 35 -and $now.Action -eq 'download' -and -not [IO.File]::Exists($a.Work) -and
+                            (Test-CheckWriterBytes $part $grown $bytes) -and (Get-ModelsData).parts[$part] -ceq $repo
+                        $result = if ($case -eq 'exit22') { $ui.ModelsText.Text -match 'curl code 22' }
+                            elseif ($case -eq 'after') { $run.Failed -and $ui.ModelsText.Text -match 'could not start' }
+                            else { $r.SeenCancel -and $ui.ModelsText.Text -match 'stopped' }
+                        Assert-Check ($saved -and $result) "only the proved prefix returns after exit (MQ-writer-save-$case, saved $saved, result $result)"
+                    } else {
+                        $original = $case -ne 'file' -or (Test-CheckWriterBytes $aside $grown $bytes)
+                        $untouched = (Test-CheckWriterBytes $a.Work $expected $bytes) -and $original
+                        $promoted = Test-CheckWriterBytes $part $expected $bytes
+                        $private = $now.Action -eq 'restart' -and $now.Have -eq 0 -and $now.Mark.Phase -ceq 'writing' -and
+                            $now.Mark.Seal -ceq $a.Mark.Seal -and (Test-CheckWriterBytes $t.Marker $record $raw) -and
+                            -not [IO.File]::Exists($part) -and -not [IO.File]::Exists($script:modelsFile)
+                        Assert-Check ($untouched -and $private) "unproved work stays private with its original writing record (MQ-writer-refuse-$case, original $original, promoted $promoted, phase $($now.Mark.Phase), credit $($now.Have))"
+                    }
+                    if ($case -eq 'quit-unknown' -and $free -and $private) {
+                        # Replay the old events once more with a different, fully admitted writer.
+                        $oldStep = $s; $oldChoice = $pending
+                        $script:forgeEnded = $false
+                        Invoke-WithWriterCheck 'next' {
+                            $log.Phase = 'late writer exit with another owner'
+                            Start-CheckModelWriter
+                            $next = $script:step; $nextRun = $next.Run; $nextFile = $nextRun.Attempt
+                            Update-TransferStep $oldStep
+                            Update-DownloadQuit $oldChoice -Force
+                            Update-Tasks
+                            $same = (Test-TransferStep $next) -and (Test-CheckEnds 0) -and $log.Starts.Count -eq 1 -and
+                                $nextRun.Runner.Registered -and -not $nextRun.Runner.Stops -and -not $log.Jobs[0].Closes -and
+                                (Test-TransferClaim $nextFile.Target $next.Transfer.Claims) -and $nextFile.Prepared.Matches($nextFile.Work) -and
+                                (Test-CheckWriterBytes $nextFile.Target.Marker $nextFile.Target.Accepted.Record ([Text.Encoding]::UTF8.GetBytes($nextFile.Mark.Text)))
+                            Assert-Check $same 'the old exit and choice cannot settle or stop the next writer (MQ-writer-next)'
+                            if ($same) { Complete-CheckRun $nextRun.Runner '' 22 }
+                        }
+                        Assert-Check ((Test-CheckWriterBytes $t.Marker $record $raw) -and (Test-CheckWriterBytes $a.Work $grown $bytes) -and
+                            -not [IO.File]::Exists($part) -and $job.Closes -eq 1 -and (Test-CheckEnds 1)) 'the first seal and bytes survive both late polls (MQ-writer-late)'
+                    }
+                }
+            }
+
+            # The newer record of a model file, under the same real start, Stop, Quit and settlement. Only the two callers that make the
+            # targets of a download give them the model here, as they will later. No rule of Forge is left out for it.
+            $makeTarget = ${function:New-TransferTarget}; $hashPart = $script:hashModelPrefix; $readFacts = ${function:Get-TransferFacts}
+            $looks = @{ Files = 0 }
+            function Invoke-WithBoundWriter([scriptblock]$boundBody) {
+                Invoke-WithQuitCheck {
+                    $wasTarget = ${function:New-TransferTarget}; $wasHash = $script:hashModelPrefix
+                    # Count each look at a file, so that a poll that asks the disk shows.
+                    function Get-TransferFacts([string]$path) { $looks.Files++; & $readFacts $path }
+                    $log.Hashes = [Collections.Generic.List[object]]::new()
+                    $log.AtWriterStart = { param($s) $ev = $script:transferTest; $ev.StartStep = $s; $ev.Hold = $s.Run.ReadHold }
+                    try {
+                        Set-Item function:script:New-TransferTarget {
+                            $given = $args
+                            if ($given.Count -eq 7 -and (Get-PSCallStack)[1].FunctionName -cin 'Get-ModelFileState', 'Assert-ModelPublication') {
+                                $given += @($script:hfCache[$given[2]].Models | Where-Object { $_.Name -ceq $given[6] })[0]
+                            }
+                            & $makeTarget @given
+                        }
+                        # The test holds the worker, which keeps its file open until the test lets it answer.
+                        $script:hashModelPrefix = {
+                            param($stream, $offset, $cancel)
+                            $ev = $script:transferTest
+                            $work = @{ Stream = $stream; Offset = $offset; Cancel = $cancel; Answer = [Threading.Tasks.TaskCompletionSource[string]]::new() }
+                            $work.Task = if ($ev.RealHash) { & $hashPart $stream $offset $cancel } else { $work.Answer.Task }
+                            $ev.Hashes.Add($work)
+                            return $work.Task
+                        }
+                        & $boundBody
+                    } finally {
+                        foreach ($work in $log.Hashes) { $work.Stream.Dispose() }
+                        Set-Item function:script:New-TransferTarget $wasTarget
+                        $script:hashModelPrefix = $wasHash
+                    }
+                }
+            }
+
+            # Starts the writer of a model target and lets it write these bytes. The answer names what must stay the same from here on.
+            function Start-CheckBoundWriter([byte[]]$content) {
+                Start-CheckModelWriter
+                $s = $script:step; $run = $s.Run; $a = $run.Attempt; $t = $a.Target
+                if ($content.Length) {
+                    $file = [IO.File]::Open($a.Work, 'Open', 'ReadWrite', 'Read')
+                    try {
+                        if (-not $a.Prepared.MatchesHandle($file.SafeFileHandle)) { throw 'The prepared writer changed.' }
+                        $file.Write($content, 0, $content.Length)
+                    } finally { $file.Dispose() }
+                }
+                $proof = Get-CheckIdentity $a.Work
+                return @{
+                    Step = $s; Run = $run; Attempt = $a; Target = $t; Owner = $script:activeTransfer; Bytes = $content; Proof = $proof
+                    Facts = Get-TransferFacts $a.Work; Record = $t.Accepted.Record; Raw = [Text.Encoding]::UTF8.GetBytes($a.Mark.Text)
+                    Ready = $a.Mark.Format -ceq 'ForgeModel2' -and $a.Mark.Phase -ceq 'writing' -and $a.Offset -eq 0 -and $run.Runner.Registered -and
+                        (Test-TransferStep $s) -and (Test-TransferClaim $t $script:activeTransfer.Claims) -and $run.ReadHold.CanRead -and
+                        $proof.MatchesHandle($run.ReadHold.SafeFileHandle) -and -not $run.Prefix
+                }
+            }
+
+            # The held worker reads its file to the end, closes it and answers.
+            function Complete-CheckHash($work, $text = $null) {
+                $read = [byte[]]::new([int]$work.Stream.Length)
+                $work.Stream.ReadExactly($read, 0, $read.Length); $work.Stream.Dispose()
+                if ($null -eq $text) { $text = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($read)).ToLowerInvariant() }
+                [void]$work.Answer.TrySetResult($text)
+            }
+
+            # Whether another program could write this file or take its name away now.
+            function Test-CheckWritable($path) {
+                if ((Test-UserFileBlocked $path) -or [IO.Path]::GetDirectoryName($path) -cne $dir) { throw 'Unexpected writer folder.' }
+                $could = $false
+                try { [IO.File]::Open($path, 'Open', 'Write', 'ReadWrite, Delete').Dispose(); $could = $true } catch [IO.IOException] { }
+                try { [IO.File]::Move($path, "$path.away"); [IO.File]::Move("$path.away", $path); $could = $true } catch [IO.IOException] { }
+                return $could
+            }
+
+            # While the worker reads, this download keeps its step, its claim, its private bytes and the record of its start.
+            function Test-CheckPending($w) {
+                return [bool]((Test-TransferStep $w.Step) -and (Test-WorkRuns) -and $script:setupBusy -and $w.Run.Prefix -and
+                    (Test-TransferClaim $w.Target $w.Owner.Claims) -and -not [IO.File]::Exists($w.Target.Part) -and
+                    -not [IO.File]::Exists($script:modelsFile) -and (Test-CheckWriterBytes $w.Target.Marker $w.Record $w.Raw))
+            }
+
+            # After the end nothing is open or busy. One writer ran with one job, and nothing waited or asked the network.
+            function Test-CheckBoundEnd($w, [int]$ends = 0) {
+                return [bool]((Test-CheckEnds $ends) -and -not $script:activeTransfer -and -not $script:step -and -not $script:steps.Count -and
+                    -not $script:setupBusy -and -not $script:dl -and -not $script:taskCancel -and -not $w.Owner.Claims.Count -and
+                    -not [IO.File]::Exists($w.Target.Lock) -and -not $w.Run.Prefix -and -not $w.Run.ReadHold -and -not $log.Hold.CanRead -and
+                    $log.Jobs.Count -eq 1 -and $log.Jobs[0].Closes -eq 1 -and -not $w.Run.Runner.Waits -and -not $log.Requests -and -not $log.Plain)
+            }
+
+            # The same file has its name back, and the record names this file, its size, its times and the digest of all of its bytes.
+            function Test-CheckBoundSaved($w, [string]$digest) {
+                $mark = Read-TransferMark $w.Target.Root $w.Target.Path '' $w.Target
+                return [bool]($mark.Format -ceq 'ForgeModel2' -and $mark.Phase -ceq 'stable' -and $mark.Id -ceq $w.Attempt.Id -and
+                    $mark.Offset -eq $w.Bytes.Length -and $mark.Written -eq $w.Facts.Written -and $mark.Created -eq $w.Facts.Created -and
+                    $mark.File -ceq $w.Proof.FileId -and $mark.Prefix -ceq $digest -and -not [IO.File]::Exists($w.Attempt.Work) -and
+                    (Test-CheckWriterBytes $w.Target.Part $w.Proof $w.Bytes))
+            }
+
+            # No part and no credit: the bytes keep their private name, and the record is the one of the start.
+            function Test-CheckBoundPrivate($w, $proof = $w.Proof) {
+                $plan = Get-TransferPlan $w.Target
+                return [bool]($plan.Action -eq 'restart' -and $plan.Have -eq 0 -and $plan.Mark.Phase -ceq 'writing' -and
+                    (Test-CheckWriterBytes $w.Target.Marker $w.Record $w.Raw) -and (Test-CheckWriterBytes $w.Attempt.Work $proof $w.Bytes) -and
+                    -not [IO.File]::Exists($w.Target.Part) -and -not [IO.File]::Exists($script:modelsFile))
+            }
+
+            # No later download can use this part yet: it has no credit, its button is off, and a direct start is refused.
+            function Test-CheckNoReuse($w) {
+                $plan = Get-TransferPlan $w.Target
+                Show-ModelDetail $detail
+                $button = Get-CheckAction
+                $starts = $log.Starts.Count; $asked = $log.Questions
+                Invoke-CheckClick $button
+                Start-ModelDownload $model $repo -Confirmed
+                return [bool]($plan.Action -eq 'blocked' -and $plan.Have -eq 0 -and $button -and -not $button.IsEnabled -and
+                    $log.Starts.Count -eq $starts -and $log.Questions -eq $asked -and -not $script:activeTransfer -and -not [IO.File]::Exists($w.Target.Lock))
+            }
+
+            $partDigest = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($bytes)).ToLowerInvariant()
+            $emptyDigest = 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855'
+            foreach ($case in 'exit22', 'stop', 'zero', 'again', 'failed', 'text', 'child', 'claim', 'source', 'file', 'program') {
+                Invoke-WithBoundWriter {
+                    $log.Phase = "model record $case"
+                    $log.RealHash = $case -eq 'exit22'
+                    $content = $bytes
+                    if ($case -eq 'zero') { $content = [byte[]]::new(0) }
+                    $w = Start-CheckBoundWriter $content
+                    $run = $w.Run; $child = $run.Child; $private = $w.Attempt.Work; $proof = $w.Proof; $program = $null
+                    if ($case -in 'exit22', 'again', 'failed', 'text') { $child.ExitCode = 22 } else { Invoke-CheckClick $ui.ModelsCancelBtn }
+                    if ($case -eq 'file') {
+                        $aside = Join-Path $dir 'original.data'
+                        [IO.File]::Move($private, $aside)
+                        $proof = New-CheckWriterFile $private $bytes $w.Facts
+                    }
+                    if ($case -eq 'program') { $program = [IO.File]::Open($private, 'Open', 'ReadWrite', 'ReadWrite, Delete') }
+                    $child.HasExited = $true
+                    try { Update-Tasks } finally { if ($program) { $program.Dispose() } }
+                    $work = $log.Hashes | Select-Object -First 1
+                    if ($case -in 'file', 'program') {
+                        # Forge asks for no byte of a file that is not proved or that a program can still write.
+                        $early = -not $log.Hashes.Count
+                    } elseif ($case -eq 'exit22') {
+                        # The real worker reads this small file.
+                        $early = $log.Hashes.Count -eq 1 -and [Threading.Tasks.Task]::WaitAny([Threading.Tasks.Task[]]@($work.Task), 10000) -eq 0
+                        Update-Tasks
+                    } else {
+                        Update-SetupProgress
+                        $told = $ui.ModelsText.Text.StartsWith('Checking the part of') -and $ui.ModelsText.Text.Contains($leaf)
+                        $looked = $looks.Files
+                        Update-Tasks; Update-TransferStep $w.Step; Update-Tasks
+                        $early = $log.Hashes.Count -eq 1 -and $looks.Files -eq $looked -and (Test-CheckPending $w) -and $told -and
+                            $work.Offset -eq $content.Length -and $proof.MatchesHandle($work.Stream.SafeFileHandle) -and
+                            -not $work.Stream.Position -and -not $work.Stream.CanWrite -and -not (Test-CheckWritable $private)
+                        switch ($case) {
+                            'again' { Invoke-CheckClick $ui.ModelsCancelBtn; Update-Tasks; $early = $early -and (Test-CheckPending $w) }
+                            'claim' { $w.Owner.Claims[$w.Target.Path].Dispose() }
+                            'source' { $script:hfCache[$repo] = $detail.PSObject.Copy() }
+                            'child' {
+                                $run.Runner.P = [pscustomobject]@{ Id = $child.Id; HasExited = $true; ExitCode = 0 }
+                                Update-Tasks
+                                $early = $early -and $work.Cancel.IsCancellationRequested -and -not $script:step
+                            }
+                        }
+                        if ($case -eq 'failed') { $work.Stream.Dispose(); [void]$work.Answer.TrySetException([IO.IOException]::new('secret reason')) }
+                        else { Complete-CheckHash $work $(if ($case -eq 'text') { 'x' * 64 }) }
+                        # The worker has closed its file. Until Forge looks again, still nobody else can change it.
+                        if ($case -ne 'child') { $early = $early -and -not (Test-CheckWritable $private) }
+                        Update-Tasks
+                    }
+                    Update-TransferStep $w.Step
+                    Update-Tasks
+                    $free = Test-CheckBoundEnd $w
+                    $said = $ui.ModelsText.Text
+                    if ($case -in 'exit22', 'stop', 'zero', 'again') {
+                        $digest = if ($case -eq 'zero') { $emptyDigest } else { $partDigest }
+                        $right = (Test-CheckBoundSaved $w $digest) -and (Get-ModelsData).parts[$part] -ceq $repo -and
+                            $said -match $(if ($case -eq 'exit22') { 'curl code 22' } else { 'was stopped' })
+                        if ($case -eq 'stop') {
+                            # The same file with the same size and dates, but with another byte. Only the digest in the record shows it.
+                            $file = [IO.File]::Open($part, 'Open', 'ReadWrite', 'None')
+                            try {
+                                $file.WriteByte(9); $file.Flush()
+                                $epoch = [datetime]::FromFileTimeUtc(0).Ticks
+                                if (-not [ForgeCheckFolder]::SetTimes($file.SafeFileHandle, ($w.Facts.Written - $epoch), ($w.Facts.Created - $epoch))) { throw 'Cannot set the writer dates.' }
+                            } finally { $file.Dispose() }
+                            $now = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([IO.File]::ReadAllBytes($part))).ToLowerInvariant()
+                            $right = $right -and $w.Proof.Matches($part) -and $now -cne (Read-TransferMark $w.Target.Root $w.Target.Path '' $w.Target).Prefix
+                        }
+                        $right = $right -and (Test-CheckNoReuse $w)
+                    } else {
+                        $right = (Test-CheckBoundPrivate $w $proof) -and $said -notmatch 'secret' -and
+                            ($case -notin 'failed', 'text' -or $said.Contains('could not check the part')) -and
+                            ($case -ne 'file' -or (Test-CheckWriterBytes $aside $w.Proof $bytes))
+                    }
+                    Assert-Check ($w.Ready -and $early -and $free -and $right) "a model part gets its record only with the digest of its proved bytes (MQ-bound-$case, ready $($w.Ready), before $early, free $free, result $right, checks $($log.Hashes.Count))"
+                }
+            }
+
+            # A full part has the checksum of the whole file to pass, so nobody reads it twice. The set is installed only after that.
+            foreach ($case in 'full', 'wrong') {
+                Invoke-WithBoundWriter {
+                    $log.Phase = "model record $case"
+                    $w = Start-CheckBoundWriter ([byte[]]::new(40))
+                    Complete-CheckRun $w.Run.Runner
+                    $check = $log.Starts[-1]
+                    $mine = Get-TransferPlan $w.Target $w.Owner.Claims
+                    $other = Get-TransferPlan $w.Target $w.Owner.Claims.Clone()
+                    $early = $log.Starts.Count -eq 2 -and $check.Argv[1] -ceq $part -and -not $log.Hashes.Count -and (Test-CheckBoundSaved $w '') -and
+                        $mine.Action -eq 'check' -and $mine.Have -eq 40 -and $other.Action -eq 'blocked' -and $other.Have -eq 0
+                    Complete-CheckRun $check $(if ($case -eq 'full') { $sha } else { 'b' * 64 })
+                    $free = Test-CheckBoundEnd $w
+                    $right = if ($case -eq 'full') {
+                        [IO.Directory]::GetFiles($dir).Length -eq 1 -and (Test-CheckWriterBytes $final $w.Proof $w.Bytes) -and
+                            (Get-ModelsData).files[$final].sha256 -ceq $sha -and $ui.ModelsText.Text -like '*is ready*'
+                    } else {
+                        $kept = [IO.Directory]::GetFiles($dir, '*.forge-kept'); $plan = Get-TransferPlan $w.Target
+                        $kept.Length -eq 1 -and (Test-CheckWriterBytes $kept[0] $w.Proof $w.Bytes) -and $plan.Mark.Phase -ceq 'rejected' -and
+                            $plan.Mark.File -ceq $w.Proof.FileId -and $plan.Mark.Offset -eq 40 -and $plan.Mark.Prefix -ceq '' -and
+                            $plan.Action -eq 'restart' -and $plan.Have -eq 0 -and -not [IO.File]::Exists($part) -and -not [IO.File]::Exists($final) -and
+                            $ui.ModelsText.Text -match 'does not match'
+                    }
+                    Assert-Check ($w.Ready -and $early -and $free -and $right) "only the checksum of the whole file decides about a full part (MQ-bound-$case, ready $($w.Ready), before $early, free $free, result $right)"
+                }
+            }
+
+            # Nothing was written before a known failure of the start, so the record is about no bytes. After an unknown one it stays open.
+            foreach ($case in 'before', 'missing') {
+                Invoke-WithBoundWriter {
+                    $log.Phase = "model record start $case"; $log.Fault = $case
+                    Start-CheckModelWriter
+                    $run = $log.StartStep.Run; $a = $run.Attempt; $t = $a.Target; $none = [byte[]]::new(0)
+                    $ended = $log.Starts.Count -eq 1 -and $log.Starts[0].Registered -and -not $run.Child -and (Test-CheckEnds 0) -and
+                        -not $script:step -and -not $script:activeTransfer -and -not $script:setupBusy -and -not $script:dl -and
+                        -not $a.Claims.Count -and -not [IO.File]::Exists($t.Lock) -and -not $log.Hold.CanRead -and -not $run.ReadHold -and
+                        -not $log.Hashes.Count -and $log.Jobs.Count -eq 1 -and $log.Jobs[0].Closes -eq 1
+                    $mark = Read-TransferMark $t.Root $t.Path '' $t
+                    $safe = if ($case -eq 'before') {
+                        $run.Failed -and $mark.Phase -ceq 'stable' -and $mark.Id -ceq $a.Id -and $mark.Offset -eq 0 -and
+                            $mark.File -ceq $a.Prepared.FileId -and $mark.Prefix -ceq $emptyDigest -and -not [IO.File]::Exists($a.Work) -and
+                            (Test-CheckWriterBytes $part $a.Prepared $none)
+                    } else {
+                        -not $run.Failed -and $mark.Phase -ceq 'writing' -and $mark.Seal -ceq $a.Mark.Seal -and
+                            -not [IO.File]::Exists($part) -and (Test-CheckWriterBytes $a.Work $a.Prepared $none)
+                    }
+                    Assert-Check ($ended -and $safe) "a failed start and an unknown one keep different records (MQ-bound-launch-$case, ended $ended, safe $safe)"
+                }
+            }
+
+            # Quit asks after 30 seconds, and its text names what still runs. An answer that is there before the choice counts. A choice
+            # before the answer leaves the bytes private, also when the answer comes later or another download runs then.
+            foreach ($case in 'wait', 'force', 'done', 'exit') {
+                Invoke-WithBoundWriter {
+                    $log.Phase = "Quit while Forge checks a part, $case"
+                    $w = Start-CheckBoundWriter $bytes
+                    $child = $w.Run.Child; $first = $case -in 'force', 'done'
+                    if ($first) { $child.HasExited = $true }
+                    Invoke-Quit $frame
+                    $pending = $script:downloadQuit
+                    $log.Now += 29999
+                    Update-Tasks
+                    Invoke-CheckClick $forceBtn
+                    $early = (Test-QuitOwner $pending) -and (Test-CheckEnds 0) -and $bar.Visibility -eq 'Collapsed' -and $log.Hashes.Count -eq [int]$first
+                    $log.Now++
+                    Update-Tasks
+                    $reason = if ($first) { 'still checks the part' } else { 'may have to start again' }
+                    $offered = $bar.Visibility -eq 'Visible' -and [object]::ReferenceEquals($bar.Tag, $pending) -and $waitBtn.IsEnabled -and
+                        $forceBtn.IsEnabled -and $message.Text.Contains($reason) -and (Test-CheckEnds 0)
+                    switch ($case) {
+                        'wait' {
+                            # The child ends while both choices are on the page, so the reason changes there.
+                            $child.HasExited = $true
+                            Update-Tasks
+                            $offered = $offered -and $message.Text.Contains('still checks the part') -and (Test-CheckPending $w)
+                            Invoke-CheckClick $waitBtn
+                            Update-Tasks
+                            $offered = $offered -and $bar.Visibility -eq 'Collapsed' -and $message.Text -ceq $noticeText -and (Test-CheckEnds 0)
+                            Complete-CheckHash $log.Hashes[0]
+                            Update-Tasks
+                        }
+                        'force' { Invoke-CheckClick $forceBtn }
+                        'done' { Complete-CheckHash $log.Hashes[0]; Invoke-CheckClick $forceBtn }
+                        'exit' { $child.HasExited = $true; Invoke-CheckClick $forceBtn }
+                    }
+                    $left = $case -in 'force', 'exit'
+                    $work = $log.Hashes | Select-Object -First 1
+                    $ended = (Test-CheckBoundEnd $w 1) -and $pending.Phase -ceq 'finished' -and $log.Hashes.Count -eq 1 -and
+                        $work.Cancel.IsCancellationRequested -eq $left -and $work.Task.IsCompleted -ne $left
+                    $oldWork = $work; $oldStep = $w.Step; $oldChoice = $pending
+                    if ($case -eq 'force') {
+                        $script:forgeEnded = $false
+                        Invoke-WithBoundWriter {
+                            $log.Phase = 'a late digest with another owner'
+                            $x = Start-CheckBoundWriter $bytes
+                            Complete-CheckHash $oldWork
+                            Update-TransferStep $oldStep
+                            Update-DownloadQuit $oldChoice -Force
+                            Update-Tasks
+                            $same = $x.Ready -and (Test-TransferStep $x.Step) -and (Test-CheckEnds 0) -and -not $log.Hashes.Count -and -not $x.Run.Prefix -and
+                                (Test-TransferClaim $x.Target $x.Owner.Claims) -and -not $log.Jobs[0].Closes -and -not $x.Run.Runner.Stops -and
+                                (Test-CheckWriterBytes $x.Target.Marker $x.Record $x.Raw) -and -not [IO.File]::Exists($part)
+                            Complete-CheckRun $x.Run.Runner '' 22
+                            Complete-CheckHash $log.Hashes[0]
+                            Update-Tasks
+                            $own = (Test-CheckBoundEnd $x) -and (Test-CheckBoundSaved $x $partDigest)
+                            Assert-Check ($same -and $own) "a late digest of an ended download changes nothing in the next one (MQ-bound-late-owner, same $same, own end $own)"
+                        }
+                    } elseif ($case -eq 'exit') {
+                        Complete-CheckHash $oldWork
+                        Update-TransferStep $oldStep
+                        Update-DownloadQuit $oldChoice -Force
+                        Update-Tasks
+                    }
+                    $right = if ($left) { Test-CheckBoundPrivate $w } else { Test-CheckBoundSaved $w $partDigest }
+                    Assert-Check ($w.Ready -and $early -and $offered -and $ended -and $right -and (Test-CheckEnds 1)) "Quit keeps a checked part and leaves an unchecked one private (MQ-bound-quit-$case, ready $($w.Ready), early $early, offered $offered, ended $ended, result $right)"
+                }
+            }
+
+            # The writer of a model file starts only from the step that runs now, one time, with the plan and the claims of its download.
+            Invoke-WithBoundWriter {
+                $log.Phase = 'a model writer without its own step'
+                $w = Start-CheckBoundWriter $bytes
+                $s = $w.Step; $run = $w.Run; $plan = $s.Member.Plan; $claims = $w.Owner.Claims
+                $before = ([IO.Directory]::GetFiles($dir) | Sort-Object) -join '|'
+                $refused = 0; $right = ''
+                foreach ($wrong in 'running', 'none', 'copy', 'plan', 'claims', 'cancel', 'owner', 'right') {
+                    try {
+                        # After the first try the live step looks as if it started now, and one thing is not its own. The last try has
+                        # all of its own things. Only the record that this download made at its start stops that one.
+                        if ($wrong -ne 'running') { $run.Attempt = $null; $run.Starting = $true }
+                        if ($wrong -eq 'cancel') { $script:taskCancel = $true }
+                        if ($wrong -eq 'owner') { $script:dl.Transfer = $null }
+                        $null = switch ($wrong) {
+                            'none' { Start-TransferPart $plan $claims }
+                            'copy' { Start-TransferPart $plan $claims $s.PSObject.Copy() }
+                            'plan' { Start-TransferPart $plan.PSObject.Copy() $claims $s }
+                            'claims' { Start-TransferPart $plan $claims.Clone() $s }
+                            default { Start-TransferPart $plan $claims $s }
+                        }
+                    } catch {
+                        if ($wrong -eq 'right') { $right = $_.Exception.Message }
+                        elseif ($_.Exception.Message -ceq 'Forge cannot save the end of this download.') { $refused++ }
+                    } finally { $run.Attempt = $w.Attempt; $run.Starting = $false; $script:taskCancel = $false; $script:dl.Transfer = $w.Owner }
+                }
+                $only = $right -ceq 'The part changed. Check the download again.'
+                $kept = $before -ceq (([IO.Directory]::GetFiles($dir) | Sort-Object) -join '|') -and (Test-CheckWriterBytes $w.Target.Marker $w.Record $w.Raw)
+                Complete-CheckRun $run.Runner '' 22
+                Complete-CheckHash $log.Hashes[0]
+                Update-Tasks
+                $done = (Test-CheckBoundEnd $w) -and (Test-CheckBoundSaved $w $partDigest)
+                Assert-Check ($w.Ready -and $refused -eq 7 -and $only -and $kept -and $done) "a model writer needs its own live step, plan and claims (MQ-bound-start, ready $($w.Ready), refused $refused of 7, own $only, kept $kept, result $done)"
+            }
+        } finally {
+            foreach ($key in $outside.Keys) { Set-Variable $key -Scope Script -Value $outside[$key] }
+            $ui.QuitNotice.Tag = $noticeTag; $ui.QuitMessage.Text = $noticeText
+            $ui.ModelsCatalogText.Text = $catalogText; $ui.ModelsCatalogText.Visibility = $catalogVisibility
+            $ui.ModelsRecoverBtn.Tag = $recoverTag; $ui.ModelsRecoverBtn.Visibility = $recoverVisibility; $ui.ModelsRecoverBtn.IsEnabled = $recoverEnabled
         }
     }
 

@@ -1,12 +1,15 @@
-// The record of one part of a model, and the exact files of that model. Nothing here reads a path or a file. The caller gives
-// the place and the file ID, and no record permits a move, a change or a deletion.
+// The record of one part of a model, and the exact files of that model. Nothing here opens a path or a file. The caller gives
+// the place, the file ID and the open stream of a stopped part, and no record permits a move, a change or a deletion.
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using System.IO;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
+using System.Threading;
+using System.Threading.Tasks;
 
 // The exact form of each value. An error names the field and never the value. The values come as objects, because PowerShell
 // turns a list with one text into that text, and 35.5 into a whole number.
@@ -14,7 +17,7 @@ static class ModelRule {
     public static readonly Regex Format = Form("ForgeModel2");
     public static readonly Regex Repo = Form(@"(?!.*\.\.)[A-Za-z0-9][A-Za-z0-9._-]{0,95}/[A-Za-z0-9][A-Za-z0-9._-]{0,95}");
     public static readonly Regex Rel = Form(@"(?!.*\.\.)(?=.{1,512}\z)[A-Za-z0-9][A-Za-z0-9._-]*(?:/[A-Za-z0-9][A-Za-z0-9._-]*)*\.[Gg][Gg][Uu][Ff]");
-    public static readonly Regex Part = Form(@"(.+)-([0-9]{5})-of-([0-9]{5})\.[Gg][Gg][Uu][Ff]");
+    public static readonly Regex Part = Form(@"(.+)-([0-9]{5})-[Oo][Ff]-([0-9]{5})\.[Gg][Gg][Uu][Ff]");
     public static readonly Regex Group = Form("[A-Za-z0-9][A-Za-z0-9._-]{0,254}");
     public static readonly Regex Commit = Form("(?:[0-9a-f]{40}|[0-9a-f]{64})");
     public static readonly Regex Digest = Form("[0-9a-f]{64}");
@@ -108,7 +111,7 @@ public sealed class ModelSet {
 
 // One record. Create and Read are the only ways to make it, and both check every value and the values together.
 public sealed class ModelMark {
-    const int MaxBytes = 4096;
+    const int MaxBytes = 4096, OneRead = 1024 * 1024;
     static readonly string[] Names = {
         "Format", "Place", "Repo", "Rel", "Group", "Size", "Sha", "Id", "Phase", "Offset", "Written", "Created", "Revision", "Set", "File", "Prefix"
     };
@@ -216,4 +219,29 @@ public sealed class ModelMark {
         return file != null && Place.Equals(place) && Rel.Equals(file.Rel) && Size == file.Size && Sha.Equals(file.Sha) &&
             Repo.Equals(set.Repo) && Group.Equals(set.Group) && Revision.Equals(set.Revision) && Set.Equals(set.Digest);
     }
+
+    // The digest of all bytes of a stopped part. The caller has proved the file behind this stream and gives the stream away: the
+    // worker closes it in every case, also when nobody waits for the answer any more. Another length is not the stopped part.
+    public static Task<string> HashPrefixAsync(Stream source, long offset, CancellationToken cancel) {
+        // Task.Run does not get the token. A worker that never starts would leave the stream open.
+        return Task.Run(() => {
+            using (source)
+            using (var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256)) {
+                if (source.Length != offset) throw Changed();
+                var buffer = new byte[OneRead];
+                long count = 0;
+                int size;
+                do {
+                    cancel.ThrowIfCancellationRequested();
+                    size = source.Read(buffer, 0, buffer.Length);
+                    hash.AppendData(buffer, 0, size);
+                    count += size;
+                } while (size > 0 && count <= offset);
+                if (count != offset || source.Length != offset) throw Changed();
+                return Convert.ToHexString(hash.GetHashAndReset()).ToLowerInvariant();
+            }
+        });
+    }
+
+    static InvalidDataException Changed() { return new InvalidDataException("The length of the part changed."); }
 }
