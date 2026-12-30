@@ -6607,8 +6607,10 @@ function Stop-SetupWork([string]$text) {
         $page = Get-DatasetListPage
         if ($page) {
             $page.SplitResult = $text
+            # An open list must not hide a problem of the columns either. Compare the whole result of this split.
             $page.SplitWarning = $plan.RestoreFailed -or $plan.Uncertain -or
-                ($plan.Committed -and (-not $plan.Confirmed -or $plan.CleanupFailed))
+                ($plan.Committed -and (-not $plan.Confirmed -or $plan.CleanupFailed)) -or
+                ($text -cin $script:datasetPairProblem, $script:datasetPairUnchecked)
         } elseif ($listProblem) { $text = "$text $listProblem" }
         Set-DatasetsStatus $text
         Update-DatasetButtons
@@ -8156,7 +8158,7 @@ function Get-TransferPlan($t, $claims = $null) {
             # Give no credit. A replacement at this name needs a fresh check, even with the same dates.
             if ($f -and $f.Size -eq $t.Size) {
                 $p.Action = 'check'
-                $p.Reason = 'The last checksum was wrong. Close any program using the part. Download will check it again before replacing it.'
+                $p.Reason = 'An earlier checksum was wrong. Close any program using the part. Download will check it again before replacing it.'
             } elseif (-not $f) {
                 $p.Action = 'restart'
                 $p.Reason = 'The rejected part is gone. Start again.'
@@ -9544,8 +9546,8 @@ function Test-DatasetBinding($plan, $record) {
         $plan.Proposal.Answer.Equals($record.mapping.answer))
 }
 
-# A file ID alone does not prove the spelling used by the trainer.
-function Assert-DatasetPaths($op, $member) {
+# A file ID alone does not prove the spelling used by the trainer. Only a whole check gives its listing. Every other caller gets a new one.
+function Assert-DatasetPaths($op, $member, $listing = $null) {
     $plan = $op.Dataset; $t = $member.Target
     $file = $plan.Manifest.Files[$member.Index]
     $dir = [IO.Path]::Combine($plan.Dir, 'parts')
@@ -9562,8 +9564,8 @@ function Assert-DatasetPaths($op, $member) {
         -not $t.Part.Equals($member.Row.Part) -or -not $t.Final.Equals($member.Row.Path) -or
         (Test-UserFileBlocked $t.Part) -or (Test-UserFileBlocked $t.Final) -or
         (-not $plan.ReadOnly -and -not (Test-TransferClaim $t $op.Claims))) { throw 'The split changed.' }
-    $staged = Get-DatasetEntries $dir
-    $files = Get-DatasetEntries $plan.Dir
+    $staged = if ($listing) { $listing.Parts } else { Get-DatasetEntries $dir }
+    $files = if ($listing) { $listing.Files } else { Get-DatasetEntries $plan.Dir }
     $leaf = $file.Name + '.part'
     $mark = $stem + '.forge-part'
     if (($staged[$leaf] -and -not (Test-DatasetFile $staged[$leaf] $leaf)) -or
@@ -9573,8 +9575,8 @@ function Assert-DatasetPaths($op, $member) {
     }
 }
 
-function Assert-DatasetMember($op, $member, $attempt = $null) {
-    Assert-DatasetPaths $op $member
+function Assert-DatasetMember($op, $member, $attempt = $null, $listing = $null) {
+    Assert-DatasetPaths $op $member $listing
     $t = $member.Target
     Assert-ModelFiles $t
     $current = Get-TransferPlan $t $op.Claims
@@ -9583,7 +9585,7 @@ function Assert-DatasetMember($op, $member, $attempt = $null) {
         $work = $attempt.Id + '.forge-work'
         if (-not [object]::ReferenceEquals($t, $attempt.Target) -or -not [object]::ReferenceEquals($attempt.Claims, $op.Claims) -or
             -not $attempt.Work.Equals([IO.Path]::Combine($t.Dir, $work)) -or
-            -not (Test-DatasetFile ((Get-DatasetEntries $t.Dir)[$work]) $work) -or
+            -not (Test-DatasetFile $(if ($listing) { $listing.Parts[$work] } else { (Get-DatasetEntries $t.Dir)[$work] }) $work) -or
             $current.Action -ne 'restart' -or $current.Mark.Seal -cne $attempt.Mark.Seal) { throw 'The writer changed.' }
     } elseif ($current.Key -cne $member.Plan.Key -or $current.Action -ne $member.Plan.Action) { throw 'The part changed.' }
 }
@@ -9612,9 +9614,11 @@ function Assert-DatasetBatch($op, $stepNow = $null) {
     if (-not $state.Owned -or $state.State -eq 'Unavailable' -or $state.Rows.Count -ne $plan.Members.Count) {
         throw 'The split folder changed. Check the files again.'
     }
+    # List both folders again after the sizes. This one pair is for every file below, and it ends with this call.
+    $listing = @{ Parts = Get-DatasetEntries ([IO.Path]::Combine($plan.Dir, 'parts')); Files = Get-DatasetEntries $plan.Dir }
     foreach ($member in $plan.Members) {
         $attempt = if ([object]::ReferenceEquals($member, $stepNow.Member)) { $stepNow.Run.Attempt }
-        Assert-DatasetMember $op $member $attempt
+        Assert-DatasetMember $op $member $attempt $listing
         if ($member.Final -ne ($state.Rows[$member.Index].State -eq 'verified')) { throw 'A saved file changed.' }
     }
     Assert-DatasetSpace $plan
@@ -39890,7 +39894,7 @@ if ($SelfTest) {
                             (Get-PqFact $t.Marker @($one.Proof, $t.Accepted.Record)).Sha -ceq $one.Sha) { $one }
                     }).Count -eq 2
                     $agreed = (Test-PqConsent $plan 'Download' $publicA $files ($files[0].Length + $files[1].Length)) -and $was.Owner.Matches($plan.State.Marker) -and
-                        @('x', 'y' | Where-Object { $q.Text -cmatch "$_\.parquet - The last checksum was wrong\. Close any program" }).Count -eq 2
+                        @('x', 'y' | Where-Object { $q.Text.Contains("$_.parquet - An earlier checksum was wrong. Close any program using the part. Download will check it again before replacing it.") }).Count -eq 2
                     Assert-Check ($ready -and $agreed) "both good parts have the record of a wrong checksum, and the question says so (PQ-record-$pqRecord-setup, records $ready, consent $agreed)"
 
                     $head = Step-PqCheck $files 0
@@ -39931,6 +39935,23 @@ if ($SelfTest) {
                     Assert-Check ($right -and $told -and $still) "the second file ends the work, and the choice, both parts and the folder stay (PQ-record-$pqRecord-end, answers $right, text $told, stays $still)"
                     $same = @(foreach ($one in $was.Records) { Test-PqRecord $one })
                     Assert-Check ($same[0] -and $same[1]) "after this end both records are still the same files (PQ-record-$pqRecord-kept, first $($same[0]), second $($same[1]), phases $(Get-PqPhases $plan))"
+                    if ($pqRecord -ceq 'type') {
+                        # This time both checksums were right, and only the columns ended the work. The wrong checksum is now an earlier one.
+                        $q.Yes = $false
+                        $pqAsked = $q.Count; $pqBytes = $files[0].Length + $files[1].Length
+                        $null = Request-PqSplit $publicA $files
+                        $same = @(foreach ($one in $was.Records) { Test-PqRecord $one })
+                        $again = $q.Count -eq $pqAsked + 1 -and $q.Text.StartsWith("Download?`n", [StringComparison]::Ordinal) -and
+                            $q.Text.Contains("$pqBytes bytes total. $pqBytes bytes here. 0 bytes to download.")
+                        $idle = -not (Test-WorkRuns) -and $log.Starts.Count -eq $was.Starts + 1 -and -not $log.Flow -and -not $log.Saves
+                        Assert-Check ($again -and $idle -and $same[0] -and $same[1]) "the next question needs no download and leaves both records alone (PQ-record-type-again, asked $again, idle $idle, first $($same[0]), second $($same[1]))"
+                        $pqNotes = @($q.Text.Split([char]10) -cmatch '^[xy]\.parquet - ')
+                        $pqWants = @(foreach ($pqName in 'x', 'y') {
+                            "$pqName.parquet - An earlier checksum was wrong. Close any program using the part. Download will check it again before replacing it."
+                        })
+                        $pqLast = @($pqNotes -clike '* - The last checksum was wrong. *').Count
+                        Assert-Check (($pqNotes -join '|') -ceq ($pqWants -join '|') -and $q.Text -cnotmatch 'last checksum') "after right checksums the question tells about an earlier wrong one, one time for each file (PQ-record-type-notice, lines $($pqNotes.Count), as the last checksum $pqLast)"
+                    }
                     if ($pqRecord -cne 'stop') { return }
 
                     $log.Pq.Hold = $false
@@ -39957,6 +39978,144 @@ if ($SelfTest) {
                 $saved = Get-CheckIndexSet $manifest
                 $installed = $began -and $saved.Installed -and $saved.Ready -and -not $log.Plan.Proposal -and $log.Saves -eq 1
                 Assert-Check ($cleared -and $installed -and -not $log.Pq.Reads.Count) "without a new pair a good file still clears its own record at once (PQ-record-plain, cleared $cleared, installed $installed, looks $($log.Pq.Reads.Count))"
+            }
+
+            # A click on another tab asks for a new list while the look into the last file is still open. That list can arrive after the look
+            # has ended the work. The whole reason and the advice must then stay until the next action of the user.
+            foreach ($pqLate in 'type', 'unread', 'error') {
+                Invoke-WithPqCase "late-$pqLate" {
+                    $files = @($pqGood, @{ type = $pqTyped; unread = $pqUnread; error = $pqTyped }[$pqLate])
+                    $was = Set-PqWhole $files
+                    $log.Pq.Hold = $true
+                    $plan = Start-PqTry $was $files
+                    Send-PqLook (Step-PqCheck $files 0)
+                    $look = Step-PqCheck $files 1
+                    Invoke-CheckClick (Get-CheckDatasetTabButton 'Questions')
+                    $pqList = $script:hfJobs.dlist
+                    $open = $pqList.State.Address -ceq $dsUris.Questions -and [object]::ReferenceEquals($pqList.State.List, $script:dByName) -and
+                        -not $pqList.Task.IsCompleted -and -not $script:dItems.Count -and $plan.Checked.Count -eq 1 -and
+                        -not $look.Gate.Task.IsCompleted -and [object]::ReferenceEquals($script:activeTransfer, $was.Op)
+                    if ($pqLate -ceq 'unread') { $look.Gate.SetException($look.Real.Exception.InnerException); $null = Update-Tasks } else { Send-PqLook $look }
+                    $pqWhy = if ($pqLate -ceq 'unread') { $pqUnsure } else { $pqRefused }
+                    $ended = -not (Test-WorkRuns) -and [object]::ReferenceEquals($script:hfJobs.dlist, $pqList) -and -not $pqList.Task.IsCompleted -and
+                        $ui.DatasetsText.Text -ceq $pqWhy -and $script:dStatus -ceq $pqWhy
+                    Assert-Check ($open -and $ended) "the work ends with its whole reason while the other list is still asked for (PQ-late-$pqLate-open, asked $open, ended $ended)"
+
+                    if ($pqLate -ceq 'error') { Complete-CheckDatasetJob 'dlist' '' 429 } else { Complete-CheckDatasetJob 'dlist' $dsCoreTwo }
+                    $text = $ui.DatasetsText.Text; $kept = $script:dStatus
+                    $pqNames = if ($pqLate -ceq 'error') { '' } else { 'd/x,d/y' }
+                    $shown = @(Get-CheckDatasetRowButtons).Tag.Repo -join ','
+                    $applied = -not $script:hfJobs.dlist -and $script:dTab -ceq 'Questions' -and $shown -ceq $pqNames -and
+                        ($script:dItems.Repo -join ',') -ceq $pqNames
+                    $still = Test-PqStill $was $plan
+                    Assert-Check ($applied -and $still) "the other list arrives, and the choice, both parts and the folder stay (PQ-late-$pqLate-list, applied $applied, rows [$shown], stays $still)"
+                    # A list that fails adds its own message one time. A list that arrives has nothing to add.
+                    $pqWant = if ($pqLate -ceq 'error') { "$pqWhy Hugging Face asks to slow down. Wait a minute, then try again." } else { $pqWhy }
+                    Assert-Check ($text -ceq $pqWant -and $kept -ceq $pqWant) "the whole reason stays after the other list arrives (PQ-late-$pqLate-status, shown $($text -ceq $pqWant), kept $($kept -ceq $pqWant), status [$text])"
+
+                    Invoke-CheckClick (Get-CheckDatasetTabButton 'Chat')
+                    $asking = $script:hfJobs.dlist.State.Address -ceq $dsChatUri -and $ui.DatasetsText.Text -ceq 'Asking Hugging Face...' -and
+                        $script:dStatus -ceq $ui.DatasetsText.Text
+                    Complete-CheckDatasetJob 'dlist' $dsCoreList
+                    $fresh = $ui.DatasetsText.Text -match '^1 dataset in this list' -and -not $script:dStatus
+                    Assert-Check ($asking -and $fresh) "a new list that the user asks for clears the old reason (PQ-late-$pqLate-fresh, asking $asking, cleared $fresh)"
+                }
+            }
+
+            # Write down each real folder listing of one whole check of a split. The real functions do all the work, and their inputs and
+            # answers pass on unchanged. A listing outside of a whole check is counted apart. The four stand-ins are local, so they are
+            # gone when this function ends, also after a failure.
+            function Invoke-WithPqLists([scriptblock]$listBody) {
+                $log.Pq.Lists = @{ Batch = ${function:Assert-DatasetBatch}; Columns = ${function:Start-DatasetColumns}
+                    Member = ${function:Assert-DatasetMember}; Entries = ${function:Get-DatasetEntries}
+                    All = [Collections.Generic.List[object]]::new(); Now = $null; InColumns = $false; Apart = 0 }
+                function Start-DatasetColumns {
+                    $pqLists = $script:transferTest.Pq.Lists
+                    $pqLists.InColumns = $true
+                    try { & $pqLists.Columns @args } finally { $pqLists.InColumns = $false }
+                }
+                function Assert-DatasetBatch {
+                    $pqLists = $script:transferTest.Pq.Lists
+                    $pqStep = $args[1]
+                    $pqPhase = if ($pqLists.InColumns) { 'columns' } elseif (-not $pqStep) { 'agreed' } elseif ($pqStep.Run.Attempt) { 'writer' }
+                        elseif ($pqStep.Writer) { 'download' } elseif ($pqStep.Run.Columns.Receipt) { 'answer' } else { 'checksum' }
+                    $pqLists.Now = @{ Phase = $pqPhase; File = [int]$(if ($pqStep) { $pqStep.Member.Index + 1 }); Done = $false
+                        Members = [Collections.Generic.List[int]]::new(); Seen = [Collections.Generic.List[object]]::new() }
+                    $pqLists.All.Add($pqLists.Now)
+                    try { & $pqLists.Batch @args; $pqLists.Now.Done = $true } finally { $pqLists.Now = $null }
+                }
+                function Assert-DatasetMember {
+                    $pqLists = $script:transferTest.Pq.Lists
+                    & $pqLists.Member @args
+                    if ($pqLists.Now) { $pqLists.Now.Members.Add($args[1].Index) }
+                }
+                function Get-DatasetEntries {
+                    $pqLists = $script:transferTest.Pq.Lists
+                    $pqBack = & $pqLists.Entries @args
+                    if ($pqLists.Now) { $pqLists.Now.Seen.Add(@{ Dir = [string]$args[0]; Names = @($pqBack.psbase.Keys) }) } else { $pqLists.Apart++ }
+                    return $pqBack
+                }
+                & $listBody
+            }
+
+            # A whole check may list each folder of the split two times: one time for the sizes and one time for the names of all files.
+            # It must not list them again for each file. The next check must list both folders again.
+            Invoke-WithPqCase 'lists' {
+                $one = Invoke-WithPqLists { Install-PqSplit @($pqGood, $pqSwapped) }
+                $place = $one.Plan.State
+                $pqChecks = @(foreach ($pqCheck in $log.Pq.Lists.All) {
+                    $pqOuter = @($pqCheck.Seen | Where-Object { $_.Dir -ceq $place.Dir })
+                    $pqInner = @($pqCheck.Seen | Where-Object { $_.Dir -ceq $place.Parts })
+                    @{ Phase = $pqCheck.Phase; File = $pqCheck.File; Outer = $pqOuter.Count; Inner = $pqInner.Count
+                        Real = $pqCheck.Done -and ($pqCheck.Members -join ',') -ceq '0,1' -and $pqOuter.Count -and $pqInner.Count -and
+                            $pqCheck.Seen.Count -eq $pqOuter.Count + $pqInner.Count -and
+                            -not @($pqOuter | Where-Object { $_.Names -cnotcontains 'parts' }).Count -and
+                            -not @($pqInner | Where-Object { $_.Names -cnotcontains '.forge-owner' }).Count }
+                })
+                $pqLooks = @($pqChecks | Where-Object { $_.Phase -ceq 'columns' }).File -join ','
+                $pqAnswers = @($pqChecks | Where-Object { $_.Phase -ceq 'answer' }).File -join ','
+                $pqLoose = @($pqChecks | Where-Object { -not $_.Real }).Count
+                Assert-Check ($one.Ok -and $pqLooks -ceq '1,2' -and $pqAnswers -ceq '1,2' -and -not $pqLoose -and $log.Pq.Lists.Apart) "each whole check lists both real folders again and checks both files (PQ-lists-real, installed $($one.Ok), checks $($pqChecks.Count), columns [$pqLooks], answers [$pqAnswers], other $pqLoose, apart $($log.Pq.Lists.Apart))"
+                $pqMany = @($pqChecks | Where-Object { $_.Outer -gt 2 -or $_.Inner -gt 2 }).Count
+                $shown = @(foreach ($pqCheck in $pqChecks) { "$($pqCheck.Phase) $($pqCheck.File): $($pqCheck.Outer) and $($pqCheck.Inner)" }) -join ', '
+                Assert-Check (-not $pqMany) "one whole check lists each folder of the split at most two times (PQ-lists-count, too many in $pqMany checks, split folder and parts folder [$shown])"
+                # The check beside an open writer also looks for its work file. The limit is for this check too, so both files must have one.
+                $pqWriters = @($pqChecks | Where-Object { $_.Phase -ceq 'writer' }).File -join ','
+                Assert-Check ($pqWriters -ceq '1,2') "the limit covers the check beside the open writer of each file (PQ-lists-writer, files [$pqWriters])"
+            }
+
+            # The record of the second file gets another case in its name while the look into the first file is open. Windows still opens it
+            # by the old name, so only a new listing shows the change. The next whole check must refuse it before anything moves.
+            Invoke-WithPqCase 'later' {
+                $files = @($pqGood, $pqSwapped)
+                $was = Set-PqWhole $files
+                $log.Pq.Hold = $true
+                $plan = Start-PqTry $was $files
+                $look = Step-PqCheck $files 0
+                $one = $was.Parts[3]; $open = $false
+                $upper = Join-Path $plan.State.Parts ([IO.Path]::GetFileName($one.Path).ToUpperInvariant())
+                $aside = Join-Path $homeDir "pq-aside-$([guid]::NewGuid().ToString('N')).data"
+                $hold = [IO.File]::Open($one.Path, 'Open', 'Read', 'ReadWrite, Delete')
+                try {
+                    Move-PqFile $one.Path $aside $one.Proof $hold
+                    try {
+                        Move-PqFile $aside $upper $one.Proof $hold
+                        try {
+                            $there = [IO.Directory]::GetFiles($plan.State.Parts)
+                            $open = $there -ccontains $upper -and $there -cnotcontains $one.Path -and [IO.File]::Exists($one.Path) -and
+                                -not $plan.Checked.Count -and -not $look.Gate.Task.IsCompleted -and [object]::ReferenceEquals($script:activeTransfer, $was.Op)
+                            Send-PqLook $look
+                        } finally { Move-PqFile $upper $aside $one.Proof $hold }
+                    } finally { Move-PqFile $aside $one.Path $one.Proof $hold }
+                } finally { $hold.Dispose() }
+                $told = $ui.DatasetsText.Text -ceq 'A file name changed. Check the split folder.'
+                $still = (Test-PqStill $was $plan) -and $log.Pq.Reads.Count -eq $was.Looks + 1 -and $log.Starts.Count -eq $was.Starts
+                Assert-Check ($open -and $look.Real.Result -and $told -and $still) "a yes for the first file does not hide a changed name of the second one (PQ-later-name, open $open, told $told, stays $still)"
+                $log.Pq.Hold = $false
+                $plan = Start-PqTry $was $files
+                $run = Complete-PqQueue $plan $files $was.Proofs $was.Preference
+                $pqReal = Test-PqReads $run $was.Looks
+                Assert-Check ($run.Checked -eq 2 -and $pqReal -and -not $run.Sent.Count -and $plan.Confirmed -and $log.Flow -ceq 'FFTT' -and $log.Saves -eq 1) "with the old name back both parts and their columns are checked again, and the split is installed (PQ-later-retry, checked $($run.Checked), looks $pqReal, moves [$($log.Flow)], saves $($log.Saves))"
             }
 
             # The count below the list speaks about the columns only. It must not say that a training run can start.
