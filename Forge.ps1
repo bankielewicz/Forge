@@ -38874,7 +38874,7 @@ if ($SelfTest) {
             if (-not (Test-CheckB3Path $from) -or -not (Test-CheckB3Path $to)) { throw 'Unexpected fixture path.' }
             [IO.File]::Move($from, $to)
         }
-        # One record for each swap: its source, the name that the original really got, and words for what does not fit.
+        # One record for each swap: its source, the name for the original, whether the whole swap worked, and words for what does not fit.
         # The words go to the log, so they hold no path, time or content.
         function Add-CheckB3Aside($path, $facts, $fits) {
             $to = if ($log.OriginalPath -and (Test-CheckB3Path $log.OriginalPath)) { $log.OriginalPath }
@@ -38893,7 +38893,13 @@ if ($SelfTest) {
                     } catch { 'unreadable' }
                 }
             )
-            $b3.Aside.Add(@{ Source = $path; Path = $to; Reused = $reused; Words = $words })
+            $b3.Aside.Add(@{ Source = $path; Path = $to; Reused = $reused; Fits = $fits; Words = $words })
+        }
+        # The five swaps of this part, in order, and each one worked. The check of the real swaps and its control ask the same.
+        function Test-CheckB3Apart($aside) {
+            return ($aside.Count -eq 5 -and -not @($aside | Where-Object { $_.Reused -or -not $_.Path -or -not $_.Fits }).Count -and
+                (@($aside | ForEach-Object { $_.Source }) -join '|') -ceq
+                (@($members[0].Path, $installed.Marker, $pendingFile, $records[0].Path, $file) -join '|'))
         }
         function Switch-CheckB3File($path) {
             $log.Folder = [IO.Path]::GetDirectoryName($path)
@@ -39938,11 +39944,24 @@ if ($SelfTest) {
                 }
                 # A name of its own keeps each original apart. The words show only what did not fit.
                 $aside = $b3.Aside
-                $apart = $aside.Count -eq 5 -and -not @($aside | Where-Object { $_.Reused -or -not $_.Path }).Count -and
-                    (@($aside | ForEach-Object { $_.Source }) -join '|') -ceq
-                    (@($members[0].Path, $installed.Marker, $pendingFile, $records[0].Path, $file) -join '|')
+                $apart = Test-CheckB3Apart $aside
                 $words = -join @(for ($i = 0; $i -lt $aside.Count; $i++) { if ($aside[$i].Words) { "; $($i + 1) $($aside[$i].Words -join ' ')" } })
                 Assert-Check $apart "each original that a swap sets aside has a name of its own, also after a restore (B3-set-aside, $($aside.Count) swaps$words)"
+                # A last swap that stops before its move has a new name too, but no file has that name. It must not count.
+                & {
+                    $spare = Join-Path ([IO.Path]::GetDirectoryName($file)) "original-$([guid]::NewGuid().ToString('N')).data"
+                    $free = (Test-CheckB3Path $file) -and (Test-CheckB3Path $spare) -and -not [IO.File]::Exists($spare)
+                    $b3 = @{ Aside = [Collections.Generic.List[object]]::new() }; $log = @{ OriginalPath = $spare }
+                    foreach ($one in $aside | Select-Object -First 4) { $b3.Aside.Add($one) }
+                    if ($free) { Add-CheckB3Aside $file (Get-TransferFacts $file) $false }
+                    $last = $b3.Aside | Select-Object -Last 1
+                    $names = @($b3.Aside | ForEach-Object { $_.Path } | Sort-Object -Unique).Count
+                    $said = @($b3.Aside | ForEach-Object { $_.Words }) -join ' '
+                    $ready = $apart -and $aside.Count -eq 5 -and $b3.Aside.Count -eq 5 -and $names -eq 5 -and $last.Source -ceq $file -and
+                        $last.Path -ceq $spare -and -not $last.Reused -and $said -ceq 'original-missing' -and -not [IO.File]::Exists($spare)
+                    $taken = Test-CheckB3Apart $b3.Aside
+                    Assert-Check ($ready -and -not $taken) "a last swap that stops before its move does not count (B3-set-aside-stopped, ready $ready, said $said, accepted $taken)"
+                }
             }
         } finally {
             foreach ($key in 'chooseDatasetFile','readDatasetFile','dLocalRead','dReads') {
