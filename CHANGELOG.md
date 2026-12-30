@@ -2,6 +2,15 @@
 
 What changed in Forge, newest first. The short version, with pictures: [New in Forge](https://bankielewicz.github.io/Forge/whats-new.html).
 
+## Datasets on this computer
+
+- **Preview a local file.** Choose **Add JSON Lines file** in **Datasets**. Review plain text, chat messages or question and answer pairs. The `.jsonl` file stays in place. Forge does not upload it.
+- **Save a choice.** Selecting columns creates a draft. Use **Save mapping** or **Cancel**. For local files, Forge remembers the path, file details, fields and checks for up to 20,000 objects. It saves no example text. For public data, it saves a preference for the dataset and configuration.
+- **Review saved data offline.** **Datasets** > **On this computer** lists local files at their original paths and installed splits from the current models folder. Use **Recheck** when offered. Clear **Ready only** to see unchecked or unavailable entries.
+- **Confirm custom columns.** A public download or file check can ask to use the columns for that split and Parquet revision. Forge then checks that both columns are text in every file. If a file does not fit, Forge does not install the split or use the pair, and it keeps your choice and files. The choice applies only after verification. A different revision needs fresh confirmation.
+- **Count matching columns.** The public list says how many datasets have matching columns. It does not say that a training run can start.
+- **Keep older downloads.** Intact older splits still open offline with an unknown upstream revision. Recognized pairs still work. A split that needs custom columns may show **needs mapping**. Matching checksums cannot identify the revision. Confirming those columns may require a separate download and extra space. Forge keeps the original files.
+
 ## Home ([#10](https://github.com/bankielewicz/Forge/pull/10))
 
 - **Start from Home.** On Home, pick a model, start it or find your next task. Choose **Simple**, **Normal** or **Developer** at the top right. Forge starts in Normal and remembers your choice.
@@ -33,6 +42,8 @@ What changed in Forge, newest first. The short version, with pictures: [New in F
 - **Try Copy again.** If a copy fails on **Server**, **Performance**, **Setup** or **Update**, a note says so and you can press **Copy** again.
 
 ## Datasets preview ([#5](https://github.com/bankielewicz/Forge/pull/5))
+
+> These steps describe the original preview. To keep a column choice now, use [Save mapping](#datasets-on-this-computer).
 
 - **Browse public datasets.** Open **Datasets** under **Models and data**. Search Hugging Face or try **Chat**, **Questions**, **Code** or **Most downloaded**. Forge cannot open gated datasets yet.
 - **Read a sample.** **Ready only** starts unchecked. When checked, it shows only datasets marked **ready**. Select one to see up to three rows when a preview is available.

@@ -27,7 +27,7 @@ foreach ($t in 'LlamaProcRunner', 'LlamaLoadProgress', 'LlamaStats', 'LlamaProce
     'LlamaGui.FinalPath', 'LlamaGui.MoveProof', 'FitReport', 'FitDevice', 'LoadDiagnosis',
     'LoadLog', 'LoadCause', 'LoadFailure', 'MemoryFacts', 'LaunchLimits', 'LaunchCheck',
     'LaunchFacts', 'LaunchProblem', 'Severity', 'SpeedPlan', 'SpeedSet', 'SpeedRow',
-    'Column', 'DataMark', 'DatasetShape', 'Recipe', 'TrainPlan', 'TrainFit', 'TrainFitResult',
+    'Column', 'DataMark', 'DatasetShape', 'DatasetFile', 'DatasetFileColumn', 'Recipe', 'TrainPlan', 'TrainFit', 'TrainFitResult',
     'TrainEnd', 'TrainProgress') {
     $type = $t -as [type]
     if (-not $type) { throw ('The DLL has no ' + $t + '.') }
