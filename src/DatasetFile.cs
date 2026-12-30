@@ -78,6 +78,14 @@ public sealed class DatasetFile {
         return Background(input, cancel, () => Digest(input, cancel, null));
     }
 
+    // The footer of a Parquet file names its columns. True: in the schema both names are text columns at the top level.
+    // False: the schema is clear and does not have that pair. A footer that gives no clear answer fails like a file
+    // that cannot be read. This is no check of every field of the footer or of the rows. No row is read, and nothing
+    // of the file comes back.
+    public static Task<bool> HasTextPairAsync(Stream input, CancellationToken cancel, string ask, string answer) {
+        return Background(input, cancel, () => ParquetSchema.HasTextPair(input, ask, answer, cancel));
+    }
+
     static async Task<T> Background<T>(Stream input, CancellationToken cancel, Func<T> work) {
         // Ownership surrounds scheduling too. A canceled delegate may never start. A running
         // delegate must leave its last read before anyone disposes the stream.

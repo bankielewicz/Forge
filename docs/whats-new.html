@@ -146,7 +146,7 @@ html{scroll-behavior:smooth}
       <div style="flex: 1 1 100%; min-width: 0; display: flex; flex-direction: column; gap: 10px">
         <div style="font-size: 13px; font-weight: 600; letter-spacing: 0.6px; text-transform: uppercase; color: #ffa868">Datasets</div>
         <h2 id="datasets-title" style="margin: 0; font-size: 26px; font-weight: 600; letter-spacing: -0.3px">Preview a local file or a public dataset</h2>
-        <p style="margin: 0; font-size: 17px; line-height: 1.55; color: #a9b1c0">In Normal, open <strong>Datasets</strong> under <strong>Models and data</strong>. <strong>Ready only</strong> starts unchecked. Leave it off to see entries marked <strong>not checked</strong> or <strong>needs mapping</strong>. <strong>Ready</strong> means the columns fit. Training is unavailable.</p>
+        <p style="margin: 0; font-size: 17px; line-height: 1.55; color: #a9b1c0">In Normal, open <strong>Datasets</strong> under <strong>Models and data</strong>. <strong>Ready only</strong> starts unchecked. Leave it off to see entries marked <strong>not checked</strong> or <strong>needs mapping</strong>. <strong>Ready</strong> means the listed columns match. Training is unavailable.</p>
       </div>
       <div style="flex: 1 1 380px; min-width: 0; display: flex; flex-direction: column; gap: 10px">
         <h3 style="margin: 0; font-size: 18px; font-weight: 600">Choose one JSON Lines file</h3>
@@ -172,7 +172,7 @@ html{scroll-behavior:smooth}
         <p style="margin: 0; font-size: 15.5px; line-height: 1.55; color: #a9b1c0">Search Hugging Face or try <strong>Questions</strong>. Preview up to three rows when available. Forge cannot open gated datasets. <strong>Favorite</strong> adds the name to <strong>Favorites</strong> without downloading data.</p>
         <p style="margin: 0; font-size: 15.5px; line-height: 1.55; color: #a9b1c0">For a dataset marked <strong>needs mapping</strong>, choose the question and answer columns. Review the pair. <strong>Cancel</strong> discards your edit. <strong>Save mapping</strong> stores a preference for this dataset and configuration. It cannot confirm a split.</p>
         <p style="margin: 0; font-size: 15.5px; line-height: 1.55; color: #a9b1c0">Choose <strong>Download</strong> for a split. Review the folder, configuration, split, Parquet revision and byte counts. For installed files, Forge may ask <strong>Check files?</strong></p>
-        <p style="margin: 0; font-size: 15.5px; line-height: 1.55; color: #a9b1c0">If the prompt asks to use your columns for this split and revision, check both fields before choosing <strong>Yes</strong>. The choice applies after verification. A different split or revision needs fresh confirmation.</p>
+        <p style="margin: 0; font-size: 15.5px; line-height: 1.55; color: #a9b1c0">If the prompt asks to use your columns for this split and revision, check both fields before choosing <strong>Yes</strong>. Forge then checks that both columns are text in every file. If a file does not fit, Forge does not use the pair and keeps your choice and files. The choice applies after verification. A different split or revision needs fresh confirmation.</p>
       </div>
       <figure aria-labelledby="datasets-example" style="flex: 1 1 380px; min-width: 0; margin: 0; background: #171a21; border: 1px solid #262b36; border-radius: 10px; padding: 22px">
         <figcaption id="datasets-example" style="font-size: 18px; font-weight: 600">Custom columns for a support desk</figcaption>

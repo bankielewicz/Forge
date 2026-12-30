@@ -108,7 +108,7 @@ If Forge cannot identify the running model, it shows **Unknown model**. This can
 
 ## Preview a dataset
 
-Open **Datasets**. **Ready only** starts unchecked. Leave it off to see entries marked **not checked** or **needs mapping**. **Ready** means the columns fit. Training is unavailable.
+Open **Datasets**. **Ready only** starts unchecked. Leave it off to see entries marked **not checked** or **needs mapping**. **Ready** means the listed columns match. Training is unavailable.
 
 1. Choose **Add JSON Lines file**. Select one UTF-8 file with the lowercase extension `.jsonl` and one JSON object per line. Forge previews up to three rows without moving or uploading the file.
 2. Under **Use as**, choose **Plain text** for one text field, **Chat messages** for a list of messages or **Question and answer** for two different text fields. Field names are case-sensitive. Check the example.
@@ -116,7 +116,7 @@ Open **Datasets**. **Ready only** starts unchecked. Leave it off to see entries 
 
 Forge checks up to 20,000 objects, including those without a usable example. Changes beyond those rows may go undetected. Fix any reported line in the original file. To accept changed data, use **Add JSON Lines file** again, review the example and choose **Save mapping**.
 
-**Public datasets.** **Favorite** saves the name. **Save mapping** keeps a column preference. Choose **Download** for a split and review the folder, size and Parquet revision. If Forge asks to use those columns, check the pair before choosing **Yes**. The choice applies to that split and revision after verification. For older downloads with an unknown revision, confirming custom columns may require a separate download and extra space. The original files stay in place.
+**Public datasets.** **Favorite** saves the name. **Save mapping** keeps a column preference. The preview does not prove that every file has those columns. Choose **Download** for a split and review the folder, size and Parquet revision. If Forge asks to use those columns, check the pair before choosing **Yes**. Forge then checks that both columns are text in every file. If a file does not fit, Forge does not install the split or use the pair, and it keeps your choice and files. Save a different mapping, or choose another split or dataset. The choice applies to that split and revision after verification. For older downloads with an unknown revision, confirming custom columns may require a separate download and extra space. The original files stay in place.
 
 **Offline review.** Open **Datasets** > **On this computer**. Select a saved file to check it at its original path. Use **Recheck** when offered to repeat the check or verify an installed split. If a split is missing, select the original folder under **Models** > **Change folder**, then reopen **On this computer**.
 
