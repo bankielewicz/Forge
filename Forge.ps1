@@ -30073,16 +30073,18 @@ if ($SelfTest) {
         } finally { $h.Dispose() }
     }
 
-    function Switch-CheckObject($path, [switch]$Identical) {
+    # The original goes to original.data, or to the free name -Aside in the same folder.
+    function Switch-CheckObject($path, [switch]$Identical, [string]$Aside) {
         $ev = $script:transferTest
         if ([IO.Path]::GetDirectoryName($path) -cne $ev.Folder) { throw 'Unexpected test folder.' }
+        if ($Aside -and [IO.Path]::GetDirectoryName($Aside) -cne $ev.Folder) { throw 'Unexpected test folder.' }
         $proof = Get-CheckIdentity $path
         $f = Get-TransferFacts $path
         $bytes = [IO.File]::ReadAllBytes($path)
         $ev.BeforeBytes = [Convert]::ToHexString($bytes)
         if ($bytes.Length -and -not $Identical) { $bytes[0] = 9 }
         $ev.AfterBytes = [Convert]::ToHexString($bytes)
-        $ev.OriginalPath = Join-Path $ev.Folder 'original.data'
+        $ev.OriginalPath = if ($Aside) { $Aside } else { Join-Path $ev.Folder 'original.data' }
         [IO.File]::Move($path, $ev.OriginalPath)
         [IO.File]::WriteAllBytes($path, $bytes)
         Set-CheckDates $path ([datetime]::new($f.Created, [DateTimeKind]::Utc)) ([datetime]::new($f.Written, [DateTimeKind]::Utc))
@@ -38872,13 +38874,41 @@ if ($SelfTest) {
             if (-not (Test-CheckB3Path $from) -or -not (Test-CheckB3Path $to)) { throw 'Unexpected fixture path.' }
             [IO.File]::Move($from, $to)
         }
+        # One record for each swap: its source, the name that the original really got, and words for what does not fit.
+        # The words go to the log, so they hold no path, time or content.
+        function Add-CheckB3Aside($path, $facts, $fits) {
+            $to = if ($log.OriginalPath -and (Test-CheckB3Path $log.OriginalPath)) { $log.OriginalPath }
+            $reused = @($b3.Aside | Where-Object { $to -and $_.Path -eq $to }).Count -gt 0
+            $words = @(
+                if (-not $to) { 'unknown' } elseif ($reused) { 'reused' }
+                if (-not $fits) {
+                    try {
+                        $bad = @(foreach ($side in 'original','replacement') {
+                            $place = if ($side -eq 'original') { $to } else { $path }
+                            $now = if ($place) { Get-TransferFacts $place }
+                            if (-not $now) { "$side-missing"; continue }
+                            foreach ($fact in 'Size','Written','Created') { if ($now.$fact -ne $facts.$fact) { "$side-$fact" } }
+                        })
+                        if ($bad) { $bad } elseif ($log.Different) { 'bytes' } else { 'identity' }
+                    } catch { 'unreadable' }
+                }
+            )
+            $b3.Aside.Add(@{ Source = $path; Path = $to; Reused = $reused; Words = $words })
+        }
         function Switch-CheckB3File($path) {
             $log.Folder = [IO.Path]::GetDirectoryName($path)
-            $prior = Join-Path $log.Folder 'original.data'
+            # A new name each time. NTFS can hand the creation time of a name that was just freed to the next file with that name.
+            $prior = Join-Path $log.Folder "original-$([guid]::NewGuid().ToString('N')).data"
             if (-not (Test-CheckB3Path $path) -or -not (Test-CheckB3Path $prior) -or [IO.File]::Exists($prior)) { throw 'Unsafe swap.' }
             $log.Different = $false
-            Switch-CheckObject $path -Identical
-            if (-not (Test-CheckObjects)) { throw 'The test swap did not change identity.' }
+            $log.OriginalPath = $null
+            $facts = Get-TransferFacts $path
+            $fits = $false
+            try {
+                Switch-CheckObject $path -Identical -Aside $prior
+                if (-not (Test-CheckObjects)) { throw 'The test swap did not change identity.' }
+                $fits = $true
+            } finally { Add-CheckB3Aside $path $facts $fits }
         }
         function Restore-CheckB3File($path, $name) {
             if ($log.OtherPath -ceq $path -and (Test-CheckObjects)) {
@@ -39699,6 +39729,7 @@ if ($SelfTest) {
                     Start = $b3Prior.readDatasetFile; Writer = ${function:Save-DatasetsData}; Folder = $homeDir
                     Prove = ${function:Test-ModelFileProof}; Guard = ${function:Test-UserFileBlocked}; Epoch = $script:modelsEpoch
                     Reads = [Collections.Generic.List[object]]::new(); Done = 0; Picked = 0; Writes = 0; Marked = 0; Denied = 0
+                    Aside = [Collections.Generic.List[object]]::new()
                 }
                 $log.B3 = $b3
                 $file = $script:datasetsFile
@@ -39771,6 +39802,9 @@ if ($SelfTest) {
                     if (-not (Test-CheckB3Path $reject.directory)) { throw 'Unexpected test folder.' }
                     [void][IO.Directory]::CreateDirectory($reject.directory)
                     Write-CheckIndexBytes $pendingFile $source
+                    # Created a day before the others, so that a transfer of this time to another file always shows.
+                    $early = Get-TransferFacts $pendingFile
+                    Set-CheckDates $pendingFile ([datetime]::new($early.Created, [DateTimeKind]::Utc).AddDays(-1)) ([datetime]::new($early.Written, [DateTimeKind]::Utc))
                     Write-CheckIndexBytes $latest '{"text":"private-latest"}'
                     Write-CheckIndexBytes $reject.suffix $source
                     Write-CheckIndexBytes $reject.syntax (("{}`n" * 1999) + "`n" + '{"private-tail":}')
@@ -39902,6 +39936,13 @@ if ($SelfTest) {
                         $log.Remove('B3')
                     }
                 }
+                # A name of its own keeps each original apart. The words show only what did not fit.
+                $aside = $b3.Aside
+                $apart = $aside.Count -eq 5 -and -not @($aside | Where-Object { $_.Reused -or -not $_.Path }).Count -and
+                    (@($aside | ForEach-Object { $_.Source }) -join '|') -ceq
+                    (@($members[0].Path, $installed.Marker, $pendingFile, $records[0].Path, $file) -join '|')
+                $words = -join @(for ($i = 0; $i -lt $aside.Count; $i++) { if ($aside[$i].Words) { "; $($i + 1) $($aside[$i].Words -join ' ')" } })
+                Assert-Check $apart "each original that a swap sets aside has a name of its own, also after a restore (B3-set-aside, $($aside.Count) swaps$words)"
             }
         } finally {
             foreach ($key in 'chooseDatasetFile','readDatasetFile','dLocalRead','dReads') {
