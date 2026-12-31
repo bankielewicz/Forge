@@ -35,6 +35,51 @@ jobs:
           dotnet --list-sdks
           pwsh -NoProfile -ExecutionPolicy Bypass -File ./tools/Test-Native.ps1 -Threshold 95
           exit $LASTEXITCODE
+  # Run each .NET 10 project from its own SDK directory. Keep the .NET 8 native tests separate.
+  desktop-tests:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        id: sdk
+        with:
+          dotnet-version: '10.0.x'
+      - name: Test the desktop rules
+        working-directory: tests/Forge.Core.Tests
+        shell: pwsh
+        run: |
+          $out = Join-Path $env:RUNNER_TEMP 'forge-core'
+          dotnet test Forge.Core.Tests.csproj -c Release --artifacts-path $out `
+            -p:CollectCoverage=true '-p:Include=[Forge.Core]*' `
+            -p:CoverletOutputFormat=cobertura "-p:CoverletOutput=$out/coverage" `
+            -p:Threshold=95 -p:ThresholdType=line -p:ThresholdStat=total
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          [xml]$report = Get-Content -LiteralPath "$out/coverage.cobertura.xml" -Raw
+          $lines = [int]$report.coverage.'lines-valid'
+          $hits = [int]$report.coverage.'lines-covered'
+          if ($lines -le 0 -or $hits * 100 -lt $lines * 95) {
+              throw "Forge.Core needs 95% line coverage. Measured $hits of $lines lines."
+          }
+      - name: Test the WPF window in a hidden host
+        if: ${{ !cancelled() && steps.sdk.outcome == 'success' }}
+        working-directory: tests/Forge.Desktop.Tests
+        shell: pwsh
+        run: |
+          $out = Join-Path $env:RUNNER_TEMP 'forge-desktop'
+          dotnet test Forge.Desktop.Tests.csproj -c Release --artifacts-path $out `
+            -p:CollectCoverage=true '-p:Include=[Forge.Desktop]*' `
+            -p:CoverletOutputFormat=cobertura "-p:CoverletOutput=$out/coverage" `
+            -p:Threshold=95 -p:ThresholdType=line -p:ThresholdStat=total
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          [xml]$report = Get-Content -LiteralPath "$out/coverage.cobertura.xml" -Raw
+          $lines = [int]$report.coverage.'lines-valid'
+          $hits = [int]$report.coverage.'lines-covered'
+          if ($lines -le 0 -or $hits * 100 -lt $lines * 95) {
+              throw "Forge.Desktop needs 95% line coverage. Measured $hits of $lines lines."
+          }
   # The trainer and guide tests use only the Python standard library.
   trainer-tests:
     runs-on: windows-latest
