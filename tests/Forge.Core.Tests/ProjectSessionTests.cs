@@ -538,6 +538,16 @@ public class ProjectSessionTests {
         Assert.Same(files.GetValue(ProjectSession.Create()), files.GetValue(ProjectSession.Create()));
     }
 
+    // Another way to the server brings no files of its own. Only a test inside the program has its own files.
+    [Fact]
+    public void Create_WithAnotherWayToAServerGivesTheSameFiles() {
+        var files = typeof(ProjectSession).GetField("_files", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!;
+        object? shared = files.GetValue(ProjectSession.Create());
+        Assert.NotSame(shared, files.GetValue(_session));
+        Assert.Same(shared, files.GetValue(ProjectSession.Create(_llama.Connect)));
+        Assert.Equal((0, 0), (_llama.Connections, _windows.Steps.Count));
+    }
+
     // llama-server gives the name of its one model in both answers. With two names nobody can say which model would get the text.
     [Fact]
     public async Task Send_EndsWhenTheServerGivesItsModelTwoNames() {

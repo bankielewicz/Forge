@@ -55,5 +55,51 @@ public class FileReferenceTests {
     public void Folders_AreAllTheFoldersAboveTheFile(string text, string wanted) =>
         Assert.Equal(wanted, string.Join(" | ", FileReference.Read(text, ".md").Folders()));
 
+    // Windows finds a distribution by its name in any letter case. The person still sees the name as it was given.
+    [Theory]
+    [InlineData("ubuntu", "Ubuntu")]
+    [InlineData("Ubuntu", "ubuntu")]
+    [InlineData("UBUNTU-24.04", "Ubuntu-24.04")]
+    public void At_TakesTheDistributionInAnyLetterCase(string given, string answered) {
+        FileReference place = FileReference.ReadWsl(given, "/shop/Notes.md", ".md");
+        FileReference? found = place.At(FileReference.ReadWsl(answered, "/shop/Notes.md", ".md").OpenPath);
+        Assert.NotNull(found);
+        Assert.Equal(Told(place), Told(found!));
+    }
+
+    [Theory]
+    [InlineData("ubuntu", "Ubuntu")]
+    [InlineData("Ubuntu", "ubuntu")]
+    [InlineData("UBUNTU-24.04", "Ubuntu-24.04")]
+    public void IsSamePlace_TakesTheDistributionInAnyLetterCase(string one, string other) =>
+        Assert.True(FileReference.ReadWsl(one, "/shop/Notes.md", ".md").IsSamePlace(FileReference.ReadWsl(other, "/shop/Notes.md", ".md")));
+
+    [Theory]
+    [InlineData("\\\\?\\UNC\\wsl.localhost\\Ubuntu-24.04\\shop\\Notes.md")]
+    [InlineData("\\\\?\\UNC\\wsl.localhost\\Ubunt\\shop\\Notes.md")]
+    [InlineData("\\\\?\\UNC\\wsl.localhost\\Debian\\shop\\Notes.md")]
+    [InlineData("\\\\?\\UNC\\wsl.localhost\\Ubuntu\\Shop\\Notes.md")]
+    [InlineData("\\\\?\\UNC\\wsl.localhost\\Ubuntu\\shop\\notes.md")]
+    [InlineData("\\\\?\\UNC\\wsl.localhost\\Ubuntu\\shop\\Notes.md\\more")]
+    [InlineData("\\\\?\\UNC\\wsl.localhost\\Ubuntu\\Notes.md")]
+    [InlineData("\\\\?\\UNC\\wsl.localhost\\Ubuntushop\\Notes.md")]
+    [InlineData("\\\\?\\UNC\\wsl.localhost.example\\Ubuntu\\shop\\Notes.md")]
+    [InlineData("\\\\?\\UNC\\wsl.localhost\\Ubuntu")]
+    [InlineData("\\\\?\\C:\\shop\\Notes.md")]
+    [InlineData("")]
+    public void At_TakesNoOtherPlaceOfLinux(string answered) => Assert.Null(FileReference.ReadWsl("ubuntu", "/shop/Notes.md", ".md").At(answered));
+
+    [Theory]
+    [InlineData("Ubuntu-24.04", "/shop/Notes.md")]
+    [InlineData("Debian", "/shop/Notes.md")]
+    [InlineData("ubuntu", "/Shop/Notes.md")]
+    [InlineData("ubuntu", "/shop/notes.md")]
+    [InlineData("ubuntu", "/shop/Notes.MD")]
+    [InlineData("ubuntu", "/shop/old/Notes.md")]
+    public void IsSamePlace_KeepsTheLettersAndTheFoldersOfLinux(string distribution, string path) {
+        FileReference place = FileReference.ReadWsl("Ubuntu", "/shop/Notes.md", ".md"), other = FileReference.ReadWsl(distribution, path, ".md");
+        Assert.Equal((false, false), (place.IsSamePlace(other), other.IsSamePlace(place)));
+    }
+
     private static string Told(FileReference place) => string.Join(" | ", place.Distribution ?? "Windows", place.Folder, place.Name, place.OpenPath);
 }

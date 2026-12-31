@@ -10,6 +10,8 @@ using Xunit;
 namespace Forge.Core.Tests;
 
 // What a llama.cpp server can say about itself and answer, and what a project does with it.
+// All sessions of the program share the limit of one read for each drive. So the test classes with real files on this drive take turns.
+[Collection("Real files of one drive")]
 public sealed class ServerRouteTests : IDisposable {
     private const string Question = "How long can a lamp come back?";
     private const string Props = "GET /props", Models = "GET /v1/models", Chat = "POST /v1/chat/completions";

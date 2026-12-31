@@ -9,6 +9,8 @@ using Xunit;
 namespace Forge.Core.Tests;
 
 // Which file a project takes, and the reason for each one that it does not take. All files belong to the test.
+// All sessions of the program share the limit of one read for each drive. So the test classes with real files on this drive take turns.
+[Collection("Real files of one drive")]
 public sealed class FileRouteTests : IDisposable {
     private readonly OwnFolder _folder = new();
     private readonly PretendLlama _llama = new();

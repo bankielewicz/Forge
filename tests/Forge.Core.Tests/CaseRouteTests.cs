@@ -7,6 +7,8 @@ using Xunit;
 namespace Forge.Core.Tests;
 
 // The one small file that keeps a reviewed case: what goes in, where it can go, and what comes back.
+// All sessions of the program share the limit of one read for each drive. So the test classes with real files on this drive take turns.
+[Collection("Real files of one drive")]
 public sealed class CaseRouteTests : IDisposable {
     private const string Rules = "A lamp can come back for 30 days.\nAfter 30 days, offer a repair.\n";
     private const string Good = """

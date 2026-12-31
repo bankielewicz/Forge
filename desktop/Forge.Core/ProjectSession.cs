@@ -32,8 +32,8 @@ public sealed class ProjectSession {
     /// <summary>A session with the files and the servers of this computer.</summary>
     public static ProjectSession Create() => new(Computer, Over(LoopbackConnection.Open), ProjectLimits.FileTime);
 
-    /// <summary>A session with another way to a server. It gets the port and gives what carries the requests.</summary>
-    public static ProjectSession Create(Func<int, HttpMessageHandler> connect) => new(new ProjectFiles(new NativeFiles()), Over(connect), ProjectLimits.FileTime);
+    /// <summary>A session with another way to a server. It gets the port and gives what carries the requests. The files are the ones of this computer too.</summary>
+    public static ProjectSession Create(Func<int, HttpMessageHandler> connect) => new(Computer, Over(connect), ProjectLimits.FileTime);
 
     /// <summary>Tells that State is new. It comes on the thread that made the call.</summary>
     public event EventHandler? Changed;
@@ -45,6 +45,9 @@ public sealed class ProjectSession {
 
     /// <summary>Reads one text file of a WSL distribution. Windows can start the distribution for that.</summary>
     public Task<ProjectProblem?> ChooseWslFileAsync(string distribution, string path) => ChooseAsync(() => ProjectFiles.Source(distribution, path));
+
+    /// <summary>Takes back the chosen file and ends the permission for a send. It opens no file and asks nobody.</summary>
+    public ProjectProblem? ClearSource() => Run(state => state with { Source = null });
 
     /// <summary>Takes the question. It ends a review, and a send whose text is not out yet. A text that is out keeps its answer.</summary>
     public void SetQuestion(string question) {
@@ -78,16 +81,22 @@ public sealed class ProjectSession {
 
     /// <summary>
     /// Shows what a send of the answered question with the other profile would give to the model. The file and the server must be the ones
-    /// of the answer, and the person must have reviewed a case for it.
+    /// of the answer, and the person must have reviewed a case for it. Another file or server that the person chose stays for a new question.
     /// </summary>
-    public Task<ProjectProblem?> ReviewOtherProfileAsync() => RunAsync(ProjectWork.Reviewing, async cancel => {
-        ProjectAnswer first = State.Answer ?? throw new ProjectRefusal(ProjectProblem.NoAnswer);
-        if (!State.CaseReviewed) throw new ProjectRefusal(ProjectProblem.CaseNotReviewed);
-        SourceSnapshot source = State.Source ?? throw new ProjectRefusal(ProjectProblem.NoSource);
-        if (!source.IsSame(first.Source)) throw new ProjectRefusal(ProjectProblem.SourceChanged);
-        if (State.Server is { } server && !server.IsSame(first.Server)) throw new ProjectRefusal(ProjectProblem.ServerChanged);
-        return await ReviewAsync(source, first.Question, ProjectState.Other(first.Profile), isSecond: true, cancel);
-    });
+    public async Task<ProjectProblem?> ReviewOtherProfileAsync() {
+        // This is no refusal inside the step, because after one the session forgets the choice.
+        ProjectProblem? another = null;
+        ProjectProblem? problem = await RunAsync(ProjectWork.Reviewing, async cancel => {
+            ProjectAnswer first = State.Answer ?? throw new ProjectRefusal(ProjectProblem.NoAnswer);
+            if (!State.CaseReviewed) throw new ProjectRefusal(ProjectProblem.CaseNotReviewed);
+            SourceSnapshot source = State.Source ?? throw new ProjectRefusal(ProjectProblem.NoSource);
+            if (!source.IsSame(first.Source)) another = ProjectProblem.SourceChanged;
+            else if (State.Server is { } server && !server.IsSame(first.Server)) another = ProjectProblem.ServerChanged;
+            if (another is not null) return state => state;
+            return await ReviewAsync(source, first.Question, ProjectState.Other(first.Profile), isSecond: true, cancel);
+        });
+        return problem ?? another;
+    }
 
     /// <summary>
     /// Sends one time what the review shows. The file and the server are checked right before it, the file once more as the last thing, and

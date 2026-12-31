@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Text;
 
 namespace Forge.Core;
 
@@ -62,13 +63,20 @@ public sealed class FileReference {
         return Take(name, native, WslRoot + name + '\\', native[1..].Split('/'), types);
     }
 
-    // The same place as Windows writes it for the open file, or nothing when that is another place. Letters of Linux must fit exactly.
+    // The same place as Windows writes it for the open file, or nothing when that is another place. Windows takes the name of a distribution
+    // in any letter case, and the name that the person gave stays. All letters of Linux after it must fit exactly.
     internal FileReference? At(string finalPath) {
-        if (!finalPath.Equals(OpenPath, Distribution is null ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal)) return null;
-        return Distribution is null ? new FileReference(null, finalPath[.._root.Length], finalPath[_root.Length..].Split('\\')) : this;
+        if (finalPath.Length != OpenPath.Length) return null;
+        if (Distribution is null) {
+            return finalPath.Equals(OpenPath, StringComparison.OrdinalIgnoreCase) ? new FileReference(null, finalPath[.._root.Length], finalPath[_root.Length..].Split('\\')) : null;
+        }
+        int end = WslRoot.Length + Distribution.Length;
+        return finalPath.StartsWith(WslRoot, StringComparison.Ordinal)
+            && Ascii.EqualsIgnoreCase(finalPath.AsSpan(WslRoot.Length, Distribution.Length), Distribution.AsSpan())
+            && finalPath.AsSpan(end).SequenceEqual(OpenPath.AsSpan(end)) ? this : null;
     }
 
-    internal bool IsSamePlace(FileReference other) => Distribution == other.Distribution && At(other.OpenPath) is not null;
+    internal bool IsSamePlace(FileReference other) => At(other.OpenPath) is not null;
 
     private static FileReference Take(string? distribution, string path, string root, string[] names, string[] types) {
         if (path.Length > ProjectLimits.PathCharacters || !names.All(IsExact)) throw new ProjectRefusal(ProjectProblem.PathNotExact);
