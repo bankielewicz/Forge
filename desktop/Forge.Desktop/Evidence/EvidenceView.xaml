@@ -1,0 +1,124 @@
+<UserControl x:Class="Forge.Desktop.EvidenceView" x:ClassModifier="internal"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:app="clr-namespace:Forge.Desktop">
+    <UserControl.Resources>
+        <ResourceDictionary Source="EvidenceLooks.xaml"/>
+    </UserControl.Resources>
+    <StackPanel>
+        <TextBlock x:Name="DraftNote" Margin="0,0,0,16" Style="{StaticResource Body}"/>
+
+        <!-- The two cards come from the code, because each one takes its answer from the window. -->
+        <Grid x:Name="Answers">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition/>
+                <ColumnDefinition Width="16"/>
+                <ColumnDefinition/>
+            </Grid.ColumnDefinitions>
+            <Grid.RowDefinitions>
+                <RowDefinition Height="Auto"/>
+                <RowDefinition Height="Auto"/>
+            </Grid.RowDefinitions>
+        </Grid>
+
+        <Border x:Name="About" Margin="0,16,0,0" Style="{StaticResource Card}">
+            <StackPanel>
+                <TextBlock Text="About this answer" Style="{StaticResource PartTitle}"/>
+                <DockPanel Style="{StaticResource Fact}">
+                    <TextBlock Text="Question" Style="{StaticResource FactName}"/>
+                    <TextBlock x:Name="QuestionText" Style="{StaticResource Body}"/>
+                </DockPanel>
+                <DockPanel Style="{StaticResource Fact}">
+                    <TextBlock Text="File" Style="{StaticResource FactName}"/>
+                    <TextBlock x:Name="FileText" Style="{StaticResource Body}"/>
+                </DockPanel>
+                <DockPanel x:Name="PlaceRow" Style="{StaticResource Fact}">
+                    <TextBlock Text="Folder" Style="{StaticResource FactName}"/>
+                    <TextBlock x:Name="PlaceText" Style="{StaticResource Body}"/>
+                </DockPanel>
+                <DockPanel Style="{StaticResource Fact}">
+                    <TextBlock Text="Model" Style="{StaticResource FactName}"/>
+                    <TextBlock x:Name="ModelText" Style="{StaticResource Body}"/>
+                </DockPanel>
+                <StackPanel x:Name="ServerRows">
+                    <DockPanel Style="{StaticResource Fact}">
+                        <TextBlock Text="Server" Style="{StaticResource FactName}"/>
+                        <TextBlock x:Name="ServerText" Style="{StaticResource Body}"/>
+                    </DockPanel>
+                    <DockPanel Style="{StaticResource Fact}">
+                        <TextBlock Text="Build" Style="{StaticResource FactName}"/>
+                        <TextBlock x:Name="BuildText" Style="{StaticResource Body}"/>
+                    </DockPanel>
+                    <DockPanel Style="{StaticResource Fact}">
+                        <TextBlock Text="Context" Style="{StaticResource FactName}"/>
+                        <TextBlock x:Name="ContextText" Style="{StaticResource Body}"/>
+                    </DockPanel>
+                    <DockPanel Style="{StaticResource Fact}">
+                        <TextBlock Text="File SHA-256" Style="{StaticResource FactName}"/>
+                        <TextBlock x:Name="HashText" Style="{StaticResource Body}"/>
+                    </DockPanel>
+                </StackPanel>
+            </StackPanel>
+        </Border>
+
+        <Border x:Name="Profiles" Margin="0,16,0,0" Style="{StaticResource Card}">
+            <StackPanel>
+                <TextBlock Text="Profiles" Style="{StaticResource PartTitle}"/>
+                <TextBlock x:Name="ProfileNote" Margin="0,4,0,0" Style="{StaticResource Body}"/>
+                <WrapPanel>
+                    <Button x:Name="ReviewOtherButton" Margin="0,12,8,0" Style="{StaticResource Action}"/>
+                    <Button x:Name="UseOtherButton" Margin="0,12,8,0" Style="{StaticResource Action}"/>
+                    <Button x:Name="KeepFirstButton" Margin="0,12,8,0" Style="{StaticResource Action}"/>
+                    <Button x:Name="RestoreButton" Margin="0,12,8,0" Style="{StaticResource Action}"/>
+                </WrapPanel>
+            </StackPanel>
+        </Border>
+
+        <Border x:Name="Expected" Margin="0,16,0,0" Style="{StaticResource Card}">
+            <StackPanel>
+                <TextBlock Text="Your expected answer" Style="{StaticResource PartTitle}"/>
+                <TextBlock Margin="0,4,0,8" Style="{StaticResource Body}"
+                           Text="Read the passage. Then write what the answer should say. A case keeps your words, not the words of the model."/>
+                <app:WholeTextBox x:Name="ExpectedBox" MinHeight="112" AcceptsReturn="True" IsReadOnlyCaretVisible="True" Style="{StaticResource LongField}"
+                                  AutomationProperties.Name="Your expected answer"/>
+                <TextBlock x:Name="ExpectedNote" Style="{StaticResource FieldNote}"/>
+                <Button x:Name="ReviewCaseButton" Margin="0,8,0,0" HorizontalAlignment="Left" Content="Review case" Style="{StaticResource Action}"/>
+                <TextBlock x:Name="CaseStatus" Margin="0,8,0,0" Style="{StaticResource Body}"/>
+            </StackPanel>
+        </Border>
+
+        <Border x:Name="Reviewed" Margin="0,16,0,0" Style="{StaticResource Card}">
+            <StackPanel>
+                <TextBlock x:Name="ReviewedTitle" Text="Your reviewed answer" Style="{StaticResource PartTitle}"/>
+                <TextBlock x:Name="ReviewedNote" Margin="0,4,0,8" Style="{StaticResource Body}"
+                           Text="You wrote or approved these words. They are not a reply of a model."/>
+                <app:WholeTextBox x:Name="ReviewedText" IsReadOnly="True" IsReadOnlyCaretVisible="True" Style="{StaticResource LongField}"
+                                  AutomationProperties.Name="Your reviewed answer"/>
+                <DockPanel Style="{StaticResource Fact}">
+                    <TextBlock Text="Question" Style="{StaticResource FactName}"/>
+                    <TextBlock x:Name="ReviewedQuestion" Style="{StaticResource Body}"/>
+                </DockPanel>
+                <DockPanel Style="{StaticResource Fact}">
+                    <TextBlock Text="File" Style="{StaticResource FactName}"/>
+                    <TextBlock x:Name="ReviewedFile" Style="{StaticResource Body}"/>
+                </DockPanel>
+                <DockPanel x:Name="ReviewedPlaceRow" Style="{StaticResource Fact}">
+                    <TextBlock Text="Folder" Style="{StaticResource FactName}"/>
+                    <TextBlock x:Name="ReviewedPlace" Style="{StaticResource Body}"/>
+                </DockPanel>
+                <DockPanel Style="{StaticResource Fact}">
+                    <TextBlock Text="Passage" Style="{StaticResource FactName}"/>
+                    <TextBlock x:Name="ReviewedLines" Style="{StaticResource Body}"/>
+                </DockPanel>
+                <DockPanel Style="{StaticResource Fact}">
+                    <TextBlock Text="Profile" Style="{StaticResource FactName}"/>
+                    <TextBlock x:Name="ReviewedProfile" Style="{StaticResource Body}"/>
+                </DockPanel>
+                <DockPanel x:Name="ReviewedHashRow" Style="{StaticResource Fact}">
+                    <TextBlock Text="File SHA-256" Style="{StaticResource FactName}"/>
+                    <TextBlock x:Name="ReviewedHash" Style="{StaticResource Body}"/>
+                </DockPanel>
+            </StackPanel>
+        </Border>
+    </StackPanel>
+</UserControl>

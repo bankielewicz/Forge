@@ -26,8 +26,11 @@ internal sealed class WorkspaceSession : Notifier, INotifyDataErrorInfo {
     private string _modelLabel = "";
     private bool _isEditing, _hasPlanned, _isCleared;
 
-    public WorkspaceSession(CultureInfo culture) {
+    public WorkspaceSession(CultureInfo culture) : this(culture, new WindowsTools()) { }
+
+    public WorkspaceSession(CultureInfo culture, IProjectTools tools) {
         Culture = culture;
+        Project = new ProjectFlow(tools, culture);
         Colors = new ColorSession(step => Stepped?.Invoke(step));
         EstimateCommand = new ActionCommand(_ => Estimate());
         EditCommand = new ActionCommand(_ => {
@@ -43,6 +46,7 @@ internal sealed class WorkspaceSession : Notifier, INotifyDataErrorInfo {
 
     public CultureInfo Culture { get; }
     public ColorSession Colors { get; }
+    public ProjectFlow Project { get; }
     public ICommand EstimateCommand { get; }
     public ICommand EditCommand { get; }
     public ICommand ClearCommand { get; }

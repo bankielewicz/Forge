@@ -1,4 +1,5 @@
 using System;
+using System.ComponentModel;
 using System.Windows;
 using System.Windows.Data;
 
@@ -10,6 +11,7 @@ public partial class MainWindow : Window {
         FitTo(SystemParameters.WorkArea);
         View = new WorkspaceView(session, system);
         Content = View;
+        View.Leaving += Close;
         // The window itself shows for a moment while it grows.
         SetBinding(BackgroundProperty, new Binding(nameof(Background)) { Source = View });
     }
@@ -26,6 +28,12 @@ public partial class MainWindow : Window {
         WindowStartupLocation = WindowStartupLocation.Manual;
         Left = room.Left + (fits ? (room.Width - Width) / 2 : 0);
         Top = room.Top + (fits ? (room.Height - Height) / 2 : 0);
+    }
+
+    // The view knows what a close would lose.
+    protected override void OnClosing(CancelEventArgs e) {
+        base.OnClosing(e);
+        if (!e.Cancel && !View.MayClose()) e.Cancel = true;
     }
 
     protected override void OnClosed(EventArgs e) {

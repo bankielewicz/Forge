@@ -1,0 +1,36 @@
+<UserControl x:Class="Forge.Desktop.AnswerView"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    <!-- The text and the browser share one place, so the hidden text still says how tall the answer is. -->
+    <Grid>
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+        </Grid.RowDefinitions>
+        <Button x:Name="PlainTextButton" HorizontalAlignment="Right" Margin="0,0,0,8" Style="{DynamicResource LinkAction}"/>
+        <TextBox x:Name="AnswerText" Grid.Row="1" VerticalAlignment="Top" IsReadOnly="True" IsReadOnlyCaretVisible="True" IsUndoEnabled="False"
+                 AcceptsReturn="True" TextWrapping="Wrap" HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Disabled" FontSize="16"
+                 Foreground="{DynamicResource InkBrush}" Background="{DynamicResource FieldBrush}" CaretBrush="{DynamicResource InkBrush}"
+                 SelectionBrush="{DynamicResource FocusBrush}" SelectionTextBrush="{DynamicResource InkBrush}" SelectionOpacity="0.3"
+                 BorderBrush="{DynamicResource EdgeBrush}" BorderThickness="1" FocusVisualStyle="{x:Null}">
+            <TextBox.Template>
+                <ControlTemplate TargetType="TextBox">
+                    <Grid>
+                        <Border Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}"
+                                BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="8">
+                            <ScrollViewer x:Name="PART_ContentHost" Margin="8" Focusable="False"
+                                          HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Disabled"/>
+                        </Border>
+                        <Border x:Name="Ring" Style="{DynamicResource Ring}"/>
+                    </Grid>
+                    <ControlTemplate.Triggers>
+                        <Trigger Property="IsKeyboardFocused" Value="True">
+                            <Setter TargetName="Ring" Property="Visibility" Value="Visible"/>
+                        </Trigger>
+                    </ControlTemplate.Triggers>
+                </ControlTemplate>
+            </TextBox.Template>
+        </TextBox>
+        <Border x:Name="BrowserHost" Grid.Row="1" Background="{DynamicResource PanelBrush}" BorderBrush="{DynamicResource EdgeBrush}" BorderThickness="1"/>
+    </Grid>
+</UserControl>

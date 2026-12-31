@@ -1,6 +1,7 @@
 <UserControl x:Class="Forge.Desktop.WorkspaceView"
              xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:app="clr-namespace:Forge.Desktop"
              Background="{DynamicResource CanvasBrush}" Foreground="{DynamicResource InkBrush}"
              FontFamily="Segoe UI" FontSize="15" UseLayoutRounding="True">
     <UserControl.Resources>
@@ -29,6 +30,7 @@
     <Grid>
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
             <RowDefinition/>
         </Grid.RowDefinitions>
 
@@ -40,6 +42,12 @@
                     <ColumnDefinition/>
                 </Grid.ColumnDefinitions>
                 <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                    <Button x:Name="MenuButton" Margin="0,0,16,0" Style="{StaticResource Action}" AutomationProperties.Name="Menu" AutomationProperties.HelpText="Finds the tools of Forge. Ctrl+K opens it too.">
+                        <StackPanel Orientation="Horizontal">
+                            <Path VerticalAlignment="Center" Fill="{Binding Foreground, ElementName=MenuButton}" Data="M0,0 H16 V2 H0 Z M0,5 H16 V7 H0 Z M0,10 H16 V12 H0 Z"/>
+                            <TextBlock Text="Menu" Margin="8,0,0,0"/>
+                        </StackPanel>
+                    </Button>
                     <Canvas Width="32" Height="32">
                         <Path Data="M5,3 L13,3 L13,30 L5,26 Z" Fill="{DynamicResource CopperShadeBrush}"/>
                         <Path Data="M13,3 L29,3 L24,10 L13,10 Z M13,14 L25,14 L20,21 L13,21 Z M5,3 L13,3 L13,11 Z" Fill="{DynamicResource CopperBrush}"/>
@@ -69,7 +77,40 @@
             </Grid>
         </Border>
 
-        <ScrollViewer x:Name="Page" Grid.Row="1" Style="{StaticResource Page}">
+        <!-- What runs now, or why the last step did not do its work. -->
+        <Border x:Name="WorkBar" Grid.Row="1" Padding="24,12" Visibility="Collapsed"
+                Background="{DynamicResource PanelBrush}" BorderBrush="{DynamicResource LineBrush}" BorderThickness="0,0,0,1">
+            <DockPanel>
+                <Button x:Name="StopButton" DockPanel.Dock="Right" Margin="24,0,0,0" MinWidth="96" VerticalAlignment="Center" Content="Stop" Style="{StaticResource Action}"/>
+                <Button x:Name="NextButton" DockPanel.Dock="Right" Margin="24,0,0,0" VerticalAlignment="Center" Style="{StaticResource Action}"/>
+                <StackPanel VerticalAlignment="Center">
+                    <TextBlock x:Name="WorkTitle" Style="{StaticResource PartTitle}"/>
+                    <TextBlock x:Name="WorkDetail" Margin="0,4,0,0" Style="{StaticResource Note}"/>
+                </StackPanel>
+            </DockPanel>
+        </Border>
+
+        <ScrollViewer x:Name="HomePage" Grid.Row="2" Style="{StaticResource Page}">
+            <StackPanel x:Name="HomeBoard" MaxWidth="1360">
+                <app:HomeView x:Name="Home"/>
+                <TextBlock x:Name="VersionText" Margin="0,24,0,0" Style="{StaticResource Note}"/>
+            </StackPanel>
+        </ScrollViewer>
+
+        <ScrollViewer x:Name="ProjectPage" Grid.Row="2" Visibility="Collapsed" Style="{StaticResource Page}">
+            <StackPanel x:Name="ProjectBoard" MaxWidth="1360">
+                <DockPanel Margin="0,0,0,16">
+                    <Button x:Name="AskAgainButton" DockPanel.Dock="Right" Margin="24,0,0,0" VerticalAlignment="Center" Content="Ask another question" Style="{StaticResource Action}"/>
+                    <TextBlock x:Name="ProjectTitle" Text="Ask about a file" VerticalAlignment="Center" Style="{StaticResource TaskTitle}"/>
+                </DockPanel>
+                <Border x:Name="EvidencePlace" Margin="0,0,0,24"/>
+                <!-- How the chosen file stands to the opened case. -->
+                <TextBlock x:Name="CaseNote" Margin="0,0,0,24" Visibility="Collapsed" Style="{StaticResource Body}"/>
+                <Border x:Name="RequestPlace"/>
+            </StackPanel>
+        </ScrollViewer>
+
+        <ScrollViewer x:Name="Page" Grid.Row="2" Visibility="Collapsed" Style="{StaticResource Page}">
             <Grid x:Name="Board" MaxWidth="1360">
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="2*"/>
@@ -341,5 +382,32 @@
                 </Border>
             </Grid>
         </ScrollViewer>
+
+        <Grid x:Name="FinderPanel" Grid.Row="2" Visibility="Collapsed" KeyboardNavigation.TabNavigation="Cycle" KeyboardNavigation.ControlTabNavigation="Cycle">
+            <Border x:Name="FinderCover" Background="{DynamicResource CanvasBrush}" Opacity="0.8"/>
+            <Border Width="400" HorizontalAlignment="Left" Background="{DynamicResource PanelBrush}" BorderBrush="{DynamicResource LineBrush}" BorderThickness="0,0,1,0">
+                <ScrollViewer Style="{StaticResource Page}">
+                    <app:ToolFinder x:Name="Finder" Margin="24"/>
+                </ScrollViewer>
+            </Border>
+        </Grid>
+
+        <!-- A decision stands over everything until the person answers it. -->
+        <Grid x:Name="SheetPanel" Grid.RowSpan="3" Visibility="Collapsed" KeyboardNavigation.TabNavigation="Cycle" KeyboardNavigation.ControlTabNavigation="Cycle">
+            <Border Background="{DynamicResource CanvasBrush}" Opacity="0.9"/>
+            <Border MaxWidth="760" Margin="24" VerticalAlignment="Center" Style="{StaticResource Card}">
+                <Grid>
+                    <Grid.RowDefinitions>
+                        <RowDefinition/>
+                        <RowDefinition Height="Auto"/>
+                    </Grid.RowDefinitions>
+                    <app:ProjectSheetView x:Name="Sheet"/>
+                    <StackPanel Grid.Row="1" Margin="0,20,0,0" HorizontalAlignment="Right" Orientation="Horizontal">
+                        <Button x:Name="SheetCancelButton" MinWidth="120" Content="Cancel" Style="{StaticResource Action}"/>
+                        <Button x:Name="SheetActionButton" MinWidth="120" Margin="12,0,0,0" Style="{StaticResource MainAction}"/>
+                    </StackPanel>
+                </Grid>
+            </Border>
+        </Grid>
     </Grid>
 </UserControl>

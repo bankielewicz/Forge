@@ -14,6 +14,7 @@ using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Threading;
+using Forge.Core;
 using Xunit;
 
 [assembly: CollectionBehavior(DisableTestParallelization = true)]
@@ -34,7 +35,7 @@ internal sealed class Desk {
     }
 
     private Desk(double width, double height, CultureInfo culture) {
-        Shell = App.Compose(culture, Pc);
+        Shell = App.Compose(culture, Pc, Computer);
         View = Shell.View;
         WasContent = ReferenceEquals(Shell.Content, View);
         Shell.Content = null;
@@ -49,15 +50,27 @@ internal sealed class Desk {
     public WorkspaceView View { get; }
     public WorkspaceSession Session => (WorkspaceSession)View.DataContext;
     public StandInLook Pc { get; } = new();
+    public StandInComputer Computer { get; } = new();
     public bool WasContent { get; }
 
+    // A test of the calculator. It gets there like a person, by the action on the start page.
     public static void Use(Action<Desk> test, double width = Wide, double height = Tall, string culture = "en-US") =>
         Use(test, CultureInfo.GetCultureInfo(culture), width, height);
 
-    public static void Use(Action<Desk> test, CultureInfo culture, double width = Wide, double height = Tall) {
+    public static void Use(Action<Desk> test, CultureInfo culture, double width = Wide, double height = Tall) => Start(desk => {
+        desk.Click("PlanButton");
+        test(desk);
+    }, culture, width, height);
+
+    // A test from the first moment of the window on.
+    public static void Start(Action<Desk> test, double width = Wide, double height = Tall) => Start(test, CultureInfo.GetCultureInfo("en-US"), width, height);
+
+    public static void Start(Action<Desk> test, CultureInfo culture, double width, double height) {
         ExceptionDispatchInfo? failure = null;
         var thread = new Thread(() => {
             try {
+                // A started program has this on its window thread. The steps of a project come back to the window by it.
+                SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext());
                 Bindings.Lines.Clear();
                 var desk = new Desk(width, height, culture);
                 test(desk);
@@ -96,7 +109,50 @@ internal sealed class Desk {
         }
     }
 
+    // Work on other threads needs real time. The window goes on in between.
+    public void Wait(Func<bool> isDone, string problem) {
+        for (Stopwatch time = Stopwatch.StartNew(); !isDone(); Thread.Sleep(2)) {
+            Assert.True(time.Elapsed < TimeSpan.FromSeconds(20), problem);
+            Settle();
+        }
+        Settle();
+    }
+
+    public void Rest() => Wait(() => Computer.State.Work == ProjectWork.None, "A step of the project does not end.");
+
     // What the person does
+
+    // A press with the mouse or with a key leaves the focus on the button.
+    public void Click(string name) {
+        ButtonBase button = Part<ButtonBase>(name);
+        FocusOn(button);
+        Assert.True(Press(button), $"The person cannot press {name}.");
+    }
+
+    public void Write(string name, string text) {
+        TextBox box = Part<TextBox>(name);
+        FocusOn(box);
+        Set(box, text);
+    }
+
+    public void Take(string name) {
+        RadioButton option = Part<RadioButton>(name);
+        FocusOn(option);
+        ((ISelectionItemProvider)Peer(option).GetPattern(PatternInterface.SelectionItem)).Select();
+        Settle();
+    }
+
+    // A key together with a held one, the way WPF looks for it: from the focus outwards. A test cannot hold the real keys.
+    public bool Shortcut(Key key, ModifierKeys held) {
+        for (DependencyObject? at = Focused; at != null; at = VisualTreeHelper.GetParent(at)) {
+            KeyBinding? binding = (at as UIElement)?.InputBindings.OfType<KeyBinding>().FirstOrDefault(b => b.Key == key && b.Modifiers == held);
+            if (binding is null || !binding.Command.CanExecute(binding.CommandParameter)) continue;
+            binding.Command.Execute(binding.CommandParameter);
+            Settle();
+            return true;
+        }
+        return false;
+    }
 
     public void Fill(string file, string here, string free) {
         Set(View.FileBox, file);
@@ -226,18 +282,66 @@ internal sealed class Desk {
         Settle();
     }
 
-    public string Route(FrameworkElement start, bool back) {
-        var stops = new List<string>();
+    public string Route(FrameworkElement start, bool back) => string.Join(" ", Stops(start, back).Select(stop => stop.Name));
+
+    public List<FrameworkElement> Stops(FrameworkElement start, bool back) {
+        var stops = new List<FrameworkElement>();
         FrameworkElement at = start;
         while (stops.Count < 40) {
             FocusManager.SetFocusedElement(_host, null);
             at.MoveFocus(new TraversalRequest(back ? FocusNavigationDirection.Previous : FocusNavigationDirection.Next));
             if (FocusManager.GetFocusedElement(_host) is not FrameworkElement next || next == start) break;
-            stops.Add(next.Name);
+            stops.Add(next);
             at = next;
         }
-        return string.Join(" ", stops);
+        return stops;
     }
+
+    // The start page, the project and what stands over them
+
+    // The shown part with this name. What stands over the page comes last in the tree, and the person sees it first.
+    public T Part<T>(string name) where T : FrameworkElement {
+        T? found = Find<T>(name);
+        Assert.True(found is not null, $"The person sees no {name}.");
+        return found!;
+    }
+
+    public bool Sees(string name) => Find<FrameworkElement>(name) is not null;
+
+    public string Read(string name) => Find<TextBlock>(name) is { } text ? Plain(text.Text) : "(hidden)";
+
+    public string At {
+        get {
+            var pages = new List<string>();
+            if (Sees("HomePage")) pages.Add("start page");
+            if (Sees("ProjectPage")) pages.Add("project");
+            if (Shown(View.Page)) pages.Add("calculator");
+            return string.Join(" and ", pages);
+        }
+    }
+
+    // The accent marks the next action. A part behind a decision cannot be used and does not count.
+    public string MainActions() {
+        string accent = Hex((Brush)View.FindResource("AccentBrush"));
+        return string.Join(" ", All<Button>(_host).Where(button => Shown(button) && button.IsEnabled && Hex(button.Background) == accent).Select(button => button.Name));
+    }
+
+    // The title and the first sentence of the decision that waits, its facts by their labels, and all that it says.
+    public string Decision => Find<FrameworkElement>("SheetPanel") is not { } sheet ? "none"
+        : string.Join(" ", All<TextBlock>(sheet).Where(text => text.Name is "TitleText" or "LeadText").Select(text => Plain(text.Text)));
+
+    public string Facts() => string.Join("\n", All<TextBox>(Part<FrameworkElement>("SheetPanel")).Where(Shown).Select(value => $"{NameOf(value)}: {value.Text}"));
+
+    public string DecisionText() => string.Join("\n", All<TextBlock>(Part<FrameworkElement>("SheetPanel")).Where(Shown).Select(text => Plain(text.Text)));
+
+    // What a screen reader gets from here on.
+    public List<string> Listen() {
+        var said = new List<string>();
+        View.Announced += text => said.Add(Plain(text));
+        return said;
+    }
+
+    private T? Find<T>(string name) where T : FrameworkElement => All<T>(_host).LastOrDefault(part => part.Name == name && Shown(part));
 
     // What the person reads
 
@@ -289,16 +393,25 @@ internal sealed class Desk {
 
     public bool IsInView(FrameworkElement element) {
         if (!Shown(element)) return false;
-        Rect at = element.TransformToAncestor(View.Page).TransformBounds(new Rect(element.RenderSize));
-        return at.Top >= -1 && at.Bottom <= View.Page.ViewportHeight + 1;
+        ScrollViewer page = PageOf(element) ?? View.Page;
+        Rect at = element.TransformToAncestor(page).TransformBounds(new Rect(element.RenderSize));
+        return at.Top >= -1 && at.Bottom <= page.ViewportHeight + 1;
+    }
+
+    // The scrolling page that the element is on. The scroller inside a field has the name of a template part and is below its field.
+    public static ScrollViewer? PageOf(DependencyObject element) {
+        for (DependencyObject? at = VisualTreeHelper.GetParent(element); at != null; at = VisualTreeHelper.GetParent(at)) {
+            if (at is ScrollViewer { Name.Length: > 0 } page) return page;
+        }
+        return null;
     }
 
     // The whole control with room for its focus ring, or the place where it lies instead. This scrolls nothing.
     public string Where(FrameworkElement element) {
-        if (!View.Page.IsAncestorOf(element)) return "in view";
-        Rect at = element.TransformToAncestor(View.Page).TransformBounds(new Rect(element.RenderSize));
+        if (PageOf(element) is not { } page) return "in view";
+        Rect at = element.TransformToAncestor(page).TransformBounds(new Rect(element.RenderSize));
         at.Inflate(4, 4);
-        return at.Top >= 0 && at.Bottom <= View.Page.ViewportHeight ? "in view" : FormattableString.Invariant($"at {at.Top:0} to {at.Bottom:0} of {View.Page.ViewportHeight:0}");
+        return at.Top >= 0 && at.Bottom <= page.ViewportHeight ? "in view" : FormattableString.Invariant($"at {at.Top:0} to {at.Bottom:0} of {page.ViewportHeight:0}");
     }
 
     public bool IsReachable(FrameworkElement element) {
@@ -329,9 +442,10 @@ internal sealed class Desk {
         var cut = new List<string>();
         foreach (TextBlock text in ShownTexts()) {
             string name = text.Name.Length > 0 ? text.Name : Plain(text.Text);
-            double room = View.Page.IsAncestorOf(text) ? View.Page.ViewportWidth : _host.ActualWidth;
+            ScrollViewer? page = PageOf(text);
+            double left = page is null ? 0 : Place(page).Left, right = page is null ? _host.ActualWidth : left + page.ViewportWidth;
             Rect at = Place(text);
-            if (at.Left < 0 || at.Right > room + 1) cut.Add($"{name}: outside the page");
+            if (at.Left < left || at.Right > right + 1) cut.Add($"{name}: outside the page");
             if (Natural(text, text.Text, text.ActualWidth).Height > text.ActualHeight + 1) cut.Add($"{name}: a line is missing");
             foreach (string word in text.Text.Replace("-", "- ").Split(' ')) {
                 if (Natural(text, word, double.PositiveInfinity).Width > text.ActualWidth + 1) cut.Add($"{name}: a word is broken");
@@ -341,8 +455,9 @@ internal sealed class Desk {
         return cut;
     }
 
-    public List<string> Overlaps() {
-        var items = ShownTexts().Where(View.Page.IsAncestorOf).Select(text => (Name: Plain(text.Text), At: Place(text))).ToList();
+    public List<string> Overlaps(string? page = null) {
+        FrameworkElement root = page is null ? View.Page : Part<FrameworkElement>(page);
+        var items = ShownTexts().Where(root.IsAncestorOf).Select(text => (Name: Plain(text.Text), At: Place(text))).ToList();
         if (Shown(View.Art)) items.Add(("the stack", Place(View.Art)));
         var over = new List<string>();
         for (int i = 0; i < items.Count; i++) {
@@ -444,7 +559,8 @@ internal sealed class Desk {
     private IEnumerable<TextBlock> ShownTexts() => All<TextBlock>(_host).Where(text => Shown(text) && text.Text.Trim().Length > 0);
 
     private bool IsClipped(FrameworkElement element) {
-        for (DependencyObject? at = element; at != null && at != View.Board && at != _host; at = VisualTreeHelper.GetParent(at)) {
+        // A page shows a part of its content at a time. That cuts nothing off.
+        for (DependencyObject? at = element; at != null && at is not ScrollContentPresenter && at != View.Board && at != _host; at = VisualTreeHelper.GetParent(at)) {
             if (at is not FrameworkElement parent || LayoutInformation.GetLayoutClip(parent) is not { } clip) continue;
             Rect room = clip.Bounds;
             room.Inflate(1, 1);

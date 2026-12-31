@@ -1,6 +1,7 @@
 using System;
 using System.Linq;
 using System.Windows;
+using System.Windows.Automation;
 using System.Windows.Automation.Peers;
 using System.Windows.Controls;
 using System.Windows.Input;
@@ -28,6 +29,10 @@ public partial class WorkspaceView : UserControl {
     internal WorkspaceView(WorkspaceSession session, ISystemLook system) {
         _session = session;
         _system = system;
+        _flow = session.Project;
+        _first = new AnswerView(_flow.Tools.OpenBrowser) { Name = "FirstAnswer" };
+        _second = new AnswerView(_flow.Tools.OpenBrowser) { Name = "SecondAnswer" };
+        _evidence = new EvidenceView(_first, _second, session.Culture);
         InitializeComponent();
         _fields = new FrameworkElement[] { ThemeField, AccentField, FileField, HereField, FreeField, ActionBlock, LabelField };
         Resources.MergedDictionaries.Add(new ResourceDictionary());
@@ -35,7 +40,10 @@ public partial class WorkspaceView : UserControl {
         Paint();
         DataContext = session;
 
-        session.PropertyChanged += (_, _) => PlaceParts();
+        session.PropertyChanged += (_, _) => {
+            if (session.Layout != _drawnLayout) DrawProject();
+            PlaceParts();
+        };
         session.Colors.PropertyChanged += (_, _) => {
             if (session.Colors.Shown != _painted) Paint();
         };
@@ -43,7 +51,7 @@ public partial class WorkspaceView : UserControl {
         system.Changed += Paint;
         SizeChanged += (_, _) => PlaceParts();
         Loaded += OnLoaded;
-        Board.RequestBringIntoView += OnBringIntoView;
+        foreach (FrameworkElement board in new FrameworkElement[] { HomeBoard, ProjectBoard, Board }) board.RequestBringIntoView += OnBringIntoView;
         HelpButton.Checked += (_, _) => {
             SetShown(HelpText, true);
             Reveal(HelpText);
@@ -56,6 +64,7 @@ public partial class WorkspaceView : UserControl {
         foreach (TextBox box in new[] { LabelBox, AccentBox }) WholePaste.Attach(box);
         OptionKeys.Attach(LayoutGroup, GoTo);
         OptionKeys.Attach(ThemeGroup, GoTo);
+        ConnectProject();
         PlaceParts();
     }
 
@@ -64,9 +73,10 @@ public partial class WorkspaceView : UserControl {
 
     private IInputElement? Focused => FocusManager.GetFocusedElement(FocusManager.GetFocusScope(this));
 
-    private FrameworkElement Home => EditButton.IsVisible ? EditButton : FileBox;
-
-    internal void Release() => _system.Changed -= Paint;
+    internal void Release() {
+        _system.Changed -= Paint;
+        ReleaseProject();
+    }
 
     protected override void OnPreviewKeyDown(KeyEventArgs e) {
         base.OnPreviewKeyDown(e);
@@ -74,11 +84,13 @@ public partial class WorkspaceView : UserControl {
             // A held Enter key acts once. Else it would go back and forth between the form and the result.
             case Key.Enter when e.IsRepeat:
                 break;
-            case Key.PageDown:
-                Page.PageDown();
-                break;
-            case Key.PageUp:
-                Page.PageUp();
+            case Key.PageDown or Key.PageUp:
+                bool isDown = e.Key == Key.PageDown;
+                if (SheetPanel.IsVisible) Sheet.ScrollPage(isDown);
+                // The page behind the tools stays where it is.
+                else if (FinderPanel.IsVisible || Focused is TextBox field && HasMore(field, isDown)) return;
+                else if (isDown) ShownPage.PageDown();
+                else ShownPage.PageUp();
                 break;
             default:
                 return;
@@ -88,20 +100,24 @@ public partial class WorkspaceView : UserControl {
 
     protected override void OnKeyDown(KeyEventArgs e) {
         base.OnKeyDown(e);
-        if (e.Handled || e.Key != Key.Escape || !_session.Colors.IsOpen) return;
-        _session.Colors.CancelCommand.Execute(null);
+        if (e.Handled || e.Key != Key.Escape) return;
+        if (SheetPanel.IsVisible) EndDecision(_drop);
+        else if (FinderPanel.IsVisible) CloseTools();
+        else if (_session.Colors.IsOpen) _session.Colors.CancelCommand.Execute(null);
+        else return;
         e.Handled = true;
     }
 
     private void OnLoaded(object sender, RoutedEventArgs e) {
         Loaded -= OnLoaded;
-        GoTo(FileBox);
+        GoTo(Entry);
     }
 
     private void Paint() {
         SystemLook system = _system.Read();
         _painted = _session.Colors.Shown;
         Resources.MergedDictionaries[^1] = Palette.Brushes(_painted, system);
+        foreach (AnswerView answer in new[] { _first, _second }) answer.Paint(system.IsHighContrast);
         SetShown(ContrastNote, system.IsHighContrast);
     }
 
@@ -111,7 +127,7 @@ public partial class WorkspaceView : UserControl {
         bool beside = developer && ActualWidth >= BesideFrom, result = _session.ShowsResult;
         double reading = !simple ? double.PositiveInfinity : result && wide ? 1160 : 560;
 
-        Board.Margin = new Thickness(wide ? 32 : 24);
+        HomeBoard.Margin = ProjectBoard.Margin = Board.Margin = new Thickness(wide ? 32 : 24);
         SideGap.Width = new GridLength(beside ? 16 : 0);
         Side.Width = new GridLength(beside ? 1 : 0, GridUnitType.Star);
         Grid.SetColumnSpan(Summary, beside ? 1 : 3);
@@ -150,7 +166,7 @@ public partial class WorkspaceView : UserControl {
         if (!simple) ActionBlock.Margin = new Thickness(0, 26, 0, 0);
         foreach (Control control in new Control[] { FileBox, HereBox, FreeBox, EstimateButton, LabelBox, HelpButton, ClearButton }) control.Height = developer ? 36 : 40;
 
-        if (IsVisible && Focused is UIElement { IsVisible: false }) GoTo(Home);
+        if (IsVisible && Focused is UIElement { IsVisible: false }) GoTo(Entry);
     }
 
     private void OnStep(Step step) {
@@ -168,8 +184,13 @@ public partial class WorkspaceView : UserControl {
                 break;
             case Step.ColorsOpened:
                 if (_before == null) {
-                    _before = _pressedFrom ?? Focused ?? Home;
-                    _offset = Page.VerticalOffset;
+                    _before = _pressedFrom ?? Focused ?? Entry;
+                    _offset = ShownPage.VerticalOffset;
+                }
+                // The colors take the place of the tools. The way back leads past them.
+                if (FinderPanel.IsVisible) {
+                    if (_before is UIElement held && FinderPanel.IsAncestorOf(held)) _before = _toolsFrom ?? Entry;
+                    SetShown(FinderPanel, false);
                 }
                 GoTo(ThemeGroup.Children.OfType<RadioButton>().First(option => option.IsChecked == true));
                 Reveal(ColorsPanel);
@@ -179,13 +200,26 @@ public partial class WorkspaceView : UserControl {
                 break;
             case Step.ColorsClosed:
                 // A person who already went back to the plan stays there.
-                Page.ScrollToVerticalOffset(_offset);
-                GoTo(new[] { Focused, _before, Home }.OfType<FrameworkElement>().First(place => place.IsVisible));
+                ShownPage.ScrollToVerticalOffset(_offset);
+                GoTo(new[] { Focused, _before, Entry }.OfType<FrameworkElement>().First(place => place.IsVisible));
                 _before = null;
                 break;
         }
         if (step is Step.Estimated or Step.Refused or Step.Cleared) Announce(StatusTitle, _session.StatusSentence);
         else if (step is Step.ColorsRefused) Announce(AccentNote, _session.Colors.AccentNote);
+    }
+
+    // A long text that scrolls inside keeps the page keys until the caret is on its last or first line.
+    private static bool HasMore(TextBox field, bool isDown) {
+        if (field.ExtentHeight <= field.ViewportHeight + 1) return false;
+        int line = field.GetLineIndexFromCharacterIndex(field.CaretIndex);
+        return isDown ? line < field.LineCount - 1 : line > 0;
+    }
+
+    // A screen reader hears it one time. The same words stand in the window.
+    private void Say(string text) {
+        UIElementAutomationPeer.CreatePeerForElement(this).RaiseNotificationEvent(AutomationNotificationKind.Other, AutomationNotificationProcessing.All, text, "Project");
+        Announced?.Invoke(text);
     }
 
     private void Announce(TextBlock source, string text) {
@@ -206,7 +240,7 @@ public partial class WorkspaceView : UserControl {
     private void Reveal(FrameworkElement part) {
         UpdateLayout();
         FrameworkElement whole = FieldOf(part);
-        whole.BringIntoView(new Rect(-8, -8, whole.ActualWidth + 16, Math.Min(whole.ActualHeight + 16, Page.ViewportHeight)));
+        whole.BringIntoView(new Rect(-8, -8, whole.ActualWidth + 16, Math.Min(whole.ActualHeight + 16, ShownPage.ViewportHeight)));
     }
 
     private FrameworkElement FieldOf(FrameworkElement part) => _fields.FirstOrDefault(field => field.IsAncestorOf(part)) ?? part;

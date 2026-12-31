@@ -1,0 +1,209 @@
+<UserControl x:Class="Forge.Desktop.RequestEditor" x:ClassModifier="internal"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    <UserControl.Resources>
+        <ResourceDictionary>
+            <ResourceDictionary.MergedDictionaries>
+                <ResourceDictionary Source="/Forge.Desktop;component/Looks.xaml"/>
+            </ResourceDictionary.MergedDictionaries>
+            <!-- A line between two parts. -->
+            <Style x:Key="Part" TargetType="Border">
+                <Setter Property="Padding" Value="0,8"/>
+                <Setter Property="BorderBrush" Value="{DynamicResource LineBrush}"/>
+                <Setter Property="BorderThickness" Value="0,1,0,0"/>
+            </Style>
+            <Style x:Key="LineTitle" TargetType="TextBlock" BasedOn="{StaticResource Body}">
+                <Setter Property="Width" Value="104"/>
+                <Setter Property="Margin" Value="0,10,0,0"/>
+                <Setter Property="FontSize" Value="14"/>
+                <Setter Property="FontWeight" Value="SemiBold"/>
+            </Style>
+            <Style x:Key="LineText" TargetType="TextBlock" BasedOn="{StaticResource Body}">
+                <Setter Property="Margin" Value="0,10,16,0"/>
+                <Setter Property="FontSize" Value="14"/>
+            </Style>
+            <Style x:Key="Group" TargetType="Border">
+                <Setter Property="Padding" Value="3"/>
+                <Setter Property="HorizontalAlignment" Value="Left"/>
+                <Setter Property="CornerRadius" Value="11"/>
+                <Setter Property="Background" Value="{DynamicResource FieldBrush}"/>
+                <Setter Property="BorderBrush" Value="{DynamicResource EdgeBrush}"/>
+                <Setter Property="BorderThickness" Value="1"/>
+            </Style>
+            <!-- The field of many lines: it grows a little and then scrolls inside. -->
+            <Style x:Key="LongField" TargetType="TextBox" BasedOn="{StaticResource Field}">
+                <Setter Property="Height" Value="Auto"/>
+                <Setter Property="MinHeight" Value="84"/>
+                <Setter Property="MaxHeight" Value="152"/>
+                <Setter Property="AcceptsReturn" Value="True"/>
+                <Setter Property="TextWrapping" Value="Wrap"/>
+                <Setter Property="VerticalContentAlignment" Value="Top"/>
+                <Setter Property="VerticalScrollBarVisibility" Value="Auto"/>
+                <Setter Property="Template">
+                    <Setter.Value>
+                        <ControlTemplate TargetType="TextBox">
+                            <Grid>
+                                <Border Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}"
+                                        BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="8">
+                                    <ScrollViewer x:Name="PART_ContentHost" Margin="8,6,2,6" Focusable="False">
+                                        <ScrollViewer.Resources>
+                                            <Style TargetType="ScrollBar" BasedOn="{StaticResource PageBar}"/>
+                                        </ScrollViewer.Resources>
+                                    </ScrollViewer>
+                                </Border>
+                                <Border x:Name="Ring" Style="{StaticResource Ring}"/>
+                            </Grid>
+                            <ControlTemplate.Triggers>
+                                <Trigger Property="IsKeyboardFocused" Value="True">
+                                    <Setter TargetName="Ring" Property="Visibility" Value="Visible"/>
+                                </Trigger>
+                            </ControlTemplate.Triggers>
+                        </ControlTemplate>
+                    </Setter.Value>
+                </Setter>
+            </Style>
+        </ResourceDictionary>
+    </UserControl.Resources>
+    <Grid>
+        <Grid.ColumnDefinitions>
+            <ColumnDefinition MaxWidth="720"/>
+        </Grid.ColumnDefinitions>
+        <StackPanel>
+            <!-- The file -->
+            <Border Style="{StaticResource Part}" BorderThickness="0">
+                <Grid>
+                    <DockPanel x:Name="FileClosed">
+                        <Button x:Name="OpenFileButton" DockPanel.Dock="Right" VerticalAlignment="Top" Content="Change file" Style="{StaticResource Action}"/>
+                        <TextBlock Text="File" Style="{StaticResource LineTitle}"/>
+                        <TextBlock x:Name="FileLine" Style="{StaticResource LineText}"/>
+                    </DockPanel>
+                    <StackPanel x:Name="FileOpen">
+                        <TextBlock Text="File" Style="{StaticResource PartTitle}"/>
+                        <Border Margin="0,8,0,0" Style="{StaticResource Group}">
+                            <StackPanel x:Name="PlaceGroup" Orientation="Horizontal">
+                                <RadioButton x:Name="WindowsOption" GroupName="RequestPlace" Style="{StaticResource Segment}" Content="Windows" IsChecked="True"
+                                             AutomationProperties.Name="Windows file" AutomationProperties.PositionInSet="1" AutomationProperties.SizeOfSet="2"/>
+                                <RadioButton x:Name="WslOption" GroupName="RequestPlace" Style="{StaticResource Segment}" Content="WSL"
+                                             AutomationProperties.Name="WSL file" AutomationProperties.PositionInSet="2" AutomationProperties.SizeOfSet="2"/>
+                            </StackPanel>
+                        </Border>
+                        <Grid x:Name="WindowsFields" Margin="0,12,0,0">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition/>
+                                <ColumnDefinition Width="Auto"/>
+                            </Grid.ColumnDefinitions>
+                            <StackPanel>
+                                <TextBlock Text="Full Windows path" Style="{StaticResource FieldTitle}"/>
+                                <TextBox x:Name="WindowsPathBox" Style="{StaticResource Field}" AutomationProperties.Name="Full Windows path"
+                                         AutomationProperties.HelpText="{Binding Text, ElementName=FileNote}"/>
+                            </StackPanel>
+                            <Button x:Name="BrowseButton" Grid.Column="1" Margin="12,0,0,0" VerticalAlignment="Bottom" Content="Browse..." Style="{StaticResource Action}"
+                                    AutomationProperties.HelpText="Puts the path of a file into the field. It reads nothing yet."/>
+                        </Grid>
+                        <Grid x:Name="WslFields" Margin="0,12,0,0">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="200"/>
+                                <ColumnDefinition/>
+                            </Grid.ColumnDefinitions>
+                            <StackPanel>
+                                <TextBlock Text="WSL distribution" Style="{StaticResource FieldTitle}"/>
+                                <TextBox x:Name="DistributionBox" Style="{StaticResource Field}" AutomationProperties.Name="WSL distribution"
+                                         AutomationProperties.HelpText="The name of an installed distribution, exactly as WSL writes it."/>
+                            </StackPanel>
+                            <StackPanel Grid.Column="1" Margin="12,0,0,0">
+                                <TextBlock Text="Full path in WSL" Style="{StaticResource FieldTitle}"/>
+                                <TextBox x:Name="WslPathBox" Style="{StaticResource Field}" AutomationProperties.Name="Full path in WSL"
+                                         AutomationProperties.HelpText="{Binding Text, ElementName=FileNote}"/>
+                            </StackPanel>
+                        </Grid>
+                        <TextBlock x:Name="FileNote" Margin="0,6,0,0" Style="{StaticResource Note}"/>
+                        <TextBlock x:Name="WslNote" Margin="0,8,0,0" FontSize="14" Style="{StaticResource Body}"/>
+                        <Grid x:Name="FileAction" Margin="0,12,0,0">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto"/>
+                                <ColumnDefinition/>
+                            </Grid.ColumnDefinitions>
+                            <Button x:Name="UseFileButton" Content="Use this file" Style="{StaticResource MainAction}"/>
+                            <!-- The code moves this note to the row of the open part. -->
+                            <TextBlock x:Name="WaitNote" Grid.Column="1" Margin="16,0,0,0" VerticalAlignment="Center" FontSize="14" Style="{StaticResource Body}"/>
+                        </Grid>
+                    </StackPanel>
+                </Grid>
+            </Border>
+
+            <!-- The server -->
+            <Border Style="{StaticResource Part}">
+                <Grid>
+                    <DockPanel x:Name="ServerClosed">
+                        <Button x:Name="OpenServerButton" DockPanel.Dock="Right" VerticalAlignment="Top" Content="Change server" Style="{StaticResource Action}"/>
+                        <TextBlock Text="Local server" Style="{StaticResource LineTitle}"/>
+                        <TextBlock x:Name="ServerLine" Style="{StaticResource LineText}"/>
+                    </DockPanel>
+                    <StackPanel x:Name="ServerOpen">
+                        <TextBlock Text="Local server" Style="{StaticResource PartTitle}"/>
+                        <TextBlock x:Name="ServerNote" Margin="0,4,0,0" Style="{StaticResource Note}"
+                                   Text="A llama.cpp server with one model must already run on this computer. Forge asks 127.0.0.1 at this port for the model, and sends no file and no question. This beta sends no key."/>
+                        <TextBlock Text="Port" Margin="0,12,0,6" Style="{StaticResource FieldTitle}"/>
+                        <Grid x:Name="ServerAction">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto"/>
+                                <ColumnDefinition/>
+                            </Grid.ColumnDefinitions>
+                            <StackPanel Orientation="Horizontal">
+                                <TextBox x:Name="PortBox" Width="112" Style="{StaticResource Field}" AutomationProperties.Name="Port of the local server"
+                                         AutomationProperties.HelpText="A whole number from 1 to 65535."/>
+                                <Button x:Name="CheckServerButton" Margin="12,0,0,0" Content="Check server" Style="{StaticResource MainAction}"/>
+                            </StackPanel>
+                        </Grid>
+                        <TextBlock Text="A whole number from 1 to 65535." Margin="0,6,0,0" Style="{StaticResource Note}"/>
+                    </StackPanel>
+                </Grid>
+            </Border>
+
+            <!-- The question -->
+            <Border Style="{StaticResource Part}">
+                <Grid>
+                    <DockPanel x:Name="QuestionClosed">
+                        <Button x:Name="OpenQuestionButton" DockPanel.Dock="Right" VerticalAlignment="Top" Content="Edit question" Style="{StaticResource Action}"/>
+                        <TextBlock Text="Question" Style="{StaticResource LineTitle}"/>
+                        <TextBlock x:Name="QuestionLine" Style="{StaticResource LineText}"/>
+                    </DockPanel>
+                    <StackPanel x:Name="QuestionOpen">
+                        <DockPanel Margin="0,0,0,6">
+                            <TextBlock x:Name="QuestionCount" DockPanel.Dock="Right" Margin="16,0,0,0" VerticalAlignment="Bottom" Style="{StaticResource Note}"/>
+                            <TextBlock Text="Question" Style="{StaticResource PartTitle}"/>
+                        </DockPanel>
+                        <TextBox x:Name="QuestionBox" Style="{StaticResource LongField}" AutomationProperties.Name="Question"
+                                 AutomationProperties.HelpText="{Binding Text, ElementName=QuestionCount}"/>
+                        <Grid Margin="0,10,0,0">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto"/>
+                                <ColumnDefinition/>
+                            </Grid.ColumnDefinitions>
+                            <Border Style="{StaticResource Group}">
+                                <StackPanel x:Name="ProfileGroup" Orientation="Horizontal">
+                                    <RadioButton x:Name="ConciseOption" GroupName="RequestProfile" Style="{StaticResource Segment}" Content="Concise" IsChecked="True"
+                                                 AutomationProperties.Name="Concise answer" AutomationProperties.HelpText="{Binding Text, ElementName=ProfileNote}"
+                                                 AutomationProperties.PositionInSet="1" AutomationProperties.SizeOfSet="2"/>
+                                    <RadioButton x:Name="ExplainOption" GroupName="RequestProfile" Style="{StaticResource Segment}" Content="Explain"
+                                                 AutomationProperties.Name="Explain the answer" AutomationProperties.HelpText="{Binding Text, ElementName=ProfileNote}"
+                                                 AutomationProperties.PositionInSet="2" AutomationProperties.SizeOfSet="2"/>
+                                </StackPanel>
+                            </Border>
+                            <TextBlock x:Name="ProfileNote" Grid.Column="1" Margin="16,0,0,0" VerticalAlignment="Center" Style="{StaticResource Note}"
+                                       Text="Concise asks for one or two short sentences. Explain also asks how the lines lead to the answer."/>
+                        </Grid>
+                        <Grid x:Name="QuestionAction" Margin="0,10,0,0">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto"/>
+                                <ColumnDefinition/>
+                            </Grid.ColumnDefinitions>
+                            <Button x:Name="ReviewButton" Content="Review request" Style="{StaticResource MainAction}"/>
+                            <TextBlock x:Name="MissingNote" Grid.Column="1" Margin="16,0,0,0" VerticalAlignment="Center" FontSize="14" Style="{StaticResource Body}"/>
+                        </Grid>
+                    </StackPanel>
+                </Grid>
+            </Border>
+        </StackPanel>
+    </Grid>
+</UserControl>

@@ -19,10 +19,10 @@ public class KeyboardTests {
     public void Tab_FollowsTheReadingOrderBothWays(string layout) => Desk.Use(d => {
         d.Choose(layout);
         string there = d.Route(d.Option(layout), back: false), home = d.Route(d.Option(layout), back: true);
-        Assert.Equal(("ColorsButton " + Form, Turned("ColorsButton " + Form)), (there, home));
+        Assert.Equal(($"ColorsButton {Form} MenuButton", Turned($"ColorsButton {Form} MenuButton")), (there, home));
         d.Press(d.View.ColorsButton);
         string open = d.Route(d.Option(layout), back: false), openHome = d.Route(d.Option(layout), back: true);
-        Assert.Equal(($"ColorsButton {Panel} {Form}", Turned($"ColorsButton {Panel} {Form}")), (open, openHome));
+        Assert.Equal(($"ColorsButton {Panel} {Form} MenuButton", Turned($"ColorsButton {Panel} {Form} MenuButton")), (open, openHome));
     });
 
     [Fact]
@@ -30,7 +30,7 @@ public class KeyboardTests {
         d.Choose("Simple");
         d.Fill("4", "3", "8");
         d.Press(d.View.EstimateButton);
-        Assert.Equal(("ColorsButton EditButton", "EditButton ColorsButton"), (d.Route(d.View.SimpleOption, false), d.Route(d.View.SimpleOption, true)));
+        Assert.Equal(("ColorsButton EditButton MenuButton", "MenuButton EditButton ColorsButton"), (d.Route(d.View.SimpleOption, false), d.Route(d.View.SimpleOption, true)));
     });
 
     [Theory]
