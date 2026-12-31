@@ -2,6 +2,8 @@ using System;
 using System.Globalization;
 using System.Runtime.InteropServices;
 using System.Windows;
+using System.Windows.Automation.Peers;
+using System.Windows.Automation.Provider;
 using System.Windows.Controls;
 
 namespace Forge.Desktop;
@@ -18,7 +20,7 @@ internal static class WholePaste {
 
     // The whole text for its place in the field, with a blank for each line break, or nothing when the field cannot take it.
     private static string? Fit(string text, TextBox box, NumberFormatInfo? format) {
-        string before = box.Text[..box.SelectionStart], after = box.Text[(box.SelectionStart + box.SelectionLength)..];
+        string now = Now(box), before = now[..box.SelectionStart], after = now[(box.SelectionStart + box.SelectionLength)..];
         string lines = text.Replace('\v', '\n').ReplaceLineEndings("\n"), whole = lines.Trim('\n');
         if (whole.Length == 0) return null;
         // The decimal sign of Windows can be a blank. Then a blank between two numbers would make one number of them,
@@ -33,6 +35,11 @@ internal static class WholePaste {
         if (lines[^1] == '\n' && after.Length > 0 && after[0] != ' ') whole += " ";
         return box.MaxLength == 0 || before.Length + whole.Length + after.Length <= box.MaxLength ? whole.Replace('\n', ' ') : null;
     }
+
+    // What the field holds at this moment. For a move inside the field, WPF takes the word out before it asks here, and Text shows that
+    // only at the end of the drop. With Text the word would count two times, and a full field would refuse its own word and lose it.
+    private static string Now(TextBox box) =>
+        ((ITextProvider)UIElementAutomationPeer.CreatePeerForElement(box).GetPattern(PatternInterface.Text)).DocumentRange.GetText(-1);
 
     // Another program can promise a text and then fail to give it. WPF takes the same two errors as no text.
     private static string? Read(DataObjectPastingEventArgs e) {
