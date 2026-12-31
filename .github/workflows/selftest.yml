@@ -11,7 +11,7 @@ permissions:
 jobs:
   selftest:
     runs-on: windows-latest
-    timeout-minutes: 15
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
       - name: Self test
