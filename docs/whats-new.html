@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>New in Forge</title>
-<meta name="description" content="See how to choose a model on Home, find a task with Ctrl+K and preview a dataset before you download it.">
+<meta name="description" content="Try the separate Forge Desktop beta. Ask about a local file, check the cited lines, save a case and compare two answers.">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap">
 <style>
@@ -35,10 +35,11 @@ html{scroll-behavior:smooth}
     </nav>
 
     <div style="display: flex; flex-direction: column; gap: 16px; max-width: 780px">
-      <div style="font-size: 13px; font-weight: 600; letter-spacing: 0.6px; text-transform: uppercase; color: #ffa868">December 2026</div>
+      <div style="font-size: 13px; font-weight: 600; letter-spacing: 0.6px; text-transform: uppercase; color: #ffa868">January 2027</div>
       <h1 style="margin: 0; font-size: clamp(34px, 5.2vw, 54px); line-height: 1.08; font-weight: 700; letter-spacing: -1px">New in Forge</h1>
-      <p style="margin: 0; font-size: 19px; line-height: 1.5; color: #a9b1c0">Switch layouts without losing your model choice, and press <strong>Ctrl+K</strong> to find a task.</p>
+      <p style="margin: 0; font-size: 19px; line-height: 1.5; color: #a9b1c0">Try the new Forge Desktop beta, or explore Home, Activity and Datasets in the PowerShell app.</p>
       <nav aria-label="On this page" style="display: flex; flex-wrap: wrap; gap: 0 20px">
+        <a href="#desktop" style="font-size: 15px; padding: 8px 0">Desktop beta</a>
         <a href="#home" style="font-size: 15px; padding: 8px 0">Home</a>
         <a href="#choose-model" style="font-size: 15px; padding: 8px 0">Choose a model</a>
         <a href="#activity" style="font-size: 15px; padding: 8px 0">Activity</a>
@@ -51,6 +52,44 @@ html{scroll-behavior:smooth}
   </div>
 
   <div style="display: flex; flex-direction: column; gap: 56px">
+    <section id="desktop" aria-labelledby="desktop-title" style="display: flex; flex-direction: column; gap: 24px; overflow-wrap: anywhere">
+      <div style="max-width: 780px; display: flex; flex-direction: column; gap: 10px">
+        <div style="font-size: 13px; font-weight: 600; letter-spacing: 0.6px; text-transform: uppercase; color: #ffa868">Forge Desktop &middot; 0.1.0-beta.1</div>
+        <h2 id="desktop-title" style="margin: 0; font-size: 26px; font-weight: 600; letter-spacing: -0.3px">Check a local answer against the original lines</h2>
+        <p style="margin: 0; color: #c9cfdb; font-size: 17px; line-height: 1.55">Start with a small Windows text file. Review your question, the file and the model. <strong>Send once</strong> shares the numbered lines with the local server. Open the cited passage and decide whether it supports the answer.</p>
+        <p style="margin: 0; color: #c9cfdb; font-size: 17px; line-height: 1.55">For a WSL file, Windows must report the file owner. If it cannot, Forge stops before reading the text. Choose a Windows file you have permission to share.</p>
+      </div>
+      <figure style="margin: 0; min-width: 0; display: flex; flex-direction: column; gap: 10px">
+        <a href="screenshots/desktop/Desktop-Question-Normal.png" title="Open the picture at full size" style="display: block; cursor: zoom-in"><img src="screenshots/desktop/Desktop-Question-Normal.png" alt="Normal layout with the question What can I offer on day 45? Concise is selected and Review request has focus." style="display: block; width: 100%; height: auto; border: 1px solid #3a4150; border-radius: 10px; box-sizing: border-box"></a>
+        <figcaption style="margin: 0; color: #a9b1c0; line-height: 1.5">The question is still a draft. Choose a file and check the server before review.</figcaption>
+      </figure>
+      <div style="display: grid; gap: 20px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 325px), 1fr))">
+        <figure style="margin: 0; min-width: 0; display: flex; flex-direction: column; gap: 10px">
+          <a href="screenshots/desktop/Desktop-Home-Simple.png" title="Open the picture at full size" style="display: block; cursor: zoom-in"><img src="screenshots/desktop/Desktop-Home-Simple.png" alt="Simple Home with Ask about a file focused above Open a case and Plan a download." style="display: block; width: 100%; height: auto; border: 1px solid #3a4150; border-radius: 10px; box-sizing: border-box"></a>
+          <figcaption style="margin: 0; color: #a9b1c0; line-height: 1.5">Start with a file, open a saved case or plan a download.</figcaption>
+        </figure>
+        <figure style="margin: 0; min-width: 0; display: flex; flex-direction: column; gap: 10px">
+          <a href="screenshots/desktop/Desktop-Home-Developer.png" title="Open the picture at full size" style="display: block; cursor: zoom-in"><img src="screenshots/desktop/Desktop-Home-Developer.png" alt="Developer Home with Resume project focused and a summary of the question, response style, server and file limits." style="display: block; width: 100%; height: auto; border: 1px solid #3a4150; border-radius: 10px; box-sizing: border-box"></a>
+          <figcaption style="margin: 0; color: #a9b1c0; line-height: 1.5">Return to the same question and see the server status and file limits.</figcaption>
+        </figure>
+      </div>
+      <div style="max-width: 780px; display: flex; flex-direction: column; gap: 10px">
+        <h3 style="margin: 0; font-size: 20px">Save what you expect</h3>
+        <p style="margin: 0; color: #c9cfdb; font-size: 17px; line-height: 1.55">Write the answer you expect and review the case before saving it. A case includes your question, expected answer, source file name and folder, and the cited line numbers. Keep the case private. It omits the model name and generated reply. Reopening it leaves the source file closed.</p>
+      </div>
+      <div style="max-width: 780px; display: flex; flex-direction: column; gap: 10px">
+        <h3 style="margin: 0; font-size: 20px">Compare two replies</h3>
+        <p style="margin: 0; color: #c9cfdb; font-size: 17px; line-height: 1.55">Keep the same model, question and text. Review a case, then approve a second request to compare <strong>Concise</strong> and <strong>Explain</strong>. You can restore your earlier choice without another request. Closing the window clears both replies.</p>
+      </div>
+      <div style="max-width: 780px; display: flex; flex-direction: column; gap: 10px">
+        <h3 style="margin: 0; font-size: 20px">Return to your draft</h3>
+        <p style="margin: 0; color: #c9cfdb; font-size: 17px; line-height: 1.55">Use <strong>Menu</strong> or <strong>Ctrl+K</strong> to find a task. A wide Home or Project page keeps four shortcuts when you close the menu. Choose <strong>Resume project</strong> on Home to return to the draft.</p>
+        <p style="margin: 0; color: #c9cfdb; font-size: 17px; line-height: 1.55">Build the C# app separately with the .NET 10 SDK. For replies, you need one model already running on a local llama.cpp server. The beta cannot send an API key. Leave server protection in place. <strong>Plan a download</strong> works offline.</p>
+        <p style="margin: 0; color: #c9cfdb; font-size: 17px; line-height: 1.55"><strong>Start-Forge.cmd</strong> continues to open the PowerShell app shown below.</p>
+        <a href="https://github.com/bankielewicz/Forge/blob/main/desktop/Forge.Desktop/README.md" style="align-self: flex-start; padding: 8px 0; font-size: 16px; color: #ffa868">Build the beta and try an example</a>
+      </div>
+    </section>
+
     <section id="home" aria-labelledby="home-title" style="display: flex; flex-direction: column; gap: 24px; overflow-wrap: anywhere">
       <div style="max-width: 780px; display: flex; flex-direction: column; gap: 10px">
         <div style="font-size: 13px; font-weight: 600; letter-spacing: 0.6px; text-transform: uppercase; color: #ffa868">Home</div>

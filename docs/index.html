@@ -38,7 +38,7 @@ html{scroll-behavior:smooth}
       <div style="flex: 1 1 420px; min-width: 0; display: flex; flex-direction: column; gap: 18px">
         <a href="whats-new.html#home" style="align-self: flex-start; display: flex; align-items: center; gap: 10px; color: #ffa868; text-decoration: none; font-size: 14.5px; font-weight: 500; padding: 9px 16px; border: 1px solid #3a4150; border-radius: 999px"><span aria-hidden="true" style="width: 8px; height: 8px; border-radius: 50%; background: #ff8a3d"></span>Take the Home walkthrough</a>
         <h1 style="margin: 0; font-size: clamp(34px, 5.2vw, 54px); line-height: 1.08; font-weight: 700; letter-spacing: -1px">Local AI models on Windows. One window.</h1>
-        <p style="margin: 0; font-size: 19px; line-height: 1.5; color: #a9b1c0">Forge runs, tunes and updates llama.cpp for you. No command line.</p>
+        <p style="margin: 0; font-size: 19px; line-height: 1.5; color: #a9b1c0">The PowerShell app runs, tunes and updates llama.cpp in one window.</p>
         <p style="margin: 0; font-size: 17px; line-height: 1.55; color: #a9b1c0">On <strong>Home</strong>, choose a model or press <strong>Ctrl+K</strong> to find a task. <strong>Normal</strong> shows recent activity. Switch to <strong>Simple</strong> to start a chat or <strong>Developer</strong> to inspect the next server start.</p>
         <div style="display: flex; flex-wrap: wrap; gap: 12px">
           <a href="#start" style="background: #ff8a3d; color: #1a1205; text-decoration: none; font-size: 16px; font-weight: 600; padding: 14px 22px; border-radius: 8px">Get Forge</a>
@@ -61,9 +61,19 @@ cd Forge
       </div>
     </div>
 
+    <aside aria-labelledby="desktop-heading" style="display: flex; flex-wrap: wrap; align-items: center; gap: 20px; padding: 22px; border: 1px solid #3a4150; border-radius: 12px; background: #171a21; overflow-wrap: anywhere">
+      <div style="flex: 1 1 380px; min-width: 0; display: flex; flex-direction: column; gap: 8px">
+        <div style="font-size: 13px; font-weight: 600; letter-spacing: 0.6px; text-transform: uppercase; color: #ffa868">Forge Desktop &middot; 0.1.0-beta.1</div>
+        <h2 id="desktop-heading" style="margin: 0; font-size: 23px">Ask about a file and check the answer</h2>
+        <p style="margin: 0; color: #c9cfdb; line-height: 1.55">Build the separate C# app with the .NET 10 SDK. Choose a small Windows text file. See what your local model will receive and check the lines it cites. For a reply, the beta needs a running llama.cpp server that accepts requests without a key.</p>
+        <a href="whats-new.html#desktop" style="align-self: flex-start; color: #ffa868; font-weight: 600; padding: 10px 0">Explore the desktop beta</a>
+      </div>
+      <a href="screenshots/desktop/Desktop-Question-Normal.png" title="Open the picture at full size" style="flex: 0 1 340px; min-width: 0; cursor: zoom-in"><img src="screenshots/desktop/Desktop-Question-Normal.png" alt="Normal layout with the question What can I offer on day 45? Concise is selected and Review request has focus." style="width: 100%; height: auto; display: block; border-radius: 8px"></a>
+    </aside>
+
     <figure style="margin: 0; display: flex; flex-direction: column; gap: 10px">
       <a href="screenshots/Workspace-Simple.png" title="Open the picture at full size" style="display: block; cursor: zoom-in"><img src="screenshots/Workspace-Simple.png" alt="Simple Home shows a sample model ready to start, Start a chat and three tasks under More ways to use Forge." style="width: 100%; border: 1px solid #262b36; border-radius: 12px"></a>
-      <figcaption style="font-size: 14.5px; line-height: 1.55; color: #a9b1c0">Home in Simple. Normal is the default. The pictures on this page use sample data. The <strong>Train</strong> page cannot start a run yet.</figcaption>
+      <figcaption style="font-size: 14.5px; line-height: 1.55; color: #a9b1c0">The PowerShell app in Simple. Normal is the default. The pictures use sample data. The <strong>Train</strong> page cannot start a run yet.</figcaption>
     </figure>
   </div>
 

@@ -11,6 +11,8 @@ Use `Forge.Desktop.exe` for the C# beta. `Start-Forge.cmd` still opens the [Powe
 - For a reply, use a trusted local llama.cpp server with one model already loaded and no key requirement. The beta connects to `127.0.0.1` on the port you choose. It cannot send an API key or select a model in a router. The server started by the PowerShell app may require a key. Keep its protection in place.
 - Use a regular UTF-8 `.md` or `.txt` file with at most 32 KiB and 400 lines. Choose a local file that is available offline, without links, junctions or other names for the same file. The model needs room for the question, the numbered text and a reply.
 
+Start with a file on a local Windows drive. The WSL option uses Windows to check the file. Windows may be unable to report the owner even when the path is correct. In that case Forge stops before reading the text.
+
 You can choose a file and plan a download without a server. Checking a model or sending a question needs a running server.
 
 ## Try a question you can check
@@ -31,14 +33,15 @@ After 30 days, offer a repair.
 
 ## Move between tasks
 
-Use **Menu** or **Ctrl+K** to find a task. Press **Escape** to return. Choose **Resume project** on Home to get back to your question. Simple, Normal and Developer show the same work with different amounts of detail. **Colors** lets you preview a theme. Select **Use colors** to keep it for this session.
+Use **Menu** or **Ctrl+K** to find a task. Press **Escape** to return. On a wide Home or Project page, closing the menu leaves four shortcuts on the left. Point to an icon for its name or use **Tab** to reach it. The calculator keeps the full width. Choose **Resume project** on Home to get back to your question. Simple, Normal and Developer show the same work with different amounts of detail. **Colors** lets you preview a theme. Select **Use colors** to keep it for this session.
 
 ## What a case saves
 
-Closing Forge clears the model replies. **Open a case** shows the saved question, expected answer, response style, reference and source fingerprint. A `.forgecase` file is readable JSON. It includes the file name and folder, and the distribution for a WSL file. Anyone who can read the case can see those details and what you wrote. Treat it as private. Forge does not automatically include the source text or model replies. Opening a case never opens the source. Choose the source and check the model again before sending another request.
+Closing Forge clears the replies. A saved case omits the model name. **Open a case** shows the saved question, expected answer, response style, reference and source fingerprint. A `.forgecase` file is readable JSON. It includes the file name and folder, and the distribution for a WSL file. Anyone who can read the case can see those details and what you wrote. Treat it as private. Forge does not automatically include the source text or model replies. Opening a case never opens the source. While a case opens, your previous fields are locked. Choose **Stop** to keep editing the previous project. Choose the source and check the model again before sending another request.
 
 | If this happens | What to do |
 | --- | --- |
+| Windows cannot identify a WSL file | Check the distribution and the exact path. If Windows cannot report the owner, choose a local Windows file you have permission to share. |
 | The file changed | Read the changed file. Select it again and review the new request. |
 | The server asks for a key | Keep its protection in place. This beta cannot send a key. Your draft stays in the window. You can plan a download offline. |
 | The server is asleep, busy or missing | Check the model and port in your server app. Then check again in Forge Desktop. |
@@ -124,6 +127,14 @@ try {
     Pop-Location
 }
 ```
+
+## Reproduce the desktop pictures
+
+Use a fresh window with the default size and Foundry colors. Leave the server unchecked. Capture only the inside of the app window. These views belong to the C# app in `docs/screenshots/desktop`. The PowerShell screenshot command captures a different app.
+
+1. [Desktop-Home-Simple.png](../../docs/screenshots/desktop/Desktop-Home-Simple.png) &middot; Select **Simple** on Home and focus **Ask about a file**.
+2. [Desktop-Question-Normal.png](../../docs/screenshots/desktop/Desktop-Question-Normal.png) &middot; Select **Normal**, then **Ask about a file**. Keep the file path empty. Choose **Edit question** and type "What can I offer on day 45?" Focus **Review request** without sending.
+3. [Desktop-Home-Developer.png](../../docs/screenshots/desktop/Desktop-Home-Developer.png) &middot; With the question still in the editor, choose **Menu**, then **Home**. Select **Developer** and focus **Resume project**.
 
 ## How it is built
 
