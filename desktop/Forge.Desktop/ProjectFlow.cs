@@ -42,6 +42,9 @@ internal sealed class ProjectFlow {
     public bool CanStop => IsRunning && _running.State.Work is not (ProjectWork.None or ProjectWork.Saving);
     public ProjectMessage? Progress => IsRunning ? ProjectWords.Progress(_running.State, _culture) : null;
 
+    // A case is read, and the project from before still shows. What somebody changed in it now would be gone with it.
+    public bool IsReplacing => IsRunning && _running != Session;
+
     public Task<StepEnd> ChooseFileAsync(FileChoice file) => RunAsync(ProjectStep.ChooseFile, Session, project =>
         file.Distribution is { } distribution ? project.ChooseWslFileAsync(distribution, file.Path) : project.ChooseFileAsync(file.Path));
 

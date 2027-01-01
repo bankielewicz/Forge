@@ -27,6 +27,9 @@ public partial class WorkspaceView {
     private Late? _late;
     private bool _asksAgain, _isPicking, _isLeaving;
 
+    // Goes up each time that the person goes to a place, opens the tools or the colors, or gets a decision.
+    private int _turns;
+
     // The person agreed to close the window.
     internal event Action? Leaving;
 
@@ -36,11 +39,12 @@ public partial class WorkspaceView {
     private ScrollViewer ShownPage => _place switch { HomeTarget.Home => HomePage, HomeTarget.Project => ProjectPage, _ => Page };
 
     // Everything that waits behind a decision.
-    private UIElement[] Parts => new UIElement[] { Header, WorkBar, HomePage, ProjectPage, Page, FinderPanel };
+    private UIElement[] Parts => new UIElement[] { Header, WorkBar, Shortcuts, HomePage, ProjectPage, Page, FinderPanel };
 
-    // Where the focus goes when its own place is gone.
-    private FrameworkElement Entry => _place switch {
+    // Where the focus goes when its own place is gone. Open tools cover the page. While a case is read, the project has nothing to use but Stop.
+    private FrameworkElement Entry => FinderPanel.IsVisible ? Finder.EntryPoint : _place switch {
         HomeTarget.Home => Home.EntryPoint,
+        HomeTarget.Project when _flow.IsReplacing => StopButton,
         HomeTarget.Project => RequestPlace.Visibility == Visibility.Visible ? _request.EntryPoint : _evidence.EntryPoint,
         _ => EditButton.IsVisible ? EditButton : FileBox
     };
@@ -66,12 +70,10 @@ public partial class WorkspaceView {
         };
         Finder.Dismissed += CloseTools;
         FinderCover.MouseDown += (_, _) => CloseTools();
-        Finder.Chosen += target => {
-            CloseTools();
-            Open(target);
-        };
+        Finder.Chosen += Choose;
         Home.Chosen += Open;
         Home.StartOverRequested += StartOver;
+        ConnectShortcuts();
 
         _flow.Changed += DrawProject;
         _flow.Said += Say;
@@ -95,18 +97,26 @@ public partial class WorkspaceView {
 
     // The places
 
+    // A choice in the list of the tools, or on a shortcut beside the page.
+    private void Choose(HomeTarget target) {
+        if (FinderPanel.IsVisible) CloseTools();
+        Open(target);
+    }
+
     private void Open(HomeTarget target) {
         if (target == HomeTarget.OpenCase) OpenCase();
         else Show(target);
     }
 
     private void Show(HomeTarget place) {
+        _turns++;
         _left[ShownPage] = (_session.Layout, RenderSize);
         _place = place;
         SetShown(HomePage, place == HomeTarget.Home);
         SetShown(ProjectPage, place == HomeTarget.Project);
         SetShown(Page, place == HomeTarget.Calculator);
         PlaceColors();
+        PlaceShortcuts();
         DrawBar();
         ScrollViewer page = ShownPage;
         double offset = page.VerticalOffset;
@@ -131,6 +141,7 @@ public partial class WorkspaceView {
     private void OpenTools(FrameworkElement? from) {
         // The second call comes from the tools themselves. They still lead back to where the first one came from.
         if (!FinderPanel.IsVisible) {
+            _turns++;
             _toolsFrom = from;
             Finder.Reset();
             SetShown(FinderPanel, true);
@@ -140,13 +151,14 @@ public partial class WorkspaceView {
 
     private void CloseTools() {
         SetShown(FinderPanel, false);
-        GoTo(_toolsFrom is { IsVisible: true } from ? from : Entry);
+        GoTo(OrMenu(_toolsFrom) is { IsVisible: true, IsEnabled: true } from ? from : Entry);
     }
 
     // The focus moves only when its own place is gone. While a file window of Windows is open, it waits.
     private void KeepFocus(FrameworkElement? next = null) {
         if (_isPicking || Focused is UIElement { IsVisible: true, IsEnabled: true }) return;
-        GoTo(next is { IsVisible: true, IsEnabled: true } ? next : NextButton.IsVisible ? NextButton : Entry);
+        bool isCovered = next is not null && FinderPanel.IsVisible && ShownPage.IsAncestorOf(next);
+        GoTo(!isCovered && OrMenu(next) is { IsVisible: true, IsEnabled: true } place ? place : NextButton.IsVisible ? NextButton : Entry);
     }
 
     // What the window shows of the project
@@ -163,6 +175,8 @@ public partial class WorkspaceView {
         SetShown(EvidencePlace, hasAnswer || state.Case is not null);
         SetShown(RequestPlace, !hasAnswer || _asksAgain);
         SetShown(AskAgainButton, hasAnswer && !_asksAgain);
+        // A project that a case is about to replace only waits. The flow knows it, because the state of this project says nothing of it.
+        EvidencePlace.IsEnabled = RequestPlace.IsEnabled = AskAgainButton.IsEnabled = !_flow.IsReplacing;
         Home.Show(state, _drawnLayout, _request.HasFileDraft || _evidence.HasUnsavedExpected);
         string? note = ProjectWords.CaseSource(state)?.Sentence;
         SetShown(CaseNote, note is not null);
@@ -206,6 +220,8 @@ public partial class WorkspaceView {
     };
 
     private void GoNext() {
+        // The way leads out of the tools. Nothing that it shows may lie below them.
+        SetShown(FinderPanel, false);
         if (_late is { } late) {
             _late = null;
             Show(HomeTarget.Project);
@@ -285,7 +301,8 @@ public partial class WorkspaceView {
 
     private void AskToSend(SendReview review, bool isSecond, FrameworkElement? from) {
         ProjectSheet sheet = ProjectWords.ForSend(review, _flow.State, isSecond, _session.Culture);
-        if (_evidence.WouldLoseExpected(review)) sheet = sheet with { Notes = [.. sheet.Notes, NotSaved + " A new answer removes it."] };
+        // What the person would lose comes first. So it is seen and heard before anybody can agree.
+        if (_evidence.WouldLoseExpected(review)) sheet = sheet with { Lead = NotSaved + " A new answer removes it. " + sheet.Lead };
         Decide(sheet, "Send once", () => Send(review, isSecond), _flow.Session.Stop, from);
     }
 
@@ -370,11 +387,20 @@ public partial class WorkspaceView {
         else Load(path);
     }
 
+    // Somebody who waited for the case gets it at once. Somebody who went on to something else stays there, and the bar leads to the case.
     private async void Load(string path) {
         FrameworkElement? from = Focused as FrameworkElement;
+        int before = _turns;
         StepEnd end = await RunAsync(_flow.OpenCaseAsync(path));
-        if (end == StepEnd.Done) Renew(HomeTarget.Project);
-        else if (end == StepEnd.Refused) KeepFocus(from);
+        if (end == StepEnd.Refused) KeepFocus(from);
+        if (end != StepEnd.Done) return;
+        Renew();
+        if (!_isPicking && _turns == before) {
+            Show(HomeTarget.Project);
+        } else if (_flow.Result is { } result) {
+            ProjectSession opened = _flow.Session;
+            PutInBar(new Late(result, "Go to the case", () => _place != HomeTarget.Project && _flow.Session == opened, () => GoTo(Entry)));
+        }
     }
 
     private void StartOver() {
@@ -385,27 +411,28 @@ public partial class WorkspaceView {
 
     private void Begin() {
         _flow.StartOver();
-        Renew(HomeTarget.Home);
+        Renew();
+        Show(HomeTarget.Home);
     }
 
-    // Nothing that was typed or read for the project before stays on the pages.
-    private void Renew(HomeTarget place) {
+    // Nothing that was typed or read for the project before stays on its page. The person stays where they are.
+    private void Renew() {
         _asksAgain = false;
         _last.Remove(ProjectPage);
         _request.Start(_flow.State);
         DrawProject();
         ProjectPage.ScrollToTop();
-        Show(place);
     }
 
-    // What goes away with this project. Without a loss there is no question.
+    // What goes away with this project, and first of it what no file holds. Without a loss there is no question.
     private ProjectSheet? Loss() {
-        var notes = new List<string>();
-        if (_evidence.HasUnsavedExpected) notes.Add(NotSaved);
-        if (_request.HasFileDraft) notes.Add("The path that you typed is not used yet.");
+        var lead = new List<string>();
+        if (_evidence.HasUnsavedExpected) lead.Add(NotSaved);
+        if (_request.HasFileDraft) lead.Add("The path that you typed is not used yet.");
         ProjectMessage? lost = ProjectWords.Replace(_flow.State);
-        if (lost is null && notes.Count == 0) return null;
-        return new ProjectSheet(lost?.Title ?? "This replaces the current project", lost?.Detail ?? "No file is deleted.", Array.Empty<ProjectFact>(), notes);
+        if (lost is null && lead.Count == 0) return null;
+        lead.Add(lost?.Detail ?? "No file is deleted.");
+        return new ProjectSheet(lost?.Title ?? "This replaces the current project", string.Join(" ", lead), Array.Empty<ProjectFact>(), Array.Empty<string>());
     }
 
     // The window wants to close. A save ends first, and words that are not saved need a decision.
@@ -434,6 +461,7 @@ public partial class WorkspaceView {
 
     // The focus goes back to the part that asked, unless the decision leads somewhere else.
     private void Decide(ProjectSheet sheet, string action, Action go, Action? drop = null, FrameworkElement? from = null) {
+        _turns++;
         (_go, _drop, _askedFrom) = (go, drop, from ?? Focused as FrameworkElement);
         Sheet.ShowDetails = _session.IsDeveloper;
         Sheet.Show(sheet);

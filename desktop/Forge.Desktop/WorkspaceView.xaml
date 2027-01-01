@@ -25,6 +25,27 @@
                     <Path Data="M20,110 L240,202 L460,110" Stroke="{DynamicResource CopperBrush}" StrokeThickness="2.5"/>
                 </Canvas>
             </DataTemplate>
+            <!-- A tool without its words. The lines and the mark take the color of the button, so they stay readable under the pointer. -->
+            <Style x:Key="Shortcut" TargetType="Button" BasedOn="{StaticResource Action}">
+                <Setter Property="Width" Value="44"/>
+                <Setter Property="Height" Value="44"/>
+                <Setter Property="Margin" Value="0,0,0,8"/>
+                <Setter Property="Padding" Value="0"/>
+                <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+            </Style>
+            <Style x:Key="ShortcutIcon" TargetType="Path">
+                <Setter Property="Width" Value="20"/>
+                <Setter Property="Height" Value="20"/>
+                <Setter Property="Stroke" Value="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"/>
+                <Setter Property="StrokeThickness" Value="2"/>
+            </Style>
+            <Style x:Key="ShortcutMark" TargetType="Rectangle">
+                <Setter Property="Width" Value="3"/>
+                <Setter Property="Height" Value="20"/>
+                <Setter Property="Margin" Value="3,0,0,0"/>
+                <Setter Property="HorizontalAlignment" Value="Left"/>
+                <Setter Property="Fill" Value="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"/>
+            </Style>
         </ResourceDictionary>
     </UserControl.Resources>
     <Grid>
@@ -88,6 +109,37 @@
                     <TextBlock x:Name="WorkDetail" Margin="0,4,0,0" Style="{StaticResource Note}"/>
                 </StackPanel>
             </DockPanel>
+        </Border>
+
+        <!-- The tools at the side of a wide start page or project, in the order of the menu. A mark shows where the person is. -->
+        <Border x:Name="Shortcuts" Grid.Row="2" Width="72" HorizontalAlignment="Left" Visibility="Collapsed"
+                Background="{DynamicResource PanelBrush}" BorderBrush="{DynamicResource LineBrush}" BorderThickness="0,0,1,0">
+            <ScrollViewer x:Name="ShortcutPage" Style="{StaticResource Page}">
+                <StackPanel Margin="0,16,0,8" HorizontalAlignment="Center">
+                    <Button x:Name="HomeShortcut" Style="{StaticResource Shortcut}">
+                        <Grid>
+                            <Rectangle x:Name="HomeMark" Style="{StaticResource ShortcutMark}"/>
+                            <Path Data="M2,10 L10,3 L18,10 M5,8 V17 H15 V8 M10,17 V12" Style="{StaticResource ShortcutIcon}"/>
+                        </Grid>
+                    </Button>
+                    <Button x:Name="ProjectShortcut" Style="{StaticResource Shortcut}">
+                        <Grid>
+                            <Rectangle x:Name="ProjectMark" Style="{StaticResource ShortcutMark}"/>
+                            <Path Data="M5,2 H12 L16,6 V18 H5 Z M8,10 H13 M8,14 H13" Style="{StaticResource ShortcutIcon}"/>
+                        </Grid>
+                    </Button>
+                    <Button x:Name="PlanShortcut" Style="{StaticResource Shortcut}">
+                        <Grid>
+                            <Path Data="M10,2 V12 M5,8 L10,13 L15,8 M3,17 H17" Style="{StaticResource ShortcutIcon}"/>
+                        </Grid>
+                    </Button>
+                    <Button x:Name="CaseShortcut" Style="{StaticResource Shortcut}">
+                        <Grid>
+                            <Path Data="M2,7 H18 V17 H2 Z M7,7 V3 H13 V7 M2,11 H18" Style="{StaticResource ShortcutIcon}"/>
+                        </Grid>
+                    </Button>
+                </StackPanel>
+            </ScrollViewer>
         </Border>
 
         <ScrollViewer x:Name="HomePage" Grid.Row="2" Style="{StaticResource Page}">

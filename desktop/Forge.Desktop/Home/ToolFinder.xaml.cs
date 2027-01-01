@@ -38,6 +38,9 @@ internal sealed partial class ToolFinder : UserControl {
     // Where the window puts the focus.
     internal FrameworkElement EntryPoint => SearchBox;
 
+    // The shortcuts of a wide window say the same as the list.
+    internal ToolWords WordsOf(HomeTarget place) => _tools.First(tool => tool.Place == place).Words;
+
     private string[] Query => SearchBox.Text.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
 
     // The window calls this before each opening.

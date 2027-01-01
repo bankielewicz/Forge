@@ -127,6 +127,7 @@ public partial class WorkspaceView : UserControl {
         bool beside = developer && ActualWidth >= BesideFrom, result = _session.ShowsResult;
         double reading = !simple ? double.PositiveInfinity : result && wide ? 1160 : 560;
 
+        PlaceShortcuts();
         HomeBoard.Margin = ProjectBoard.Margin = Board.Margin = new Thickness(wide ? 32 : 24);
         SideGap.Width = new GridLength(beside ? 16 : 0);
         Side.Width = new GridLength(beside ? 1 : 0, GridUnitType.Star);
@@ -166,7 +167,7 @@ public partial class WorkspaceView : UserControl {
         if (!simple) ActionBlock.Margin = new Thickness(0, 26, 0, 0);
         foreach (Control control in new Control[] { FileBox, HereBox, FreeBox, EstimateButton, LabelBox, HelpButton, ClearButton }) control.Height = developer ? 36 : 40;
 
-        if (IsVisible && Focused is UIElement { IsVisible: false }) GoTo(Entry);
+        if (IsVisible && Focused is UIElement { IsVisible: false } gone) GoTo(Shortcuts.IsAncestorOf(gone) ? MenuButton : Entry);
     }
 
     private void OnStep(Step step) {
@@ -183,6 +184,7 @@ public partial class WorkspaceView : UserControl {
                 GoTo(FileBox);
                 break;
             case Step.ColorsOpened:
+                _turns++;
                 if (_before == null) {
                     _before = _pressedFrom ?? Focused ?? Entry;
                     _offset = ShownPage.VerticalOffset;
@@ -201,7 +203,7 @@ public partial class WorkspaceView : UserControl {
             case Step.ColorsClosed:
                 // A person who already went back to the plan stays there.
                 ShownPage.ScrollToVerticalOffset(_offset);
-                GoTo(new[] { Focused, _before, Entry }.OfType<FrameworkElement>().First(place => place.IsVisible));
+                GoTo(new[] { Focused, _before }.OfType<FrameworkElement>().Select(OrMenu).FirstOrDefault(place => place is { IsVisible: true, IsEnabled: true }) ?? Entry);
                 _before = null;
                 break;
         }
