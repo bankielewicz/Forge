@@ -45,8 +45,9 @@ internal sealed class ProjectFlow {
     // A case is read, and the project from before still shows. What somebody changed in it now would be gone with it.
     public bool IsReplacing => IsRunning && _running != Session;
 
+    // The words for a refused file must know if this choice was a WSL file. The state keeps no refused file.
     public Task<StepEnd> ChooseFileAsync(FileChoice file) => RunAsync(ProjectStep.ChooseFile, Session, project =>
-        file.Distribution is { } distribution ? project.ChooseWslFileAsync(distribution, file.Path) : project.ChooseFileAsync(file.Path));
+        file.Distribution is { } distribution ? project.ChooseWslFileAsync(distribution, file.Path) : project.ChooseFileAsync(file.Path), isWslFile: file.IsWsl);
 
     public Task<StepEnd> CheckServerAsync() => RunAsync(ProjectStep.CheckServer, Session, project => project.CheckServerAsync());
 
@@ -114,7 +115,7 @@ internal sealed class ProjectFlow {
         Session.Stop();
     }
 
-    private async Task<StepEnd> RunAsync(ProjectStep step, ProjectSession project, Func<ProjectSession, Task<ProjectProblem?>> begin, Action? done = null) {
+    private async Task<StepEnd> RunAsync(ProjectStep step, ProjectSession project, Func<ProjectSession, Task<ProjectProblem?>> begin, Action? done = null, bool isWslFile = false) {
         if (IsRunning) return StepEnd.Dropped;
         object run = new();
         (_run, _step, _running, _isStartSaid, Result, Refusal) = (run, step, project, false, null, null);
@@ -122,7 +123,7 @@ internal sealed class ProjectFlow {
         if (_run != run) return StepEnd.Dropped;
         _run = null;
         if (problem is null) done?.Invoke();
-        End(step, problem);
+        End(step, problem, isWslFile);
         return problem is null ? StepEnd.Done : StepEnd.Refused;
     }
 
@@ -138,8 +139,8 @@ internal sealed class ProjectFlow {
         (Session, Saved) = (next, null);
     }
 
-    private void End(ProjectStep step, ProjectProblem? problem) {
-        Refusal = problem is { } reason ? ProjectWords.Explain(reason, step, State, _culture) : null;
+    private void End(ProjectStep step, ProjectProblem? problem, bool isWslFile = false) {
+        Refusal = problem is { } reason ? ProjectWords.Explain(reason, step, State, _culture, isWslFile) : null;
         Result = problem is null ? ResultOf(step) : null;
         Changed?.Invoke();
         if ((Refusal ?? Result) is { } end) Say(end);

@@ -8,7 +8,7 @@ namespace Forge.Desktop;
 internal static class ProblemWords {
     private const string SameServer = "The second answer needs the same server and model as the first one. Check the server again.";
 
-    public static ProjectMessage For(ProjectProblem problem, ProjectStep step, ProjectState after, CultureInfo culture) {
+    public static ProjectMessage For(ProjectProblem problem, ProjectStep step, ProjectState after, CultureInfo culture, bool isWslFile) {
         (string title, string reason) = Reason(problem, step, after, culture);
         bool hasAnswer = after.Answer is not null;
         ProjectNext next = NextOf(problem, step, hasAnswer);
@@ -17,6 +17,12 @@ internal static class ProblemWords {
             // A check of the port that is set now can never bring the second answer.
             next = ProjectNext.EditPort;
             way = $"The second answer needs the same server and model as the first one, at {Address(first.Server.Port)}. Enter the port of that server, then check it.";
+        }
+        if (isWslFile && step == ProjectStep.ChooseFile && problem == ProjectProblem.FileNotVerified) {
+            // Windows can refuse the same WSL file every time. The problem does not say which fact was missing, so the words do not claim it.
+            title = "Windows could not verify the WSL file";
+            reason = "Forge needs the file ID and owner. Windows may not report both.";
+            way = "Check the distribution and path, or choose a Windows file you can share.";
         }
         string[] parts = { reason, Reached(problem, step), Stays(problem, step, after), problem != ProjectProblem.Busy && IsSend(step) ? "Sending again needs a new review." : "", way };
         return new ProjectMessage(title, string.Join(' ', parts.Where(part => part.Length > 0)), next);

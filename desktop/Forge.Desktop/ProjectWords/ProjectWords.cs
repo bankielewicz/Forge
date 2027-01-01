@@ -17,8 +17,9 @@ internal sealed record ProjectMessage(string Title, string Detail, ProjectNext N
 
 // What the window says about the steps of a project. It reads nothing and asks nobody.
 internal static class ProjectWords {
-    // The state is the one after the step.
-    public static ProjectMessage Explain(ProjectProblem problem, ProjectStep step, ProjectState after, CultureInfo culture) => ProblemWords.For(problem, step, after, culture);
+    // The state is the one after the step. It holds no refused file, so the caller says if the choice was a WSL file.
+    public static ProjectMessage Explain(ProjectProblem problem, ProjectStep step, ProjectState after, CultureInfo culture, bool isWslFile = false) =>
+        ProblemWords.For(problem, step, after, culture, isWslFile);
 
     // What runs now, or nothing.
     public static ProjectMessage? Progress(ProjectState state, CultureInfo culture) {

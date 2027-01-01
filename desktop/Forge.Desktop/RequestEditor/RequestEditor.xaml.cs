@@ -15,8 +15,6 @@ namespace Forge.Desktop;
 // The part of a project before a send: the file, the server and the question, one of them open at a time. It holds what the person typed
 // and tells the window what they changed and what they ask for. It reads no file and asks no server. The focus follows its own buttons and arrows, and after a step the window moves it.
 internal sealed partial class RequestEditor : UserControl {
-    private static readonly string[] WslStarts = { @"\\wsl.localhost\", @"\\wsl$\" };
-
     private readonly Func<string?, string> _wslStart;
     private readonly TextBox[] _boxes;
     private ProjectState? _state;
@@ -237,7 +235,7 @@ internal sealed partial class RequestEditor : UserControl {
             + (IsWsl ? "The path starts with / and keeps its capital and small letters." : "The path starts with a drive letter and has no quotation marks.");
 
         string wsl = IsWsl ? _wslStart(string.IsNullOrWhiteSpace(DistributionBox.Text) ? null : DistributionBox.Text)
-            : WslStarts.Any(start => WindowsPathBox.Text.StartsWith(start, StringComparison.OrdinalIgnoreCase)) ? _wslStart(null) : "";
+            : File.IsWsl ? _wslStart(null) : "";
         string wait = !IsBusy ? "" : _state?.Work == ProjectWork.Saving ? "Wait for this step to end." : "Wait for this step to end, or choose Stop.";
         Say(WslNote, wsl);
         Say(WaitNote, wait);
