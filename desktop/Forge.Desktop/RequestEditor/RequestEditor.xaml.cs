@@ -43,6 +43,7 @@ internal sealed partial class RequestEditor : UserControl {
         Watch(ProfileGroup, ConciseOption, ExplainOption, RequestPart.Profile);
         Ask(BrowseButton, RequestIntent.Browse);
         Ask(UseFileButton, RequestIntent.UseFile);
+        Ask(ReadWithWslButton, RequestIntent.ReadWithWsl);
         Ask(CheckServerButton, RequestIntent.CheckServer);
         Ask(ReviewButton, RequestIntent.Review);
         OpenBy(OpenFileButton, RequestPart.File);
@@ -225,6 +226,7 @@ internal sealed partial class RequestEditor : UserControl {
         SetShown(QuestionClosed, _open != RequestPart.Question);
         SetShown(WindowsFields, !IsWsl);
         SetShown(WslFields, IsWsl);
+        SetShown(ReadWithWslButton, IsWsl ? !string.IsNullOrWhiteSpace(DistributionBox.Text) && !string.IsNullOrWhiteSpace(WslPathBox.Text) : File.IsWsl);
         PlaceWaitNote(_open == RequestPart.File ? FileAction : _open == RequestPart.Server ? ServerAction : QuestionAction);
 
         FileLine.Text = FileWords();
@@ -241,6 +243,7 @@ internal sealed partial class RequestEditor : UserControl {
         Say(WaitNote, wait);
         Say(MissingNote, IsBusy ? "" : MissingText);
         Help(UseFileButton, $"Reads only this one file. {wsl}");
+        Help(ReadWithWslButton, "Asks first. Then a small C# reader in WSL reads only this one file.");
         Help(CheckServerButton, "Asks which model the server has. It sends no file and no question.");
         Help(ReviewButton, MissingText.Length > 0 ? MissingText : "Shows what the model would get. It sends nothing yet.");
         foreach (TextBox box in _boxes) box.IsReadOnly = IsBusy;

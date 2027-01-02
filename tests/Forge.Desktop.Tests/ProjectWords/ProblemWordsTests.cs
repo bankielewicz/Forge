@@ -39,29 +39,30 @@ public class ProblemWordsTests {
     // Each reason that a step of Core can give, and where the person can go on.
     private static readonly (ProjectStep Step, ProjectNext Next, ProjectProblem[] Problems)[] Ways = {
         (ProjectStep.ChooseFile, ProjectNext.ChooseFile, [.. Paths, .. Reads, DistributionNotFound, FileEmpty, TooManyLines, NotText, Stopped]),
+        (ProjectStep.ChooseFile, ProjectNext.ChooseFile, [WslFileNotVerified, WslReaderNotReady, NotReviewed]),
         (ProjectStep.ChooseFile, ProjectNext.Wait, [Busy]),
         (ProjectStep.SetPort, ProjectNext.EditPort, [PortOutside]),
         (ProjectStep.CheckServer, ProjectNext.CheckServer, [.. SameServer, Stopped]),
         (ProjectStep.CheckServer, ProjectNext.EditPort, AnotherServer),
         (ProjectStep.CheckServer, ProjectNext.Wait, [Busy]),
-        (ProjectStep.ReviewSend, ProjectNext.ChooseFile, [NoSource, SourceChanged]),
+        (ProjectStep.ReviewSend, ProjectNext.ChooseFile, [NoSource, SourceChanged, WslFileNotVerified, WslReaderNotReady]),
         (ProjectStep.ReviewSend, ProjectNext.EditQuestion, [NoQuestion, QuestionTooLong, NotText]),
         (ProjectStep.ReviewSend, ProjectNext.CheckServer, [NoServer]),
         (ProjectStep.ReviewSend, ProjectNext.Review, [.. Unsure, Stopped]),
         (ProjectStep.ReviewSend, ProjectNext.Wait, [Busy]),
         (ProjectStep.ReviewOther, ProjectNext.Review, [NoAnswer]),
         (ProjectStep.ReviewOther, ProjectNext.ReviewCase, [CaseNotReviewed]),
-        (ProjectStep.ReviewOther, ProjectNext.ChooseFile, [NoSource, SourceChanged]),
+        (ProjectStep.ReviewOther, ProjectNext.ChooseFile, [NoSource, SourceChanged, WslFileNotVerified, WslReaderNotReady]),
         (ProjectStep.ReviewOther, ProjectNext.CheckServer, [NoServer, ServerChanged]),
         (ProjectStep.ReviewOther, ProjectNext.ReviewOther, [.. Unsure, Stopped]),
         (ProjectStep.ReviewOther, ProjectNext.Wait, [Busy]),
-        (ProjectStep.Send, ProjectNext.ChooseFile, [SourceChanged]),
+        (ProjectStep.Send, ProjectNext.ChooseFile, [SourceChanged, WslFileNotVerified, WslReaderNotReady]),
         (ProjectStep.Send, ProjectNext.CheckServer, [.. SameServer, ServerChanged]),
         (ProjectStep.Send, ProjectNext.EditPort, AnotherServer),
         (ProjectStep.Send, ProjectNext.EditQuestion, [.. Replies, ContextTooSmall]),
         (ProjectStep.Send, ProjectNext.Review, [.. Unsure, NotReviewed, Stopped]),
         (ProjectStep.Send, ProjectNext.Wait, [Busy]),
-        (ProjectStep.SendOther, ProjectNext.ChooseFile, [SourceChanged]),
+        (ProjectStep.SendOther, ProjectNext.ChooseFile, [SourceChanged, WslFileNotVerified, WslReaderNotReady]),
         (ProjectStep.SendOther, ProjectNext.CheckServer, [.. SameServer, .. AnotherServer, ServerChanged]),
         (ProjectStep.SendOther, ProjectNext.ReviewOther, [.. Unsure, NotReviewed, Stopped]),
         // Core sends a fixed request, so the same review would most likely bring the same reply.
@@ -373,6 +374,8 @@ public class ProblemWordsTests {
 
     [Theory]
     [InlineData(ProjectWork.Choosing, "30 seconds")]
+    [InlineData(ProjectWork.ReadingInWsl, "30 seconds")]
+    [InlineData(ProjectWork.ReadingInWsl, "Nothing is sent.")]
     [InlineData(ProjectWork.Checking, "The check sends no question and no text of the file.")]
     [InlineData(ProjectWork.Reviewing, "Nothing is sent.")]
     [InlineData(ProjectWork.Sending, May)]

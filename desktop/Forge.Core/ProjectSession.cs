@@ -3,6 +3,7 @@ using System.Net.Http;
 using System.Runtime.CompilerServices;
 using System.Threading;
 using System.Threading.Tasks;
+using Forge.Core.ReaderMessages;
 
 [assembly: InternalsVisibleTo("Forge.Core.Tests")]
 
@@ -19,7 +20,7 @@ public sealed class ProjectSession {
     private readonly TimeSpan _fileTime;
 
     // All sessions of the program read through this one. So the limit for reads that stay behind is one of the program.
-    private static readonly ProjectFiles Computer = new(new NativeFiles());
+    private static readonly ProjectFiles Computer = new(new NativeFiles(), new WslFiles(WslProgram.RunAsync));
 
     // The step that runs now. The result of a step counts only while it is still this one.
     private CancellationTokenSource? _work;
@@ -46,19 +47,42 @@ public sealed class ProjectSession {
     /// <summary>Reads one text file of a WSL distribution. Windows can start the distribution for that.</summary>
     public Task<ProjectProblem?> ChooseWslFileAsync(string distribution, string path) => ChooseAsync(() => ProjectFiles.Source(distribution, path));
 
+    /// <summary>Shows the one file that the small reader of Forge would read in its WSL distribution. It starts nothing and asks nobody.</summary>
+    public ProjectProblem? ReviewWslRead(string? distribution, string path) => Run(state => {
+        FileReference file = distribution is null ? ProjectFiles.Source(path) : ProjectFiles.Source(distribution, path);
+        // A name like an option would change what starts.
+        if (file.Distribution is not { } name || name[0] == '-') throw new ProjectRefusal(ProjectProblem.DistributionNotNamed);
+        return state with { ToRead = new WslRead(name, file) };
+    });
+
+    /// <summary>
+    /// Reads one time the file that ReviewWslRead shows, with the small reader of Forge in WSL. The distribution can start for that. Each later
+    /// check of this file goes the same way. Without the read that the state shows now, nothing starts.
+    /// </summary>
+    public Task<ProjectProblem?> ReadWithWslAsync(WslRead? read) {
+        WslRead? shown = State.ToRead;
+        return RunAsync(ProjectWork.ReadingInWsl, async cancel => {
+            if (read is null || read != shown) throw new ProjectRefusal(ProjectProblem.NotReviewed);
+            // The yes is for another file, so the one from before ends here.
+            Show(State with { Source = null });
+            SourceSnapshot source = await ReadInWslAsync(read.File, null, cancel);
+            return state => state with { Source = source };
+        });
+    }
+
     /// <summary>Takes back the chosen file and ends the permission for a send. It opens no file and asks nobody.</summary>
     public ProjectProblem? ClearSource() => Run(state => state with { Source = null });
 
     /// <summary>Takes the question. It ends a review, and a send whose text is not out yet. A text that is out keeps its answer.</summary>
     public void SetQuestion(string question) {
         if (State.Work == ProjectWork.Reviewing || State.Work == ProjectWork.Sending && !_isOut) End();
-        Show(State with { Question = question, ToSend = null });
+        Show(State with { Question = question, ToRead = null, ToSend = null });
     }
 
     /// <summary>Takes the port of the server. What a port said before counts no more, also when the new number is no port.</summary>
     public ProjectProblem? SetPort(int port) {
         if (State.Work is ProjectWork.Checking or ProjectWork.Reviewing or ProjectWork.Sending) End();
-        Show(State with { Port = port, Server = null, ToSend = null });
+        Show(State with { Port = port, Server = null, ToRead = null, ToSend = null });
         return IsPort(port) ? null : ProjectProblem.PortOutside;
     }
 
@@ -120,8 +144,10 @@ public sealed class ProjectSession {
     /// <summary>Ends the step that runs, and the permission for a send. A late result counts for nothing. A save always runs to its end.</summary>
     public void Stop() {
         if (State.Work == ProjectWork.Saving) return;
+        // A stop in the middle of a check also takes back the yes for the reader in WSL.
+        bool takesBack = State is { Source.IsFromWslReader: true, Work: ProjectWork.Reviewing or ProjectWork.Sending };
         End();
-        Show(State with { ToSend = null });
+        Show(State with { Source = takesBack ? null : State.Source, ToRead = null, ToSend = null });
     }
 
     /// <summary>Gives the lines that an answer names, from the text that was sent. It opens no file.</summary>
@@ -164,6 +190,8 @@ public sealed class ProjectSession {
         : throw new ProjectRefusal(ProjectProblem.NoOtherProfile));
 
     private Task<ProjectProblem?> ChooseAsync(Func<FileReference> name) => RunAsync(ProjectWork.Choosing, async cancel => {
+        // The yes for the reader in WSL was for one file. It ends with the next choice, also when that one fails.
+        if (State.Source is { IsFromWslReader: true }) Show(State with { Source = null });
         SourceSnapshot source = await InTimeAsync(_files.ReadSourceAsync(name()), cancel);
         return state => state with { Source = source };
     });
@@ -176,16 +204,31 @@ public sealed class ProjectSession {
     }
 
     // The file must still be the same one with the same content. A file that is gone or no plain text any more has changed too. When Windows
-    // only cannot tell it now, the person can try again.
+    // only cannot tell it now, the person can try again. A file from the reader in WSL goes that way again and never another one, and it needs
+    // a new yes after each check that fails.
     private async Task CheckSourceAsync(SourceSnapshot source, CancellationToken cancel) {
-        SourceSnapshot current;
+        ProjectProblem problem = ProjectProblem.SourceChanged;
         try {
-            current = await InTimeAsync(_files.ReadSourceAsync(source.Reference), cancel);
-        } catch (ProjectRefusal refusal) when (refusal.Problem is not (ProjectProblem.FileInUse or ProjectProblem.FileNotAllowed or ProjectProblem.FileNotVerified
-            or ProjectProblem.FileNotOnComputer or ProjectProblem.FileTooSlow or ProjectProblem.EarlierReadRuns or ProjectProblem.DistributionNotFound)) {
-            throw new ProjectRefusal(ProjectProblem.SourceChanged);
+            SourceSnapshot current = source.InWsl is { } known
+                ? await ReadInWslAsync(source.Reference, known, cancel)
+                : await InTimeAsync(_files.ReadSourceAsync(source.Reference), cancel);
+            if (current.IsSame(source)) return;
+        } catch (ProjectRefusal refusal) {
+            if (refusal.Problem is ProjectProblem.FileInUse or ProjectProblem.FileNotAllowed or ProjectProblem.FileNotVerified or ProjectProblem.FileNotOnComputer
+                or ProjectProblem.FileTooSlow or ProjectProblem.EarlierReadRuns or ProjectProblem.DistributionNotFound
+                or ProjectProblem.WslFileNotVerified or ProjectProblem.WslReaderNotReady) problem = refusal.Problem;
         }
-        if (!current.IsSame(source)) throw new ProjectRefusal(ProjectProblem.SourceChanged);
+        throw new ProjectRefusal(problem) { EndsSource = source.IsFromWslReader };
+    }
+
+    // The reader hears when its step ends or its time is over, so that it does not go on for nobody.
+    private async Task<SourceSnapshot> ReadInWslAsync(FileReference file, FileIdentity? known, CancellationToken cancel) {
+        using CancellationTokenSource own = CancellationTokenSource.CreateLinkedTokenSource(cancel);
+        try {
+            return await InTimeAsync(_files.ReadWslSourceAsync(file, known, own.Token), cancel);
+        } finally {
+            own.Cancel();
+        }
     }
 
     // A file that does not answer in time ends the step, and what it gives later is lost.
@@ -204,7 +247,7 @@ public sealed class ProjectSession {
     // A step without a wait.
     private ProjectProblem? Run(Func<ProjectState, ProjectState> step) {
         if (_work is not null) return ProjectProblem.Busy;
-        ProjectState next = State with { ToSend = null };
+        ProjectState next = State with { ToRead = null, ToSend = null };
         ProjectProblem? problem = null;
         try {
             next = step(next);
@@ -224,11 +267,11 @@ public sealed class ProjectSession {
         Func<ProjectState, ProjectState> change = state => state;
         ProjectProblem? problem = null;
         try {
-            Show(State with { Work = work, ToSend = null });
+            Show(State with { Work = work, ToRead = null, ToSend = null });
             change = await step(own.Token);
         } catch (ProjectRefusal refusal) {
             problem = refusal.Problem;
-            change = state => Without(state, refusal.Problem);
+            change = state => Without(state, refusal);
         } catch (OperationCanceledException) when (own.IsCancellationRequested) {
             // Only End cancels it, so the check below sees another step or none.
         } finally {
@@ -243,9 +286,9 @@ public sealed class ProjectSession {
     }
 
     // What the session must not go on with after a problem.
-    private static ProjectState Without(ProjectState state, ProjectProblem problem) => problem switch {
-        ProjectProblem.SourceChanged => state with { Source = null },
-        >= ProjectProblem.ServerNotFound and <= ProjectProblem.ServerChanged => state with { Server = null },
+    private static ProjectState Without(ProjectState state, ProjectRefusal refusal) => refusal switch {
+        { EndsSource: true } or { Problem: ProjectProblem.SourceChanged } => state with { Source = null },
+        { Problem: >= ProjectProblem.ServerNotFound and <= ProjectProblem.ServerChanged } => state with { Server = null },
         _ => state
     };
 

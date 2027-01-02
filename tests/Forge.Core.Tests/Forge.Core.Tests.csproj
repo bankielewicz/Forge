@@ -15,5 +15,6 @@
     </ItemGroup>
     <ItemGroup>
         <ProjectReference Include="..\..\desktop\Forge.Core\Forge.Core.csproj" />
+        <ProjectReference Include="..\..\desktop\Forge.WslReader\Forge.WslReader.csproj" />
     </ItemGroup>
 </Project>

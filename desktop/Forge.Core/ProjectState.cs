@@ -3,7 +3,7 @@ using System;
 namespace Forge.Core;
 
 /// <summary>The step that a session runs now.</summary>
-public enum ProjectWork { None, Choosing, Checking, Reviewing, Sending, Saving, Opening }
+public enum ProjectWork { None, Choosing, Checking, Reviewing, Sending, Saving, Opening, ReadingInWsl }
 
 /// <summary>What is known about the file of an opened case.</summary>
 public enum CaseSourceState { NotChecked, SameContent, OtherContent, OtherFile }
@@ -34,6 +34,9 @@ public sealed record ProjectState {
     /// <summary>The one send that the person may allow now.</summary>
     public SendReview? ToSend { get; internal init; }
 
+    /// <summary>The one read in WSL that the person may allow now.</summary>
+    public WslRead? ToRead { get; internal init; }
+
     public ProjectAnswer? Answer { get; internal init; }
 
     /// <summary>The answer to the same question and file with the other profile.</summary>
@@ -62,6 +65,18 @@ public sealed record ProjectState {
 
     /// <summary>Gives only the name of the type, so that no text of the person comes into a log.</summary>
     public override string ToString() => nameof(ProjectState);
+}
+
+/// <summary>The one file that the small reader of Forge reads in its WSL distribution after a yes. It counts one time, and only while the session shows it.</summary>
+public sealed class WslRead {
+    internal WslRead(string distribution, FileReference file) => (Distribution, File) = (distribution, file);
+
+    public string Distribution { get; }
+
+    /// <summary>The whole path, as Linux writes it.</summary>
+    public string Path => File.LinuxPath;
+
+    internal FileReference File { get; }
 }
 
 /// <summary>Exactly what one send gives to the model. It counts one time, and only while the session shows it.</summary>

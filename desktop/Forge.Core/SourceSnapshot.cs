@@ -2,6 +2,7 @@ using System;
 using System.Collections.Immutable;
 using System.Linq;
 using System.Security.Cryptography;
+using Forge.Core.ReaderMessages;
 
 namespace Forge.Core;
 
@@ -9,14 +10,14 @@ namespace Forge.Core;
 public sealed class SourceSnapshot {
     private readonly string _identity;
 
-    internal SourceSnapshot(FileReference reference, string identity, byte[] bytes) {
+    internal SourceSnapshot(FileReference reference, string identity, byte[] bytes, FileIdentity? inWsl = null) {
         string text = ProjectText.Decode(bytes);
         if (!ProjectText.IsPlain(text)) throw new ProjectRefusal(ProjectProblem.NotText);
         if (string.IsNullOrWhiteSpace(text)) throw new ProjectRefusal(ProjectProblem.FileEmpty);
         string[] lines = text.Split(new[] { "\r\n", "\n", "\r" }, StringSplitOptions.None);
         Lines = (lines[^1].Length == 0 ? lines[..^1] : lines).ToImmutableArray();
         if (Lines.Length > ProjectLimits.SourceLines) throw new ProjectRefusal(ProjectProblem.TooManyLines);
-        (Reference, _identity, Bytes, Sha256) = (reference, identity, bytes.Length, Convert.ToHexStringLower(SHA256.HashData(bytes)));
+        (Reference, _identity, Bytes, Sha256, InWsl) = (reference, identity, bytes.Length, Convert.ToHexStringLower(SHA256.HashData(bytes)), inWsl);
     }
 
     public FileReference Reference { get; }
@@ -29,8 +30,14 @@ public sealed class SourceSnapshot {
 
     public string Sha256 { get; }
 
-    // The same file on the disk with the same bytes.
-    internal bool IsSame(SourceSnapshot other) => _identity == other._identity && Sha256 == other.Sha256;
+    /// <summary>The small reader of Forge in WSL read it after a yes of the person. Each later look at the file goes the same way.</summary>
+    public bool IsFromWslReader => InWsl is not null;
+
+    // The file as Linux knows it. This stays in memory.
+    internal FileIdentity? InWsl { get; }
+
+    // The same file on the disk, read the same way, with the same bytes.
+    internal bool IsSame(SourceSnapshot other) => _identity == other._identity && InWsl == other.InWsl && Sha256 == other.Sha256;
 
     internal Passage PassageOf(int first, int last) {
         int from = Math.Max(1, first - ProjectLimits.LinesAround), to = Math.Min(Lines.Length, last + ProjectLimits.LinesAround);

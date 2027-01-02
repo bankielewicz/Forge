@@ -5,15 +5,16 @@ using System.IO;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
+using Forge.Core.ReaderMessages;
 
 namespace Forge.Core;
 
 // The rules for the one file that a person chose. Each doubt ends the step with a reason. No link is followed and nothing is guessed.
-internal sealed class ProjectFiles(INativeFiles windows) {
+internal sealed class ProjectFiles(INativeFiles windows, WslFiles? wsl = null) {
     private const FileAttributes OnlyOnline = FileAttributes.Offline | (FileAttributes)0x440000;
     private static readonly string[] SourceTypes = { ".txt", ".md" }, CaseTypes = { ".forgecase" };
 
-    // The drives with a read that Windows has not ended yet.
+    // The drives and the distributions with a read that has not ended yet.
     private readonly HashSet<string> _reading = new(StringComparer.OrdinalIgnoreCase);
 
     public static FileReference Source(string? path) => FileReference.Read(path, SourceTypes);
@@ -25,9 +26,13 @@ internal sealed class ProjectFiles(INativeFiles windows) {
 
     // These read away from the thread of the window. Nobody can end a call of Windows from outside, so a read can stay behind when its step is
     // over. That is why a drive has one read at a time, and all drives together have a few. One more is refused at once and waits in no line.
-    public Task<SourceSnapshot> ReadSourceAsync(FileReference asked) => StartAsync(asked, () => ReadSource(asked));
+    public Task<SourceSnapshot> ReadSourceAsync(FileReference asked) => StartAsync(asked, () => Task.FromResult(ReadSource(asked)));
 
-    public Task<ProjectCase> ReadCaseAsync(FileReference asked) => StartAsync(asked, () => ReadCase(asked));
+    // The same for a file that the small reader reads in WSL. A file that Forge knows already must still be the same one.
+    public Task<SourceSnapshot> ReadWslSourceAsync(FileReference asked, FileIdentity? known, CancellationToken cancel) =>
+        wsl is { } reader ? StartAsync(asked, () => reader.ReadAsync(asked, known, cancel)) : throw new ProjectRefusal(ProjectProblem.WslReaderNotReady);
+
+    public Task<ProjectCase> ReadCaseAsync(FileReference asked) => StartAsync(asked, () => Task.FromResult(ReadCase(asked)));
 
     public SourceSnapshot ReadSource(FileReference asked) {
         (FileReference place, string identity, byte[] bytes) = Read(asked, ProjectLimits.SourceBytes);
@@ -47,13 +52,13 @@ internal sealed class ProjectFiles(INativeFiles windows) {
         return true;
     });
 
-    private Task<T> StartAsync<T>(FileReference asked, Func<T> read) {
+    private Task<T> StartAsync<T>(FileReference asked, Func<Task<T>> read) {
         lock (_reading) {
             if (_reading.Count == ProjectLimits.FileReads || !_reading.Add(asked.Drive)) throw new ProjectRefusal(ProjectProblem.EarlierReadRuns);
         }
-        Task<T> run = Task.Run(() => {
+        Task<T> run = Task.Run(async () => {
             try {
-                return read();
+                return await read();
             } finally {
                 lock (_reading) _reading.Remove(asked.Drive);
             }

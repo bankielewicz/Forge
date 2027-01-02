@@ -21,5 +21,6 @@
     <ItemGroup>
         <Compile Include="..\Forge.Core.Tests\PretendFiles.cs" Link="Core\PretendFiles.cs" />
         <Compile Include="..\Forge.Core.Tests\PretendLlama.cs" Link="Core\PretendLlama.cs" />
+        <Compile Include="..\Forge.Core.Tests\PretendReader.cs" Link="Core\PretendReader.cs" />
     </ItemGroup>
 </Project>

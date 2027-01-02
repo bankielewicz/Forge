@@ -17,17 +17,22 @@ internal sealed record ProjectMessage(string Title, string Detail, ProjectNext N
 
 // What the window says about the steps of a project. It reads nothing and asks nobody.
 internal static class ProjectWords {
-    // The state is the one after the step. It holds no refused file, so the caller says if the choice was a WSL file.
-    public static ProjectMessage Explain(ProjectProblem problem, ProjectStep step, ProjectState after, CultureInfo culture, bool isWslFile = false) =>
-        ProblemWords.For(problem, step, after, culture, isWslFile);
+    // The state is the one after the step. It holds no refused file, so the caller says if the choice was a WSL file, and if the reader in WSL reads it.
+    public static ProjectMessage Explain(ProjectProblem problem, ProjectStep step, ProjectState after, CultureInfo culture, bool isWslFile = false, bool byReader = false) =>
+        ProblemWords.For(problem, step, after, culture, isWslFile, byReader);
+
+    public static string ReaderStarts(string distribution) => $"Forge uses the WSL reader again. This can start {distribution}.";
 
     // What runs now, or nothing.
     public static ProjectMessage? Progress(ProjectState state, CultureInfo culture) {
         const string stop = "Stop ends this step.";
         string seconds = ProjectLimits.FileTime.TotalSeconds.ToString("N0", culture), minutes = ProjectLimits.ReplyTime.TotalMinutes.ToString("N0", culture);
-        string starts = state.Source?.Reference.Distribution is { } distribution ? $" Windows can start {distribution} for that." : "";
+        string starts = state.Source is not { Reference.Distribution: { } distribution } source ? ""
+            : source.IsFromWslReader ? " " + ReaderStarts(distribution) : $" Windows can start {distribution} for that.";
         return state.Work switch {
             ProjectWork.Choosing => Says("Forge reads the file", $"Windows has up to {seconds} seconds for it. {stop}"),
+            ProjectWork.ReadingInWsl => Says("Forge reads the file with WSL",
+                $"Forge may start the distribution. It waits up to {seconds} seconds for the file. Nothing is sent. Choose Stop to cancel."),
             ProjectWork.Checking => Says("Forge checks the server", $"The check sends no question and no text of the file. {stop}"),
             ProjectWork.Reviewing => Says("Forge prepares the review", $"It reads the file again.{starts} Nothing is sent. {stop}"),
             ProjectWork.Sending => Says("The model works on the answer", $"Forge reads the file again before and after the send.{starts} The question and the text of the file may have reached the server. " +
@@ -42,7 +47,8 @@ internal static class ProjectWords {
 
     // Comes before a file of WSL is read. Without a name, the path can still be one of WSL.
     public static ProjectMessage WslStart(string? distribution) => new("WSL can start",
-        $"{(distribution is null ? "For a path in WSL, Windows can start its WSL distribution" : $"Windows can start {distribution}")} to open the file. Forge runs no command there.", ProjectNext.ChooseFile);
+        $"“Use this file” asks Windows to read it. {(distribution is null ? "For a path in WSL, Windows can start its WSL distribution" : $"Windows can start {distribution}")} to open the file. " +
+        "Forge runs no command there. If Windows cannot verify it, you can ask WSL to read it instead. Then a small reader runs there.", ProjectNext.ChooseFile);
 
     // What a new project or an opened case drops, or nothing. The question of an opened case is still in its file.
     public static ProjectMessage? Replace(ProjectState state) {
@@ -73,6 +79,8 @@ internal static class ProjectWords {
         CaseSourceState.OtherContent => new("The file changed", "It has other content than in the case. The facts of the case stay as they are.", ProjectNext.None),
         _ => new("This is another file", "The case names a file at a different place. Choose that file to compare it.", ProjectNext.ChooseFile)
     };
+
+    public static ProjectSheet ForRead(WslRead read) => ProjectSheet.ForRead(read);
 
     public static ProjectSheet ForSend(SendReview review, ProjectState state, bool isSecond, CultureInfo culture) => ProjectSheet.ForSend(review, state, isSecond, culture);
 

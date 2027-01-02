@@ -39,6 +39,9 @@ public sealed class FileReference {
     // The path for Windows. Its start keeps Windows from changing the rest.
     internal string OpenPath => _root + string.Join('\\', _names);
 
+    // The path of a WSL file inside its distribution.
+    internal string LinuxPath => "/" + string.Join('/', _names);
+
     // The folders above the file, from the first one down, as paths for Windows.
     internal string[] Folders() => Enumerable.Range(0, _names.Length).Select(count => _root + string.Join('\\', _names[..count])).ToArray();
 

@@ -13,6 +13,7 @@ internal sealed class ProjectFlow {
     private readonly CultureInfo _culture;
     private ProjectSession _running;
     private ProjectStep _step;
+    private bool _byReader;
     private object? _run;
     private bool _isStartSaid;
 
@@ -37,6 +38,9 @@ internal sealed class ProjectFlow {
     public ProjectMessage? Result { get; private set; }
     public ProjectMessage? Refusal { get; private set; }
 
+    // Each check of this file goes through the reader in WSL. After a check that failed the file is gone, so a step asks this when it begins.
+    private bool IsFromReader => State.Source is { IsFromWslReader: true };
+
     public bool IsRunning => _run is not null;
     public bool IsSaving => IsRunning && _running.State.Work == ProjectWork.Saving;
     public bool CanStop => IsRunning && _running.State.Work is not (ProjectWork.None or ProjectWork.Saving);
@@ -49,13 +53,23 @@ internal sealed class ProjectFlow {
     public Task<StepEnd> ChooseFileAsync(FileChoice file) => RunAsync(ProjectStep.ChooseFile, Session, project =>
         file.Distribution is { } distribution ? project.ChooseWslFileAsync(distribution, file.Path) : project.ChooseFileAsync(file.Path), isWslFile: file.IsWsl);
 
+    // The one file that the reader in WSL would read, or nothing with the words for it. Nothing starts before the person says yes to this file.
+    public WslRead? ReviewWslRead(FileChoice file) {
+        if (Session.ReviewWslRead(file.Distribution, file.Path) is not { } problem) return State.ToRead;
+        End(ProjectStep.ChooseFile, problem, isWslFile: true, byReader: true);
+        return null;
+    }
+
+    public Task<StepEnd> ReadWithWslAsync(WslRead read) =>
+        RunAsync(ProjectStep.ChooseFile, Session, project => project.ReadWithWslAsync(read), isWslFile: true, byReader: true);
+
     public Task<StepEnd> CheckServerAsync() => RunAsync(ProjectStep.CheckServer, Session, project => project.CheckServerAsync());
 
     public Task<StepEnd> ReviewAsync(bool isSecond) => RunAsync(isSecond ? ProjectStep.ReviewOther : ProjectStep.ReviewSend, Session, project =>
-        isSecond ? project.ReviewOtherProfileAsync() : project.ReviewAsync());
+        isSecond ? project.ReviewOtherProfileAsync() : project.ReviewAsync(), byReader: IsFromReader);
 
     public Task<StepEnd> SendAsync(SendReview review, bool isSecond) =>
-        RunAsync(isSecond ? ProjectStep.SendOther : ProjectStep.Send, Session, project => project.SendAsync(review));
+        RunAsync(isSecond ? ProjectStep.SendOther : ProjectStep.Send, Session, project => project.SendAsync(review), byReader: IsFromReader);
 
     public Task<StepEnd> SaveCaseAsync(CaseDraft draft, string path) =>
         RunAsync(ProjectStep.SaveCase, Session, project => project.SaveCaseAsync(draft, path), () => Saved = new SavedCase(draft, path));
@@ -97,7 +111,7 @@ internal sealed class ProjectFlow {
     public void Stop() {
         if (!CanStop) return;
         Drop();
-        End(_step, ProjectProblem.Stopped);
+        End(_step, ProjectProblem.Stopped, byReader: _byReader);
     }
 
     // Something of the window itself did not work. The person finds it where they find a refusal.
@@ -115,15 +129,16 @@ internal sealed class ProjectFlow {
         Session.Stop();
     }
 
-    private async Task<StepEnd> RunAsync(ProjectStep step, ProjectSession project, Func<ProjectSession, Task<ProjectProblem?>> begin, Action? done = null, bool isWslFile = false) {
+    private async Task<StepEnd> RunAsync(ProjectStep step, ProjectSession project, Func<ProjectSession, Task<ProjectProblem?>> begin, Action? done = null,
+        bool isWslFile = false, bool byReader = false) {
         if (IsRunning) return StepEnd.Dropped;
         object run = new();
-        (_run, _step, _running, _isStartSaid, Result, Refusal) = (run, step, project, false, null, null);
+        (_run, _step, _byReader, _running, _isStartSaid, Result, Refusal) = (run, step, byReader, project, false, null, null);
         ProjectProblem? problem = await begin(project);
         if (_run != run) return StepEnd.Dropped;
         _run = null;
         if (problem is null) done?.Invoke();
-        End(step, problem, isWslFile);
+        End(step, problem, isWslFile, byReader);
         return problem is null ? StepEnd.Done : StepEnd.Refused;
     }
 
@@ -139,8 +154,8 @@ internal sealed class ProjectFlow {
         (Session, Saved) = (next, null);
     }
 
-    private void End(ProjectStep step, ProjectProblem? problem, bool isWslFile = false) {
-        Refusal = problem is { } reason ? ProjectWords.Explain(reason, step, State, _culture, isWslFile) : null;
+    private void End(ProjectStep step, ProjectProblem? problem, bool isWslFile = false, bool byReader = false) {
+        Refusal = problem is { } reason ? ProjectWords.Explain(reason, step, State, _culture, isWslFile, byReader) : null;
         Result = problem is null ? ResultOf(step) : null;
         Changed?.Invoke();
         if ((Refusal ?? Result) is { } end) Say(end);

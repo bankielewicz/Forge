@@ -8,10 +8,12 @@ namespace Forge.Desktop;
 internal static class ProblemWords {
     private const string SameServer = "The second answer needs the same server and model as the first one. Check the server again.";
 
-    public static ProjectMessage For(ProjectProblem problem, ProjectStep step, ProjectState after, CultureInfo culture, bool isWslFile) {
-        (string title, string reason) = Reason(problem, step, after, culture);
+    public static ProjectMessage For(ProjectProblem problem, ProjectStep step, ProjectState after, CultureInfo culture, bool isWslFile, bool byReader) {
+        (string title, string reason) = Reason(problem, step, after, culture, byReader);
         bool hasAnswer = after.Answer is not null;
         ProjectNext next = NextOf(problem, step, hasAnswer);
+        // The permission for the reader in WSL ends with each check that fails or is stopped.
+        if (byReader && after.Source is null && next is ProjectNext.Review or ProjectNext.ReviewOther) next = ProjectNext.ChooseFile;
         string way = Way(problem, step, next, hasAnswer);
         if (next == ProjectNext.CheckServer && (IsSecond(step) || step == ProjectStep.CheckServer) && after.Answer is { } first && first.Server.Port != after.Port) {
             // A check of the port that is set now can never bring the second answer.
@@ -26,6 +28,13 @@ internal static class ProblemWords {
         }
         string[] parts = { reason, Reached(problem, step), Stays(problem, step, after), problem != ProjectProblem.Busy && IsSend(step) ? "Sending again needs a new review." : "", way };
         return new ProjectMessage(title, string.Join(' ', parts.Where(part => part.Length > 0)), next);
+    }
+
+    private static string Mismatch(SourceSnapshot chosen, SourceSnapshot first) {
+        // At the same place the way makes the difference, because the two ways prove different facts of the file.
+        if (chosen.IsFromWslReader == first.IsFromWslReader || Place(chosen.Reference) != Place(first.Reference)) return $"The first answer came from {Place(first.Reference)}.";
+        (string before, string now) = first.IsFromWslReader ? ("WSL", "Windows") : ("Windows", "WSL");
+        return $"{before} read it for the first answer, and {now} read it now. Both answers need the same way.";
     }
 
     private static string Address(int port) => string.Create(CultureInfo.InvariantCulture, $"127.0.0.1:{port}");
@@ -46,7 +55,7 @@ internal static class ProblemWords {
 
     // Windows only cannot tell it now, so the same file can work later.
     private static bool CanPass(ProjectProblem problem) => problem is ProjectProblem.FileInUse or ProjectProblem.FileNotAllowed or ProjectProblem.FileNotVerified
-        or ProjectProblem.FileNotOnComputer or ProjectProblem.FileTooSlow or ProjectProblem.EarlierReadRuns or ProjectProblem.Stopped;
+        or ProjectProblem.FileNotOnComputer or ProjectProblem.FileTooSlow or ProjectProblem.EarlierReadRuns or ProjectProblem.WslReaderNotReady or ProjectProblem.Stopped;
 
     private static bool IsPath(ProjectProblem problem) => problem is <= ProjectProblem.DistributionNotFound or ProjectProblem.FileNotFound;
 
@@ -67,7 +76,7 @@ internal static class ProblemWords {
 
     // A review or a send. Core forgets a changed file, and after a problem with the server also what the server said.
     private static ProjectNext NextOfRequest(ProjectProblem problem, ProjectStep step) => problem switch {
-        ProjectProblem.NoSource or ProjectProblem.SourceChanged => ProjectNext.ChooseFile,
+        ProjectProblem.NoSource or ProjectProblem.SourceChanged or ProjectProblem.WslFileNotVerified or ProjectProblem.WslReaderNotReady => ProjectNext.ChooseFile,
         ProjectProblem.NoServer or >= ProjectProblem.ServerNotFound and <= ProjectProblem.ServerChanged =>
             step == ProjectStep.Send && NeedsAnotherServer(problem) ? ProjectNext.EditPort : ProjectNext.CheckServer,
         ProjectProblem.NoAnswer when IsSecond(step) => ProjectNext.Review,
@@ -98,6 +107,8 @@ internal static class ProblemWords {
     private static string Way(ProjectProblem problem, ProjectStep step, ProjectNext next, bool hasAnswer) => next switch {
         ProjectNext.Wait => "Wait until the other step ends.",
         ProjectNext.ChooseFile when IsSecond(step) => "The second answer needs the same file with the same content as the first one. Choose the same file again.",
+        ProjectNext.ChooseFile when step == ProjectStep.ChooseFile && problem == ProjectProblem.WslFileNotVerified => "Use the exact path without links.",
+        ProjectNext.ChooseFile when step == ProjectStep.ChooseFile && problem == ProjectProblem.NotReviewed => "Choose the file again and confirm its path.",
         ProjectNext.ChooseFile when step == ProjectStep.ChooseFile && !CanPass(problem) => IsPath(problem) ? "Choose another file or correct the path." : "Choose another file.",
         ProjectNext.ChooseFile => problem == ProjectProblem.NoSource ? "Choose a file." : "Choose the file again.",
         ProjectNext.EditQuestion => problem == ProjectProblem.NoQuestion ? "Type a question." : "Change the question.",
@@ -114,7 +125,7 @@ internal static class ProblemWords {
         _ => IsSecond(step) ? "Both answers need the same question. Keep the current profile." : "Keep the current profile."
     };
 
-    private static (string Title, string Reason) Reason(ProjectProblem problem, ProjectStep step, ProjectState after, CultureInfo culture) {
+    private static (string Title, string Reason) Reason(ProjectProblem problem, ProjectStep step, ProjectState after, CultureInfo culture, bool byReader) {
         return problem switch {
             ProjectProblem.PathNotFull => ("The path is not complete", IsCase(step)
                 ? "A case needs the full path, from the letter of a Windows drive on."
@@ -140,8 +151,14 @@ internal static class ProblemWords {
                 : ("Windows cannot identify the file", "Forge must be able to know the same file again later."),
             ProjectProblem.FileTooSlow => ("The file takes too long", $"It gave no answer in {Number(ProjectLimits.FileTime.TotalSeconds)} seconds."),
             ProjectProblem.EarlierReadRuns => ("An earlier read still runs",
-                "Windows has not ended an earlier read. Forge did not open the file again. " +
+                (byReader ? "An earlier read has not ended. Forge did not start the reader. " : "Windows has not ended an earlier read. Forge did not open the file again. ") +
                 $"It keeps one read for each drive or distribution, and at most {Number(ProjectLimits.FileReads)} in all. Wait a moment."),
+
+            ProjectProblem.WslFileNotVerified => ("WSL could not verify this file", step == ProjectStep.ChooseFile
+                ? "Choose a regular .txt or .md file that you own in this distribution."
+                : "It must be a regular .txt or .md file that you own in this distribution. The path must be exact and have no links."),
+            ProjectProblem.WslReaderNotReady => ("The reader in WSL is not ready",
+                "Check the distribution name. The reader needs x64 Linux, a non-root user and .NET 10 at /usr/bin/dotnet."),
 
             ProjectProblem.FileEmpty => ("The file is empty", "It has no text for a question."),
             ProjectProblem.FileTooLarge => IsCase(step)
@@ -162,10 +179,11 @@ internal static class ProblemWords {
             ProjectProblem.QuestionTooLong => ("The question is too long", $"It can have at most {Number(ProjectLimits.QuestionCharacters)} characters. Forge cuts nothing off."),
             ProjectProblem.PortOutside => ("This is no port", "A port is a whole number from 1 to 65535."),
             ProjectProblem.NoServer => ("No server is checked", "Forge must know the server and its model first."),
+            ProjectProblem.NotReviewed when step == ProjectStep.ChooseFile => ("Review the file again", "Approval applies once to the exact file you reviewed."),
             ProjectProblem.NotReviewed => ("This permission is used up", "It counts one time, and only for the facts that the review shows now."),
             // The review keeps a file that the person chose since the first answer. A file that a new read refused is gone from the state.
-            ProjectProblem.SourceChanged when step == ProjectStep.ReviewOther && after is { Source: not null, Answer: { } first } =>
-                ("The chosen file does not match the first answer", $"The first answer came from {Place(first.Source.Reference)}."),
+            ProjectProblem.SourceChanged when step == ProjectStep.ReviewOther && after is { Source: { } chosen, Answer: { } first } =>
+                ("The chosen file does not match the first answer", Mismatch(chosen, first.Source)),
             ProjectProblem.SourceChanged => ("The file is not the same any more", "Its content or the file itself changed after Forge read it."),
 
             ProjectProblem.ServerNotFound => ("No server answers", $"Nothing listens at {Address(after.Port)}. Start your server first."),

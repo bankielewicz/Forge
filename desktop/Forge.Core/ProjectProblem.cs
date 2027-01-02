@@ -27,6 +27,10 @@ public enum ProjectProblem {
     // Windows has not ended an earlier read, so nothing new was opened. The person can try again a little later.
     EarlierReadRuns,
 
+    // The small reader of Forge in WSL. It says no more about the file, and no text of it or of WSL comes here.
+    WslFileNotVerified,
+    WslReaderNotReady,
+
     // What is in a file or in a field.
     FileEmpty,
     FileTooLarge,
@@ -85,4 +89,7 @@ public enum ProjectProblem {
 // Ends a step with its reason. The session turns it into the answer for the window. It never holds a text of the person.
 internal sealed class ProjectRefusal(ProjectProblem problem) : Exception(problem.ToString()) {
     public ProjectProblem Problem { get; } = problem;
+
+    // The chosen file counts no more after this, whatever the reason is.
+    public bool EndsSource { get; init; }
 }

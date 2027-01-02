@@ -6,9 +6,11 @@
 
 ## Forge Desktop 0.1.0-beta.1
 
-Ask a local model about a small Windows text file. Check the lines it cites, save the answer you expect and compare two response styles. You can draft a question or plan a download offline.
+Ask a local model about one small Windows or WSL text file. Check the lines it cites, save the answer you expect and compare two response styles. You can draft a question or plan a download offline.
 
-For replies, use a trusted local llama.cpp server with one model loaded. The beta cannot send a key. If your server requires a key, leave its protection in place. WSL files require Windows to report the file owner. If it cannot, Forge stops before reading the text.
+For replies, use a trusted local llama.cpp server with one model loaded. The beta cannot send a key. If your server requires a key, leave its protection in place.
+
+**Use this file** asks Windows to verify the file and its owner. For a WSL file, you can also choose **Read with WSL…**. Confirm the distribution and exact path only if you trust that distribution. Forge can start it and run the included C# reader there. This option requires .NET 10 on x64 Linux. You review a separate request before sending any text to the model.
 
 [Build the beta with the .NET 10 SDK](desktop/Forge.Desktop/README.md#build-from-source) &middot; [Try a question](desktop/Forge.Desktop/README.md#try-a-question-you-can-check) &middot; [See the walkthrough](https://bankielewicz.github.io/Forge/whats-new.html#desktop)
 

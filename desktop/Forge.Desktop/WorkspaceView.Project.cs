@@ -274,6 +274,9 @@ public partial class WorkspaceView {
             case RequestIntent.UseFile:
                 if (await RunAsync(_flow.ChooseFileAsync(_request.File)) != StepEnd.Dropped) KeepFocus(from);
                 break;
+            case RequestIntent.ReadWithWsl:
+                AskToRead(_request.ReadWithWslButton);
+                break;
             case RequestIntent.CheckServer:
                 if (await RunAsync(_flow.CheckServerAsync()) != StepEnd.Dropped) KeepFocus(from);
                 break;
@@ -281,6 +284,16 @@ public partial class WorkspaceView {
                 Review(isSecond: false);
                 break;
         }
+    }
+
+    // The sheet names the one file and what would start. Only its yes starts the reader, and it is for this one file.
+    private void AskToRead(FrameworkElement from) {
+        if (_flow.ReviewWslRead(_request.File) is { } read) Decide(ProjectWords.ForRead(read), "Read with WSL", () => ReadWithWsl(read, from), _flow.Session.Stop, from);
+        else KeepFocus(from);
+    }
+
+    private async void ReadWithWsl(WslRead read, FrameworkElement from) {
+        if (await RunAsync(_flow.ReadWithWslAsync(read)) != StepEnd.Dropped) KeepFocus(from);
     }
 
     private async void Review(bool isSecond) {

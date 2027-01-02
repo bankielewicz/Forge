@@ -9,6 +9,13 @@ internal sealed record ProjectFact(string Label, string Value, bool IsDetail);
 
 // All that a person reads before a send or a save. Each value comes from the review or the draft that Core uses.
 internal sealed record ProjectSheet(string Title, string Lead, IReadOnlyList<ProjectFact> Facts, IReadOnlyList<string> Notes) {
+    // Comes before anything starts in WSL. It names the distribution and the whole path, what runs there, and each time that it runs.
+    public static ProjectSheet ForRead(WslRead read) => new(
+        "Read this file with WSL?",
+        "Use only a distribution you trust. Forge may start it and run a small C# reader with .NET 10. Forge starts the reader without a shell.",
+        new ProjectFact[] { new("Distribution", read.Distribution, false), new("File", read.Path, false) },
+        new[] { "Forge reads this file again at review, before it sends your question and after the reply. It sends nothing now." });
+
     public static ProjectSheet ForSend(SendReview review, ProjectState state, bool isSecond, CultureInfo culture) {
         FileReference file = review.Source.Reference;
         string server = string.Create(CultureInfo.InvariantCulture, $"127.0.0.1:{review.Port}");
@@ -25,11 +32,14 @@ internal sealed record ProjectSheet(string Title, string Lead, IReadOnlyList<Pro
             if (state.OtherAnswer is not null) notes.Add("The answer with the other profile goes away with it.");
             if (state.ToSave is not null) notes.Add("The case that is not saved goes away with it.");
         }
-        if (file.Distribution is { } distribution) notes.Add($"Forge reads the file again. Windows can start {distribution} for that.");
+        bool byReader = review.Source.IsFromWslReader;
+        if (file.Distribution is { } distribution) notes.Add(byReader ? ProjectWords.ReaderStarts(distribution) : $"Forge reads the file again. Windows can start {distribution} for that.");
+        ProjectFact[] reader = byReader ? [new("Reader", $"WSL · {file.Distribution}", false)] : [];
         return new ProjectSheet(
             isSecond ? $"Send again with the {review.Profile} profile?" : "Send to the local model?",
             "This sends the question and the text of the file one time.",
-            new ProjectFact[] {
+            [
+                .. reader,
                 new("File", review.FileName, false),
                 new("Text of the file", review.LineCount == 1 ? "1 line" : $"All {review.LineCount.ToString("N0", culture)} lines", false),
                 new("Place", Place(file), false),
@@ -41,7 +51,7 @@ internal sealed record ProjectSheet(string Title, string Lead, IReadOnlyList<Pro
                 new("Address", $"http://{server}/v1/chat/completions", true),
                 new("SHA-256 of the file", review.Source.Sha256, true),
                 new("Exact text for the server", review.Body, true)
-            },
+            ],
             notes);
     }
 

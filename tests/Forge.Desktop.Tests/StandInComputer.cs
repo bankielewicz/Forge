@@ -31,6 +31,9 @@ internal sealed class StandInComputer : IProjectTools {
     }
 
     public PretendFiles Files { get; } = new();
+
+    // The same files of WSL for the reader that Forge can start there. It counts its starts.
+    public PretendReader Reader { get; } = new();
     public PretendLlama Llama { get; } = new() { Reply = PretendLlama.Cited("No. Offer a repair.", 4, 4) };
     public List<ProjectSession> Projects { get; } = new();
 
@@ -64,7 +67,10 @@ internal sealed class StandInComputer : IProjectTools {
     public PretendFile RulesFile => Files[ProjectFiles.Source(Distribution, Rules).OpenPath];
 
     // A file of the WSL distribution.
-    public void Put(string path, params string[] lines) => Files.Add(ProjectFiles.Source(Distribution, path), Text(lines));
+    public void Put(string path, params string[] lines) {
+        Files.Add(ProjectFiles.Source(Distribution, path), Text(lines));
+        Reader.Put(Distribution, path, Text(lines));
+    }
 
     public bool HasCase(string place = Place) => Files.Has(ProjectFiles.Case(place).OpenPath);
 
@@ -76,7 +82,7 @@ internal sealed class StandInComputer : IProjectTools {
     }
 
     public ProjectSession NewProject() {
-        Projects.Add(new ProjectSession(new ProjectFiles(Files), new ModelServer(Llama.Connect, Long, Long), Long));
+        Projects.Add(new ProjectSession(Reader.With(Files), new ModelServer(Llama.Connect, Long, Long), Long));
         return Projects[^1];
     }
 

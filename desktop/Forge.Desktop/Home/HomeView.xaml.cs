@@ -53,7 +53,7 @@ internal sealed partial class HomeView : UserControl {
 
     // The first line that is true now. Each one says what is there or what comes next.
     private static string Status(ProjectState project, bool hasOtherInput) => project switch {
-        { Work: ProjectWork.Choosing } => "Forge is reading the file.",
+        { Work: ProjectWork.Choosing or ProjectWork.ReadingInWsl } => "Forge is reading the file.",
         { Work: ProjectWork.Checking } => "Forge is checking the local server.",
         { Work: ProjectWork.Reviewing } => "Forge is preparing the review.",
         { Work: ProjectWork.Sending } => "Forge is asking the local model. Open the project to stop it.",

@@ -12,13 +12,16 @@
                 <Setter Property="BorderBrush" Value="{DynamicResource LineBrush}"/>
                 <Setter Property="BorderThickness" Value="0,1,0,0"/>
             </Style>
+            <!-- Behind a decision the page is switched off, and Windows would turn a label without a color of its own gray. So each label here names its color. -->
             <Style x:Key="LineTitle" TargetType="TextBlock" BasedOn="{StaticResource Body}">
+                <Setter Property="Foreground" Value="{DynamicResource InkBrush}"/>
                 <Setter Property="Width" Value="104"/>
                 <Setter Property="Margin" Value="0,10,0,0"/>
                 <Setter Property="FontSize" Value="14"/>
                 <Setter Property="FontWeight" Value="SemiBold"/>
             </Style>
             <Style x:Key="LineText" TargetType="TextBlock" BasedOn="{StaticResource Body}">
+                <Setter Property="Foreground" Value="{DynamicResource InkBrush}"/>
                 <Setter Property="Margin" Value="0,10,16,0"/>
                 <Setter Property="FontSize" Value="14"/>
             </Style>
@@ -78,7 +81,7 @@
                         <TextBlock x:Name="FileLine" Style="{StaticResource LineText}"/>
                     </DockPanel>
                     <StackPanel x:Name="FileOpen">
-                        <TextBlock Text="File" Style="{StaticResource PartTitle}"/>
+                        <TextBlock Text="File" Foreground="{DynamicResource InkBrush}" Style="{StaticResource PartTitle}"/>
                         <Border Margin="0,8,0,0" Style="{StaticResource Group}">
                             <StackPanel x:Name="PlaceGroup" Orientation="Horizontal">
                                 <RadioButton x:Name="WindowsOption" GroupName="RequestPlace" Style="{StaticResource Segment}" Content="Windows" IsChecked="True"
@@ -93,7 +96,7 @@
                                 <ColumnDefinition Width="Auto"/>
                             </Grid.ColumnDefinitions>
                             <StackPanel>
-                                <TextBlock Text="Full Windows path" Style="{StaticResource FieldTitle}"/>
+                                <TextBlock Text="Full Windows path" Foreground="{DynamicResource InkBrush}" Style="{StaticResource FieldTitle}"/>
                                 <TextBox x:Name="WindowsPathBox" Style="{StaticResource Field}" AutomationProperties.Name="Full Windows path"
                                          AutomationProperties.HelpText="{Binding Text, ElementName=FileNote}"/>
                             </StackPanel>
@@ -106,26 +109,30 @@
                                 <ColumnDefinition/>
                             </Grid.ColumnDefinitions>
                             <StackPanel>
-                                <TextBlock Text="WSL distribution" Style="{StaticResource FieldTitle}"/>
+                                <TextBlock Text="WSL distribution" Foreground="{DynamicResource InkBrush}" Style="{StaticResource FieldTitle}"/>
                                 <TextBox x:Name="DistributionBox" Style="{StaticResource Field}" AutomationProperties.Name="WSL distribution"
                                          AutomationProperties.HelpText="The name of an installed distribution, exactly as WSL writes it."/>
                             </StackPanel>
                             <StackPanel Grid.Column="1" Margin="12,0,0,0">
-                                <TextBlock Text="Full path in WSL" Style="{StaticResource FieldTitle}"/>
+                                <TextBlock Text="Full path in WSL" Foreground="{DynamicResource InkBrush}" Style="{StaticResource FieldTitle}"/>
                                 <TextBox x:Name="WslPathBox" Style="{StaticResource Field}" AutomationProperties.Name="Full path in WSL"
                                          AutomationProperties.HelpText="{Binding Text, ElementName=FileNote}"/>
                             </StackPanel>
                         </Grid>
                         <TextBlock x:Name="FileNote" Margin="0,6,0,0" Style="{StaticResource Note}"/>
-                        <TextBlock x:Name="WslNote" Margin="0,8,0,0" FontSize="14" Style="{StaticResource Body}"/>
+                        <TextBlock x:Name="WslNote" Margin="0,8,0,0" FontSize="14" Foreground="{DynamicResource InkBrush}" Style="{StaticResource Body}"/>
                         <Grid x:Name="FileAction" Margin="0,12,0,0">
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="Auto"/>
                                 <ColumnDefinition/>
                             </Grid.ColumnDefinitions>
-                            <Button x:Name="UseFileButton" Content="Use this file" Style="{StaticResource MainAction}"/>
+                            <StackPanel Orientation="Horizontal">
+                                <Button x:Name="UseFileButton" Content="Use this file" Style="{StaticResource MainAction}"/>
+                                <!-- Only for a file of WSL. It asks first. -->
+                                <Button x:Name="ReadWithWslButton" Margin="12,0,0,0" Content="Read with WSL&#x2026;" Style="{StaticResource Action}"/>
+                            </StackPanel>
                             <!-- The code moves this note to the row of the open part. -->
-                            <TextBlock x:Name="WaitNote" Grid.Column="1" Margin="16,0,0,0" VerticalAlignment="Center" FontSize="14" Style="{StaticResource Body}"/>
+                            <TextBlock x:Name="WaitNote" Grid.Column="1" Margin="16,0,0,0" VerticalAlignment="Center" FontSize="14" Foreground="{DynamicResource InkBrush}" Style="{StaticResource Body}"/>
                         </Grid>
                     </StackPanel>
                 </Grid>
@@ -140,10 +147,10 @@
                         <TextBlock x:Name="ServerLine" Style="{StaticResource LineText}"/>
                     </DockPanel>
                     <StackPanel x:Name="ServerOpen">
-                        <TextBlock Text="Local server" Style="{StaticResource PartTitle}"/>
+                        <TextBlock Text="Local server" Foreground="{DynamicResource InkBrush}" Style="{StaticResource PartTitle}"/>
                         <TextBlock x:Name="ServerNote" Margin="0,4,0,0" Style="{StaticResource Note}"
                                    Text="A llama.cpp server with one model must already run on this computer. Forge asks 127.0.0.1 at this port for the model, and sends no file and no question. This beta sends no key."/>
-                        <TextBlock Text="Port" Margin="0,12,0,6" Style="{StaticResource FieldTitle}"/>
+                        <TextBlock Text="Port" Margin="0,12,0,6" Foreground="{DynamicResource InkBrush}" Style="{StaticResource FieldTitle}"/>
                         <Grid x:Name="ServerAction">
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="Auto"/>
@@ -171,7 +178,7 @@
                     <StackPanel x:Name="QuestionOpen">
                         <DockPanel Margin="0,0,0,6">
                             <TextBlock x:Name="QuestionCount" DockPanel.Dock="Right" Margin="16,0,0,0" VerticalAlignment="Bottom" Style="{StaticResource Note}"/>
-                            <TextBlock Text="Question" Style="{StaticResource PartTitle}"/>
+                            <TextBlock Text="Question" Foreground="{DynamicResource InkBrush}" Style="{StaticResource PartTitle}"/>
                         </DockPanel>
                         <TextBox x:Name="QuestionBox" Style="{StaticResource LongField}" AutomationProperties.Name="Question"
                                  AutomationProperties.HelpText="{Binding Text, ElementName=QuestionCount}"/>
@@ -199,7 +206,7 @@
                                 <ColumnDefinition/>
                             </Grid.ColumnDefinitions>
                             <Button x:Name="ReviewButton" Content="Review request" Style="{StaticResource MainAction}"/>
-                            <TextBlock x:Name="MissingNote" Grid.Column="1" Margin="16,0,0,0" VerticalAlignment="Center" FontSize="14" Style="{StaticResource Body}"/>
+                            <TextBlock x:Name="MissingNote" Grid.Column="1" Margin="16,0,0,0" VerticalAlignment="Center" FontSize="14" Foreground="{DynamicResource InkBrush}" Style="{StaticResource Body}"/>
                         </Grid>
                     </StackPanel>
                 </Grid>

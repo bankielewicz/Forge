@@ -153,11 +153,11 @@
             <StackPanel x:Name="ProjectBoard" MaxWidth="1360">
                 <DockPanel Margin="0,0,0,16">
                     <Button x:Name="AskAgainButton" DockPanel.Dock="Right" Margin="24,0,0,0" VerticalAlignment="Center" Content="Ask another question" Style="{StaticResource Action}"/>
-                    <TextBlock x:Name="ProjectTitle" Text="Ask about a file" VerticalAlignment="Center" Style="{StaticResource TaskTitle}"/>
+                    <TextBlock x:Name="ProjectTitle" Text="Ask about a file" VerticalAlignment="Center" Foreground="{DynamicResource InkBrush}" Style="{StaticResource TaskTitle}"/>
                 </DockPanel>
                 <Border x:Name="EvidencePlace" Margin="0,0,0,24"/>
                 <!-- How the chosen file stands to the opened case. -->
-                <TextBlock x:Name="CaseNote" Margin="0,0,0,24" Visibility="Collapsed" Style="{StaticResource Body}"/>
+                <TextBlock x:Name="CaseNote" Margin="0,0,0,24" Visibility="Collapsed" Foreground="{DynamicResource InkBrush}" Style="{StaticResource Body}"/>
                 <Border x:Name="RequestPlace"/>
             </StackPanel>
         </ScrollViewer>
