@@ -1,0 +1,465 @@
+<UserControl x:Class="Forge.Desktop.WorkspaceView"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:app="clr-namespace:Forge.Desktop"
+             Background="{DynamicResource CanvasBrush}" Foreground="{DynamicResource InkBrush}"
+             FontFamily="Segoe UI" FontSize="15" UseLayoutRounding="True">
+    <UserControl.Resources>
+        <ResourceDictionary>
+            <ResourceDictionary.MergedDictionaries>
+                <ResourceDictionary Source="Looks.xaml"/>
+            </ResourceDictionary.MergedDictionaries>
+            <ItemsPanelTemplate x:Key="OneColumn">
+                <StackPanel/>
+            </ItemsPanelTemplate>
+            <ItemsPanelTemplate x:Key="TwoColumns">
+                <UniformGrid Columns="2"/>
+            </ItemsPanelTemplate>
+            <!-- One layer of the stack: a flat plate with a copper cut edge. -->
+            <DataTemplate x:Key="Plate">
+                <Canvas>
+                    <Path Data="M20,92 L240,184 L240,202 L20,110 Z" Fill="{DynamicResource PlateLeftBrush}"/>
+                    <Path Data="M460,92 L240,184 L240,202 L460,110 Z" Fill="{DynamicResource PlateRightBrush}"/>
+                    <Path Data="M240,0 L460,92 L240,184 L20,92 Z" Fill="{DynamicResource PlateTopBrush}" Stroke="{DynamicResource PlateEdgeBrush}"/>
+                    <Path Data="M20,92 L240,0 L460,92" Stroke="{DynamicResource PlateEdgeBrush}" StrokeThickness="2"/>
+                    <Path Data="M20,110 L240,202 L460,110" Stroke="{DynamicResource CopperBrush}" StrokeThickness="2.5"/>
+                </Canvas>
+            </DataTemplate>
+            <!-- A tool without its words. The lines and the mark take the color of the button, so they stay readable under the pointer. -->
+            <Style x:Key="Shortcut" TargetType="Button" BasedOn="{StaticResource Action}">
+                <Setter Property="Width" Value="44"/>
+                <Setter Property="Height" Value="44"/>
+                <Setter Property="Margin" Value="0,0,0,8"/>
+                <Setter Property="Padding" Value="0"/>
+                <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+            </Style>
+            <Style x:Key="ShortcutIcon" TargetType="Path">
+                <Setter Property="Width" Value="20"/>
+                <Setter Property="Height" Value="20"/>
+                <Setter Property="Stroke" Value="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"/>
+                <Setter Property="StrokeThickness" Value="2"/>
+            </Style>
+            <Style x:Key="ShortcutMark" TargetType="Rectangle">
+                <Setter Property="Width" Value="3"/>
+                <Setter Property="Height" Value="20"/>
+                <Setter Property="Margin" Value="3,0,0,0"/>
+                <Setter Property="HorizontalAlignment" Value="Left"/>
+                <Setter Property="Fill" Value="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"/>
+            </Style>
+        </ResourceDictionary>
+    </UserControl.Resources>
+    <Grid>
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition/>
+        </Grid.RowDefinitions>
+
+        <Border x:Name="Header" Height="64" Padding="24,0" Background="{DynamicResource PanelBrush}" BorderBrush="{DynamicResource LineBrush}" BorderThickness="0,0,0,1">
+            <Grid>
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition/>
+                    <ColumnDefinition Width="Auto"/>
+                    <ColumnDefinition/>
+                </Grid.ColumnDefinitions>
+                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                    <Button x:Name="MenuButton" Margin="0,0,16,0" Style="{StaticResource Action}" AutomationProperties.Name="Menu" AutomationProperties.HelpText="Finds the tools of Forge. Ctrl+K opens it too.">
+                        <StackPanel Orientation="Horizontal">
+                            <Path VerticalAlignment="Center" Fill="{Binding Foreground, ElementName=MenuButton}" Data="M0,0 H16 V2 H0 Z M0,5 H16 V7 H0 Z M0,10 H16 V12 H0 Z"/>
+                            <TextBlock Text="Menu" Margin="8,0,0,0"/>
+                        </StackPanel>
+                    </Button>
+                    <Canvas Width="32" Height="32">
+                        <Path Data="M5,3 L13,3 L13,30 L5,26 Z" Fill="{DynamicResource CopperShadeBrush}"/>
+                        <Path Data="M13,3 L29,3 L24,10 L13,10 Z M13,14 L25,14 L20,21 L13,21 Z M5,3 L13,3 L13,11 Z" Fill="{DynamicResource CopperBrush}"/>
+                    </Canvas>
+                    <TextBlock Text="Forge" Margin="8,0,0,0" FontSize="20" FontWeight="SemiBold"/>
+                    <TextBlock Text="Desktop" Margin="8,3,0,0" VerticalAlignment="Center" Style="{StaticResource Note}"/>
+                </StackPanel>
+                <Border Grid.Column="1" Padding="3" VerticalAlignment="Center" CornerRadius="11"
+                        Background="{DynamicResource FieldBrush}" BorderBrush="{DynamicResource EdgeBrush}" BorderThickness="1">
+                    <StackPanel x:Name="LayoutGroup" Orientation="Horizontal">
+                        <RadioButton x:Name="SimpleOption" GroupName="Layout" Style="{StaticResource Segment}" Content="Simple" IsChecked="{Binding IsSimple}"
+                                     AutomationProperties.Name="Simple layout" AutomationProperties.PositionInSet="1" AutomationProperties.SizeOfSet="3"/>
+                        <RadioButton x:Name="NormalOption" GroupName="Layout" Style="{StaticResource Segment}" Content="Normal" IsChecked="{Binding IsNormal}"
+                                     AutomationProperties.Name="Normal layout" AutomationProperties.PositionInSet="2" AutomationProperties.SizeOfSet="3"/>
+                        <RadioButton x:Name="DeveloperOption" GroupName="Layout" Style="{StaticResource Segment}" Content="Developer" IsChecked="{Binding IsDeveloper}"
+                                     AutomationProperties.Name="Developer layout" AutomationProperties.PositionInSet="3" AutomationProperties.SizeOfSet="3"/>
+                    </StackPanel>
+                </Border>
+                <Button x:Name="ColorsButton" Grid.Column="2" HorizontalAlignment="Right" Style="{StaticResource Action}"
+                        Command="{Binding Colors.OpenCommand}" AutomationProperties.Name="Colors">
+                    <StackPanel Orientation="Horizontal">
+                        <Path Width="18" Height="18" Stretch="Uniform" Fill="{Binding Foreground, ElementName=ColorsButton}"
+                              Data="F0 M10,1 A9,9 0 1 0 10,19 C12,19 12.4,17.6 11.6,16.4 C10.7,15 11.4,13.6 13,13.6 L15.4,13.6 A3.6,3.6 0 0 0 19,10 A9,9 0 0 0 10,1 Z M5.6,8.6 A1.4,1.4 0 1 1 5.59,8.6 Z M9,4.4 A1.4,1.4 0 1 1 8.99,4.4 Z M13.6,5.4 A1.4,1.4 0 1 1 13.59,5.4 Z"/>
+                        <TextBlock Text="Colors" Margin="8,0,0,0"/>
+                    </StackPanel>
+                </Button>
+            </Grid>
+        </Border>
+
+        <!-- What runs now, or why the last step did not do its work. -->
+        <Border x:Name="WorkBar" Grid.Row="1" Padding="24,12" Visibility="Collapsed"
+                Background="{DynamicResource PanelBrush}" BorderBrush="{DynamicResource LineBrush}" BorderThickness="0,0,0,1">
+            <DockPanel>
+                <Button x:Name="StopButton" DockPanel.Dock="Right" Margin="24,0,0,0" MinWidth="96" VerticalAlignment="Center" Content="Stop" Style="{StaticResource Action}"/>
+                <Button x:Name="NextButton" DockPanel.Dock="Right" Margin="24,0,0,0" VerticalAlignment="Center" Style="{StaticResource Action}"/>
+                <StackPanel VerticalAlignment="Center">
+                    <TextBlock x:Name="WorkTitle" Style="{StaticResource PartTitle}"/>
+                    <TextBlock x:Name="WorkDetail" Margin="0,4,0,0" Style="{StaticResource Note}"/>
+                </StackPanel>
+            </DockPanel>
+        </Border>
+
+        <!-- The tools at the side of a wide start page or project, in the order of the menu. A mark shows where the person is. -->
+        <Border x:Name="Shortcuts" Grid.Row="2" Width="72" HorizontalAlignment="Left" Visibility="Collapsed"
+                Background="{DynamicResource PanelBrush}" BorderBrush="{DynamicResource LineBrush}" BorderThickness="0,0,1,0">
+            <ScrollViewer x:Name="ShortcutPage" Style="{StaticResource Page}">
+                <StackPanel Margin="0,16,0,8" HorizontalAlignment="Center">
+                    <Button x:Name="HomeShortcut" Style="{StaticResource Shortcut}">
+                        <Grid>
+                            <Rectangle x:Name="HomeMark" Style="{StaticResource ShortcutMark}"/>
+                            <Path Data="M2,10 L10,3 L18,10 M5,8 V17 H15 V8 M10,17 V12" Style="{StaticResource ShortcutIcon}"/>
+                        </Grid>
+                    </Button>
+                    <Button x:Name="ProjectShortcut" Style="{StaticResource Shortcut}">
+                        <Grid>
+                            <Rectangle x:Name="ProjectMark" Style="{StaticResource ShortcutMark}"/>
+                            <Path Data="M5,2 H12 L16,6 V18 H5 Z M8,10 H13 M8,14 H13" Style="{StaticResource ShortcutIcon}"/>
+                        </Grid>
+                    </Button>
+                    <Button x:Name="PlanShortcut" Style="{StaticResource Shortcut}">
+                        <Grid>
+                            <Path Data="M10,2 V12 M5,8 L10,13 L15,8 M3,17 H17" Style="{StaticResource ShortcutIcon}"/>
+                        </Grid>
+                    </Button>
+                    <Button x:Name="CaseShortcut" Style="{StaticResource Shortcut}">
+                        <Grid>
+                            <Path Data="M2,7 H18 V17 H2 Z M7,7 V3 H13 V7 M2,11 H18" Style="{StaticResource ShortcutIcon}"/>
+                        </Grid>
+                    </Button>
+                </StackPanel>
+            </ScrollViewer>
+        </Border>
+
+        <ScrollViewer x:Name="HomePage" Grid.Row="2" Style="{StaticResource Page}">
+            <StackPanel x:Name="HomeBoard" MaxWidth="1360">
+                <app:HomeView x:Name="Home"/>
+                <TextBlock x:Name="VersionText" Margin="0,24,0,0" Style="{StaticResource Note}"/>
+            </StackPanel>
+        </ScrollViewer>
+
+        <ScrollViewer x:Name="ProjectPage" Grid.Row="2" Visibility="Collapsed" Style="{StaticResource Page}">
+            <StackPanel x:Name="ProjectBoard" MaxWidth="1360">
+                <DockPanel Margin="0,0,0,16">
+                    <Button x:Name="AskAgainButton" DockPanel.Dock="Right" Margin="24,0,0,0" VerticalAlignment="Center" Content="Ask another question" Style="{StaticResource Action}"/>
+                    <TextBlock x:Name="ProjectTitle" Text="Ask about a file" VerticalAlignment="Center" Foreground="{DynamicResource InkBrush}" Style="{StaticResource TaskTitle}"/>
+                </DockPanel>
+                <Border x:Name="EvidencePlace" Margin="0,0,0,24"/>
+                <!-- How the chosen file stands to the opened case. -->
+                <TextBlock x:Name="CaseNote" Margin="0,0,0,24" Visibility="Collapsed" Foreground="{DynamicResource InkBrush}" Style="{StaticResource Body}"/>
+                <Border x:Name="RequestPlace"/>
+            </StackPanel>
+        </ScrollViewer>
+
+        <ScrollViewer x:Name="Page" Grid.Row="2" Visibility="Collapsed" Style="{StaticResource Page}">
+            <Grid x:Name="Board" MaxWidth="1360">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="2*"/>
+                    <ColumnDefinition x:Name="SideGap" Width="0"/>
+                    <ColumnDefinition x:Name="Side" Width="0"/>
+                </Grid.ColumnDefinitions>
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="Auto"/>
+                </Grid.RowDefinitions>
+
+                <Border x:Name="ColorsPanel" Grid.ColumnSpan="3" Margin="0,0,0,16" Style="{StaticResource Card}"
+                        Visibility="{Binding Colors.IsOpen, Converter={StaticResource IfTrue}}">
+                    <Border.InputBindings>
+                        <KeyBinding Key="Return" Command="{Binding Colors.UseCommand}"/>
+                    </Border.InputBindings>
+                    <StackPanel>
+                        <TextBlock Text="Colors" Style="{StaticResource PartTitle}"/>
+                        <TextBlock Text="These colors last until you close this prototype. The accent changes only the main action." Margin="0,4,0,0"
+                                   Style="{StaticResource Note}"/>
+                        <TextBlock x:Name="ContrastNote" Text="Windows high contrast is on, so Windows chooses the colors now." Margin="0,4,0,0"
+                                   Style="{StaticResource Note}"/>
+                        <WrapPanel>
+                            <StackPanel x:Name="ThemeField" Width="400" Margin="0,16,32,0">
+                                <TextBlock Text="Theme" Style="{StaticResource FieldTitle}"/>
+                                <StackPanel x:Name="ThemeGroup" Orientation="Horizontal">
+                                    <RadioButton x:Name="FoundryOption" GroupName="Theme" Style="{StaticResource ThemeOption}" IsChecked="{Binding Colors.IsFoundry}"
+                                                 AutomationProperties.Name="Foundry colors" AutomationProperties.PositionInSet="1" AutomationProperties.SizeOfSet="3">
+                                        <StackPanel Orientation="Horizontal">
+                                            <Border Width="28" Height="20" CornerRadius="4" Background="#111317" BorderBrush="#868E9C" BorderThickness="1">
+                                                <Border Width="12" Height="3" Margin="5,0,0,4" HorizontalAlignment="Left" VerticalAlignment="Bottom"
+                                                        Background="#FFAE75"/>
+                                            </Border>
+                                            <TextBlock Text="Foundry" Margin="8,0,0,0" VerticalAlignment="Center"/>
+                                        </StackPanel>
+                                    </RadioButton>
+                                    <RadioButton x:Name="DaylightOption" GroupName="Theme" Style="{StaticResource ThemeOption}" IsChecked="{Binding Colors.IsDaylight}"
+                                                 AutomationProperties.Name="Daylight colors" AutomationProperties.PositionInSet="2" AutomationProperties.SizeOfSet="3">
+                                        <StackPanel Orientation="Horizontal">
+                                            <Border Width="28" Height="20" CornerRadius="4" Background="#F7F5EE" BorderBrush="#7D786D" BorderThickness="1">
+                                                <Border Width="12" Height="3" Margin="5,0,0,4" HorizontalAlignment="Left" VerticalAlignment="Bottom"
+                                                        Background="#913808"/>
+                                            </Border>
+                                            <TextBlock Text="Daylight" Margin="8,0,0,0" VerticalAlignment="Center"/>
+                                        </StackPanel>
+                                    </RadioButton>
+                                    <RadioButton x:Name="BenchOption" GroupName="Theme" Style="{StaticResource ThemeOption}" IsChecked="{Binding Colors.IsBench}"
+                                                 AutomationProperties.Name="Bench colors" AutomationProperties.PositionInSet="3" AutomationProperties.SizeOfSet="3">
+                                        <StackPanel Orientation="Horizontal">
+                                            <Border Width="28" Height="20" CornerRadius="4" Background="#06121E" BorderBrush="#6E93A9" BorderThickness="1">
+                                                <Border Width="12" Height="3" Margin="5,0,0,4" HorizontalAlignment="Left" VerticalAlignment="Bottom"
+                                                        Background="#78E8F4"/>
+                                            </Border>
+                                            <TextBlock Text="Bench" Margin="8,0,0,0" VerticalAlignment="Center"/>
+                                        </StackPanel>
+                                    </RadioButton>
+                                </StackPanel>
+                            </StackPanel>
+                            <StackPanel x:Name="AccentField" Width="664" Margin="0,16,0,0">
+                                <TextBlock Text="Accent color" Style="{StaticResource FieldTitle}"/>
+                                <StackPanel Orientation="Horizontal">
+                                    <TextBox x:Name="AccentBox" Width="112" Style="{StaticResource Field}" Text="{Binding Colors.AccentText, UpdateSourceTrigger=PropertyChanged}"
+                                             AutomationProperties.Name="Accent color" AutomationProperties.HelpText="{Binding Colors.AccentNote}"/>
+                                    <Border x:Name="AccentSample" Width="48" Height="40" Margin="8,0,0,0" CornerRadius="8" BorderThickness="1"
+                                            Background="{DynamicResource AccentBrush}" BorderBrush="{DynamicResource AccentRimBrush}">
+                                        <TextBlock Text="Aa" AutomationProperties.Name="Sample of the accent color" HorizontalAlignment="Center"
+                                                   VerticalAlignment="Center" FontWeight="SemiBold" Foreground="{DynamicResource AccentInkBrush}"/>
+                                    </Border>
+                                    <Button x:Name="CopperPreset" Style="{StaticResource Action}" Padding="10,0" Margin="8,0,0,0"
+                                            Command="{Binding Colors.AccentCommand}" CommandParameter="#FF8A3D" AutomationProperties.Name="Copper accent">
+                                        <StackPanel Orientation="Horizontal">
+                                            <Border Width="14" Height="14" CornerRadius="7" Background="#FF8A3D"/>
+                                            <TextBlock Text="Copper" Margin="6,0,0,0"/>
+                                        </StackPanel>
+                                    </Button>
+                                    <Button x:Name="BluePreset" Style="{StaticResource Action}" Padding="10,0" Margin="8,0,0,0"
+                                            Command="{Binding Colors.AccentCommand}" CommandParameter="#4EA1FF" AutomationProperties.Name="Blue accent">
+                                        <StackPanel Orientation="Horizontal">
+                                            <Border Width="14" Height="14" CornerRadius="7" Background="#4EA1FF"/>
+                                            <TextBlock Text="Blue" Margin="6,0,0,0"/>
+                                        </StackPanel>
+                                    </Button>
+                                    <Button x:Name="GreenPreset" Style="{StaticResource Action}" Padding="10,0" Margin="8,0,0,0"
+                                            Command="{Binding Colors.AccentCommand}" CommandParameter="#3DBE7B" AutomationProperties.Name="Green accent">
+                                        <StackPanel Orientation="Horizontal">
+                                            <Border Width="14" Height="14" CornerRadius="7" Background="#3DBE7B"/>
+                                            <TextBlock Text="Green" Margin="6,0,0,0"/>
+                                        </StackPanel>
+                                    </Button>
+                                    <Button x:Name="VioletPreset" Style="{StaticResource Action}" Padding="10,0" Margin="8,0,0,0"
+                                            Command="{Binding Colors.AccentCommand}" CommandParameter="#B48CFF" AutomationProperties.Name="Violet accent">
+                                        <StackPanel Orientation="Horizontal">
+                                            <Border Width="14" Height="14" CornerRadius="7" Background="#B48CFF"/>
+                                            <TextBlock Text="Violet" Margin="6,0,0,0"/>
+                                        </StackPanel>
+                                    </Button>
+                                    <Button x:Name="ResetAccentButton" Content="Reset accent" Style="{StaticResource Action}" Padding="10,0" Margin="8,0,0,0"
+                                            Command="{Binding Colors.AccentCommand}"/>
+                                </StackPanel>
+                                <TextBlock x:Name="AccentNote" Style="{StaticResource FieldNote}" Text="{Binding Colors.AccentNote}" AutomationProperties.LiveSetting="Polite"
+                                           Tag="{Binding (Validation.HasError), ElementName=AccentBox}"/>
+                            </StackPanel>
+                        </WrapPanel>
+                        <StackPanel Orientation="Horizontal" Margin="0,12,0,0">
+                            <Button x:Name="UseColorsButton" Content="Use colors" Style="{StaticResource Action}" Command="{Binding Colors.UseCommand}"/>
+                            <Button x:Name="CancelColorsButton" Content="Cancel" Style="{StaticResource Action}" Margin="8,0,0,0"
+                                    Command="{Binding Colors.CancelCommand}"/>
+                        </StackPanel>
+                    </StackPanel>
+                </Border>
+
+                <Border x:Name="Summary" Grid.Row="1" Style="{StaticResource TaskCard}">
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition/>
+                            <ColumnDefinition Width="Auto"/>
+                        </Grid.ColumnDefinitions>
+                        <Grid x:Name="SummaryText">
+                            <Grid.RowDefinitions>
+                                <RowDefinition Height="Auto"/>
+                                <RowDefinition Height="Auto"/>
+                                <RowDefinition Height="Auto"/>
+                                <RowDefinition Height="Auto"/>
+                                <RowDefinition/>
+                                <RowDefinition Height="Auto"/>
+                            </Grid.RowDefinitions>
+                            <TextBlock x:Name="TitleText" Style="{StaticResource TaskTitle}" Text="{Binding Title}"/>
+                            <Border x:Name="StatusStrip" Style="{StaticResource Strip}">
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="Auto"/>
+                                        <ColumnDefinition/>
+                                    </Grid.ColumnDefinitions>
+                                    <Path x:Name="StatusMark" Width="20" Height="20" Margin="0,2,10,0" VerticalAlignment="Top" Style="{StaticResource Mark}"/>
+                                    <StackPanel Grid.Column="1">
+                                        <TextBlock x:Name="StatusTitle" Style="{StaticResource Body}" FontSize="17" FontWeight="SemiBold" Text="{Binding StatusTitle}"
+                                                   AutomationProperties.Name="{Binding StatusSentence}" AutomationProperties.LiveSetting="Polite"/>
+                                        <TextBlock x:Name="StatusDetail" Style="{StaticResource Body}" Text="{Binding StatusDetail}"/>
+                                    </StackPanel>
+                                </Grid>
+                            </Border>
+                            <TextBlock x:Name="LeadText" Grid.Row="2" Margin="0,8,0,0" Style="{StaticResource Body}" Foreground="{DynamicResource QuietBrush}"
+                                       Text="See what is left to download and if it fits. Forge uses only the sizes that you type."/>
+                            <StackPanel x:Name="Result" Grid.Row="2" Margin="0,8,0,0">
+                                <TextBlock x:Name="AmountText" Style="{StaticResource Amount}" Text="{Binding Words.Amount}"/>
+                                <TextBlock x:Name="AmountCaption" Style="{StaticResource Body}" Foreground="{DynamicResource QuietBrush}" Text="{Binding Words.Caption}"/>
+                                <Grid Margin="0,12,0,0">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition MaxWidth="480"/>
+                                    </Grid.ColumnDefinitions>
+                                    <Border x:Name="Rail" Height="8" Background="{DynamicResource RailBrush}" BorderBrush="{DynamicResource EdgeBrush}"
+                                            BorderThickness="1">
+                                        <Border x:Name="RailFill" Background="{DynamicResource RailFillBrush}">
+                                            <Border.RenderTransform>
+                                                <ScaleTransform ScaleX="{Binding Words.Share, Mode=OneWay}"/>
+                                            </Border.RenderTransform>
+                                        </Border>
+                                    </Border>
+                                </Grid>
+                                <TextBlock x:Name="RailText" Style="{StaticResource Note}" Margin="0,6,0,0" Text="{Binding Words.Rail}"/>
+                                <TextBlock x:Name="MatchText" Style="{StaticResource Body}" Margin="0,8,0,0" Text="{Binding Words.Match}"/>
+                            </StackPanel>
+                            <Button x:Name="EditButton" Grid.Row="3" Margin="0,20,0,0" HorizontalAlignment="Left" Content="Edit plan"
+                                    Style="{StaticResource Action}" Command="{Binding EditCommand}"/>
+                        </Grid>
+                        <Viewbox x:Name="Art" Grid.Column="1" VerticalAlignment="Center" IsHitTestVisible="False">
+                            <Canvas Width="500" Height="376">
+                                <Path x:Name="ArtGrid" Stroke="{DynamicResource GridLineBrush}"
+                                      Data="M10,0 V376 M50,0 V376 M90,0 V376 M130,0 V376 M170,0 V376 M210,0 V376 M250,0 V376 M290,0 V376 M330,0 V376 M370,0 V376 M410,0 V376 M450,0 V376 M490,0 V376 M0,8 H500 M0,48 H500 M0,88 H500 M0,128 H500 M0,168 H500 M0,208 H500 M0,248 H500 M0,288 H500 M0,328 H500 M0,368 H500"/>
+                                <Path Stroke="{DynamicResource GuideBrush}" StrokeDashArray="4 4" Data="M20,92 V276 M460,92 V276 M240,202 V374"/>
+                                <ContentPresenter Canvas.Left="16" Canvas.Top="168" ContentTemplate="{StaticResource Plate}"/>
+                                <ContentPresenter Canvas.Left="4" Canvas.Top="112" ContentTemplate="{StaticResource Plate}"/>
+                                <ContentPresenter Canvas.Left="12" Canvas.Top="56" ContentTemplate="{StaticResource Plate}"/>
+                                <ContentPresenter Canvas.Left="0" Canvas.Top="0" ContentTemplate="{StaticResource Plate}"/>
+                                <Path Stroke="{DynamicResource TraceBrush}" StrokeThickness="2"
+                                      Data="M251,32 L152,74 V101 L119,115 M284,46 L207,78 V106 L152,129 M317,60 L262,83 V110 L185,143 M383,87 L229,152"/>
+                                <Path Fill="{DynamicResource CopperBrush}"
+                                      Data="M251,28 l9,4 l-9,4 l-9,-4 Z M284,42 l9,4 l-9,4 l-9,-4 Z M317,56 l9,4 l-9,4 l-9,-4 Z M383,83 l9,4 l-9,4 l-9,-4 Z M119,111 l9,4 l-9,4 l-9,-4 Z M152,125 l9,4 l-9,4 l-9,-4 Z M185,139 l9,4 l-9,4 l-9,-4 Z M229,148 l9,4 l-9,4 l-9,-4 Z"/>
+                            </Canvas>
+                        </Viewbox>
+                    </Grid>
+                </Border>
+
+                <Border x:Name="Form" Grid.Row="2" Margin="0,16,0,0" Style="{StaticResource TaskCard}">
+                    <Border.InputBindings>
+                        <KeyBinding Key="Return" Command="{Binding EstimateCommand}"/>
+                    </Border.InputBindings>
+                    <StackPanel>
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition/>
+                                <ColumnDefinition/>
+                                <ColumnDefinition/>
+                                <ColumnDefinition Width="184"/>
+                            </Grid.ColumnDefinitions>
+                            <Grid.RowDefinitions>
+                                <RowDefinition Height="Auto"/>
+                                <RowDefinition Height="Auto"/>
+                                <RowDefinition Height="Auto"/>
+                                <RowDefinition Height="Auto"/>
+                            </Grid.RowDefinitions>
+                            <StackPanel x:Name="FileField">
+                                <TextBlock Text="File size" Style="{StaticResource FieldTitle}"/>
+                                <TextBox x:Name="FileBox" Style="{StaticResource Field}" Text="{Binding FileSizeText, UpdateSourceTrigger=PropertyChanged}"
+                                         AutomationProperties.Name="File size" AutomationProperties.HelpText="{Binding FileNote}" AutomationProperties.IsRequiredForForm="True"/>
+                                <TextBlock x:Name="FileNote" Style="{StaticResource FieldNote}" Text="{Binding FileNote}"
+                                           Tag="{Binding (Validation.HasError), ElementName=FileBox}"/>
+                            </StackPanel>
+                            <StackPanel x:Name="HereField">
+                                <TextBlock Text="Already here" Style="{StaticResource FieldTitle}"/>
+                                <TextBox x:Name="HereBox" Style="{StaticResource Field}" Text="{Binding AlreadyHereText, UpdateSourceTrigger=PropertyChanged}"
+                                         AutomationProperties.Name="Already here" AutomationProperties.HelpText="{Binding HereNote}" AutomationProperties.IsRequiredForForm="True"/>
+                                <TextBlock x:Name="HereNote" Style="{StaticResource FieldNote}" Text="{Binding HereNote}"
+                                           Tag="{Binding (Validation.HasError), ElementName=HereBox}"/>
+                            </StackPanel>
+                            <StackPanel x:Name="FreeField">
+                                <TextBlock Text="Free space" Style="{StaticResource FieldTitle}"/>
+                                <TextBox x:Name="FreeBox" Style="{StaticResource Field}" Text="{Binding FreeSpaceText, UpdateSourceTrigger=PropertyChanged}"
+                                         AutomationProperties.Name="Free space" AutomationProperties.HelpText="{Binding FreeNote}" AutomationProperties.IsRequiredForForm="True"/>
+                                <TextBlock x:Name="FreeNote" Style="{StaticResource FieldNote}" Text="{Binding FreeNote}"
+                                           Tag="{Binding (Validation.HasError), ElementName=FreeBox}"/>
+                            </StackPanel>
+                            <StackPanel x:Name="ActionBlock">
+                                <Button x:Name="EstimateButton" Content="{Binding ActionText}" Style="{StaticResource MainAction}" Command="{Binding EstimateCommand}"
+                                        AutomationProperties.HelpText="Estimate only. No files will change."/>
+                                <TextBlock Text="Estimate only. No files will change." Margin="0,4,0,0" Style="{StaticResource Note}"/>
+                            </StackPanel>
+                        </Grid>
+                        <Grid Margin="0,12,0,0">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition MaxWidth="420"/>
+                                <ColumnDefinition Width="Auto"/>
+                                <ColumnDefinition Width="Auto"/>
+                            </Grid.ColumnDefinitions>
+                            <StackPanel x:Name="LabelField">
+                                <TextBlock Text="Model label (optional)" Style="{StaticResource FieldTitle}"/>
+                                <TextBox x:Name="LabelBox" Style="{StaticResource Field}" MaxLength="80" Text="{Binding ModelLabel, UpdateSourceTrigger=PropertyChanged}"
+                                         AutomationProperties.Name="Model label (optional)" AutomationProperties.HelpText="Just a name, up to 80 characters."/>
+                                <TextBlock Text="Just a name, up to 80 characters." Margin="0,4,0,0" Style="{StaticResource Note}"/>
+                            </StackPanel>
+                            <ToggleButton x:Name="HelpButton" Grid.Column="1" Margin="12,26,0,0" VerticalAlignment="Top" Content="How to type sizes"
+                                          Style="{StaticResource LinkAction}"/>
+                            <Button x:Name="ClearButton" Grid.Column="2" Margin="12,26,0,0" VerticalAlignment="Top" Content="Clear plan"
+                                    Style="{StaticResource Action}" Command="{Binding ClearCommand}"/>
+                        </Grid>
+                        <TextBlock x:Name="HelpText" MaxWidth="720" Margin="0,12,0,0" HorizontalAlignment="Left" FontSize="14" Style="{StaticResource Body}" Foreground="{DynamicResource QuietBrush}"
+                                   Text="{Binding Rules}" Visibility="Collapsed"/>
+                    </StackPanel>
+                </Border>
+
+                <Border x:Name="Details" Style="{StaticResource Card}">
+                    <StackPanel>
+                        <TextBlock Text="Plan details" Style="{StaticResource PartTitle}"/>
+                        <TextBlock Text="Exact bytes from the sizes that you type. Forge reads no file and no disk." Margin="0,4,0,0" Style="{StaticResource Note}"/>
+                        <ItemsControl x:Name="DetailsRows" Margin="0,8,0,0" Focusable="False" ItemsSource="{Binding Words.Rows}">
+                            <ItemsControl.ItemTemplate>
+                                <DataTemplate>
+                                    <WrapPanel Margin="0,0,0,6">
+                                        <TextBlock Width="160" FontSize="14" Foreground="{DynamicResource QuietBrush}" Text="{Binding Label}"/>
+                                        <TextBlock MinWidth="210" FontFamily="Consolas" FontSize="14" TextAlignment="Right" Text="{Binding Value}"/>
+                                    </WrapPanel>
+                                </DataTemplate>
+                            </ItemsControl.ItemTemplate>
+                        </ItemsControl>
+                        <TextBlock x:Name="CreditText" Margin="0,6,0,0" Style="{StaticResource Note}" Text="{Binding DetailsNote}"/>
+                    </StackPanel>
+                </Border>
+            </Grid>
+        </ScrollViewer>
+
+        <Grid x:Name="FinderPanel" Grid.Row="2" Visibility="Collapsed" KeyboardNavigation.TabNavigation="Cycle" KeyboardNavigation.ControlTabNavigation="Cycle">
+            <Border x:Name="FinderCover" Background="{DynamicResource CanvasBrush}" Opacity="0.8"/>
+            <Border Width="400" HorizontalAlignment="Left" Background="{DynamicResource PanelBrush}" BorderBrush="{DynamicResource LineBrush}" BorderThickness="0,0,1,0">
+                <ScrollViewer Style="{StaticResource Page}">
+                    <app:ToolFinder x:Name="Finder" Margin="24"/>
+                </ScrollViewer>
+            </Border>
+        </Grid>
+
+        <!-- A decision stands over everything until the person answers it. -->
+        <Grid x:Name="SheetPanel" Grid.RowSpan="3" Visibility="Collapsed" KeyboardNavigation.TabNavigation="Cycle" KeyboardNavigation.ControlTabNavigation="Cycle">
+            <Border Background="{DynamicResource CanvasBrush}" Opacity="0.9"/>
+            <Border MaxWidth="760" Margin="24" VerticalAlignment="Center" Style="{StaticResource Card}">
+                <Grid>
+                    <Grid.RowDefinitions>
+                        <RowDefinition/>
+                        <RowDefinition Height="Auto"/>
+                    </Grid.RowDefinitions>
+                    <app:ProjectSheetView x:Name="Sheet"/>
+                    <StackPanel Grid.Row="1" Margin="0,20,0,0" HorizontalAlignment="Right" Orientation="Horizontal">
+                        <Button x:Name="SheetCancelButton" MinWidth="120" Content="Cancel" Style="{StaticResource Action}"/>
+                        <Button x:Name="SheetActionButton" MinWidth="120" Margin="12,0,0,0" Style="{StaticResource MainAction}"/>
+                    </StackPanel>
+                </Grid>
+            </Border>
+        </Grid>
+    </Grid>
+</UserControl>

@@ -1,8 +1,33 @@
 <h1 align="center">Forge</h1>
 
-<p align="center">One window to run, tune and update llama.cpp on Windows.</p>
+<p align="center">Run local models on Windows and check their answers against your files.</p>
 
 <p align="center"><a href="https://bankielewicz.github.io/Forge/">Website</a> &middot; <a href="https://bankielewicz.github.io/Forge/whats-new.html">New in Forge</a> &middot; <a href="CHANGELOG.md">Changelog</a></p>
+
+## Forge Desktop 0.1.0-beta.1
+
+Ask a local model about one small Windows or WSL text file. Check the lines it cites, save the answer you expect and compare two response styles. You can draft a question or plan a download offline.
+
+For replies, use a trusted local llama.cpp server with one model loaded. The beta cannot send a key. If your server requires a key, leave its protection in place.
+
+**Use this file** asks Windows to verify the file and its owner. For a WSL file, you can also choose **Read with WSL…**. Confirm the distribution and exact path only if you trust that distribution. Forge can start it and run the included C# reader there. This option requires .NET 10 on x64 Linux. You review a separate request before sending any text to the model.
+
+[Build the beta with the .NET 10 SDK](desktop/Forge.Desktop/README.md#build-from-source) &middot; [Try a question](desktop/Forge.Desktop/README.md#try-a-question-you-can-check) &middot; [See the walkthrough](https://bankielewicz.github.io/Forge/whats-new.html#desktop)
+
+<p align="center"><a href="docs/screenshots/desktop/Desktop-Question-Normal.png"><img src="docs/screenshots/desktop/Desktop-Question-Normal.png" alt="Normal layout with the question What can I offer on day 45? Concise is selected and Review request has focus."></a><br>The question is still a draft. Choose a file and check the server before review.</p>
+
+<details>
+<summary>See Simple and Developer on Home</summary>
+
+<p align="center"><a href="docs/screenshots/desktop/Desktop-Home-Simple.png"><img src="docs/screenshots/desktop/Desktop-Home-Simple.png" alt="Simple Home with Ask about a file focused above Open a case and Plan a download."></a><br>Start with a file, open a saved case or plan a download.</p>
+
+<p align="center"><a href="docs/screenshots/desktop/Desktop-Home-Developer.png"><img src="docs/screenshots/desktop/Desktop-Home-Developer.png" alt="Developer Home with Resume project focused and a summary of the question, response style, server and file limits."></a><br>Return to the same question and see the server status and file limits.</p>
+
+</details>
+
+## Forge (PowerShell)
+
+`Start-Forge.cmd` opens the PowerShell app. Use it to install llama.cpp, download a model or start a server. The rest of this guide covers that app.
 
 <p align="center">On <strong>Home</strong>, choose a model or press <strong>Ctrl+K</strong> to find a task. <strong>Normal</strong> shows recent activity. Switch to <strong>Simple</strong> to start a chat or <strong>Developer</strong> to inspect the next server start.</p>
 
@@ -63,6 +88,7 @@ The screenshots use sample data. Open a group, then select a picture to see it a
 
 ## New in Forge
 
+- **[Ask about a file.](https://bankielewicz.github.io/Forge/whats-new.html#desktop)** Use the separate C# beta to review a request, check a citation and save a case.
 - **[Start from Home.](https://bankielewicz.github.io/Forge/whats-new.html#home)** Choose a model, find a task with **Ctrl+K** and see recent work in **Activity**.
 - **[Preview a dataset.](https://bankielewicz.github.io/Forge/whats-new.html#datasets)** Read sample rows, pick question and answer columns and download a ready split. **Ready only** starts unchecked.
 - **Find the fastest settings.** One button measures your model and marks a recommended set. The mark can favor lower GPU memory over the highest speed. No more guessing GPU layers.
@@ -138,6 +164,8 @@ Choose **Workspace layout** beside the layout buttons to compare the three.
 - To download a model or dataset split, or continue a download, use NTFS or ReFS with reliable file IDs. Downloads do not work on exFAT. On the **Models** page, choose **Change folder**.
 - To build llama.cpp yourself: Git, Visual Studio C++ tools, CMake, Ninja, and the CUDA toolkit (NVIDIA) or the Vulkan SDK (AMD, Intel). Setup can install them, or download ready programs instead.
 
-## Forge's C# part
+## C# helpers for the PowerShell app
 
-Forge's own C# is in `src/` and ships compiled as `lib/Forge.Native.dll`, so Forge compiles nothing when it starts. After a change in `src/`, build it again with the .NET SDK 8 or newer: `pwsh tools\Build-Native.ps1 -BuildDir <a folder outside the repository>`. The self test fails when the DLL does not match the source.
+[Forge Desktop](desktop/Forge.Desktop/README.md#build-from-source) uses the .NET 10 SDK and the projects in `desktop/`.
+
+The PowerShell app uses the helpers in `src/`. They ship as `lib/Forge.Native.dll`. After a change in `src/`, build it again with the .NET SDK 8 or newer: `pwsh tools\Build-Native.ps1 -BuildDir <a folder outside the repository>`. The self test fails when the DLL does not match the source.

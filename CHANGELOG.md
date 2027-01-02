@@ -2,6 +2,17 @@
 
 What changed in Forge, newest first. The short version, with pictures: [New in Forge](https://bankielewicz.github.io/Forge/whats-new.html).
 
+## Forge Desktop 0.1.0-beta.1 ([#14](https://github.com/bankielewicz/Forge/pull/14))
+
+- **Ask about one file.** Select a Windows or WSL text file and check a running local llama.cpp model. Review what the server will receive before each request.
+- **Read with WSL…** lets you approve a file in a trusted distribution when Windows cannot verify its owner. The included reader uses the existing .NET 10 runtime on x64 Linux. It checks ownership and identity on the open file and checks the file again for each request.
+- **Check the answer.** Open its reference in the original text. Save your own expected answer in a new case. Reopening the case leaves the source file closed.
+- **Compare two styles.** Try Concise and Explain on the same question, source and model. Switch back without another request.
+- **Move between tasks.** Close the menu on a wide Home or Project page to use four shortcuts. Resume a draft when you return. While you open a case, the previous fields stay locked until the file opens or you stop the read.
+- **Plan a download offline.** Enter sizes to see how much data remains and whether it fits. Change the layout or colors without losing the estimate.
+
+[Build and try the separate desktop beta](desktop/Forge.Desktop/README.md). `Start-Forge.cmd` still opens the PowerShell app.
+
 ## Home ([#10](https://github.com/bankielewicz/Forge/pull/10))
 
 - **Start from Home.** On Home, pick a model, start it or find your next task. Choose **Simple**, **Normal** or **Developer** at the top right. Forge starts in Normal and remembers your choice.

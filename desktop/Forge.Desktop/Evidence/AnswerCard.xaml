@@ -1,0 +1,41 @@
+<UserControl x:Class="Forge.Desktop.AnswerCard" x:ClassModifier="internal"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:app="clr-namespace:Forge.Desktop">
+    <UserControl.Resources>
+        <ResourceDictionary Source="EvidenceLooks.xaml"/>
+    </UserControl.Resources>
+    <Border Style="{StaticResource Card}">
+        <StackPanel>
+            <!-- The way to the lines stands above the answer, so a long answer cannot push it away. -->
+            <Grid>
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition/>
+                    <ColumnDefinition Width="Auto"/>
+                </Grid.ColumnDefinitions>
+                <StackPanel>
+                    <!-- Each label is one row at its own width. A width rounded down must not break it. The panel moves a whole label. -->
+                    <WrapPanel>
+                        <TextBlock x:Name="Title" TextWrapping="NoWrap" Margin="0,0,12,0" Style="{StaticResource PartTitle}"/>
+                        <TextBlock x:Name="Active" Text="Active profile" TextWrapping="NoWrap" Margin="0,4,0,0" FontWeight="SemiBold" Style="{StaticResource Note}"/>
+                    </WrapPanel>
+                    <TextBlock x:Name="Lines" Margin="0,2,0,0" Style="{StaticResource Note}"/>
+                </StackPanel>
+                <Button x:Name="PassageButton" Grid.Column="1" Margin="12,0,0,0" VerticalAlignment="Top" Content="Show the passage" Style="{StaticResource Action}"/>
+            </Grid>
+            <Border x:Name="Slot" Margin="0,16,0,0"/>
+            <StackPanel x:Name="PassagePart" Margin="0,16,0,0" Visibility="Collapsed">
+                <TextBlock x:Name="PassageNote" Style="{StaticResource Body}"/>
+                <Grid Margin="0,8,0,0">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto"/>
+                        <ColumnDefinition/>
+                    </Grid.ColumnDefinitions>
+                    <app:LineNumbers x:Name="Numbers"/>
+                    <app:WholeTextBox x:Name="PassageText" Grid.Column="1" IsReadOnly="True" IsReadOnlyCaretVisible="True" FontFamily="Consolas"
+                                      Style="{StaticResource LongField}"/>
+                </Grid>
+            </StackPanel>
+        </StackPanel>
+    </Border>
+</UserControl>

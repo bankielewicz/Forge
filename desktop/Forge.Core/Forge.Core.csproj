@@ -1,0 +1,20 @@
+<Project Sdk="Microsoft.NET.Sdk">
+    <PropertyGroup>
+        <TargetFramework>net10.0</TargetFramework>
+        <Nullable>enable</Nullable>
+        <ImplicitUsings>disable</ImplicitUsings>
+        <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+        <IsPackable>false</IsPackable>
+        <DefineConstants>$(DefineConstants);FORGE_CORE</DefineConstants>
+    </PropertyGroup>
+    <ItemGroup>
+        <InternalsVisibleTo Include="Forge.Desktop.Tests" />
+    </ItemGroup>
+    <ItemGroup>
+        <!-- The reader for WSL is a program of its own. It is built here and its files go beside Forge, but Forge does not refer to it, and the list
+             of an app (deps.json) does not name it. Depending on its settings, a host looks for the files of that list first, and a missing one can
+             then stop the app. -->
+        <ProjectReference Include="..\Forge.WslReader\Forge.WslReader.csproj" ReferenceOutputAssembly="false" />
+        <Compile Include="..\Forge.WslReader\Messages.cs" Link="Messages.cs" />
+    </ItemGroup>
+</Project>

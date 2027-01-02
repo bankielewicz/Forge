@@ -1,0 +1,27 @@
+<Project Sdk="Microsoft.NET.Sdk">
+    <PropertyGroup>
+        <OutputType>Exe</OutputType>
+        <TargetFramework>net10.0</TargetFramework>
+        <Nullable>enable</Nullable>
+        <ImplicitUsings>disable</ImplicitUsings>
+        <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+        <IsPackable>false</IsPackable>
+        <!-- The .NET of a WSL distribution runs it. So it has no program file of Windows, needs no ICU there and runs no startup hook. -->
+        <UseAppHost>false</UseAppHost>
+        <InvariantGlobalization>true</InvariantGlobalization>
+        <StartupHookSupport>false</StartupHookSupport>
+    </PropertyGroup>
+    <ItemGroup>
+        <InternalsVisibleTo Include="Forge.Core.Tests" />
+    </ItemGroup>
+    <!-- Forge only builds this program and does not refer to it. The SDK passes on its two json files to such a project, and this passes on the
+         program and its pdb file in the same way. -->
+    <Target Name="PassOnProgram" BeforeTargets="GetCopyToOutputDirectoryItems;GetCopyToPublishDirectoryItems">
+        <ItemGroup>
+            <ProgramFile Include="$(TargetPath)" TargetPath="$(TargetFileName)" />
+            <ProgramFile Include="$(TargetDir)$(TargetName).pdb" TargetPath="$(TargetName).pdb" />
+            <AllItemsFullPathWithTargetPath Include="@(ProgramFile)" CopyToOutputDirectory="PreserveNewest" />
+            <AllPublishItemsFullPathWithTargetPath Include="@(ProgramFile)" CopyToPublishDirectory="PreserveNewest" />
+        </ItemGroup>
+    </Target>
+</Project>
